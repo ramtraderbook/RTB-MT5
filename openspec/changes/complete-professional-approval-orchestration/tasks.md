@@ -31,8 +31,9 @@ Chain strategy: stacked-to-main
 
 ## Phase 1b: Guided Selection (PR 1b)
 
-- [ ] 1.3 RED API/React: reject raw JSON; show profiles/provenance/blockers; separate creation from activation.
-- [ ] 1.4 Implement stored-profile API/React selection; document doctor, confirmation, and restart in `docs/GUIA_DE_USO.md`.
+- [x] 1.3 RED API/React: reject raw JSON; show profiles/provenance/blockers; separate creation from activation.
+- [x] 1.3a Regression alignment: update legacy operator/research API harnesses to seed and select an immutable READY schema-v2 Model-4 profile by ID without weakening raw-JSON rejection.
+- [x] 1.4 Implement stored-profile API/React selection; document doctor, confirmation, and restart in `docs/GUIA_DE_USO.md`.
 
 ## Phase 2: Receipts and Statistics (PR 2)
 

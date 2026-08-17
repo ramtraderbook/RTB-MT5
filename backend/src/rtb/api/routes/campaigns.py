@@ -42,11 +42,10 @@ import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from rtb.api.deps import get_conn, get_settings
+from rtb.api.deps import get_conn
 from rtb.api.errors import not_found_from_key_error
 from rtb.api.models import (
     CampaignComparisonResponse,
@@ -63,6 +62,7 @@ from rtb.api.models import (
     OOSResultResponse,
     OptimizationResultResponse,
     SensitivityResultResponse,
+    StoredExecutionProfileResponse,
     ThresholdProjection,
     WalkForwardResultResponse,
 )
@@ -79,6 +79,7 @@ from rtb.storage.campaigns import (
     Candidate,
     CandidateBacktestRepository,
     CandidateRepository,
+    ExecutionProfileRepository,
     MonteCarloResultRepository,
     MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
@@ -129,7 +130,6 @@ _CAMPAIGN_ALREADY_EXISTS_DETAIL = "campaign_id already exists"
 def create_campaign(
     request: CampaignCreateRequest,
     conn: sqlite3.Connection = Depends(get_conn),
-    settings: object = Depends(get_settings),
 ) -> CampaignResponse:
     """Create one campaign together with its declared, write-once
     canonical robustness config and tester execution profile -- all rows in
@@ -161,9 +161,10 @@ def create_campaign(
         after `create()` has already rejected every input-shaped fault
         above."""
     try:
+        campaign_spec = _spec_with_instrument(request)
         campaign = CampaignRepository(conn).create(
             campaign_id=request.campaign_id,
-            spec_json=json.dumps(_spec_with_instrument(request), sort_keys=True),
+            spec_json=json.dumps(campaign_spec, sort_keys=True),
             limits=request.limits,
             train_start_utc=request.train_start_utc,
             train_end_utc=request.train_end_utc,
@@ -173,8 +174,16 @@ def create_campaign(
             oos_end_utc=request.oos_end_utc,
             created_at_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
             robustness_config=request.robustness_config.to_canonical_json(),
-            execution_profile=request.execution_profile.to_storage_input(),
+            selectable_execution_profile_id=request.execution_profile_id,
+            execution_profile_symbol=(
+                str(campaign_spec["symbol"]) if campaign_spec.get("symbol") is not None else None
+            ),
         )
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422,
+            detail="execution_profile_id must name a stored READY profile",
+        ) from exc
     except sqlite3.IntegrityError as exc:
         # Server-side only -- the client-facing 409 detail stays the
         # generic literal below, but the real constraint text is what an
@@ -188,6 +197,7 @@ def create_campaign(
         )
         raise HTTPException(status_code=409, detail=_CAMPAIGN_ALREADY_EXISTS_DETAIL) from exc
 
+    # HISTORICAL NOTE: implicit activation described below was removed; `/bind` owns it now.
     # THE CAMPAIGN JUST CREATED BECOMES THE ONE BEING RESEARCHED.
     #
     # Not a convenience -- it removes the step the operator kept having
@@ -204,8 +214,7 @@ def create_campaign(
     # runs, so an unwritable file costs the convenience and nothing else.
     # `activated` in the response says which happened, rather than
     # leaving the caller to assume.
-    activated = _activate_or_log(settings, campaign)
-    return CampaignResponse.from_campaign(campaign, activated=activated)
+    return CampaignResponse.from_campaign(campaign, activated=False)
 
 
 def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
@@ -244,48 +253,29 @@ def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
     return spec
 
 
-def _activate_or_log(settings: object, campaign: Campaign) -> bool:
-    """Make `campaign` the active research binding. Never raises.
+@router.get("/execution-profiles", response_model=list[StoredExecutionProfileResponse])
+def list_execution_profiles(
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> list[StoredExecutionProfileResponse]:
+    return [
+        StoredExecutionProfileResponse.from_projection(item)
+        for item in ExecutionProfileRepository(conn).list_stored()
+    ]
 
-    The campaign row is already committed when this runs, so every
-    failure here costs a convenience and nothing else -- refusing the
-    creation because a config file could not be written would be the
-    tail wagging the dog. Logged rather than swallowed silently, and
-    reported in the response so the operator is never told a campaign is
-    active when it is not.
 
-    `ActiveBindingError` IS IN THE TUPLE, and a first version omitted it
-    while claiming "never raises". `write_binding` round-trips what it
-    wrote through the reader, which raises exactly that -- so an
-    already-committed campaign could have come back as an unhandled 500,
-    telling the client the creation failed for a campaign that exists and
-    turning the retry into a 409.
-    """
-    from rtb.research_binding import (
-        ActiveBindingError,
-        CampaignBindingError,
-        binding_for_campaign,
-        write_binding,
+@router.get("/execution-profiles/{profile_id}", response_model=StoredExecutionProfileResponse)
+def get_execution_profile(
+    profile_id: int,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> StoredExecutionProfileResponse:
+    profile = next(
+        (item for item in ExecutionProfileRepository(conn).list_stored()
+         if item.record.id == profile_id),
+        None,
     )
-
-    try:
-        values = binding_for_campaign(
-            campaign_id=campaign.campaign_id,
-            spec_json=campaign.spec_json,
-            train_start_utc=campaign.train_start_utc,
-            train_end_utc=campaign.train_end_utc,
-            oos_start_utc=campaign.oos_start_utc,
-            staging_root=str(settings.staging_root),  # type: ignore[attr-defined]
-        )
-        write_binding(Path(str(settings.research_binding_path)), values)  # type: ignore[attr-defined]
-    except (ActiveBindingError, CampaignBindingError, OSError, ValueError) as error:
-        logger.warning(
-            "POST /campaigns campaign_id=%r created, but the research binding was not updated: %s",
-            campaign.campaign_id,
-            error,
-        )
-        return False
-    return True
+    if profile is None:
+        raise HTTPException(status_code=404, detail="execution profile not found")
+    return StoredExecutionProfileResponse.from_projection(profile)
 
 
 @router.get("/campaigns", response_model=list[CampaignResponse])

@@ -295,16 +295,20 @@ rechaza antes de confiar en el resultado.
 
 ### Crear y confirmar desde React
 
+Primero ejecute doctor con la base, el registro y el pipeline reales. Si falta un perfil, confirme un JSON con costes, sesiones, zona horaria y dataset que MT5 no puede acreditar. Ejecute
+`python -m rtb.doctor --database research.db --registry config/terminals.yaml --pipeline pipeline_h4.json --capture declaraciones-perfil.json --terminal-id research_01 --json`. Doctor bloquea declaraciones
+incompletas o terminales inseguras; no invente valores para conseguir `READY`.
+
 Abra **Campaigns -> Create campaign**. El formulario proviene de
 `GET /campaigns/creation-schema`: React no copia defaults ni reglas del motor.
-Revise el preview final de fechas, límites, ejes y robustez. La interfaz solicita
-el perfil de ejecución como JSON porque el esquema de creación todavía no
-proyecta sus campos individualmente. Tanto el pin de campaña como ese perfil son
-write-once; si alguno está mal, se reemplaza con una campaña nueva, no se edita.
+Revise el preview final de fechas, límites, ejes y robustez. La interfaz permite
+elegir un perfil inmutable ya almacenado y muestra su procedencia y bloqueos; no
+permite escribir ni capturar perfiles. Confirme el preview; la creación **no la activa**: pulse
+**Work on this campaign** en su detalle y reinicie la sesión MCP/TUI; una sesión
+abierta conserva el vínculo anterior.
 
 ```text
-Aprobado. Crea la campaña exactamente con esa configuración. Confirma que quedó
-activa e indica su identificador.
+Aprobado. Crea la campaña con esa configuración y perfil. No la actives hasta que revise su id.
 ```
 
 ## 7. Abrir una sesión nueva por campaña
@@ -315,7 +319,7 @@ haya creado otra.
 
 El orden correcto es:
 
-1. crear la campaña o pulsar **Work on this campaign** en una campaña anterior;
+1. crear la campaña y pulsar **Work on this campaign**, o pulsarlo en una campaña anterior;
 2. cerrar la sesión actual del cliente LLM;
 3. abrir una sesión nueva desde el directorio del proyecto;
 4. indicar el identificador de la campaña;

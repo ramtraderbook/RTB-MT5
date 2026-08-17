@@ -10,6 +10,16 @@ import { campaignResponse } from "../test/fixtures";
 function mockCampaignFetch(status: number, body: unknown): void {
   mockFetchByPath({
     "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields: [] } },
+    "/execution-profiles": { status: 200, body: [{
+      id: 7, schema_version: 2, model: 4, profile_sha256: "a".repeat(64),
+      recorded_at_utc: "2026-08-16T00:00:00Z", readiness: "READY", blockers: [],
+      fields: {
+        deposit: { value: 10000, source_kind: "declared", source_identity: "operator",
+          verification: "verified" },
+        symbol: { value: "EURUSD", source_kind: "observed", source_identity: "research_01",
+          verification: "verified" },
+      },
+    }] },
     "/campaigns": { status, body },
   });
 }
@@ -93,7 +103,7 @@ async function fillForm(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText("OOS end (UTC)"), "2026-04-01");
   await pasteInto(user, "Limits (JSON)", LIMITS_JSON);
   await pasteInto(user, "Robustness config (JSON)", ROBUSTNESS_JSON);
-  await pasteInto(user, "Execution profile (JSON)", "{}");
+  await screen.findByRole("option", { name: /#7 \| READY/ });
   await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
 }
 
@@ -104,6 +114,68 @@ function submittedBody(): Record<string, unknown> {
 }
 
 describe("CampaignCreatePage", () => {
+  it("selects stored profile provenance and never offers raw profile JSON", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    renderPage();
+    expect(await screen.findByLabelText("Execution profile")).toHaveValue("7");
+    expect(screen.getByText("deposit")).toBeInTheDocument();
+    expect(screen.getByText(/10000 \| declared \| verified \| operator/)).toBeInTheDocument();
+    expect(screen.queryByLabelText("Execution profile (JSON)")).not.toBeInTheDocument();
+  });
+
+  it("shows stored blockers and lets an inconclusive profile be inspected but not used", async () => {
+    mockFetchByPath({
+      "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields: [] } },
+      "/execution-profiles": { status: 200, body: [{
+        id: 9, schema_version: 1, model: 4, profile_sha256: "b".repeat(64),
+        recorded_at_utc: "2026-08-16T00:00:00Z", readiness: "INCONCLUSIVE",
+        blockers: ["Profile is legacy; run doctor to capture complete evidence."],
+        fields: { symbol: { value: "EURUSD", source_kind: "observed",
+          source_identity: "research_01", verification: "unverified" } },
+      }] },
+    });
+    renderPage();
+
+    expect(await screen.findByText("No stored profile is READY.", { exact: false }))
+      .toBeInTheDocument();
+    expect(screen.getByLabelText("Inspect stored profile")).toHaveValue("9");
+    expect(screen.getAllByText(/Profile is legacy/).length).toBeGreaterThan(0);
+    expect(screen.getByLabelText("Execution profile")).toHaveValue("");
+    expect(screen.getByRole("option", { name: "No compatible READY profile" }))
+      .toBeInTheDocument();
+    expect(screen.getByText(/EURUSD \| observed \| unverified \| research_01/))
+      .toBeInTheDocument();
+  });
+
+  it("shows an actionable error when stored profiles cannot be loaded", async () => {
+    mockFetchByPath({
+      "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields: [] } },
+      "/execution-profiles": { status: 500, body: { detail: "hidden" } },
+    });
+    renderPage();
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Stored profiles could not be loaded");
+    expect(alert).toHaveTextContent("Check the backend connection");
+    expect(alert).toHaveTextContent("run doctor");
+  });
+
+  it("explains when no READY profile matches the campaign symbol", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByLabelText("Execution profile");
+    await user.type(screen.getByLabelText("Symbol"), "XAUUSD");
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "No READY stored profile matches symbol XAUUSD",
+    );
+    expect(screen.getByLabelText("Execution profile")).toHaveValue("");
+    expect(screen.getByLabelText("Inspect stored profile")).toHaveValue("7");
+    expect(screen.getByText(/EURUSD \| observed \| verified \| research_01/))
+      .toBeInTheDocument();
+  });
+
   it("submits the parsed request body to the creation endpoint", async () => {
     mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();
@@ -125,7 +197,7 @@ describe("CampaignCreatePage", () => {
       oos_start_utc: "2026-03-01",
       oos_end_utc: "2026-04-01",
       robustness_config: JSON.parse(ROBUSTNESS_JSON),
-      execution_profile: {},
+      execution_profile_id: 7,
     });
   });
 
@@ -156,15 +228,15 @@ describe("CampaignCreatePage", () => {
     );
   });
 
-  it("explains that activation applies only after reopening the MCP session", async () => {
-    mockCampaignFetch(201, campaignResponse({ activated: true }));
+  it("keeps creation separate from activation and explains the restart", async () => {
+    mockCampaignFetch(201, campaignResponse({ activated: false }));
     const user = userEvent.setup();
     renderPage();
     await fillForm(user);
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
-    expect(await screen.findByRole("status")).toHaveTextContent("next MCP start");
-    expect(screen.getByRole("status")).toHaveTextContent("already open remains bound");
+    expect(await screen.findByRole("status")).toHaveTextContent("not activated");
+    expect(screen.getByRole("status")).toHaveTextContent("open MCP session never changes");
   });
 
   it("keeps successful creation distinct from failed binding activation", async () => {
@@ -245,7 +317,7 @@ describe("CampaignCreatePage", () => {
 
     await user.click(screen.getByRole("button", { name: "Create campaign" }));
 
-    expect(screen.getByRole("alert")).toHaveTextContent("Confirm the immutable campaign preview");
+    expect(screen.getByText(/Confirm the immutable campaign preview/)).toBeInTheDocument();
     expect(campaignPostCalls()).toHaveLength(0);
   });
 

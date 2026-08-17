@@ -16,9 +16,9 @@ every request connection).
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 from pathlib import Path
-from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
@@ -43,7 +43,11 @@ from rtb.pipeline_config import load_profile, profile_matches
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
-from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.storage.campaigns import (
+    CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    ExecutionProfileRepository,
+)
 from rtb.walkforward.config import WalkForwardConfig
 
 _LIMITS = {
@@ -108,7 +112,7 @@ _BODY = {
     "oos_start_utc": "2021-06-01T00:00:00Z",
     "oos_end_utc": "2022-01-01T00:00:00Z",
     "robustness_config": _ROBUSTNESS_CONFIG,
-    "execution_profile": _EXECUTION_PROFILE,
+    "execution_profile_id": 1,
 }
 
 # Read back OFF the body rather than re-typed at each assertion. The
@@ -168,7 +172,27 @@ def _body(**overrides) -> dict:
 @pytest.fixture
 def db_path(tmp_path: Path) -> Path:
     path = tmp_path / "rtb.db"
-    db.connect(path).close()
+    with db.connect(path) as conn:
+        declared = {
+            "model", "deposit", "tester_agent", "commission_per_lot", "slippage_points",
+            "sessions", "timezone", "dataset_snapshot_json", "dataset_sha256",
+        }
+        captured_at = "2026-08-16T00:00:00Z"
+        payload = {
+            name: {
+                "value": value,
+                "source_kind": "declared" if name in declared else "observed",
+                "source_identity": "operator" if name in declared else "research_01",
+                "captured_at": captured_at,
+                "verification": "verified",
+            }
+            for name, value in _EXECUTION_PROFILE.items()
+        }
+        profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        conn.execute(
+            "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
+            (2, 4, profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), captured_at),
+        )
     return path
 
 
@@ -205,7 +229,10 @@ class TestCreateCampaignSuccess:
     ) -> None:
         response = client.post("/campaigns", json=_body(campaign_id="20260814-profile-bound"))
         assert response.status_code == 201
+        mismatched = _body(campaign_id="20260816-profile-mismatch", symbol="XAUUSD")
+        assert client.post("/campaigns", json=mismatched).status_code == 422
         with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 1
             assert conn.execute(
                 "SELECT COUNT(*) FROM campaign_execution_profiles"
             ).fetchone()[0] == 1
@@ -214,11 +241,254 @@ class TestCreateCampaignSuccess:
         self, client: TestClient, db_path: Path
     ) -> None:
         body = _body(campaign_id="20260814-profile-missing")
-        del body["execution_profile"]
+        del body["execution_profile_id"]
         response = client.post("/campaigns", json=body)
         assert response.status_code == 422
         with db.connect(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+    def test_raw_execution_profile_json_is_rejected_without_mutation(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        body = _body(campaign_id="20260816-raw-profile")
+        body["execution_profile"] = _EXECUTION_PROFILE
+        response = client.post("/campaigns", json=body)
+        assert response.status_code == 422
+        with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+    def test_profiles_list_and_detail_expose_provenance_and_readiness(
+        self, client: TestClient
+    ) -> None:
+        listing = client.get("/execution-profiles")
+        assert listing.status_code == 200
+        assert listing.json()[0]["readiness"] == "READY"
+        assert listing.json()[0]["blockers"] == []
+        detail = client.get("/execution-profiles/1")
+        assert detail.status_code == 200
+        assert detail.json()["fields"]["deposit"]["source_kind"] == "declared"
+        assert detail.json()["fields"]["terminal_build"]["source_kind"] == "observed"
+
+    def test_legacy_profile_is_auditable_but_not_selectable_or_creatable(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        legacy_json = json.dumps(_EXECUTION_PROFILE, sort_keys=True, separators=(",", ":"))
+        with db.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
+                (
+                    1,
+                    4,
+                    legacy_json,
+                    hashlib.sha256(legacy_json.encode()).hexdigest(),
+                    "2026-08-15T00:00:00Z",
+                ),
+            )
+            legacy_id = cursor.lastrowid
+            with pytest.raises(ValueError, match="READY"):
+                ExecutionProfileRepository(conn).get_selectable(legacy_id)
+
+        listing = client.get("/execution-profiles")
+        legacy = next(item for item in listing.json() if item["id"] == legacy_id)
+        assert legacy["readiness"] == "INCONCLUSIVE"
+        assert legacy["fields"]["symbol"] == "EURUSD"
+        detail = client.get(f"/execution-profiles/{legacy_id}")
+        assert detail.status_code == 200
+        assert detail.json() == legacy
+
+        response = client.post(
+            "/campaigns",
+            json=_body(
+                campaign_id="20260816-legacy-profile",
+                execution_profile_id=legacy_id,
+            ),
+        )
+        assert response.status_code == 422
+        with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaign_execution_profiles"
+            ).fetchone()[0] == 0
+
+    def test_malformed_legacy_profile_returns_422_without_type_error_or_mutation(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        malformed_json = "[]"
+        with db.connect(db_path) as conn:
+            cursor = conn.execute(
+                "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
+                (
+                    1,
+                    4,
+                    malformed_json,
+                    hashlib.sha256(malformed_json.encode()).hexdigest(),
+                    "2026-08-15T00:00:00Z",
+                ),
+            )
+            malformed_id = cursor.lastrowid
+
+        response = client.post(
+            "/campaigns",
+            json=_body(
+                campaign_id="20260816-malformed-legacy",
+                execution_profile_id=malformed_id,
+            ),
+        )
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            "execution_profile_id must name a stored READY profile"
+        )
+        with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaign_execution_profiles"
+            ).fetchone()[0] == 0
+
+    def test_superseded_profile_is_auditable_but_rejected_for_future_campaigns(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        first = client.post(
+            "/campaigns", json=_body(campaign_id="20260816-before-correction")
+        )
+        assert first.status_code == 201
+
+        with db.connect(db_path) as conn:
+            old_profile = conn.execute(
+                "SELECT profile_json FROM tester_execution_profiles WHERE id=1"
+            ).fetchone()[0]
+            corrected_payload = json.loads(old_profile)
+            corrected_payload["spread_points"]["value"] = 13.0
+            corrected_json = json.dumps(
+                corrected_payload, sort_keys=True, separators=(",", ":")
+            )
+            cursor = conn.execute(
+                "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
+                (
+                    2,
+                    4,
+                    corrected_json,
+                    hashlib.sha256(corrected_json.encode()).hexdigest(),
+                    "2026-08-16T01:00:00Z",
+                ),
+            )
+            corrected_id = cursor.lastrowid
+            conn.execute(
+                "INSERT INTO execution_profile_supersessions VALUES (?,?,?,?,?)",
+                (1, corrected_id, "correct observed spread", "operator", "2026-08-16T01:00:00Z"),
+            )
+
+            historical_campaign = CampaignRepository(conn).get("20260816-before-correction")
+            historical = ExecutionProfileRepository(conn).project_for_campaign(
+                historical_campaign.id
+            )
+            assert historical.profile_id == 1
+            assert historical.decisive_status == "PROFILE_ELIGIBLE"
+            assert ExecutionProfileRepository(conn).get_selectable(corrected_id).id == corrected_id
+            with pytest.raises(ValueError, match="superseded"):
+                ExecutionProfileRepository(conn).get_selectable(1)
+
+        profiles = {item["id"]: item for item in client.get("/execution-profiles").json()}
+        assert profiles[1]["readiness"] == "INCONCLUSIVE"
+        assert profiles[1]["fields"]["spread_points"]["value"] == 12.0
+        assert profiles[1]["blockers"] == [
+            f"Profile was superseded by profile {corrected_id}; select the corrected profile "
+            "for new campaigns."
+        ]
+        assert profiles[corrected_id]["readiness"] == "READY"
+        assert client.get("/execution-profiles/1").json() == profiles[1]
+
+        refused = client.post(
+            "/campaigns",
+            json=_body(
+                campaign_id="20260816-after-correction-old",
+                execution_profile_id=1,
+            ),
+        )
+        accepted = client.post(
+            "/campaigns",
+            json=_body(
+                campaign_id="20260816-after-correction-new",
+                execution_profile_id=corrected_id,
+            ),
+        )
+        assert refused.status_code == 422
+        assert accepted.status_code == 201
+        with db.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaigns WHERE campaign_id=?",
+                ("20260816-after-correction-old",),
+            ).fetchone()[0] == 0
+            bound_ids = conn.execute(
+                "SELECT profile_id FROM campaign_execution_profiles ORDER BY id"
+            ).fetchall()
+            assert bound_ids == [(1,), (corrected_id,)]
+
+    def test_supersession_committed_between_request_and_create_refuses_atomically(
+        self,
+        client: TestClient,
+        db_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A correction winning the interleaving must leave no campaign behind.
+
+        The second connection commits at the exact seam where the old route had
+        already selected profile 1 but had not begun CampaignRepository.create().
+        The repository must acquire BEGIN IMMEDIATE and revalidate authority as
+        one unit with both inserts; otherwise this deterministically binds the
+        now-superseded row.
+        """
+        original_create = CampaignRepository.create
+
+        def supersede_then_create(repository, *args, **kwargs):
+            with db.connect(db_path) as competing:
+                old_json = competing.execute(
+                    "SELECT profile_json FROM tester_execution_profiles WHERE id=1"
+                ).fetchone()[0]
+                corrected_payload = json.loads(old_json)
+                corrected_payload["spread_points"]["value"] = 13.0
+                corrected_json = json.dumps(
+                    corrected_payload, sort_keys=True, separators=(",", ":")
+                )
+                cursor = competing.execute(
+                    "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
+                    (
+                        2,
+                        4,
+                        corrected_json,
+                        hashlib.sha256(corrected_json.encode()).hexdigest(),
+                        "2026-08-16T02:00:00Z",
+                    ),
+                )
+                competing.execute(
+                    "INSERT INTO execution_profile_supersessions VALUES (?,?,?,?,?)",
+                    (
+                        1,
+                        cursor.lastrowid,
+                        "concurrent correction",
+                        "operator",
+                        "2026-08-16T02:00:00Z",
+                    ),
+                )
+            return original_create(repository, *args, **kwargs)
+
+        monkeypatch.setattr(CampaignRepository, "create", supersede_then_create)
+        response = client.post(
+            "/campaigns",
+            json=_body(campaign_id="20260816-raced-profile"),
+        )
+
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            "execution_profile_id must name a stored READY profile"
+        )
+        with db.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaigns WHERE campaign_id=?",
+                ("20260816-raced-profile",),
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaign_execution_profiles"
+            ).fetchone() == (0,)
 
     def test_campaign_and_its_declared_config_are_both_persisted(
         self, client: TestClient, db_path: Path
@@ -757,27 +1027,22 @@ class TestCreatedAtIsServerMinted:
         assert "created_at_utc" not in CampaignCreateRequest.model_fields
 
 
-class TestCreationActivatesTheCampaign:
-    """Creating a campaign makes it the one being researched.
+class TestCreationAndActivationAreSeparate:
 
-    The research MCP server takes its campaign from
-    `config/active-research.json`, and until this existed, creating a
-    campaign and then researching it were two acts with a command in
-    between -- one the operator kept having to remember, on a server
-    whose binding is frozen when its agent session opens.
-
-    Nobody creates a campaign they do not intend to work on.
-    """
-
-    def test_a_campaign_naming_its_instrument_is_activated(
+    def test_creation_does_not_change_binding_until_explicit_activation(
         self, client: TestClient, tmp_path: Path
     ) -> None:
         body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
         created = client.post("/campaigns", json=body).json()
 
-        assert created["activated"] is True
+        assert created["activated"] is False
         assert created["spec"]["symbol"] == "EURUSD"
         assert created["spec"]["timeframe"] == "H1"
+        assert client.get("/research/binding").json()["campaign_id"] is None
+
+        activated = client.post(f"/campaigns/{_CAMPAIGN_ID}/bind")
+        assert activated.status_code == 200
+        assert activated.json()["open_session_cannot_be_updated"] is True
 
         binding = client.get("/research/binding").json()
         assert binding["campaign_id"] == _CAMPAIGN_ID
@@ -798,22 +1063,6 @@ class TestCreationActivatesTheCampaign:
 
         assert created["activated"] is False
         assert client.get("/research/binding").json()["campaign_id"] is None
-
-    def test_a_failure_to_activate_never_fails_the_creation(
-        self, client: TestClient
-    ) -> None:
-        """The campaign row is already committed when activation runs.
-        Refusing the creation because a config file could not be written
-        would be the tail wagging the dog."""
-        body = _body() | {"symbol": "EURUSD", "timeframe": "H1"}
-        with patch(
-            "rtb.research_binding.write_binding", side_effect=OSError("read-only disk")
-        ):
-            response = client.post("/campaigns", json=body)
-
-        assert response.status_code == 201
-        assert response.json()["activated"] is False
-        assert client.get(f"/campaigns/{_CAMPAIGN_ID}").status_code == 200
 
     def test_a_colliding_declaration_is_REFUSED_not_resolved(
         self, client: TestClient

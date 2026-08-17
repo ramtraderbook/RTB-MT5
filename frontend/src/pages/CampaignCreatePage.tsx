@@ -1,8 +1,8 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { createCampaign } from "../api/campaigns";
+import { createCampaign, getExecutionProfiles } from "../api/campaigns";
 import type { ApiResult } from "../api/client";
-import type { CampaignResponse } from "../api/types";
+import type { CampaignResponse, StoredExecutionProfileResponse } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { KeyValueTable } from "../components/KeyValueTable";
 import { CampaignGuidedConfig } from "../components/CampaignGuidedConfig";
@@ -50,6 +50,12 @@ function todayPrefix(): string {
   return `${now.getFullYear()}${month}${day}-`;
 }
 
+function provenanceSummary(provenance: Record<string, unknown>): string {
+  return ["value", "source_kind", "verification", "source_identity"]
+    .map((key) => String(provenance[key]))
+    .join(" | ");
+}
+
 export function CampaignCreatePage() {
   const [campaignId, setCampaignId] = useState(todayPrefix);
   const [trainStart, setTrainStart] = useState("");
@@ -63,7 +69,12 @@ export function CampaignCreatePage() {
   const [spec, setSpec] = useState("{}");
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
-  const [executionProfile, setExecutionProfile] = useState("");
+  const [profiles, setProfiles] = useState<StoredExecutionProfileResponse[]>([]);
+  const [profileLoadState, setProfileLoadState] = useState<"loading" | "loaded" | "failed">(
+    "loading",
+  );
+  const [inspectedProfileId, setInspectedProfileId] = useState("");
+  const [profileId, setProfileId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ApiResult<CampaignResponse> | null>(null);
   const [lastSubmission, setLastSubmission] = useState<{
@@ -74,9 +85,44 @@ export function CampaignCreatePage() {
   const [confirmedPreview, setConfirmedPreview] = useState<string | null>(null);
   const previewIdentity = JSON.stringify({
     campaignId, symbol, timeframe, spec, trainStart, trainEnd, validationStart,
-    validationEnd, oosStart, oosEnd, limits, robustnessConfig, executionProfile,
+    validationEnd, oosStart, oosEnd, limits, robustnessConfig, profileId,
   });
   const pinConfirmed = confirmedPreview === previewIdentity;
+  const selectedProfile = profiles.find((profile) => String(profile.id) === profileId);
+  const inspectedProfile = profiles.find(
+    (profile) => String(profile.id) === inspectedProfileId,
+  );
+  const readyProfiles = profiles.filter((profile) => profile.readiness === "READY");
+  const compatibleReadyProfiles = readyProfiles.filter((profile) =>
+    !symbol.trim() || profile.fields.symbol?.value === symbol.trim()
+  );
+  const allProfilesInconclusive = profiles.length > 0 && readyProfiles.length === 0;
+
+  useEffect(() => {
+    void getExecutionProfiles().then((response) => {
+      if (response.kind !== "ok") {
+        setProfileLoadState("failed");
+        return;
+      }
+      setProfiles(response.data);
+      setProfileLoadState("loaded");
+      const firstReady = response.data.find((profile) => profile.readiness === "READY");
+      const firstInspected = firstReady ?? response.data[0];
+      if (firstInspected) setInspectedProfileId(String(firstInspected.id));
+    });
+  }, []);
+
+  useEffect(() => {
+    const compatible = profiles.filter((profile) =>
+      profile.readiness === "READY" &&
+      (!symbol.trim() || profile.fields.symbol?.value === symbol.trim())
+    );
+    if (!compatible.some((profile) => String(profile.id) === profileId)) {
+      setProfileId(
+        compatible.length > 0 ? String(compatible[0].id) : "",
+      );
+    }
+  }, [profiles, profileId, symbol]);
 
   async function submitCampaign(
     payload: Parameters<typeof createCampaign>[0],
@@ -120,6 +166,12 @@ export function CampaignCreatePage() {
       );
       return;
     }
+    if (selectedProfile?.readiness !== "READY") {
+      setClientValidationError(
+        "Select a READY execution profile compatible with the campaign symbol.",
+      );
+      return;
+    }
 
     // Parsed here rather than sent as raw text because the endpoint takes
     // three JSON OBJECTS, not three strings. The object check on top of
@@ -132,7 +184,6 @@ export function CampaignCreatePage() {
       ["Spec", "spec", spec],
       ["Limits", "limits", limits],
       ["Robustness config", "robustness_config", robustnessConfig],
-      ["Execution profile", "execution_profile", executionProfile],
     ] as const) {
       let parsed: unknown;
       try {
@@ -161,7 +212,7 @@ export function CampaignCreatePage() {
       oos_start_utc: oosStart,
       oos_end_utc: oosEnd,
       robustness_config: parsedFields.robustness_config as Record<string, unknown>,
-      execution_profile: parsedFields.execution_profile as Record<string, unknown>,
+      execution_profile_id: selectedProfile.id,
     };
     setLastSubmission({ payload, robustnessConfig });
     await submitCampaign(payload, robustnessConfig);
@@ -262,22 +313,61 @@ export function CampaignCreatePage() {
               placeholder='All four sections required: {"walk_forward": {...}, "sensitivity": {...}, "monte_carlo": {...}, "optimization": {...}}. Omit a key to take its engine default — sending null is not the same thing.'
             />
           </label>
-          <label>
-            Execution profile (JSON)
-            <textarea
-              required
-              value={executionProfile}
-              onChange={(event) => setExecutionProfile(event.target.value)}
-            />
-          </label>
         </details>
+        <section className="wide">
+          <h3>Stored execution profile</h3>
+          <p>Profiles are captured by doctor. This page only selects immutable stored evidence.</p>
+          {profileLoadState === "loading" && <p role="status">Loading stored profiles...</p>}
+          {profileLoadState === "failed" && <p role="alert">
+            Stored profiles could not be loaded. Check the backend connection, then reload this
+            page. If no professional profile exists yet, run doctor first.
+          </p>}
+          {profileLoadState === "loaded" && profiles.length === 0 &&
+            <p role="alert">No stored profiles. Run doctor, then reload this page.</p>}
+          {allProfilesInconclusive && <div role="alert">
+            <p>No stored profile is READY. Resolve these recorded blockers, run doctor, and reload:</p>
+            <ul>{profiles.flatMap((profile) => profile.blockers.map((blocker) =>
+              <li key={`${profile.id}-${blocker}`}>Profile #{profile.id}: {blocker}</li>))}</ul>
+          </div>}
+          {!allProfilesInconclusive && symbol.trim() && profiles.length > 0 &&
+            compatibleReadyProfiles.length === 0 && <p role="alert">
+              No READY stored profile matches symbol {symbol.trim()}. Inspect the stored symbol
+              evidence below, then select a compatible profile or run doctor for this symbol.
+            </p>}
+          {profiles.length > 0 && <>
+            <label>Inspect stored profile
+              <select value={inspectedProfileId}
+                onChange={(event) => setInspectedProfileId(event.target.value)}>
+                {profiles.map((profile) => <option key={profile.id} value={profile.id}>
+                  #{profile.id} | {profile.readiness} | {profile.profile_sha256.slice(0, 12)}
+                </option>)}
+              </select>
+            </label>
+            <label>Execution profile
+              <select value={profileId} onChange={(event) => setProfileId(event.target.value)}>
+                {compatibleReadyProfiles.length === 0 &&
+                  <option value="">No compatible READY profile</option>}
+                {compatibleReadyProfiles.map((profile) => <option key={profile.id} value={profile.id}>
+                  #{profile.id} | {String(profile.fields.symbol?.value)} |
+                  {profile.profile_sha256.slice(0, 12)}
+                </option>)}
+              </select>
+            </label>
+          </>}
+          {inspectedProfile && <>
+            {inspectedProfile.blockers.map((blocker) =>
+              <p role="alert" key={blocker}>{blocker}</p>)}
+            <dl>{Object.entries(inspectedProfile.fields).map(([name, provenance]) =>
+              <div key={name}><dt>{name}</dt><dd>{provenanceSummary(provenance)}</dd></div>)}</dl>
+          </>}
+        </section>
         <section className="wide">
           <h3>Immutable preview</h3>
           <p>OOS is reserved history, never future data. These limits, axes, perturbations, and
             windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>
           <pre>{JSON.stringify({ campaignId, symbol, timeframe, spec, trainStart, trainEnd,
             validationStart, validationEnd, oosStart, oosEnd, limits, robustnessConfig,
-            executionProfile }, null, 2)}</pre>
+            executionProfileId: profileId }, null, 2)}</pre>
           <label>
             <input type="checkbox" checked={pinConfirmed}
               onChange={(event) => setConfirmedPreview(
@@ -301,18 +391,11 @@ export function CampaignCreatePage() {
               {result.data.campaign_id}
             </Link>
           </p>
-          {result.data.activated === true ? (
-            <p role="status">
-              This campaign is prepared for the next MCP start. Reopen the agent session before
-              working: an MCP session that is already open remains bound to its previous campaign.
-            </p>
-          ) : (
-            <p role="status">
-              The campaign was created, but its research binding was not activated. Use “Work on
-              this campaign” from its detail page, then reopen the agent session. The current MCP
-              session has not changed.
-            </p>
-          )}
+          <p role="status">
+            The campaign was created, but its research binding was not activated. Use "Work on
+            this campaign" from its
+            detail page, then reopen the agent session; an open MCP session never changes binding.
+          </p>
           <KeyValueTable data={result.data} />
         </section>
       )}

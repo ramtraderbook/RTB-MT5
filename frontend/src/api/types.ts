@@ -405,7 +405,14 @@ export interface CampaignCreateRequest {
   oos_start_utc: string;
   oos_end_utc: string;
   robustness_config: Record<string, unknown>;
-  execution_profile: Record<string, unknown>;
+  execution_profile_id: number;
+}
+
+export interface StoredExecutionProfileResponse {
+  id: number; schema_version: number; model: number;
+  profile_sha256: string; recorded_at_utc: string;
+  readiness: "READY" | "INCONCLUSIVE";
+  blockers: string[]; fields: Record<string, Record<string, unknown>>;
 }
 
 export interface CampaignCreationField {

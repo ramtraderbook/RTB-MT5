@@ -72,6 +72,7 @@ from rtb.storage.campaigns import (
     OOSResult,
     OptimizationResultRecord,
     SensitivityResultRecord,
+    StoredExecutionProfileProjection,
     WalkForwardResultRecord,
 )
 from rtb.walkforward.config import WalkForwardConfig
@@ -163,6 +164,30 @@ class TesterExecutionProfileRequest(BaseModel):
             profile_json=profile_json,
             profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
         )
+class StoredExecutionProfileResponse(BaseModel):
+    id: int
+    schema_version: int
+    model: int
+    profile_sha256: str
+    recorded_at_utc: str
+    readiness: Literal["READY", "INCONCLUSIVE"]
+    blockers: tuple[str, ...]
+    fields: dict[str, Any]
+
+    @classmethod
+    def from_projection(
+        cls, profile: StoredExecutionProfileProjection
+    ) -> StoredExecutionProfileResponse:
+        return cls(
+            id=profile.record.id,
+            schema_version=profile.record.schema_version,
+            model=profile.record.model,
+            profile_sha256=profile.record.profile_sha256,
+            recorded_at_utc=profile.record.recorded_at_utc,
+            readiness=profile.readiness,
+            blockers=profile.blockers,
+            fields=profile.fields,
+        )
 __all__ = [
     "ApprovedPackageResponse",
     "AuditResultResponse",
@@ -182,6 +207,7 @@ __all__ = [
     "RobustnessConfigRequest",
     "SensitivityConfigRequest",
     "SensitivityResultResponse",
+    "StoredExecutionProfileResponse",
     "WalkForwardConfigRequest",
     "WalkForwardResultResponse",
 ]
@@ -1111,7 +1137,7 @@ class CampaignCreateRequest(BaseModel):
     """Request body for `POST /campaigns` (change
     `campaign-config-bound-at-creation`).
 
-    `robustness_config` and `execution_profile` are REQUIRED -- the endpoint
+    `robustness_config` and `execution_profile_id` are REQUIRED -- the endpoint
     binds both professional authorities atomically. The whole point is
     that the production creation path always makes the campaign's
     write-once robustness binding an EXPLICIT declaration, instead of an
@@ -1174,7 +1200,7 @@ class CampaignCreateRequest(BaseModel):
     oos_start_utc: StrictStr
     oos_end_utc: StrictStr
     robustness_config: RobustnessConfigRequest
-    execution_profile: TesterExecutionProfileRequest
+    execution_profile_id: StrictInt
 
     @field_validator("campaign_id")
     @classmethod

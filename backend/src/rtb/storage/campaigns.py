@@ -61,6 +61,7 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from typing import Literal
 
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
@@ -85,6 +86,7 @@ __all__ = [
     "CandidateRepository",
     "ExecutionProfileRecord",
     "ExecutionProfileRepository",
+    "StoredExecutionProfileProjection",
     "MonteCarloResultRecord",
     "MonteCarloResultRepository",
     "MonteCarloVisualizationArtifactRecord",
@@ -522,6 +524,16 @@ class ExecutionProfileRecord:
     profile_sha256: str
     recorded_at_utc: str
 
+
+@dataclass(frozen=True, slots=True)
+class StoredExecutionProfileProjection:
+    """Read-only profile picker data; malformed history never gains authority."""
+
+    record: ExecutionProfileRecord
+    fields: dict[str, object]
+    readiness: Literal["READY", "INCONCLUSIVE"]
+    blockers: tuple[str, ...]
+
 @dataclass(frozen=True, slots=True)
 class CampaignExecutionProfileProjection:
     """Truthful compatibility view; absent legacy evidence stays absent."""
@@ -925,6 +937,8 @@ class CampaignRepository:
         state: str = "ACTIVE",
         robustness_config: CampaignRobustnessConfigInput | None = None,
         execution_profile: CampaignExecutionProfileInput | None = None,
+        selectable_execution_profile_id: int | None = None,
+        execution_profile_symbol: str | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -996,7 +1010,28 @@ class CampaignRepository:
         )
         limits_json = json.dumps(dict(limits), sort_keys=True)
 
+        if execution_profile is not None and selectable_execution_profile_id is not None:
+            raise ValueError(
+                "execution_profile and selectable_execution_profile_id are mutually exclusive"
+            )
+
         with transaction(self._conn):
+            # Resolve authority only after BEGIN IMMEDIATE owns SQLite's write
+            # lock.  A profile correction is itself a write, so it cannot commit
+            # between this selectability check and the campaign/binding inserts.
+            # Conversely, a correction that committed first is observed here and
+            # refuses before any campaign mutation.
+            selected_profile = None
+            if selectable_execution_profile_id is not None:
+                selected_profile = ExecutionProfileRepository(self._conn).get_selectable(
+                    selectable_execution_profile_id
+                )
+                if execution_profile_symbol is not None:
+                    stored_symbol = json.loads(selected_profile.profile_json)["symbol"]["value"]
+                    if execution_profile_symbol != stored_symbol:
+                        raise ValueError(
+                            "stored profile symbol does not match the campaign"
+                        )
             cursor = self._conn.execute(
                 "INSERT INTO campaigns "
                 "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
@@ -1051,6 +1086,15 @@ class CampaignRepository:
                     cursor.lastrowid,
                     profile=execution_profile,
                     recorded_at_utc=created_at_utc,
+                )
+            elif selected_profile is not None:
+                # Bind the exact stored row that was checked above.  Going back
+                # through hash-based put_once would make identity implicit and is
+                # unnecessary for a profile that must already exist.
+                self._conn.execute(
+                    "INSERT INTO campaign_execution_profiles "
+                    "(campaign_id, profile_id, recorded_at_utc) VALUES (?, ?, ?)",
+                    (cursor.lastrowid, selected_profile.id, created_at_utc),
                 )
         return self._get_by_row_id(cursor.lastrowid)
 
@@ -2430,6 +2474,82 @@ class ExecutionProfileRepository:
             return None
         record = ExecutionProfileRecord(*row)
         return record if _valid_v2_profile_record(record) else None
+
+    def get_selectable(self, profile_id: int) -> ExecutionProfileRecord:
+        """Return one current READY profile or fail before campaign creation.
+
+        Stored schema-v1 rows remain readable history, but never carry authority for
+        a new campaign.  A schema-v2 row also loses future authority as soon as it is
+        named as the old side of an immutable supersession; existing campaign
+        bindings continue to project their original profile unchanged.
+        """
+        record = self._get_profile_by_id(profile_id)
+        if record.schema_version != 2 or not _valid_v2_profile_record(record):
+            raise ValueError(
+                f"tester execution profile row {profile_id!r} is not a stored READY "
+                "schema-v2 Model-4 provenance-valid profile"
+            )
+        replacements = self._superseding_profile_ids(profile_id)
+        if replacements:
+            raise ValueError(
+                f"tester execution profile row {profile_id!r} was superseded by "
+                f"profile(s) {replacements!r}"
+            )
+        return record
+
+    def list_stored(self) -> tuple[StoredExecutionProfileProjection, ...]:
+        rows = self._conn.execute(
+            f"SELECT {', '.join(_EXECUTION_PROFILE_COLUMNS)} "
+            "FROM tester_execution_profiles ORDER BY id DESC"
+        ).fetchall()
+        supersessions: dict[int, list[int]] = {}
+        for old_profile_id, new_profile_id in self._conn.execute(
+            "SELECT old_profile_id, new_profile_id FROM execution_profile_supersessions "
+            "ORDER BY old_profile_id, new_profile_id"
+        ).fetchall():
+            supersessions.setdefault(old_profile_id, []).append(new_profile_id)
+        projections = []
+        for row in rows:
+            record = ExecutionProfileRecord(*row)
+            replacements = tuple(supersessions.get(record.id, []))
+            valid = (
+                record.schema_version == 2
+                and _valid_v2_profile_record(record)
+                and not replacements
+            )
+            if replacements:
+                replacement_text = ", ".join(str(item) for item in replacements)
+                blockers = (
+                    f"Profile was superseded by profile {replacement_text}; select the "
+                    "corrected profile for new campaigns.",
+                )
+            elif valid:
+                blockers = ()
+            else:
+                blockers = (
+                    "Profile is legacy or malformed; run doctor to capture a complete "
+                    "Model-4 profile.",
+                )
+            try:
+                decoded = json.loads(record.profile_json)
+                fields = decoded if isinstance(decoded, dict) else {}
+            except (TypeError, json.JSONDecodeError):
+                fields = {}
+            projections.append(StoredExecutionProfileProjection(
+                record=record,
+                fields=fields,
+                readiness="READY" if valid else "INCONCLUSIVE",
+                blockers=blockers,
+            ))
+        return tuple(projections)
+
+    def _superseding_profile_ids(self, profile_id: int) -> tuple[int, ...]:
+        rows = self._conn.execute(
+            "SELECT new_profile_id FROM execution_profile_supersessions "
+            "WHERE old_profile_id = ? ORDER BY new_profile_id",
+            (profile_id,),
+        ).fetchall()
+        return tuple(row[0] for row in rows)
 
     def project_for_campaign(self, campaign_id: int) -> CampaignExecutionProfileProjection:
         row = self._conn.execute(

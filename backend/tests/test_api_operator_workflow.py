@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from threading import Event
@@ -17,7 +18,12 @@ from rtb.api.deps import ApiSettings
 from rtb.owned_process import OwnedProcessMetadata
 from rtb.process_inventory import ProcessInfo
 from rtb.storage import db
-from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+from rtb.storage.campaigns import (
+    CampaignExecutionProfileInput,
+    CampaignRepository,
+    CandidateRepository,
+    ExecutionProfileRepository,
+)
 from rtb.storage.operator_jobs import OperatorJobRepository
 from tests.test_storage_lists import _setup_approved_package
 
@@ -54,7 +60,9 @@ _EXECUTION_PROFILE = {
 }
 
 
-def _campaign_body(campaign_id: str) -> dict[str, object]:
+def _campaign_body(
+    campaign_id: str, *, execution_profile_id: int = 1
+) -> dict[str, object]:
     return {
         "campaign_id": campaign_id,
         "spec": {"symbol": "EURUSD", "timeframe": "H1"},
@@ -69,8 +77,45 @@ def _campaign_body(campaign_id: str) -> dict[str, object]:
             key: _PROFILE[key]
             for key in ("walk_forward", "sensitivity", "monte_carlo", "optimization")
         },
-        "execution_profile": _EXECUTION_PROFILE,
+        "execution_profile_id": execution_profile_id,
     }
+
+
+def _seed_ready_execution_profile(database: Path) -> int:
+    declared = {
+        "model",
+        "deposit",
+        "tester_agent",
+        "commission_per_lot",
+        "slippage_points",
+        "sessions",
+        "timezone",
+        "dataset_snapshot_json",
+        "dataset_sha256",
+    }
+    captured_at = "2026-08-16T00:00:00Z"
+    payload = {
+        name: {
+            "value": value,
+            "source_kind": "declared" if name in declared else "observed",
+            "source_identity": "operator" if name in declared else "research_01",
+            "captured_at": captured_at,
+            "verification": "verified",
+        }
+        for name, value in _EXECUTION_PROFILE.items()
+    }
+    profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    with db.connect(database) as conn:
+        record = ExecutionProfileRepository(conn).put_once(
+            profile=CampaignExecutionProfileInput(
+                schema_version=2,
+                model=4,
+                profile_json=profile_json,
+                profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
+            ),
+            recorded_at_utc=captured_at,
+        )
+    return record.id
 
 
 def _setup(
@@ -78,6 +123,7 @@ def _setup(
 ) -> tuple[TestClient, Path, ApiSettings]:
     database = tmp_path / "rtb.db"
     db.connect(database).close()
+    execution_profile_id = _seed_ready_execution_profile(database)
     config = tmp_path / "config"
     config.mkdir()
     terminal = tmp_path / "MT5" / "Research-01" / "terminal64.exe"
@@ -118,7 +164,12 @@ def _setup(
         pipeline_profile_root="." if relative_settings else tmp_path,
     )
     client = TestClient(create_app(settings), base_url="http://127.0.0.1")
-    response = client.post("/campaigns", json=_campaign_body("20260813-flow-one"))
+    response = client.post(
+        "/campaigns",
+        json=_campaign_body(
+            "20260813-flow-one", execution_profile_id=execution_profile_id
+        ),
+    )
     assert response.status_code == 201, response.text
     conn = db.connect(database)
     try:

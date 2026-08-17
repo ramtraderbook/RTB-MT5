@@ -13,6 +13,7 @@ import type {
   CampaignResponse,
   CandidateResponse,
   DesignDossierResponse,
+  StoredExecutionProfileResponse,
 } from "./types";
 
 const isCreationSchema = (value: unknown): value is CampaignCreationSchema => {
@@ -33,6 +34,17 @@ const isCreationSchema = (value: unknown): value is CampaignCreationSchema => {
 export function getCampaignCreationSchema(): Promise<ApiResult<CampaignCreationSchema>> {
   return apiFetch("/campaigns/creation-schema", undefined, isCreationSchema);
 }
+
+const isStoredProfile = (value: unknown): value is StoredExecutionProfileResponse => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const profile = value as Record<string, unknown>;
+  return Number.isInteger(profile.id) && typeof profile.profile_sha256 === "string" &&
+    (profile.readiness === "READY" || profile.readiness === "INCONCLUSIVE") && Array.isArray(profile.blockers) &&
+    profile.blockers.every((item) => typeof item === "string") && profile.fields !== null && typeof profile.fields === "object" && !Array.isArray(profile.fields);
+};
+
+export const getExecutionProfiles = (): Promise<ApiResult<StoredExecutionProfileResponse[]>> =>
+  apiFetch("/execution-profiles", undefined, isArrayOf(isStoredProfile));
 
 /** Invokes `POST /campaigns` — the ONE writer this module has, and the
  * only way a campaign's write-once robustness config is bound from a

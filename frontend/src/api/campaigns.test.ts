@@ -20,7 +20,7 @@ function createRequest(
     oos_start_utc: "2026-03-01T00:00:00Z",
     oos_end_utc: "2026-04-01T00:00:00Z",
     robustness_config: { walk_forward: {}, sensitivity: {}, monte_carlo: {}, optimization: {} },
-    execution_profile: {},
+    execution_profile_id: 7,
     ...overrides,
   };
 }
