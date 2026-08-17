@@ -254,6 +254,11 @@ OWN_TERMINAL_WAIT_BOUND_SECONDS: float = 30.0
 # swallowed into an empty (falsely "nothing running") result.
 PROCESS_ENUMERATION_TIMEOUT_SECONDS: float = 15.0
 
+# The professional evidence authority belongs only to the orchestrating
+# process. MT5 and MetaEditor need the rest of the inherited environment,
+# but must never receive the key that can authenticate persisted evidence.
+_PROFESSIONAL_EVIDENCE_KEY_ENV = "RTB_PROFESSIONAL_EVIDENCE_KEY"
+
 # A plain Windows executable filename: letters/digits/space/`.`/`_`/`-`
 # only, ending in a file-extension segment — no path separators, no
 # quotes, no `$`, no backtick, no other PowerShell metacharacter
@@ -347,6 +352,17 @@ def _coerce_text(value: object) -> str:
     if isinstance(value, str):
         return value
     return value.decode(errors="replace")
+
+
+def _sanitized_child_environment() -> dict[str, str]:
+    """Copy the environment without the professional evidence authority.
+
+    The comparison is case-insensitive because Windows environment variable
+    names are case-insensitive. A fresh mapping preserves every unrelated
+    MT5/runtime variable without mutating the parent environment.
+    """
+    authority_name = _PROFESSIONAL_EVIDENCE_KEY_ENV.casefold()
+    return {key: value for key, value in os.environ.items() if key.casefold() != authority_name}
 
 
 def kill_tree(pid: int) -> None:
@@ -469,6 +485,7 @@ class SubprocessRunner:
             process = subprocess.Popen(  # noqa: S603 — the guarded choke point itself
                 command_list,
                 cwd=cwd,
+                env=_sanitized_child_environment(),
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 text=True,
@@ -1461,6 +1478,7 @@ def owned_terminal_process(
             process = subprocess.Popen(  # noqa: S603 - guarded exact approved path
                 [real_executable, "/portable"],
                 cwd=str(Path(real_executable).parent),
+                env=_sanitized_child_environment(),
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
             )

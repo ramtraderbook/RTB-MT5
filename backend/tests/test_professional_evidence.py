@@ -1,9 +1,13 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import json
 import math
+import os
 import sqlite3
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
 import pytest
@@ -14,21 +18,30 @@ from rtb.campaign.professional_gates import (
     evaluate_oos_promotion,
     validate_trial_search,
 )
-from rtb.storage.db import connect
-from rtb.storage.evidence import OptimizationTrialRepository, OptimizationTrialWrite
+from rtb.storage.db import connect, transaction
+from rtb.storage.evidence import (
+    OptimizationTrialRepository,
+    OptimizationTrialWrite,
+    ProfessionalAttemptRepository,
+)
 from rtb.storage.schema import apply_migrations
 from rtb.tester import backtest as tester_backtest
 from rtb.tester.errors import BacktestError
 from rtb.tester.profile import TesterExecutionProfile as ExecutionProfile
 from rtb.tester.receipt import (
     DatasetAttestation,
+    EffectiveRunInputs,
     EffectiveTesterConfiguration,
     InconclusiveTesterReceiptError,
+    PostRunEvidence,
+    ReservationIdentity,
 )
 from rtb.tester.receipt import (
     TesterExecutionReceipt as ExecutionReceipt,
 )
 from rtb.tester.tickdata import TickDatasetSnapshot
+
+os.environ["RTB_PROFESSIONAL_EVIDENCE_KEY"] = "ab" * 32
 
 
 def _profile() -> ExecutionProfile:
@@ -49,7 +62,33 @@ def _profile() -> ExecutionProfile:
     )
 
 
-def _receipt(*, digest: str | None = None, model: int = 4) -> ExecutionReceipt:
+_DEFAULT_RESERVATION = ReservationIdentity(
+    candidate_id="cand-1", code_sha256="b" * 64,
+    requested_profile_sha256=_profile().canonical_sha256(),
+    terminal_id="research_01", terminal_build=6000,
+    dataset_sha256=_profile().dataset_sha256, model=4,
+    requested_period="H1", requested_parameters_json='{"period":20}',
+    requested_window_from_utc="2025-01-01T00:00:00Z",
+    requested_window_to_utc="2025-02-01T00:00:00Z",
+)
+
+
+_DEFAULT_POST_RUN_EVIDENCE = PostRunEvidence(
+    reservation_sha256=_DEFAULT_RESERVATION.canonical_sha256(),
+    terminal_id="research_01", terminal_build=6000,
+    dataset_sha256=_profile().dataset_sha256, model=4,
+    actual_period="H1", effective_parameters_json='{"period":20}',
+    actual_window_from_utc="2025-01-01T00:00:00Z",
+    actual_window_to_utc="2025-02-01T00:00:00Z",
+    report_sha256="a" * 64,
+)
+
+
+def _receipt(
+    *, digest: str | None = None, model: int = 4,
+    reservation_identity: ReservationIdentity | None = _DEFAULT_RESERVATION,
+    post_run_evidence: PostRunEvidence | None = _DEFAULT_POST_RUN_EVIDENCE,
+) -> ExecutionReceipt:
     profile = _profile()
     actual = digest or profile.dataset_sha256
     return ExecutionReceipt.create(
@@ -62,7 +101,9 @@ def _receipt(*, digest: str | None = None, model: int = 4) -> ExecutionReceipt:
             post_run_sha256=actual,
         ),
         report_sha256="a" * 64,
-        recorded_at_utc="2026-08-14T00:00:00Z",
+        recorded_at_utc="2026-08-14T00:00:02Z",
+        reservation_identity=reservation_identity,
+        post_run_evidence=post_run_evidence,
     )
 
 
@@ -142,6 +183,8 @@ def test_attested_backtest_samples_effective_configuration_after_tester(
     order: list[str] = []
     report = tmp_path / "report.htm"
     report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
     monkeypatch.setattr(
         tester_backtest,
         "run_backtest",
@@ -150,7 +193,7 @@ def test_attested_backtest_samples_effective_configuration_after_tester(
     snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
     tester_backtest.run_attested_backtest(
         object(),
-        "candidate.ex5",
+        ex5,
         profile=_profile(),
         period="H1",
         from_date=date(2026, 1, 1),
@@ -158,8 +201,134 @@ def test_attested_backtest_samples_effective_configuration_after_tester(
         dataset_probe=lambda stage: order.append(stage) or snapshot,
         effective_probe=lambda: order.append("effective")
         or EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: order.append("inputs")
+        or EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        attempt_repository=_attempt_repository(),
+        candidate_db_id=1,
+        stage="optimization",
+        ordinal=1,
+        reservation_identity=_reservation_for(ex5),
     )
-    assert order == ["pre", "tester", "effective", "consumed", "post"]
+    assert order == ["pre", "tester", "effective", "inputs", "consumed", "post"]
+
+
+def _reservation_for(ex5_path, *, inputs_json: str = "{}") -> ReservationIdentity:
+    return ReservationIdentity(
+        candidate_id="cand-1",
+        code_sha256=tester_backtest.hash_report(str(ex5_path)),
+        requested_profile_sha256=_profile().canonical_sha256(),
+        terminal_id="research_01",
+        terminal_build=6000,
+        dataset_sha256=_profile().dataset_sha256,
+        model=4,
+        requested_period="H1",
+        requested_parameters_json=inputs_json,
+        requested_window_from_utc="2026-01-01T00:00:00Z",
+        requested_window_to_utc="2026-01-02T00:00:00Z",
+    )
+
+
+def _attempt_repository() -> ProfessionalAttemptRepository:
+    conn = connect(":memory:")
+    conn.execute(
+        "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (1,'c-1','{}','{\"max_candidates\":10}',"
+        "'2024-01-01','2024-02-01','2024-02-01','2024-03-01',"
+        "'2024-03-01','2024-04-01','ACTIVE','now')"
+    )
+    conn.execute(
+        "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')"
+    )
+    return ProfessionalAttemptRepository(conn)
+
+
+def _file_attempt_repository(db_path) -> ProfessionalAttemptRepository:
+    conn = connect(db_path)
+    conn.execute(
+        "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (1,'c-1','{}','{\"max_candidates\":10}',"
+        "'2024-01-01','2024-02-01','2024-02-01','2024-03-01',"
+        "'2024-03-01','2024-04-01','ACTIVE','now')"
+    )
+    conn.execute(
+        "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')"
+    )
+    return ProfessionalAttemptRepository(conn)
+
+
+def _claimed_attempt(repository: ProfessionalAttemptRepository) -> tuple[str, str]:
+    attempt = repository.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=_DEFAULT_RESERVATION, dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    claim_token = "c" * 64
+    repository.claim_execution_durable(
+        attempt.attempt_id, claim_token=claim_token,
+        claimed_at_utc="2026-08-14T00:00:01Z",
+    )
+    return attempt.attempt_id, claim_token
+
+
+@pytest.mark.parametrize(
+    ("outcome_json", "committed_at_utc"),
+    [
+        ('{"status":"running"}', "2026-08-14T00:00:03Z"),
+        ('{"status":"completed"}', "2026-08-14T00:00:00Z"),
+    ],
+)
+def test_pass_commit_rejects_invalid_lifecycle_before_mutation(
+    outcome_json: str, committed_at_utc: str,
+) -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    before = repository.get(attempt_id)
+
+    with pytest.raises(ValueError, match="evidence validation"):
+        repository.commit(
+            attempt_id, outcome_json=outcome_json, verdict="PASS", receipt=_receipt(),
+            committed_at_utc=committed_at_utc, execution_claim_token=claim_token,
+        )
+
+    assert repository.get(attempt_id) == before
+
+
+def test_commit_rejects_noncanonical_outcome_before_mutation() -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    before = repository.get(attempt_id)
+
+    for _ in range(2):
+        with pytest.raises(ValueError, match="canonical"):
+            repository.commit(
+                attempt_id, outcome_json='{ "status": "completed" }', verdict="PASS",
+                receipt=_receipt(), committed_at_utc="2026-08-14T00:00:03Z",
+                execution_claim_token=claim_token,
+            )
+        assert repository.get(attempt_id) == before
+
+
+def test_honest_pass_commit_replays_idempotently() -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    arguments = {
+        "outcome_json": '{"status":"completed"}', "verdict": "PASS",
+        "receipt": _receipt(), "committed_at_utc": "2026-08-14T00:00:03Z",
+        "execution_claim_token": claim_token,
+    }
+
+    committed = repository.commit(attempt_id, **arguments)
+    replayed = repository.commit(attempt_id, **arguments)
+
+    assert replayed == committed
+    assert repository.ledger(candidate_id=1, stage="optimization").attempts == (committed,)
 
 
 def test_attested_backtest_refuses_post_run_effective_drift(
@@ -167,6 +336,8 @@ def test_attested_backtest_refuses_post_run_effective_drift(
 ) -> None:
     report = tmp_path / "report.htm"
     report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
     launched: list[bool] = []
     monkeypatch.setattr(
         tester_backtest,
@@ -180,15 +351,480 @@ def test_attested_backtest_refuses_post_run_effective_drift(
     with pytest.raises(InconclusiveTesterReceiptError, match="effective tester model"):
         tester_backtest.run_attested_backtest(
             object(),
-            "candidate.ex5",
+            ex5,
             profile=_profile(),
             period="H1",
             from_date=date(2026, 1, 1),
             to_date=date(2026, 1, 2),
             dataset_probe=lambda _stage: snapshot,
             effective_probe=lambda: drifted,
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            attempt_repository=_attempt_repository(),
+            candidate_db_id=1,
+            stage="optimization",
+            ordinal=1,
+            reservation_identity=_reservation_for(ex5),
         )
     assert launched == [True]
+
+
+def test_attested_backtest_refuses_requested_inputs_without_post_run_observation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    monkeypatch.setattr(tester_backtest, "run_backtest", lambda *args, **kwargs: report)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    with pytest.raises(BacktestError, match="parameters mismatch"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", '{"period":19}',
+                "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z",
+            ),
+            attempt_repository=_attempt_repository(), candidate_db_id=1,
+            stage="optimization", ordinal=1,
+            reservation_identity=_reservation_for(ex5, inputs_json='{"period":20}'),
+            inputs={"period": 20},
+        )
+
+
+def test_attested_backtest_refuses_observed_window_drift(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    monkeypatch.setattr(tester_backtest, "run_backtest", lambda *args, **kwargs: report)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    with pytest.raises(BacktestError, match="window mismatch"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-03T00:00:00Z"
+            ),
+            attempt_repository=_attempt_repository(), candidate_db_id=1,
+            stage="optimization", ordinal=1,
+            reservation_identity=_reservation_for(ex5),
+        )
+
+
+def test_professional_backtest_reserves_exact_identity_before_tester_spawn(tmp_path) -> None:
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    repository = _attempt_repository()
+    reservation = _reservation_for(ex5)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    observed: list[str] = []
+
+    def fake_tester(*args, **kwargs):
+        ledger = repository.ledger(candidate_id=1, stage="optimization")
+        assert len(ledger.attempts) == 1
+        assert ledger.attempts[0].state == "DISPATCHED"
+        assert ledger.attempts[0].identity_json == reservation.canonical_json()
+        observed.append("spawn")
+        return report
+
+    result = tester_backtest.run_attested_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=lambda _stage: snapshot,
+        effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        attempt_repository=repository, candidate_db_id=1,
+        stage="optimization", ordinal=1, reservation_identity=reservation,
+        tester_runner=fake_tester,
+    )
+
+    attempt = repository.ledger(candidate_id=1, stage="optimization").attempts[0]
+    assert observed == ["spawn"]
+    assert attempt.state == "COMMITTED"
+    assert attempt.verdict == "PASS"
+    assert result.receipt.reservation_identity is reservation
+
+
+def test_professional_backtest_reservation_is_visible_to_second_connection_at_boundary(
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "professional.sqlite3"
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    repository = _file_attempt_repository(db_path)
+    reservation = _reservation_for(ex5)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    observed: list[tuple[object, ...]] = []
+
+    def fake_tester(*args, **kwargs):
+        observer = connect(db_path)
+        try:
+            row = observer.execute(
+                "SELECT candidate_id,stage,ordinal,state,identity_json "
+                "FROM professional_stage_attempts"
+            ).fetchone()
+            assert row is not None
+            observed.append(tuple(row))
+        finally:
+            observer.close()
+        return report
+
+    tester_backtest.run_attested_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=lambda _stage: snapshot,
+        effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        attempt_repository=repository, candidate_db_id=1,
+        stage="optimization", ordinal=1, reservation_identity=reservation,
+        tester_runner=fake_tester,
+    )
+
+    assert observed == [
+        (1, "optimization", 1, "DISPATCHED", reservation.canonical_json())
+    ]
+
+
+def test_concurrent_replay_cannot_cross_professional_tester_boundary(tmp_path) -> None:
+    db_path = tmp_path / "professional.sqlite3"
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    seeding_repository = _file_attempt_repository(db_path)
+    seeding_repository._conn.close()
+    reservation = _reservation_for(ex5)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    invocations: list[str] = []
+    invocation_lock = threading.Lock()
+
+    def fake_tester(*args, **kwargs):
+        with invocation_lock:
+            invocations.append(threading.current_thread().name)
+            invocation_number = len(invocations)
+        if invocation_number == 1:
+            first_entered.set()
+            assert release_first.wait(timeout=5)
+        return report
+
+    def run_once():
+        conn = connect(db_path)
+        try:
+            return tester_backtest.run_attested_backtest(
+                object(), ex5, profile=_profile(), period="H1",
+                from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+                dataset_probe=lambda _stage: snapshot,
+                effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+                effective_inputs_probe=lambda: EffectiveRunInputs(
+                    "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+                ),
+                attempt_repository=ProfessionalAttemptRepository(conn), candidate_db_id=1,
+                stage="optimization", ordinal=1, reservation_identity=reservation,
+                tester_runner=fake_tester,
+            )
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="caller") as pool:
+        winner = pool.submit(run_once)
+        assert first_entered.wait(timeout=5)
+        replay = pool.submit(run_once)
+        try:
+            with pytest.raises(BacktestError, match="execution claim"):
+                replay.result(timeout=5)
+        finally:
+            release_first.set()
+        winner.result(timeout=5)
+
+    observer = connect(db_path)
+    try:
+        attempt = ProfessionalAttemptRepository(observer).ledger(
+            candidate_id=1, stage="optimization"
+        ).attempts[0]
+        assert len(invocations) == 1
+        assert attempt.state == "COMMITTED"
+        assert attempt.verdict == "PASS"
+    finally:
+        observer.close()
+
+
+def test_durable_reservation_refuses_outer_transaction_without_mutation_or_spawn(
+    tmp_path,
+) -> None:
+    db_path = tmp_path / "professional.sqlite3"
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    repository = _file_attempt_repository(db_path)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    launched: list[bool] = []
+
+    with transaction(repository._conn):
+        with pytest.raises(RuntimeError, match="requires no active transaction"):
+            tester_backtest.run_attested_backtest(
+                object(), ex5, profile=_profile(), period="H1",
+                from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+                dataset_probe=lambda _stage: snapshot,
+                effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+                effective_inputs_probe=lambda: EffectiveRunInputs(
+                    "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+                ),
+                attempt_repository=repository, candidate_db_id=1,
+                stage="optimization", ordinal=1,
+                reservation_identity=_reservation_for(ex5),
+                tester_runner=lambda *args, **kwargs: launched.append(True),
+            )
+        assert repository.ledger(candidate_id=1, stage="optimization").attempts == ()
+
+    observer = connect(db_path)
+    try:
+        assert ProfessionalAttemptRepository(observer).ledger(
+            candidate_id=1, stage="optimization"
+        ).attempts == ()
+    finally:
+        observer.close()
+    assert launched == []
+
+
+def test_durable_reservation_survives_later_outer_transaction_rollback(tmp_path) -> None:
+    db_path = tmp_path / "professional.sqlite3"
+    repository = _file_attempt_repository(db_path)
+    reservation = _DEFAULT_RESERVATION
+    attempt = repository.reserve_durable(
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=reservation,
+        dispatched_at_utc="2026-08-17T00:00:00Z",
+    )
+
+    with pytest.raises(RuntimeError, match="rollback outer caller"):
+        with transaction(repository._conn):
+            repository._conn.execute(
+                "UPDATE candidates SET params_json='{\"temporary\":true}' WHERE id=1"
+            )
+            raise RuntimeError("rollback outer caller")
+
+    observer = connect(db_path)
+    try:
+        visible = ProfessionalAttemptRepository(observer).get(attempt.attempt_id)
+        assert visible is not None
+        assert visible.state == "DISPATCHED"
+        assert visible.identity_json == reservation.canonical_json()
+    finally:
+        observer.close()
+
+
+def test_professional_backtest_commits_charged_inconclusive_when_tester_crashes(
+    tmp_path,
+) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    repository = _attempt_repository()
+    reservation = _reservation_for(ex5)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+
+    def crashing_tester(*args, **kwargs):
+        assert repository.ledger(
+            candidate_id=1, stage="optimization"
+        ).attempts[0].state == "DISPATCHED"
+        raise RuntimeError("simulated tester crash")
+
+    with pytest.raises(RuntimeError, match="simulated tester crash"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            attempt_repository=repository, candidate_db_id=1,
+            stage="optimization", ordinal=1, reservation_identity=reservation,
+            tester_runner=crashing_tester,
+        )
+
+    attempt = repository.ledger(candidate_id=1, stage="optimization").attempts[0]
+    assert attempt.state == "COMMITTED"
+    assert attempt.verdict == "INCONCLUSIVE"
+    assert "simulated tester crash" in (attempt.outcome_json or "")
+
+
+def test_professional_backtest_refuses_mismatched_reservation_without_spawn(tmp_path) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    repository = _attempt_repository()
+    reservation = dataclasses.replace(_reservation_for(ex5), requested_period="M5")
+    launched: list[bool] = []
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+
+    with pytest.raises(BacktestError, match="does not match"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            attempt_repository=repository, candidate_db_id=1,
+            stage="optimization", ordinal=1, reservation_identity=reservation,
+            tester_runner=lambda *args, **kwargs: launched.append(True),
+        )
+    assert launched == []
+    assert repository.ledger(candidate_id=1, stage="optimization").attempts == ()
+
+
+def test_professional_backtest_refuses_known_dataset_drift_before_reserve_or_spawn(
+    tmp_path,
+) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"attested")
+    repository = _attempt_repository()
+    drifted = TickDatasetSnapshot(snapshot_version=1, symbol="gbpusd", entries=())
+    launched: list[bool] = []
+
+    with pytest.raises(BacktestError, match="pre-run dataset.*profile"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: drifted,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            attempt_repository=repository, candidate_db_id=1,
+            stage="oos", ordinal=1, reservation_identity=_reservation_for(ex5),
+            tester_runner=lambda *args, **kwargs: launched.append(True),
+        )
+
+    assert launched == []
+    assert repository.ledger(candidate_id=1, stage="oos").attempts == ()
+
+
+def test_professional_backtest_locks_an_attested_immutable_ex5_snapshot(tmp_path) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"attested")
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    repository = _attempt_repository()
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    executed_paths = []
+    replacement = tmp_path / "replacement.ex5"
+
+    def swapping_tester(_approved, executed_ex5, **_kwargs):
+        ex5.write_bytes(b"swapped")
+        replacement.write_bytes(b"swapped-private")
+        with pytest.raises(PermissionError):
+            replacement.replace(executed_ex5)
+        executed_paths.append(executed_ex5)
+        assert executed_ex5 != ex5
+        assert executed_ex5.read_bytes() == b"attested"
+        return report
+
+    result = tester_backtest.run_attested_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=lambda _stage: snapshot,
+        effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        attempt_repository=repository, candidate_db_id=1,
+        stage="oos", ordinal=1, reservation_identity=_reservation_for(ex5),
+        tester_runner=swapping_tester,
+    )
+    expected_code_sha256 = hashlib.sha256(b"attested").hexdigest()
+    assert result.receipt.reservation_identity.code_sha256 == expected_code_sha256
+    assert not executed_paths[0].exists()
+
+
+def test_professional_backtest_cleanup_failure_is_charged_inconclusive(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"attested")
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    repository = _attempt_repository()
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    real_unlink = type(ex5).unlink
+
+    def refuse_private_cleanup(path, *args, **kwargs):
+        if path.name.startswith(".rtb-") and path.suffix == ".ex5":
+            raise PermissionError("simulated private EX5 lock")
+        return real_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(ex5), "unlink", refuse_private_cleanup)
+    with pytest.raises(BacktestError, match="EX5 cleanup failed"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            attempt_repository=repository, candidate_db_id=1,
+            stage="oos", ordinal=1, reservation_identity=_reservation_for(ex5),
+            tester_runner=lambda *args, **kwargs: report,
+        )
+
+    attempt = repository.ledger(candidate_id=1, stage="oos").attempts[0]
+    assert (attempt.verdict, attempt.evidence_valid) == ("INCONCLUSIVE", True)
+    assert attempt.receipt_json is None
+    assert list(tmp_path.glob(".rtb-*.ex5"))
+
+
+def test_professional_backtest_does_not_spawn_when_reservation_store_refuses(tmp_path) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    launched: list[bool] = []
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+
+    class RefusingRepository:
+        def has_authority(self):
+            return True
+        def reserve_durable(self, **kwargs):
+            raise RuntimeError("simulated reservation refusal")
+
+        def commit(self, *args, **kwargs):
+            raise AssertionError("an unreserved attempt cannot be committed")
+
+    with pytest.raises(RuntimeError, match="simulated reservation refusal"):
+        tester_backtest.run_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            attempt_repository=RefusingRepository(),  # type: ignore[arg-type]
+            candidate_db_id=1, stage="optimization", ordinal=1,
+            reservation_identity=_reservation_for(ex5),
+            tester_runner=lambda *args, **kwargs: launched.append(True),
+        )
+
+    assert launched == []
 
 
 def test_trial_repository_is_append_only_and_search_validation_rejects_bad_rows() -> None:

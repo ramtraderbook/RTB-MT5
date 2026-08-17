@@ -4,25 +4,423 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import hmac
 import json
+import os
 import sqlite3
 from dataclasses import dataclass
 from typing import Protocol
 
+from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
 from rtb.storage.db import transaction
 
 __all__ = [
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
+    "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
     "ProfessionalApprovalEvidenceRecord", "ProfessionalApprovalEvidenceRepository",
     "TesterReceiptRecord", "TesterReceiptRepository",
 ]
 
 
 class ReceiptLike(Protocol):
-    requested_profile_sha256: str
+    @property
+    def requested_profile_sha256(self) -> str: ...
 
     def canonical_json(self) -> str: ...
     def canonical_sha256(self) -> str: ...
+    def reservation_identity_json(self) -> str: ...
+    def reservation_identity_sha256(self) -> str: ...
+    def require_decisive(self) -> None: ...
+
+
+class ReservationLike(Protocol):
+    @property
+    def candidate_id(self) -> str: ...
+
+    def canonical_json(self) -> str: ...
+    def canonical_sha256(self) -> str: ...
+    def require_complete(self) -> None: ...
+
+
+class EvidenceAuthority(Protocol):
+    def sign(self, payload: bytes) -> str: ...
+    def verify(self, payload: bytes, signature: str) -> bool: ...
+
+
+class HmacEvidenceAuthority:
+    def __init__(self, key: bytes) -> None:
+        if len(key) < 32:
+            raise ValueError("evidence authority key must contain at least 256 bits")
+        self._key = key
+
+    def sign(self, payload: bytes) -> str:
+        return hmac.digest(self._key, payload, "sha256").hex()
+    def verify(self, payload: bytes, signature: str) -> bool:
+        return hmac.compare_digest(self.sign(payload), signature)
+@dataclass(frozen=True, slots=True)
+class ProfessionalAttemptRecord:
+    attempt_id: str
+    candidate_id: int
+    stage: str
+    ordinal: int
+    state: str
+    identity_json: str
+    outcome_json: str | None
+    receipt_json: str | None
+    receipt_sha256: str | None
+    verdict: str | None
+    dispatched_at_utc: str
+    committed_at_utc: str | None
+    execution_claim_token: str | None
+    execution_claimed_at_utc: str | None
+    evidence_valid: bool = True
+@dataclass(frozen=True, slots=True)
+class ProfessionalAttemptLedger:
+    total_search_cost: int
+    complete: bool
+    attempts: tuple[ProfessionalAttemptRecord, ...]
+class ProfessionalAttemptRepository:
+    def __init__(
+        self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
+    ) -> None:
+        self._conn = conn
+        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
+        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
+    def has_authority(self) -> bool:
+        return self._authority is not None
+    def reserve(
+        self, *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike,
+        dispatched_at_utc: str,
+    ) -> ProfessionalAttemptRecord:
+        identity.require_complete()
+        identity_json = identity.canonical_json()
+        if hashlib.sha256(identity_json.encode("utf-8")).hexdigest() != (
+            identity.canonical_sha256()
+        ):
+            raise ValueError("reservation identity digest is inconsistent")
+        basis = json.dumps(
+            {"candidate_id": candidate_id, "stage": stage, "ordinal": ordinal,
+             "identity": json.loads(identity_json)},
+            sort_keys=True, separators=(",", ":"),
+        )
+        attempt_id = hashlib.sha256(basis.encode()).hexdigest()
+        with transaction(self._conn):
+            candidate = self._conn.execute(
+                "SELECT candidate_id FROM candidates WHERE id=?", (candidate_id,),
+            ).fetchone()
+            if candidate is None:
+                raise ValueError("candidate is absent")
+            if candidate[0] != identity.candidate_id:
+                raise ValueError("candidate identity does not match numeric candidate row")
+            existing = self.get(attempt_id)
+            if existing is not None:
+                return existing
+            self._conn.execute(
+                "INSERT INTO professional_stage_attempts "
+                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+                "VALUES (?,?,?,?, 'DISPATCHED',?,?)",
+                (attempt_id, candidate_id, stage, ordinal, identity_json, dispatched_at_utc),
+            )
+        return self.get(attempt_id)  # type: ignore[return-value]
+    def reserve_durable(
+        self, *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike,
+        dispatched_at_utc: str,
+    ) -> ProfessionalAttemptRecord:
+        """Reserve an attempt in an independently committed transaction.
+
+        A professional tester process may only be launched after another connection can
+        observe the exact ``DISPATCHED`` row. Joining a caller-owned transaction would
+        make that guarantee impossible: the caller could roll the reservation back after
+        the tester has already spent the attempt. Refuse such calls before executing any
+        SQL, then let ``reserve`` own the shared ``BEGIN IMMEDIATE``/``COMMIT`` primitive.
+        """
+        if self._conn.in_transaction:
+            raise RuntimeError(
+                "durable professional attempt reservation requires no active transaction"
+            )
+        return self.reserve(
+            candidate_id=candidate_id,
+            stage=stage,
+            ordinal=ordinal,
+            identity=identity,
+            dispatched_at_utc=dispatched_at_utc,
+        )
+    def claim_execution_durable(
+        self, attempt_id: str, *, claim_token: str, claimed_at_utc: str,
+    ) -> ProfessionalAttemptRecord:
+        """Atomically claim the one allowed tester execution for an attempt.
+
+        Claims never expire or transfer. If the owner dies after this durable write,
+        the attempt remains incomplete for explicit operator recovery rather than
+        allowing a second process to overlap an execution whose death is unproven.
+        """
+        if self._conn.in_transaction:
+            raise RuntimeError(
+                "durable professional execution claim requires no active transaction"
+            )
+        if len(claim_token) != 64 or any(char not in "0123456789abcdef" for char in claim_token):
+            raise ValueError("professional execution claim token must be lowercase SHA-256 hex")
+        with transaction(self._conn):
+            cursor = self._conn.execute(
+                "UPDATE professional_stage_attempts SET execution_claim_token=?,"
+                "execution_claimed_at_utc=? WHERE attempt_id=? AND state='DISPATCHED' "
+                "AND execution_claim_token IS NULL",
+                (claim_token, claimed_at_utc, attempt_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("professional execution claim is already owned or absent")
+        return self.get(attempt_id)  # type: ignore[return-value]
+    def commit(
+        self, attempt_id: str, *, outcome_json: str, verdict: str, receipt: ReceiptLike | None,
+        committed_at_utc: str, execution_claim_token: str,
+    ) -> ProfessionalAttemptRecord:
+        if verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise ValueError("unsupported professional attempt verdict")
+        try:
+            outcome = json.loads(outcome_json)
+            canonical_outcome = json.dumps(
+                outcome, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            )
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("attempt outcome must be canonical JSON") from exc
+        if not isinstance(outcome, dict):
+            raise ValueError("attempt outcome must be a JSON object")
+        if canonical_outcome != outcome_json:
+            raise ValueError("attempt outcome must be canonical JSON")
+        if verdict == "PASS" and receipt is None:
+            raise ValueError("passing attempt requires a decisive receipt")
+        if receipt is not None:
+            receipt.require_decisive()
+        receipt_json = receipt.canonical_json() if receipt is not None else None
+        receipt_sha256 = receipt.canonical_sha256() if receipt is not None else None
+        receipt_identity_json = (
+            receipt.reservation_identity_json() if receipt is not None else None
+        )
+        receipt_identity_sha256 = (
+            receipt.reservation_identity_sha256() if receipt is not None else None
+        )
+        with transaction(self._conn):
+            existing = self.get(attempt_id)
+            if existing is None:
+                raise ValueError("attempt is absent or already committed")
+            if existing.execution_claim_token != execution_claim_token:
+                raise ValueError("professional execution claim does not own attempt")
+            try:
+                reserved_identity = json.loads(existing.identity_json)
+                canonical_reserved_identity = json.dumps(
+                    reserved_identity, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=False, allow_nan=False,
+                )
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise ValueError("reserved attempt identity is malformed") from exc
+            if not isinstance(reserved_identity, dict) or (
+                canonical_reserved_identity != existing.identity_json
+            ):
+                raise ValueError("reserved attempt identity is not canonical")
+            if receipt_identity_json is not None and (
+                receipt_identity_json != existing.identity_json
+            ):
+                raise ValueError("decisive receipt identity does not match reserved attempt")
+            reserved_identity_sha256 = hashlib.sha256(
+                existing.identity_json.encode("utf-8")
+            ).hexdigest()
+            if receipt_identity_sha256 is not None and (
+                receipt_identity_sha256 != reserved_identity_sha256
+            ):
+                raise ValueError("decisive receipt digest does not match reserved attempt")
+            claimed = (
+                self._conn.execute(
+                    "SELECT attempt_id FROM professional_stage_attempts "
+                    "WHERE receipt_sha256=?",
+                    (receipt_sha256,),
+                ).fetchone()
+                if receipt_sha256 is not None
+                else None
+            )
+            if claimed is not None and claimed[0] != attempt_id:
+                raise ValueError("decisive receipt is already claimed by another attempt")
+            if existing.state == "COMMITTED":
+                stored_outcome = json.loads(existing.outcome_json or "{}")
+                stored_outcome.pop("_pass_authority", None)
+                if (
+                    json.dumps(stored_outcome, sort_keys=True, separators=(",", ":"))
+                    == canonical_outcome
+                    and existing.verdict == verdict
+                    and existing.receipt_json == receipt_json
+                    and existing.receipt_sha256 == receipt_sha256
+                ):
+                    if existing.verdict == "PASS" and not self._evidence_is_valid(existing):
+                        raise ValueError(
+                            "committed PASS evidence failed authority validation"
+                        )
+                    return existing
+                raise ValueError("attempt is already committed with different evidence")
+            prospective = dataclasses.replace(
+                existing, state="COMMITTED", outcome_json=canonical_outcome,
+                receipt_json=receipt_json, receipt_sha256=receipt_sha256, verdict=verdict,
+                committed_at_utc=committed_at_utc,
+            )
+            if verdict == "PASS":
+                if self._authority is None or receipt is None:
+                    raise ValueError("passing attempt requires an external evidence authority")
+                if "_pass_authority" in outcome:
+                    raise ValueError("passing outcome contains reserved authority data")
+                outcome["_pass_authority"] = self._authority.sign(
+                    self._pass_basis(prospective, outcome, receipt.recorded_at_utc)
+                )
+                signed_outcome_json = json.dumps(
+                    outcome, sort_keys=True, separators=(",", ":"),
+                    ensure_ascii=False, allow_nan=False,
+                )
+                prospective = dataclasses.replace(
+                    prospective, outcome_json=signed_outcome_json,
+                )
+            if not self._evidence_is_valid(prospective):
+                raise ValueError("professional attempt evidence validation failed")
+            cursor = self._conn.execute(
+                "UPDATE professional_stage_attempts SET state='COMMITTED',outcome_json=?,"
+                "receipt_json=?,receipt_sha256=?,verdict=?,committed_at_utc=? "
+                "WHERE attempt_id=? AND state='DISPATCHED'",
+                (prospective.outcome_json, receipt_json, receipt_sha256, verdict,
+                 committed_at_utc, attempt_id),
+            )
+            if cursor.rowcount != 1:
+                raise ValueError("attempt is absent or already committed")
+        return self.get(attempt_id)  # type: ignore[return-value]
+    def get(self, attempt_id: str) -> ProfessionalAttemptRecord | None:
+        row = self._conn.execute(
+            "SELECT * FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,),
+        ).fetchone()
+        return ProfessionalAttemptRecord(*row) if row is not None else None
+    def ledger(self, *, candidate_id: int, stage: str) -> ProfessionalAttemptLedger:
+        rows = self._conn.execute(
+            "SELECT * FROM professional_stage_attempts WHERE candidate_id=? AND stage=? "
+            "ORDER BY ordinal",
+            (candidate_id, stage),
+        ).fetchall()
+        raw_attempts = tuple(ProfessionalAttemptRecord(*row) for row in rows)
+        attempts = tuple(
+            row if self._evidence_is_valid(row) else dataclasses.replace(
+                row, verdict="INCONCLUSIVE", evidence_valid=False,
+            )
+            for row in raw_attempts
+        )
+        complete = bool(attempts) and all(
+            row.state == "COMMITTED" and row.evidence_valid for row in attempts
+        )
+        return ProfessionalAttemptLedger(len(attempts), complete, attempts)
+
+    def _evidence_is_valid(self, row: ProfessionalAttemptRecord) -> bool:
+        """Revalidate persisted evidence before projecting it as trusted.
+        SQLite guards the write-once state machine, but it cannot validate the
+        receipt's domain model or its cryptographic bindings.  The typed read
+        boundary therefore treats any malformed or non-canonical row as
+        inconclusive, including rows written through raw SQL.
+        """
+        try:
+            from rtb.tester.receipt import ReservationIdentity, TesterExecutionReceipt
+
+            identity_payload = json.loads(row.identity_json)
+            if not isinstance(identity_payload, dict):
+                return False
+            identity = ReservationIdentity(**identity_payload)
+            identity.require_complete()
+            if identity.canonical_json() != row.identity_json:
+                return False
+            basis = json.dumps(
+                {"candidate_id": row.candidate_id, "stage": row.stage,
+                 "ordinal": row.ordinal, "identity": identity_payload},
+                sort_keys=True, separators=(",", ":"),
+            )
+            if hashlib.sha256(basis.encode()).hexdigest() != row.attempt_id:
+                return False
+            candidate = self._conn.execute(
+                "SELECT candidate_id FROM candidates WHERE id=?", (row.candidate_id,),
+            ).fetchone()
+            if candidate is None or candidate[0] != identity.candidate_id:
+                return False
+            if row.state == "DISPATCHED":
+                return all(
+                    value is None
+                    for value in (
+                        row.outcome_json, row.receipt_json, row.receipt_sha256,
+                        row.verdict, row.committed_at_utc,
+                    )
+                )
+            outcome = json.loads(row.outcome_json or "")
+            canonical_outcome = json.dumps(
+                outcome, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            )
+            if not isinstance(outcome, dict) or canonical_outcome != row.outcome_json:
+                return False
+            if row.verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+                return False
+            if (
+                row.execution_claim_token is None
+                or len(row.execution_claim_token) != 64
+                or any(char not in "0123456789abcdef" for char in row.execution_claim_token)
+                or row.execution_claimed_at_utc is None
+                or row.committed_at_utc is None
+            ):
+                return False
+            lifecycle_times = (
+                row.dispatched_at_utc, row.execution_claimed_at_utc, row.committed_at_utc,
+            )
+            lifecycle = tuple(parse_canonical_utc(value) for value in lifecycle_times)
+            if (
+                list(lifecycle) != sorted(lifecycle)
+                or any(moment.strftime(CANONICAL_UTC_FORMAT) != value
+                       for moment, value in zip(lifecycle, lifecycle_times, strict=True))
+            ):
+                return False
+            if row.receipt_json is None:
+                return row.verdict != "PASS" and row.receipt_sha256 is None
+            if row.verdict != "PASS":
+                return False
+            receipt = TesterExecutionReceipt.from_json(row.receipt_json)
+            receipt.require_decisive()
+            signature = outcome.pop("_pass_authority", None)
+            times = (row.dispatched_at_utc, row.execution_claimed_at_utc,
+                     receipt.recorded_at_utc, row.committed_at_utc)
+            parsed = tuple(parse_canonical_utc(value) for value in times if value is not None)
+            if (outcome.get("status") != "completed" or len(parsed) != 4
+                    or list(parsed) != sorted(parsed)
+                    or any(moment.strftime(CANONICAL_UTC_FORMAT) != value
+                           for moment, value in zip(parsed, times, strict=True))):
+                return False
+            plain_outcome = json.dumps(
+                outcome, sort_keys=True, separators=(",", ":"),
+                ensure_ascii=False, allow_nan=False,
+            )
+            unsigned = dataclasses.replace(row, outcome_json=plain_outcome)
+            return (
+                self._authority is not None
+                and isinstance(signature, str)
+                and self._authority.verify(
+                    self._pass_basis(unsigned, outcome, receipt.recorded_at_utc), signature
+                ) and receipt.canonical_json() == row.receipt_json
+                and receipt.canonical_sha256() == row.receipt_sha256
+                and receipt.reservation_identity_json() == row.identity_json
+            )
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return False
+
+    @staticmethod
+    def _pass_basis(
+        row: ProfessionalAttemptRecord, outcome: dict[str, object], receipt_recorded_at: str,
+    ) -> bytes:
+        payload = {
+            field.name: getattr(row, field.name)
+            for field in dataclasses.fields(row)
+            if field.name not in {"outcome_json", "evidence_valid"}
+        }
+        payload["outcome"] = outcome
+        payload["receipt_recorded_at_utc"] = receipt_recorded_at
+        return json.dumps(
+            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ).encode()
 
 
 @dataclass(frozen=True, slots=True)

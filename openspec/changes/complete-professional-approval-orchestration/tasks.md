@@ -37,8 +37,10 @@ Chain strategy: stacked-to-main
 
 ## Phase 2: Receipts and Statistics (PR 2)
 
-- [ ] 2.1 RED: incomplete attestation/trials, units/pairing, denominators, or stress are inconclusive; failed trials remain charged.
-- [ ] 2.2 Add receipt-v2 identity, atomic attempts, complete trials/search cost, and `analytics/professional.py` calculators.
+- [x] 2.1 RED: incomplete attestation/trials, units/pairing, denominators, or stress are inconclusive; failed trials remain charged.
+- [x] 2.2 Add two-stage receipt-v3 reservation/post-run evidence, atomic attempts, complete trials/search cost, and `analytics/professional.py` calculators.
+- [x] 2.2a Final corrective round: charge canonical pre-dispatch reservations, bind typed observed period/parameters/window/report evidence by digest, refuse mismatch before mutation, and preserve exact replay idempotence.
+- [x] 2.2b Independent receipt-ownership correction: add a stable pre-dispatch attempt nonce, require the numeric candidate row to match the reservation's domain identity inside the reservation transaction, enforce one global receipt claim, and preserve legal negative-rowid history without weakening reinsert guards.
 
 ## Phase 3: Causality (PR 3)
 

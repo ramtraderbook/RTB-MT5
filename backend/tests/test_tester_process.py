@@ -2437,3 +2437,70 @@ class TestOwnedTerminalProcess:
                 process_lister=_FakeProcessLister(processes=[(9999, approved.path)]),
             ):
                 pass
+
+
+class TestProfessionalEvidenceKeyIsolation:
+    """The evidence-signing authority must stop at the tester boundary."""
+
+    def test_subprocess_runner_removes_only_the_authority_key(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, object] = {}
+
+        class FakePopen:
+            pid = 4343
+            returncode = 0
+
+            def __init__(self, *args, **kwargs):
+                captured.update(kwargs)
+
+            def communicate(self, *, timeout):
+                return "", ""
+
+        monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
+        monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
+        monkeypatch.setattr(process.subprocess, "Popen", FakePopen)
+
+        result = process.SubprocessRunner().run(
+            ["fake-terminal.exe"], cwd=tmp_path, timeout=1
+        )
+
+        assert result.exit_code == 0
+        child_env = captured["env"]
+        assert isinstance(child_env, dict)
+        assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in child_env
+        assert child_env["RTB_TESTER_ENV_SENTINEL"] == "preserved"
+
+    def test_owned_terminal_removes_only_the_authority_key(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        captured: dict[str, object] = {}
+
+        class FakePopen:
+            pid = 4444
+
+            def __init__(self, *args, **kwargs):
+                captured.update(kwargs)
+                self.done = False
+
+            def poll(self):
+                return 0 if self.done else None
+
+            def wait(self, *, timeout):
+                self.done = True
+                return 0
+
+        monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
+        monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
+        monkeypatch.setattr(process.subprocess, "Popen", FakePopen)
+        monkeypatch.setattr(process, "kill_tree", lambda _pid: None)
+
+        with process.owned_terminal_process(
+            _approved(), process_lister=_FakeProcessLister(processes=[])
+        ):
+            pass
+
+        child_env = captured["env"]
+        assert isinstance(child_env, dict)
+        assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in child_env
+        assert child_env["RTB_TESTER_ENV_SENTINEL"] == "preserved"

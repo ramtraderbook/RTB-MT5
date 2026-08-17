@@ -6,24 +6,161 @@ import dataclasses
 import hashlib
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from typing import Self
 
+from rtb.audit.window import parse_canonical_utc
 from rtb.tester.profile import TesterExecutionProfile
 
 __all__ = [
     "DatasetAttestation",
+    "EffectiveRunInputs",
     "EffectiveTesterConfiguration",
     "InconclusiveTesterReceiptError",
+    "PostRunEvidence",
+    "ReservationIdentity",
     "TesterExecutionReceipt",
     "hash_report",
 ]
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_ATTEMPT_NONCE = re.compile(r"^[0-9a-f]{32}$")
 
 
 class InconclusiveTesterReceiptError(ValueError):
     """A receipt cannot authorize decisive evidence."""
+
+
+@dataclass(frozen=True, slots=True)
+class ReservationIdentity:
+    """Canonical facts known and charged before the tester process is spawned."""
+
+    candidate_id: str
+    code_sha256: str
+    requested_profile_sha256: str
+    terminal_id: str
+    terminal_build: int
+    dataset_sha256: str
+    model: int
+    requested_period: str
+    requested_parameters_json: str
+    requested_window_from_utc: str
+    requested_window_to_utc: str
+    attempt_nonce: str = dataclasses.field(default_factory=lambda: secrets.token_hex(16))
+
+    def require_complete(self) -> None:
+        if not isinstance(self.attempt_nonce, str) or not _ATTEMPT_NONCE.fullmatch(
+            self.attempt_nonce
+        ):
+            raise InconclusiveTesterReceiptError("attempt nonce is missing or malformed")
+        if not self.candidate_id.strip() or not _valid_digest(self.code_sha256):
+            raise InconclusiveTesterReceiptError("candidate or code identity is incomplete")
+        if not _valid_digest(self.requested_profile_sha256):
+            raise InconclusiveTesterReceiptError("profile identity is incomplete")
+        if (
+            not self.terminal_id
+            or not isinstance(self.terminal_build, int)
+            or self.terminal_build <= 0
+        ):
+            raise InconclusiveTesterReceiptError("terminal identity is incomplete")
+        if not _valid_digest(self.dataset_sha256) or self.model != 4:
+            raise InconclusiveTesterReceiptError("dataset or tester model identity is incomplete")
+        if not isinstance(self.requested_period, str) or not self.requested_period.strip():
+            raise InconclusiveTesterReceiptError("tester period identity is incomplete")
+        try:
+            parameters = json.loads(self.requested_parameters_json)
+            canonical = json.dumps(
+                parameters, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
+            start = parse_canonical_utc(self.requested_window_from_utc)
+            end = parse_canonical_utc(self.requested_window_to_utc)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise InconclusiveTesterReceiptError("effective parameters are malformed") from exc
+        if not isinstance(parameters, dict) or canonical != self.requested_parameters_json:
+            raise InconclusiveTesterReceiptError("requested parameters are not canonical")
+        if start >= end:
+            raise InconclusiveTesterReceiptError("tester window is missing or reversed")
+
+    def canonical_json(self) -> str:
+        return json.dumps(
+            dataclasses.asdict(self), sort_keys=True, separators=(",", ":"),
+            ensure_ascii=False, allow_nan=False,
+        )
+
+    def canonical_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class PostRunEvidence:
+    """Typed facts observed only after MT5 has produced the run report."""
+
+    reservation_sha256: str
+    terminal_id: str
+    terminal_build: int
+    dataset_sha256: str
+    model: int
+    actual_period: str
+    effective_parameters_json: str
+    actual_window_from_utc: str
+    actual_window_to_utc: str
+    report_sha256: str
+
+    def require_complete(self) -> None:
+        if not _valid_digest(self.reservation_sha256):
+            raise InconclusiveTesterReceiptError("reservation digest is missing or malformed")
+        if (
+            not self.terminal_id
+            or not isinstance(self.terminal_build, int)
+            or self.terminal_build <= 0
+        ):
+            raise InconclusiveTesterReceiptError("observed terminal identity is incomplete")
+        if not _valid_digest(self.dataset_sha256) or self.model != 4:
+            raise InconclusiveTesterReceiptError("observed dataset or model is incomplete")
+        if (
+            not isinstance(self.actual_period, str)
+            or not self.actual_period.strip()
+            or not _valid_digest(self.report_sha256)
+        ):
+            raise InconclusiveTesterReceiptError("observed period or report digest is incomplete")
+        EffectiveRunInputs(
+            self.actual_period,
+            self.effective_parameters_json,
+            self.actual_window_from_utc,
+            self.actual_window_to_utc,
+        ).require_canonical()
+
+
+@dataclass(frozen=True, slots=True)
+class EffectiveRunInputs:
+    """Post-run observation of the tester inputs MT5 actually used."""
+
+    period: str
+    parameters_json: str
+    window_from_utc: str
+    window_to_utc: str
+
+    def require_canonical(self) -> None:
+        if not isinstance(self.period, str) or not self.period.strip():
+            raise InconclusiveTesterReceiptError("observed tester period is missing")
+        try:
+            parameters = json.loads(self.parameters_json)
+            canonical = json.dumps(
+                parameters, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            start = parse_canonical_utc(self.window_from_utc)
+            end = parse_canonical_utc(self.window_to_utc)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise InconclusiveTesterReceiptError(
+                "observed effective parameters are malformed"
+            ) from exc
+        if not isinstance(parameters, dict) or canonical != self.parameters_json:
+            raise InconclusiveTesterReceiptError(
+                "observed effective parameters are not canonical"
+            )
+        if start >= end:
+            raise InconclusiveTesterReceiptError("observed tester window is missing or reversed")
 
 
 def _valid_digest(value: str | None) -> bool:
@@ -96,6 +233,8 @@ class TesterExecutionReceipt:
     dataset: DatasetAttestation
     report_sha256: str | None
     recorded_at_utc: str
+    reservation_identity: ReservationIdentity | None = None
+    post_run_evidence: PostRunEvidence | None = None
 
     @classmethod
     def create(
@@ -106,15 +245,21 @@ class TesterExecutionReceipt:
         dataset: DatasetAttestation,
         report_sha256: str | None,
         recorded_at_utc: str,
+        reservation_identity: ReservationIdentity | None = None,
+        post_run_evidence: PostRunEvidence | None = None,
     ) -> Self:
         return cls(
-            schema_version=1,
+            schema_version=(
+                3 if reservation_identity is not None and post_run_evidence is not None else 1
+            ),
             requested_profile_json=requested_profile.canonical_json(),
             requested_profile_sha256=requested_profile.canonical_sha256(),
             effective=effective,
             dataset=dataset,
             report_sha256=report_sha256,
             recorded_at_utc=recorded_at_utc,
+            reservation_identity=reservation_identity,
+            post_run_evidence=post_run_evidence,
         )
 
     def canonical_json(self) -> str:
@@ -125,6 +270,16 @@ class TesterExecutionReceipt:
 
     def canonical_sha256(self) -> str:
         return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
+
+    def reservation_identity_json(self) -> str:
+        self.require_decisive()
+        assert self.reservation_identity is not None
+        return self.reservation_identity.canonical_json()
+
+    def reservation_identity_sha256(self) -> str:
+        self.require_decisive()
+        assert self.reservation_identity is not None
+        return self.reservation_identity.canonical_sha256()
 
     def require_decisive(self) -> None:
         try:
@@ -151,6 +306,50 @@ class TesterExecutionReceipt:
             )
         if not _valid_digest(self.report_sha256):
             raise InconclusiveTesterReceiptError("report attestation is missing or malformed")
+        if (
+            self.schema_version != 3
+            or self.reservation_identity is None
+            or self.post_run_evidence is None
+        ):
+            raise InconclusiveTesterReceiptError(
+                "decisive evidence requires reservation and post-run evidence"
+            )
+        reservation = self.reservation_identity
+        observed = self.post_run_evidence
+        reservation.require_complete()
+        observed.require_complete()
+        if observed.reservation_sha256 != reservation.canonical_sha256():
+            raise InconclusiveTesterReceiptError("post-run reservation digest mismatch")
+        expected_pairs = {
+            "profile": (reservation.requested_profile_sha256, self.requested_profile_sha256),
+            "terminal": (
+                (reservation.terminal_id, reservation.terminal_build),
+                (observed.terminal_id, observed.terminal_build),
+            ),
+            "effective terminal": (
+                (observed.terminal_id, observed.terminal_build),
+                (self.effective.terminal_id, self.effective.terminal_build),
+            ),
+            "dataset": (reservation.dataset_sha256, observed.dataset_sha256),
+            "consumed dataset": (observed.dataset_sha256, self.dataset.consumed_sha256),
+            "model": (reservation.model, observed.model),
+            "effective model": (observed.model, self.effective.model),
+            "period": (reservation.requested_period, observed.actual_period),
+            "parameters": (
+                reservation.requested_parameters_json,
+                observed.effective_parameters_json,
+            ),
+            "window": (
+                (reservation.requested_window_from_utc, reservation.requested_window_to_utc),
+                (observed.actual_window_from_utc, observed.actual_window_to_utc),
+            ),
+            "report digest": (observed.report_sha256, self.report_sha256),
+        }
+        for label, (expected, actual) in expected_pairs.items():
+            if actual != expected:
+                raise InconclusiveTesterReceiptError(
+                    f"{label} mismatch: expected {expected!r}, got {actual!r}"
+                )
 
     @classmethod
     def from_json(cls, value: str) -> Self:
@@ -159,6 +358,12 @@ class TesterExecutionReceipt:
             payload["effective"]["sessions"] = tuple(payload["effective"]["sessions"])
         payload["effective"] = EffectiveTesterConfiguration(**payload["effective"])
         payload["dataset"] = DatasetAttestation(**payload["dataset"])
+        if payload.get("reservation_identity") is not None:
+            payload["reservation_identity"] = ReservationIdentity(
+                **payload["reservation_identity"]
+            )
+        if payload.get("post_run_evidence") is not None:
+            payload["post_run_evidence"] = PostRunEvidence(**payload["post_run_evidence"])
         return cls(**payload)
 
 

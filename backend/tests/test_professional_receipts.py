@@ -1,0 +1,386 @@
+from __future__ import annotations
+
+import dataclasses
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import pytest
+
+from rtb.storage.db import connect
+from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
+from rtb.storage.schema import apply_migrations
+from rtb.tester.receipt import (
+    InconclusiveTesterReceiptError,
+    PostRunEvidence,
+    ReservationIdentity,
+)
+from tests.test_professional_evidence import (
+    _DEFAULT_POST_RUN_EVIDENCE,
+    _DEFAULT_RESERVATION,
+    _receipt,
+)
+
+
+def _identity(**changes: object) -> ReservationIdentity:
+    return dataclasses.replace(_DEFAULT_RESERVATION, **changes)
+
+
+def _post_run(**changes: object) -> PostRunEvidence:
+    return dataclasses.replace(_DEFAULT_POST_RUN_EVIDENCE, **changes)
+
+
+def _claim(repo: ProfessionalAttemptRepository, attempt_id: str, token: str) -> None:
+    repo.claim_execution_durable(
+        attempt_id, claim_token=token * 64, claimed_at_utc="2026-08-14T00:00:01Z"
+    )
+
+
+def _database():
+    conn = connect(":memory:")
+    apply_migrations(conn)
+    conn.execute(
+        "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (1,'c-1','{}','{\"max_candidates\":10}',"
+        "'2024-01-01','2024-02-01',"
+        "'2024-02-01','2024-03-01','2024-03-01','2024-04-01','ACTIVE','now')")
+    conn.execute(
+        "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')")
+    return conn
+def test_decisive_receipt_rejects_incomplete_two_stage_identity() -> None:
+    with pytest.raises(InconclusiveTesterReceiptError):
+        _receipt(reservation_identity=None, post_run_evidence=None).require_decisive()
+def test_attempt_ledger_charges_dispatches_and_commits_outcome_atomically() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    first = repo.reserve(candidate_id=1, stage="optimization", ordinal=1,
+                         identity=_identity(), dispatched_at_utc="2026-08-14T00:00:00Z")
+    second = repo.reserve(candidate_id=1, stage="optimization", ordinal=2,
+                          identity=_identity(requested_parameters_json='{"period":21}'),
+                          dispatched_at_utc="2026-08-14T00:00:00Z")
+    assert not repo.ledger(candidate_id=1, stage="optimization").complete
+    _claim(repo, first.attempt_id, "1")
+    _claim(repo, second.attempt_id, "2")
+    repo.commit(first.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+                receipt=_receipt(), committed_at_utc="2026-08-14T00:00:03Z",
+                execution_claim_token="1" * 64)
+    repo.commit(second.attempt_id, outcome_json='{"error":"tester failed"}', verdict="FAIL",
+                receipt=None, committed_at_utc="2026-08-14T00:00:04Z",
+                execution_claim_token="2" * 64)
+    ledger = repo.ledger(candidate_id=1, stage="optimization")
+    assert (ledger.complete, ledger.total_search_cost) == (True, 2)
+    assert [row.verdict for row in ledger.attempts] == ["PASS", "FAIL"]
+
+
+def test_ledger_rejects_fully_canonical_raw_sql_pass_without_external_authority() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    attempt = repo.reserve(
+        candidate_id=1, stage="oos", ordinal=1, identity=_identity(),
+        dispatched_at_utc="2026-08-17T00:00:00Z",
+    )
+    receipt = dataclasses.replace(_receipt(), recorded_at_utc="2026-08-17T00:00:02Z")
+    conn.execute(
+        "UPDATE professional_stage_attempts SET execution_claim_token=?,"
+        "execution_claimed_at_utc=? WHERE attempt_id=?",
+        ("e" * 64, "2026-08-17T00:00:01Z", attempt.attempt_id),
+    )
+    conn.execute(
+        "UPDATE professional_stage_attempts SET state='COMMITTED',outcome_json=?,"
+        "receipt_json=?,receipt_sha256=?,verdict='PASS',committed_at_utc=? WHERE attempt_id=?",
+        ('{"status":"completed"}', receipt.canonical_json(), receipt.canonical_sha256(),
+         "2026-08-17T00:00:03Z", attempt.attempt_id),
+    )
+    forged = repo.ledger(candidate_id=1, stage="oos").attempts[0]
+    assert (forged.evidence_valid, forged.verdict) == (False, "INCONCLUSIVE")
+
+
+def test_attempt_commit_rejects_receipt_for_different_reserved_identity_before_mutation() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    reserved = repo.reserve(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=_identity(), dispatched_at_utc="t1",
+    )
+    _claim(repo, reserved.attempt_id, "1")
+    other_identity = _identity(requested_parameters_json='{"period":21}')
+    with pytest.raises(ValueError, match="does not match reserved"):
+        repo.commit(
+            reserved.attempt_id, outcome_json='{"net":1}', verdict="PASS",
+            receipt=_receipt(
+                reservation_identity=other_identity,
+                post_run_evidence=_post_run(
+                    reservation_sha256=other_identity.canonical_sha256(),
+                    effective_parameters_json='{"period":21}',
+                ),
+            ),
+            committed_at_utc="t2",
+            execution_claim_token="1" * 64,
+        )
+    assert repo.get(reserved.attempt_id).state == "DISPATCHED"  # type: ignore[union-attr]
+
+
+def test_attempt_commit_replay_verifies_and_reuses_exact_committed_evidence() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    reserved = repo.reserve(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=_identity(), dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    _claim(repo, reserved.attempt_id, "1")
+    receipt = _receipt()
+    first = repo.commit(
+        reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+        receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token="1" * 64,
+    )
+    replay = repo.commit(
+        reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+        receipt=receipt, committed_at_utc="later",
+        execution_claim_token="1" * 64,
+    )
+    assert replay == first
+
+
+@pytest.mark.parametrize(
+    "replay_authority",
+    [None, HmacEvidenceAuthority(b"wrong-authority-key" * 2)],
+)
+def test_attempt_commit_replay_rejects_untrusted_pass_without_mutation(
+    monkeypatch: pytest.MonkeyPatch, replay_authority,
+) -> None:
+    conn = _database()
+    writer = ProfessionalAttemptRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    )
+    reserved = writer.reserve(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=_identity(), dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    _claim(writer, reserved.attempt_id, "1")
+    receipt = _receipt()
+    writer.commit(
+        reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+        receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token="1" * 64,
+    )
+    before = tuple(conn.execute(
+        "SELECT * FROM professional_stage_attempts WHERE attempt_id=?",
+        (reserved.attempt_id,),
+    ).fetchone())
+
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    replay = ProfessionalAttemptRepository(conn, replay_authority)
+    with pytest.raises(ValueError, match="authority validation"):
+        replay.commit(
+            reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+            receipt=receipt, committed_at_utc="later", execution_claim_token="1" * 64,
+        )
+
+    after = tuple(conn.execute(
+        "SELECT * FROM professional_stage_attempts WHERE attempt_id=?",
+        (reserved.attempt_id,),
+    ).fetchone())
+    projected = replay.ledger(candidate_id=1, stage="optimization").attempts[0]
+    assert after == before
+    assert (projected.verdict, projected.evidence_valid) == ("INCONCLUSIVE", False)
+
+
+def test_attempt_commit_rejects_noncanonical_reserved_identity_before_mutation() -> None:
+    conn = _database()
+    identity = _identity()
+    conn.execute(
+        "INSERT INTO professional_stage_attempts "
+        "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+        "VALUES (?,?,?,?,'DISPATCHED',?,?)",
+        ("f" * 64, 1, "optimization", 1, identity.canonical_json() + " ", "t1"),
+    )
+    repo = ProfessionalAttemptRepository(conn)
+    _claim(repo, "f" * 64, "1")
+    with pytest.raises(ValueError, match="not canonical"):
+        repo.commit(
+            "f" * 64, outcome_json='{"net":1}', verdict="PASS",
+            receipt=_receipt(reservation_identity=identity), committed_at_utc="t2",
+            execution_claim_token="1" * 64,
+        )
+    assert repo.get("f" * 64).state == "DISPATCHED"  # type: ignore[union-attr]
+
+
+def test_attempt_commit_rejects_post_run_reservation_digest_mismatch() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    reserved = repo.reserve(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=_identity(), dispatched_at_utc="t1",
+    )
+    _claim(repo, reserved.attempt_id, "1")
+    with pytest.raises(InconclusiveTesterReceiptError, match="reservation digest"):
+        repo.commit(
+            reserved.attempt_id, outcome_json='{"net":1}', verdict="PASS",
+            receipt=_receipt(post_run_evidence=_post_run(reservation_sha256="f" * 64)),
+            committed_at_utc="t2",
+            execution_claim_token="1" * 64,
+        )
+    assert repo.get(reserved.attempt_id).state == "DISPATCHED"  # type: ignore[union-attr]
+
+
+def test_attempt_commit_rejects_report_digest_mismatch_before_mutation() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    reserved = repo.reserve(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=_identity(), dispatched_at_utc="t1",
+    )
+    _claim(repo, reserved.attempt_id, "1")
+    with pytest.raises(InconclusiveTesterReceiptError, match="report digest"):
+        repo.commit(
+            reserved.attempt_id, outcome_json='{"net":1}', verdict="PASS",
+            receipt=_receipt(post_run_evidence=_post_run(report_sha256="f" * 64)),
+            committed_at_utc="t2",
+            execution_claim_token="1" * 64,
+        )
+    assert repo.get(reserved.attempt_id).state == "DISPATCHED"  # type: ignore[union-attr]
+
+
+def test_reservation_nonce_distinguishes_real_executions_but_replace_is_stable() -> None:
+    first = ReservationIdentity(
+        candidate_id="cand-1", code_sha256="b" * 64,
+        requested_profile_sha256=_DEFAULT_RESERVATION.requested_profile_sha256,
+        terminal_id="research_01", terminal_build=6000,
+        dataset_sha256=_DEFAULT_RESERVATION.dataset_sha256, model=4,
+        requested_period="H1", requested_parameters_json='{"period":20}',
+        requested_window_from_utc="2025-01-01T00:00:00Z",
+        requested_window_to_utc="2025-02-01T00:00:00Z",
+    )
+    second = dataclasses.replace(first, attempt_nonce="2" * 32)
+
+    assert first.attempt_nonce != second.attempt_nonce
+    assert first.canonical_sha256() != second.canonical_sha256()
+    assert dataclasses.replace(first).canonical_sha256() == first.canonical_sha256()
+
+
+def test_reserve_rejects_candidate_domain_mismatch_without_mutation() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+
+    with pytest.raises(ValueError, match="candidate identity does not match"):
+        repo.reserve(
+            candidate_id=1, stage="optimization", ordinal=1,
+            identity=_identity(candidate_id="cand-other"), dispatched_at_utc="t1",
+        )
+
+    assert conn.execute("SELECT COUNT(*) FROM professional_stage_attempts").fetchone()[0] == 0
+
+
+def test_reserve_rejects_absent_numeric_candidate_without_mutation() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+
+    with pytest.raises(ValueError, match="candidate is absent"):
+        repo.reserve(
+            candidate_id=999, stage="optimization", ordinal=1,
+            identity=_identity(), dispatched_at_utc="t1",
+        )
+
+    assert conn.execute("SELECT COUNT(*) FROM professional_stage_attempts").fetchone()[0] == 0
+
+
+def test_one_receipt_can_be_claimed_by_only_one_attempt_globally() -> None:
+    conn = _database()
+    repo = ProfessionalAttemptRepository(conn)
+    identity = _identity()
+    first = repo.reserve(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=identity, dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    second = repo.reserve(
+        candidate_id=1, stage="optimization", ordinal=2,
+        identity=identity, dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    _claim(repo, first.attempt_id, "1")
+    _claim(repo, second.attempt_id, "2")
+    receipt = _receipt(reservation_identity=identity)
+    committed = repo.commit(
+        first.attempt_id, outcome_json='{"net":1,"status":"completed"}', verdict="PASS",
+        receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token="1" * 64,
+    )
+
+    with pytest.raises(ValueError, match="already claimed"):
+        repo.commit(
+            second.attempt_id, outcome_json='{"net":1,"status":"completed"}', verdict="PASS",
+            receipt=receipt, committed_at_utc="2026-08-14T00:00:04Z",
+            execution_claim_token="2" * 64,
+        )
+
+    assert repo.get(first.attempt_id) == committed
+    assert repo.get(second.attempt_id).state == "DISPATCHED"  # type: ignore[union-attr]
+
+
+def test_concurrent_receipt_claim_has_one_winner_and_exact_replay_is_idempotent(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "attempts.db"
+    conn = connect(database)
+    conn.execute(
+        "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (1,'c-1','{}','{\"max_candidates\":10}',"
+        "'2024-01-01','2024-02-01','2024-02-01','2024-03-01',"
+        "'2024-03-01','2024-04-01','ACTIVE','now')"
+    )
+    conn.execute(
+        "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')"
+    )
+    repo = ProfessionalAttemptRepository(conn)
+    identity = _identity()
+    attempts = tuple(
+        repo.reserve(
+            candidate_id=1, stage="optimization", ordinal=ordinal,
+            identity=identity, dispatched_at_utc="2026-08-14T00:00:00Z",
+        )
+        for ordinal in (1, 2)
+    )
+    tokens = {attempts[0].attempt_id: "1" * 64, attempts[1].attempt_id: "2" * 64}
+    _claim(repo, attempts[0].attempt_id, "1")
+    _claim(repo, attempts[1].attempt_id, "2")
+    conn.close()
+    receipt = _receipt(reservation_identity=identity)
+
+    def claim(attempt_id: str) -> str:
+        worker = connect(database)
+        try:
+            ProfessionalAttemptRepository(worker).commit(
+                attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+                receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+                execution_claim_token=tokens[attempt_id],
+            )
+            return "committed"
+        except ValueError as exc:
+            assert "already claimed" in str(exc)
+            return "rejected"
+        finally:
+            worker.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(claim, (row.attempt_id for row in attempts)))
+
+    assert sorted(results) == ["committed", "rejected"]
+    verify = connect(database)
+    winner = verify.execute(
+        "SELECT attempt_id FROM professional_stage_attempts WHERE state='COMMITTED'"
+    ).fetchone()[0]
+    replay = ProfessionalAttemptRepository(verify).commit(
+        winner, outcome_json='{"status":"completed"}', verdict="PASS",
+        receipt=receipt, committed_at_utc="later",
+        execution_claim_token=tokens[winner],
+    )
+    assert replay.attempt_id == winner
+    assert verify.execute(
+        "SELECT COUNT(*) FROM professional_stage_attempts WHERE state='COMMITTED'"
+    ).fetchone()[0] == 1
+    verify.close()

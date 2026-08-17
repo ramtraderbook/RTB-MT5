@@ -2,7 +2,7 @@
 
 **Change**: complete-professional-approval-orchestration
 **Mode**: Standard (strict TDD disabled; mapped process threats used RED-first tests)
-**Status**: PR 1b guided stored-profile selection complete; ready for independent verification/review.
+**Status**: PR 2 receipts/statistics complete; ready for independent verification/review.
 
 ## Completed Tasks
 
@@ -13,6 +13,8 @@
 - [x] 1.3 API/React reject raw profile JSON, project provenance/blockers, and keep creation separate from activation.
 - [x] 1.3a Legacy operator/research API harnesses now seed a READY schema-v2 Model-4 profile through `ExecutionProfileRepository` and select its immutable ID; the intentional raw-JSON rejection coverage remains unchanged.
 - [x] 1.4 Campaign creation selects a compatible stored immutable profile; the user guide covers doctor declarations, confirmation, explicit binding, and MCP/TUI restart.
+- [x] 2.1 Receipt/statistics threats were introduced RED-first and are GREEN.
+- [x] 2.2 Receipt v3 uses distinct canonical pre-dispatch reservations and typed post-run evidence, migration 038 provides the atomic attempt ledger, and complete search cost plus fail-closed professional calculators are implemented.
 
 ## RED / GREEN Evidence
 
@@ -89,6 +91,57 @@
 
 The worktree-local `.venv` is a junction to the canonical project environment. Tests that deliberately compare the literal executable path against `os.path.realpath(sys.executable)` must be invoked through the canonical target path; the same expanded suite passes there. This is a harness-path identity issue, not a product failure.
 
+## Work Unit 2 Evidence
+
+| Evidence | Result |
+|---|---|
+| RED tests | `test_professional_receipts.py` and `test_professional_statistics.py` failed collection with two import errors because the attempt repository and analytics module did not exist. |
+| Focused tests | Canonical Python with bytecode/cache disabled: `pytest backend/tests/test_professional_receipts.py backend/tests/test_professional_statistics.py -q` -> `8 passed in 1.29s`. |
+| Relevant regression | Professional receipt/evidence plus cumulative schema/migration/operator coverage -> `247 passed`; the first full run exposed four migration-inventory/tail regressions, whose exact nodes then reported `26 passed`. |
+| Full backend regression | Canonical Python with bytecode/cache disabled and pytest cache disabled -> `5776 passed, 9 deselected in 273.32s`. Only documented upstream Starlette/httpx and MLflow deprecation warnings remain. |
+| Independent calculation | A separate `statistics.fmean`/manual-equity script produced trades `4`, expectancy `5.0`, stressed expectancy `3.0`, drawdown `4.545454545454546%`, concentration `0.6666666666666666`, profitable quartiles `0.5`, and IS degradation `0.5`, matching the focused test. |
+| Runtime harness | N/A: `backend/tests/test_professional_receipts_live.py` and any matching professional receipt live fixture are absent. Per the work-unit boundary, no substitute live MT5 run was improvised; no terminal, live `research.db`, credentials, or order capability was touched. |
+| Static checks | Full Ruff and `git diff --check` clean. Full Pyright is unchanged from `main`: both report `1746 errors, 3 warnings`; no delta. |
+| Rollback boundary | Revert migration 038 and its cumulative inventory/version tripwires, receipt-v2/run identity wiring, professional attempt repository, pure professional analytics, and their focused tests. Existing migration-034 evidence, profiles, bindings, and historical receipts remain intact. |
+| Workload | Exactly 400 authored implementation/test additions plus deletions; SDD evidence artifacts remain outside the implementation review count per the accepted forecast convention. |
+
+### Design deviation
+
+The attempt table is migration 038 rather than the design's migration-037 placeholder because versions 037 and its profile-capture tables are already deployed on `main`; altering an applied migration would strand existing version-37 databases. The rollout remains additive and preserves all history.
+
+### PR 2 final bounded correction (Judgment Day round 2/2)
+
+The single pseudo-identity was replaced with an honest two-stage contract. `ReservationIdentity` contains only known requested facts and is canonically hashed into the charged `DISPATCHED` attempt. `PostRunEvidence` contains the reservation digest and typed observed terminal, dataset, model, period, effective EA parameters, actual window, and report digest. Commit validates semantic and cryptographic binding before mutation; exact committed replay remains verification-idempotent. RED-first coverage includes mismatched reservation, effective inputs, actual window, and report digest.
+
+| Evidence | Result |
+|---|---|
+| RED | Focused receipt/evidence collection failed with missing `PostRunEvidence`/`ReservationIdentity` imports before implementation. |
+| Focused | Professional receipts, statistics, and evidence: `31 passed`. |
+| Relevant | Professional plus attempt-memory and cumulative migration suites: `712 passed`. |
+| Full backend | `5785 passed, 9 deselected`; only pre-existing dependency deprecation warnings. |
+| Static | Full backend/tests Ruff clean; Pyright `0 errors`; `git diff --check` clean. |
+| Safety | No live MT5/database, credentials, orders, staging, commit, push, or review actions were performed. |
+
+## Independent Corrective Work Unit 2-R Evidence
+
+The exhausted review lineage was closed through a new, separately bounded correction. Each `ReservationIdentity` now receives a 128-bit nonce before dispatch, so distinct real executions have distinct canonical identities while copying or replaying the same reservation stays stable. Reservation resolves the numeric candidate row and compares its domain `candidate_id` inside the same write transaction. Migration 038 structurally makes receipt digests globally unique, covers that identity in the write-once trigger, and qualifies only its rowid arm with `NEW.rowid>0`, preserving legal negative-rowid history without reopening `INSERT OR REPLACE` bypasses.
+
+| Evidence | Result |
+|---|---|
+| RED | Focused receipt/migration run before production changes: `6 failed, 8 passed`. Failures independently proved absent nonce uniqueness, accepted candidate mismatch, untyped absent-candidate failure, two sequential/global receipt claims, two concurrent winners, and negative-rowid insert wedging. |
+| Focused | `pytest backend/tests/test_professional_receipts.py backend/tests/test_storage_schema_migration_038.py -q` -> `15 passed in 1.87s`. |
+| Relevant | Professional, attempt-memory, and every cumulative migration suite -> `748 passed in 45.77s`. |
+| Full backend | Canonical Python from repository root, with `OPENBLAS_NUM_THREADS=1`, bytecode/cache disabled -> `5793 passed, 9 deselected in 224.27s`; only the documented upstream Starlette/httpx and MLflow deprecation warnings remain. An earlier invocation from the `backend/` directory failed collection because the repository-root package path was absent; the required canonical root invocation above is green. |
+| Static | Full Ruff -> `All checks passed!`; Pyright `--project pyproject.toml` -> `0 errors, 0 warnings, 0 informations`; `git diff --check` -> clean except expected LF-to-CRLF checkout notices. |
+| Runtime harness | N/A: the correction is confined to canonical identities and SQLite transaction/schema enforcement. Deterministic on-disk two-connection concurrency, scratch migration 37->38, attestation, negative-rowid history, and `INSERT OR REPLACE` are exercised by the focused tests. No MT5 process, live database, credentials, or order capability was touched. |
+| Rollback boundary | Revert the unstaged changes in `storage/{evidence,schema}.py`, `tester/receipt.py`, the receipt and migration-038 tests, task 2.2b, the ordering/spec clarifications, and this evidence section. The staged PR 2 candidate and all prior work units remain unchanged. |
+
+### Workload boundary
+
+- Mode: independent corrective work unit on the PR 2 stacked branch.
+- Production behavior: three authorized findings only; unrelated one-judge observations remain untouched.
+- Staging/index: preserved at tree `72e4df33e98a29a0ce6acee2d51c9d042ff8dbb3`; all correction edits remain unstaged for independent review.
+
 ## Remaining Tasks
 
-- [ ] Phases 2–5 receipts/statistics, causality, WFO/coordinator, projection/proof/docs.
+- [ ] Phases 3-5 causality, WFO/coordinator, projection/proof/docs.

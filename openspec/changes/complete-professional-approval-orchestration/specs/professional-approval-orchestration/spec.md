@@ -17,12 +17,32 @@ Profile-bound campaigns MUST use the standard research driver and existing freez
 
 ### Requirement: Decisive Evidence Is Complete and Attested
 
-Every decisive run MUST attest candidate, profile, terminal, dataset, effective parameters, window, model, and report identity. Every dispatched optimization or fold trial, including failures and unselectable results, MUST contribute to persisted trial history and total search cost before statistical evaluation.
+Every decisive run MUST use a two-stage identity. Before dispatch, a canonical reservation MUST contain only facts then available plus a stable attempt nonce and MUST be durably charged as `DISPATCHED`. Reservation MUST transactionally resolve the numeric candidate row and require its domain candidate identity to match. After execution, typed evidence MUST bind to the reservation digest and attest the actual terminal, dataset, effective parameters, period, window, model, and report identity. Commit MUST verify both stages without requiring report or observed-window facts before dispatch, and a decisive receipt MUST be claimable by exactly one attempt globally. Every dispatched optimization or fold trial, including failures and unselectable results, MUST contribute to persisted trial history and total search cost before statistical evaluation.
 
 #### Scenario: Missing or incomplete evidence
 - GIVEN a decisive run lacks attestation or a dispatched trial is absent from history
 - WHEN professional evidence is assembled
 - THEN the result is `INCONCLUSIVE` and approval is blocked
+
+#### Scenario: Post-run evidence does not belong to the reservation
+- GIVEN observed window, effective parameters, report binding, or reservation digest differs from the charged reservation
+- WHEN the attempt outcome is committed
+- THEN the commit is refused before mutation and the attempt remains `DISPATCHED`
+
+#### Scenario: Exact committed attempt is replayed
+- GIVEN reservation, outcome, verdict, and decisive receipt are byte-for-byte identical to a committed attempt
+- WHEN commit is retried after an uncertain response
+- THEN the existing committed row is returned without another dispatch or mutation
+
+#### Scenario: Receipt is claimed by another attempt
+- GIVEN one decisive receipt is already committed to an attempt
+- WHEN another attempt tries to commit the same receipt
+- THEN the second claim is refused without mutation while exact replay by the owner remains idempotent
+
+#### Scenario: Candidate identities disagree
+- GIVEN the numeric candidate foreign key resolves to a different domain candidate identity than the reservation
+- WHEN reservation is attempted
+- THEN no attempt is charged and the mismatch is refused inside the transaction
 
 ### Requirement: Preconditions and Forward-Only Ordering
 

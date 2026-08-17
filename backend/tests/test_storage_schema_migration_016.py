@@ -163,6 +163,7 @@ class TestLedgerAdditivity:
             "tester_execution_receipts",
             "optimization_trials",
             "professional_approval_evidence",
+            "professional_stage_attempts",
             "causal_validation_results",
             "true_walk_forward_results",
             "research_requests",
