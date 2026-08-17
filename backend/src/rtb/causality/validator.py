@@ -5,9 +5,11 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 from rtb.causality.models import (
+    CausalDependency,
     CausalityIssue,
     CausalityResult,
     CausalityVerdict,
+    CausalRunIdentity,
     StrategyCausalityMetadata,
 )
 
@@ -27,6 +29,13 @@ def _utc(text: str) -> datetime:
     value = datetime.fromisoformat(normalized)
     if value.tzinfo is None or value.utcoffset() != timedelta(0):
         raise ValueError(f"timestamp {text!r} is not explicitly UTC")
+    return value
+
+
+def _canonical_utc(text: str) -> datetime:
+    value = _utc(text)
+    if value.isoformat(timespec="seconds").replace("+00:00", "Z") != text:
+        raise ValueError(f"timestamp {text!r} is not canonical UTC")
     return value
 
 
@@ -120,6 +129,107 @@ def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
                     True,
                 )
             )
+
+    if any(issue.conclusive_violation for issue in issues):
+        verdict = CausalityVerdict.REJECT
+    elif issues:
+        verdict = CausalityVerdict.INCONCLUSIVE
+    else:
+        verdict = CausalityVerdict.PASS
+    return CausalityResult(verdict, tuple(issues))
+
+
+def validate_professional_causality(
+    metadata: StrategyCausalityMetadata,
+    *,
+    identity: CausalRunIdentity | None,
+    manifest: tuple[CausalDependency, ...],
+    expected_identity: CausalRunIdentity | None = None,
+) -> CausalityResult:
+    """Validate exact professional identity, coverage, order, and run window."""
+
+    base = validate_causality(metadata)
+    issues = list(base.issues)
+    window_from: datetime | None = None
+    window_to: datetime | None = None
+    if expected_identity is None:
+        issues.append(CausalityIssue(
+            "EXPECTED_RUN_IDENTITY_MISSING", "run", None,
+            "professional validation requires an independently supplied run identity",
+            False,
+        ))
+    if identity is None:
+        issues.append(CausalityIssue(
+            "RUN_IDENTITY_MISSING", "run", None,
+            "professional causal evidence requires an exact run identity", False,
+        ))
+    else:
+        try:
+            identity.canonical_json()
+            window_from = _canonical_utc(identity.window_from_utc)
+            window_to = _canonical_utc(identity.window_to_utc)
+            if window_from >= window_to:
+                raise ValueError("attested run window is empty or reversed")
+        except (TypeError, ValueError) as exc:
+            issues.append(CausalityIssue(
+                "RUN_IDENTITY_INVALID", "run", None, str(exc), False,
+            ))
+        if expected_identity is not None and identity != expected_identity:
+            issues.append(CausalityIssue(
+                "RUN_IDENTITY_MISMATCH", "run", None,
+                "causal evidence belongs to different professional work", True,
+            ))
+
+    expected = tuple((item.indicator, item.timeframe) for item in manifest)
+    observed = tuple((item.rule_id, item.timeframe) for item in metadata.observations)
+    manifest_valid = bool(expected) and all(
+        indicator.strip() and timeframe in _TIMEFRAME_SECONDS
+        for indicator, timeframe in expected
+    ) and len(set(expected)) == len(expected)
+    if not manifest_valid:
+        issues.append(CausalityIssue(
+            "DEPENDENCY_MANIFEST_INVALID", "manifest", None,
+            "manifest must contain unique supported indicator/timeframe entries", False,
+        ))
+    elif observed != expected:
+        issues.append(CausalityIssue(
+            "DEPENDENCY_COVERAGE_INVALID", "manifest", None,
+            "observations must match every manifest entry exactly once and in order", False,
+        ))
+
+    previous_decision: datetime | None = None
+    for observation in metadata.observations:
+        try:
+            opened = _canonical_utc(observation.source_open_utc)
+            closed = _canonical_utc(observation.source_close_utc)
+            available = _canonical_utc(observation.available_at_utc)
+            decision = _canonical_utc(observation.decision_at_utc)
+        except (TypeError, ValueError) as exc:
+            issues.append(CausalityIssue(
+                "CANONICAL_TIMESTAMP_INVALID", observation.rule_id,
+                observation.decision_at_utc, str(exc), False,
+            ))
+            continue
+        if not (closed <= available <= decision):
+            issues.append(CausalityIssue(
+                "OBSERVATION_TIME_ORDER_INVALID", observation.rule_id,
+                observation.decision_at_utc,
+                "source close, availability, and decision must be ordered", True,
+            ))
+        if previous_decision is not None and decision < previous_decision:
+            issues.append(CausalityIssue(
+                "DECISION_ORDER_INVALID", observation.rule_id,
+                observation.decision_at_utc, "decision timestamps must be monotonic", False,
+            ))
+        previous_decision = decision
+        if window_from is not None and window_to is not None and not (
+            window_from <= opened <= closed <= available <= decision <= window_to
+        ):
+            issues.append(CausalityIssue(
+                "ATTESTED_WINDOW_VIOLATION", observation.rule_id,
+                observation.decision_at_utc,
+                "observation is outside the attested professional run window", True,
+            ))
 
     if any(issue.conclusive_violation for issue in issues):
         verdict = CausalityVerdict.REJECT

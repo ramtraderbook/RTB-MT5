@@ -7,13 +7,16 @@ import pytest
 from rtb.campaign.approval_gate import _professional_evidence_if_required
 from rtb.campaign.errors import IncompleteApprovalEvidenceError
 from rtb.causality import (
+    CausalDependency,
     CausalityEvidenceRepository,
     CausalityPreconditionError,
     CausalityVerdict,
     CausalObservation,
+    CausalRunIdentity,
     StrategyCausalityMetadata,
     require_oos_causality_precondition,
     validate_causality,
+    validate_professional_causality,
 )
 from rtb.storage.campaigns import Campaign, Candidate
 
@@ -35,6 +38,116 @@ def _metadata(**overrides: object) -> StrategyCausalityMetadata:
     }
     values.update(overrides)
     return StrategyCausalityMetadata(**values)
+
+
+def _identity(**overrides: object) -> CausalRunIdentity:
+    values: dict[str, object] = {
+        "campaign_id": "campaign-7",
+        "profile_sha256": "1" * 64,
+        "candidate_id": "candidate-9",
+        "code_sha256": "2" * 64,
+        "attempt_id": "3" * 64,
+        "reservation_sha256": "4" * 64,
+        "receipt_sha256": "5" * 64,
+        "diagnostic_run_sha256": "6" * 64,
+        "window_from_utc": "2026-01-01T00:00:00Z",
+        "window_to_utc": "2026-01-02T00:00:00Z",
+    }
+    values.update(overrides)
+    return CausalRunIdentity(**values)
+
+
+def _manifest() -> tuple[CausalDependency, ...]:
+    return (
+        CausalDependency("h4-trend", "H4"),
+        CausalDependency("m15-entry", "M15"),
+    )
+
+
+def _professional_metadata() -> StrategyCausalityMetadata:
+    return _metadata(
+        observations=(
+            CausalObservation(
+                "h4-trend", "H4", "2026-01-01T08:00:00Z",
+                "2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z",
+                "2026-01-01T12:00:00Z",
+            ),
+            CausalObservation(
+                "m15-entry", "M15", "2026-01-01T12:00:00Z",
+                "2026-01-01T12:15:00Z", "2026-01-01T12:15:00Z",
+                "2026-01-01T12:15:00Z",
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    "observations",
+    [
+        _professional_metadata().observations[:1],
+        _professional_metadata().observations[:1] * 2,
+        tuple(reversed(_professional_metadata().observations)),
+        _professional_metadata().observations
+        + (
+            CausalObservation(
+                "extra", "M1", "2026-01-01T12:15:00Z", "2026-01-01T12:16:00Z",
+                "2026-01-01T12:16:00Z", "2026-01-01T12:16:00Z",
+            ),
+        ),
+    ],
+)
+def test_professional_manifest_requires_exact_ordered_coverage(
+    observations: tuple[CausalObservation, ...],
+) -> None:
+    result = validate_professional_causality(
+        _metadata(observations=observations), identity=_identity(), manifest=_manifest()
+    )
+    assert result.verdict is CausalityVerdict.INCONCLUSIVE
+    assert "DEPENDENCY_COVERAGE_INVALID" in {issue.rule for issue in result.issues}
+
+
+def test_professional_identity_is_complete_and_exact() -> None:
+    absent = validate_professional_causality(
+        _professional_metadata(), identity=None, manifest=_manifest()
+    )
+    mixed = validate_professional_causality(
+        _professional_metadata(), identity=_identity(), manifest=_manifest(),
+        expected_identity=_identity(candidate_id="other-candidate"),
+    )
+    assert absent.verdict is CausalityVerdict.INCONCLUSIVE
+    assert mixed.verdict is CausalityVerdict.REJECT
+    assert "RUN_IDENTITY_MISMATCH" in {issue.rule for issue in mixed.issues}
+    with pytest.raises(ValueError, match="identity"):
+        _identity(receipt_sha256="").canonical_json()
+
+
+def test_professional_identity_requires_independent_comparator() -> None:
+    result = validate_professional_causality(
+        _professional_metadata(), identity=_identity(), manifest=_manifest()
+    )
+    assert result.verdict is CausalityVerdict.INCONCLUSIVE
+    assert "EXPECTED_RUN_IDENTITY_MISSING" in {issue.rule for issue in result.issues}
+
+
+def test_professional_window_refuses_synthetic_2099_and_noncanonical_time() -> None:
+    future = CausalObservation(
+        "h4-trend", "H4", "2099-01-01T08:00:00Z", "2099-01-01T12:00:00Z",
+        "2099-01-01T12:00:00Z", "2099-01-01T12:00:00Z",
+    )
+    result = validate_professional_causality(
+        _metadata(observations=(future, _professional_metadata().observations[1])),
+        identity=_identity(), manifest=_manifest(),
+    )
+    assert result.verdict is not CausalityVerdict.PASS
+    assert "ATTESTED_WINDOW_VIOLATION" in {issue.rule for issue in result.issues}
+
+
+def test_professional_complete_evidence_passes() -> None:
+    result = validate_professional_causality(
+        _professional_metadata(), identity=_identity(), manifest=_manifest(),
+        expected_identity=_identity(),
+    )
+    assert result.verdict is CausalityVerdict.PASS
 
 
 def test_future_value_read_is_typed_rejection_with_timestamp() -> None:

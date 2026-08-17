@@ -1,54 +1,54 @@
 # Design: Complete Professional Approval Orchestration
 
-## Technical Approach
+## Decision First
 
-Keep `run_candidate_pipeline()` as the only state driver and the existing freeze gate as approval authority. A new `ProfessionalEvidenceCoordinator`, injected at the orchestrator composition root, adds a profile-bound pre-OOS phase (attested trials, causal PASS, true WFO, statistical inputs), then assembles one write-once summary after the existing robustness gates. Legacy campaigns bypass it unchanged; API/React only project persisted truth.
+Keep `run_candidate_pipeline()` as the only driver and the existing freeze gate as approval authority. Bring forward the minimum `ProfessionalEvidenceCoordinator` contract in PR3, but defer its real diagnostic/tester producer adapter to PR4. Therefore PR3 is independently safe and useful as an authenticated storage/precondition boundary, while profile-bound campaigns fail closed until PR4 can issue causal authority. Legacy campaigns remain unchanged.
 
 ## Architecture Decisions
 
-| Decision | Choice and rationale |
+| Topic | Choice and rationale |
 |---|---|
-| Boundaries/direction | `driver -> professional coordinator -> causality/statistics/WFO ports -> tester adapters -> repositories`; domain calculators and storage never import API, React, MCP, or tester launch code. This prevents a second driver and keeps process ownership below orchestration. |
-| Profile capture | `python -m rtb.doctor` creates an exclusive operator job, then uses `OwnedProcessLauncher` to start a probe helper suspended in a named kill-on-close Job Object. The child performs read-only MT5 calls, writes canonical JSON, shuts down, and the parent accepts output only after owned-tree termination. An existing/unverifiable matching terminal, concurrent drive/capture, timeout, or ownership gap is a blocker; no discovered PID is killed. |
-| Provenance/identity | Canonical profile v2 hashes ordered `{field:{value,source_kind,source_identity,captured_at,verification}}`; observed and declared values are never conflated. Corrections append a new identity and supersession row; bindings remain immutable. |
-| Causality | `flow/causal_observer.py` is the sole producer: the generated diagnostic kernel extends `SIGNAL_EVAL` with indicator/timeframe warm-up and source-close/availability/decision timestamps, which the observer binds to compiled-code and run digests. Prose is ignored; missing runtime coverage is inconclusive. |
-| Statistics | From attested paired closed-trade net P&Ls `p`: trades=`n`; expectancy=`mean(p)`; stressed expectancy=`mean(p_stress)` from a separate profile-attested cost-stress run; drawdown=`max peak-to-trough equity/peak`; concentration=`max(max(p,0))/sum(max(p,0))`; stability=`profitable fixed chronological quartiles/nonempty quartiles`; IS degradation=`max(0,(E_IS-E_OOS)/max(abs(E_IS),epsilon))`; deflated confidence uses existing `deflated_sharpe_ratio(p, all prior dispatched-trial Sharpes)`. Undefined units, pairing, empty denominators, incomplete trials, or unattested stress are inconclusive. |
-| Ordering/crashes | Decisive identity is explicitly two-stage. A canonical `ReservationIdentity` contains only pre-spawn facts (candidate/code/profile, known terminal/build, pinned dataset/model, requested period/parameters/window) plus a stable random attempt nonce minted before dispatch; its digest is charged in the durable `DISPATCHED` attempt before spawn. Reservation resolves the numeric candidate foreign-key row transactionally and requires its domain `candidate_id` to match the canonical identity. Receipt v3 adds typed `PostRunEvidence` containing that reservation digest plus observed terminal/build, consumed dataset/model, actual period/effective parameters/window, and report digest. Atomic commit verifies the canonical reservation and digest, then requires every observed fact to match both the reservation and receipt attestations; missing or mismatched evidence refuses before mutation. A structural global receipt-digest uniqueness rule permits one claim only, while exact replay by its owning attempt reuses the committed row. Every dispatched trial is charged before selection/statistics. OOS runs last, after causal/statistical-plan/WFO prerequisites. |
-| True WFO resume | Persist plan, each dispatched training trial (including failures), frozen selection, and following validation separately. Unique attempt identities make committed steps verification-idempotent; a frozen selection cannot change. Resume reads the earliest incomplete fold and stitched metrics use validation receipts only. |
-| Authoring/UI | Any external terminal/TUI LLM continues authoring via MCP request tools; no provider enters the app. Doctor prints a short readiness result, blocker/remedy list, created profile ID, and JSON mode. FastAPI supplies compatible-profile, provenance, readiness, lineage, and dossier projections; React replaces raw JSON with selection/confirmation. |
+| Completed foundations | PR1 profile v2 provenance and PR2 receipt v3/HMAC attempt authority remain authoritative; do not duplicate them. |
+| Causal identity | Add frozen `CausalRunIdentity`: stable campaign/profile/candidate/code identities plus professional `attempt_id`, reservation digest, receipt digest, diagnostic-run digest, and actual UTC window. Canonical JSON rejects missing or mixed identity. |
+| Dependency contract | Pin an ordered manifest of exact `(indicator, timeframe)` dependencies. Validation requires one canonical observation per entry, no extras/duplicates, monotonic decision order, and all timestamps inside the attested window. |
+| Authority | Extend PR2 `EvidenceAuthority`; the coordinator signs canonical identity + manifest + result bytes. Repository append and read require a configured authority and full deterministic validation. Direct/manual rows never authorize OOS. |
+| PR3 rollout | Add coordinator contract, typed identity/manifest, authenticated repository, and one shared precondition. Do not call the current observer as a real producer: code inspection proves it has no authoritative diagnostic-receipt call site. Without a coordinator-issued signature, profile-bound PASS is impossible. |
+| PR4 rollout | Implement the sole producer adapter at the real diagnostic/tester receipt boundary, persist through the same coordinator, then add true WFO/resume. The OOS writer and freeze call the same precondition; the driver only composes it. No second driver or parallel authority. |
 
 ## Data Flow
 
-`TUI LLM -> MCP mint -> driver -> coordinator -> owned MT5 -> append-only evidence -> unchanged freeze -> API -> React`
+```text
+PR3: manual/result JSON --X--> authenticated causal repository
+     shared causal precondition --> OOS writer + approval freeze
 
-## File Changes
+PR4: driver -> ProfessionalEvidenceCoordinator -> attested tester run
+          -> receipt + diagnostics -> causal derive/sign/persist
+          -> true WFO -> shared precondition -> OOS -> freeze
+```
 
-| Area | Action |
+## Contracts and Files
+
+| File | Change |
 |---|---|
-| `orchestrator/professional.py`, `tester/profile_probe.py`, `flow/causal_observer.py`, `analytics/professional.py`, `doctor/{__main__,service}.py` | Create coordinator, owned probe, authoritative producer, calculators, CLI. |
-| `flow/{generation,diagnostics,semantics}.py` | Extend and parse runtime causal telemetry. |
-| `orchestrator/driver.py`, `tester/{profile,backtest,receipt}.py`, `walkforward/professional.py`, `storage/{evidence,campaigns,schema}.py` | Modify adapters, identities, atomic resume, migration 037. |
-| `api/{models,projections,routes/campaigns.py}`, `frontend/src/pages/CampaignCreatePage.tsx`, dossier components | Read-only selection/provenance/blocker projections. |
-| `backend/tests`, `frontend/e2e`, `scripts/real_mt5_professional_fixture.py`, docs | Chained RED tests, pinned proof, guidance. |
+| `causality/models.py` | `CausalRunIdentity`, dependency manifest, authenticated envelope. |
+| `causality/validator.py` | Exact coverage/order/window and identity validation. |
+| `causality/storage.py` | Authenticated append/read and shared decisive precondition. |
+| `orchestrator/professional.py` | PR3 contract; PR4 composition/producer implementation. |
+| `flow/causal_observer.py` | PR4 derives only from receipt-bound real diagnostics. |
+| `campaign/service.py`, `campaign/approval_gate.py` | PR4 invoke the same precondition at OOS write/freeze. |
+| `walkforward/professional.py`, `storage/schema.py` | PR4 true-WFO persistence/resume additions if current tables are insufficient. |
 
-## Interfaces / Schema / Rollout
+`CausalRunIdentity` includes `campaign_id`, `profile_sha256`, `candidate_id`, `code_sha256`, `attempt_id`, `reservation_sha256`, `receipt_sha256`, `diagnostic_run_sha256`, `window_from_utc`, and `window_to_utc`. The dependency manifest is a canonical tuple; authenticated payload bytes are versioned and signed with `EvidenceAuthority`.
 
-Migration 037 adds profile field provenance and supersessions, terminal-operation exclusivity, stage attempts, WFO plans/folds/trials/freezes/validations, and summary blockers/search cost/reproducibility. All are additive with no backfill: v1 rows project `LEGACY`; rollback disables profile-bound coordination but preserves evidence. Five chained work units follow proposal order; each is independently reversible.
+## Testing and Threats
 
-## Failure and Proof
+PR3 RED cases: synthetic 2099 timestamps, manual append, partial manifest, duplicate/mixed/out-of-order observations, missing identity, bad signature, and direct precondition replay. PR4 RED cases: no honest producer, receipt/diagnostic mismatch, direct OOS-writer bypass, direct freeze bypass, future selection, incomplete trials, freeze mutation, crash-after-freeze resume, and OOS-crash non-replay.
 
-All drift, ambiguity, malformed lineage, missing attestation, partial dispatch, or calculator failure returns `INCONCLUSIVE`; causal violations and measured policy failures reject. The real-MT5 fixture pins EA bytes, profile, terminal build, dataset digest, dates/config and expected lineage; drift skips approval as inconclusive. Integration verifies restart at every commit boundary, real API/database Playwright, MCP stdio trace, and structural no-order-mutation scan.
+Process integration remains applicable: only the registered research executable in its owned Job may run; foreign PID, concurrent lease, spawn/timeout/crash/ownership gap fail without killing foreign processes. VCS routing, PR commands, executable classification, and documentation-like paths are N/A.
 
-## Threat Matrix and Mapped RED Tests
+## Rollout and Rollback
 
-| Boundary | Applicability / safe-failure behavior / RED test |
-|---|---|
-| Documentation-like paths | N/A: no executable classification. |
-| Git repository selection | N/A: no VCS routing. |
-| Commit state | N/A: no VCS automation. |
-| Push state | N/A: no push automation. |
-| PR commands | N/A: no PR automation. |
-| Process integration | Applicable: only registered research executable in the owned Job may run; foreign PID, concurrent lease, spawn/timeout/crash/ownership gap blocks without killing it. RED tests map one-to-one to those six cases plus OOS crash non-replay. |
+Auto-chain stacked-to-main, each target at most 400 authored lines. PR3 can be reverted as one causal-authority boundary; it adds no decisive PASS. PR4 can be reverted without deleting PR3 evidence or PR1/PR2 audit rows. No backfill or destructive migration; malformed historical causal rows project non-decisive.
 
 ## Open Questions
 

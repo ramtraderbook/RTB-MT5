@@ -2,7 +2,7 @@
 
 **Change**: complete-professional-approval-orchestration
 **Mode**: Standard (strict TDD disabled; mapped process threats used RED-first tests)
-**Status**: PR 2 receipts/statistics complete; ready for independent verification/review.
+**Status**: PR3 staged implementation rejected by Judgment Day; user approved replanning into PR3a/PR3b and PR4a/PR4b. PR1 and PR2 remain complete.
 
 ## Completed Tasks
 
@@ -15,6 +15,11 @@
 - [x] 1.4 Campaign creation selects a compatible stored immutable profile; the user guide covers doctor declarations, confirmation, explicit binding, and MCP/TUI restart.
 - [x] 2.1 Receipt/statistics threats were introduced RED-first and are GREEN.
 - [x] 2.2 Receipt v3 uses distinct canonical pre-dispatch reservations and typed post-run evidence, migration 038 provides the atomic attempt ledger, and complete search cost plus fail-closed professional calculators are implemented.
+- [ ] 3.1 Superseded: the original RED set omitted synthetic-2099, exact dependency coverage, mixed identity, manual append, and writer/freeze bypass threats.
+- [ ] 3.2 Superseded: the staged observer/preflight is not authoritative because no production caller binds diagnostics to the PR2 attempt/receipt authority.
+- [x] 3.1 PR3a RED cases cover synthetic-2099, partial, duplicate, mixed/extra, out-of-order coverage, and missing/mixed identity.
+- [x] 3.2 PR3a adds frozen canonical `CausalRunIdentity`, ordered exact dependencies, and pure complete order/window validation without adding an authority or decisive gate.
+- [ ] 3.3–3.4 Replanned as PR3a/PR3b: typed causal run identity, exact manifest validation, authenticated storage, coordinator contract, fail-closed shared precondition.
 
 ## RED / GREEN Evidence
 
@@ -144,4 +149,41 @@ The exhausted review lineage was closed through a new, separately bounded correc
 
 ## Remaining Tasks
 
-- [ ] Phases 3-5 causality, WFO/coordinator, projection/proof/docs.
+- [ ] PR3b authenticated causality authority/coordinator; PR4a real producer and shared writer/freeze wiring; PR4b true WFO/resume; Phase 5 projection/proof/docs.
+
+## Rejected Work Unit 3 Evidence (Historical, Non-Authorizing)
+
+| Evidence | Result |
+|---|---|
+| RED tests | The first focused run failed collection with `ModuleNotFoundError: rtb.flow.causal_observer`, before any production change. The mapped cases cover future timestamps, per-indicator warm-up, prose-only/missing/malformed diagnostics, digest/code drift, internally inconsistent persisted observations, and pre-OOS dispatch blocking. |
+| Focused and relevant tests | Canonical Python with `OPENBLAS_NUM_THREADS=1` and bytecode/cache disabled: causality, diagnostics, semantics, driver, and every migration suite -> `948 passed in 42.81s`. The smallest runtime-bound harness -> `2 passed in 1.36s`. |
+| Full backend regression | With `PYTHONPATH` pinned to this worktree's `backend/src`, canonical Python, `OPENBLAS_NUM_THREADS=1`, bytecode/cache disabled: `5831 passed, 9 deselected in 232.40s`. The prior red exposed two real eager imports: the tester backtest imported `storage.evidence` for typing and the tester receipt imported `audit.window` for UTC parsing; both transitively loaded `rtb.analytics`, pandas, and NumPy. The repository's editable environment otherwise resolves subprocess imports to the root checkout, not this worktree. |
+| Import-isolation correction | The exact analytics-free guard plus professional receipt/evidence/backtest coverage reports `99 passed in 13.93s`; a direct worktree-pinned import probe reports no leaked modules (`[]`). The guard was not skipped, weakened, or xfailed: the evidence repository import is type-only and receipt UTC parsing remains strict without importing the analytics-owned audit package. |
+| Static checks | Ruff on every changed Python path -> `All checks passed!`; Pyright `--project pyproject.toml` -> `0 errors, 0 warnings, 0 informations`; `git diff --check` clean except expected LF-to-CRLF checkout notices. Repository-wide Ruff additionally finds three pre-existing import-order findings under archived `openspec/.../evidence` scripts, outside this work unit. |
+| Migration scratch / attestation | No migration was required. A scratch empty database migrated to v38 and verified with integrity `ok`, attestation `verified`, rowids `clean`; direct checks report `user_version=38`, `negative_rowids=0`, and 210 schema rows. |
+| Runtime / real MT5 | Deterministic runtime harness proves the observer persists a digest-bound PASS and the real single driver refuses unresolved causality before its tester seam. `backend/tests/test_causal_observer_live.py` is absent, so the specified pinned real-terminal fixture is N/A and no substitute MT5 run, live database, credentials, or order path was improvised. |
+| Rollback boundary | Revert `flow/causal_observer.py`, the additive causal `SIGNAL_EVAL` parser fields, causal result/persistence revalidation, the one driver pre-OOS hook/error classification, the two focused test additions, the type-only tester evidence import, and the receipt-local strict UTC parser. Migration 038, professional receipts, legacy unprofiled routing, and all prior evidence remain intact. |
+| Workload | The staged PR3 target was exactly 400 authored implementation/test lines, but passing tests did not establish authoritative origin or complete coverage. It remains uncommitted and cannot be treated as complete. |
+
+### Supersession notes
+
+Judgment Day proved a self-consistent row could be fabricated, one observation could imply full coverage, synthetic future/out-of-order evidence could PASS, and `observe_causality()` had no production caller. The replacement plan reuses PR2 `EvidenceAuthority`, brings forward only the coordinator contract in PR3, and defers the honest receipt-bound producer plus shared OOS-writer/freeze wiring to PR4. Until then, profile-bound campaigns fail closed; legacy routing remains unchanged.
+
+
+## Work Unit PR3a Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `pytest backend/tests/test_causality.py -q` failed collection with `ImportError: cannot import name 'CausalDependency'`, before production changes. |
+| Focused | Canonical Python with worktree `PYTHONPATH` and `OPENBLAS_NUM_THREADS=1`: `pytest backend/tests/test_causality.py -q` -> `14 passed in 1.02s`. |
+| Migration regression | Causality plus every `test_storage_schema_migration_*.py` module -> `636 passed in 36.62s`; PR3a adds no migration and preserves migration 035 behavior. |
+| Full backend | `pytest -q -p no:cacheprovider` -> `1 failed, 5829 passed, 9 deselected in 233.23s`. The only failure is the HEAD baseline analytics-free tester facade guard: HEAD `tester/backtest.py` imports `storage.evidence` and HEAD `tester/receipt.py` imports `audit.window`, which load `rtb.analytics,pandas,numpy`. It reproduces alone and is outside the authorized pure-causality PR3a boundary. |
+| Static | Full backend/tests Ruff -> `All checks passed!`; configured Pyright -> `0 errors`; `git diff --check` -> clean except expected LF-to-CRLF checkout notices. |
+| Runtime harness | N/A: PR3a is deliberately a pure frozen-type and deterministic-validator foundation. It has no process, SQLite writer, coordinator, OOS, MT5, credential, or order boundary. |
+| Rollback boundary | Revert only `causality/{__init__,models,validator}.py`, the PR3a cases in `test_causality.py`, task 3.1/3.2 checkboxes, and this evidence. No schema, stored evidence, gate, driver, observer, or tester behavior changes. |
+
+### PR3a workload boundary
+
+- Mode: auto-chain, stacked-to-main; PR3a only.
+- Authored implementation/test delta: 263 additions plus 1 deletion across four paths, below the 400-line budget.
+- The unsafe staged PR3 implementation was superseded in the worktree; its non-PR3a production/test paths match `HEAD`. The pre-existing index remains unchanged at `b5b1b179cf32dbb15e35c3927cc7a08082870735` for parent normalization.
