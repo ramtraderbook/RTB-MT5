@@ -8,9 +8,9 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import Self
 
-from rtb.audit.window import parse_canonical_utc
 from rtb.tester.profile import TesterExecutionProfile
 
 __all__ = [
@@ -26,6 +26,18 @@ __all__ = [
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
 _ATTEMPT_NONCE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def _parse_canonical_utc(text: str) -> datetime:
+    """Parse the receipt's exact UTC format without importing ``rtb.audit``."""
+    parsed = datetime.fromisoformat(text)
+    if (
+        parsed.tzinfo is None
+        or parsed.utcoffset() != timedelta(0)
+        or parsed.microsecond != 0
+    ):
+        raise ValueError("timestamp is not an exactly representable UTC instant")
+    return parsed.astimezone(UTC)
 
 
 class InconclusiveTesterReceiptError(ValueError):
@@ -73,8 +85,8 @@ class ReservationIdentity:
             canonical = json.dumps(
                 parameters, sort_keys=True, separators=(",", ":"), allow_nan=False
             )
-            start = parse_canonical_utc(self.requested_window_from_utc)
-            end = parse_canonical_utc(self.requested_window_to_utc)
+            start = _parse_canonical_utc(self.requested_window_from_utc)
+            end = _parse_canonical_utc(self.requested_window_to_utc)
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise InconclusiveTesterReceiptError("effective parameters are malformed") from exc
         if not isinstance(parameters, dict) or canonical != self.requested_parameters_json:
@@ -149,8 +161,8 @@ class EffectiveRunInputs:
             canonical = json.dumps(
                 parameters, sort_keys=True, separators=(",", ":"), allow_nan=False,
             )
-            start = parse_canonical_utc(self.window_from_utc)
-            end = parse_canonical_utc(self.window_to_utc)
+            start = _parse_canonical_utc(self.window_from_utc)
+            end = _parse_canonical_utc(self.window_to_utc)
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise InconclusiveTesterReceiptError(
                 "observed effective parameters are malformed"

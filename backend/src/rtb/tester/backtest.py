@@ -167,8 +167,8 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.tester import process
 from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
 from rtb.tester.errors import (
@@ -199,6 +199,9 @@ from rtb.tester.tickdata import (
     canonical_tick_dataset_json,
     tick_dataset_sha256,
 )
+
+if TYPE_CHECKING:
+    from rtb.storage.evidence import ProfessionalAttemptRepository
 
 __all__ = [
     "DEFAULT_REPORT_WAIT_SECONDS",
