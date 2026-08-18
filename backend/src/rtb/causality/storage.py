@@ -15,8 +15,17 @@ from rtb.causality.models import (
     CausalRunIdentity,
 )
 from rtb.causality.validator import validate_professional_causality
+from rtb.storage.campaigns import (
+    CandidateCausalAuthorityRepository,
+    ExecutionProfileRepository,
+)
 from rtb.storage.db import transaction
-from rtb.storage.evidence import EvidenceAuthority, HmacEvidenceAuthority
+from rtb.storage.evidence import (
+    EvidenceAuthority,
+    HmacEvidenceAuthority,
+    ProfessionalAttemptRepository,
+)
+from rtb.tester.receipt import TesterExecutionReceipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -120,12 +129,15 @@ class CausalityEvidenceRepository:
         self, candidate_id: int, identity: CausalRunIdentity,
     ) -> None:
         persisted = self._conn.execute(
-            "SELECT campaign.campaign_id, candidate.candidate_id, profile.profile_sha256 "
+            "SELECT campaign.campaign_id, candidate.candidate_id, "
+            "COALESCE(authority.runtime_profile_sha256,profile.profile_sha256) "
             "FROM candidates AS candidate "
             "JOIN campaigns AS campaign ON campaign.id = candidate.campaign_id "
             "LEFT JOIN campaign_execution_profiles AS binding "
             "ON binding.campaign_id = candidate.campaign_id "
             "LEFT JOIN tester_execution_profiles AS profile ON profile.id = binding.profile_id "
+            "LEFT JOIN candidate_causal_authorities AS authority "
+            "ON authority.candidate_id=candidate.id "
             "WHERE candidate.id = ?",
             (candidate_id,),
         ).fetchone()
@@ -147,12 +159,13 @@ def require_oos_causality_precondition(
     conn: sqlite3.Connection, *, campaign_id: int, candidate_id: int,
     candidate_key: str, expected_identity: CausalRunIdentity | None = None,
     expected_manifest: tuple[CausalDependency, ...] | None = None,
+    expected_code_sha256: str | None = None,
     authority: EvidenceAuthority | None = None,
 ) -> None:
     """Legacy campaigns pass through; profile-bound work requires exact authority."""
     persisted = conn.execute(
         "SELECT candidate.campaign_id, campaign.campaign_id, candidate.candidate_id, "
-        "profile.profile_sha256 "
+        "profile.id, profile.profile_sha256 "
         "FROM candidates AS candidate "
         "JOIN campaigns AS campaign ON campaign.id = candidate.campaign_id "
         "LEFT JOIN campaign_execution_profiles AS binding "
@@ -163,22 +176,98 @@ def require_oos_causality_precondition(
     ).fetchone()
     if persisted is None:
         raise CausalityPreconditionError("causal candidate authority is unavailable")
-    authoritative_campaign_id, campaign_key, authoritative_candidate_key, profile_digest = persisted
+    (authoritative_campaign_id, campaign_key, authoritative_candidate_key,
+     profile_id, profile_digest) = persisted
     if campaign_id != authoritative_campaign_id or candidate_key != authoritative_candidate_key:
         raise CausalityPreconditionError("causal candidate ownership mismatch")
     if profile_digest is None:
         return
+    try:
+        projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
+        causal_authority = CandidateCausalAuthorityRepository(conn).require(candidate_id)
+    except (KeyError, sqlite3.Error, TypeError, ValueError) as exc:
+        raise CausalityPreconditionError(
+            "causal authority or runtime profile projection is unavailable"
+        ) from exc
+    if (
+        causal_authority.campaign_id != campaign_id
+        or causal_authority.candidate_key != authoritative_candidate_key
+        or causal_authority.campaign_profile_sha256 != profile_digest
+        or causal_authority.campaign_profile_sha256 != projection.campaign_profile_sha256
+        or causal_authority.runtime_profile_sha256 != projection.runtime_profile_sha256
+        or (expected_code_sha256 is not None
+            and causal_authority.code_sha256 != expected_code_sha256)
+    ):
+        raise CausalityPreconditionError("causal authority identity mismatch")
+    repository = CausalityEvidenceRepository(conn, authority)
     if expected_identity is None or expected_manifest is None:
-        raise CausalityPreconditionError("causal coordinator authority is unavailable")
+        try:
+            record = repository.get(candidate_id)
+            if record is None:
+                raise ValueError("missing causal evidence")
+            envelope = AuthenticatedCausalityEnvelope.from_json(record.evidence_json)
+            repository._validate(envelope)
+            if hashlib.sha256(record.evidence_json.encode()).hexdigest() != record.evidence_sha256:
+                raise ValueError("stored causal digest mismatch")
+        except (KeyError, sqlite3.Error, TypeError, ValueError) as exc:
+            raise CausalityPreconditionError(
+                "causal coordinator authority is unavailable"
+            ) from exc
+        expected_identity = envelope.identity
+        expected_manifest = envelope.manifest
     if (
         expected_identity.campaign_id != campaign_key
         or expected_identity.candidate_id != authoritative_candidate_key
-        or expected_identity.profile_sha256 != profile_digest
+        or expected_identity.profile_sha256 != causal_authority.runtime_profile_sha256
+        or expected_identity.code_sha256 != causal_authority.code_sha256
     ):
         raise CausalityPreconditionError("causal persisted identity mismatch")
-    CausalityEvidenceRepository(conn, authority).require_pass(
+    authority_manifest = tuple((item.indicator, item.timeframe)
+                               for item in expected_manifest)
+    if authority_manifest != tuple((item[0], item[1]) for item in causal_authority.manifest):
+        raise CausalityPreconditionError("causal authority manifest mismatch")
+    if (
+        expected_code_sha256 is not None
+        and expected_identity.code_sha256 != expected_code_sha256
+    ):
+        raise CausalityPreconditionError("causal compiled-code identity mismatch")
+    repository.require_pass(
         candidate_id=candidate_id,
         candidate_key=candidate_key,
         expected_identity=expected_identity,
         expected_manifest=expected_manifest,
+    )
+    try:
+        attempt = ProfessionalAttemptRepository(conn, authority).require_passing_attempt(
+            attempt_id=expected_identity.attempt_id,
+            candidate_id=candidate_id,
+            stage="causality",
+        )
+        if attempt.receipt_json is None or attempt.receipt_sha256 is None:
+            raise ValueError("diagnostic attempt has no receipt")
+        receipt = TesterExecutionReceipt.from_json(attempt.receipt_json)
+        receipt.require_decisive()
+        reservation = receipt.reservation_identity
+        observed = receipt.post_run_evidence
+        if reservation is None or observed is None:
+            raise ValueError("diagnostic receipt identity is incomplete")
+        expected_pairs = (
+            (attempt.receipt_sha256, expected_identity.receipt_sha256),
+            (receipt.reservation_identity_sha256(), expected_identity.reservation_sha256),
+            (reservation.candidate_id, expected_identity.candidate_id),
+            (reservation.requested_profile_sha256, causal_authority.runtime_profile_sha256),
+            (reservation.code_sha256, expected_identity.code_sha256),
+            (observed.actual_window_from_utc, expected_identity.window_from_utc),
+            (observed.actual_window_to_utc, expected_identity.window_to_utc),
+        )
+        if any(actual != expected for actual, expected in expected_pairs):
+            raise ValueError("diagnostic receipt binding mismatch")
+    except (KeyError, sqlite3.Error, TypeError, ValueError) as exc:
+        raise CausalityPreconditionError(
+            f"candidate {candidate_key!r} lacks an authenticated diagnostic attempt; "
+            "the locked OOS look was not launched or spent"
+        ) from exc
+    raise CausalityPreconditionError(
+        "causal evidence schema v1 does not bind the immutable authority digest, "
+        "per-dependency warm-up, and IANA timezone"
     )

@@ -10,7 +10,13 @@ from rtb.doctor.service import _has_complete_profile
 from rtb.process_inventory import ProcessInfo
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
-from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
+from rtb.storage.campaigns import (
+    CampaignExecutionProfileInput,
+    CandidateCausalAuthority,
+    CandidateCausalAuthorityRepository,
+    ExecutionProfileRepository,
+    server_time_to_utc,
+)
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.tester.profile_probe import CaptureBlocked, _symbol_suffix, capture_profile
 
@@ -63,6 +69,70 @@ def _capture(conn: sqlite3.Connection, launcher: Launcher, **kwargs):
     _, declarations = _payload()
     return capture_profile(conn, _terminal(), declarations, launcher=launcher,
                            inventory=lambda: (), **kwargs)
+
+
+def test_v2_projection_preserves_envelope_and_distinct_runtime_hashes() -> None:
+    conn = db.connect(":memory:")
+    profile_id = _capture(conn, Launcher())
+    projected = ExecutionProfileRepository(conn).runtime_projection(profile_id)
+    envelope_hash = conn.execute(
+        "SELECT profile_sha256 FROM tester_execution_profiles WHERE id=?", (profile_id,)
+    ).fetchone()[0]
+    assert projected.campaign_profile_sha256 == envelope_hash
+    assert projected.runtime_profile.schema_version == 1
+    assert projected.runtime_profile_sha256 == projected.runtime_profile.canonical_sha256()
+    assert projected.runtime_profile_sha256 != projected.campaign_profile_sha256
+
+
+def test_causal_authority_is_immutable_exact_and_timezone_safe() -> None:
+    conn = db.connect(":memory:")
+    limits = ('{"max_campaign_runtime_seconds":60,"max_candidates":2,"max_generations":2,'
+              '"max_optimization_passes":2,"max_parameter_count":2,'
+              '"max_strategy_complexity_score":2}')
+    conn.execute(
+        "INSERT INTO campaigns VALUES (1,'campaign','{}',?,'a','b','c','d','e','f',"
+        "'ACTIVE','now')", (limits,)
+    )
+    conn.execute(
+        "INSERT INTO candidates VALUES (2,1,'candidate','IDEA','{}',NULL,1,0,0,1.0,'now')"
+    )
+    authority = CandidateCausalAuthority(
+        1, 2, "candidate", "a" * 64, "b" * 64, "c" * 64, "d" * 64,
+        "America/New_York", (("trend", "H4", 50),), "now")
+    repository = CandidateCausalAuthorityRepository(conn)
+    saved = repository.put_once(authority)
+    assert repository.require(2) == saved
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("UPDATE candidate_causal_authorities SET server_timezone='UTC'")
+    with pytest.raises(ValueError, match="ambiguous"):
+        server_time_to_utc("2026-11-01T01:30:00", "America/New_York")
+    with pytest.raises(ValueError, match="invalid IANA"):
+        server_time_to_utc("2026-01-01T00:00:00", "Mars/Olympus")
+    with pytest.raises(ValueError, match="duplicate"):
+        CandidateCausalAuthority(
+            1, 2, "candidate", "a" * 64, "b" * 64, "c" * 64, "d" * 64,
+            "UTC", (("trend", "H4", 50), ("trend", "H4", 50)), "now")
+
+
+def test_causal_authority_canonical_payload_is_domain_versioned() -> None:
+    value = CandidateCausalAuthority(
+        1, 2, "candidate", "a" * 64, "b" * 64, "c" * 64, "d" * 64,
+        "UTC", (("trend", "H4", 50),), "now")
+    payload = json.loads(value.canonical_json())
+    assert payload["domain"] == "rtb.candidate-causal-authority"
+    assert payload["schema_version"] == 1
+
+
+@pytest.mark.parametrize("dependency", [
+    ("", "H4", 50), (" trend", "H4", 50), (7, "H4", 50),
+    ("trend", "", 50), ("trend", "H4 ", 50), ("trend", 4, 50),
+    ("trend", "H4", 1.5), ("trend", "H4", float("nan")), ("trend", "H4", True),
+])
+def test_causal_authority_refuses_noncanonical_manifest_values(dependency: tuple) -> None:
+    with pytest.raises(ValueError, match="manifest"):
+        CandidateCausalAuthority(
+            1, 2, "candidate", "a" * 64, "b" * 64, "c" * 64, "d" * 64,
+            "UTC", (dependency,), "now")
 def test_foreign_pid_blocks_before_spawn_and_is_not_signalled() -> None:
     foreign = ProcessInfo(991, _terminal().path, "terminal64.exe /portable")
     launcher = Launcher()

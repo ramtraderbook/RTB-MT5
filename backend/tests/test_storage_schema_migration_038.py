@@ -37,7 +37,7 @@ def test_migration_038_is_additive_and_attested() -> None:
         )
     }
 
-    schema.apply_migrations(conn)
+    schema.apply_migrations(conn, target_version=38)
 
     after = {
         row[0]

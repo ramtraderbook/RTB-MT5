@@ -31,6 +31,8 @@ def _database() -> sqlite3.Connection:
         "CREATE TABLE candidates(id INTEGER PRIMARY KEY,campaign_id INTEGER,candidate_id TEXT);"
         "CREATE TABLE tester_execution_profiles(id INTEGER PRIMARY KEY,profile_sha256 TEXT);"
         "CREATE TABLE campaign_execution_profiles(campaign_id INTEGER,profile_id INTEGER);"
+        "CREATE TABLE candidate_causal_authorities(candidate_id INTEGER,"
+        "runtime_profile_sha256 TEXT);"
         "INSERT INTO campaigns VALUES (7,'campaign-7'),(8,'campaign-8');"
         "INSERT INTO candidates VALUES (9,7,'candidate-9'),(10,8,'candidate-10');"
         "INSERT INTO tester_execution_profiles VALUES (1,'" + "1" * 64 + "');"
@@ -207,7 +209,7 @@ def test_shared_precondition_uses_persisted_candidate_authority(
         )
 
 
-def test_shared_precondition_accepts_authoritative_match_and_only_real_legacy() -> None:
+def test_shared_precondition_refuses_signed_manual_evidence_and_accepts_only_real_legacy() -> None:
     from rtb.causality import require_oos_causality_precondition
 
     conn = _database()
@@ -220,15 +222,16 @@ def test_shared_precondition_accepts_authoritative_match_and_only_real_legacy() 
         metadata=_metadata(),
         recorded_at_utc="now",
     )
-    require_oos_causality_precondition(
-        conn,
-        campaign_id=7,
-        candidate_id=9,
-        candidate_key="candidate-9",
-        expected_identity=_identity(),
-        expected_manifest=_manifest(),
-        authority=HmacEvidenceAuthority(b"causal-authority-key" + b"-" * 32),
-    )
+    with pytest.raises(CausalityPreconditionError, match="authority or runtime profile"):
+        require_oos_causality_precondition(
+            conn,
+            campaign_id=7,
+            candidate_id=9,
+            candidate_key="candidate-9",
+            expected_identity=_identity(),
+            expected_manifest=_manifest(),
+            authority=HmacEvidenceAuthority(b"causal-authority-key" + b"-" * 32),
+        )
     require_oos_causality_precondition(
         conn,
         campaign_id=8,
@@ -251,6 +254,8 @@ def test_concurrent_identical_replay_returns_same_row(tmp_path: Path) -> None:
         "CREATE TABLE candidates(id INTEGER PRIMARY KEY,campaign_id INTEGER,candidate_id TEXT);"
         "CREATE TABLE tester_execution_profiles(id INTEGER PRIMARY KEY,profile_sha256 TEXT);"
         "CREATE TABLE campaign_execution_profiles(campaign_id INTEGER,profile_id INTEGER);"
+        "CREATE TABLE candidate_causal_authorities(candidate_id INTEGER,"
+        "runtime_profile_sha256 TEXT);"
         "INSERT INTO campaigns VALUES (7,'campaign-7');"
         "INSERT INTO candidates VALUES (9,7,'candidate-9');"
         "INSERT INTO tester_execution_profiles VALUES (1,'" + "1" * 64 + "');"

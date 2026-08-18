@@ -311,6 +311,21 @@ class ProfessionalAttemptRepository:
         )
         return ProfessionalAttemptLedger(len(attempts), complete, attempts)
 
+    def require_passing_attempt(
+        self, *, attempt_id: str, candidate_id: int, stage: str,
+    ) -> ProfessionalAttemptRecord:
+        row = self.get(attempt_id)
+        if (
+            row is None
+            or row.candidate_id != candidate_id
+            or row.stage != stage
+            or row.state != "COMMITTED"
+            or row.verdict != "PASS"
+            or not self._evidence_is_valid(row)
+        ):
+            raise ValueError("professional attempt is not an authenticated committed PASS")
+        return row
+
     def _evidence_is_valid(self, row: ProfessionalAttemptRecord) -> bool:
         """Revalidate persisted evidence before projecting it as trusted.
         SQLite guards the write-once state machine, but it cannot validate the

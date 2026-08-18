@@ -61,7 +61,8 @@ import sqlite3
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
+from typing import Any, Literal
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
@@ -78,6 +79,9 @@ __all__ = [
     "Campaign",
     "CampaignRepository",
     "CampaignExecutionProfileInput",
+    "CandidateCausalAuthority",
+    "CandidateCausalAuthorityRepository",
+    "ExecutionProfileProjection",
     "CampaignExecutionProfileProjection",
     "CampaignRobustnessConfigInput",
     "CampaignRobustnessConfigRecord",
@@ -86,6 +90,7 @@ __all__ = [
     "CandidateRepository",
     "ExecutionProfileRecord",
     "ExecutionProfileRepository",
+    "server_time_to_utc",
     "StoredExecutionProfileProjection",
     "MonteCarloResultRecord",
     "MonteCarloResultRepository",
@@ -544,6 +549,78 @@ class CampaignExecutionProfileProjection:
     model: int | None
     provenance_status: str
     decisive_status: str
+
+
+@dataclass(frozen=True, slots=True)
+class ExecutionProfileProjection:
+    runtime_profile: Any
+    campaign_profile_sha256: str
+    runtime_profile_sha256: str
+
+
+def server_time_to_utc(value: str, timezone: str) -> str:
+    try:
+        local = datetime.fromisoformat(value)
+        zone = ZoneInfo(timezone)
+    except (ValueError, ZoneInfoNotFoundError) as exc:
+        raise ValueError("invalid IANA server timezone or local time") from exc
+    if local.tzinfo is not None:
+        raise ValueError("server time must be a naive local instant")
+    first, second = local.replace(tzinfo=zone, fold=0), local.replace(tzinfo=zone, fold=1)
+    if first.utcoffset() != second.utcoffset():
+        raise ValueError("server time is ambiguous in the declared IANA timezone")
+    utc = first.astimezone(UTC)
+    if utc.astimezone(zone).replace(tzinfo=None) != local:
+        raise ValueError("server time does not exist in the declared IANA timezone")
+    return utc.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateCausalAuthority:
+    campaign_id: int
+    candidate_id: int
+    candidate_key: str
+    design_sha256: str
+    code_sha256: str
+    campaign_profile_sha256: str
+    runtime_profile_sha256: str
+    server_timezone: str
+    manifest: tuple[tuple[str, str, int], ...]
+    recorded_at_utc: str
+
+    def __post_init__(self) -> None:
+        digests = (self.design_sha256, self.code_sha256, self.campaign_profile_sha256,
+                   self.runtime_profile_sha256)
+        if any(len(item) != 64 or any(ch not in "0123456789abcdef" for ch in item)
+               for item in digests):
+            raise ValueError("causal authority digest is malformed")
+        try:
+            ZoneInfo(self.server_timezone)
+        except ZoneInfoNotFoundError as exc:
+            raise ValueError("invalid IANA server timezone") from exc
+        keys = [(indicator, timeframe) for indicator, timeframe, _ in self.manifest]
+        if not self.manifest or len(keys) != len(set(keys)):
+            raise ValueError("causal authority manifest is empty or contains a duplicate")
+        if any(type(indicator) is not str or not indicator or indicator.strip() != indicator
+               or type(timeframe) is not str or not timeframe or timeframe.strip() != timeframe
+               or type(warmup) is not int or warmup <= 0
+               for indicator, timeframe, warmup in self.manifest):
+            raise ValueError("causal authority manifest is malformed")
+
+    def canonical_json(self) -> str:
+        return json.dumps({"domain": "rtb.candidate-causal-authority", "schema_version": 1,
+            "campaign_id": self.campaign_id, "candidate_id": self.candidate_id,
+            "candidate_key": self.candidate_key, "design_sha256": self.design_sha256,
+            "code_sha256": self.code_sha256,
+            "campaign_profile_sha256": self.campaign_profile_sha256,
+            "runtime_profile_sha256": self.runtime_profile_sha256,
+            "server_timezone": self.server_timezone, "manifest": self.manifest,
+            "recorded_at_utc": self.recorded_at_utc}, sort_keys=True, separators=(",", ":"),
+            allow_nan=False)
+
+    @property
+    def authority_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode()).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -2588,6 +2665,20 @@ class ExecutionProfileRepository:
             decisive_status="PROFILE_ELIGIBLE" if current and model == 4 else "INCONCLUSIVE",
         )
 
+    def runtime_projection(self, profile_id: int) -> ExecutionProfileProjection:
+        from rtb.tester.profile import TesterExecutionProfile
+        record = self._get_profile_by_id(profile_id)
+        if record.schema_version != 2:
+            raise ValueError("decisive runtime projection requires a schema-v2 profile")
+        payload = json.loads(record.profile_json)
+        values = {name: field["value"] for name, field in payload.items()}
+        values["schema_version"] = 1
+        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"),
+                               ensure_ascii=False, allow_nan=False)
+        runtime = TesterExecutionProfile.from_json(canonical)
+        return ExecutionProfileProjection(runtime, record.profile_sha256,
+                                          runtime.canonical_sha256())
+
     def _get_profile_by_id(self, profile_id: int) -> ExecutionProfileRecord:
         row = self._conn.execute(
             f"SELECT {', '.join(_EXECUTION_PROFILE_COLUMNS)} "
@@ -2617,6 +2708,53 @@ class ExecutionProfileRepository:
                 "canonical tester execution profile identity collision/drift on "
                 f"fields {mismatches!r}"
             )
+
+
+class CandidateCausalAuthorityRepository:
+    _COLUMNS = ("campaign_id,candidate_id,candidate_key,design_sha256,code_sha256,"
+                "campaign_profile_sha256,runtime_profile_sha256,server_timezone,"
+                "manifest_json,recorded_at_utc,authority_sha256")
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+    def put_once(self, value: CandidateCausalAuthority) -> CandidateCausalAuthority:
+        existing = self.get(value.candidate_id)
+        if existing is not None:
+            if existing != value:
+                raise ValueError("candidate causal authority already exists with different bytes")
+            return existing
+        owner = self._conn.execute(
+            "SELECT campaign_id,candidate_id FROM candidates WHERE id=?", (value.candidate_id,)
+        ).fetchone()
+        if owner != (value.campaign_id, value.candidate_key):
+            raise ValueError("causal authority candidate/campaign identity mismatch")
+        self._conn.execute(
+            "INSERT INTO candidate_causal_authorities VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+            (value.candidate_id, value.campaign_id, value.candidate_key, value.design_sha256,
+             value.code_sha256, value.campaign_profile_sha256,
+             value.runtime_profile_sha256, value.server_timezone,
+             json.dumps(value.manifest, separators=(",", ":")), value.authority_sha256,
+             value.recorded_at_utc),
+        )
+        return self.require(value.candidate_id)
+    def get(self, candidate_id: int) -> CandidateCausalAuthority | None:
+        row = self._conn.execute(
+            f"SELECT {self._COLUMNS} FROM candidate_causal_authorities WHERE candidate_id=?",
+            (candidate_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        *fields, digest = row
+        fields[8] = tuple(tuple(item) for item in json.loads(fields[8]))
+        value = CandidateCausalAuthority(*fields)
+        if value.authority_sha256 != digest:
+            raise ValueError("stored causal authority digest mismatch")
+        return value
+    def require(self, candidate_id: int) -> CandidateCausalAuthority:
+        value = self.get(candidate_id)
+        if value is None:
+            raise ValueError("candidate causal authority is unavailable")
+        return value
 
 
 class CampaignTickDatasetRepository:
