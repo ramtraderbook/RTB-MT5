@@ -2,74 +2,108 @@
 
 ## ADDED Requirements
 
-### Requirement: Exact Dependency Coverage
+### Requirement: Exact Dependency Authority
 
-The coordinator MUST pin a canonical manifest of every expected indicator and timeframe dependency. Decisive evidence MUST contain exactly the complete manifest coverage in canonical order within the attested run window. Missing, duplicate, mixed, out-of-order, out-of-window, future-dated, or unexpected observations MUST NOT produce PASS.
+Before dispatch, the system MUST append domain/schema-tagged canonical authority bytes over campaign/candidate/design/code, both profile hashes, IANA timezone, and ordered `(indicator,timeframe,required_warmup_bars)`. `causal_authority_sha256` MUST hash those bytes; drift MUST NOT PASS.
 
 #### Scenario: Partial or duplicate coverage
-- GIVEN one dependency is absent or another appears more than once
-- WHEN the evidence is validated
-- THEN the result is `INCONCLUSIVE` and no OOS process launches
+- GIVEN a dependency is absent, repeated, unexpected, or under-warmed
+- WHEN evidence is validated
+- THEN it is `INCONCLUSIVE` and OOS does not launch
 
 #### Scenario: Synthetic future run
-- GIVEN observations claim a run or timestamps outside its attested window, including year 2099
-- WHEN coverage and ordering are checked
+- GIVEN an observation is unordered, out-of-window, or future-dated
+- WHEN coverage is checked
 - THEN PASS is refused
 
-#### Scenario: Complete canonical coverage
-- GIVEN every manifested dependency appears once, ordered canonically, inside the authenticated run window
-- WHEN deterministic checks find no causal violation
-- THEN the coordinator MAY persist an authenticated PASS
+#### Scenario: Complete coverage
+- GIVEN each entry appears once in order with sufficient warm-up
+- WHEN no causal violation exists
+- THEN authenticated PASS MAY be appended
+
+#### Scenario: Authority is absent or changed
+- GIVEN authority is absent or any bound value differs
+- WHEN evidence is produced or verified
+- THEN it is `INCONCLUSIVE` and no authority is rewritten
+
+#### Scenario: Server time is ambiguous
+- GIVEN the IANA zone cannot map server time uniquely to UTC
+- WHEN its observation window is derived
+- THEN production fails closed without guessing an offset
+
+### Requirement: One Correlated Attested Diagnostic
+
+One execution MUST bind:
+- reservation: attempt/reservation, campaign/candidate/design/code, both profile hashes, authority digest, parameters, period, UTC window;
+- receipt: reservation/authority digests, terminal, dataset, report digest, actual parameters/period/window;
+- signed attempt outcome: attempt/reservation/receipt identities and authority/report/diagnostic-log digests;
+- signed causal envelope: all preceding identities/digests.
+Omission/substitution MUST be refused.
+
+#### Scenario: Correlated diagnostic commits
+- GIVEN owned execution yields matching report, log, and receipt
+- WHEN attempt commits
+- THEN observations MAY be signed and appended once
+
+#### Scenario: Crash or replay
+- GIVEN an attempt is committed identically, unclaimed, or claimed but uncommitted
+- WHEN production resumes
+- THEN it reuses, executes once, or refuses redispatch pending explicit recovery, respectively
 
 ### Requirement: Shared Decisive Precondition
 
-The OOS writer and approval freeze MUST invoke the same authenticated causal precondition. It MUST revalidate canonical bytes, `CausalRunIdentity`, dependency coverage, verdict, and `EvidenceAuthority` signature. A profile-bound campaign without coordinator-issued authority MUST remain `INCONCLUSIVE`; legacy unprofiled campaigns MUST remain unchanged.
+Before OOS and in freeze, the identical precondition MUST canonical-rehash authority bytes and verify every binding listed above across receipt, signed outcome, and signed envelope. Any omission/substitution MUST be `INCONCLUSIVE`; legacy behavior MUST remain unchanged.
 
 #### Scenario: Writer or freeze is called directly
-- GIVEN a caller bypasses the ordinary driver
-- WHEN it attempts OOS persistence or approval freeze
-- THEN the shared precondition refuses unauthenticated, incomplete, or mismatched evidence
+- GIVEN ordinary driver sequencing is bypassed
+- WHEN OOS persistence or freeze is attempted
+- THEN unauthenticated, incomplete, or mismatched evidence is refused
+
+#### Scenario: Evidence drifts after OOS
+- GIVEN OOS exists but an authenticated causal input differs
+- WHEN freeze rechecks
+- THEN approval is refused without replacing OOS or inventing PASS
 
 ## MODIFIED Requirements
 
 ### Requirement: Deterministic Causality Checks
 
-Before the first OOS dispatch, the system MUST validate authenticated runtime evidence for the exact campaign, execution profile, candidate, compiled code, professional attempt, tester receipt, diagnostic run, and evaluated window. `CausalRunIdentity` MUST carry those identities canonically. A self-consistent or manually appended `CausalityResult` MUST NOT authorize OOS.
+Before OOS, the system MUST validate every identity and digest listed above. `CausalRunIdentity` MUST encode them canonically. Manual results MUST NOT authorize OOS.
 
-(Previously: runtime observations were required, but their complete professional identity and authenticated origin were not explicit.)
+(Previously: observations lacked authenticated professional identity.)
 
 #### Scenario: Evidence has no coordinator authority
-- GIVEN causal JSON is manually appended or internally self-consistent
+- GIVEN causal JSON is manual or self-consistent
 - WHEN decisive causality is evaluated
-- THEN it is `INCONCLUSIVE` and launches no OOS process
+- THEN it is `INCONCLUSIVE` and OOS does not launch
 
 #### Scenario: Identity is incomplete or mixed
-- GIVEN campaign, profile, candidate, code, attempt, receipt, run, or window is missing or belongs to different work
-- WHEN causal evidence is read
-- THEN authentication or identity validation fails closed
+- GIVEN an identity is absent or belongs elsewhere
+- WHEN evidence is read
+- THEN validation fails closed
 
 #### Scenario: Future value influences a signal
-- GIVEN authenticated evidence shows a value unavailable at the decision timestamp
-- WHEN causality validation runs
-- THEN the candidate is rejected with the violated dependency and timestamp
+- GIVEN authenticated evidence uses a value unavailable at decision time
+- WHEN causality is validated
+- THEN rejection names dependency and timestamp
 
 #### Scenario: Evidence cannot be established
-- GIVEN required runtime observations or identity fields are unavailable
+- GIVEN runtime evidence or identity cannot be established
 - WHEN validation runs
-- THEN the result is `INCONCLUSIVE` and no decisive gate advances
+- THEN it is `INCONCLUSIVE` and no decisive gate advances
 
 ### Requirement: Forward-Only Evidence
 
-Parameter selection MUST use only authenticated training evidence preceding its validation window. Selected parameters MUST be frozen before validation dispatch; later validation or OOS results MUST NOT influence earlier selection.
+Selection MUST use authenticated training preceding validation. Parameters MUST freeze before validation; later results MUST NOT influence selection.
 
-(Previously: attested training evidence and a persisted freeze boundary were required without the shared causal identity.)
+(Previously: training and freeze lacked shared causal identity.)
 
 #### Scenario: Selection requests future metrics
-- GIVEN a selection references its validation window or later data
+- GIVEN selection references validation or later data
 - WHEN the plan is validated
-- THEN execution is refused before any trial starts
+- THEN execution is refused before trials
 
 #### Scenario: Selection changes after validation begins
-- GIVEN a fold selection was frozen
+- GIVEN selection is frozen
 - WHEN replacement is attempted after dispatch
-- THEN replacement is refused and no contradictory evidence is written
+- THEN replacement is refused without contradictory evidence

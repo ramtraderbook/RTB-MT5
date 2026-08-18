@@ -1,5 +1,21 @@
 # Delta for Tester Execution Profile
 
+## ADDED Requirements
+
+### Requirement: Deterministic Runtime Projection
+
+For decisive execution, the system MUST validate the complete canonical schema-v2 envelope and deterministically project every `value` into a schema-version-1 runtime profile. Distinct envelope/runtime hashes MUST appear in reservation and signed envelope; receipt MUST attest the runtime hash and authority digest; signed outcome MUST bind receipt identity and authority digest. Neither profile hash MAY replace the other.
+
+#### Scenario: Valid profile is projected
+- GIVEN a complete immutable schema-v2 profile is bound to the campaign
+- WHEN decisive runtime inputs are prepared
+- THEN all values are projected and both hashes plus authority digest are bound at their specified stages
+
+#### Scenario: Projection or provenance drifts
+- GIVEN a field, provenance envelope, projected value, or either expected hash differs
+- WHEN diagnostic, OOS, or freeze validation runs
+- THEN it is `INCONCLUSIVE` before a decisive mutation
+
 ## MODIFIED Requirements
 
 ### Requirement: Write-Once Execution Profile
