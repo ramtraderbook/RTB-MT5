@@ -132,6 +132,9 @@ class PostRunEvidence:
     actual_window_to_utc: str
     report_sha256: str
     causal_authority_sha256: str = ""
+    delivered_stream_count: int = -1
+    delivered_stream_sha256: str = ""
+    frame_sha256: str = ""
 
     def require_complete(self, *, legacy: bool = False) -> None:
         if not _valid_digest(self.reservation_sha256) or (
@@ -146,6 +149,13 @@ class PostRunEvidence:
             raise InconclusiveTesterReceiptError("observed terminal identity is incomplete")
         if not _valid_digest(self.dataset_sha256) or self.model != 4:
             raise InconclusiveTesterReceiptError("observed dataset or model is incomplete")
+        if not legacy and (
+            type(self.delivered_stream_count) is not int
+            or self.delivered_stream_count < 0
+            or not _valid_digest(self.delivered_stream_sha256)
+            or not _valid_digest(self.frame_sha256)
+        ):
+            raise InconclusiveTesterReceiptError("delivered stream or frame evidence is incomplete")
         if (
             not isinstance(self.actual_period, str)
             or not self.actual_period.strip()
@@ -278,7 +288,9 @@ class TesterExecutionReceipt:
     ) -> Self:
         return cls(
             schema_version=(
-                4 if reservation_identity is not None and post_run_evidence is not None else 1
+                5 if post_run_evidence is not None and post_run_evidence.frame_sha256
+                else 4 if reservation_identity is not None and post_run_evidence is not None
+                else 1
             ),
             requested_profile_json=requested_profile.canonical_json(),
             requested_profile_sha256=requested_profile.canonical_sha256(),
@@ -297,6 +309,11 @@ class TesterExecutionReceipt:
                           "causal_authority_sha256"):
                 payload["reservation_identity"].pop(field)
             payload["post_run_evidence"].pop("causal_authority_sha256")
+            for field in ("delivered_stream_count", "delivered_stream_sha256", "frame_sha256"):
+                payload["post_run_evidence"].pop(field)
+        elif self.schema_version == 4:
+            for field in ("delivered_stream_count", "delivered_stream_sha256", "frame_sha256"):
+                payload["post_run_evidence"].pop(field)
         return json.dumps(
             payload, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
@@ -341,7 +358,7 @@ class TesterExecutionReceipt:
         if not _valid_digest(self.report_sha256):
             raise InconclusiveTesterReceiptError("report attestation is missing or malformed")
         if (
-            self.schema_version not in {3, 4}
+            self.schema_version not in {3, 4, 5}
             or self.reservation_identity is None
             or self.post_run_evidence is None
         ):
@@ -352,7 +369,7 @@ class TesterExecutionReceipt:
         observed = self.post_run_evidence
         legacy = self.schema_version == 3
         reservation.require_complete(legacy=legacy)
-        observed.require_complete(legacy=legacy)
+        observed.require_complete(legacy=self.schema_version < 5)
         if observed.reservation_sha256 != reservation.canonical_sha256(legacy=legacy):
             raise InconclusiveTesterReceiptError("post-run reservation digest mismatch")
         expected_pairs = {

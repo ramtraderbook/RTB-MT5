@@ -9,6 +9,8 @@ import numpy as np
 import pytest
 
 from rtb.tester.attestation import (
+    DependencyObservation,
+    MqlDependencyProbe,
     TickAttestationError,
     TickRecord,
     canonical_tick_stream,
@@ -51,6 +53,8 @@ def _frame(event: str, **changes: object) -> str:
         "schema_version": 1,
     }
     payload.update(changes)
+    if event == "END":
+        payload.setdefault("observations", [])
     return "RTB_ATTEST|" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
@@ -61,7 +65,10 @@ def test_tick_stream_matches_normative_golden_bytes_and_preserves_signed_zero() 
 
 
 def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() -> None:
-    source = mql_tick_attestation_source({"Risk": "double", "Enabled": "bool"})
+    source = mql_tick_attestation_source(
+        {"Risk": "double", "Enabled": "bool"},
+        dependencies=(MqlDependencyProbe("ema", "PERIOD_MN1", "ema_handle", 0, 1),),
+    )
     assert "const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1}" in source
     assert "union RTBDoubleBits { double value; ulong bits; };" in source
     assert "RTBPushByte(1); RTBPushI64((long)tick.time); RTBPushI64(tick.time_msc);" in source
@@ -74,10 +81,28 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "RTBJson(_Symbol)" in source and "(int)_Period" in source
     assert "(tick.flags&~0x7E)!=0" in source
     assert "ArrayCopy" not in source
+    assert "RTBAttestationEnd()" in source and "observations_json" not in source
+    assert "bool RTBReadDependency0(double &value)" in source
+    assert "CopyBuffer(ema_handle,0,1,1,observed)!=1" in source
+    assert "iTime(_Symbol,PERIOD_MN1,1)" in source and "TimeCurrent()" in source
+    assert "iTime(_Symbol,PERIOD_MN1,1-1)" in source and "closed>decision" in source
+    assert "TimeToStruct(value,parts)" in source and "TimeToString" not in source
+    assert '\\"timeframe\\":\\"MN1\\"' in source and "PeriodSeconds" not in source
+    assert "!RTBObservationsReady()" in source and "g_rtb_seen0=true" in source
+    assert (
+        source.index("CopyBuffer(")
+        < source.index("value=observed[0]")
+        < source.index("g_rtb_seen0=true")
+    )
+    assert "Bars(_Symbol" not in source
     assert 'RTBInputJson()' in source
     assert 'DoubleToString(Risk,17)' in source
     assert '(Enabled?"true":"false")' in source
     assert 'SymbolInfoSessionTrade(_Symbol' in source
+
+    with pytest.raises(TickAttestationError, match="dependency declaration"):
+        mql_tick_attestation_source(
+            dependencies=(MqlDependencyProbe("ema", "PERIOD_FAKE", "ema_handle", 0, 1),))
 
 
 def test_tick_stream_preserves_duplicate_order_and_volume_real_bits() -> None:
@@ -127,6 +152,7 @@ def test_frames_bind_canonical_identity_count_and_digest() -> None:
         expected_ticks=(_TICK,),
         expected_actual={"model": 4, "period": "H1"},
         requested_model=4,
+        expected_observations=(),
     )
     assert verified == evidence
 
@@ -184,6 +210,7 @@ def test_frames_refuse_non_model4_or_observed_runtime_drift(
             (_frame("START", actual=actual), _frame("END", count=1, digest=evidence.digest)),
             attempt_id="attempt-1", reservation_sha256="a" * 64,
             expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=model,
+            expected_observations=(),
         )
 
 
@@ -206,6 +233,7 @@ def test_frames_refuse_missing_duplicate_reordered_or_substituted(frames: tuple[
             reservation_sha256="a" * 64,
             expected_ticks=(_TICK,),
             expected_actual={"model": 4}, requested_model=4,
+            expected_observations=(),
         )
 
 
@@ -228,4 +256,69 @@ def test_frames_refuse_noncanonical_json() -> None:
             reservation_sha256="a" * 64,
             expected_ticks=(_TICK,),
             expected_actual={"model": 4}, requested_model=4,
+            expected_observations=(),
+        )
+
+
+def test_end_binds_ordered_dependency_time_availability_and_warmup() -> None:
+    observations = (
+        DependencyObservation(
+            "ema", "MN1", "2024-01-31T00:00:00", "2024-02-29T00:00:00",
+            True, "2024-03-01T00:00:00", 200,
+        ),
+        DependencyObservation(
+            "atr", "M15", "2024-03-10T01:30:00", "2024-03-10T03:00:00",
+            True, "2024-03-10T03:30:00", 300,
+        ),
+    )
+    evidence = canonical_tick_stream((_TICK,))
+    end = _frame("END", count=1, digest=evidence.digest,
+                 observations=[item.canonical_payload() for item in observations])
+    decoded = DependencyObservation(**json.loads(end.partition("|")[2])["observations"][0])
+    assert decoded.canonical_payload() == observations[0].canonical_payload()
+    assert verify_attestation_frames(
+        (_frame("START", actual={"model": 4}), end), attempt_id="attempt-1",
+        reservation_sha256="a" * 64, expected_ticks=(_TICK,),
+        expected_actual={"model": 4}, requested_model=4,
+        expected_observations=observations,
+    ) == evidence
+    with pytest.raises(TickAttestationError):
+        verify_attestation_frames(
+            (_frame("START", actual={"model": 4}), _frame(
+                "END", count=1, digest=evidence.digest,
+                observations=[
+                    observations[1].canonical_payload(), observations[0].canonical_payload(),
+                ],
+            )), attempt_id="attempt-1", reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            expected_observations=observations,
+        )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"indicator": "rsi"}, {"timeframe": "M30"},
+        {"source_open": "2023-12-31T23:00:00"},
+        {"source_close": "2024-01-03T00:00:00"}, {"available": False},
+        {"source_close": ""}, {"source_close": "2023-12-31T00:00:00"},
+        {"decision_server_time": "2024-01-02T02:00:00"},
+        {"available_warmup_bars": 199},
+    ],
+)
+def test_end_refuses_each_substituted_dependency_axis(change: dict[str, object]) -> None:
+    expected = DependencyObservation(
+        "ema", "H1", "2024-01-01T00:00:00", "2024-01-02T00:00:00",
+        True, "2024-01-02T01:00:00", 200,
+    )
+    substituted = dataclasses.replace(expected, **change)
+    evidence = canonical_tick_stream((_TICK,))
+    with pytest.raises(TickAttestationError):
+        verify_attestation_frames(
+            (_frame("START", actual={"model": 4}), _frame(
+                "END", count=1, digest=evidence.digest,
+                observations=[substituted.canonical_payload()],
+            )), attempt_id="attempt-1", reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            expected_observations=(expected,),
         )

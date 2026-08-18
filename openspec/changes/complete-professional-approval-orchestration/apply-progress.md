@@ -256,3 +256,5 @@ The independent provider now receives an explicit authoritative `COPY_TICKS_*` s
 ### PR4a-3b-2 Judgment Day correction R2
 
 Selection flags are exact non-boolean integers in the installed official set `{-1, 1, 2}`. The runtime harness uses `COPY_TICKS_ALL=-1`; `0`, `3`, `0xFFFF`, and `bool` refuse before provider dispatch. Focused: 31 passed; impacted: 79 passed.
+### PR4a-3b2/3b3 evidence
+Focused receipt/attestation/backtest: 165 passed; non-capital wire harness PASS; runner/log attribution, receipt-v5 bindings, canonical v4 bytes, decision-time `CopyBuffer`, adjacent `iTime` boundaries, and irregular calendar/DST cases pass. Wire correction emits locale-free ISO seconds and canonical timeframe domains; arbitrary timeframe tokens refuse. Ruff/Pyright/diff clean; rollback is the 3b2/3b3 code, tests, task marks, and this evidence.

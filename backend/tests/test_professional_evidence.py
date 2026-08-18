@@ -26,6 +26,7 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.schema import apply_migrations
 from rtb.tester import backtest as tester_backtest
+from rtb.tester.attestation import TickStreamEvidence
 from rtb.tester.errors import BacktestError
 from rtb.tester.profile import TesterExecutionProfile as ExecutionProfile
 from rtb.tester.receipt import (
@@ -84,6 +85,8 @@ _DEFAULT_POST_RUN_EVIDENCE = PostRunEvidence(
     actual_window_from_utc="2025-01-01T00:00:00Z",
     actual_window_to_utc="2025-02-01T00:00:00Z",
     report_sha256="a" * 64,
+    delivered_stream_count=1, delivered_stream_sha256="b" * 64,
+    frame_sha256="c" * 64,
 )
 
 
@@ -284,6 +287,69 @@ def test_ledger_free_attested_execution_spawns_once_without_attempt_mutation(tmp
     assert repository.ledger(candidate_id=1, stage="optimization").attempts == ()
 
 
+def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(tmp_path) -> None:
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    reservation = _reservation_for(ex5)
+    start, end = "RTB_ATTEST|start", "RTB_ATTEST|end"
+    logs = iter((b"prior\n", f"prior\n{start}\n{end}\n".encode()))
+    calls: list[str] = []
+
+    def runner(*args, **kwargs):
+        calls.append("runner")
+        return report
+
+    result = tester_backtest.execute_attested_diagnostic_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=lambda _stage: snapshot,
+        effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        reservation_identity=reservation, tester_runner=runner,
+        log_probe=lambda: next(logs),
+        frame_verifier=lambda frames: (
+            TickStreamEvidence(b"stream", 7, "d" * 64)
+            if frames == (start, end) else (_ for _ in ()).throw(ValueError("frames"))
+        ),
+    )
+    observed = result.receipt.post_run_evidence
+    assert calls == ["runner"] and result.frames == (start, end)
+    assert result.diagnostic_log == f"{start}\n{end}\n".encode()
+    assert observed is not None and (
+        observed.delivered_stream_count, observed.delivered_stream_sha256
+    ) == (7, "d" * 64)
+    assert observed.frame_sha256 == hashlib.sha256(f"{start}\n{end}".encode()).hexdigest()
+    assert result.receipt.schema_version == 5
+
+
+def test_diagnostic_execution_refuses_log_rewrite_after_single_runner(tmp_path) -> None:
+    report, ex5 = tmp_path / "report.htm", tmp_path / "candidate.ex5"
+    report.write_text("report", encoding="utf-8")
+    ex5.write_bytes(b"compiled")
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    logs = iter((b"original", b"foreign rewrite"))
+    calls: list[str] = []
+    with pytest.raises(BacktestError, match="rewritten"):
+        tester_backtest.execute_attested_diagnostic_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            reservation_identity=_reservation_for(ex5), log_probe=lambda: next(logs),
+            frame_verifier=lambda _frames: TickStreamEvidence(b"", 0, "d" * 64),
+            tester_runner=lambda *args, **kwargs: calls.append("runner") or report,
+        )
+    assert calls == ["runner"]
+
+
 def test_ledger_free_attested_execution_failure_cleans_private_copy(tmp_path) -> None:
     ex5 = tmp_path / "candidate.ex5"
     ex5.write_bytes(b"compiled")
@@ -335,6 +401,17 @@ def test_authenticated_schema_v3_receipt_remains_loadable_and_verifiable() -> No
                 execution_claim_token="a" * 64)
     assert repo.require_passing_attempt(
         attempt_id=attempt_id, candidate_id=1, stage="causality").evidence_valid
+
+
+def test_schema_v4_receipt_round_trip_preserves_historical_canonical_bytes() -> None:
+    payload = json.loads(_receipt().canonical_json())
+    payload["schema_version"] = 4
+    for field in ("delivered_stream_count", "delivered_stream_sha256", "frame_sha256"):
+        payload["post_run_evidence"].pop(field)
+    historical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    receipt = ExecutionReceipt.from_json(historical)
+    assert receipt.canonical_json() == historical
+    assert receipt.canonical_sha256() == hashlib.sha256(historical.encode()).hexdigest()
 
 
 def _file_attempt_repository(db_path) -> ProfessionalAttemptRepository:

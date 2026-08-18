@@ -170,6 +170,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rtb.tester import process
+from rtb.tester.attestation import TickStreamEvidence
 from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
 from rtb.tester.errors import (
     BacktestError,
@@ -208,6 +209,7 @@ __all__ = [
     "REPORT_WAIT_POLL_SECONDS",
     "AttestedBacktestResult",
     "execute_attested_backtest",
+    "execute_attested_diagnostic_backtest",
     "run_backtest",
     "run_attested_backtest",
 ]
@@ -254,6 +256,8 @@ _PROFILES_TESTER_SUBDIR = Path("MQL5") / "Profiles" / "Tester"
 class AttestedBacktestResult:
     report_path: Path
     receipt: TesterExecutionReceipt
+    frames: tuple[str, ...] = ()
+    diagnostic_log: bytes = b""
 
 
 def _utc_now() -> str:
@@ -466,6 +470,55 @@ def execute_attested_backtest(
     finally:
         with suppress(OSError):
             execution_ex5.unlink(missing_ok=True)
+
+
+def execute_attested_diagnostic_backtest(
+    approved: ApprovedTarget,
+    ex5_path: str | Path,
+    *,
+    log_probe: Callable[[], bytes],
+    frame_verifier: Callable[[tuple[str, ...]], TickStreamEvidence],
+    tester_runner: Callable[..., Path] | None = None,
+    **kwargs: object,
+) -> AttestedBacktestResult:
+    """Capture and bind the exact log append produced by one tester runner call."""
+    runner = tester_runner or run_backtest
+    captured: list[tuple[bytes, bytes]] = []
+
+    def attributed_runner(*run_args: object, **run_kwargs: object) -> Path:
+        before = log_probe()
+        report = runner(*run_args, **run_kwargs)
+        after = log_probe()
+        captured.append((before, after))
+        return report
+
+    result = execute_attested_backtest(
+        approved, ex5_path, tester_runner=attributed_runner, decisive=False, **kwargs,
+    )
+    if len(captured) != 1:
+        raise BacktestError("diagnostic runner attribution is not singular")
+    before, after = captured[0]
+    if not after.startswith(before):
+        raise BacktestError("diagnostic log was rewritten during tester execution")
+    diagnostic_log = after[len(before):]
+    try:
+        lines = diagnostic_log.decode("utf-8").splitlines()
+    except UnicodeError as exc:
+        raise BacktestError("diagnostic log append is not UTF-8") from exc
+    frames = tuple(line for line in lines if line.startswith("RTB_ATTEST|"))
+    evidence = frame_verifier(frames)
+    frame_bytes = b"\n".join(frame.encode("utf-8") for frame in frames)
+    observed = result.receipt.post_run_evidence
+    if observed is None:
+        raise BacktestError("diagnostic receipt lacks post-run evidence")
+    enriched = replace(
+        observed, delivered_stream_count=evidence.count,
+        delivered_stream_sha256=evidence.digest,
+        frame_sha256=hashlib.sha256(frame_bytes).hexdigest(),
+    )
+    receipt = replace(result.receipt, schema_version=5, post_run_evidence=enriched)
+    receipt.require_decisive()
+    return AttestedBacktestResult(result.report_path, receipt, frames, diagnostic_log)
 
 
 def run_attested_backtest(

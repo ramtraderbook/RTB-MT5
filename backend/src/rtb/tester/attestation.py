@@ -17,6 +17,9 @@ _HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
 _DOMAIN = "rtb.tester.attestation"
 _PREFIX = "RTB_ATTEST|"
 _DIGEST = frozenset("0123456789abcdef")
+_MQL_TIMEFRAMES = frozenset(
+    f"PERIOD_{value}" for value in
+    "M1 M2 M3 M4 M5 M6 M10 M12 M15 M20 M30 H1 H2 H3 H4 H6 H8 H12 D1 W1 MN1".split())
 
 _MQL_SOURCE = r"""input string InpAttestationAttemptId = "";
 input string InpAttestationReservationSha256 = "";
@@ -48,6 +51,10 @@ string RTBJson(string value)
    StringReplace(value,"\t","\\t");
    return value;
   }
+string RTBIso(datetime value)
+  { MqlDateTime parts; if(!TimeToStruct(value,parts)) { g_rtb_invalid=true; return ""; }
+   return StringFormat("%04d-%02d-%02dT%02d:%02d:%02d",parts.year,parts.mon,
+                       parts.day,parts.hour,parts.min,parts.sec); }
 string RTBSessionJson()
   {
    string value="["; datetime from,to; bool first=true;
@@ -58,6 +65,7 @@ string RTBSessionJson()
    return value+"]";
   }
 /*RTB_INPUT_SERIALIZER*/
+/*RTB_OBSERVATION_SERIALIZER*/
 bool RTBAttestationInit()
   {
    if(StringLen(InpAttestationAttemptId)==0 ||
@@ -90,15 +98,17 @@ bool RTBAttestationTick(const MqlTick &tick)
 bool RTBAttestationEnd()
   {
    uchar key[],digest[];
-   if(g_rtb_invalid || CryptEncode(CRYPT_HASH_SHA256,g_rtb_bytes,key,digest)!=32)
+   if(g_rtb_invalid || !RTBObservationsReady() ||
+      CryptEncode(CRYPT_HASH_SHA256,g_rtb_bytes,key,digest)!=32)
       return false;
    string hex="";
    for(int i=0;i<32;i++) hex+=StringFormat("%02x",digest[i]);
    PrintFormat("RTB_ATTEST|{\"attempt_id\":\"%s\",\"count\":%I64u,"
                "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\","
-               "\"event\":\"END\",\"reservation_sha256\":\"%s\","
+               "\"event\":\"END\",\"observations\":%s,"
+               "\"reservation_sha256\":\"%s\","
                "\"schema_version\":1}",RTBJson(InpAttestationAttemptId),
-               g_rtb_count,hex,InpAttestationReservationSha256);
+               g_rtb_count,hex,RTBObservationJson(),InpAttestationReservationSha256);
    return true;
   }
 """
@@ -127,7 +137,54 @@ class TickStreamEvidence:
     digest: str
 
 
-def mql_tick_attestation_source(inputs: Mapping[str, str] | None = None) -> str:
+@dataclass(frozen=True, slots=True)
+class DependencyObservation:
+    indicator: str
+    timeframe: str
+    source_open: str
+    source_close: str
+    available: bool
+    decision_server_time: str
+    available_warmup_bars: int
+
+    def canonical_payload(self) -> dict[str, object]:
+        text = (self.indicator, self.timeframe, self.source_open,
+                self.source_close, self.decision_server_time)
+        if any(not value.strip() for value in text) or type(self.available) is not bool:
+            raise TickAttestationError("dependency observation is incomplete")
+        try:
+            opened, closed, decision = map(
+                datetime.fromisoformat,
+                (self.source_open, self.source_close, self.decision_server_time),
+            )
+        except ValueError as exc:
+            raise TickAttestationError("dependency boundary is malformed") from exc
+        if not opened < closed <= decision:
+            raise TickAttestationError("dependency boundary is out of order or future")
+        warmup = _integer(self.available_warmup_bars, low=0, high=(1 << 63) - 1,
+                          field="available_warmup_bars")
+        return {
+            "available": self.available, "available_warmup_bars": warmup,
+            "decision_server_time": self.decision_server_time,
+            "indicator": self.indicator, "source_close": self.source_close,
+            "source_open": self.source_open, "timeframe": self.timeframe,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class MqlDependencyProbe:
+    indicator: str
+    timeframe: str
+    handle: str
+    buffer: int
+    shift: int
+
+
+def mql_tick_attestation_source(
+    inputs: Mapping[str, str] | None = None,
+    *,
+    dependencies: Iterable[MqlDependencyProbe] = (),
+) -> str:
     """Return the deterministic MQL implementation paired with this verifier."""
     fields = inputs or {}
     pieces: list[str] = []
@@ -144,7 +201,43 @@ def mql_tick_attestation_source(inputs: Mapping[str, str] | None = None) -> str:
         pieces.append(f'"\\\"{name}\\\":"+{expression}')
     body = '+","+'.join(pieces) if pieces else '""'
     serializer = f"string RTBInputJson() {{ return \"{{\"+{body}+\"}}\"; }}"
-    return _MQL_SOURCE.replace("/*RTB_INPUT_SERIALIZER*/", serializer)
+    observations: list[str] = []
+    for index, dependency in enumerate(dependencies):
+        if (
+            not dependency.indicator.isidentifier()
+            or dependency.timeframe not in _MQL_TIMEFRAMES
+            or not dependency.handle.isidentifier()
+            or type(dependency.buffer) is not int or dependency.buffer < 0
+            or type(dependency.shift) is not int or dependency.shift < 1
+        ):
+            raise TickAttestationError("unsupported MQL dependency declaration")
+        observations.append(
+            f'bool g_rtb_seen{index}=false; string g_rtb_obs{index}=""; '
+            f'bool RTBReadDependency{index}(double &value){{ datetime decision=TimeCurrent(); '
+            f'datetime opened=iTime(_Symbol,{dependency.timeframe},{dependency.shift}); '
+            f'datetime closed=iTime(_Symbol,{dependency.timeframe},{dependency.shift}-1); '
+            f'int warmup=BarsCalculated({dependency.handle}); '
+            f'double observed[1]; if({dependency.handle}==INVALID_HANDLE||opened<=0||'
+            f'closed<=opened||closed>decision||'
+            f'warmup<0||CopyBuffer({dependency.handle},{dependency.buffer},{dependency.shift},1,observed)!=1||'
+            f'observed[0]==EMPTY_VALUE||!MathIsValidNumber(observed[0]))'
+            f'{{g_rtb_invalid=true;return false;}} '
+            f'g_rtb_obs{index}="{{\\\"available\\\":true,\\\"available_warmup_bars\\\":"+IntegerToString(warmup)+'
+            f'",\\\"decision_server_time\\\":\\\""+RTBIso(decision)+'
+            f'"\\\",\\\"indicator\\\":\\\"{dependency.indicator}\\\",\\\"source_close\\\":\\\""+'
+            f'RTBIso(closed)+"\\\",\\\"source_open\\\":\\\""+'
+            f'RTBIso(opened)+'
+            f'"\\\",\\\"timeframe\\\":\\\"{dependency.timeframe.removeprefix("PERIOD_")}\\\"}}"; '
+            f'value=observed[0]; g_rtb_seen{index}=true; return true;}}'
+        )
+    ready = "&&".join(f"g_rtb_seen{i}" for i, _ in enumerate(observations)) or "true"
+    joined = '+","+'.join(f"g_rtb_obs{i}" for i, _ in enumerate(observations)) or '""'
+    observation_serializer = " ".join(observations) + (
+        f' bool RTBObservationsReady(){{return {ready};}} '
+        f'string RTBObservationJson(){{return "["+{joined}+"]";}}'
+    )
+    return (_MQL_SOURCE.replace("/*RTB_INPUT_SERIALIZER*/", serializer)
+            .replace("/*RTB_OBSERVATION_SERIALIZER*/", observation_serializer))
 
 
 def copy_ticks_range_evidence(
@@ -288,6 +381,7 @@ def verify_attestation_frames(
     expected_ticks: Iterable[TickRecord],
     expected_actual: Mapping[str, object],
     requested_model: int,
+    expected_observations: Iterable[DependencyObservation],
 ) -> TickStreamEvidence:
     """Require one ordered canonical START/END pair and exact Python stream proof."""
     values = tuple(frames)
@@ -308,8 +402,13 @@ def verify_attestation_frames(
         raise TickAttestationError("decisive attestation requires requested Model 4")
     if start["actual"] != dict(expected_actual):
         raise TickAttestationError("START observed runtime facts differ")
-    if set(end) != {*common, "event", "count", "digest"} or end.get("event") != "END":
+    if (
+        set(end) != {*common, "event", "count", "digest", "observations"}
+        or end.get("event") != "END"
+    ):
         raise TickAttestationError("END frame shape is invalid")
+    if end["observations"] != [item.canonical_payload() for item in expected_observations]:
+        raise TickAttestationError("END dependency observations differ")
     if any(start.get(key) != value or end.get(key) != value for key, value in common.items()):
         raise TickAttestationError("attestation identity was substituted")
     count = _integer(end["count"], low=0, high=(1 << 64) - 1, field="count")
