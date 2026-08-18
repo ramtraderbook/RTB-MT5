@@ -180,6 +180,7 @@ from rtb.campaign.manifest import (
     validate_code_sha256,
 )
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
+from rtb.causality import require_oos_causality_precondition
 from rtb.storage.campaigns import (
     ApprovedPackageRecord,
     ApprovedPackageRepository,
@@ -432,6 +433,13 @@ def freeze_approved_package(
     )
     professional = _professional_evidence_if_required(
         conn, campaign=campaign, candidate=candidate
+    )
+    require_oos_causality_precondition(
+        conn,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        candidate_key=candidate.candidate_id,
+        expected_code_sha256=code_sha256,
     )
 
     # STANDALONE step, OUTSIDE and BEFORE the atomic block below -- see

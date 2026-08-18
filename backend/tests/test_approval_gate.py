@@ -34,6 +34,7 @@ from rtb.campaign.errors import (
 )
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.states import CandidateState
+from rtb.causality import CausalityPreconditionError
 from rtb.storage import db, schema
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
@@ -368,6 +369,26 @@ def _full_setup(conn: sqlite3.Connection, *, suffix: str):
         lineage_strategy_id=strategy.strategy_id,
     )
     return strategy, campaign, candidate
+
+
+def test_direct_freeze_bypass_refuses_unauthenticated_profile(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    strategy, campaign, candidate = _full_setup(conn, suffix="causal_bypass")
+    conn.execute("INSERT INTO tester_execution_profiles VALUES "
+                 "(1,1,4,'{}',?,'now')", ("1" * 64,))
+    conn.execute("INSERT INTO campaign_execution_profiles VALUES (1,?,1,'now')", (campaign.id,))
+    monkeypatch.setattr(
+        "rtb.campaign.approval_gate._professional_evidence_if_required",
+        lambda *_args, **_kwargs: None,
+    )
+    with pytest.raises(CausalityPreconditionError, match="authority or runtime profile"):
+        freeze_approved_package(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy,
+            code_sha256=_VALID_CODE_SHA256, usage=_SAFE_USAGE,
+            now_utc="2020-06-01T00:00:00Z",
+        )
+    assert ApprovedPackageRepository(conn).get(candidate.id) is None
 
 
 class _FailAfterSQLProxy:

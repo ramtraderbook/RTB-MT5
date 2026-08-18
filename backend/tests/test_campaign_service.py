@@ -40,6 +40,7 @@ from rtb.campaign.service import (
     record_oos_result,
 )
 from rtb.campaign.states import CampaignState, CandidateState
+from rtb.causality import CausalityPreconditionError
 from rtb.storage import db, schema
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository, OOSResultRepository
 from rtb.storage.errors import OOSWriteOnceViolationError as StorageOOSWriteOnceViolationError
@@ -163,6 +164,20 @@ def _make_optimized_candidate(
     return _make_candidate_at_state(
         conn, campaign_row_id, candidate_id=candidate_id, state=CandidateState.OPTIMIZED.value
     )
+
+
+def test_direct_oos_writer_refuses_unauthenticated_profile(conn: sqlite3.Connection) -> None:
+    campaign = _make_campaign(conn, campaign_id="causal-bypass")
+    candidate = _make_optimized_candidate(conn, campaign.id, candidate_id="causal-candidate")
+    conn.execute("INSERT INTO tester_execution_profiles VALUES "
+                 "(1,1,4,'{}',?,'now')", ("1" * 64,))
+    conn.execute("INSERT INTO campaign_execution_profiles VALUES (1,?,1,'now')", (campaign.id,))
+    with pytest.raises(CausalityPreconditionError, match="authority or runtime profile"):
+        record_oos_result(
+            conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=True,
+            backtest_id=None, metrics_json="{}", now_utc="2022-02-01T00:00:00Z",
+        )
+    assert OOSResultRepository(conn).get(campaign.id) is None
 
 
 class TestOneLookRecordsExactlyOnce:

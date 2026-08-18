@@ -204,3 +204,8 @@ Judgment Day proved a self-consistent row could be fabricated, one observation c
 ### PR3b design conformance
 
 The implementation matches the approved split: PR3b establishes authority, coordinator, authenticated storage, and the exact precondition but intentionally supplies no diagnostic producer and does not wire OOS/freeze call sites. Profile-bound work therefore fails closed until PR4a; legacy unprofiled campaigns still pass through unchanged.
+
+## Work Unit PR4a-1 Evidence
+| Evidence | Result |
+|---|---|
+| RED / focused / runtime / static / rollback / workload | RED: profile projection collection failed with missing authority APIs. Focused: `pytest test_profile_capture.py test_causal_observer.py test_approval_gate.py` -> 67 passed; expanded migration/service regression -> 142 passed. Runtime: SQLite authority reload plus direct OOS/freeze bypass -> 3 passed. Static: Ruff and scoped causality Pyright clean; diff check clean. Rollback: revert migration 039, projection/authority repositories, authenticated reloader and two gate call sites; append-only rows remain. Auto-chain PR4a-1 implementation/tests plus this evidence and task checkboxes: 400 authored additions+deletions. |
