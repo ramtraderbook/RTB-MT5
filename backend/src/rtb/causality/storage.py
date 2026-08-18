@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 from dataclasses import dataclass
@@ -185,7 +186,7 @@ def require_oos_causality_precondition(
     try:
         projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
         causal_authority = CandidateCausalAuthorityRepository(conn).require(candidate_id)
-    except (KeyError, sqlite3.Error, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, sqlite3.Error, TypeError, ValueError) as exc:
         raise CausalityPreconditionError(
             "causal authority or runtime profile projection is unavailable"
         ) from exc
@@ -222,9 +223,11 @@ def require_oos_causality_precondition(
         or expected_identity.code_sha256 != causal_authority.code_sha256
     ):
         raise CausalityPreconditionError("causal persisted identity mismatch")
-    authority_manifest = tuple((item.indicator, item.timeframe)
-                               for item in expected_manifest)
-    if authority_manifest != tuple((item[0], item[1]) for item in causal_authority.manifest):
+    authority_manifest = tuple(
+        (item.indicator, item.timeframe, item.required_warmup_bars)
+        for item in expected_manifest
+    )
+    if authority_manifest != causal_authority.manifest:
         raise CausalityPreconditionError("causal authority manifest mismatch")
     if (
         expected_code_sha256 is not None
@@ -246,28 +249,71 @@ def require_oos_causality_precondition(
         if attempt.receipt_json is None or attempt.receipt_sha256 is None:
             raise ValueError("diagnostic attempt has no receipt")
         receipt = TesterExecutionReceipt.from_json(attempt.receipt_json)
+        if receipt.schema_version != 5:
+            raise ValueError("professional causal evidence requires receipt schema v5")
         receipt.require_decisive()
         reservation = receipt.reservation_identity
         observed = receipt.post_run_evidence
         if reservation is None or observed is None:
             raise ValueError("diagnostic receipt identity is incomplete")
+        if attempt.outcome_json is None:
+            raise ValueError("diagnostic attempt outcome is incomplete")
+        outcome = json.loads(attempt.outcome_json)
+        canonical_outcome = json.dumps(outcome, sort_keys=True, separators=(",", ":"))
         expected_pairs = (
             (attempt.receipt_sha256, expected_identity.receipt_sha256),
+            (receipt.canonical_sha256(), expected_identity.receipt_sha256),
             (receipt.reservation_identity_sha256(), expected_identity.reservation_sha256),
+            (hashlib.sha256(attempt.outcome_json.encode()).hexdigest(),
+             expected_identity.attempt_outcome_sha256),
+            (canonical_outcome, attempt.outcome_json),
+            (expected_identity.campaign_profile_sha256,
+             causal_authority.campaign_profile_sha256),
+            (expected_identity.design_sha256, causal_authority.design_sha256),
+            (expected_identity.causal_authority_sha256,
+             causal_authority.authority_sha256),
+            (reservation.campaign_id, expected_identity.campaign_id),
             (reservation.candidate_id, expected_identity.candidate_id),
+            (reservation.design_sha256, expected_identity.design_sha256),
+            (reservation.campaign_profile_sha256,
+             expected_identity.campaign_profile_sha256),
             (reservation.requested_profile_sha256, causal_authority.runtime_profile_sha256),
+            (reservation.causal_authority_sha256,
+             expected_identity.causal_authority_sha256),
             (reservation.code_sha256, expected_identity.code_sha256),
+            (reservation.terminal_id, expected_identity.terminal_id),
+            (reservation.terminal_build, expected_identity.terminal_build),
+            (reservation.dataset_sha256, expected_identity.dataset_sha256),
+            (reservation.model, expected_identity.model),
+            (reservation.requested_parameters_json, expected_identity.parameters_json),
+            (reservation.requested_period, expected_identity.period),
+            (reservation.requested_window_from_utc, expected_identity.window_from_utc),
+            (reservation.requested_window_to_utc, expected_identity.window_to_utc),
+            (observed.causal_authority_sha256,
+             expected_identity.causal_authority_sha256),
+            (observed.terminal_id, expected_identity.terminal_id),
+            (observed.terminal_build, expected_identity.terminal_build),
+            (observed.dataset_sha256, expected_identity.dataset_sha256),
+            (observed.model, expected_identity.model),
+            (observed.effective_parameters_json, expected_identity.parameters_json),
+            (observed.actual_period, expected_identity.period),
             (observed.actual_window_from_utc, expected_identity.window_from_utc),
             (observed.actual_window_to_utc, expected_identity.window_to_utc),
+            (observed.report_sha256, expected_identity.report_sha256),
+            (outcome.get("attempt_id"), expected_identity.attempt_id),
+            (outcome.get("reservation_sha256"), expected_identity.reservation_sha256),
+            (outcome.get("receipt_sha256"), expected_identity.receipt_sha256),
+            (outcome.get("report_sha256"), expected_identity.report_sha256),
+            (outcome.get("diagnostic_log_sha256"),
+             expected_identity.diagnostic_run_sha256),
+            (outcome.get("causal_authority_sha256"),
+             expected_identity.causal_authority_sha256),
+            (outcome.get("status"), "completed"),
         )
         if any(actual != expected for actual, expected in expected_pairs):
             raise ValueError("diagnostic receipt binding mismatch")
-    except (KeyError, sqlite3.Error, TypeError, ValueError) as exc:
+    except (AttributeError, KeyError, sqlite3.Error, TypeError, ValueError) as exc:
         raise CausalityPreconditionError(
             f"candidate {candidate_key!r} lacks an authenticated diagnostic attempt; "
             "the locked OOS look was not launched or spent"
         ) from exc
-    raise CausalityPreconditionError(
-        "causal evidence schema v1 does not bind the immutable authority digest, "
-        "per-dependency warm-up, and IANA timezone"
-    )

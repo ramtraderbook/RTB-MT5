@@ -570,6 +570,19 @@ def _setup(
     return campaign, candidate, strategy, oos_backtest_id
 
 
+def _bind_professional_profile(conn: sqlite3.Connection, campaign: Campaign) -> None:
+    conn.execute(
+        "INSERT INTO tester_execution_profiles "
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (1,4,'{}',?,'now')", ("f" * 64,),
+    )
+    profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
+        "VALUES (?,?, 'now')", (campaign.id, profile_id),
+    )
+
+
 # --- Phase 1: entry-state refusal --------------------------------------
 
 
@@ -629,6 +642,78 @@ def test_terminal_entry_state_also_refused(
             conn, campaign=campaign, candidate=already_terminal, strategy=strategy,
             deps=FakeTester([_make_profitable_report()]).deps(),
         )
+
+
+def test_profiled_driver_produces_and_authenticates_before_oos_spawn(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="causal_producer", entry_state=CandidateState.OPTIMIZED,
+    )
+    _bind_professional_profile(conn, campaign)
+    tester = FakeTester([_make_losing_report()])
+    events: list[str] = []
+
+    def produce(**kwargs: object) -> None:
+        assert kwargs["conn"] is conn and kwargs["candidate"] == candidate
+        assert tester.calls == []
+        events.append("produce")
+
+    def authenticate(*_args: object, **_kwargs: object) -> None:
+        if not events or events[-1] == "produce":
+            assert tester.calls == []
+        events.append("authenticate")
+
+    monkeypatch.setattr("rtb.orchestrator.driver.require_oos_causality_precondition",
+                        authenticate)
+    monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition",
+                        authenticate)
+    deps = dataclasses.replace(tester.deps(), causal_producer_fn=produce)
+    _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
+
+    assert events[:2] == ["produce", "authenticate"]
+    assert len(tester.calls) > 0
+
+
+def test_profiled_driver_refuses_producer_failure_before_oos_spawn(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="causal_refusal", entry_state=CandidateState.OPTIMIZED,
+    )
+    _bind_professional_profile(conn, campaign)
+    tester = FakeTester([_make_profitable_report()])
+    deps = dataclasses.replace(
+        tester.deps(),
+        causal_producer_fn=lambda **_kwargs: (_ for _ in ()).throw(
+            RuntimeError("authenticated evidence drift")
+        ),
+    )
+
+    outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert "authenticated evidence drift" in (outcome.failure or "")
+    assert tester.calls == []
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+
+
+def test_legacy_driver_does_not_route_through_professional_producer(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="causal_legacy", entry_state=CandidateState.OPTIMIZED,
+    )
+    tester = FakeTester([_make_losing_report()])
+    deps = dataclasses.replace(
+        tester.deps(),
+        causal_producer_fn=lambda **_kwargs: pytest.fail("legacy route used producer"),
+    )
+
+    outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert len(tester.calls) == 1
 
 
 # --- Phase 2: state-dispatch loop, happy-path steps ---------------------

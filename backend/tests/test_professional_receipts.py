@@ -10,16 +10,23 @@ import pytest
 
 from rtb.causality import (
     AuthenticatedCausalityEnvelope,
+    CausalDependency,
     CausalityEvidenceRepository,
+    CausalityPreconditionError,
     CausalObservation,
     StrategyCausalityMetadata,
+    require_oos_causality_precondition,
 )
 from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
     run_attested_diagnostic,
 )
-from rtb.storage.campaigns import CandidateCausalAuthority, CandidateCausalAuthorityRepository
+from rtb.storage.campaigns import (
+    CandidateCausalAuthority,
+    CandidateCausalAuthorityRepository,
+    ExecutionProfileRepository,
+)
 from rtb.storage.db import connect
 from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
 from rtb.storage.schema import apply_migrations
@@ -31,6 +38,7 @@ from rtb.tester.receipt import (
 from tests.test_professional_evidence import (
     _DEFAULT_POST_RUN_EVIDENCE,
     _DEFAULT_RESERVATION,
+    _profile,
     _receipt,
 )
 
@@ -76,8 +84,11 @@ def _causal_authority() -> CandidateCausalAuthority:
     )
 
 
-def _run_diagnostic(conn, spawn, reservation_changes: dict[str, object] | None = None):
-    authority = _causal_authority()
+def _run_diagnostic(
+    conn, spawn, reservation_changes: dict[str, object] | None = None,
+    authority: CandidateCausalAuthority | None = None,
+):
+    authority = authority or _causal_authority()
     CandidateCausalAuthorityRepository(conn).put_once(authority)
     values = {"causal_authority_sha256": authority.authority_sha256}
     values.update(reservation_changes or {})
@@ -95,13 +106,18 @@ def _run_diagnostic(conn, spawn, reservation_changes: dict[str, object] | None =
     )
 
 
-def _execution(_attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+def _execution(
+    _attempt_id: str, reservation: ReservationIdentity, *, schema_version: int = 5,
+) -> DiagnosticExecution:
     post = dataclasses.replace(
         _DEFAULT_POST_RUN_EVIDENCE,
         reservation_sha256=reservation.canonical_sha256(),
         causal_authority_sha256=reservation.causal_authority_sha256,
     )
-    receipt = _receipt(reservation_identity=reservation, post_run_evidence=post)
+    receipt = dataclasses.replace(
+        _receipt(reservation_identity=reservation, post_run_evidence=post),
+        schema_version=schema_version,
+    )
     metadata = StrategyCausalityMetadata(
             1, 2, (CausalObservation(
                 "trend", "H4", "2025-01-02T16:00:00Z", "2025-01-02T20:00:00Z",
@@ -133,6 +149,104 @@ def test_one_claim_one_spawn_binds_complete_v2_chain_and_exact_replay() -> None:
                 identity.causal_authority_sha256))
     replay = _run_diagnostic(conn, lambda *_: pytest.fail("replay spawned tester"))
     assert replay == saved
+
+
+@pytest.mark.parametrize("schema_version", [4, 5])
+def test_shared_oos_precondition_requires_complete_v5_produced_chain(
+    schema_version: int,
+) -> None:
+    conn = _database()
+    values = json.loads(_profile().canonical_json())
+    declared = set(
+        "model deposit tester_agent commission_per_lot slippage_points sessions timezone "
+        "dataset_snapshot_json dataset_sha256".split()
+    )
+    payload = {
+        name: {
+            "value": value,
+            "source_kind": "declared" if name in declared else "observed",
+            "source_identity": "operator" if name in declared else "research_01",
+            "captured_at": "2026-08-14T00:00:00Z",
+            "verification": "verified",
+        }
+        for name, value in values.items()
+    }
+    profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    conn.execute(
+        "INSERT INTO tester_execution_profiles"
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (2,4,?,?,'now')",
+        (profile_json, hashlib.sha256(profile_json.encode()).hexdigest()),
+    )
+    profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
+    conn.execute(
+        "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
+        "VALUES (1,?,'now')", (profile_id,),
+    )
+    authority = dataclasses.replace(
+        _causal_authority(),
+        campaign_profile_sha256=projection.campaign_profile_sha256,
+        runtime_profile_sha256=projection.runtime_profile_sha256,
+    )
+    saved = _run_diagnostic(
+        conn, lambda attempt, reservation: _execution(
+            attempt, reservation, schema_version=schema_version,
+        ),
+        {"campaign_profile_sha256": projection.campaign_profile_sha256,
+         "requested_profile_sha256": projection.runtime_profile_sha256},
+        authority,
+    )
+    envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
+    key = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    if schema_version == 4:
+        with pytest.raises(CausalityPreconditionError, match="authenticated diagnostic"):
+            require_oos_causality_precondition(
+                conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
+                expected_identity=envelope.identity, expected_manifest=envelope.manifest,
+                expected_code_sha256=authority.code_sha256, authority=key,
+            )
+        return
+    require_oos_causality_precondition(
+        conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
+        expected_identity=envelope.identity, expected_manifest=envelope.manifest,
+        expected_code_sha256=authority.code_sha256, authority=key,
+    )
+    with pytest.raises(CausalityPreconditionError, match="manifest"):
+        require_oos_causality_precondition(
+            conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
+            expected_identity=envelope.identity,
+            expected_manifest=(CausalDependency("trend", "H4", 2),), authority=key,
+        )
+    original_json, original_sha256 = conn.execute(
+        "SELECT receipt_json,receipt_sha256 FROM professional_stage_attempts"
+    ).fetchone()
+    conn.execute("DROP TRIGGER professional_stage_attempts_commit_once")
+    for field, substitute in (
+        ("delivered_stream_count", None), ("delivered_stream_count", 2),
+        ("delivered_stream_sha256", None), ("delivered_stream_sha256", "e" * 64),
+        ("frame_sha256", None), ("frame_sha256", "f" * 64),
+    ):
+        payload = json.loads(original_json)
+        if substitute is None:
+            payload["post_run_evidence"].pop(field)
+        else:
+            payload["post_run_evidence"][field] = substitute
+        tampered = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        conn.execute(
+            "UPDATE professional_stage_attempts SET receipt_json=?,receipt_sha256=?",
+            (tampered, hashlib.sha256(tampered.encode()).hexdigest()),
+        )
+        with pytest.raises(CausalityPreconditionError, match="authenticated diagnostic"):
+            require_oos_causality_precondition(
+                conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
+                expected_identity=envelope.identity, expected_manifest=envelope.manifest,
+                expected_code_sha256=authority.code_sha256, authority=key,
+            )
+        conn.execute(
+            "UPDATE professional_stage_attempts SET receipt_json=?,receipt_sha256=?",
+            (original_json, original_sha256),
+        )
 
 
 def test_diagnostic_refuses_metadata_not_attributed_by_exact_log() -> None:

@@ -258,3 +258,9 @@ The independent provider now receives an explicit authoritative `COPY_TICKS_*` s
 Selection flags are exact non-boolean integers in the installed official set `{-1, 1, 2}`. The runtime harness uses `COPY_TICKS_ALL=-1`; `0`, `3`, `0xFFFF`, and `bool` refuse before provider dispatch. Focused: 31 passed; impacted: 79 passed.
 ### PR4a-3b2/3b3 evidence
 Focused receipt/attestation/backtest: 165 passed; non-capital wire harness PASS; runner/log attribution, receipt-v5 bindings, canonical v4 bytes, decision-time `CopyBuffer`, adjacent `iTime` boundaries, and irregular calendar/DST cases pass. Wire correction emits locale-free ISO seconds and canonical timeframe domains; arbitrary timeframe tokens refuse. Ruff/Pyright/diff clean; rollback is the 3b2/3b3 code, tests, task marks, and this evidence.
+
+## Partial Work Unit PR4a-3c-1 Evidence
+RED: the standard driver had no authenticated producer seam. GREEN: profile-bound `OPTIMIZED` work invokes one producer and the shared exhaustive precondition before OOS; producer/crash/drift refusal is `INCONCLUSIVE` with zero OOS spawn, while legacy routing is unchanged. The shared OOS/freeze precondition now rehashes the complete authority/reservation/receipt/outcome/envelope chain and exact warm-up manifest. Focused: 140 passed; impacted root/integration: 50 passed. Rollback `causality/storage.py`, the driver/model seam, focused tests, and this section. Tasks 4.9-4.10 remain open pending the concrete production diagnostic adapter/composition root.
+
+### PR4a-3c-1 Judgment Day correction R1
+Professional OOS/freeze authorization now requires an authenticated schema-v5 receipt; fully signed v4 and missing/substituted v5 delivered-stream count/digest/frame fields refuse. Historical v3/v4 parsing remains unchanged. RED reproduced v4 authorization; GREEN focused shared-gate cases: 2 passed.

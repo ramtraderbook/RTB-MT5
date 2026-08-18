@@ -436,6 +436,7 @@ class TesterDeps:
     parse_report_fn: ParseReportFn = parse_report
     compile_ea_fn: CompileFn = compile_ea
     report_sink: object | None = None
+    causal_producer_fn: Callable[..., object] | None = None
 
 
 LogCandidateRunFn = Callable[..., str]

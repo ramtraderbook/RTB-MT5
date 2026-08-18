@@ -112,6 +112,7 @@ from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
 )
+from rtb.causality import CausalityPreconditionError, require_oos_causality_precondition
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
 from rtb.optimization.runner import run_optimization
@@ -1781,6 +1782,27 @@ def _step_optimized(
             "refuse it anyway -- the locked out-of-sample window may be evaluated at most "
             "once per campaign"
         )
+
+    profile_bound = conn.execute(
+        "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
+    ).fetchone() is not None
+    try:
+        if profile_bound:
+            if deps.causal_producer_fn is None:
+                raise CausalityPreconditionError(
+                    "profile-bound campaign has no authenticated causal producer"
+                )
+            deps.causal_producer_fn(
+                conn=conn, approved=approved, campaign=campaign, candidate=candidate,
+                artifacts=artifacts, parameters=params, now_fn=now_fn,
+            )
+        require_oos_causality_precondition(
+            conn, campaign_id=campaign.id, candidate_id=candidate.id,
+            candidate_key=candidate.candidate_id,
+            expected_code_sha256=artifacts.code_sha256,
+        )
+    except Exception as exc:
+        raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
 
     persisted_backtest_id = CandidateBacktestRepository(conn).get(
         candidate.id, "out-of-sample"
