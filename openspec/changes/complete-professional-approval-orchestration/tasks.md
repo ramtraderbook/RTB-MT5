@@ -29,7 +29,7 @@ Chain strategy: stacked-to-main
 - [x] 4.5-4.6 PR4a-3a: ownership/lifecycle RED; ledger-free one-spawn primitive and compatible wrapper.
 - [x] 4.7 PR4a-3b RED: malformed START/END or runtime/session/DST/tick drift cannot attest Model 4.
 - [x] 4.8 PR4a-3b: emit bound frames; verify canonical full-`MqlTick` stream against pinned `CopyTicksRange`.
-- [ ] 4.8a PR4a-3b2 RED in `test_tick_attestation.py`, `test_tester_backtest.py`, and `test_professional_receipts.py`: missing/reordered/substituted per-dependency `source_open`, `source_close`, availability, decision-server-time, or warm-up; substituted stream/frame digests; and zero/multiple runner or log attribution refuse.
+- [x] 4.8a PR4a-3b2 RED in `test_tick_attestation.py`, `test_tester_backtest.py`, and `test_professional_receipts.py`: missing/reordered/substituted per-dependency `source_open`, `source_close`, availability, decision-server-time, or warm-up; substituted stream/frame digests; and zero/multiple runner or log attribution refuse.
 - [x] 4.8b PR4a-3b2: extend `tester/{attestation,backtest,receipt}.py` END/verifier and receipt/post-run/result with stream count/digest and frame digest; capture exactly one same-spawn report, frames, attributed log, and receipt.
 - [x] 4.8c PR4a-3b3 RED in `test_tick_attestation.py`: MN1/calendar duration, gaps/DST, and absent next-newer boundary refuse; `PeriodSeconds`-derived close is never accepted.
 - [x] 4.8d PR4a-3b3: in `tester/attestation.py`, read `source_close` from real `iTime(pinned timeframe, shift-1)`; require `shift>0`, `close>open`, and `close<=decision_server_time`; missing/out-of-order boundaries fail closed without `PeriodSeconds` arithmetic.
