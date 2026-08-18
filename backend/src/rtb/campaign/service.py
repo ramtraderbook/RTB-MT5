@@ -160,13 +160,6 @@ def record_oos_result(
             "no OOS evaluation accepted"
         )
 
-    require_oos_causality_precondition(
-        conn,
-        campaign_id=campaign.id,
-        candidate_id=candidate.id,
-        candidate_key=candidate.candidate_id,
-    )
-
     if OOSResultRepository(conn).locked(campaign.id):
         raise OOSWriteOnceViolationError(
             f"campaign {campaign.campaign_id!r} already has a recorded oos_results row: "
@@ -188,6 +181,13 @@ def record_oos_result(
             f"{candidate.campaign_id!r}, not campaign {campaign.campaign_id!r} "
             f"(row id {campaign.id!r}): OOS evaluation refused"
         )
+
+    require_oos_causality_precondition(
+        conn,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        candidate_key=candidate.candidate_id,
+    )
 
     target = CandidateState.OUT_OF_SAMPLE_PASSED if passed else CandidateState.CANDIDATE_REJECTED
 

@@ -1,6 +1,7 @@
 """Deterministic lookahead, warm-up, and timeframe-alignment validation."""
 
 from rtb.causality.models import (
+    AuthenticatedCausalityEnvelope,
     CausalDependency,
     CausalityIssue,
     CausalityPreconditionError,
@@ -18,6 +19,7 @@ from rtb.causality.storage import (
 from rtb.causality.validator import validate_causality, validate_professional_causality
 
 __all__ = [
+    "AuthenticatedCausalityEnvelope",
     "CausalObservation",
     "CausalDependency",
     "CausalRunIdentity",

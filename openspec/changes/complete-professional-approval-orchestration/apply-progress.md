@@ -2,7 +2,7 @@
 
 **Change**: complete-professional-approval-orchestration
 **Mode**: Standard (strict TDD disabled; mapped process threats used RED-first tests)
-**Status**: PR3 staged implementation rejected by Judgment Day; user approved replanning into PR3a/PR3b and PR4a/PR4b. PR1 and PR2 remain complete.
+**Status**: PR3a and PR3b are implemented. PR4a producer/OOS/freeze wiring, PR4b true WFO/resume, and Phase 5 remain pending.
 
 ## Completed Tasks
 
@@ -19,7 +19,8 @@
 - [ ] 3.2 Superseded: the staged observer/preflight is not authoritative because no production caller binds diagnostics to the PR2 attempt/receipt authority.
 - [x] 3.1 PR3a RED cases cover synthetic-2099, partial, duplicate, mixed/extra, out-of-order coverage, and missing/mixed identity.
 - [x] 3.2 PR3a adds frozen canonical `CausalRunIdentity`, ordered exact dependencies, and pure complete order/window validation without adding an authority or decisive gate.
-- [ ] 3.3–3.4 Replanned as PR3a/PR3b: typed causal run identity, exact manifest validation, authenticated storage, coordinator contract, fail-closed shared precondition.
+- [x] 3.3 PR3b RED cases prove arbitrary PASS, raw SQL/direct read, identity replay, and absent coordinator authority cannot authorize OOS.
+- [x] 3.4 PR3b reuses PR2 `EvidenceAuthority` for a versioned authenticated envelope, deterministic append/read revalidation, the minimal coordinator contract, and a fail-closed exact shared precondition.
 
 ## RED / GREEN Evidence
 
@@ -187,3 +188,19 @@ Judgment Day proved a self-consistent row could be fabricated, one observation c
 - Mode: auto-chain, stacked-to-main; PR3a only.
 - Authored implementation/test delta: 263 additions plus 1 deletion across four paths, below the 400-line budget.
 - The unsafe staged PR3 implementation was superseded in the worktree; its non-PR3a production/test paths match `HEAD`. The pre-existing index remains unchanged at `b5b1b179cf32dbb15e35c3927cc7a08082870735` for parent normalization.
+
+## Work Unit PR3b Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | Before production changes, `pytest backend/tests/test_causal_observer.py backend/tests/test_orchestrator_driver.py -q -p no:cacheprovider` failed collection because `AuthenticatedCausalityEnvelope` did not exist. The mapped cases cover forged result objects, raw SQL/direct reads, identity replay, missing authority, and the valid authenticated path. |
+| Focused | Canonical Python with bytecode/cache disabled: `pytest backend/tests/test_causal_observer.py backend/tests/test_orchestrator_driver.py -q -p no:cacheprovider` -> `70 passed in 5.55s`. Causality/coordinator/driver/campaign-service/approval regression -> `153 passed in 9.54s`. |
+| Full backend | Canonical Python with `OPENBLAS_NUM_THREADS=1`, bytecode/cache disabled -> `5834 passed, 9 deselected in 233.47s`. Only documented upstream Starlette/httpx and MLflow deprecation warnings remain. The prior full run's sole failure was a test-isolation defect caused by an ambient authority environment variable; explicit environment removal made the absent-authority threat deterministic without changing production behavior. |
+| Runtime harness | A standalone in-memory SQLite harness constructed the real repository/coordinator, signed and appended exact evidence, then revalidated the shared PASS precondition -> `AUTHENTICATED_PASS_OK; SQLITE_MEMORY_ONLY; MT5_NOT_ACCESSED`. No live database, terminal, credential, or order capability was accessed. |
+| Static checks | Full backend/tests Ruff -> `All checks passed!`; production-scope Pyright for causality/coordinator -> `0 errors, 0 warnings, 0 informations`; `git diff --check` clean except expected LF-to-CRLF checkout notices. Repository-wide Pyright remains an unconfigured baseline (`config.yaml` declares no type checker) and reports 1778 unrelated errors. |
+| Rollback boundary | Revert `causality/{__init__,models,storage}.py`, `orchestrator/professional.py`, the PR3b changes in `test_causality.py`, `test_causal_observer.py`, task 3.3/3.4 checkboxes, and this evidence. PR3a pure validation and PR1/PR2 authority remain intact. |
+| Workload | Auto-chain stacked-to-main PR3b only: 394 authored implementation/test additions plus deletions, below the 400-line review budget. |
+
+### PR3b design conformance
+
+The implementation matches the approved split: PR3b establishes authority, coordinator, authenticated storage, and the exact precondition but intentionally supplies no diagnostic producer and does not wire OOS/freeze call sites. Profile-bound work therefore fails closed until PR4a; legacy unprofiled campaigns still pass through unchanged.

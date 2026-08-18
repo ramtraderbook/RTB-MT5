@@ -97,3 +97,60 @@ class CausalityResult:
 
     def canonical_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
+
+
+@dataclass(frozen=True, slots=True)
+class AuthenticatedCausalityEnvelope:
+    """Versioned causal evidence whose payload is signed by the shared authority."""
+
+    identity: CausalRunIdentity
+    manifest: tuple[CausalDependency, ...]
+    metadata: StrategyCausalityMetadata
+    result: CausalityResult
+    signature: str = ""
+
+    def payload_json(self) -> str:
+        return json.dumps(
+            {
+                "schema": "rtb.causality-evidence/v1",
+                "identity": dataclasses.asdict(self.identity),
+                "manifest": [dataclasses.asdict(item) for item in self.manifest],
+                "metadata": dataclasses.asdict(self.metadata),
+                "result": dataclasses.asdict(self.result),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    def canonical_json(self) -> str:
+        return json.dumps(
+            {"payload": json.loads(self.payload_json()), "signature": self.signature},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+
+    @classmethod
+    def from_json(cls, value: str) -> AuthenticatedCausalityEnvelope:
+        outer = json.loads(value)
+        payload = outer["payload"]
+        if payload.pop("schema") != "rtb.causality-evidence/v1":
+            raise ValueError("unsupported causal evidence schema")
+        identity = CausalRunIdentity(**payload["identity"])
+        manifest = tuple(CausalDependency(**item) for item in payload["manifest"])
+        metadata_payload = payload["metadata"]
+        metadata = StrategyCausalityMetadata(
+            required_warmup_bars=metadata_payload["required_warmup_bars"],
+            available_warmup_bars=metadata_payload["available_warmup_bars"],
+            observations=tuple(
+                CausalObservation(**item) for item in metadata_payload["observations"]
+            ),
+        )
+        result_payload = payload["result"]
+        result = CausalityResult(
+            CausalityVerdict(result_payload["verdict"]),
+            tuple(CausalityIssue(**item) for item in result_payload["issues"]),
+        )
+        envelope = cls(identity, manifest, metadata, result, outer["signature"])
+        if envelope.canonical_json() != value:
+            raise ValueError("causal evidence is not canonical JSON")
+        return envelope

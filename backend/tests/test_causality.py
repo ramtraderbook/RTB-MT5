@@ -8,7 +8,6 @@ from rtb.campaign.approval_gate import _professional_evidence_if_required
 from rtb.campaign.errors import IncompleteApprovalEvidenceError
 from rtb.causality import (
     CausalDependency,
-    CausalityEvidenceRepository,
     CausalityPreconditionError,
     CausalityVerdict,
     CausalObservation,
@@ -203,38 +202,69 @@ def test_insufficient_warmup_and_misaligned_timeframe_reject() -> None:
     assert {issue.rule for issue in result.issues} == {"WARMUP_INSUFFICIENT", "TIMEFRAME_ALIGNMENT"}
 
 
-def test_typed_causality_evidence_is_append_only() -> None:
+def test_causality_evidence_table_remains_append_only() -> None:
     conn = sqlite3.connect(":memory:")
     from rtb.storage.schema import apply_migrations
 
     apply_migrations(conn)
-    result = validate_causality(_metadata())
-    repo = CausalityEvidenceRepository(conn)
-    saved = repo.append(candidate_id=41, result=result, recorded_at_utc="2026-01-02T00:00:00Z")
-    assert saved.verdict == "PASS"
-    assert repo.get(41) == saved
+    conn.execute(
+        "INSERT INTO causal_validation_results "
+        "(candidate_id,verdict,evidence_json,evidence_sha256,recorded_at_utc) "
+        "VALUES (41,'INCONCLUSIVE','{}',?,?)",
+        ("0" * 64, "2026-01-02T00:00:00Z"),
+    )
     with pytest.raises(sqlite3.IntegrityError):
         conn.execute(
-            "UPDATE causal_validation_results SET verdict='REJECT' WHERE id=?",
-            (saved.id,),
+            "UPDATE causal_validation_results SET verdict='REJECT' WHERE candidate_id=41"
         )
 
 
 def test_oos_preflight_fails_before_dispatch_without_causal_pass() -> None:
     conn = sqlite3.connect(":memory:")
     conn.executescript(
-        "CREATE TABLE campaign_execution_profiles(campaign_id INTEGER);"
+        "CREATE TABLE campaigns(id INTEGER PRIMARY KEY,campaign_id TEXT);"
+        "CREATE TABLE candidates(id INTEGER PRIMARY KEY,campaign_id INTEGER,candidate_id TEXT);"
+        "CREATE TABLE tester_execution_profiles(id INTEGER PRIMARY KEY,profile_sha256 TEXT);"
+        "CREATE TABLE campaign_execution_profiles(campaign_id INTEGER,profile_id INTEGER);"
         "CREATE TABLE causal_validation_results(candidate_id INTEGER, verdict TEXT);"
-        "INSERT INTO campaign_execution_profiles VALUES (7);"
+        "INSERT INTO campaigns VALUES (7,'campaign-7');"
+        "INSERT INTO candidates VALUES (9,7,'cand-9');"
+        "INSERT INTO tester_execution_profiles VALUES (1,'" + "1" * 64 + "');"
+        "INSERT INTO campaign_execution_profiles VALUES (7,1);"
     )
-    with pytest.raises(CausalityPreconditionError, match="not launched or spent"):
+    with pytest.raises(CausalityPreconditionError, match="authority"):
         require_oos_causality_precondition(
             conn, campaign_id=7, candidate_id=9, candidate_key="cand-9"
         )
     conn.execute("INSERT INTO causal_validation_results VALUES (9, 'PASS')")
-    require_oos_causality_precondition(
-        conn, campaign_id=7, candidate_id=9, candidate_key="cand-9"
+    with pytest.raises(CausalityPreconditionError, match="authority"):
+        require_oos_causality_precondition(
+            conn, campaign_id=7, candidate_id=9, candidate_key="cand-9"
+        )
+
+
+def test_oos_preflight_rejects_cross_campaign_legacy_candidate() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE campaigns(id INTEGER PRIMARY KEY,campaign_id TEXT);"
+        "CREATE TABLE candidates(id INTEGER PRIMARY KEY,campaign_id INTEGER,candidate_id TEXT);"
+        "CREATE TABLE tester_execution_profiles(id INTEGER PRIMARY KEY,profile_sha256 TEXT);"
+        "CREATE TABLE campaign_execution_profiles(campaign_id INTEGER,profile_id INTEGER);"
+        "CREATE TABLE causal_validation_results(candidate_id INTEGER, verdict TEXT);"
+        "INSERT INTO campaigns VALUES (7,'profile-bound');"
+        "INSERT INTO campaigns VALUES (8,'legacy');"
+        "INSERT INTO candidates VALUES (9,8,'legacy-candidate');"
+        "INSERT INTO tester_execution_profiles VALUES (1,'" + "1" * 64 + "');"
+        "INSERT INTO campaign_execution_profiles VALUES (7,1);"
     )
+
+    with pytest.raises(CausalityPreconditionError, match="ownership mismatch"):
+        require_oos_causality_precondition(
+            conn,
+            campaign_id=7,
+            candidate_id=9,
+            candidate_key="legacy-candidate",
+        )
 
 
 def test_legacy_temporal_stability_cannot_satisfy_professional_freeze() -> None:

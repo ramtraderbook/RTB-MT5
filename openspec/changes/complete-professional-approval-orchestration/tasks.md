@@ -29,8 +29,8 @@ Chain strategy: stacked-to-main
 
 - [x] 3.1 **Supersedes unsafe staged PR3**: RED synthetic-2099, partial/duplicate/mixed/out-of-order manifest, and missing/mixed identity. Manual append/signature authority remains assigned to PR3b task 3.3.
 - [x] 3.2 PR3a: add `CausalRunIdentity`, canonical exact dependency manifest, complete order/window validation.
-- [ ] 3.3 RED: arbitrary `CausalityResult`, replay, direct read, and absent coordinator authority cannot project PASS.
-- [ ] 3.4 PR3b: reuse PR2 `EvidenceAuthority`; authenticated append/read; minimal `ProfessionalEvidenceCoordinator` contract; fail closed without producer.
+- [x] 3.3 RED: arbitrary `CausalityResult`, replay, direct read, and absent coordinator authority cannot project PASS.
+- [x] 3.4 PR3b: reuse PR2 `EvidenceAuthority`; authenticated append/read; minimal `ProfessionalEvidenceCoordinator` contract; fail closed without producer.
 
 ## Phase 4: Producer, WFO, and Shared Gates
 
