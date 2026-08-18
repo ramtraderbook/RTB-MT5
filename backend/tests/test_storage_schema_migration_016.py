@@ -171,6 +171,7 @@ class TestLedgerAdditivity:
             "research_request_actions",
             "campaigns",
             "candidates",
+            "candidate_causal_authorities",
             "deals",
             "monte_carlo_results",
             "oos_results",

@@ -230,6 +230,7 @@ class TestMigration015Additivity:
             "baselines",
             "campaigns",
             "candidates",
+            "candidate_causal_authorities",
             "oos_results",
             "transition_log",
             "monte_carlo_results",
