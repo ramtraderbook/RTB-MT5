@@ -9,6 +9,9 @@ import operator
 import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 _HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
 _DOMAIN = "rtb.tester.attestation"
@@ -45,7 +48,17 @@ string RTBJson(string value)
    StringReplace(value,"\t","\\t");
    return value;
   }
-bool RTBAttestationInit(const string actual_inputs_json)
+string RTBSessionJson()
+  {
+   string value="["; datetime from,to; bool first=true;
+   for(int day=0;day<7;day++) for(uint index=0;
+       SymbolInfoSessionTrade(_Symbol,(ENUM_DAY_OF_WEEK)day,index,from,to);index++)
+     { if(!first)value+=","; first=false;
+       value+=StringFormat("[%d,%I64d,%I64d]",day,(long)from,(long)to); }
+   return value+"]";
+  }
+/*RTB_INPUT_SERIALIZER*/
+bool RTBAttestationInit()
   {
    if(StringLen(InpAttestationAttemptId)==0 ||
       StringLen(InpAttestationReservationSha256)!=64) return false;
@@ -53,12 +66,12 @@ bool RTBAttestationInit(const string actual_inputs_json)
    const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1};
    for(int i=0;i<12;i++) RTBPushByte(header[i]);
    PrintFormat("RTB_ATTEST|{\"actual\":{\"account_margin_mode\":%d,"
-               "\"inputs\":%s,\"period\":%d,\"symbol\":\"%s\","
+               "\"inputs\":%s,\"period\":%d,\"sessions\":%s,\"symbol\":\"%s\","
                "\"terminal_build\":%d},\"attempt_id\":\"%s\","
                "\"domain\":\"rtb.tester.attestation\",\"event\":\"START\","
                "\"reservation_sha256\":\"%s\",\"schema_version\":1}",
-               AccountInfoInteger(ACCOUNT_MARGIN_MODE),actual_inputs_json,(int)_Period,
-               RTBJson(_Symbol),TerminalInfoInteger(TERMINAL_BUILD),
+               AccountInfoInteger(ACCOUNT_MARGIN_MODE),RTBInputJson(),(int)_Period,
+               RTBSessionJson(),RTBJson(_Symbol),TerminalInfoInteger(TERMINAL_BUILD),
                RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256);
    return true;
   }
@@ -114,9 +127,81 @@ class TickStreamEvidence:
     digest: str
 
 
-def mql_tick_attestation_source() -> str:
+def mql_tick_attestation_source(inputs: Mapping[str, str] | None = None) -> str:
     """Return the deterministic MQL implementation paired with this verifier."""
-    return _MQL_SOURCE
+    fields = inputs or {}
+    pieces: list[str] = []
+    for name in sorted(fields):
+        kind = fields[name]
+        if not name.isidentifier() or kind not in {"bool", "double", "int", "string"}:
+            raise TickAttestationError("unsupported MQL input declaration")
+        expression = {
+            "bool": f'({name}?"true":"false")',
+            "double": f"DoubleToString({name},17)",
+            "int": f"IntegerToString({name})",
+            "string": f'"\\\""+RTBJson({name})+"\\\""',
+        }[kind]
+        pieces.append(f'"\\\"{name}\\\":"+{expression}')
+    body = '+","+'.join(pieces) if pieces else '""'
+    serializer = f"string RTBInputJson() {{ return \"{{\"+{body}+\"}}\"; }}"
+    return _MQL_SOURCE.replace("/*RTB_INPUT_SERIALIZER*/", serializer)
+
+
+def copy_ticks_range_evidence(
+    copy_ticks_range: object,
+    *,
+    symbol: str,
+    start_utc: datetime,
+    end_utc: datetime,
+    selection_flags: int,
+) -> TickStreamEvidence:
+    """Build independent evidence from one pinned CopyTicksRange result."""
+    if start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc:
+        raise TickAttestationError("CopyTicksRange bounds must be ordered aware instants")
+    if type(selection_flags) is not int or selection_flags not in {-1, 1, 2}:
+        raise TickAttestationError("selection_flags is not an official COPY_TICKS value")
+    flags = selection_flags
+    rows = copy_ticks_range(symbol, start_utc, end_utc, flags)  # type: ignore[operator]
+    if rows is None:
+        raise TickAttestationError("CopyTicksRange failed")
+    names = tuple(TickRecord.__dataclass_fields__)
+    def read(row: object, name: str) -> Any:
+        return row[name]  # type: ignore[index]
+    try:
+        ticks = (TickRecord(**{name: read(row, name) for name in names}) for row in rows)
+        return canonical_tick_stream(ticks)
+    except (KeyError, AttributeError, TypeError) as exc:
+        raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+
+
+def copy_ticks_server_window_evidence(
+    copy_ticks_range: object,
+    *,
+    symbol: str,
+    start_local: str,
+    end_local: str,
+    server_timezone: str,
+    selection_flags: int,
+) -> TickStreamEvidence:
+    """Convert a pinned server-local window without guessing DST folds or gaps."""
+    def convert(value: str) -> datetime:
+        try:
+            local, zone = datetime.fromisoformat(value), ZoneInfo(server_timezone)
+        except (ValueError, ZoneInfoNotFoundError) as exc:
+            raise TickAttestationError("invalid IANA server window") from exc
+        if local.tzinfo is not None:
+            raise TickAttestationError("invalid IANA server window")
+        first, second = local.replace(tzinfo=zone, fold=0), local.replace(tzinfo=zone, fold=1)
+        if first.utcoffset() != second.utcoffset():
+            raise TickAttestationError("ambiguous IANA server window")
+        utc = first.astimezone(UTC)
+        if utc.astimezone(zone).replace(tzinfo=None) != local:
+            raise TickAttestationError("nonexistent IANA server window")
+        return utc
+    return copy_ticks_range_evidence(
+        copy_ticks_range, symbol=symbol, start_utc=convert(start_local), end_utc=convert(end_local),
+        selection_flags=selection_flags,
+    )
 
 
 def _integer(value: object, *, low: int, high: int, field: str) -> int:
@@ -131,7 +216,7 @@ def _integer(value: object, *, low: int, high: int, field: str) -> int:
     return result
 
 
-def _binary64(value: object, *, field: str) -> float:
+def _binary64(value: Any, *, field: str) -> float:
     try:
         result = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
@@ -201,6 +286,8 @@ def verify_attestation_frames(
     attempt_id: str,
     reservation_sha256: str,
     expected_ticks: Iterable[TickRecord],
+    expected_actual: Mapping[str, object],
+    requested_model: int,
 ) -> TickStreamEvidence:
     """Require one ordered canonical START/END pair and exact Python stream proof."""
     values = tuple(frames)
@@ -217,6 +304,10 @@ def verify_attestation_frames(
         raise TickAttestationError("START frame shape is invalid")
     if not isinstance(start.get("actual"), dict) or not start["actual"]:
         raise TickAttestationError("START actual runtime facts are missing")
+    if requested_model != 4:
+        raise TickAttestationError("decisive attestation requires requested Model 4")
+    if start["actual"] != dict(expected_actual):
+        raise TickAttestationError("START observed runtime facts differ")
     if set(end) != {*common, "event", "count", "digest"} or end.get("event") != "END":
         raise TickAttestationError("END frame shape is invalid")
     if any(start.get(key) != value or end.get(key) != value for key, value in common.items()):

@@ -36,8 +36,8 @@ Budget risk: High
 - [x] 4.4 PR4a-2: implement one-claim diagnostics with explicit reservation, receipt, signed outcome, and signed-envelope bindings for every 4.3 axis.
 - [x] 4.5 PR4a-3a RED: second lifecycle owner, double spawn, foreign PID, lease, ownership gap, spawn failure, timeout, crash, or claimed retry refuses before spawn/mutation.
 - [x] 4.6 PR4a-3a: extract ledger-free one-spawn primitive in `tester/backtest.py`; keep `run_attested_backtest()` ledger-owning and backward-compatible.
-- [ ] 4.7 PR4a-3b RED: missing/duplicate/reordered/noncanonical START/END, identity/runtime/session/DST drift, and tick golden bytes, boundary widths/signedness, endian, -0, nonfinite refusal, duplicate/order, cache, or `volume_real`-only substitution cannot attest Model 4.
-- [ ] 4.8 PR4a-3b: generate bound MQL START/END attestation; hash exact `RTBTICK\0`/schema header plus fixed full-`MqlTick` IEEE-bit records and independently verify pinned `CopyTicksRange` uint64 count/digest in Python.
+- [x] 4.7 PR4a-3b RED: missing/duplicate/reordered/noncanonical START/END, identity/runtime/session/DST drift, and tick golden bytes, boundary widths/signedness, endian, -0, nonfinite refusal, duplicate/order, cache, or `volume_real`-only substitution cannot attest Model 4.
+- [x] 4.8 PR4a-3b: generate bound MQL START/END attestation; hash exact `RTBTICK\0`/schema header plus fixed full-`MqlTick` IEEE-bit records and independently verify pinned `CopyTicksRange` uint64 count/digest in Python.
 - [ ] 4.9 PR4a-3c RED: substitute report/log/frame or every 4.3 axis through receipt/outcome/envelope/OOS/freeze; direct bypass refuses, claimed work never redispatches, exact replay spawns zero.
 - [ ] 4.10 PR4a-3c: atomically wire persisted authority in `orchestrator/{models,__main__,driver}.py`; canonical-rehash every binding in the shared OOS/freeze precondition.
 - [ ] 4.11 PR4b RED: future selection, incomplete trials, freeze mutation, crash-after-freeze resume, and OOS replay fail closed.

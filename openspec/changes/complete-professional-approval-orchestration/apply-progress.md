@@ -240,3 +240,19 @@ The implementation matches the approved split: PR3b establishes authority, coord
 |---|---|
 | TDD / runtime | Safety net: 48 passed. RED failed collection without `rtb.tester.attestation`. GREEN: 20 golden/threat tests; impacted suite: 103 passed. Generated MQL and independent Python agree on explicit header/field grammar; injected ticks prove signed-zero, duplicate/order, and `volume_real` drift behavior. |
 | Boundary | Exact Python canonicalizer/frame verifier plus generated MQL byte/hash core only. Tasks 4.7-4.8 remain pending for generated actual-input/session serialization and compile/live `CopyTicksRange` parity. Rollback both new files and this section. |
+
+## Work Unit PR4a-3b-2 Evidence
+
+| Evidence | Result |
+|---|---|
+| TDD | Safety net: 23 passed. RED failed collection without the independent `CopyTicksRange` API; the DST threat then failed collection without server-window conversion. GREEN/refactor: 27 focused tests pass. |
+| Runtime / static | Injected pinned `CopyTicksRange` proves one call and exact golden digest; generated MQL reads strategy inputs and sessions in-spawn. Impacted suite: 75 passed. Ruff and scoped Pyright clean; diff check clean. No MetaEditor/live terminal was used because this non-capital unit has no gated terminal fixture. |
+| Rollback / workload | Revert only PR4a-3b-2 changes in `tester/attestation.py`, its tests, 4.7-4.8 marks, and this evidence; 3b-1 grammar remains. Auto-chain slice remains below 400 authored lines. |
+
+### PR4a-3b-2 Judgment Day correction R1
+
+The independent provider now receives an explicit authoritative `COPY_TICKS_*` selection flag as its required fourth argument and reads all eight named fields directly from real NumPy structured rows. Decisive frame verification requires Model 4 and expected observed START facts at every call site, eliminating the optional omission bypass. Focused and impacted suites remain green; Ruff, scoped Pyright, and diff check are clean.
+
+### PR4a-3b-2 Judgment Day correction R2
+
+Selection flags are exact non-boolean integers in the installed official set `{-1, 1, 2}`. The runtime harness uses `COPY_TICKS_ALL=-1`; `0`, `3`, `0xFFFF`, and `bool` refuse before provider dispatch. Focused: 31 passed; impacted: 79 passed.
