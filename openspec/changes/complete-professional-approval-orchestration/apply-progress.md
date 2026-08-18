@@ -233,3 +233,10 @@ The implementation matches the approved split: PR3b establishes authority, coord
 | Focused/runtime | `pytest test_professional_evidence.py test_tester_backtest.py test_professional_receipts.py` -> 121 passed. Injected owned runner proves one spawn, receipt facts, zero attempt rows from the primitive, and private-EX5 cleanup on failure. |
 | Static | Focused Ruff clean; scoped Pyright has no new errors; `git diff --check` clean apart from checkout line-ending notices. |
 | Rollback/workload | Revert `tester/backtest.py`, focused tests, and 4.5-4.6 marks; no schema/evidence rows change. Auto-chain PR4a-3a remains under 400 authored lines. |
+
+## Partial Work Unit PR4a-3b-1 Evidence
+
+| Evidence | Result |
+|---|---|
+| TDD / runtime | Safety net: 48 passed. RED failed collection without `rtb.tester.attestation`. GREEN: 20 golden/threat tests; impacted suite: 103 passed. Generated MQL and independent Python agree on explicit header/field grammar; injected ticks prove signed-zero, duplicate/order, and `volume_real` drift behavior. |
+| Boundary | Exact Python canonicalizer/frame verifier plus generated MQL byte/hash core only. Tasks 4.7-4.8 remain pending for generated actual-input/session serialization and compile/live `CopyTicksRange` parity. Rollback both new files and this section. |
