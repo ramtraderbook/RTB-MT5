@@ -355,8 +355,12 @@ def run_attested_backtest(
     requested_window_to_utc = f"{to_date.isoformat()}T00:00:00Z"
     expected_identity = ReservationIdentity(
         candidate_id=reservation_identity.candidate_id,
+        campaign_id=reservation_identity.campaign_id,
+        design_sha256=reservation_identity.design_sha256,
         code_sha256=code_sha256,
+        campaign_profile_sha256=reservation_identity.campaign_profile_sha256,
         requested_profile_sha256=profile.canonical_sha256(),
+        causal_authority_sha256=reservation_identity.causal_authority_sha256,
         terminal_id=profile.terminal_id,
         terminal_build=profile.terminal_build,
         dataset_sha256=profile.dataset_sha256,
@@ -448,6 +452,7 @@ def run_attested_backtest(
         )
         post_run_evidence = PostRunEvidence(
             reservation_sha256=reservation_identity.canonical_sha256(),
+            causal_authority_sha256=reservation_identity.causal_authority_sha256,
             effective_parameters_json=observed_inputs.parameters_json,
             terminal_id=effective.terminal_id,
             terminal_build=effective.terminal_build,

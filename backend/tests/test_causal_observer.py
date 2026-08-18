@@ -44,13 +44,24 @@ def _database() -> sqlite3.Connection:
 def _identity(**changes: object) -> CausalRunIdentity:
     values: dict[str, object] = {
         "campaign_id": "campaign-7",
+        "campaign_profile_sha256": "0" * 64,
         "profile_sha256": "1" * 64,
         "candidate_id": "candidate-9",
+        "design_sha256": "7" * 64,
         "code_sha256": "2" * 64,
+        "causal_authority_sha256": "8" * 64,
         "attempt_id": "3" * 64,
         "reservation_sha256": "4" * 64,
         "receipt_sha256": "5" * 64,
+        "attempt_outcome_sha256": "9" * 64,
+        "report_sha256": "a" * 64,
         "diagnostic_run_sha256": "6" * 64,
+        "terminal_id": "research_01",
+        "terminal_build": 6000,
+        "dataset_sha256": "b" * 64,
+        "model": 4,
+        "parameters_json": '{"period":20}',
+        "period": "H1",
         "window_from_utc": "2026-01-01T00:00:00Z",
         "window_to_utc": "2026-01-02T00:00:00Z",
     }
@@ -59,7 +70,7 @@ def _identity(**changes: object) -> CausalRunIdentity:
 
 
 def _manifest() -> tuple[CausalDependency, ...]:
-    return (CausalDependency("trend", "H4"),)
+    return (CausalDependency("trend", "H4", 50),)
 
 
 def _metadata() -> StrategyCausalityMetadata:
@@ -70,7 +81,7 @@ def _metadata() -> StrategyCausalityMetadata:
             CausalObservation(
                 "trend", "H4", "2026-01-01T08:00:00Z",
                 "2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z",
-                "2026-01-01T12:00:00Z",
+                "2026-01-01T12:00:00Z", 100,
             ),
         ),
     )
@@ -103,6 +114,35 @@ def test_only_coordinator_authenticated_exact_evidence_projects_pass() -> None:
         expected_identity=_identity(),
         expected_manifest=_manifest(),
     )
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("campaign_id", "other"), ("candidate_id", "other"),
+     ("campaign_profile_sha256", "f" * 64), ("profile_sha256", "f" * 64),
+     ("design_sha256", "f" * 64), ("code_sha256", "f" * 64),
+     ("causal_authority_sha256", "f" * 64), ("attempt_id", "f" * 64),
+     ("reservation_sha256", "f" * 64), ("receipt_sha256", "f" * 64),
+     ("attempt_outcome_sha256", "f" * 64), ("report_sha256", "f" * 64),
+     ("diagnostic_run_sha256", "f" * 64), ("terminal_id", "other"),
+     ("terminal_build", 6001), ("dataset_sha256", "f" * 64), ("model", 1),
+     ("parameters_json", '{"period":21}'), ("period", "M15"),
+     ("window_from_utc", "2025-12-31T00:00:00Z"),
+     ("window_to_utc", "2026-01-03T00:00:00Z")],
+)
+def test_every_v2_identity_axis_refuses_cross_run_substitution(field: str, value: object) -> None:
+    conn = _database()
+    coordinator, repository = _coordinator(conn)
+    coordinator.append_causality(
+        candidate_id=9, identity=_identity(), expected_identity=_identity(),
+        manifest=_manifest(), metadata=_metadata(), recorded_at_utc="now",
+    )
+    with pytest.raises(CausalityPreconditionError):
+        repository.require_pass(
+            candidate_id=9, candidate_key="candidate-9",
+            expected_identity=dataclasses.replace(_identity(), **{field: value}),
+            expected_manifest=_manifest(),
+        )
 
 
 def test_arbitrary_pass_and_direct_sql_read_are_not_authoritative() -> None:

@@ -9,7 +9,7 @@ import re
 import secrets
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Self
+from typing import Any, Self, cast
 
 from rtb.tester.profile import TesterExecutionProfile
 
@@ -60,15 +60,23 @@ class ReservationIdentity:
     requested_window_from_utc: str
     requested_window_to_utc: str
     attempt_nonce: str = dataclasses.field(default_factory=lambda: secrets.token_hex(16))
+    campaign_id: str = ""
+    design_sha256: str = ""
+    campaign_profile_sha256: str = ""
+    causal_authority_sha256: str = ""
 
-    def require_complete(self) -> None:
+    def require_complete(self, *, legacy: bool = False) -> None:
         if not isinstance(self.attempt_nonce, str) or not _ATTEMPT_NONCE.fullmatch(
             self.attempt_nonce
         ):
             raise InconclusiveTesterReceiptError("attempt nonce is missing or malformed")
-        if not self.candidate_id.strip() or not _valid_digest(self.code_sha256):
-            raise InconclusiveTesterReceiptError("candidate or code identity is incomplete")
-        if not _valid_digest(self.requested_profile_sha256):
+        if not self.candidate_id.strip() or (not legacy and not self.campaign_id.strip()):
+            raise InconclusiveTesterReceiptError("campaign or candidate identity is incomplete")
+        digests = [self.code_sha256, self.requested_profile_sha256]
+        if not legacy:
+            digests.extend((self.design_sha256, self.campaign_profile_sha256,
+                            self.causal_authority_sha256))
+        if not all(_valid_digest(value) for value in digests):
             raise InconclusiveTesterReceiptError("profile identity is incomplete")
         if (
             not self.terminal_id
@@ -94,14 +102,19 @@ class ReservationIdentity:
         if start >= end:
             raise InconclusiveTesterReceiptError("tester window is missing or reversed")
 
-    def canonical_json(self) -> str:
+    def canonical_json(self, *, legacy: bool = False) -> str:
+        payload = dataclasses.asdict(self)
+        if legacy:
+            for field in ("campaign_id", "design_sha256", "campaign_profile_sha256",
+                          "causal_authority_sha256"):
+                payload.pop(field)
         return json.dumps(
-            dataclasses.asdict(self), sort_keys=True, separators=(",", ":"),
+            payload, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         )
 
-    def canonical_sha256(self) -> str:
-        return hashlib.sha256(self.canonical_json().encode("utf-8")).hexdigest()
+    def canonical_sha256(self, *, legacy: bool = False) -> str:
+        return hashlib.sha256(self.canonical_json(legacy=legacy).encode("utf-8")).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,9 +131,12 @@ class PostRunEvidence:
     actual_window_from_utc: str
     actual_window_to_utc: str
     report_sha256: str
+    causal_authority_sha256: str = ""
 
-    def require_complete(self) -> None:
-        if not _valid_digest(self.reservation_sha256):
+    def require_complete(self, *, legacy: bool = False) -> None:
+        if not _valid_digest(self.reservation_sha256) or (
+            not legacy and not _valid_digest(self.causal_authority_sha256)
+        ):
             raise InconclusiveTesterReceiptError("reservation digest is missing or malformed")
         if (
             not self.terminal_id
@@ -215,7 +231,7 @@ class EffectiveTesterConfiguration:
             field.name: getattr(profile, field.name) for field in dataclasses.fields(cls)
         }
         values.update(overrides)
-        return cls(**values)
+        return cls(**cast(dict[str, Any], values))
 
 
 @dataclass(frozen=True, slots=True)
@@ -262,7 +278,7 @@ class TesterExecutionReceipt:
     ) -> Self:
         return cls(
             schema_version=(
-                3 if reservation_identity is not None and post_run_evidence is not None else 1
+                4 if reservation_identity is not None and post_run_evidence is not None else 1
             ),
             requested_profile_json=requested_profile.canonical_json(),
             requested_profile_sha256=requested_profile.canonical_sha256(),
@@ -275,8 +291,14 @@ class TesterExecutionReceipt:
         )
 
     def canonical_json(self) -> str:
+        payload = dataclasses.asdict(self)
+        if self.schema_version == 3:
+            for field in ("campaign_id", "design_sha256", "campaign_profile_sha256",
+                          "causal_authority_sha256"):
+                payload["reservation_identity"].pop(field)
+            payload["post_run_evidence"].pop("causal_authority_sha256")
         return json.dumps(
-            dataclasses.asdict(self), sort_keys=True, separators=(",", ":"),
+            payload, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
         )
 
@@ -286,12 +308,12 @@ class TesterExecutionReceipt:
     def reservation_identity_json(self) -> str:
         self.require_decisive()
         assert self.reservation_identity is not None
-        return self.reservation_identity.canonical_json()
+        return self.reservation_identity.canonical_json(legacy=self.schema_version == 3)
 
     def reservation_identity_sha256(self) -> str:
         self.require_decisive()
         assert self.reservation_identity is not None
-        return self.reservation_identity.canonical_sha256()
+        return self.reservation_identity.canonical_sha256(legacy=self.schema_version == 3)
 
     def require_decisive(self) -> None:
         try:
@@ -319,7 +341,7 @@ class TesterExecutionReceipt:
         if not _valid_digest(self.report_sha256):
             raise InconclusiveTesterReceiptError("report attestation is missing or malformed")
         if (
-            self.schema_version != 3
+            self.schema_version not in {3, 4}
             or self.reservation_identity is None
             or self.post_run_evidence is None
         ):
@@ -328,9 +350,10 @@ class TesterExecutionReceipt:
             )
         reservation = self.reservation_identity
         observed = self.post_run_evidence
-        reservation.require_complete()
-        observed.require_complete()
-        if observed.reservation_sha256 != reservation.canonical_sha256():
+        legacy = self.schema_version == 3
+        reservation.require_complete(legacy=legacy)
+        observed.require_complete(legacy=legacy)
+        if observed.reservation_sha256 != reservation.canonical_sha256(legacy=legacy):
             raise InconclusiveTesterReceiptError("post-run reservation digest mismatch")
         expected_pairs = {
             "profile": (reservation.requested_profile_sha256, self.requested_profile_sha256),
@@ -357,6 +380,10 @@ class TesterExecutionReceipt:
             ),
             "report digest": (observed.report_sha256, self.report_sha256),
         }
+        if not legacy:
+            expected_pairs["causal authority"] = (
+                reservation.causal_authority_sha256, observed.causal_authority_sha256,
+            )
         for label, (expected, actual) in expected_pairs.items():
             if actual != expected:
                 raise InconclusiveTesterReceiptError(

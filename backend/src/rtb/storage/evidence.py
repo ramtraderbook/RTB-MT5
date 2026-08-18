@@ -339,9 +339,14 @@ class ProfessionalAttemptRepository:
             identity_payload = json.loads(row.identity_json)
             if not isinstance(identity_payload, dict):
                 return False
+            receipt = (
+                TesterExecutionReceipt.from_json(row.receipt_json)
+                if row.state == "COMMITTED" and row.receipt_json is not None else None
+            )
+            legacy = receipt is not None and receipt.schema_version == 3
             identity = ReservationIdentity(**identity_payload)
-            identity.require_complete()
-            if identity.canonical_json() != row.identity_json:
+            identity.require_complete(legacy=legacy)
+            if identity.canonical_json(legacy=legacy) != row.identity_json:
                 return False
             basis = json.dumps(
                 {"candidate_id": row.candidate_id, "stage": row.stage,
@@ -394,7 +399,7 @@ class ProfessionalAttemptRepository:
                 return row.verdict != "PASS" and row.receipt_sha256 is None
             if row.verdict != "PASS":
                 return False
-            receipt = TesterExecutionReceipt.from_json(row.receipt_json)
+            assert receipt is not None
             receipt.require_decisive()
             signature = outcome.pop("_pass_authority", None)
             times = (row.dispatched_at_utc, row.execution_claimed_at_utc,

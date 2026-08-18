@@ -27,24 +27,40 @@ class CausalRunIdentity:
     """Canonical identities of the exact professional run being evaluated."""
 
     campaign_id: str
+    campaign_profile_sha256: str
     profile_sha256: str
     candidate_id: str
+    design_sha256: str
     code_sha256: str
+    causal_authority_sha256: str
     attempt_id: str
     reservation_sha256: str
     receipt_sha256: str
+    attempt_outcome_sha256: str
+    report_sha256: str
     diagnostic_run_sha256: str
+    terminal_id: str
+    terminal_build: int
+    dataset_sha256: str
+    model: int
+    parameters_json: str
+    period: str
     window_from_utc: str
     window_to_utc: str
 
     def canonical_json(self) -> str:
-        text_fields = (self.campaign_id, self.candidate_id)
+        text_fields = (self.campaign_id, self.candidate_id, self.terminal_id, self.period)
         digests = (
+            self.campaign_profile_sha256,
             self.profile_sha256,
+            self.design_sha256,
             self.code_sha256,
+            self.causal_authority_sha256,
             self.attempt_id,
             self.reservation_sha256,
             self.receipt_sha256,
+            self.attempt_outcome_sha256,
+            self.report_sha256,
             self.diagnostic_run_sha256,
         )
         if any(not isinstance(value, str) or not value.strip() for value in text_fields):
@@ -53,6 +69,16 @@ class CausalRunIdentity:
             raise ValueError("causal run identity digest is missing or malformed")
         if not self.window_from_utc or not self.window_to_utc:
             raise ValueError("causal run identity window is incomplete")
+        try:
+            parameters = json.loads(self.parameters_json)
+            canonical = json.dumps(parameters, sort_keys=True, separators=(",", ":"),
+                                   allow_nan=False)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("causal parameters are malformed") from exc
+        if (not isinstance(parameters, dict) or canonical != self.parameters_json
+                or type(self.terminal_build) is not int or self.terminal_build <= 0
+                or self.model != 4):
+            raise ValueError("causal runtime identity is malformed")
         return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
 
 
@@ -62,6 +88,7 @@ class CausalDependency:
 
     indicator: str
     timeframe: str
+    required_warmup_bars: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -72,6 +99,7 @@ class CausalObservation:
     source_close_utc: str
     available_at_utc: str
     decision_at_utc: str
+    available_warmup_bars: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -79,6 +107,10 @@ class StrategyCausalityMetadata:
     required_warmup_bars: int | None
     available_warmup_bars: int | None
     observations: tuple[CausalObservation, ...]
+
+    def canonical_json(self) -> str:
+        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"),
+                          allow_nan=False)
 
 
 @dataclass(frozen=True, slots=True)
@@ -112,7 +144,7 @@ class AuthenticatedCausalityEnvelope:
     def payload_json(self) -> str:
         return json.dumps(
             {
-                "schema": "rtb.causality-evidence/v1",
+                "schema": "rtb.causality-evidence/v2",
                 "identity": dataclasses.asdict(self.identity),
                 "manifest": [dataclasses.asdict(item) for item in self.manifest],
                 "metadata": dataclasses.asdict(self.metadata),
@@ -133,7 +165,7 @@ class AuthenticatedCausalityEnvelope:
     def from_json(cls, value: str) -> AuthenticatedCausalityEnvelope:
         outer = json.loads(value)
         payload = outer["payload"]
-        if payload.pop("schema") != "rtb.causality-evidence/v1":
+        if payload.pop("schema") != "rtb.causality-evidence/v2":
             raise ValueError("unsupported causal evidence schema")
         identity = CausalRunIdentity(**payload["identity"])
         manifest = tuple(CausalDependency(**item) for item in payload["manifest"])

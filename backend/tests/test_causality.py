@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import sqlite3
 
 import pytest
@@ -32,6 +33,7 @@ def _metadata(**overrides: object) -> StrategyCausalityMetadata:
                 source_close_utc="2026-01-01T12:00:00Z",
                 available_at_utc="2026-01-01T12:00:00Z",
                 decision_at_utc="2026-01-01T12:00:00Z",
+                available_warmup_bars=100,
             ),
         ),
     }
@@ -42,13 +44,21 @@ def _metadata(**overrides: object) -> StrategyCausalityMetadata:
 def _identity(**overrides: object) -> CausalRunIdentity:
     values: dict[str, object] = {
         "campaign_id": "campaign-7",
+        "campaign_profile_sha256": "0" * 64,
         "profile_sha256": "1" * 64,
         "candidate_id": "candidate-9",
+        "design_sha256": "7" * 64,
         "code_sha256": "2" * 64,
+        "causal_authority_sha256": "8" * 64,
         "attempt_id": "3" * 64,
         "reservation_sha256": "4" * 64,
         "receipt_sha256": "5" * 64,
+        "attempt_outcome_sha256": "9" * 64,
+        "report_sha256": "a" * 64,
         "diagnostic_run_sha256": "6" * 64,
+        "terminal_id": "research_01", "terminal_build": 6000,
+        "dataset_sha256": "b" * 64, "model": 4,
+        "parameters_json": '{"period":20}', "period": "H1",
         "window_from_utc": "2026-01-01T00:00:00Z",
         "window_to_utc": "2026-01-02T00:00:00Z",
     }
@@ -58,8 +68,8 @@ def _identity(**overrides: object) -> CausalRunIdentity:
 
 def _manifest() -> tuple[CausalDependency, ...]:
     return (
-        CausalDependency("h4-trend", "H4"),
-        CausalDependency("m15-entry", "M15"),
+        CausalDependency("h4-trend", "H4", 50),
+        CausalDependency("m15-entry", "M15", 20),
     )
 
 
@@ -69,12 +79,12 @@ def _professional_metadata() -> StrategyCausalityMetadata:
             CausalObservation(
                 "h4-trend", "H4", "2026-01-01T08:00:00Z",
                 "2026-01-01T12:00:00Z", "2026-01-01T12:00:00Z",
-                "2026-01-01T12:00:00Z",
+                "2026-01-01T12:00:00Z", 100,
             ),
             CausalObservation(
                 "m15-entry", "M15", "2026-01-01T12:00:00Z",
                 "2026-01-01T12:15:00Z", "2026-01-01T12:15:00Z",
-                "2026-01-01T12:15:00Z",
+                "2026-01-01T12:15:00Z", 100,
             ),
         )
     )
@@ -118,6 +128,21 @@ def test_professional_identity_is_complete_and_exact() -> None:
     assert "RUN_IDENTITY_MISMATCH" in {issue.rule for issue in mixed.issues}
     with pytest.raises(ValueError, match="identity"):
         _identity(receipt_sha256="").canonical_json()
+
+
+def test_professional_warmup_is_verified_per_dependency() -> None:
+    manifest = (CausalDependency("h4-trend", "H4", 50),
+                CausalDependency("m15-entry", "M15", 20))
+    observations = tuple(dataclasses.replace(item, available_warmup_bars=value)
+                         for item, value in zip(_professional_metadata().observations,
+                                                (49, 100), strict=True))
+    result = validate_professional_causality(
+        _metadata(required_warmup_bars=0, available_warmup_bars=100,
+                  observations=observations), identity=_identity(), manifest=manifest,
+        expected_identity=_identity(),
+    )
+    assert result.verdict is CausalityVerdict.REJECT
+    assert "DEPENDENCY_WARMUP_INSUFFICIENT" in {issue.rule for issue in result.issues}
 
 
 def test_professional_identity_requires_independent_comparator() -> None:

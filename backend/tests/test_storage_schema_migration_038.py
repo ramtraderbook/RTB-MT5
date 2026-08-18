@@ -162,8 +162,10 @@ def test_repository_uses_dispatch_insert_then_guarded_commit_update() -> None:
     _seed_candidate(conn)
     repository = ProfessionalAttemptRepository(conn)
     identity = ReservationIdentity(
-        candidate_id="cand-1", code_sha256="a" * 64,
+        candidate_id="cand-1", campaign_id="c-1", design_sha256="d" * 64,
+        code_sha256="a" * 64, campaign_profile_sha256="e" * 64,
         requested_profile_sha256="b" * 64, terminal_id="research_01",
+        causal_authority_sha256="f" * 64,
         terminal_build=6000, dataset_sha256="c" * 64, model=4,
         requested_period="H1", requested_parameters_json="{}",
         requested_window_from_utc="2026-01-01T00:00:00Z",
@@ -197,8 +199,10 @@ def test_ledger_never_trusts_a_raw_sql_forged_passing_receipt() -> None:
     _seed_candidate(conn)
     repository = ProfessionalAttemptRepository(conn)
     identity = ReservationIdentity(
-        candidate_id="cand-1", code_sha256="a" * 64,
+        candidate_id="cand-1", campaign_id="c-1", design_sha256="d" * 64,
+        code_sha256="a" * 64, campaign_profile_sha256="e" * 64,
         requested_profile_sha256="b" * 64, terminal_id="research_01",
+        causal_authority_sha256="f" * 64,
         terminal_build=6000, dataset_sha256="c" * 64, model=4,
         requested_period="H1", requested_parameters_json="{}",
         requested_window_from_utc="2026-01-01T00:00:00Z",

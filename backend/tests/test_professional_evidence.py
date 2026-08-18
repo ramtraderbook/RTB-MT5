@@ -63,8 +63,10 @@ def _profile() -> ExecutionProfile:
 
 
 _DEFAULT_RESERVATION = ReservationIdentity(
-    candidate_id="cand-1", code_sha256="b" * 64,
+    candidate_id="cand-1", campaign_id="c-1", design_sha256="c" * 64,
+    code_sha256="b" * 64, campaign_profile_sha256="d" * 64,
     requested_profile_sha256=_profile().canonical_sha256(),
+    causal_authority_sha256="e" * 64,
     terminal_id="research_01", terminal_build=6000,
     dataset_sha256=_profile().dataset_sha256, model=4,
     requested_period="H1", requested_parameters_json='{"period":20}',
@@ -75,6 +77,7 @@ _DEFAULT_RESERVATION = ReservationIdentity(
 
 _DEFAULT_POST_RUN_EVIDENCE = PostRunEvidence(
     reservation_sha256=_DEFAULT_RESERVATION.canonical_sha256(),
+    causal_authority_sha256=_DEFAULT_RESERVATION.causal_authority_sha256,
     terminal_id="research_01", terminal_build=6000,
     dataset_sha256=_profile().dataset_sha256, model=4,
     actual_period="H1", effective_parameters_json='{"period":20}',
@@ -217,8 +220,11 @@ def test_attested_backtest_samples_effective_configuration_after_tester(
 def _reservation_for(ex5_path, *, inputs_json: str = "{}") -> ReservationIdentity:
     return ReservationIdentity(
         candidate_id="cand-1",
+        campaign_id="c-1", design_sha256="c" * 64,
         code_sha256=tester_backtest.hash_report(str(ex5_path)),
+        campaign_profile_sha256="d" * 64,
         requested_profile_sha256=_profile().canonical_sha256(),
+        causal_authority_sha256="e" * 64,
         terminal_id="research_01",
         terminal_build=6000,
         dataset_sha256=_profile().dataset_sha256,
@@ -245,6 +251,38 @@ def _attempt_repository() -> ProfessionalAttemptRepository:
         "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')"
     )
     return ProfessionalAttemptRepository(conn)
+
+
+def test_authenticated_schema_v3_receipt_remains_loadable_and_verifiable() -> None:
+    repo = _attempt_repository()
+    conn = repo._conn
+    payload = json.loads(_receipt().canonical_json())
+    payload["schema_version"] = 3
+    for field in ("campaign_id", "design_sha256", "campaign_profile_sha256",
+                  "causal_authority_sha256"):
+        payload["reservation_identity"].pop(field)
+    payload["post_run_evidence"].pop("causal_authority_sha256")
+    identity_json = json.dumps(payload["reservation_identity"], sort_keys=True,
+                               separators=(",", ":"))
+    payload["post_run_evidence"]["reservation_sha256"] = hashlib.sha256(
+        identity_json.encode()).hexdigest()
+    receipt = ExecutionReceipt.from_json(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    basis = json.dumps({"candidate_id": 1, "stage": "causality", "ordinal": 1,
+                        "identity": payload["reservation_identity"]},
+                       sort_keys=True, separators=(",", ":"))
+    attempt_id = hashlib.sha256(basis.encode()).hexdigest()
+    conn.execute("INSERT INTO professional_stage_attempts "
+                 "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+                 "VALUES (?,1,'causality',1,'DISPATCHED',?,'2026-08-14T00:00:00Z')",
+                 (attempt_id, identity_json))
+    repo.claim_execution_durable(attempt_id, claim_token="a" * 64,
+                                 claimed_at_utc="2026-08-14T00:00:01Z")
+    repo.commit(attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
+                receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+                execution_claim_token="a" * 64)
+    assert repo.require_passing_attempt(
+        attempt_id=attempt_id, candidate_id=1, stage="causality").evidence_valid
 
 
 def _file_attempt_repository(db_path) -> ProfessionalAttemptRepository:

@@ -186,6 +186,10 @@ def validate_professional_causality(
         indicator.strip() and timeframe in _TIMEFRAME_SECONDS
         for indicator, timeframe in expected
     ) and len(set(expected)) == len(expected)
+    manifest_valid = manifest_valid and all(
+        type(item.required_warmup_bars) is int and item.required_warmup_bars > 0
+        for item in manifest
+    )
     if not manifest_valid:
         issues.append(CausalityIssue(
             "DEPENDENCY_MANIFEST_INVALID", "manifest", None,
@@ -196,6 +200,16 @@ def validate_professional_causality(
             "DEPENDENCY_COVERAGE_INVALID", "manifest", None,
             "observations must match every manifest entry exactly once and in order", False,
         ))
+    else:
+        for dependency, observation in zip(manifest, metadata.observations, strict=True):
+            available = observation.available_warmup_bars
+            if type(available) is not int or available < dependency.required_warmup_bars:
+                issues.append(CausalityIssue(
+                    "DEPENDENCY_WARMUP_INSUFFICIENT", dependency.indicator,
+                    observation.decision_at_utc,
+                    f"{available!r} bars available; {dependency.required_warmup_bars} required",
+                    True,
+                ))
 
     previous_decision: datetime | None = None
     for observation in metadata.observations:
