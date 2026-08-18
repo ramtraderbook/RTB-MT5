@@ -34,8 +34,8 @@ Budget risk: High
 - [x] 4.2 PR4a-1: add immutable authority migration/repository and dual-hash projection in `storage/{schema,campaigns}.py`; make `campaign/{service,approval_gate}.py` call the same reloading precondition.
 - [x] 4.3 PR4a-2 RED: substitute each axis—attempt/reservation/receipt; report/log digests; campaign/candidate/design/code; profile hashes; terminal/dataset/parameters/period/window; authority bytes/digest—at every applicable receipt/outcome/envelope binding; none PASS.
 - [x] 4.4 PR4a-2: implement one-claim diagnostics with explicit reservation, receipt, signed outcome, and signed-envelope bindings for every 4.3 axis.
-- [ ] 4.5 PR4a-3a RED: second lifecycle owner, double spawn, foreign PID, lease, ownership gap, spawn failure, timeout, crash, or claimed retry refuses before spawn/mutation.
-- [ ] 4.6 PR4a-3a: extract ledger-free one-spawn primitive in `tester/backtest.py`; keep `run_attested_backtest()` ledger-owning and backward-compatible.
+- [x] 4.5 PR4a-3a RED: second lifecycle owner, double spawn, foreign PID, lease, ownership gap, spawn failure, timeout, crash, or claimed retry refuses before spawn/mutation.
+- [x] 4.6 PR4a-3a: extract ledger-free one-spawn primitive in `tester/backtest.py`; keep `run_attested_backtest()` ledger-owning and backward-compatible.
 - [ ] 4.7 PR4a-3b RED: missing/duplicate/reordered/noncanonical START/END, identity/runtime/session/DST drift, and tick golden bytes, boundary widths/signedness, endian, -0, nonfinite refusal, duplicate/order, cache, or `volume_real`-only substitution cannot attest Model 4.
 - [ ] 4.8 PR4a-3b: generate bound MQL START/END attestation; hash exact `RTBTICK\0`/schema header plus fixed full-`MqlTick` IEEE-bit records and independently verify pinned `CopyTicksRange` uint64 count/digest in Python.
 - [ ] 4.9 PR4a-3c RED: substitute report/log/frame or every 4.3 axis through receipt/outcome/envelope/OOS/freeze; direct bypass refuses, claimed work never redispatches, exact replay spawns zero.

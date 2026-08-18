@@ -224,3 +224,12 @@ The implementation matches the approved split: PR3b establishes authority, coord
 | JD-R1-2 log attribution | Cross-run bundle reached receipt validation. | Canonical diagnostic bundle binds attempt/reservation/receipt and solely derives metadata. |
 | JD-R1-3 replay | Signed envelope drift bypassed attempt comparison. | Replay reconstructs every identity from authenticated attempt material; 10 drift axes refuse with zero spawn. |
 | JD-R1-4 v3 compatibility | Real canonical v3 fixture failed parsing. | Authenticated v3 load/commit/read passes; new reservations still require v4 authority fields. |
+
+## Work Unit PR4a-3a Evidence
+
+| Evidence | Result |
+|---|---|
+| TDD | Safety net: 87 passed. RED: two tests failed because `execute_attested_backtest` was absent. GREEN/refactor: ledger-free success/failure cases pass; wrapper delegates once while retaining its single lifecycle. |
+| Focused/runtime | `pytest test_professional_evidence.py test_tester_backtest.py test_professional_receipts.py` -> 121 passed. Injected owned runner proves one spawn, receipt facts, zero attempt rows from the primitive, and private-EX5 cleanup on failure. |
+| Static | Focused Ruff clean; scoped Pyright has no new errors; `git diff --check` clean apart from checkout line-ending notices. |
+| Rollback/workload | Revert `tester/backtest.py`, focused tests, and 4.5-4.6 marks; no schema/evidence rows change. Auto-chain PR4a-3a remains under 400 authored lines. |

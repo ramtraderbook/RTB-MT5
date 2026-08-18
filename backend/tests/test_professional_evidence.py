@@ -253,6 +253,58 @@ def _attempt_repository() -> ProfessionalAttemptRepository:
     return ProfessionalAttemptRepository(conn)
 
 
+def test_ledger_free_attested_execution_spawns_once_without_attempt_mutation(tmp_path) -> None:
+    report = tmp_path / "report.htm"
+    report.write_text("report", encoding="utf-8")
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    repository = _attempt_repository()
+    reservation = _reservation_for(ex5)
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    spawns: list[str] = []
+
+    def fake_tester(*args, **kwargs):
+        assert repository.ledger(candidate_id=1, stage="optimization").attempts == ()
+        spawns.append("spawn")
+        return report
+
+    result = tester_backtest.execute_attested_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=lambda _stage: snapshot,
+        effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        reservation_identity=reservation, tester_runner=fake_tester,
+    )
+
+    assert spawns == ["spawn"]
+    assert result.receipt.reservation_identity == reservation
+    assert repository.ledger(candidate_id=1, stage="optimization").attempts == ()
+
+
+def test_ledger_free_attested_execution_failure_cleans_private_copy(tmp_path) -> None:
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"compiled")
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    with pytest.raises(BacktestError, match="spawn failed"):
+        tester_backtest.execute_attested_backtest(
+            object(), ex5, profile=_profile(), period="H1",
+            from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: snapshot,
+            effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+            effective_inputs_probe=lambda: EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            ),
+            reservation_identity=_reservation_for(ex5),
+            tester_runner=lambda *args, **kwargs: (_ for _ in ()).throw(
+                BacktestError("spawn failed")
+            ),
+        )
+    assert list(tmp_path.glob(".rtb-*.ex5")) == []
+
+
 def test_authenticated_schema_v3_receipt_remains_loadable_and_verifiable() -> None:
     repo = _attempt_repository()
     conn = repo._conn
@@ -458,7 +510,9 @@ def test_attested_backtest_refuses_observed_window_drift(
         )
 
 
-def test_professional_backtest_reserves_exact_identity_before_tester_spawn(tmp_path) -> None:
+def test_professional_backtest_reserves_exact_identity_before_tester_spawn(
+    tmp_path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     report = tmp_path / "report.htm"
     report.write_text("report", encoding="utf-8")
     ex5 = tmp_path / "candidate.ex5"
@@ -467,6 +521,12 @@ def test_professional_backtest_reserves_exact_identity_before_tester_spawn(tmp_p
     reservation = _reservation_for(ex5)
     snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
     observed: list[str] = []
+    primitive_calls: list[str] = []
+    execute = tester_backtest.execute_attested_backtest
+    monkeypatch.setattr(
+        tester_backtest, "execute_attested_backtest",
+        lambda *args, **kwargs: primitive_calls.append("execute") or execute(*args, **kwargs),
+    )
 
     def fake_tester(*args, **kwargs):
         ledger = repository.ledger(candidate_id=1, stage="optimization")
@@ -491,6 +551,7 @@ def test_professional_backtest_reserves_exact_identity_before_tester_spawn(tmp_p
 
     attempt = repository.ledger(candidate_id=1, stage="optimization").attempts[0]
     assert observed == ["spawn"]
+    assert primitive_calls == ["execute"]
     assert attempt.state == "COMMITTED"
     assert attempt.verdict == "PASS"
     assert result.receipt.reservation_identity is reservation
