@@ -1,11 +1,25 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from rtb.causality import (
+    AuthenticatedCausalityEnvelope,
+    CausalityEvidenceRepository,
+    CausalObservation,
+    StrategyCausalityMetadata,
+)
+from rtb.orchestrator.professional import (
+    DiagnosticExecution,
+    ProfessionalEvidenceCoordinator,
+    run_attested_diagnostic,
+)
+from rtb.storage.campaigns import CandidateCausalAuthority, CandidateCausalAuthorityRepository
 from rtb.storage.db import connect
 from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
 from rtb.storage.schema import apply_migrations
@@ -49,6 +63,154 @@ def _database():
         "optimization_passes,parameter_count,complexity_score,created_at_utc) "
         "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')")
     return conn
+
+
+def _causal_authority() -> CandidateCausalAuthority:
+    return CandidateCausalAuthority(
+        campaign_id=1, candidate_id=1, candidate_key="cand-1",
+        design_sha256="c" * 64, code_sha256="b" * 64,
+        campaign_profile_sha256="d" * 64,
+        runtime_profile_sha256=_DEFAULT_RESERVATION.requested_profile_sha256,
+        server_timezone="UTC", manifest=(("trend", "H4", 1),),
+        recorded_at_utc="2026-08-14T00:00:00Z",
+    )
+
+
+def _run_diagnostic(conn, spawn, reservation_changes: dict[str, object] | None = None):
+    authority = _causal_authority()
+    CandidateCausalAuthorityRepository(conn).put_once(authority)
+    values = {"causal_authority_sha256": authority.authority_sha256}
+    values.update(reservation_changes or {})
+    reservation = dataclasses.replace(_DEFAULT_RESERVATION, **values)
+    key = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    return run_attested_diagnostic(
+        attempts=ProfessionalAttemptRepository(conn, key),
+        coordinator=ProfessionalEvidenceCoordinator(CausalityEvidenceRepository(conn, key), key),
+        candidate_db_id=1, campaign_key="c-1", authority=authority,
+        reservation=reservation, ordinal=1, spawn=spawn,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+        claimed_at_utc="2026-08-14T00:00:01Z",
+        committed_at_utc="2026-08-14T00:00:03Z",
+        recorded_at_utc="2026-08-14T00:00:04Z",
+    )
+
+
+def _execution(_attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+    post = dataclasses.replace(
+        _DEFAULT_POST_RUN_EVIDENCE,
+        reservation_sha256=reservation.canonical_sha256(),
+        causal_authority_sha256=reservation.causal_authority_sha256,
+    )
+    receipt = _receipt(reservation_identity=reservation, post_run_evidence=post)
+    metadata = StrategyCausalityMetadata(
+            1, 2, (CausalObservation(
+                "trend", "H4", "2025-01-02T16:00:00Z", "2025-01-02T20:00:00Z",
+                "2025-01-02T20:00:00Z", "2025-01-02T20:00:00Z", 2,
+            ),),)
+    bundle = json.dumps({"schema": "rtb.attested-diagnostic/v1",
+        "attempt_id": _attempt_id, "reservation_sha256": reservation.canonical_sha256(),
+        "receipt_sha256": receipt.canonical_sha256(),
+        "metadata": json.loads(metadata.canonical_json())},
+        sort_keys=True, separators=(",", ":")).encode()
+    return DiagnosticExecution(receipt, bundle)
+
+
+def test_one_claim_one_spawn_binds_complete_v2_chain_and_exact_replay() -> None:
+    conn = _database()
+    calls: list[str] = []
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        calls.append(attempt_id)
+        return _execution(attempt_id, reservation)
+
+    saved = _run_diagnostic(conn, spawn)
+    envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
+    identity = envelope.identity
+    assert len(calls) == 1
+    assert all((identity.attempt_id, identity.reservation_sha256,
+                identity.receipt_sha256, identity.attempt_outcome_sha256,
+                identity.report_sha256, identity.diagnostic_run_sha256,
+                identity.causal_authority_sha256))
+    replay = _run_diagnostic(conn, lambda *_: pytest.fail("replay spawned tester"))
+    assert replay == saved
+
+
+def test_diagnostic_refuses_metadata_not_attributed_by_exact_log() -> None:
+    conn = _database()
+    with pytest.raises(ValueError, match="diagnostic log"):
+        _run_diagnostic(conn, lambda _attempt, reservation: _execution("other", reservation))
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("attempt_id", "f" * 64), ("reservation_sha256", "f" * 64),
+    ("receipt_sha256", "f" * 64), ("attempt_outcome_sha256", "f" * 64),
+    ("report_sha256", "f" * 64), ("diagnostic_run_sha256", "f" * 64),
+    ("causal_authority_sha256", "f" * 64), ("dataset_sha256", "f" * 64),
+    ("parameters_json", '{"period":99}'), ("period", "M15"),
+])
+def test_exact_replay_rejects_signed_envelope_drift_from_attempt_material(
+    field: str, value: object,
+) -> None:
+    conn = _database()
+    saved = _run_diagnostic(conn, _execution)
+    key = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    coordinator = ProfessionalEvidenceCoordinator(CausalityEvidenceRepository(conn, key), key)
+    envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
+    drifted = dataclasses.replace(
+        envelope, identity=dataclasses.replace(envelope.identity, **{field: value}),
+        signature="",
+    )
+    drifted = dataclasses.replace(drifted, signature=coordinator.sign(drifted))
+    payload = drifted.canonical_json()
+    conn.execute("DROP TRIGGER causal_validation_results_no_update")
+    conn.execute("UPDATE causal_validation_results SET evidence_json=?,evidence_sha256=?",
+                 (payload, hashlib.sha256(payload.encode()).hexdigest()))
+    with pytest.raises(ValueError, match="attempt material"):
+        _run_diagnostic(conn, lambda *_: pytest.fail("drift replay spawned tester"))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("campaign_id", "other"), ("candidate_id", "other"),
+     ("design_sha256", "0" * 64), ("code_sha256", "0" * 64),
+     ("campaign_profile_sha256", "0" * 64),
+     ("requested_profile_sha256", "0" * 64),
+     ("causal_authority_sha256", "0" * 64)],
+)
+def test_diagnostic_refuses_authority_substitution_before_spawn(field: str, value: str) -> None:
+    conn = _database()
+    with pytest.raises(ValueError, match="does not match causal authority"):
+        _run_diagnostic(
+            conn, lambda *_: pytest.fail("substitution spawned tester"), {field: value},
+        )
+
+
+def test_spawn_failure_is_charged_and_claimed_crash_never_redispatches() -> None:
+    conn = _database()
+    with pytest.raises(TimeoutError):
+        _run_diagnostic(conn, lambda *_: (_ for _ in ()).throw(TimeoutError("tester")))
+    row = ProfessionalAttemptRepository(conn).ledger(candidate_id=1, stage="causality").attempts[0]
+    assert (row.state, row.verdict) == ("COMMITTED", "INCONCLUSIVE")
+    with pytest.raises(ValueError, match="already committed with different evidence|PASS"):
+        _run_diagnostic(conn, _execution)
+
+    crashed = _database()
+    authority = _causal_authority()
+    CandidateCausalAuthorityRepository(crashed).put_once(authority)
+    reservation = dataclasses.replace(
+        _DEFAULT_RESERVATION, causal_authority_sha256=authority.authority_sha256,
+    )
+    repo = ProfessionalAttemptRepository(crashed)
+    attempt = repo.reserve_durable(
+        candidate_id=1, stage="causality", ordinal=1, identity=reservation,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    repo.claim_execution_durable(
+        attempt.attempt_id, claim_token="f" * 64,
+        claimed_at_utc="2026-08-14T00:00:01Z",
+    )
+    with pytest.raises(ValueError, match="claim is already owned"):
+        _run_diagnostic(crashed, lambda *_: pytest.fail("crash recovery redispatched"))
 def test_decisive_receipt_rejects_incomplete_two_stage_identity() -> None:
     with pytest.raises(InconclusiveTesterReceiptError):
         _receipt(reservation_identity=None, post_run_evidence=None).require_decisive()
@@ -246,8 +408,10 @@ def test_attempt_commit_rejects_report_digest_mismatch_before_mutation() -> None
 
 def test_reservation_nonce_distinguishes_real_executions_but_replace_is_stable() -> None:
     first = ReservationIdentity(
-        candidate_id="cand-1", code_sha256="b" * 64,
+        candidate_id="cand-1", campaign_id="c-1", design_sha256="c" * 64,
+        code_sha256="b" * 64, campaign_profile_sha256="d" * 64,
         requested_profile_sha256=_DEFAULT_RESERVATION.requested_profile_sha256,
+        causal_authority_sha256="e" * 64,
         terminal_id="research_01", terminal_build=6000,
         dataset_sha256=_DEFAULT_RESERVATION.dataset_sha256, model=4,
         requested_period="H1", requested_parameters_json='{"period":20}',

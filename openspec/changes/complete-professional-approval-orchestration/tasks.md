@@ -34,8 +34,8 @@ Chain strategy: stacked-to-main
 
 - [x] 4.1 PR4a-1 RED in `test_profile_capture.py`, `test_causal_observer.py`, and `test_approval_gate.py`: absent/drifted authority or either hash, malformed manifest/warm-up, invalid/ambiguous IANA time, and direct writer/freeze bypass refuse mutation.
 - [x] 4.2 PR4a-1: add immutable authority migration/repository and dual-hash projection in `storage/{schema,campaigns}.py`; make `campaign/{service,approval_gate}.py` call the same reloading precondition.
-- [ ] 4.3 PR4a-2 RED: substitute each axis—attempt/reservation/receipt; report/log digests; campaign/candidate/design/code; profile hashes; terminal/dataset/parameters/period/window; authority bytes/digest—at every applicable receipt/outcome/envelope binding; none PASS.
-- [ ] 4.4 PR4a-2: implement one-claim diagnostics with explicit reservation, receipt, signed outcome, and signed-envelope bindings for every 4.3 axis.
+- [x] 4.3 PR4a-2 RED: substitute each axis—attempt/reservation/receipt; report/log digests; campaign/candidate/design/code; profile hashes; terminal/dataset/parameters/period/window; authority bytes/digest—at every applicable receipt/outcome/envelope binding; none PASS.
+- [x] 4.4 PR4a-2: implement one-claim diagnostics with explicit reservation, receipt, signed outcome, and signed-envelope bindings for every 4.3 axis.
 - [ ] 4.5 PR4a-3 RED: repeat every 4.3 substitution through identical OOS/freeze checks; noncanonical bytes, ownership/claim/replay threats fail before spawn/OOS; exact replay does zero work.
 - [ ] 4.6 PR4a-3: wire sole producer/replay and exhaustive canonical-rehash shared gate; preserve legacy routing.
 - [ ] 4.7 PR4b RED: future selection, incomplete trials, freeze mutation, crash-after-freeze resume, and OOS replay fail closed.

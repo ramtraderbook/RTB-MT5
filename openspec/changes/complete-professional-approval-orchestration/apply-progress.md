@@ -209,3 +209,18 @@ The implementation matches the approved split: PR3b establishes authority, coord
 | Evidence | Result |
 |---|---|
 | RED / focused / runtime / static / rollback / workload | RED: profile projection collection failed with missing authority APIs. Focused: `pytest test_profile_capture.py test_causal_observer.py test_approval_gate.py` -> 67 passed; expanded migration/service regression -> 142 passed. Runtime: SQLite authority reload plus direct OOS/freeze bypass -> 3 passed. Static: Ruff and scoped causality Pyright clean; diff check clean. Rollback: revert migration 039, projection/authority repositories, authenticated reloader and two gate call sites; append-only rows remain. Auto-chain PR4a-1 implementation/tests plus this evidence and task checkboxes: 400 authored additions+deletions. |
+
+## Work Unit PR4a-2 Evidence
+| Evidence | Result |
+|---|---|
+| RED / focused | Initial focused collection failed because `run_attested_diagnostic` was absent. Final receipt/causal suite: 55 passed; impacted receipt/model/migration suite: 60 passed. |
+| Runtime / static | Owned fake diagnostic proves one spawn, exact replay zero spawns, timeout charging, and claimed-crash refusal. Ruff clean; scoped new-boundary Pyright: 0 errors. |
+| Rollback / workload | Revert receipt v4 bindings, causal-v2 identity, diagnostic coordinator, tests, and 4.3-4.4 marks; retain PR4a-1 authority. PR4a-2 is 388 authored additions+deletions. |
+
+### PR4a-2 Judgment Day correction R1
+| Finding | RED | GREEN / refactor |
+|---|---|---|
+| JD-R1-1 dependency warm-up | Per-dependency constructor absent. | Required/available counts are signed per manifest observation and insufficient values REJECT. |
+| JD-R1-2 log attribution | Cross-run bundle reached receipt validation. | Canonical diagnostic bundle binds attempt/reservation/receipt and solely derives metadata. |
+| JD-R1-3 replay | Signed envelope drift bypassed attempt comparison. | Replay reconstructs every identity from authenticated attempt material; 10 drift axes refuse with zero spawn. |
+| JD-R1-4 v3 compatibility | Real canonical v3 fixture failed parsing. | Authenticated v3 load/commit/read passes; new reservations still require v4 authority fields. |
