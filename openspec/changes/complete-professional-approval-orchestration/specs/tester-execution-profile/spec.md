@@ -4,15 +4,15 @@
 
 ### Requirement: Deterministic Runtime Projection
 
-For decisive execution, the system MUST validate the complete canonical schema-v2 envelope and deterministically project every `value` into a schema-version-1 runtime profile. Distinct envelope/runtime hashes MUST appear in reservation and signed envelope; receipt MUST attest the runtime hash and authority digest; signed outcome MUST bind receipt identity and authority digest. Neither profile hash MAY replace the other.
+Decisive execution MUST validate the complete canonical schema-v2 envelope and deterministically project every `value` into a schema-v1 runtime profile. Distinct envelope/runtime hashes MUST appear in reservation/envelope; receipt MUST attest runtime hash/authority digest; outcome MUST bind receipt/authority. Neither hash MAY replace the other.
 
 #### Scenario: Valid profile is projected
 - GIVEN a complete immutable schema-v2 profile is bound to the campaign
 - WHEN decisive runtime inputs are prepared
-- THEN all values are projected and both hashes plus authority digest are bound at their specified stages
+- THEN every value, both hashes, and authority digest are bound at specified stages
 
 #### Scenario: Projection or provenance drifts
-- GIVEN a field, provenance envelope, projected value, or either expected hash differs
+- GIVEN any field, provenance, projection, or expected hash differs
 - WHEN diagnostic, OOS, or freeze validation runs
 - THEN it is `INCONCLUSIVE` before a decisive mutation
 
@@ -20,37 +20,56 @@ For decisive execution, the system MUST validate the complete canonical schema-v
 
 ### Requirement: Write-Once Execution Profile
 
-Each campaign MUST reference one canonical, versioned profile containing tester model, deposit/currency/leverage, broker and data server, terminal build, account mode, exact symbol contract, costs, sessions/timezone, and tick-dataset identity. Every field MUST preserve immutable observed or declared provenance. A correction MUST create a new profile and append-only supersession record; update or deletion after first use MUST be rejected.
+Each campaign MUST reference one canonical versioned profile containing tester model, deposit/currency/leverage, broker/data server, terminal build, account mode, exact symbol contract, costs, sessions/timezone, and tick-dataset identity. Every field MUST retain immutable observed/declared provenance. Correction MUST create a new profile and append-only supersession; update/deletion after use MUST be rejected.
 
 (Previously: profiles were immutable but field provenance and superseding corrections were not required.)
 
 #### Scenario: Reuse unchanged profile
 - GIVEN a campaign already bound to a profile
-- WHEN the identical canonical profile and provenance are supplied again
-- THEN the persisted profile is returned without mutation
+- WHEN identical canonical profile/provenance recur
+- THEN persisted profile returns unchanged
 
 #### Scenario: Execution assumptions drift
 - GIVEN a campaign already bound to a profile
-- WHEN any canonical value or required provenance differs
-- THEN the run is refused before MT5 launches
+- WHEN any value/provenance differs
+- THEN refusal precedes MT5 launch
 
 #### Scenario: Manual correction
-- GIVEN a used profile needs a declared correction
-- WHEN the correction is accepted
-- THEN a new identity supersedes it and existing bindings remain unchanged
+- GIVEN a used profile needs correction
+- WHEN accepted
+- THEN a new identity supersedes it; bindings remain unchanged
 
 ### Requirement: Decisive Evaluation Fidelity
 
-OOS, causal validation, true walk-forward, and approval evidence MUST use MT5 Model 4 with real ticks and MUST attest an effective environment matching the campaign profile and field provenance. Missing, unverifiable, or mismatched attestation MUST be `INCONCLUSIVE`, never passing.
+Decisive evidence MUST attest actual input, runtime, symbol, period, account, terminal, and session facts against the profile. Cache snapshots MUST be provenance pins, never consumption proof. Effective Model 4 MUST require a frozen Model-4 request plus exact observed/Python delivered-tick count and digest equality over the pinned source.
+
+SHA-256 input MUST be exact header bytes ASCII `RTBTICK` (`52 54 42 54 49 43 4B`), NUL `00`, schema uint32 BE `00000001`, followed by one fixed record per delivered `OnTick`, preserving order and duplicates: tag `01`; `time` signed int64 BE; `time_msc` signed int64 BE; raw IEEE-754 binary64 bits BE for bid, ask, last; volume unsigned uint64 BE; raw binary64 bits BE for `volume_real`; flags unsigned uint32 BE. MQL MUST use a double/ulong union and Python binary64 packing/bit reinterpretation. Division, rounding, locale text, point/digits conversion, null/omission, or native byte order MUST NOT enter bytes; every field is mandatory.
+
+Missing/non-finite doubles, out-of-range integers, negative `time_msc`, `time != floor(time_msc/1000)`, invalid flags, or failed bit reinterpretation MUST refuse. All finite bits, including distinct -0/+0, MUST survive. Hash the exact header plus records; `END` MUST bind digest and unsigned uint64 count. Python MUST independently build identical bytes from pinned `CopyTicksRange`; omission, duplicate, reorder, substitution, or `volume_real`-only drift MUST be `INCONCLUSIVE`.
 
 (Previously: decisive fidelity required profile matching without field-provenance conformance.)
 
 #### Scenario: Fast exploratory model
 - GIVEN an exploratory run uses a cheaper model
-- WHEN its evidence is classified
-- THEN it MAY inform exploration but MUST NOT satisfy a decisive gate
+- WHEN classified
+- THEN it MAY inform exploration but MUST NOT satisfy decisive gates
 
 #### Scenario: Declared assumption lacks attestation
-- GIVEN a decisive run cannot establish an effective declared assumption
-- WHEN profile conformance is evaluated
-- THEN the result is `INCONCLUSIVE` and approval is blocked
+- GIVEN a decisive run cannot attest a declared assumption
+- WHEN conformance is evaluated
+- THEN it is `INCONCLUSIVE`
+
+#### Scenario: INI claims Model 4 without stream proof
+- GIVEN requested Model 4 differs from Python count/digest
+- WHEN classified
+- THEN Model 4 is not attested
+
+#### Scenario: Tick canonicalization is invalid
+- GIVEN a field is missing/non-finite/out-of-range, time fields disagree, flags are invalid, or bit reinterpretation is unavailable
+- WHEN delivered-stream evidence is built
+- THEN it fails closed without normalization
+
+#### Scenario: Tick bytes or sequence drift
+- GIVEN golden bytes differ by width, signedness, endian, -0 normalization, duplicate/order, or only `volume_real`
+- WHEN MQL and Python count/digest evidence is compared
+- THEN the evidence is `INCONCLUSIVE`

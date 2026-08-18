@@ -2,53 +2,49 @@
 
 ## Technical Approach
 
-`run_candidate_pipeline()` remains the sole driver and `freeze_approved_package()` remains approval authority. PR4a adds one immutable causal-authority declaration, one attested diagnostic execution, and one shared authenticated precondition. Missing authority, drift, ambiguous server time, or uncertain execution remains `INCONCLUSIVE` before OOS. Legacy unprofiled campaigns retain their existing path.
+`run_candidate_pipeline()` remains driver; `freeze_approved_package()` remains approval authority. PR4a adds immutable causal authority, one same-spawn diagnostic, and one authenticated precondition. Missing, drifted, ambiguous-time, or incomplete evidence is pre-OOS `INCONCLUSIVE`; gates remain strict.
 
-## Architecture Decisions
+## Decisions
 
-| Topic | Choice | Rationale / rejected alternative |
-|---|---|---|
-| Profile identities | Add a deterministic `ExecutionProfileProjection`: validate the bound canonical schema-v2 envelope, extract every `value`, force runtime `schema_version=1`, construct `TesterExecutionProfile`, and retain both `campaign_profile_sha256` and `runtime_profile_sha256`. | The envelope hash covers provenance while receipts intentionally hash executable values. Comparing unlike hashes or discarding either identity is unsound. |
-| Causal authority | Before candidate execution, the MCP authoring/mint boundary appends one `candidate_causal_authorities` row. Its exact canonical, domain/schema-tagged bytes cover campaign, candidate, design, code, both profile hashes, IANA timezone, and ordered `(indicator,timeframe,required_warmup_bars)` entries; `causal_authority_sha256` hashes those bytes. Updates/deletes are forbidden. | The driver cannot infer dependencies, warm-up, or timezone. Existing candidates without this declaration are not backfilled and remain inconclusive. |
-| Runtime observations | Diagnostic instrumentation emits each dependency's actual source-open, source-close, availability, decision server-time, and available warm-up count. Conversion uses the pinned `zoneinfo.ZoneInfo` key; nonexistent or ambiguous local instants fail. | Subtracting timeframe seconds from `bar_time`, appending `Z`, or using one global warm-up count invents evidence across gaps/DST. |
-| Single execution | `run_attested_diagnostic()` owns one claim/spawn/commit. Reservation binds attempt/reservation, campaign/candidate/design/code, both profile hashes, authority digest, parameters, period, and UTC window. Receipt echoes reservation/authority digests and attests terminal, dataset, report digest, actual parameters/period/window. Signed outcome binds attempt/reservation/receipt identities plus authority/report/log digests. Signed causal envelope binds every preceding identity and digest. | Omitting an axis permits cross-run substitution or authority relabelling. |
-| Replay | A byte-identical committed attempt is verified and reused. An unclaimed reservation may execute once; any claimed-but-uncommitted attempt requires explicit recovery and never redispatches. Causal authority/evidence are append-once. | Automatic claim takeover cannot prove the original process stopped. |
-| Gates | Both OOS writer and freeze call `require_oos_causality_precondition()`. It canonical-rehashes authority bytes and exact-matches every listed attempt/reservation/receipt, report/log, campaign/candidate/design/code, profile, terminal, dataset, parameter, period, window, and authority binding across receipt, signed outcome, and signed envelope. | Umbrella checks hide omitted axes; duplicated checks drift. |
+| Topic | Choice and rationale |
+|---|---|
+| Profile identities | `ExecutionProfileProjection` validates canonical schema-v2 provenance, extracts every `value`, constructs schema-v1 `TesterExecutionProfile`, and preserves `campaign_profile_sha256` and `runtime_profile_sha256`. Unlike hashes cannot substitute; provenance remains. |
+| Causal authority | Author/mint persists immutable domain/schema-tagged bytes covering campaign/candidate/design/code, both profile hashes, IANA timezone, and ordered `(indicator,timeframe,required_warmup_bars)`. `causal_authority_sha256` hashes exactly them; backfill/inference is forbidden. |
+| Sole execution owner | `run_attested_diagnostic()` alone reserves/claims/spawns/commits. A ledger-free primitive stages immutable EX5, launches once, observes, and returns report/receipt facts. Compatible `run_attested_backtest()` owns its surrounding lifecycle. The real adapter snapshots logs, invokes once, attributes that append/rewrite, and returns same-spawn report, canonical log bundle, and decisive receipt. |
+| In-band authority | The kernel emits canonical domain/schema-tagged `START`/`END` bound to attempt/reservation. MQL5 read-only `input` values reinitialize before `OnInit`; `START` records actual inputs, `_Symbol`/`_Period`, `TerminalInfo*`, `AccountInfo*`, `SymbolInfo*`, and sessions. Observed fields never echo requests. |
+| Dataset/model proof | Pre/post snapshots remain provenance pins, not consumption proof. Hash input is exact bytes `RTBTICK` (`52 54 42 54 49 43 4B`), NUL `00`, schema uint32 BE `00000001`, then one fixed record per delivered `OnTick`, preserving order and duplicates: tag `01`; `time` signed int64 BE; `time_msc` signed int64 BE; raw IEEE-754 binary64 bits BE for bid, ask, last; volume unsigned uint64 BE; raw binary64 bits BE for `volume_real`; flags unsigned uint32 BE. MQL uses a double/ulong union; Python uses binary64 packing/bit reinterpretation over pinned `CopyTicksRange`. No division, rounding, locale text, point/digits conversion, null, omission, or native byte order is allowed. Missing/non-finite double, out-of-range integer, negative `time_msc`, `time != floor(time_msc/1000)`, invalid flags, or failed bit reinterpretation refuses; finite bit patterns including -0/+0 are preserved. SHA-256 covers the exact header plus records; `END` binds digest and unsigned uint64 count. Decisive `Model=4` requires frozen Model 4 plus exact independent count/digest equality; INI alone never attests it. |
+| Causal observations/time | `END` also carries per-dependency source-open/source-close, availability, decision server time, and available warm-up. The pinned IANA zone converts server-local instants; nonexistent or ambiguous DST instants refuse. Subtracting timeframe seconds, appending `Z`, or using global warm-up is forbidden. |
+| Bindings | Reservation binds attempt/reservation, campaign/candidate/design/code, both profile hashes, authority digest, parameters, period, and UTC window. Receipt binds reservation/authority, terminal, dataset pins and delivered-stream digest/count, report digest, actual inputs/period/window, and frame digest. Signed outcome binds attempt/reservation/receipt plus authority/report/log/frame identities. Signed causal envelope binds all preceding identities and digests. |
+| Crash/replay/gates | Pre-spawn refusal requires exact authority, ownership, unclaimed reservation, and no foreign/concurrent terminal. Claimed-but-uncommitted never redispatches. Exact committed replay canonical-rehashes persisted evidence and performs zero spawn. OOS writer and freeze call the identical `require_oos_causality_precondition()`, which exact-matches and rehashes every binding above. |
 
-## Data Flow
+## Flow and Ownership
 
 ```text
-schema-v2 profile -> deterministic runtime projection
-author/mint -> canonical authority bytes + causal_authority_sha256
-driver -> digest-bound reservation/claim -> MT5 -> report + log + receipt -> signed commit
-       -> derive/sign causal envelope -> shared precondition -> OOS writer
-       -> true WFO/professional summary -> same precondition -> freeze
+schema-v2 profile -> projection + two hashes -> immutable causal authority
+professional owner -> reserve/claim -> atomic adapter -> ledger-free one spawn
+  -> START -> OnTick digest -> END -> report + attributed log + receipt -> commit
+  -> signed causal envelope -> shared precondition -> OOS -> same check -> freeze
 ```
 
-## Interfaces and Files
+## PR4a-3 Stacked Slices
 
-| File | Change |
+1. **3a, execution seam (<=400 authored lines):** ledger-free primitive, compatibility wrapper, one-spawn/zero-replay/crash RED tests; autonomous API extraction targeting main.
+2. **3b, in-band observer (<=400):** canonical START/END protocol, tick canonicalizer, Python expected digest, environment/DST and frame-substitution RED tests; autonomous decisive receipt producer targeting main.
+3. **3c, composition/gates (<=400):** production adapter and dependency wiring in `models.py`, `__main__.py`, `driver.py`; identical OOS/freeze precondition and end-to-end replay/bypass RED tests targeting main.
+
+## Threat Matrix and Validation
+
+| Threat | Required response |
 |---|---|
-| `storage/schema.py`, `storage/campaigns.py` | Migration and append/read validation for causal authority; profile projection. |
-| `causality/models.py`, `causality/storage.py` | Per-dependency warm-up, dual profile hashes, v2 envelope, exact shared precondition. |
-| `tester/backtest.py`, `flow/adapters.py`, diagnostic MQL/logger contract | Atomic attested diagnostic bundle and explicit runtime timestamps/counts. |
-| `orchestrator/professional.py`, `orchestrator/models.py` | Sole receipt-bound producer; no timestamp/warm-up inference. |
-| `orchestrator/__main__.py`, `orchestrator/driver.py`, `campaign/service.py`, `campaign/approval_gate.py` | Production composition and identical OOS/freeze enforcement. |
+| Foreign PID, concurrent lease, ownership gap | Refuse before spawn; never signal foreign processes. |
+| Timeout, crash, spawn failure | Leave claimed evidence non-replayable; no commit/envelope. |
+| Missing, duplicate, reordered, noncanonical START/END; attempt/reservation substitution | `INCONCLUSIVE`; no receipt commit. |
+| Report/log truncation or substitution | Digest/correlation mismatch; `INCONCLUSIVE`. |
+| Tick omission, duplicate/order/substitution drift (including `volume_real` only), cache drift, requested/observed environment drift | Independent count/digest or exact-field mismatch; `INCONCLUSIVE`. Golden-byte, width/signedness, endian, -0, nonfinite-refusal, duplicate/order, and `volume_real`-substitution RED cases are mandatory. |
+| Any decisive-axis substitution in receipt/outcome/envelope/OOS/freeze | RED test; shared precondition rejects. |
 
-## Three PR4a Slices
+Process integration is applicable and tested through the registered research executable and owned Job. Documentation-like paths and Git/commit/push/PR classifiers are N/A: no VCS automation changes.
 
-1. **PR4a.1, authority/projection (<=400 lines):** migration, immutable repository, dual-hash projection, RED drift/absence/DST cases. Autonomous result: authority can be persisted and verified but cannot authorize PASS.
-2. **PR4a.2, attested producer (<=400 lines):** explicit diagnostic contract, single execution bundle, causal v2 derivation, replay/crash RED cases. Autonomous result: producer persists authority-bound evidence; gates remain closed unless fully valid.
-3. **PR4a.3, production wiring (<=400 lines):** composition-root dependencies plus shared OOS/freeze call sites and end-to-end fake-boundary tests. Autonomous result: standard driver can reach the existing gate honestly. Each slice targets main, is independently revertible, and preserves prior append-only rows.
+## Rollout / Open Questions
 
-## Testing and Threat Matrix
-
-Unit tests substitute every decisive axis listed above at each applicable receipt/outcome/envelope/gate binding; none may PASS. They also cover projection, authority rehashing, manifests, warm-up, IANA/DST refusal, and signatures. Integration tests cover one spawn, correlation, replay, claimed-crash refusal, direct gate bypass, and root wiring. Process integration is applicable: only the registered research executable inside its owned Job may run; foreign PID, concurrent lease, spawn failure, timeout, crash, or ownership gap fails without signalling foreign processes. Documentation-like paths, Git selection, commit state, push state, and PR commands are N/A because no classifier or VCS automation changes.
-
-## Migration / Rollout
-
-Additive migration only; no historical backfill or deletion. Roll out the three stacked-to-main slices above. PR4b then persists and resumes true WFO using the same attempt and replay rules.
-
-## Open Questions
-
-None.
+Additive migration only; no historical mutation. The official MQL5 input/runtime/session/tick and SHA-256 APIs, plus MT5 `CopyTicksRange`, provide the selected same-spawn authority. No authority question remains; PR4b later reuses these attempt/replay rules for true WFO.
