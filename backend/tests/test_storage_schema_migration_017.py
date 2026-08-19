@@ -1,4 +1,4 @@
-﻿"""Tests for migration 017 (`rtb.storage.schema`, change
+"""Tests for migration 017 (`rtb.storage.schema`, change
 `rtb-flow-generation-front`, Slice 5, design-slice5.md) -- the additive
 `strategy_designs.fingerprint` column + its partial index.
 
@@ -236,6 +236,14 @@ class TestMigration017Additivity:
             "research_requests",
             "research_request_checkpoints",
             "research_request_actions",
+            "true_walk_forward_checkpoints",
+            "generation_attempts",
+            "generation_seeds",
+            "generation_code_authorities",
+            "successful_generations",
+            "final_oos_owners",
+            "final_oos_recoveries",
+            "final_oos_bindings",
         }
 
     def test_strategy_designs_column_set_gains_fingerprint(

@@ -1,4 +1,4 @@
-﻿"""Tests for migration 021 (`rtb.storage.schema`, SDD change
+"""Tests for migration 021 (`rtb.storage.schema`, SDD change
 `storage-write-once-replace-guard`) -- the four additive BEFORE INSERT
 `*_no_reinsert_existing` triggers that finally make `schema_migrations`,
 `backtests`, `strategies` and `transition_log` write-once against
@@ -270,6 +270,14 @@ class TestMigration021Additivity:
             "research_requests",
             "research_request_checkpoints",
             "research_request_actions",
+            "true_walk_forward_checkpoints",
+            "generation_attempts",
+            "generation_seeds",
+            "generation_code_authorities",
+            "successful_generations",
+            "final_oos_owners",
+            "final_oos_recoveries",
+            "final_oos_bindings",
         }
 
     @pytest.mark.parametrize(("table", "trigger"), sorted(_GUARDED_TABLES.items()))

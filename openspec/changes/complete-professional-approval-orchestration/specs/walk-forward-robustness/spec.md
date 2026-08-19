@@ -4,7 +4,7 @@
 
 ### Requirement: True Rolling or Anchored Walk-Forward Optimization
 
-The production driver MUST support campaign-pinned rolling or anchored windows. For each fold it MUST dispatch and persist every training trial, account for total search cost, select using training evidence only, durably freeze parameters, and evaluate only the immediately following validation window. Approval metrics MUST stitch only attested forward-validation returns. A partial fold MUST be resumable by verified attempt identity without repeating completed trials or validation.
+The production driver MUST persist and freeze a campaign-pinned rolling or anchored plan before trials. Each fold MUST dispatch and persist every attested training trial, charge total search cost, select from training only, durably freeze parameters, and evaluate only its next validation window. Every attempt MUST bind plan/fold, source/code, attestation plan, both profile hashes, parameters, dataset, period, and window. Approval MUST stitch only independently validated forward returns. Resume MUST reuse verified committed attempts, MUST NOT redispatch claimed-uncommitted work without explicit recovery, and MUST NOT repeat validation.
 
 (Previously: true train-select-freeze-forward behavior was required without production adapters, complete trial accounting, or crash-resume semantics.)
 
@@ -27,6 +27,16 @@ The production driver MUST support campaign-pinned rolling or anchored windows. 
 - GIVEN any dispatched fold trial lacks a durable outcome or search-cost charge
 - WHEN professional walk-forward evidence is evaluated
 - THEN it is `INCONCLUSIVE` and cannot satisfy approval
+
+#### Scenario: Fold evidence is echoed or foreign
+- GIVEN a trial or validation relies on request/profile/snapshot echo or mismatched binding
+- WHEN the fold is verified
+- THEN it is `INCONCLUSIVE` and no OOS look is spent
+
+#### Scenario: Crash leaves a claimed validation
+- GIVEN validation is claimed but uncommitted after a crash
+- WHEN the pipeline resumes
+- THEN redispatch is refused until explicit ownership-safe recovery
 
 ### Requirement: Legacy Stability Evidence Is Explicit
 

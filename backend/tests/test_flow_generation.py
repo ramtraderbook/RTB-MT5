@@ -2501,3 +2501,54 @@ class TestAbortedManifestCarriesEvidence:
         assert manifest["repairs"]["smoke"] == 1
         assert len(manifest["feedback"]) == 1
         assert manifest["feedback"][0]["stage"] == "smoke"
+def test_professional_instrumentation_is_deterministic_and_pre_hash_bound() -> None:
+    from rtb.tester.attestation import instrument_mql_lifecycle
+
+    source = (
+        "int OnInit(){return INIT_SUCCEEDED;}\nvoid OnTick(){}\n"
+        "void OnDeinit(const int reason){}\n"
+    )
+    first = instrument_mql_lifecycle(source, generation_input_sha256="a" * 64)
+    second = instrument_mql_lifecycle(source, generation_input_sha256="a" * 64)
+    assert first == second
+    assert "RTBAttestationInit()" in first
+    assert "RTBAttestationTick(tick)" in first
+    assert "RTBAttestationEnd()" in first
+    assert "RTB_GENERATION_INPUT_SHA256=" + "a" * 64 in first
+
+
+@pytest.mark.parametrize("source", [
+    "void OnTick(){}",
+    "int OnInit(){return 0;}\nvoid OnTick(){}\nvoid OnTick(){}\nvoid OnDeinit(const int x){}",
+    "int OnInit(){return 0;}\nvoid OnTick(){RTBAttestationEnd();}\nvoid OnDeinit(const int x){}",
+])
+def test_professional_instrumentation_refuses_missing_duplicate_or_injected_lifecycle(
+    source: str,
+) -> None:
+    from rtb.tester.attestation import TickAttestationError, instrument_mql_lifecycle
+
+    with pytest.raises(TickAttestationError):
+        instrument_mql_lifecycle(source, generation_input_sha256="a" * 64)
+
+
+def test_professional_dependency_plan_is_source_derived_and_canonical() -> None:
+    from rtb.tester.attestation import parse_mql_dependency_plan
+
+    source = (
+        "// RTB_DEPENDENCY RSI PERIOD_H1 rsi_handle 0 1 14\n"
+        "// RTB_DEPENDENCY EMA PERIOD_M15 ema_handle 0 2 50\n"
+    )
+    probes, manifest = parse_mql_dependency_plan(source)
+    assert [(item.indicator, item.timeframe, item.handle) for item in probes] == [
+        ("EMA", "PERIOD_M15", "ema_handle"),
+        ("RSI", "PERIOD_H1", "rsi_handle"),
+    ]
+    assert manifest == (("EMA", "M15", 50), ("RSI", "H1", 14))
+
+
+@pytest.mark.parametrize("source", ["", "// RTB_DEPENDENCY RSI PERIOD_H1 bad-handle 0 1 14"])
+def test_professional_dependency_plan_refuses_absent_or_malformed(source: str) -> None:
+    from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
+
+    with pytest.raises(TickAttestationError):
+        parse_mql_dependency_plan(source)

@@ -36,6 +36,10 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
 
 from rtb.flow.errors import GenerationConfigError
 
@@ -136,3 +140,6 @@ class GenerationDeps:
     compile_fn: CompileProjectFn
     smoke_fn: SmokeBacktestFn
     diagnostic_backtest_fn: DiagnosticBacktestFn
+    authority_repository: GenerationAttemptRepository | None = None
+    authority_design_id: str | None = None
+    authority_now_fn: Callable[[], str] | None = None

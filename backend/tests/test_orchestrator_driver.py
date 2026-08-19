@@ -105,6 +105,15 @@ from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.models import FoldResult, build_walk_forward_result
+from rtb.walkforward.professional import (
+    ForwardMetrics,
+    FrozenSelection,
+    ProfessionalWalkForwardConfig,
+    TrueWalkForwardEvidenceRepository,
+    WalkForwardMode,
+    build_forward_windows,
+    run_true_walk_forward,
+)
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -211,7 +220,9 @@ def _now_fn_factory(start: str = "2020-03-01T00:00:00Z"):
 
 def _approved_target():
     terminal = TerminalConfig(
-        id="research_01", path="C:/MT5/Research-01/terminal64.exe", mode=Mode.RESEARCH,
+        id="research_01",
+        path="C:/MT5/Research-01/terminal64.exe",
+        mode=Mode.RESEARCH,
         installed=True,
     )
     registry = TerminalRegistry([terminal])
@@ -219,8 +230,9 @@ def _approved_target():
 
 
 def _artifacts() -> CandidateArtifacts:
-    return CandidateArtifacts(ex5_path=Path("fake.ex5"), symbol="EURUSD", period="M15",
-                               code_sha256="a" * 64)
+    return CandidateArtifacts(
+        ex5_path=Path("fake.ex5"), symbol="EURUSD", period="M15", code_sha256="a" * 64
+    )
 
 
 _DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
@@ -235,9 +247,7 @@ def _configs(
             perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
         ),
         monte_carlo=MonteCarloConfig(n_simulations=100, seed=mc_seed),
-        optimization=OptimizationConfig(
-            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
-        ),
+        optimization=OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),)),
         smoke=SmokeConfig(window_days=30),
     )
 
@@ -280,25 +290,49 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
     for i in range(n_trades):
         deals.append(
             _TesterDeal(
-                time=base_time + timedelta(hours=2 * i), deal=ticket, symbol="EURUSD",
-                type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
-                commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
+                time=base_time + timedelta(hours=2 * i),
+                deal=ticket,
+                symbol="EURUSD",
+                type="buy",
+                direction="in",
+                volume=1.0,
+                price=1.1000,
+                order=ticket,
+                commission=0.0,
+                swap=0.0,
+                profit=0.0,
+                balance=10000.0,
+                comment="",
             )
         )
         ticket += 1
         deals.append(
             _TesterDeal(
-                time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
-                type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
-                commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
+                time=base_time + timedelta(hours=2 * i + 1),
+                deal=ticket,
+                symbol="EURUSD",
+                type="sell",
+                direction="out",
+                volume=1.0,
+                price=1.1025,
+                order=ticket,
+                commission=0.0,
+                swap=0.0,
+                profit=25.0,
+                balance=10000.0 + 25.0 * (i + 1),
                 comment="",
             )
         )
         ticket += 1
     metrics = BacktestMetrics(
-        total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
-        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades,
-        max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
+        total_net_profit=25.0 * n_trades,
+        gross_profit=25.0 * n_trades,
+        gross_loss=0.0,
+        profit_factor=999.0,
+        expected_payoff=25.0,
+        total_trades=n_trades,
+        max_drawdown=max_drawdown,
+        max_drawdown_percent=0.1 if max_drawdown else 0.0,
     )
     return BacktestReport(metrics=metrics, deals=tuple(deals))
 
@@ -318,14 +352,27 @@ class FakeTester:
         return self._script[min(call_number, len(self._script) - 1)]
 
     def run_backtest_fn(
-        self, approved, ex5_path, *, symbol, period, from_date, to_date, inputs=None, cwd=None,
+        self,
+        approved,
+        ex5_path,
+        *,
+        symbol,
+        period,
+        from_date,
+        to_date,
+        inputs=None,
+        cwd=None,
         **kwargs,
     ) -> Path:
         call_number = len(self.calls)
         self.calls.append(
             SimpleNamespace(
-                symbol=symbol, period=period, from_date=from_date, to_date=to_date,
-                inputs=dict(inputs or {}), cwd=cwd,
+                symbol=symbol,
+                period=period,
+                from_date=from_date,
+                to_date=to_date,
+                inputs=dict(inputs or {}),
+                cwd=cwd,
             )
         )
         entry = self._entry_for(call_number)
@@ -346,8 +393,13 @@ class FakeTester:
 
 
 def _advance_candidate(
-    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate, strategy: Strategy,
-    target: CandidateState, oos_report: BacktestReport | None = None,
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    strategy: Strategy,
+    target: CandidateState,
+    oos_report: BacktestReport | None = None,
 ) -> tuple[Candidate, int | None]:
     """Hand-sequence `candidate` through the SAME sanctioned writers/
     gates `test_campaign_integration.py` uses -- never the driver
@@ -360,8 +412,11 @@ def _advance_candidate(
     oos_backtest_id: int | None = None
     now = _now_fn_factory()
     binding = StrategyBinding(
-        strategy_id=strategy.strategy_id, version=strategy.version,
-        magic_number=strategy.magic_number, symbol="EURUSD", timeframe="M15",
+        strategy_id=strategy.strategy_id,
+        version=strategy.version,
+        magic_number=strategy.magic_number,
+        symbol="EURUSD",
+        timeframe="M15",
     )
     target_index = _ORDER.index(target)
 
@@ -369,16 +424,26 @@ def _advance_candidate(
         if index > target_index:
             break
         if state in (
-            CandidateState.GENERATED, CandidateState.COMPILED, CandidateState.SMOKE_TEST_PASSED,
+            CandidateState.GENERATED,
+            CandidateState.COMPILED,
+            CandidateState.SMOKE_TEST_PASSED,
         ):
             candidate = machine.transition(
-                conn, campaign=campaign, candidate=candidate, target_state=state,
-                now_utc=now(), usage=_SAFE_USAGE,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                target_state=state,
+                now_utc=now(),
+                usage=_SAFE_USAGE,
             )
         elif state is CandidateState.BACKTESTED:
             report = _make_profitable_report()
             candidate = record_backtest_result(
-                conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, report=report,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                report=report,
                 now_utc=now(),
             )
         elif state is CandidateState.OPTIMIZED:
@@ -388,27 +453,44 @@ def _advance_candidate(
             grid = generate_optimization_grid(_PARAMS, opt_config)
             point_results = tuple(
                 OptimizationPointResult(
-                    index=p.index, offsets=p.offsets, net_profit=1000.0, max_drawdown=10.0,
+                    index=p.index,
+                    offsets=p.offsets,
+                    net_profit=1000.0,
+                    max_drawdown=10.0,
                     total_trades=40,
                 )
                 for p in grid
             )
             result = build_optimization_result(
-                _PARAMS, grid, point_results, objective=objective_from_config(opt_config),
+                _PARAMS,
+                grid,
+                point_results,
+                objective=objective_from_config(opt_config),
                 objective_name="net_profit_over_max_drawdown",
             )
             candidate = evaluate_optimization_gate(
-                conn, campaign=campaign, candidate=candidate, result=result, config=opt_config,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                config=opt_config,
                 evaluation_from_utc=campaign.train_start_utc[:10],
                 evaluation_to_utc=campaign.train_end_utc[:10],
-                usage=_SAFE_USAGE, now_utc=now(),
+                usage=_SAFE_USAGE,
+                now_utc=now(),
             )
         elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
             report = oos_report if oos_report is not None else _make_profitable_report()
             ingest = ingest_report(conn, report, binding, ingested_at_utc=now())
             candidate, _oos = record_oos_result(
-                conn, campaign=campaign, candidate=candidate, usage=_SAFE_USAGE, passed=True,
-                backtest_id=ingest.backtest_id, metrics_json="{}", now_utc=now(),
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=_SAFE_USAGE,
+                passed=True,
+                backtest_id=ingest.backtest_id,
+                metrics_json="{}",
+                now_utc=now(),
             )
             oos_backtest_id = ingest.backtest_id
         elif state is CandidateState.WALK_FORWARD_PASSED:
@@ -443,16 +525,27 @@ def _advance_candidate(
             )
             fold_results = tuple(
                 FoldResult(
-                    index=w.index, from_date=w.from_date, to_date=w.to_date, net_profit=1000.0,
-                    profit_factor=3.0, expected_payoff=25.0, total_trades=40, max_drawdown=0.0,
+                    index=w.index,
+                    from_date=w.from_date,
+                    to_date=w.to_date,
+                    net_profit=1000.0,
+                    profit_factor=3.0,
+                    expected_payoff=25.0,
+                    total_trades=40,
+                    max_drawdown=0.0,
                     max_drawdown_percent=0.0,
                 )
                 for w in windows
             )
             result = build_walk_forward_result(windows, fold_results)
             candidate = evaluate_walk_forward_gate(
-                conn, campaign=campaign, candidate=candidate, result=result, config=wf_config,
-                usage=_SAFE_USAGE, now_utc=now(),
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                config=wf_config,
+                usage=_SAFE_USAGE,
+                now_utc=now(),
             )
         elif state is CandidateState.SENSITIVITY_PASSED:
             # Change `phase-9b-candidate-optimization`: bind the OAT grid
@@ -500,16 +593,22 @@ def _advance_candidate(
                     )
                 )
             result = build_sensitivity_result(
-                current_params, grid, tuple(point_results),
+                current_params,
+                grid,
+                tuple(point_results),
                 max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
             )
             candidate = evaluate_sensitivity_gate(
-                conn, campaign=campaign, candidate=candidate, result=result,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
                 config=sens_config,
                 evaluation_from_utc=campaign.train_start_utc[:10],
                 evaluation_to_utc=campaign.train_end_utc[:10],
                 max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
-                usage=_SAFE_USAGE, now_utc=now(),
+                usage=_SAFE_USAGE,
+                now_utc=now(),
             )
         elif state is CandidateState.MONTE_CARLO_PASSED:
             assert oos_backtest_id is not None
@@ -518,9 +617,16 @@ def _advance_candidate(
             series = extract_pnl_series(deals, mc_config)
             result = run_monte_carlo(series, mc_config)
             candidate = evaluate_monte_carlo_gate(
-                conn, campaign=campaign, candidate=candidate, result=result,
-                real_max_drawdown=0.0, series=series, config=mc_config, usage=_SAFE_USAGE,
-                now_utc=now(), backtest_id=oos_backtest_id,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=result,
+                real_max_drawdown=0.0,
+                series=series,
+                config=mc_config,
+                usage=_SAFE_USAGE,
+                now_utc=now(),
+                backtest_id=oos_backtest_id,
             )
     return candidate, oos_backtest_id
 
@@ -534,6 +640,7 @@ def _run(
     deps: _TesterDeps,
     configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
+    artifacts: CandidateArtifacts | None = None,
 ):
     return run_candidate_pipeline(
         conn,
@@ -541,7 +648,7 @@ def _run(
         campaign=campaign,
         candidate=candidate,
         strategy=strategy,
-        artifacts=_artifacts(),
+        artifacts=artifacts or _artifacts(),
         configs=configs or _configs(),
         usage=_SAFE_USAGE,
         now_fn=_now_fn_factory(),
@@ -552,18 +659,23 @@ def _run(
 
 
 def _setup(
-    conn: sqlite3.Connection, *, name: str, entry_state: CandidateState,
+    conn: sqlite3.Connection,
+    *,
+    name: str,
+    entry_state: CandidateState,
     oos_report: BacktestReport | None = None,
 ) -> tuple[Campaign, Candidate, Strategy, int | None]:
     campaign = _make_campaign(conn, campaign_id=f"camp_{name}")
-    strategy = _register_strategy(
-        conn, strategy_id=f"strat_{name}", magic=_stable_magic(name)
-    )
+    strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=_stable_magic(name))
     candidate = _make_candidate(
         conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
     )
     candidate, oos_backtest_id = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, target=entry_state,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        target=entry_state,
         oos_report=oos_report,
     )
     assert candidate.state == entry_state.value
@@ -574,12 +686,14 @@ def _bind_professional_profile(conn: sqlite3.Connection, campaign: Campaign) -> 
     conn.execute(
         "INSERT INTO tester_execution_profiles "
         "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
-        "VALUES (1,4,'{}',?,'now')", ("f" * 64,),
+        "VALUES (1,4,'{}',?,'now')",
+        ("f" * 64,),
     )
     profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.execute(
         "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
-        "VALUES (?,?, 'now')", (campaign.id, profile_id),
+        "VALUES (?,?, 'now')",
+        (campaign.id, profile_id),
     )
 
 
@@ -616,7 +730,9 @@ def test_terminal_entry_state_also_refused(
     name = f"terminal_{terminal_state.value.lower()}"
     if terminal_state is CandidateState.APPROVED_FOR_DEMO:
         campaign, candidate, strategy, _ = _setup(
-            conn, name=name, entry_state=CandidateState.MONTE_CARLO_PASSED,
+            conn,
+            name=name,
+            entry_state=CandidateState.MONTE_CARLO_PASSED,
         )
         fake = FakeTester([_make_profitable_report()])
         outcome = _run(
@@ -631,24 +747,33 @@ def test_terminal_entry_state_also_refused(
             conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
         )
         already_terminal = machine.transition(
-            conn, campaign=campaign, candidate=candidate,
+            conn,
+            campaign=campaign,
+            candidate=candidate,
             target_state=CandidateState.CANDIDATE_REJECTED,
-            now_utc="2020-01-04T00:00:00Z", usage=_SAFE_USAGE,
+            now_utc="2020-01-04T00:00:00Z",
+            usage=_SAFE_USAGE,
         )
         assert already_terminal.state == CandidateState.CANDIDATE_REJECTED.value
 
     with pytest.raises(UnsupportedEntryStateError):
         _run(
-            conn, campaign=campaign, candidate=already_terminal, strategy=strategy,
+            conn,
+            campaign=campaign,
+            candidate=already_terminal,
+            strategy=strategy,
             deps=FakeTester([_make_profitable_report()]).deps(),
         )
 
 
-def test_profiled_driver_produces_and_authenticates_before_oos_spawn(
-    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+def test_profiled_driver_requires_true_wfo_before_causal_or_oos_spawn(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="causal_producer", entry_state=CandidateState.OPTIMIZED,
+        conn,
+        name="causal_producer",
+        entry_state=CandidateState.OPTIMIZED,
     )
     _bind_professional_profile(conn, campaign)
     tester = FakeTester([_make_losing_report()])
@@ -664,22 +789,89 @@ def test_profiled_driver_produces_and_authenticates_before_oos_spawn(
             assert tester.calls == []
         events.append("authenticate")
 
-    monkeypatch.setattr("rtb.orchestrator.driver.require_oos_causality_precondition",
-                        authenticate)
-    monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition",
-                        authenticate)
+    monkeypatch.setattr("rtb.orchestrator.driver.require_oos_causality_precondition", authenticate)
+    monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition", authenticate)
     deps = dataclasses.replace(tester.deps(), causal_producer_fn=produce)
     _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
 
-    assert events[:2] == ["produce", "authenticate"]
-    assert len(tester.calls) > 0
+    assert events == []
+    assert tester.calls == []
 
 
-def test_profiled_driver_refuses_producer_failure_before_oos_spawn(
+def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn,
+        name="true_wfo_before_oos",
+        entry_state=CandidateState.OPTIMIZED,
+    )
+    _bind_professional_profile(conn, campaign)
+    tester = FakeTester([_make_losing_report()])
+    events: list[str] = []
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+
+    def produce_wfo(**kwargs: object) -> None:
+        events.append("wfo")
+        windows = build_forward_windows("2020-01-01", "2021-06-01", config)
+        result = run_true_walk_forward(
+            windows,
+            select_fn=lambda window: FrozenSelection(
+                {"period": 10}, window.train_from, window.train_to, "a" * 64
+            ),
+            evaluate_fn=lambda *_: ForwardMetrics(1.0, 3),
+        )
+        TrueWalkForwardEvidenceRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            config=config,
+            result=result,
+            verdict="PASS",
+            recorded_at_utc="2026-08-18T00:00:00Z",
+        )
+
+    def produce_causal(**_kwargs: object) -> None:
+        assert events == ["wfo"] and tester.calls == []
+        events.append("causal")
+
+    def produce_final_oos(**_kwargs: object) -> BacktestReport:
+        assert events == ["wfo", "causal"] and tester.calls == []
+        events.append("final-oos")
+        return _make_losing_report()
+
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.require_oos_causality_precondition", lambda *_a, **_k: None
+    )
+    monkeypatch.setattr(
+        "rtb.campaign.service.require_oos_causality_precondition", lambda *_a, **_k: None
+    )
+    deps = dataclasses.replace(
+        tester.deps(),
+        true_walk_forward_fn=produce_wfo,
+        causal_producer_fn=produce_causal,
+        final_oos_fn=produce_final_oos,
+    )
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=deps,
+        configs=dataclasses.replace(_configs(), true_walk_forward=config),
+    )
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert events == ["wfo", "causal", "final-oos"]
+    assert tester.calls == []
+
+
+def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
     conn: sqlite3.Connection,
 ) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="causal_refusal", entry_state=CandidateState.OPTIMIZED,
+        conn,
+        name="causal_refusal",
+        entry_state=CandidateState.OPTIMIZED,
     )
     _bind_professional_profile(conn, campaign)
     tester = FakeTester([_make_profitable_report()])
@@ -693,7 +885,7 @@ def test_profiled_driver_refuses_producer_failure_before_oos_spawn(
     outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
 
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert "authenticated evidence drift" in (outcome.failure or "")
+    assert "requires configured true walk-forward" in (outcome.failure or "")
     assert tester.calls == []
     assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
 
@@ -702,7 +894,9 @@ def test_legacy_driver_does_not_route_through_professional_producer(
     conn: sqlite3.Connection,
 ) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="causal_legacy", entry_state=CandidateState.OPTIMIZED,
+        conn,
+        name="causal_legacy",
+        entry_state=CandidateState.OPTIMIZED,
     )
     tester = FakeTester([_make_losing_report()])
     deps = dataclasses.replace(
@@ -714,6 +908,48 @@ def test_legacy_driver_does_not_route_through_professional_producer(
 
     assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
     assert len(tester.calls) == 1
+
+
+def test_profiled_resume_refuses_legacy_unbound_oos_without_redispatch(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn,
+        name="legacy_unbound_profiled_oos",
+        entry_state=CandidateState.OPTIMIZED,
+    )
+    _bind_professional_profile(conn, campaign)
+    report = _make_profitable_report()
+    ingest_report(
+        conn,
+        report,
+        StrategyBinding(
+            strategy.strategy_id,
+            strategy.version,
+            strategy.magic_number,
+            "EURUSD",
+            "M15",
+        ),
+        ingested_at_utc="2026-08-19T00:00:00Z",
+        candidate_stage=CandidateStageBinding(
+            candidate.id,
+            "out-of-sample",
+            "2026-08-19T00:00:00Z",
+        ),
+    )
+    tester = FakeTester([report])
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=tester.deps(),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert "authenticated binding" in (outcome.failure or "")
+    assert tester.calls == []
 
 
 # --- Phase 2: state-dispatch loop, happy-path steps ---------------------
@@ -864,7 +1100,11 @@ def test_backtested_step_point_execution_failure_is_inconclusive_no_mutation(
     fake = FakeTester([BacktestError("simulated tester crash")])
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
         retry_policy=RetryPolicy(max_attempts=1),
     )
 
@@ -1177,11 +1417,17 @@ def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
         conn, campaign=campaign, candidate_id="cand_oos_lock_b", strategy=strategy
     )
     candidate_a, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate_a, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate_a,
+        strategy=strategy,
         target=CandidateState.OPTIMIZED,
     )
     candidate_b, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate_b, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate_b,
+        strategy=strategy,
         target=CandidateState.OPTIMIZED,
     )
 
@@ -1191,13 +1437,22 @@ def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
     # test targets behind an unrelated CampaignClosedError).
     now = _now_fn_factory(start="2020-05-01T00:00:00Z")
     binding = StrategyBinding(
-        strategy_id=strategy.strategy_id, version=strategy.version,
-        magic_number=strategy.magic_number, symbol="EURUSD", timeframe="M15",
+        strategy_id=strategy.strategy_id,
+        version=strategy.version,
+        magic_number=strategy.magic_number,
+        symbol="EURUSD",
+        timeframe="M15",
     )
     ingest = ingest_report(conn, _make_profitable_report(), binding, ingested_at_utc=now())
     record_oos_result(
-        conn, campaign=campaign, candidate=candidate_a, usage=_SAFE_USAGE, passed=True,
-        backtest_id=ingest.backtest_id, metrics_json="{}", now_utc=now(),
+        conn,
+        campaign=campaign,
+        candidate=candidate_a,
+        usage=_SAFE_USAGE,
+        passed=True,
+        backtest_id=ingest.backtest_id,
+        metrics_json="{}",
+        now_utc=now(),
     )
 
     fake = FakeTester([_make_profitable_report()])
@@ -1264,11 +1519,14 @@ def test_sensitivity_retry_dispatches_only_missing_persisted_grid_points(
     assert CandidateRepository(conn).get(candidate.candidate_id).state == (
         CandidateState.WALK_FORWARD_PASSED.value
     )
-    assert conn.execute(
-        "SELECT COUNT(*) FROM candidate_backtests "
-        "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
-        (candidate.id,),
-    ).fetchone()[0] == 2
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM candidate_backtests "
+            "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
+            (candidate.id,),
+        ).fetchone()[0]
+        == 2
+    )
 
     retry = FakeTester([report])
     outcome = _run(
@@ -1277,14 +1535,15 @@ def test_sensitivity_retry_dispatches_only_missing_persisted_grid_points(
 
     assert outcome.kind is OutcomeKind.APPROVED
     assert len(retry.calls) == 3
-    assert [call.inputs for call in retry.calls] == [
-        dict(point.params) for point in grid[2:]
-    ]
-    assert conn.execute(
-        "SELECT COUNT(*) FROM candidate_backtests "
-        "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
-        (candidate.id,),
-    ).fetchone()[0] == 5
+    assert [call.inputs for call in retry.calls] == [dict(point.params) for point in grid[2:]]
+    assert (
+        conn.execute(
+            "SELECT COUNT(*) FROM candidate_backtests "
+            "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
+            (candidate.id,),
+        ).fetchone()[0]
+        == 5
+    )
 
 
 def test_sensitivity_passed_step_binds_monte_carlo_to_real_oos_deals(
@@ -1374,8 +1633,14 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
     )
     unprofitable = BacktestReport(
         metrics=BacktestMetrics(
-            total_net_profit=-500.0, gross_profit=0.0, gross_loss=-500.0, profit_factor=0.0,
-            expected_payoff=-10.0, total_trades=40, max_drawdown=500.0, max_drawdown_percent=5.0,
+            total_net_profit=-500.0,
+            gross_profit=0.0,
+            gross_loss=-500.0,
+            profit_factor=0.0,
+            expected_payoff=-10.0,
+            total_trades=40,
+            max_drawdown=500.0,
+            max_drawdown_percent=5.0,
         ),
         deals=(),
     )
@@ -1408,8 +1673,14 @@ def test_gate_fail_returns_rejected_by_gate_no_override(conn: sqlite3.Connection
     )
     unprofitable = BacktestReport(
         metrics=BacktestMetrics(
-            total_net_profit=-500.0, gross_profit=0.0, gross_loss=-500.0, profit_factor=0.0,
-            expected_payoff=-10.0, total_trades=20, max_drawdown=500.0, max_drawdown_percent=5.0,
+            total_net_profit=-500.0,
+            gross_profit=0.0,
+            gross_loss=-500.0,
+            profit_factor=0.0,
+            expected_payoff=-10.0,
+            total_trades=20,
+            max_drawdown=500.0,
+            max_drawdown_percent=5.0,
         ),
         deals=(),
     )
@@ -1440,7 +1711,11 @@ def test_retryable_error_retries_same_step_and_succeeds(conn: sqlite3.Connection
     fake = FakeTester([BacktestError("transient tester failure"), _make_profitable_report()])
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
         retry_policy=RetryPolicy(max_attempts=2),
     )
 
@@ -1459,7 +1734,11 @@ def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
     fake = FakeTester([BacktestError("persistent tester failure")])
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
         retry_policy=RetryPolicy(max_attempts=2),
     )
 
@@ -1482,8 +1761,13 @@ def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connectio
     fake = FakeTester([_make_profitable_report()])
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
-        configs=_configs(walk_forward=strict_wf), retry_policy=RetryPolicy(max_attempts=2),
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
+        configs=_configs(walk_forward=strict_wf),
+        retry_policy=RetryPolicy(max_attempts=2),
     )
 
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
@@ -1507,8 +1791,13 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
     fake = FakeTester([BacktestError("transient tester failure"), _make_profitable_report()])
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
-        configs=_configs(walk_forward=strict_wf), retry_policy=RetryPolicy(max_attempts=2),
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
+        configs=_configs(walk_forward=strict_wf),
+        retry_policy=RetryPolicy(max_attempts=2),
     )
 
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
@@ -1527,13 +1816,21 @@ def test_empty_oos_deals_reaching_monte_carlo_step_is_nonretryable_inconclusive(
     no mutation."""
     degenerate_oos_report = BacktestReport(
         metrics=BacktestMetrics(
-            total_net_profit=100.0, gross_profit=100.0, gross_loss=0.0, profit_factor=999.0,
-            expected_payoff=100.0, total_trades=0, max_drawdown=0.0, max_drawdown_percent=0.0,
+            total_net_profit=100.0,
+            gross_profit=100.0,
+            gross_loss=0.0,
+            profit_factor=999.0,
+            expected_payoff=100.0,
+            total_trades=0,
+            max_drawdown=0.0,
+            max_drawdown_percent=0.0,
         ),
         deals=(),
     )
     campaign, candidate, strategy, _ = _setup(
-        conn, name="empty_oos_deals", entry_state=CandidateState.SENSITIVITY_PASSED,
+        conn,
+        name="empty_oos_deals",
+        entry_state=CandidateState.SENSITIVITY_PASSED,
         oos_report=degenerate_oos_report,
     )
     fake = FakeTester([_make_profitable_report()])
@@ -1557,7 +1854,11 @@ def test_unclassified_exception_propagates_unchanged_no_retry(conn: sqlite3.Conn
 
     with pytest.raises(TypeError):
         _run(
-            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=fake.deps(),
             retry_policy=RetryPolicy(max_attempts=2),
         )
 
@@ -1575,7 +1876,10 @@ def test_deterministic_repeated_run_from_fresh_identical_state(tmp_path: Path) -
             conn, campaign=campaign, candidate_id="cand_det", strategy=strategy
         )
         candidate, _ = _advance_candidate(
-            conn, campaign=campaign, candidate=candidate, strategy=strategy,
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
             target=CandidateState.SMOKE_TEST_PASSED,
         )
         fake = FakeTester(
@@ -1619,9 +1923,7 @@ def test_stale_campaign_snapshot_does_not_mask_rejection_before_optimized_step(
     # Simulate an out-of-band rejection (e.g. a concurrent limit
     # violation) between this call's entry and the BACKTESTED step --
     # never through the driver itself.
-    conn.execute(
-        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
-    )
+    conn.execute("UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,))
     conn.commit()
     # WHICH LAYER ANSWERS changed, and the distinction matters for what
     # this test still proves. It used to be the gate: the grid dispatched
@@ -1663,9 +1965,7 @@ def test_closed_campaign_refuses_every_single_process_dispatch_before_it_runs(
     campaign, candidate, strategy, _ = _setup(
         conn, name=f"closed_single_{entry_state.value.lower()}", entry_state=entry_state
     )
-    conn.execute(
-        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
-    )
+    conn.execute("UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,))
     conn.commit()
     fake = FakeTester([_make_profitable_report()])
 
@@ -1748,7 +2048,10 @@ def test_backtested_step_with_adjacent_is_oos_window_does_not_wedge(
         conn, campaign=campaign, candidate_id="cand_adjacent", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
     assert candidate.state == CandidateState.BACKTESTED.value
@@ -1841,7 +2144,10 @@ def test_backtested_step_with_degenerate_single_day_window_is_refused_before_dis
         conn, campaign=campaign, candidate_id="cand_degenerate", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
     assert candidate.state == CandidateState.BACKTESTED.value
@@ -1966,7 +2272,10 @@ def test_backtested_step_with_legit_single_day_window_does_not_reject_boundary(
         conn, campaign=campaign, candidate_id="cand_legit_single_day", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
     assert candidate.state == CandidateState.BACKTESTED.value
@@ -1976,7 +2285,11 @@ def test_backtested_step_with_legit_single_day_window_does_not_reject_boundary(
     )
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps(),
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
         retry_policy=RetryPolicy(max_attempts=1),
     )
 
@@ -2286,15 +2599,22 @@ def test_unbuildable_fold_geometry_is_refused_before_the_config_is_pinned(
         conn, campaign=campaign, candidate_id="cand_short_is", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
     fake = FakeTester([])
 
     with pytest.raises(UnusableRobustnessConfigError, match="'walk_forward'"):
         _run(
-            conn, campaign=campaign, candidate=candidate, strategy=strategy,
-            deps=fake.deps(), configs=_unbuildable_fold_configs(),
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=fake.deps(),
+            configs=_unbuildable_fold_configs(),
         )
 
     # Refused before ANY dispatch and before ANY durable write: no
@@ -2326,7 +2646,10 @@ def test_the_refusal_attributes_a_campaign_shape_fault_to_the_campaign(
         conn, campaign=degenerate, candidate_id="cand_attr_degen", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=degenerate, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=degenerate,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
     with pytest.raises(UnusableRobustnessConfigError) as degenerate_exc:
@@ -2341,7 +2664,10 @@ def test_the_refusal_attributes_a_campaign_shape_fault_to_the_campaign(
         conn, campaign=short, candidate_id="cand_attr_short", strategy=strategy_b
     )
     candidate_b, _ = _advance_candidate(
-        conn, campaign=short, candidate=candidate_b, strategy=strategy_b,
+        conn,
+        campaign=short,
+        candidate=candidate_b,
+        strategy=strategy_b,
         target=CandidateState.BACKTESTED,
     )
     with pytest.raises(UnusableRobustnessConfigError) as short_exc:
@@ -2388,7 +2714,10 @@ def test_a_one_day_in_sample_range_is_attributed_to_the_campaign(
         conn, campaign=campaign, candidate_id="cand_one_day_is", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
 
@@ -2416,7 +2745,10 @@ def test_a_buildable_fold_geometry_is_not_refused(conn: sqlite3.Connection) -> N
         conn, campaign=campaign, candidate_id="cand_short_ok", strategy=strategy
     )
     candidate, _ = _advance_candidate(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
         target=CandidateState.BACKTESTED,
     )
 
@@ -2452,9 +2784,7 @@ def test_a_candidate_past_the_walk_forward_edge_is_not_refused(
     assert candidate.state == CandidateState.WALK_FORWARD_PASSED.value
     unbuildable = WalkForwardConfig(n_folds=20, min_fold_days=100)
     with pytest.raises(FoldWindowError):
-        generate_fold_windows(
-            campaign.train_start_utc, campaign.oos_start_utc, unbuildable
-        )
+        generate_fold_windows(campaign.train_start_utc, campaign.oos_start_utc, unbuildable)
 
     verify_robustness_config_usable(
         conn, candidate=candidate, configs=_configs(walk_forward=unbuildable)
@@ -2576,13 +2906,9 @@ def _bounds_shift_wedge_configs() -> PipelineConfigs:
     int-preservation argument did not cover it."""
     return dataclasses.replace(
         _configs(),
-        optimization=OptimizationConfig(
-            axes=(OptimizationAxis(name="period", step=1, n_steps=2),)
-        ),
+        optimization=OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=2),)),
         sensitivity=SensitivityConfig(
-            perturbations=(
-                ParameterPerturbation(name="period", step=1, n_steps=2, max_value=17),
-            )
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2, max_value=17),)
         ),
     )
 
@@ -2601,9 +2927,7 @@ def _bounds_headroom_configs() -> PipelineConfigs:
     return dataclasses.replace(
         _bounds_shift_wedge_configs(),
         sensitivity=SensitivityConfig(
-            perturbations=(
-                ParameterPerturbation(name="period", step=1, n_steps=2, max_value=18),
-            )
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2, max_value=18),)
         ),
     )
 
@@ -2624,9 +2948,7 @@ def test_sensitivity_bounds_are_checked_against_every_reachable_optimization_poi
     The refusal must name the offending grid point, not just the
     section: an operator who is told only "sensitivity" would go looking
     at `{"period": 14}` and find nothing wrong with it."""
-    _, candidate, _, _ = _setup(
-        conn, name="bounds_shift", entry_state=CandidateState.BACKTESTED
-    )
+    _, candidate, _, _ = _setup(conn, name="bounds_shift", entry_state=CandidateState.BACKTESTED)
 
     with pytest.raises(UnusableRobustnessConfigError) as excinfo:
         verify_robustness_config_usable(
@@ -2649,14 +2971,10 @@ def test_a_reachable_point_set_that_all_builds_is_not_refused(
     only in one unit of declared headroom, must be accepted. Without
     this, "refuse when any reachable point fails" could degenerate into
     "refuse whenever an axis and a perturbation share a parameter"."""
-    _, candidate, _, _ = _setup(
-        conn, name="bounds_headroom", entry_state=CandidateState.BACKTESTED
-    )
+    _, candidate, _, _ = _setup(conn, name="bounds_headroom", entry_state=CandidateState.BACKTESTED)
 
     # Must not raise.
-    verify_robustness_config_usable(
-        conn, candidate=candidate, configs=_bounds_headroom_configs()
-    )
+    verify_robustness_config_usable(conn, candidate=candidate, configs=_bounds_headroom_configs())
 
 
 def _discriminating_past_optimization_configs() -> PipelineConfigs:
@@ -2684,9 +3002,7 @@ def _discriminating_past_optimization_configs() -> PipelineConfigs:
     return dataclasses.replace(
         _bounds_shift_wedge_configs(),
         sensitivity=SensitivityConfig(
-            perturbations=(
-                ParameterPerturbation(name="period", step=1, n_steps=2, max_value=16),
-            )
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2, max_value=16),)
         ),
     )
 
@@ -2809,9 +3125,7 @@ def _close_campaign(conn: sqlite3.Connection, campaign: Campaign) -> None:
 
     Out of band is the whole scenario: the driver holds a snapshot read
     before the close, and the question is what it does with it."""
-    conn.execute(
-        "UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,)
-    )
+    conn.execute("UPDATE campaigns SET state = 'CAMPAIGN_REJECTED' WHERE id = ?", (campaign.id,))
     conn.commit()
 
 
@@ -2842,7 +3156,10 @@ class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
 
         with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
             _run(
-                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
                 deps=fake.deps(),
             )
 
@@ -2860,7 +3177,10 @@ class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
 
         with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
             _run(
-                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
                 deps=fake.deps(),
             )
 
@@ -2875,7 +3195,10 @@ class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
 
         with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
             _run(
-                conn, campaign=campaign, candidate=candidate, strategy=strategy,
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
                 deps=fake.deps(),
             )
 

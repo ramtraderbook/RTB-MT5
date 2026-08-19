@@ -64,8 +64,11 @@ class ReservationIdentity:
     design_sha256: str = ""
     campaign_profile_sha256: str = ""
     causal_authority_sha256: str = ""
+    generation_attempt_id: str = ""
+    generation_seed_sha256: str = ""
+    attestation_plan_sha256: str = ""
 
-    def require_complete(self, *, legacy: bool = False) -> None:
+    def require_complete(self, *, legacy: bool = False, generation_required: bool = False) -> None:
         if not isinstance(self.attempt_nonce, str) or not _ATTEMPT_NONCE.fullmatch(
             self.attempt_nonce
         ):
@@ -78,6 +81,11 @@ class ReservationIdentity:
                             self.causal_authority_sha256))
         if not all(_valid_digest(value) for value in digests):
             raise InconclusiveTesterReceiptError("profile identity is incomplete")
+        if generation_required and not all(_valid_digest(value) for value in (
+            self.generation_attempt_id, self.generation_seed_sha256,
+            self.attestation_plan_sha256,
+        )):
+            raise InconclusiveTesterReceiptError("generation authority is incomplete")
         if (
             not self.terminal_id
             or not isinstance(self.terminal_build, int)
@@ -108,6 +116,11 @@ class ReservationIdentity:
             for field in ("campaign_id", "design_sha256", "campaign_profile_sha256",
                           "causal_authority_sha256"):
                 payload.pop(field)
+        if not any((self.generation_attempt_id, self.generation_seed_sha256,
+                    self.attestation_plan_sha256)):
+            for field in ("generation_attempt_id", "generation_seed_sha256",
+                          "attestation_plan_sha256"):
+                payload.pop(field)
         return json.dumps(
             payload, sort_keys=True, separators=(",", ":"),
             ensure_ascii=False, allow_nan=False,
@@ -135,8 +148,11 @@ class PostRunEvidence:
     delivered_stream_count: int = -1
     delivered_stream_sha256: str = ""
     frame_sha256: str = ""
+    spawn_origin_json: str = ""
+    artifact_evidence_json: str = ""
+    owned_composite_sha256: str = ""
 
-    def require_complete(self, *, legacy: bool = False) -> None:
+    def require_complete(self, *, legacy: bool = False, owned_required: bool = False) -> None:
         if not _valid_digest(self.reservation_sha256) or (
             not legacy and not _valid_digest(self.causal_authority_sha256)
         ):
@@ -156,6 +172,21 @@ class PostRunEvidence:
             or not _valid_digest(self.frame_sha256)
         ):
             raise InconclusiveTesterReceiptError("delivered stream or frame evidence is incomplete")
+        if owned_required:
+            try:
+                from rtb.owned_process import (
+                    PostRunArtifactEvidence,
+                    SpawnOriginIdentity,
+                    owned_artifact_composite_sha256,
+                )
+                origin = SpawnOriginIdentity(**json.loads(self.spawn_origin_json))
+                artifacts = PostRunArtifactEvidence(**json.loads(self.artifact_evidence_json))
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise InconclusiveTesterReceiptError(
+                    "owned process evidence is malformed"
+                ) from exc
+            if owned_artifact_composite_sha256(origin, artifacts) != self.owned_composite_sha256:
+                raise InconclusiveTesterReceiptError("owned process composite digest mismatch")
         if (
             not isinstance(self.actual_period, str)
             or not self.actual_period.strip()
@@ -288,7 +319,8 @@ class TesterExecutionReceipt:
     ) -> Self:
         return cls(
             schema_version=(
-                5 if post_run_evidence is not None and post_run_evidence.frame_sha256
+                6 if post_run_evidence is not None and post_run_evidence.owned_composite_sha256
+                else 5 if post_run_evidence is not None and post_run_evidence.frame_sha256
                 else 4 if reservation_identity is not None and post_run_evidence is not None
                 else 1
             ),
@@ -304,6 +336,14 @@ class TesterExecutionReceipt:
 
     def canonical_json(self) -> str:
         payload = dataclasses.asdict(self)
+        if self.schema_version < 6 and payload["reservation_identity"] is not None:
+            for field in ("generation_attempt_id", "generation_seed_sha256",
+                          "attestation_plan_sha256"):
+                payload["reservation_identity"].pop(field)
+            if payload["post_run_evidence"] is not None:
+                for field in ("spawn_origin_json", "artifact_evidence_json",
+                              "owned_composite_sha256"):
+                    payload["post_run_evidence"].pop(field)
         if self.schema_version == 3:
             for field in ("campaign_id", "design_sha256", "campaign_profile_sha256",
                           "causal_authority_sha256"):
@@ -358,7 +398,7 @@ class TesterExecutionReceipt:
         if not _valid_digest(self.report_sha256):
             raise InconclusiveTesterReceiptError("report attestation is missing or malformed")
         if (
-            self.schema_version not in {3, 4, 5}
+            self.schema_version not in {3, 4, 5, 6}
             or self.reservation_identity is None
             or self.post_run_evidence is None
         ):
@@ -368,8 +408,12 @@ class TesterExecutionReceipt:
         reservation = self.reservation_identity
         observed = self.post_run_evidence
         legacy = self.schema_version == 3
-        reservation.require_complete(legacy=legacy)
-        observed.require_complete(legacy=self.schema_version < 5)
+        reservation.require_complete(
+            legacy=legacy, generation_required=self.schema_version >= 6
+        )
+        observed.require_complete(
+            legacy=self.schema_version < 5, owned_required=self.schema_version >= 6
+        )
         if observed.reservation_sha256 != reservation.canonical_sha256(legacy=legacy):
             raise InconclusiveTesterReceiptError("post-run reservation digest mismatch")
         expected_pairs = {

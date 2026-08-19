@@ -9,6 +9,9 @@ from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as wintypes
+import dataclasses
+import hashlib
+import json
 import os
 import secrets
 import subprocess
@@ -17,6 +20,7 @@ import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
+from pathlib import Path
 from typing import Any, Literal, Protocol
 
 from rtb.process_inventory import ProcessInfo, process_fingerprint
@@ -58,6 +62,127 @@ class OwnedProcessMetadata:
         return process_fingerprint(
             ProcessInfo(self.pid, self.executable_path, self.command_line, self.started_at_utc)
         )
+
+
+@dataclass(frozen=True, slots=True)
+class SpawnOriginIdentity:
+    """Facts available from the process owner at spawn, never post-run facts."""
+
+    owner_name: str
+    pid: int
+    process_created_at_utc: str
+    executable_path: str
+    terminal_data_dir: str
+    lease_sha256: str
+    journal_path: str
+    journal_before_sha256: str
+    journal_before_size: int
+    report_path: str
+
+    def canonical_json(self) -> str:
+        if self.pid <= 0 or self.journal_before_size < 0:
+            raise ValueError("spawn origin PID/size is invalid")
+        for value in (self.lease_sha256, self.journal_before_sha256):
+            if len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
+                raise ValueError("spawn origin digest is invalid")
+        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
+
+    def canonical_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class PostRunArtifactEvidence:
+    origin_sha256: str
+    journal_append_sha256: str
+    journal_after_sha256: str
+    journal_after_size: int
+    report_sha256: str
+
+    def canonical_json(self) -> str:
+        for value in (
+            self.origin_sha256,
+            self.journal_append_sha256,
+            self.journal_after_sha256,
+            self.report_sha256,
+        ):
+            if len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
+                raise ValueError("post-run artifact digest is invalid")
+        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
+
+    def canonical_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode()).hexdigest()
+
+
+def snapshot_spawn_origin(
+    *,
+    owner_name: str,
+    metadata: OwnedProcessMetadata,
+    terminal_data_dir: str | Path,
+    lease_sha256: str,
+    journal_path: str | Path,
+    report_path: str | Path,
+) -> SpawnOriginIdentity:
+    journal = Path(journal_path)
+    before = journal.read_bytes() if journal.exists() else b""
+    return SpawnOriginIdentity(
+        owner_name,
+        metadata.pid,
+        metadata.started_at_utc,
+        metadata.executable_path,
+        str(Path(terminal_data_dir).absolute()),
+        lease_sha256,
+        str(journal.absolute()),
+        hashlib.sha256(before).hexdigest(),
+        len(before),
+        str(Path(report_path).absolute()),
+    )
+
+
+def seal_post_run_artifacts(
+    origin: SpawnOriginIdentity,
+    *,
+    owner_name: str,
+    journal_path: str | Path,
+    report_path: str | Path,
+) -> PostRunArtifactEvidence:
+    if owner_name != origin.owner_name or str(Path(journal_path).absolute()) != origin.journal_path:
+        raise ValueError("post-run artifacts do not belong to spawn owner")
+    if str(Path(report_path).absolute()) != origin.report_path:
+        raise ValueError("post-run report does not belong to spawn origin")
+    journal = Path(journal_path).read_bytes()
+    if len(journal) < origin.journal_before_size:
+        raise ValueError("owned journal was truncated")
+    before = journal[: origin.journal_before_size]
+    if hashlib.sha256(before).hexdigest() != origin.journal_before_sha256:
+        raise ValueError("owned journal prefix was rewritten")
+    report = Path(report_path).read_bytes()
+    if not report:
+        raise ValueError("owned process report is absent")
+    return PostRunArtifactEvidence(
+        origin.canonical_sha256(),
+        hashlib.sha256(journal[len(before) :]).hexdigest(),
+        hashlib.sha256(journal).hexdigest(),
+        len(journal),
+        hashlib.sha256(report).hexdigest(),
+    )
+
+
+def owned_artifact_composite_sha256(
+    origin: SpawnOriginIdentity, evidence: PostRunArtifactEvidence
+) -> str:
+    if evidence.origin_sha256 != origin.canonical_sha256():
+        raise ValueError("post-run evidence references a foreign spawn origin")
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "origin": json.loads(origin.canonical_json()),
+                "post_run": json.loads(evidence.canonical_json()),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
 
 
 class Win32Adapter(Protocol):
@@ -149,9 +274,7 @@ class _PyWin32Adapter:
         return self.file.CreateIoCompletionPort(-1, None, 0, 1)
 
     def associate_completion_port(self, job: Any, port: Any, key: int) -> None:
-        association = self._Association(
-            ctypes.c_void_p(key), ctypes.c_void_p(int(port))
-        )
+        association = self._Association(ctypes.c_void_p(key), ctypes.c_void_p(int(port)))
         if not self._set_job_information(
             int(job),
             self._ASSOCIATE_COMPLETION_PORT_INFORMATION,
@@ -242,9 +365,7 @@ class _PyWin32Adapter:
                 raise RuntimeError("owned Job completion key mismatch")
             kind = kinds.get(int(message.value))
             if kind is not None:
-                return JobMessage(
-                    kind, None if kind == "empty" else int(pid_pointer.value or 0)
-                )
+                return JobMessage(kind, None if kind == "empty" else int(pid_pointer.value or 0))
             if time.monotonic() >= deadline:
                 return None
 
@@ -347,6 +468,20 @@ class OwnedProcess:
     def termination_requested(self) -> bool:
         return self._termination_requested.is_set()
 
+    def seal_artifacts(
+        self, origin: SpawnOriginIdentity, *, journal_path: str | Path, report_path: str | Path
+    ) -> PostRunArtifactEvidence:
+        """Seal only after this exact Job-owned process tree completed."""
+        with self._state_lock:
+            if not self._completed or self._observation_gaps:
+                raise RuntimeError("owned process evidence is not completed and gap-free")
+        return seal_post_run_artifacts(
+            origin,
+            owner_name=self.owner_name,
+            journal_path=journal_path,
+            report_path=report_path,
+        )
+
     @property
     def termination_evidence(self) -> TerminationEvidence | None:
         with self._state_lock:
@@ -429,9 +564,7 @@ class OwnedProcess:
     def _drain_ready_messages(self) -> bool:
         saw_empty = False
         while True:
-            message = self.adapter.next_job_message(
-                self.completion_port, self.completion_key, 0.0
-            )
+            message = self.adapter.next_job_message(self.completion_port, self.completion_key, 0.0)
             if message is None:
                 return saw_empty
             self._observe(message)
@@ -509,8 +642,11 @@ class OwnedProcess:
                 # for tree emptiness.  Accounting is queried on every pass so a
                 # dropped completion packet cannot hang natural execution.
                 accounting = self.adapter.job_accounting(self.job)
-                if (kill_after_root and accounting.active_processes > 0
-                        and self.adapter.process_exit_code(self.process) is not None):
+                if (
+                    kill_after_root
+                    and accounting.active_processes > 0
+                    and self.adapter.process_exit_code(self.process) is not None
+                ):
                     self.request_termination()
                 if accounting.active_processes == 0:
                     saw_empty_notification |= self._drain_ready_messages()
@@ -654,6 +790,35 @@ class OwnedProcessLauncher:
                     stream.close()
             raise
 
+    def start_attested(
+        self,
+        owner_name: str,
+        argv: tuple[str, ...],
+        *,
+        terminal_data_dir: str | Path,
+        lease_sha256: str,
+        journal_path: str | Path,
+        report_path: str | Path,
+    ) -> tuple[OwnedProcess, SpawnOriginIdentity]:
+        """Start one owned tree and snapshot only facts known at that spawn."""
+        process = self.start(owner_name, argv)
+        try:
+            origin = snapshot_spawn_origin(
+                owner_name=owner_name,
+                metadata=process.metadata,
+                terminal_data_dir=terminal_data_dir,
+                lease_sha256=lease_sha256,
+                journal_path=journal_path,
+                report_path=report_path,
+            )
+        except Exception:
+            process.request_termination()
+            process.resume()
+            process.communicate_tree()
+            process.close()
+            raise
+        return process, origin
+
     def owner_exists(self, owner_name: str) -> bool:
         return self.adapter.owner_exists(owner_name)
 
@@ -664,6 +829,11 @@ __all__ = [
     "OwnedProcess",
     "OwnedProcessLauncher",
     "OwnedProcessMetadata",
+    "PostRunArtifactEvidence",
+    "SpawnOriginIdentity",
     "TerminationEvidence",
     "Win32Adapter",
+    "owned_artifact_composite_sha256",
+    "seal_post_run_artifacts",
+    "snapshot_spawn_origin",
 ]

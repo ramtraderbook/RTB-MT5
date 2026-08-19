@@ -15,6 +15,7 @@ from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
 from rtb.storage.db import transaction
 
 __all__ = [
+    "FinalOosRepository",
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
     "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
     "ProfessionalApprovalEvidenceRecord", "ProfessionalApprovalEvidenceRepository",
@@ -79,6 +80,28 @@ class ProfessionalAttemptLedger:
     total_search_cost: int
     complete: bool
     attempts: tuple[ProfessionalAttemptRecord, ...]
+
+
+def _attempt_material(
+    *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike
+) -> tuple[str, str]:
+    identity.require_complete()
+    identity_json = identity.canonical_json()
+    if hashlib.sha256(identity_json.encode()).hexdigest() != identity.canonical_sha256():
+        raise ValueError("reservation identity digest is inconsistent")
+    basis = json.dumps(
+        {
+            "candidate_id": candidate_id,
+            "identity": json.loads(identity_json),
+            "ordinal": ordinal,
+            "stage": stage,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(basis.encode()).hexdigest(), identity_json
+
+
 class ProfessionalAttemptRepository:
     def __init__(
         self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
@@ -92,18 +115,9 @@ class ProfessionalAttemptRepository:
         self, *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike,
         dispatched_at_utc: str,
     ) -> ProfessionalAttemptRecord:
-        identity.require_complete()
-        identity_json = identity.canonical_json()
-        if hashlib.sha256(identity_json.encode("utf-8")).hexdigest() != (
-            identity.canonical_sha256()
-        ):
-            raise ValueError("reservation identity digest is inconsistent")
-        basis = json.dumps(
-            {"candidate_id": candidate_id, "stage": stage, "ordinal": ordinal,
-             "identity": json.loads(identity_json)},
-            sort_keys=True, separators=(",", ":"),
+        attempt_id, identity_json = _attempt_material(
+            candidate_id=candidate_id, stage=stage, ordinal=ordinal, identity=identity
         )
-        attempt_id = hashlib.sha256(basis.encode()).hexdigest()
         with transaction(self._conn):
             candidate = self._conn.execute(
                 "SELECT candidate_id FROM candidates WHERE id=?", (candidate_id,),
@@ -441,6 +455,292 @@ class ProfessionalAttemptRepository:
         return json.dumps(
             payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
         ).encode()
+
+
+class FinalOosRepository:
+    """Campaign-global final-OOS ownership and append-only recovery evidence."""
+
+    def __init__(
+        self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None
+    ) -> None:
+        self._conn = conn
+        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
+        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
+
+    def _candidate_key(self, candidate_id: int, campaign_id: int) -> str:
+        row = self._conn.execute(
+            "SELECT candidate_id FROM candidates WHERE id=? AND campaign_id=?",
+            (candidate_id, campaign_id),
+        ).fetchone()
+        if row is None:
+            raise ValueError("final OOS candidate is not owned by campaign")
+        return str(row[0])
+
+    def reserve_campaign_attempt(
+        self,
+        *,
+        campaign_id: int,
+        candidate_id: int,
+        ordinal: int,
+        identity: ReservationLike,
+        dispatched_at_utc: str,
+    ) -> ProfessionalAttemptRecord:
+        if self._conn.in_transaction:
+            raise RuntimeError("durable final OOS reservation requires no active transaction")
+        attempt_id, identity_json = _attempt_material(
+            candidate_id=candidate_id,
+            stage="final-oos",
+            ordinal=ordinal,
+            identity=identity,
+        )
+        with transaction(self._conn):
+            if self._candidate_key(candidate_id, campaign_id) != identity.candidate_id:
+                raise ValueError("final OOS reservation candidate identity differs")
+            owner = self._conn.execute(
+                "SELECT candidate_id,root_attempt_id FROM final_oos_owners WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            if owner is not None:
+                if owner != (candidate_id, attempt_id):
+                    raise ValueError("campaign final OOS is owned by another attempt")
+                existing = ProfessionalAttemptRepository(self._conn).get(attempt_id)
+                if existing is None:
+                    raise ValueError("campaign final OOS owner attempt is absent")
+                return existing
+            self._conn.execute(
+                "INSERT INTO professional_stage_attempts "
+                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+                "VALUES (?,?,'final-oos',?,'DISPATCHED',?,?)",
+                (attempt_id, candidate_id, ordinal, identity_json, dispatched_at_utc),
+            )
+            self._conn.execute(
+                "INSERT INTO final_oos_owners "
+                "(campaign_id,candidate_id,root_attempt_id,recorded_at_utc) VALUES (?,?,?,?)",
+                (campaign_id, candidate_id, attempt_id, dispatched_at_utc),
+            )
+        return ProfessionalAttemptRepository(self._conn).get(attempt_id)  # type: ignore[return-value]
+
+    def _verified_recovery(self, attempt_id: str):
+        row = self._conn.execute(
+            "SELECT kind,payload_json,payload_sha256,authority_sha256,replacement_attempt_id "
+            "FROM final_oos_recoveries WHERE attempt_id=?",
+            (attempt_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        kind, payload_json, payload_sha, signature, replacement = row
+        if self._authority is None:
+            raise ValueError("final OOS recovery authority is unavailable")
+        basis = f"{attempt_id}\0{kind}\0{payload_json}\0{replacement or ''}".encode()
+        if (
+            hashlib.sha256(payload_json.encode()).hexdigest() != payload_sha
+            or not self._authority.verify(basis, signature)
+        ):
+            raise ValueError("final OOS recovery evidence is not authentic")
+        return kind, payload_json, replacement
+
+    def active_attempt(
+        self, *, campaign_id: int, candidate_id: int
+    ) -> ProfessionalAttemptRecord:
+        owner = self._conn.execute(
+            "SELECT candidate_id,root_attempt_id FROM final_oos_owners WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchone()
+        if owner is None or owner[0] != candidate_id:
+            raise ValueError("campaign final OOS owner differs")
+        attempt_id = str(owner[1])
+        visited: set[str] = set()
+        while True:
+            if attempt_id in visited:
+                raise ValueError("final OOS recovery chain is cyclic")
+            visited.add(attempt_id)
+            recovery = self._verified_recovery(attempt_id)
+            if recovery is None or recovery[0] == "SEALED":
+                break
+            attempt_id = str(recovery[2])
+        attempt = ProfessionalAttemptRepository(self._conn).get(attempt_id)
+        if attempt is None or attempt.candidate_id != candidate_id or attempt.stage != "final-oos":
+            raise ValueError("active final OOS attempt is absent or foreign")
+        return attempt
+
+    def append_sealed(self, *, attempt_id: str, payload_json: str, recorded_at_utc: str) -> None:
+        existing = self._verified_recovery(attempt_id)
+        if existing is not None:
+            if existing[0] == "SEALED" and existing[1] == payload_json:
+                return
+            raise ValueError("final OOS attempt was already recovered")
+        self._append_recovery(attempt_id, "SEALED", payload_json, None, recorded_at_utc)
+
+    def sealed_payload(self, attempt_id: str) -> str | None:
+        recovery = self._verified_recovery(attempt_id)
+        return recovery[1] if recovery is not None and recovery[0] == "SEALED" else None
+
+    def abandon_and_replace(
+        self,
+        *,
+        campaign_id: int,
+        candidate_id: int,
+        attempt_id: str,
+        proof_json: str,
+        replacement_identity: ReservationLike,
+        recorded_at_utc: str,
+    ) -> ProfessionalAttemptRecord:
+        if self._conn.in_transaction:
+            raise RuntimeError("durable final OOS recovery requires no active transaction")
+        try:
+            proof = json.loads(proof_json)
+        except json.JSONDecodeError as exc:
+            raise ValueError("final OOS abandonment proof is malformed") from exc
+        canonical = json.dumps(proof, sort_keys=True, separators=(",", ":"))
+        if (
+            canonical != proof_json
+            or proof.get("attempt_id") != attempt_id
+            or proof.get("process_tree_dead") is not True
+            or proof.get("no_report") is not True
+        ):
+            raise ValueError("final OOS abandonment requires death and no-report proof")
+        replacement_id, identity_json = _attempt_material(
+            candidate_id=candidate_id,
+            stage="final-oos",
+            ordinal=ProfessionalAttemptRepository(self._conn).get(attempt_id).ordinal + 1,  # type: ignore[union-attr]
+            identity=replacement_identity,
+        )
+        with transaction(self._conn):
+            active = self.active_attempt(
+                campaign_id=campaign_id, candidate_id=candidate_id
+            )
+            if active.attempt_id != attempt_id:
+                raise ValueError("final OOS attempt was already recovered")
+            current = ProfessionalAttemptRepository(self._conn).get(attempt_id)
+            if (
+                current is None
+                or current.state != "DISPATCHED"
+                or current.execution_claim_token is None
+            ):
+                raise ValueError("final OOS abandonment requires a claimed-uncommitted attempt")
+            self._append_recovery(
+                attempt_id, "ABANDONED", proof_json, replacement_id, recorded_at_utc
+            )
+            self._conn.execute(
+                "INSERT INTO professional_stage_attempts "
+                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+                "VALUES (?,?,'final-oos',?,'DISPATCHED',?,?)",
+                (
+                    replacement_id,
+                    candidate_id,
+                    current.ordinal + 1,
+                    identity_json,
+                    recorded_at_utc,
+                ),
+            )
+        return ProfessionalAttemptRepository(self._conn).get(replacement_id)  # type: ignore[return-value]
+
+    def _append_recovery(
+        self,
+        attempt_id: str,
+        kind: str,
+        payload_json: str,
+        replacement_attempt_id: str | None,
+        recorded_at_utc: str,
+    ) -> None:
+        if self._authority is None:
+            raise ValueError("final OOS recovery authority is unavailable")
+        payload = json.loads(payload_json)
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        if canonical != payload_json:
+            raise ValueError("final OOS recovery payload must be canonical JSON")
+        basis = f"{attempt_id}\0{kind}\0{payload_json}\0{replacement_attempt_id or ''}".encode()
+        try:
+            self._conn.execute(
+                "INSERT INTO final_oos_recoveries "
+                "(attempt_id,kind,payload_json,payload_sha256,authority_sha256,"
+                "replacement_attempt_id,recorded_at_utc) VALUES (?,?,?,?,?,?,?)",
+                (
+                    attempt_id,
+                    kind,
+                    payload_json,
+                    hashlib.sha256(payload_json.encode()).hexdigest(),
+                    self._authority.sign(basis),
+                    replacement_attempt_id,
+                    recorded_at_utc,
+                ),
+            )
+        except sqlite3.IntegrityError as exc:
+            raise ValueError("final OOS attempt was already recovered") from exc
+
+    def append_binding(
+        self,
+        *,
+        campaign_id: int,
+        candidate_id: int,
+        attempt_id: str,
+        receipt_sha256: str,
+        report_sha256: str,
+        outcome_sha256: str,
+        backtest_id: int,
+        run_hash: str,
+        oos_result_id: int,
+        metrics_sha256: str,
+        recorded_at_utc: str,
+    ) -> None:
+        if self._authority is None:
+            raise ValueError("final OOS binding authority is unavailable")
+        values = {
+            "attempt_id": attempt_id,
+            "backtest_id": backtest_id,
+            "campaign_id": campaign_id,
+            "candidate_id": candidate_id,
+            "metrics_sha256": metrics_sha256,
+            "oos_result_id": oos_result_id,
+            "outcome_sha256": outcome_sha256,
+            "receipt_sha256": receipt_sha256,
+            "report_sha256": report_sha256,
+            "run_hash": run_hash,
+        }
+        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
+        signature = self._authority.sign(canonical.encode())
+        with transaction(self._conn):
+            existing = self._conn.execute(
+                "SELECT campaign_id,candidate_id,attempt_id,receipt_sha256,report_sha256,"
+                "outcome_sha256,backtest_id,run_hash,oos_result_id,metrics_sha256,authority_sha256 "
+                "FROM final_oos_bindings WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            expected = tuple(values[name] for name in (
+                "campaign_id", "candidate_id", "attempt_id", "receipt_sha256",
+                "report_sha256", "outcome_sha256", "backtest_id", "run_hash",
+                "oos_result_id", "metrics_sha256",
+            )) + (signature,)
+            if existing is not None:
+                if tuple(existing) == expected:
+                    return
+                raise ValueError("final OOS result binding is immutable")
+            self._conn.execute(
+                "INSERT INTO final_oos_bindings "
+                "(campaign_id,candidate_id,attempt_id,receipt_sha256,report_sha256,"
+                "outcome_sha256,backtest_id,run_hash,oos_result_id,metrics_sha256,"
+                "authority_sha256,recorded_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+                expected + (recorded_at_utc,),
+            )
+
+    def require_binding(self, *, campaign_id: int, candidate_id: int) -> dict[str, object]:
+        row = self._conn.execute(
+            "SELECT campaign_id,candidate_id,attempt_id,receipt_sha256,report_sha256,"
+            "outcome_sha256,backtest_id,run_hash,oos_result_id,metrics_sha256,authority_sha256 "
+            "FROM final_oos_bindings WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchone()
+        if row is None or row[1] != candidate_id or self._authority is None:
+            raise ValueError("profile-bound OOS result lacks an authenticated binding")
+        names = (
+            "campaign_id", "candidate_id", "attempt_id", "receipt_sha256", "report_sha256",
+            "outcome_sha256", "backtest_id", "run_hash", "oos_result_id", "metrics_sha256",
+        )
+        values = dict(zip(names, row[:-1], strict=True))
+        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
+        if not self._authority.verify(canonical.encode(), row[-1]):
+            raise ValueError("profile-bound OOS result binding is not authentic")
+        return values
 
 
 @dataclass(frozen=True, slots=True)

@@ -260,6 +260,11 @@ class AttestedBacktestResult:
     diagnostic_log: bytes = b""
 
 
+def make_owned_process_runner(**kwargs: object) -> process.OwnedProcessRunner:
+    """Construct the reviewed tester process owner without leaking its spawn API."""
+    return process.OwnedProcessRunner(**kwargs)
+
+
 def _utc_now() -> str:
     return datetime.now(UTC).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -274,8 +279,13 @@ def _locked_ex5(path: Path):
         import win32file
 
         handle = win32file.CreateFile(
-            str(path), win32con.GENERIC_READ, win32con.FILE_SHARE_READ, None,
-            win32con.OPEN_EXISTING, win32con.FILE_ATTRIBUTE_NORMAL, None,
+            str(path),
+            win32con.GENERIC_READ,
+            win32con.FILE_SHARE_READ,
+            None,
+            win32con.OPEN_EXISTING,
+            win32con.FILE_ATTRIBUTE_NORMAL,
+            None,
         )
     except Exception as exc:
         raise BacktestError("immutable EX5 execution lock could not be established") from exc
@@ -299,11 +309,17 @@ def _run_locked_ex5(run, path: Path, expected_sha256: str, *args, **kwargs):
 
 
 def _prepare_attested_request(
-    ex5_path: str | Path, *, profile: TesterExecutionProfile, period: str,
-    from_date: date, to_date: date, pre: TickDatasetSnapshot | None,
+    ex5_path: str | Path,
+    *,
+    profile: TesterExecutionProfile,
+    period: str,
+    from_date: date,
+    to_date: date,
+    pre: TickDatasetSnapshot | None,
     effective_probe: Callable[[], EffectiveTesterConfiguration] | None,
     effective_inputs_probe: Callable[[], EffectiveRunInputs] | None,
-    reservation_identity: ReservationIdentity, decisive: bool,
+    reservation_identity: ReservationIdentity,
+    decisive: bool,
     inputs: object,
 ) -> tuple[str, str]:
     if decisive:
@@ -320,15 +336,21 @@ def _prepare_attested_request(
     if not isinstance(inputs, Mapping):
         raise BacktestError("effective tester parameters are unavailable")
     parameters_json = json.dumps(
-        dict(inputs), sort_keys=True, separators=(",", ":"), allow_nan=False,
+        dict(inputs),
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
     )
     expected = replace(
         reservation_identity,
         code_sha256=hash_report(str(ex5_path)),
         requested_profile_sha256=profile.canonical_sha256(),
-        terminal_id=profile.terminal_id, terminal_build=profile.terminal_build,
-        dataset_sha256=profile.dataset_sha256, model=profile.model,
-        requested_period=period, requested_parameters_json=parameters_json,
+        terminal_id=profile.terminal_id,
+        terminal_build=profile.terminal_build,
+        dataset_sha256=profile.dataset_sha256,
+        model=profile.model,
+        requested_period=period,
+        requested_parameters_json=parameters_json,
         requested_window_from_utc=f"{from_date.isoformat()}T00:00:00Z",
         requested_window_to_utc=f"{to_date.isoformat()}T00:00:00Z",
     )
@@ -351,6 +373,7 @@ def execute_attested_backtest(
     effective_probe: Callable[[], EffectiveTesterConfiguration] | None = None,
     effective_inputs_probe: Callable[[], EffectiveRunInputs] | None = None,
     tester_runner: Callable[..., Path] | None = None,
+    owned_evidence_probe: Callable[[], tuple[object, object, str]] | None = None,
     decisive: bool = True,
     _pre_run_snapshot: TickDatasetSnapshot | None = None,
     **kwargs: object,
@@ -365,10 +388,17 @@ def execute_attested_backtest(
     inputs = kwargs.get("inputs", {})
     pre = _pre_run_snapshot or dataset_probe("pre")
     pre_run_sha256, requested_parameters_json = _prepare_attested_request(
-        ex5_path, profile=profile, period=period, from_date=from_date, to_date=to_date,
-        pre=pre, effective_probe=effective_probe,
+        ex5_path,
+        profile=profile,
+        period=period,
+        from_date=from_date,
+        to_date=to_date,
+        pre=pre,
+        effective_probe=effective_probe,
         effective_inputs_probe=effective_inputs_probe,
-        reservation_identity=reservation_identity, decisive=decisive, inputs=inputs,
+        reservation_identity=reservation_identity,
+        decisive=decisive,
+        inputs=inputs,
     )
     assert effective_probe is not None and effective_inputs_probe is not None
     requested_window_from_utc = f"{from_date.isoformat()}T00:00:00Z"
@@ -380,7 +410,9 @@ def execute_attested_backtest(
             assert_write_destination_approved(execution_ex5, approved)
         shutil.copyfile(ex5_path, execution_ex5)
         report = _run_locked_ex5(
-            run, execution_ex5, reservation_identity.code_sha256,
+            run,
+            execution_ex5,
+            reservation_identity.code_sha256,
             approved,
             execution_ex5,
             symbol=profile.symbol,
@@ -394,10 +426,10 @@ def execute_attested_backtest(
             model=profile.model,
             **kwargs,
         )
-    # The boundary itself must be present before spending the run, but its
-    # observation is intentionally sampled only after MT5 has completed and
-    # the report exists.  Sampling before launch merely echoes requested state
-    # and cannot detect a terminal substitution made during execution.
+        # The boundary itself must be present before spending the run, but its
+        # observation is intentionally sampled only after MT5 has completed and
+        # the report exists.  Sampling before launch merely echoes requested state
+        # and cannot detect a terminal substitution made during execution.
         effective = effective_probe()
         if effective is None:
             raise BacktestError("effective tester configuration attestation is unavailable")
@@ -428,8 +460,29 @@ def execute_attested_backtest(
         report_sha256 = hash_report(str(report))
         consumed_sha256 = (
             tick_dataset_sha256(canonical_tick_dataset_json(consumed))
-            if consumed is not None else None
+            if consumed is not None
+            else None
         )
+        owned_fields: dict[str, str] = {}
+        if owned_evidence_probe is not None:
+            origin, artifacts, composite = owned_evidence_probe()
+            from rtb.owned_process import (
+                PostRunArtifactEvidence,
+                SpawnOriginIdentity,
+                owned_artifact_composite_sha256,
+            )
+
+            if (
+                not isinstance(origin, SpawnOriginIdentity)
+                or not isinstance(artifacts, PostRunArtifactEvidence)
+                or owned_artifact_composite_sha256(origin, artifacts) != composite
+            ):
+                raise BacktestError("owned process evidence is absent or substituted")
+            owned_fields = {
+                "spawn_origin_json": origin.canonical_json(),
+                "artifact_evidence_json": artifacts.canonical_json(),
+                "owned_composite_sha256": composite,
+            }
         post_run_evidence = PostRunEvidence(
             reservation_sha256=reservation_identity.canonical_sha256(),
             causal_authority_sha256=reservation_identity.causal_authority_sha256,
@@ -442,6 +495,7 @@ def execute_attested_backtest(
             actual_window_from_utc=observed_inputs.window_from_utc,
             actual_window_to_utc=observed_inputs.window_to_utc,
             report_sha256=report_sha256,
+            **owned_fields,
         )
         receipt = TesterExecutionReceipt.create(
             requested_profile=profile,
@@ -477,12 +531,15 @@ def execute_attested_diagnostic_backtest(
     ex5_path: str | Path,
     *,
     log_probe: Callable[[], bytes],
-    frame_verifier: Callable[[tuple[str, ...]], TickStreamEvidence],
+    frame_verifier: Callable[[tuple[str, ...]], TickStreamEvidence] | None = None,
     tester_runner: Callable[..., Path] | None = None,
+    independent_observer: object | None = None,
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Capture and bind the exact log append produced by one tester runner call."""
     runner = tester_runner or run_backtest
+    if independent_observer is not None:
+        independent_observer.begin()
     captured: list[tuple[bytes, bytes]] = []
 
     def attributed_runner(*run_args: object, **run_kwargs: object) -> Path:
@@ -492,46 +549,73 @@ def execute_attested_diagnostic_backtest(
         captured.append((before, after))
         return report
 
+    if independent_observer is not None:
+        kwargs["effective_probe"] = independent_observer.effective_configuration
+        kwargs["effective_inputs_probe"] = independent_observer.effective_inputs
     result = execute_attested_backtest(
-        approved, ex5_path, tester_runner=attributed_runner, decisive=False, **kwargs,
+        approved,
+        ex5_path,
+        tester_runner=attributed_runner,
+        decisive=False,
+        **kwargs,
     )
     if len(captured) != 1:
         raise BacktestError("diagnostic runner attribution is not singular")
     before, after = captured[0]
     if not after.startswith(before):
         raise BacktestError("diagnostic log was rewritten during tester execution")
-    diagnostic_log = after[len(before):]
+    diagnostic_log = after[len(before) :]
     try:
         lines = diagnostic_log.decode("utf-8").splitlines()
     except UnicodeError as exc:
         raise BacktestError("diagnostic log append is not UTF-8") from exc
     frames = tuple(line for line in lines if line.startswith("RTB_ATTEST|"))
-    evidence = frame_verifier(frames)
+    if independent_observer is not None:
+        observed_frames = independent_observer.frames()
+        if frames != observed_frames:
+            raise BacktestError("observer frames differ from attributed same-spawn append")
+        evidence, _observations = independent_observer.verify()
+    else:
+        if frame_verifier is None:
+            raise BacktestError("diagnostic frame verifier is unavailable")
+        evidence = frame_verifier(frames)
     frame_bytes = b"\n".join(frame.encode("utf-8") for frame in frames)
     observed = result.receipt.post_run_evidence
     if observed is None:
         raise BacktestError("diagnostic receipt lacks post-run evidence")
     enriched = replace(
-        observed, delivered_stream_count=evidence.count,
+        observed,
+        delivered_stream_count=evidence.count,
         delivered_stream_sha256=evidence.digest,
         frame_sha256=hashlib.sha256(frame_bytes).hexdigest(),
     )
-    receipt = replace(result.receipt, schema_version=5, post_run_evidence=enriched)
+    receipt = replace(
+        result.receipt,
+        schema_version=6 if enriched.owned_composite_sha256 else 5,
+        post_run_evidence=enriched,
+    )
     receipt.require_decisive()
     return AttestedBacktestResult(result.report_path, receipt, frames, diagnostic_log)
 
 
 def run_attested_backtest(
-    approved: ApprovedTarget, ex5_path: str | Path, *, profile: TesterExecutionProfile,
-    period: str, from_date: date, to_date: date,
+    approved: ApprovedTarget,
+    ex5_path: str | Path,
+    *,
+    profile: TesterExecutionProfile,
+    period: str,
+    from_date: date,
+    to_date: date,
     dataset_probe: Callable[[str], TickDatasetSnapshot | None],
     effective_probe: Callable[[], EffectiveTesterConfiguration] | None = None,
     effective_inputs_probe: Callable[[], EffectiveRunInputs] | None = None,
     attempt_repository: ProfessionalAttemptRepository | None = None,
-    candidate_db_id: int | None = None, stage: str | None = None,
+    candidate_db_id: int | None = None,
+    stage: str | None = None,
     ordinal: int | None = None,
     reservation_identity: ReservationIdentity | None = None,
-    tester_runner: Callable[..., Path] | None = None, decisive: bool = True,
+    tester_runner: Callable[..., Path] | None = None,
+    decisive: bool = True,
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Own one attempt lifecycle around the ledger-free execution primitive."""
@@ -547,60 +631,89 @@ def run_attested_backtest(
     if effective_inputs_probe is None or not callable(effective_inputs_probe):
         raise BacktestError("effective tester input attestation is unavailable")
     if (
-        attempt_repository is None or candidate_db_id is None or not stage
-        or ordinal is None or reservation_identity is None
+        attempt_repository is None
+        or candidate_db_id is None
+        or not stage
+        or ordinal is None
+        or reservation_identity is None
     ):
         raise BacktestError("professional attempt reservation is unavailable")
     if not attempt_repository.has_authority():
         raise BacktestError("professional PASS evidence authority is unavailable")
     _prepare_attested_request(
-        ex5_path, profile=profile, period=period, from_date=from_date, to_date=to_date,
-        pre=pre, effective_probe=effective_probe,
+        ex5_path,
+        profile=profile,
+        period=period,
+        from_date=from_date,
+        to_date=to_date,
+        pre=pre,
+        effective_probe=effective_probe,
         effective_inputs_probe=effective_inputs_probe,
-        reservation_identity=reservation_identity, decisive=decisive,
+        reservation_identity=reservation_identity,
+        decisive=decisive,
         inputs=kwargs.get("inputs", {}),
     )
     attempt = attempt_repository.reserve_durable(
-        candidate_id=candidate_db_id, stage=stage, ordinal=ordinal,
-        identity=reservation_identity, dispatched_at_utc=_utc_now(),
+        candidate_id=candidate_db_id,
+        stage=stage,
+        ordinal=ordinal,
+        identity=reservation_identity,
+        dispatched_at_utc=_utc_now(),
     )
     if attempt.identity_json != reservation_identity.canonical_json():
         raise BacktestError("professional attempt is not an exact dispatched reservation")
     claim = secrets.token_hex(32)
     try:
         attempt_repository.claim_execution_durable(
-            attempt.attempt_id, claim_token=claim, claimed_at_utc=_utc_now(),
+            attempt.attempt_id,
+            claim_token=claim,
+            claimed_at_utc=_utc_now(),
         )
     except ValueError as exc:
         raise BacktestError("professional execution claim is already owned") from exc
     try:
         result = execute_attested_backtest(
-            approved, ex5_path, profile=profile, period=period,
-            from_date=from_date, to_date=to_date, dataset_probe=dataset_probe,
-            reservation_identity=reservation_identity, effective_probe=effective_probe,
-            effective_inputs_probe=effective_inputs_probe, tester_runner=tester_runner,
-            decisive=decisive, _pre_run_snapshot=pre, **kwargs,
+            approved,
+            ex5_path,
+            profile=profile,
+            period=period,
+            from_date=from_date,
+            to_date=to_date,
+            dataset_probe=dataset_probe,
+            reservation_identity=reservation_identity,
+            effective_probe=effective_probe,
+            effective_inputs_probe=effective_inputs_probe,
+            tester_runner=tester_runner,
+            decisive=decisive,
+            _pre_run_snapshot=pre,
+            **kwargs,
         )
         attempt_repository.commit(
             attempt.attempt_id,
-            outcome_json=json.dumps(
-                {"status": "completed"}, sort_keys=True, separators=(",", ":")
-            ),
+            outcome_json=json.dumps({"status": "completed"}, sort_keys=True, separators=(",", ":")),
             verdict="PASS" if decisive else "INCONCLUSIVE",
             receipt=result.receipt if decisive else None,
-            committed_at_utc=_utc_now(), execution_claim_token=claim,
+            committed_at_utc=_utc_now(),
+            execution_claim_token=claim,
         )
         return result
     except Exception as exc:
         outcome = json.dumps(
-            {"error": {"message": str(exc), "type": type(exc).__name__},
-             "status": "execution_failed"},
-            sort_keys=True, separators=(",", ":"),
+            {
+                "error": {"message": str(exc), "type": type(exc).__name__},
+                "status": "execution_failed",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
         )
         try:
             attempt_repository.commit(
-                attempt.attempt_id, outcome_json=outcome, verdict="INCONCLUSIVE",
-                receipt=None, committed_at_utc=_utc_now(), execution_claim_token=claim,
+                attempt.attempt_id,
+                outcome_json=outcome,
+                verdict="INCONCLUSIVE",
+                receipt=None,
+                committed_at_utc=_utc_now(),
+                execution_claim_token=claim,
             )
         except Exception as commit_exc:
             exc.add_note(f"attempt failure could not be committed: {commit_exc}")
@@ -932,8 +1045,7 @@ def run_backtest(
             # Exception` — a `TypeError` (e.g. the `approved` contract check
             # above) must still propagate unwrapped.
             raise BacktestError(
-                f"backtest config for {ex5_path!r} on {symbol!r} could not be "
-                f"built: {exc}"
+                f"backtest config for {ex5_path!r} on {symbol!r} could not be built: {exc}"
             ) from exc
         except OSError as exc:
             # R2-F1: `profile_set_path.parent.mkdir()`/

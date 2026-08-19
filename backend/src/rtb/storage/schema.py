@@ -3421,6 +3421,82 @@ _MIGRATION_039_CAUSAL_AUTHORITY = """
 CREATE TABLE candidate_causal_authorities (candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id), campaign_id INTEGER NOT NULL REFERENCES campaigns(id), candidate_key TEXT NOT NULL, design_sha256 TEXT NOT NULL CHECK(length(design_sha256)=64), code_sha256 TEXT NOT NULL CHECK(length(code_sha256)=64), campaign_profile_sha256 TEXT NOT NULL CHECK(length(campaign_profile_sha256)=64), runtime_profile_sha256 TEXT NOT NULL CHECK(length(runtime_profile_sha256)=64), server_timezone TEXT NOT NULL, manifest_json TEXT NOT NULL, authority_sha256 TEXT UNIQUE NOT NULL CHECK(length(authority_sha256)=64), recorded_at_utc TEXT NOT NULL) STRICT;
 CREATE TRIGGER candidate_causal_authorities_no_update BEFORE UPDATE ON candidate_causal_authorities BEGIN SELECT RAISE(ABORT,'causal authority is write-once'); END; CREATE TRIGGER candidate_causal_authorities_no_delete BEFORE DELETE ON candidate_causal_authorities BEGIN SELECT RAISE(ABORT,'causal authority is write-once'); END; CREATE TRIGGER candidate_causal_authorities_no_reinsert BEFORE INSERT ON candidate_causal_authorities WHEN EXISTS(SELECT 1 FROM candidate_causal_authorities WHERE (NEW.candidate_id>0 AND candidate_id=NEW.candidate_id) OR authority_sha256=NEW.authority_sha256) BEGIN SELECT RAISE(ABORT,'causal authority is write-once'); END;
 """  # noqa: E501
+_MIGRATION_040_TRUE_WALK_FORWARD_CHECKPOINTS = """
+CREATE TABLE true_walk_forward_checkpoints (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    kind TEXT NOT NULL CHECK(kind IN ('PLAN','CLAIM','RECOVERY','TRIAL','SELECTION','VALIDATION')),
+    fold_index INTEGER NOT NULL CHECK(fold_index >= -1),
+    ordinal INTEGER NOT NULL CHECK(ordinal >= 0),
+    payload_json TEXT NOT NULL,
+    payload_sha256 TEXT NOT NULL UNIQUE CHECK(length(payload_sha256)=64),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE(candidate_id,kind,fold_index,ordinal)
+) STRICT;
+CREATE TRIGGER true_walk_forward_checkpoints_no_update BEFORE UPDATE ON true_walk_forward_checkpoints BEGIN SELECT RAISE(ABORT,'true walk-forward checkpoints are write-once'); END;
+CREATE TRIGGER true_walk_forward_checkpoints_no_delete BEFORE DELETE ON true_walk_forward_checkpoints BEGIN SELECT RAISE(ABORT,'true walk-forward checkpoints are write-once'); END;
+CREATE TRIGGER true_walk_forward_checkpoints_no_reinsert BEFORE INSERT ON true_walk_forward_checkpoints WHEN (NEW.id>0 AND EXISTS(SELECT 1 FROM true_walk_forward_checkpoints WHERE id=NEW.id)) OR EXISTS(SELECT 1 FROM true_walk_forward_checkpoints WHERE candidate_id=NEW.candidate_id AND kind=NEW.kind AND fold_index=NEW.fold_index AND ordinal=NEW.ordinal) OR EXISTS(SELECT 1 FROM true_walk_forward_checkpoints WHERE payload_sha256=NEW.payload_sha256) BEGIN SELECT RAISE(ABORT,'true walk-forward checkpoint identity is write-once'); END;
+CREATE TRIGGER true_walk_forward_plan_pinned_per_campaign BEFORE INSERT ON true_walk_forward_checkpoints WHEN NEW.kind='PLAN' AND EXISTS(SELECT 1 FROM true_walk_forward_checkpoints AS prior JOIN candidates AS old_candidate ON old_candidate.id=prior.candidate_id JOIN candidates AS new_candidate ON new_candidate.id=NEW.candidate_id WHERE prior.kind='PLAN' AND old_candidate.campaign_id=new_candidate.campaign_id AND json_extract(prior.payload_json,'$.config')<>json_extract(NEW.payload_json,'$.config')) BEGIN SELECT RAISE(ABORT,'true walk-forward plan is pinned per campaign'); END;
+"""  # noqa: E501
+_MIGRATION_041_GENERATION_ATTEMPT_AUTHORITY = """
+CREATE TABLE generation_attempts (attempt_id TEXT PRIMARY KEY CHECK(length(attempt_id)=64), design_id TEXT NOT NULL REFERENCES strategy_designs(design_id), candidate_key TEXT NOT NULL, ordinal INTEGER NOT NULL CHECK(ordinal>0), generation_input_sha256 TEXT NOT NULL CHECK(length(generation_input_sha256)=64), state TEXT NOT NULL CHECK(state IN ('ALLOCATED','SEEDED','SUCCEEDED','FAILED','ABORTED')), recorded_at_utc TEXT NOT NULL, terminal_at_utc TEXT, UNIQUE(design_id,ordinal), UNIQUE(candidate_key,ordinal)) STRICT;
+CREATE TABLE generation_seeds (attempt_id TEXT PRIMARY KEY REFERENCES generation_attempts(attempt_id), source_text TEXT NOT NULL, source_sha256 TEXT NOT NULL CHECK(length(source_sha256)=64), plan_json TEXT NOT NULL, plan_sha256 TEXT NOT NULL CHECK(length(plan_sha256)=64), seed_sha256 TEXT UNIQUE NOT NULL CHECK(length(seed_sha256)=64), recorded_at_utc TEXT NOT NULL) STRICT;
+CREATE TABLE generation_code_authorities (attempt_id TEXT PRIMARY KEY REFERENCES generation_attempts(attempt_id), seed_sha256 TEXT UNIQUE NOT NULL CHECK(length(seed_sha256)=64), ex5_sha256 TEXT UNIQUE NOT NULL CHECK(length(ex5_sha256)=64), recorded_at_utc TEXT NOT NULL) STRICT;
+CREATE TABLE successful_generations (candidate_key TEXT PRIMARY KEY, attempt_id TEXT UNIQUE NOT NULL REFERENCES generation_attempts(attempt_id), recorded_at_utc TEXT NOT NULL) STRICT;
+CREATE TRIGGER generation_attempts_no_delete BEFORE DELETE ON generation_attempts BEGIN SELECT RAISE(ABORT,'generation attempts are append-only'); END;
+CREATE TRIGGER generation_attempts_transition_only BEFORE UPDATE ON generation_attempts WHEN NOT (OLD.state IN ('ALLOCATED','SEEDED') AND NEW.state IN ('SEEDED','SUCCEEDED','FAILED','ABORTED') AND OLD.attempt_id=NEW.attempt_id AND OLD.design_id=NEW.design_id AND OLD.candidate_key=NEW.candidate_key AND OLD.ordinal=NEW.ordinal AND OLD.generation_input_sha256=NEW.generation_input_sha256 AND OLD.recorded_at_utc=NEW.recorded_at_utc AND ((NEW.state='SEEDED' AND NEW.terminal_at_utc IS NULL) OR (NEW.state!='SEEDED' AND NEW.terminal_at_utc IS NOT NULL))) BEGIN SELECT RAISE(ABORT,'generation attempt transition is invalid'); END;
+CREATE TRIGGER generation_seeds_no_update BEFORE UPDATE ON generation_seeds BEGIN SELECT RAISE(ABORT,'generation seed is write-once'); END; CREATE TRIGGER generation_seeds_no_delete BEFORE DELETE ON generation_seeds BEGIN SELECT RAISE(ABORT,'generation seed is write-once'); END;
+CREATE TRIGGER generation_code_authorities_no_update BEFORE UPDATE ON generation_code_authorities BEGIN SELECT RAISE(ABORT,'generation code authority is write-once'); END; CREATE TRIGGER generation_code_authorities_no_delete BEFORE DELETE ON generation_code_authorities BEGIN SELECT RAISE(ABORT,'generation code authority is write-once'); END;
+CREATE TRIGGER successful_generations_no_update BEFORE UPDATE ON successful_generations BEGIN SELECT RAISE(ABORT,'successful generation selection is write-once'); END; CREATE TRIGGER successful_generations_no_delete BEFORE DELETE ON successful_generations BEGIN SELECT RAISE(ABORT,'successful generation selection is write-once'); END;
+"""  # noqa: E501
+
+_MIGRATION_042_FINAL_OOS_AUTHORITY = """
+CREATE TABLE final_oos_owners (
+    campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    root_attempt_id TEXT UNIQUE NOT NULL REFERENCES professional_stage_attempts(attempt_id),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER final_oos_owners_no_update BEFORE UPDATE ON final_oos_owners
+BEGIN SELECT RAISE(ABORT,'final OOS ownership is append-only'); END;
+CREATE TRIGGER final_oos_owners_no_delete BEFORE DELETE ON final_oos_owners
+BEGIN SELECT RAISE(ABORT,'final OOS ownership is append-only'); END;
+
+CREATE TABLE final_oos_recoveries (
+    attempt_id TEXT PRIMARY KEY REFERENCES professional_stage_attempts(attempt_id),
+    kind TEXT NOT NULL CHECK(kind IN ('SEALED','ABANDONED')),
+    payload_json TEXT NOT NULL,
+    payload_sha256 TEXT UNIQUE NOT NULL CHECK(length(payload_sha256)=64),
+    authority_sha256 TEXT UNIQUE NOT NULL CHECK(length(authority_sha256)=64),
+    replacement_attempt_id TEXT UNIQUE,
+    recorded_at_utc TEXT NOT NULL,
+    CHECK((kind='SEALED' AND replacement_attempt_id IS NULL) OR
+          (kind='ABANDONED' AND replacement_attempt_id IS NOT NULL))
+) STRICT;
+CREATE TRIGGER final_oos_recoveries_no_update BEFORE UPDATE ON final_oos_recoveries
+BEGIN SELECT RAISE(ABORT,'final OOS recovery is append-only'); END;
+CREATE TRIGGER final_oos_recoveries_no_delete BEFORE DELETE ON final_oos_recoveries
+BEGIN SELECT RAISE(ABORT,'final OOS recovery is append-only'); END;
+
+CREATE TABLE final_oos_bindings (
+    campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
+    candidate_id INTEGER UNIQUE NOT NULL REFERENCES candidates(id),
+    attempt_id TEXT UNIQUE NOT NULL REFERENCES professional_stage_attempts(attempt_id),
+    receipt_sha256 TEXT UNIQUE NOT NULL CHECK(length(receipt_sha256)=64),
+    report_sha256 TEXT NOT NULL CHECK(length(report_sha256)=64),
+    outcome_sha256 TEXT NOT NULL CHECK(length(outcome_sha256)=64),
+    backtest_id INTEGER UNIQUE NOT NULL REFERENCES backtests(id),
+    run_hash TEXT UNIQUE NOT NULL CHECK(length(run_hash)=64),
+    oos_result_id INTEGER UNIQUE NOT NULL REFERENCES oos_results(id),
+    metrics_sha256 TEXT NOT NULL CHECK(length(metrics_sha256)=64),
+    authority_sha256 TEXT UNIQUE NOT NULL CHECK(length(authority_sha256)=64),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER final_oos_bindings_no_update BEFORE UPDATE ON final_oos_bindings
+BEGIN SELECT RAISE(ABORT,'final OOS binding is append-only'); END;
+CREATE TRIGGER final_oos_bindings_no_delete BEFORE DELETE ON final_oos_bindings
+BEGIN SELECT RAISE(ABORT,'final OOS binding is append-only'); END;
+"""  # noqa: E501
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3461,6 +3537,9 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (37, _MIGRATION_037_PROFILE_CAPTURE),
     (38, _MIGRATION_038_PROFESSIONAL_ATTEMPTS),
     (39, _MIGRATION_039_CAUSAL_AUTHORITY),
+    (40, _MIGRATION_040_TRUE_WALK_FORWARD_CHECKPOINTS),
+    (41, _MIGRATION_041_GENERATION_ATTEMPT_AUTHORITY),
+    (42, _MIGRATION_042_FINAL_OOS_AUTHORITY),
 )
 
 

@@ -144,6 +144,7 @@ def record_oos_result(
     metrics_json: str,
     now_utc: str,
     reason: str = "",
+    limits_already_checked: bool = False,
 ) -> tuple[Candidate, OOSResult]:
     """Record the ONE locked-OOS evaluation `campaign` will ever have,
     for `candidate` (which MUST be `OPTIMIZED`), and advance its state
@@ -166,7 +167,13 @@ def record_oos_result(
             "the locked out-of-sample window may be evaluated at most once per campaign"
         )
 
-    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+    if limits_already_checked:
+        if not conn.in_transaction:
+            raise RuntimeError(
+                "prechecked OOS limits are valid only inside an owning transaction"
+            )
+    else:
+        enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
 
     current = CandidateState(candidate.state)
     if current is not CandidateState.OPTIMIZED:

@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -21,6 +22,12 @@ from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
     run_attested_diagnostic,
+)
+from rtb.owned_process import (
+    OwnedProcessMetadata,
+    owned_artifact_composite_sha256,
+    seal_post_run_artifacts,
+    snapshot_spawn_origin,
 )
 from rtb.storage.campaigns import (
     CandidateCausalAuthority,
@@ -65,27 +72,35 @@ def _database():
         "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
         "state,created_at_utc) VALUES (1,'c-1','{}','{\"max_candidates\":10}',"
         "'2024-01-01','2024-02-01',"
-        "'2024-02-01','2024-03-01','2024-03-01','2024-04-01','ACTIVE','now')")
+        "'2024-02-01','2024-03-01','2024-03-01','2024-04-01','ACTIVE','now')"
+    )
     conn.execute(
         "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
         "optimization_passes,parameter_count,complexity_score,created_at_utc) "
-        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')")
+        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')"
+    )
     return conn
 
 
 def _causal_authority() -> CandidateCausalAuthority:
     return CandidateCausalAuthority(
-        campaign_id=1, candidate_id=1, candidate_key="cand-1",
-        design_sha256="c" * 64, code_sha256="b" * 64,
+        campaign_id=1,
+        candidate_id=1,
+        candidate_key="cand-1",
+        design_sha256="c" * 64,
+        code_sha256="b" * 64,
         campaign_profile_sha256="d" * 64,
         runtime_profile_sha256=_DEFAULT_RESERVATION.requested_profile_sha256,
-        server_timezone="UTC", manifest=(("trend", "H4", 1),),
+        server_timezone="UTC",
+        manifest=(("trend", "H4", 1),),
         recorded_at_utc="2026-08-14T00:00:00Z",
     )
 
 
 def _run_diagnostic(
-    conn, spawn, reservation_changes: dict[str, object] | None = None,
+    conn,
+    spawn,
+    reservation_changes: dict[str, object] | None = None,
     authority: CandidateCausalAuthority | None = None,
 ):
     authority = authority or _causal_authority()
@@ -97,8 +112,12 @@ def _run_diagnostic(
     return run_attested_diagnostic(
         attempts=ProfessionalAttemptRepository(conn, key),
         coordinator=ProfessionalEvidenceCoordinator(CausalityEvidenceRepository(conn, key), key),
-        candidate_db_id=1, campaign_key="c-1", authority=authority,
-        reservation=reservation, ordinal=1, spawn=spawn,
+        candidate_db_id=1,
+        campaign_key="c-1",
+        authority=authority,
+        reservation=reservation,
+        ordinal=1,
+        spawn=spawn,
         dispatched_at_utc="2026-08-14T00:00:00Z",
         claimed_at_utc="2026-08-14T00:00:01Z",
         committed_at_utc="2026-08-14T00:00:03Z",
@@ -107,28 +126,124 @@ def _run_diagnostic(
 
 
 def _execution(
-    _attempt_id: str, reservation: ReservationIdentity, *, schema_version: int = 5,
+    _attempt_id: str,
+    reservation: ReservationIdentity,
+    *,
+    schema_version: int = 5,
 ) -> DiagnosticExecution:
     post = dataclasses.replace(
         _DEFAULT_POST_RUN_EVIDENCE,
         reservation_sha256=reservation.canonical_sha256(),
         causal_authority_sha256=reservation.causal_authority_sha256,
     )
+    if schema_version == 6:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            journal, report = root / "journal.log", root / "report.htm"
+            journal.write_bytes(b"before")
+            report.write_bytes(b"report")
+            origin = snapshot_spawn_origin(
+                owner_name="Global\\attempt",
+                metadata=OwnedProcessMetadata(
+                    7,
+                    "2026-08-14T00:00:01Z",
+                    "terminal64.exe",
+                    "terminal64.exe /portable",
+                ),
+                terminal_data_dir=root,
+                lease_sha256="7" * 64,
+                journal_path=journal,
+                report_path=report,
+            )
+            journal.write_bytes(b"before\nsealed")
+            artifacts = seal_post_run_artifacts(
+                origin,
+                owner_name="Global\\attempt",
+                journal_path=journal,
+                report_path=report,
+            )
+        post = dataclasses.replace(
+            post,
+            spawn_origin_json=origin.canonical_json(),
+            artifact_evidence_json=artifacts.canonical_json(),
+            owned_composite_sha256=owned_artifact_composite_sha256(origin, artifacts),
+        )
     receipt = dataclasses.replace(
         _receipt(reservation_identity=reservation, post_run_evidence=post),
         schema_version=schema_version,
     )
     metadata = StrategyCausalityMetadata(
-            1, 2, (CausalObservation(
-                "trend", "H4", "2025-01-02T16:00:00Z", "2025-01-02T20:00:00Z",
-                "2025-01-02T20:00:00Z", "2025-01-02T20:00:00Z", 2,
-            ),),)
-    bundle = json.dumps({"schema": "rtb.attested-diagnostic/v1",
-        "attempt_id": _attempt_id, "reservation_sha256": reservation.canonical_sha256(),
-        "receipt_sha256": receipt.canonical_sha256(),
-        "metadata": json.loads(metadata.canonical_json())},
-        sort_keys=True, separators=(",", ":")).encode()
+        1,
+        2,
+        (
+            CausalObservation(
+                "trend",
+                "H4",
+                "2025-01-02T16:00:00Z",
+                "2025-01-02T20:00:00Z",
+                "2025-01-02T20:00:00Z",
+                "2025-01-02T20:00:00Z",
+                2,
+            ),
+        ),
+    )
+    bundle = json.dumps(
+        {
+            "schema": "rtb.attested-diagnostic/v1",
+            "attempt_id": _attempt_id,
+            "reservation_sha256": reservation.canonical_sha256(),
+            "receipt_sha256": receipt.canonical_sha256(),
+            "metadata": json.loads(metadata.canonical_json()),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
     return DiagnosticExecution(receipt, bundle)
+
+
+def test_v6_receipt_rehashes_generation_and_owned_artifact_composite(tmp_path) -> None:
+    journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
+    journal.write_bytes(b"before")
+    report.write_bytes(b"report")
+    origin = snapshot_spawn_origin(
+        owner_name="Global\\attempt",
+        metadata=OwnedProcessMetadata(
+            7, "2026-08-14T00:00:01Z", "terminal64.exe", "terminal64.exe /portable"
+        ),
+        terminal_data_dir=tmp_path,
+        lease_sha256="7" * 64,
+        journal_path=journal,
+        report_path=report,
+    )
+    journal.write_bytes(b"before\nsealed")
+    artifacts = seal_post_run_artifacts(
+        origin,
+        owner_name="Global\\attempt",
+        journal_path=journal,
+        report_path=report,
+    )
+    reservation = dataclasses.replace(
+        _DEFAULT_RESERVATION,
+        generation_attempt_id="8" * 64,
+        generation_seed_sha256="9" * 64,
+        attestation_plan_sha256="a" * 64,
+    )
+    post = dataclasses.replace(
+        _DEFAULT_POST_RUN_EVIDENCE,
+        reservation_sha256=reservation.canonical_sha256(),
+        spawn_origin_json=origin.canonical_json(),
+        artifact_evidence_json=artifacts.canonical_json(),
+        owned_composite_sha256=owned_artifact_composite_sha256(origin, artifacts),
+    )
+    receipt = dataclasses.replace(
+        _receipt(reservation_identity=reservation, post_run_evidence=post),
+        schema_version=6,
+    )
+    receipt.require_decisive()
+    with pytest.raises(InconclusiveTesterReceiptError, match="composite"):
+        dataclasses.replace(
+            receipt, post_run_evidence=dataclasses.replace(post, owned_composite_sha256="b" * 64)
+        ).require_decisive()
 
 
 def test_one_claim_one_spawn_binds_complete_v2_chain_and_exact_replay() -> None:
@@ -143,16 +258,23 @@ def test_one_claim_one_spawn_binds_complete_v2_chain_and_exact_replay() -> None:
     envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
     identity = envelope.identity
     assert len(calls) == 1
-    assert all((identity.attempt_id, identity.reservation_sha256,
-                identity.receipt_sha256, identity.attempt_outcome_sha256,
-                identity.report_sha256, identity.diagnostic_run_sha256,
-                identity.causal_authority_sha256))
+    assert all(
+        (
+            identity.attempt_id,
+            identity.reservation_sha256,
+            identity.receipt_sha256,
+            identity.attempt_outcome_sha256,
+            identity.report_sha256,
+            identity.diagnostic_run_sha256,
+            identity.causal_authority_sha256,
+        )
+    )
     replay = _run_diagnostic(conn, lambda *_: pytest.fail("replay spawned tester"))
     assert replay == saved
 
 
-@pytest.mark.parametrize("schema_version", [4, 5])
-def test_shared_oos_precondition_requires_complete_v5_produced_chain(
+@pytest.mark.parametrize("schema_version", [4, 5, 6])
+def test_shared_oos_precondition_requires_complete_v6_produced_chain(
     schema_version: int,
 ) -> None:
     conn = _database()
@@ -182,7 +304,8 @@ def test_shared_oos_precondition_requires_complete_v5_produced_chain(
     projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
     conn.execute(
         "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
-        "VALUES (1,?,'now')", (profile_id,),
+        "VALUES (1,?,'now')",
+        (profile_id,),
     )
     authority = dataclasses.replace(
         _causal_authority(),
@@ -190,42 +313,73 @@ def test_shared_oos_precondition_requires_complete_v5_produced_chain(
         runtime_profile_sha256=projection.runtime_profile_sha256,
     )
     saved = _run_diagnostic(
-        conn, lambda attempt, reservation: _execution(
-            attempt, reservation, schema_version=schema_version,
+        conn,
+        lambda attempt, reservation: _execution(
+            attempt,
+            reservation,
+            schema_version=schema_version,
         ),
-        {"campaign_profile_sha256": projection.campaign_profile_sha256,
-         "requested_profile_sha256": projection.runtime_profile_sha256},
+        {
+            "campaign_profile_sha256": projection.campaign_profile_sha256,
+            "requested_profile_sha256": projection.runtime_profile_sha256,
+            **(
+                {
+                    "generation_attempt_id": "8" * 64,
+                    "generation_seed_sha256": "9" * 64,
+                    "attestation_plan_sha256": "a" * 64,
+                }
+                if schema_version == 6
+                else {}
+            ),
+        },
         authority,
     )
     envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
     key = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
-    if schema_version == 4:
+    if schema_version < 6:
         with pytest.raises(CausalityPreconditionError, match="authenticated diagnostic"):
             require_oos_causality_precondition(
-                conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
-                expected_identity=envelope.identity, expected_manifest=envelope.manifest,
-                expected_code_sha256=authority.code_sha256, authority=key,
+                conn,
+                campaign_id=1,
+                candidate_id=1,
+                candidate_key="cand-1",
+                expected_identity=envelope.identity,
+                expected_manifest=envelope.manifest,
+                expected_code_sha256=authority.code_sha256,
+                authority=key,
             )
         return
     require_oos_causality_precondition(
-        conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
-        expected_identity=envelope.identity, expected_manifest=envelope.manifest,
-        expected_code_sha256=authority.code_sha256, authority=key,
+        conn,
+        campaign_id=1,
+        candidate_id=1,
+        candidate_key="cand-1",
+        expected_identity=envelope.identity,
+        expected_manifest=envelope.manifest,
+        expected_code_sha256=authority.code_sha256,
+        authority=key,
     )
     with pytest.raises(CausalityPreconditionError, match="manifest"):
         require_oos_causality_precondition(
-            conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
+            conn,
+            campaign_id=1,
+            candidate_id=1,
+            candidate_key="cand-1",
             expected_identity=envelope.identity,
-            expected_manifest=(CausalDependency("trend", "H4", 2),), authority=key,
+            expected_manifest=(CausalDependency("trend", "H4", 2),),
+            authority=key,
         )
     original_json, original_sha256 = conn.execute(
         "SELECT receipt_json,receipt_sha256 FROM professional_stage_attempts"
     ).fetchone()
     conn.execute("DROP TRIGGER professional_stage_attempts_commit_once")
     for field, substitute in (
-        ("delivered_stream_count", None), ("delivered_stream_count", 2),
-        ("delivered_stream_sha256", None), ("delivered_stream_sha256", "e" * 64),
-        ("frame_sha256", None), ("frame_sha256", "f" * 64),
+        ("delivered_stream_count", None),
+        ("delivered_stream_count", 2),
+        ("delivered_stream_sha256", None),
+        ("delivered_stream_sha256", "e" * 64),
+        ("frame_sha256", None),
+        ("frame_sha256", "f" * 64),
     ):
         payload = json.loads(original_json)
         if substitute is None:
@@ -239,9 +393,14 @@ def test_shared_oos_precondition_requires_complete_v5_produced_chain(
         )
         with pytest.raises(CausalityPreconditionError, match="authenticated diagnostic"):
             require_oos_causality_precondition(
-                conn, campaign_id=1, candidate_id=1, candidate_key="cand-1",
-                expected_identity=envelope.identity, expected_manifest=envelope.manifest,
-                expected_code_sha256=authority.code_sha256, authority=key,
+                conn,
+                campaign_id=1,
+                candidate_id=1,
+                candidate_key="cand-1",
+                expected_identity=envelope.identity,
+                expected_manifest=envelope.manifest,
+                expected_code_sha256=authority.code_sha256,
+                authority=key,
             )
         conn.execute(
             "UPDATE professional_stage_attempts SET receipt_json=?,receipt_sha256=?",
@@ -255,15 +414,24 @@ def test_diagnostic_refuses_metadata_not_attributed_by_exact_log() -> None:
         _run_diagnostic(conn, lambda _attempt, reservation: _execution("other", reservation))
 
 
-@pytest.mark.parametrize(("field", "value"), [
-    ("attempt_id", "f" * 64), ("reservation_sha256", "f" * 64),
-    ("receipt_sha256", "f" * 64), ("attempt_outcome_sha256", "f" * 64),
-    ("report_sha256", "f" * 64), ("diagnostic_run_sha256", "f" * 64),
-    ("causal_authority_sha256", "f" * 64), ("dataset_sha256", "f" * 64),
-    ("parameters_json", '{"period":99}'), ("period", "M15"),
-])
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("attempt_id", "f" * 64),
+        ("reservation_sha256", "f" * 64),
+        ("receipt_sha256", "f" * 64),
+        ("attempt_outcome_sha256", "f" * 64),
+        ("report_sha256", "f" * 64),
+        ("diagnostic_run_sha256", "f" * 64),
+        ("causal_authority_sha256", "f" * 64),
+        ("dataset_sha256", "f" * 64),
+        ("parameters_json", '{"period":99}'),
+        ("period", "M15"),
+    ],
+)
 def test_exact_replay_rejects_signed_envelope_drift_from_attempt_material(
-    field: str, value: object,
+    field: str,
+    value: object,
 ) -> None:
     conn = _database()
     saved = _run_diagnostic(conn, _execution)
@@ -271,31 +439,40 @@ def test_exact_replay_rejects_signed_envelope_drift_from_attempt_material(
     coordinator = ProfessionalEvidenceCoordinator(CausalityEvidenceRepository(conn, key), key)
     envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
     drifted = dataclasses.replace(
-        envelope, identity=dataclasses.replace(envelope.identity, **{field: value}),
+        envelope,
+        identity=dataclasses.replace(envelope.identity, **{field: value}),
         signature="",
     )
     drifted = dataclasses.replace(drifted, signature=coordinator.sign(drifted))
     payload = drifted.canonical_json()
     conn.execute("DROP TRIGGER causal_validation_results_no_update")
-    conn.execute("UPDATE causal_validation_results SET evidence_json=?,evidence_sha256=?",
-                 (payload, hashlib.sha256(payload.encode()).hexdigest()))
+    conn.execute(
+        "UPDATE causal_validation_results SET evidence_json=?,evidence_sha256=?",
+        (payload, hashlib.sha256(payload.encode()).hexdigest()),
+    )
     with pytest.raises(ValueError, match="attempt material"):
         _run_diagnostic(conn, lambda *_: pytest.fail("drift replay spawned tester"))
 
 
 @pytest.mark.parametrize(
     ("field", "value"),
-    [("campaign_id", "other"), ("candidate_id", "other"),
-     ("design_sha256", "0" * 64), ("code_sha256", "0" * 64),
-     ("campaign_profile_sha256", "0" * 64),
-     ("requested_profile_sha256", "0" * 64),
-     ("causal_authority_sha256", "0" * 64)],
+    [
+        ("campaign_id", "other"),
+        ("candidate_id", "other"),
+        ("design_sha256", "0" * 64),
+        ("code_sha256", "0" * 64),
+        ("campaign_profile_sha256", "0" * 64),
+        ("requested_profile_sha256", "0" * 64),
+        ("causal_authority_sha256", "0" * 64),
+    ],
 )
 def test_diagnostic_refuses_authority_substitution_before_spawn(field: str, value: str) -> None:
     conn = _database()
     with pytest.raises(ValueError, match="does not match causal authority"):
         _run_diagnostic(
-            conn, lambda *_: pytest.fail("substitution spawned tester"), {field: value},
+            conn,
+            lambda *_: pytest.fail("substitution spawned tester"),
+            {field: value},
         )
 
 
@@ -312,39 +489,67 @@ def test_spawn_failure_is_charged_and_claimed_crash_never_redispatches() -> None
     authority = _causal_authority()
     CandidateCausalAuthorityRepository(crashed).put_once(authority)
     reservation = dataclasses.replace(
-        _DEFAULT_RESERVATION, causal_authority_sha256=authority.authority_sha256,
+        _DEFAULT_RESERVATION,
+        causal_authority_sha256=authority.authority_sha256,
     )
     repo = ProfessionalAttemptRepository(crashed)
     attempt = repo.reserve_durable(
-        candidate_id=1, stage="causality", ordinal=1, identity=reservation,
+        candidate_id=1,
+        stage="causality",
+        ordinal=1,
+        identity=reservation,
         dispatched_at_utc="2026-08-14T00:00:00Z",
     )
     repo.claim_execution_durable(
-        attempt.attempt_id, claim_token="f" * 64,
+        attempt.attempt_id,
+        claim_token="f" * 64,
         claimed_at_utc="2026-08-14T00:00:01Z",
     )
     with pytest.raises(ValueError, match="claim is already owned"):
         _run_diagnostic(crashed, lambda *_: pytest.fail("crash recovery redispatched"))
+
+
 def test_decisive_receipt_rejects_incomplete_two_stage_identity() -> None:
     with pytest.raises(InconclusiveTesterReceiptError):
         _receipt(reservation_identity=None, post_run_evidence=None).require_decisive()
+
+
 def test_attempt_ledger_charges_dispatches_and_commits_outcome_atomically() -> None:
     conn = _database()
     repo = ProfessionalAttemptRepository(conn)
-    first = repo.reserve(candidate_id=1, stage="optimization", ordinal=1,
-                         identity=_identity(), dispatched_at_utc="2026-08-14T00:00:00Z")
-    second = repo.reserve(candidate_id=1, stage="optimization", ordinal=2,
-                          identity=_identity(requested_parameters_json='{"period":21}'),
-                          dispatched_at_utc="2026-08-14T00:00:00Z")
+    first = repo.reserve(
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_identity(),
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    second = repo.reserve(
+        candidate_id=1,
+        stage="optimization",
+        ordinal=2,
+        identity=_identity(requested_parameters_json='{"period":21}'),
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
     assert not repo.ledger(candidate_id=1, stage="optimization").complete
     _claim(repo, first.attempt_id, "1")
     _claim(repo, second.attempt_id, "2")
-    repo.commit(first.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
-                receipt=_receipt(), committed_at_utc="2026-08-14T00:00:03Z",
-                execution_claim_token="1" * 64)
-    repo.commit(second.attempt_id, outcome_json='{"error":"tester failed"}', verdict="FAIL",
-                receipt=None, committed_at_utc="2026-08-14T00:00:04Z",
-                execution_claim_token="2" * 64)
+    repo.commit(
+        first.attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=_receipt(),
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token="1" * 64,
+    )
+    repo.commit(
+        second.attempt_id,
+        outcome_json='{"error":"tester failed"}',
+        verdict="FAIL",
+        receipt=None,
+        committed_at_utc="2026-08-14T00:00:04Z",
+        execution_claim_token="2" * 64,
+    )
     ledger = repo.ledger(candidate_id=1, stage="optimization")
     assert (ledger.complete, ledger.total_search_cost) == (True, 2)
     assert [row.verdict for row in ledger.attempts] == ["PASS", "FAIL"]
@@ -354,7 +559,10 @@ def test_ledger_rejects_fully_canonical_raw_sql_pass_without_external_authority(
     conn = _database()
     repo = ProfessionalAttemptRepository(conn)
     attempt = repo.reserve(
-        candidate_id=1, stage="oos", ordinal=1, identity=_identity(),
+        candidate_id=1,
+        stage="oos",
+        ordinal=1,
+        identity=_identity(),
         dispatched_at_utc="2026-08-17T00:00:00Z",
     )
     receipt = dataclasses.replace(_receipt(), recorded_at_utc="2026-08-17T00:00:02Z")
@@ -366,8 +574,13 @@ def test_ledger_rejects_fully_canonical_raw_sql_pass_without_external_authority(
     conn.execute(
         "UPDATE professional_stage_attempts SET state='COMMITTED',outcome_json=?,"
         "receipt_json=?,receipt_sha256=?,verdict='PASS',committed_at_utc=? WHERE attempt_id=?",
-        ('{"status":"completed"}', receipt.canonical_json(), receipt.canonical_sha256(),
-         "2026-08-17T00:00:03Z", attempt.attempt_id),
+        (
+            '{"status":"completed"}',
+            receipt.canonical_json(),
+            receipt.canonical_sha256(),
+            "2026-08-17T00:00:03Z",
+            attempt.attempt_id,
+        ),
     )
     forged = repo.ledger(candidate_id=1, stage="oos").attempts[0]
     assert (forged.evidence_valid, forged.verdict) == (False, "INCONCLUSIVE")
@@ -377,14 +590,19 @@ def test_attempt_commit_rejects_receipt_for_different_reserved_identity_before_m
     conn = _database()
     repo = ProfessionalAttemptRepository(conn)
     reserved = repo.reserve(
-        candidate_id=1, stage="optimization", ordinal=1,
-        identity=_identity(), dispatched_at_utc="t1",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_identity(),
+        dispatched_at_utc="t1",
     )
     _claim(repo, reserved.attempt_id, "1")
     other_identity = _identity(requested_parameters_json='{"period":21}')
     with pytest.raises(ValueError, match="does not match reserved"):
         repo.commit(
-            reserved.attempt_id, outcome_json='{"net":1}', verdict="PASS",
+            reserved.attempt_id,
+            outcome_json='{"net":1}',
+            verdict="PASS",
             receipt=_receipt(
                 reservation_identity=other_identity,
                 post_run_evidence=_post_run(
@@ -402,19 +620,28 @@ def test_attempt_commit_replay_verifies_and_reuses_exact_committed_evidence() ->
     conn = _database()
     repo = ProfessionalAttemptRepository(conn)
     reserved = repo.reserve(
-        candidate_id=1, stage="optimization", ordinal=1,
-        identity=_identity(), dispatched_at_utc="2026-08-14T00:00:00Z",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_identity(),
+        dispatched_at_utc="2026-08-14T00:00:00Z",
     )
     _claim(repo, reserved.attempt_id, "1")
     receipt = _receipt()
     first = repo.commit(
-        reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
-        receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        reserved.attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="2026-08-14T00:00:03Z",
         execution_claim_token="1" * 64,
     )
     replay = repo.commit(
-        reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
-        receipt=receipt, committed_at_utc="later",
+        reserved.attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="later",
         execution_claim_token="1" * 64,
     )
     assert replay == first
@@ -425,40 +652,53 @@ def test_attempt_commit_replay_verifies_and_reuses_exact_committed_evidence() ->
     [None, HmacEvidenceAuthority(b"wrong-authority-key" * 2)],
 )
 def test_attempt_commit_replay_rejects_untrusted_pass_without_mutation(
-    monkeypatch: pytest.MonkeyPatch, replay_authority,
+    monkeypatch: pytest.MonkeyPatch,
+    replay_authority,
 ) -> None:
     conn = _database()
-    writer = ProfessionalAttemptRepository(
-        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
-    )
+    writer = ProfessionalAttemptRepository(conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32)))
     reserved = writer.reserve(
-        candidate_id=1, stage="optimization", ordinal=1,
-        identity=_identity(), dispatched_at_utc="2026-08-14T00:00:00Z",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_identity(),
+        dispatched_at_utc="2026-08-14T00:00:00Z",
     )
     _claim(writer, reserved.attempt_id, "1")
     receipt = _receipt()
     writer.commit(
-        reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
-        receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        reserved.attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="2026-08-14T00:00:03Z",
         execution_claim_token="1" * 64,
     )
-    before = tuple(conn.execute(
-        "SELECT * FROM professional_stage_attempts WHERE attempt_id=?",
-        (reserved.attempt_id,),
-    ).fetchone())
+    before = tuple(
+        conn.execute(
+            "SELECT * FROM professional_stage_attempts WHERE attempt_id=?",
+            (reserved.attempt_id,),
+        ).fetchone()
+    )
 
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
     replay = ProfessionalAttemptRepository(conn, replay_authority)
     with pytest.raises(ValueError, match="authority validation"):
         replay.commit(
-            reserved.attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
-            receipt=receipt, committed_at_utc="later", execution_claim_token="1" * 64,
+            reserved.attempt_id,
+            outcome_json='{"status":"completed"}',
+            verdict="PASS",
+            receipt=receipt,
+            committed_at_utc="later",
+            execution_claim_token="1" * 64,
         )
 
-    after = tuple(conn.execute(
-        "SELECT * FROM professional_stage_attempts WHERE attempt_id=?",
-        (reserved.attempt_id,),
-    ).fetchone())
+    after = tuple(
+        conn.execute(
+            "SELECT * FROM professional_stage_attempts WHERE attempt_id=?",
+            (reserved.attempt_id,),
+        ).fetchone()
+    )
     projected = replay.ledger(candidate_id=1, stage="optimization").attempts[0]
     assert after == before
     assert (projected.verdict, projected.evidence_valid) == ("INCONCLUSIVE", False)
@@ -477,8 +717,11 @@ def test_attempt_commit_rejects_noncanonical_reserved_identity_before_mutation()
     _claim(repo, "f" * 64, "1")
     with pytest.raises(ValueError, match="not canonical"):
         repo.commit(
-            "f" * 64, outcome_json='{"net":1}', verdict="PASS",
-            receipt=_receipt(reservation_identity=identity), committed_at_utc="t2",
+            "f" * 64,
+            outcome_json='{"net":1}',
+            verdict="PASS",
+            receipt=_receipt(reservation_identity=identity),
+            committed_at_utc="t2",
             execution_claim_token="1" * 64,
         )
     assert repo.get("f" * 64).state == "DISPATCHED"  # type: ignore[union-attr]
@@ -488,13 +731,18 @@ def test_attempt_commit_rejects_post_run_reservation_digest_mismatch() -> None:
     conn = _database()
     repo = ProfessionalAttemptRepository(conn)
     reserved = repo.reserve(
-        candidate_id=1, stage="optimization", ordinal=1,
-        identity=_identity(), dispatched_at_utc="t1",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_identity(),
+        dispatched_at_utc="t1",
     )
     _claim(repo, reserved.attempt_id, "1")
     with pytest.raises(InconclusiveTesterReceiptError, match="reservation digest"):
         repo.commit(
-            reserved.attempt_id, outcome_json='{"net":1}', verdict="PASS",
+            reserved.attempt_id,
+            outcome_json='{"net":1}',
+            verdict="PASS",
             receipt=_receipt(post_run_evidence=_post_run(reservation_sha256="f" * 64)),
             committed_at_utc="t2",
             execution_claim_token="1" * 64,
@@ -506,13 +754,18 @@ def test_attempt_commit_rejects_report_digest_mismatch_before_mutation() -> None
     conn = _database()
     repo = ProfessionalAttemptRepository(conn)
     reserved = repo.reserve(
-        candidate_id=1, stage="optimization", ordinal=1,
-        identity=_identity(), dispatched_at_utc="t1",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_identity(),
+        dispatched_at_utc="t1",
     )
     _claim(repo, reserved.attempt_id, "1")
     with pytest.raises(InconclusiveTesterReceiptError, match="report digest"):
         repo.commit(
-            reserved.attempt_id, outcome_json='{"net":1}', verdict="PASS",
+            reserved.attempt_id,
+            outcome_json='{"net":1}',
+            verdict="PASS",
             receipt=_receipt(post_run_evidence=_post_run(report_sha256="f" * 64)),
             committed_at_utc="t2",
             execution_claim_token="1" * 64,
@@ -522,13 +775,19 @@ def test_attempt_commit_rejects_report_digest_mismatch_before_mutation() -> None
 
 def test_reservation_nonce_distinguishes_real_executions_but_replace_is_stable() -> None:
     first = ReservationIdentity(
-        candidate_id="cand-1", campaign_id="c-1", design_sha256="c" * 64,
-        code_sha256="b" * 64, campaign_profile_sha256="d" * 64,
+        candidate_id="cand-1",
+        campaign_id="c-1",
+        design_sha256="c" * 64,
+        code_sha256="b" * 64,
+        campaign_profile_sha256="d" * 64,
         requested_profile_sha256=_DEFAULT_RESERVATION.requested_profile_sha256,
         causal_authority_sha256="e" * 64,
-        terminal_id="research_01", terminal_build=6000,
-        dataset_sha256=_DEFAULT_RESERVATION.dataset_sha256, model=4,
-        requested_period="H1", requested_parameters_json='{"period":20}',
+        terminal_id="research_01",
+        terminal_build=6000,
+        dataset_sha256=_DEFAULT_RESERVATION.dataset_sha256,
+        model=4,
+        requested_period="H1",
+        requested_parameters_json='{"period":20}',
         requested_window_from_utc="2025-01-01T00:00:00Z",
         requested_window_to_utc="2025-02-01T00:00:00Z",
     )
@@ -545,8 +804,11 @@ def test_reserve_rejects_candidate_domain_mismatch_without_mutation() -> None:
 
     with pytest.raises(ValueError, match="candidate identity does not match"):
         repo.reserve(
-            candidate_id=1, stage="optimization", ordinal=1,
-            identity=_identity(candidate_id="cand-other"), dispatched_at_utc="t1",
+            candidate_id=1,
+            stage="optimization",
+            ordinal=1,
+            identity=_identity(candidate_id="cand-other"),
+            dispatched_at_utc="t1",
         )
 
     assert conn.execute("SELECT COUNT(*) FROM professional_stage_attempts").fetchone()[0] == 0
@@ -558,8 +820,11 @@ def test_reserve_rejects_absent_numeric_candidate_without_mutation() -> None:
 
     with pytest.raises(ValueError, match="candidate is absent"):
         repo.reserve(
-            candidate_id=999, stage="optimization", ordinal=1,
-            identity=_identity(), dispatched_at_utc="t1",
+            candidate_id=999,
+            stage="optimization",
+            ordinal=1,
+            identity=_identity(),
+            dispatched_at_utc="t1",
         )
 
     assert conn.execute("SELECT COUNT(*) FROM professional_stage_attempts").fetchone()[0] == 0
@@ -570,26 +835,38 @@ def test_one_receipt_can_be_claimed_by_only_one_attempt_globally() -> None:
     repo = ProfessionalAttemptRepository(conn)
     identity = _identity()
     first = repo.reserve(
-        candidate_id=1, stage="optimization", ordinal=1,
-        identity=identity, dispatched_at_utc="2026-08-14T00:00:00Z",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=identity,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
     )
     second = repo.reserve(
-        candidate_id=1, stage="optimization", ordinal=2,
-        identity=identity, dispatched_at_utc="2026-08-14T00:00:00Z",
+        candidate_id=1,
+        stage="optimization",
+        ordinal=2,
+        identity=identity,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
     )
     _claim(repo, first.attempt_id, "1")
     _claim(repo, second.attempt_id, "2")
     receipt = _receipt(reservation_identity=identity)
     committed = repo.commit(
-        first.attempt_id, outcome_json='{"net":1,"status":"completed"}', verdict="PASS",
-        receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        first.attempt_id,
+        outcome_json='{"net":1,"status":"completed"}',
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="2026-08-14T00:00:03Z",
         execution_claim_token="1" * 64,
     )
 
     with pytest.raises(ValueError, match="already claimed"):
         repo.commit(
-            second.attempt_id, outcome_json='{"net":1,"status":"completed"}', verdict="PASS",
-            receipt=receipt, committed_at_utc="2026-08-14T00:00:04Z",
+            second.attempt_id,
+            outcome_json='{"net":1,"status":"completed"}',
+            verdict="PASS",
+            receipt=receipt,
+            committed_at_utc="2026-08-14T00:00:04Z",
             execution_claim_token="2" * 64,
         )
 
@@ -618,8 +895,11 @@ def test_concurrent_receipt_claim_has_one_winner_and_exact_replay_is_idempotent(
     identity = _identity()
     attempts = tuple(
         repo.reserve(
-            candidate_id=1, stage="optimization", ordinal=ordinal,
-            identity=identity, dispatched_at_utc="2026-08-14T00:00:00Z",
+            candidate_id=1,
+            stage="optimization",
+            ordinal=ordinal,
+            identity=identity,
+            dispatched_at_utc="2026-08-14T00:00:00Z",
         )
         for ordinal in (1, 2)
     )
@@ -633,8 +913,11 @@ def test_concurrent_receipt_claim_has_one_winner_and_exact_replay_is_idempotent(
         worker = connect(database)
         try:
             ProfessionalAttemptRepository(worker).commit(
-                attempt_id, outcome_json='{"status":"completed"}', verdict="PASS",
-                receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+                attempt_id,
+                outcome_json='{"status":"completed"}',
+                verdict="PASS",
+                receipt=receipt,
+                committed_at_utc="2026-08-14T00:00:03Z",
                 execution_claim_token=tokens[attempt_id],
             )
             return "committed"
@@ -653,12 +936,18 @@ def test_concurrent_receipt_claim_has_one_winner_and_exact_replay_is_idempotent(
         "SELECT attempt_id FROM professional_stage_attempts WHERE state='COMMITTED'"
     ).fetchone()[0]
     replay = ProfessionalAttemptRepository(verify).commit(
-        winner, outcome_json='{"status":"completed"}', verdict="PASS",
-        receipt=receipt, committed_at_utc="later",
+        winner,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="later",
         execution_claim_token=tokens[winner],
     )
     assert replay.attempt_id == winner
-    assert verify.execute(
-        "SELECT COUNT(*) FROM professional_stage_attempts WHERE state='COMMITTED'"
-    ).fetchone()[0] == 1
+    assert (
+        verify.execute(
+            "SELECT COUNT(*) FROM professional_stage_attempts WHERE state='COMMITTED'"
+        ).fetchone()[0]
+        == 1
+    )
     verify.close()

@@ -71,6 +71,7 @@ from rtb.flow.deps import GenerationDeps, GenerationLimits
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import (
     DiagnosticParseError,
+    GenerationConfigError,
     KernelIntegrityError,
     ProjectLayoutError,
     WorkspaceOwnershipError,
@@ -226,6 +227,7 @@ def _claim_workspace(
             except OSError:
                 pass
         handle.close()
+
 
 # Production default workspace/kernel roots, computed relative to this
 # module's own file location (never a caller-supplied cwd): `backend/`
@@ -712,6 +714,20 @@ def _run_generation_loop_owned(
     attempt = 0
     repairs: dict[GenerationStage, int] = dict.fromkeys(GenerationStage, 0)
     feedback_history: list[StageFeedback] = []
+    authority_attempt_id: str | None = None
+
+    def _finish_authority(state: str) -> None:
+        nonlocal authority_attempt_id
+        repo, clock = deps.authority_repository, deps.authority_now_fn
+        if repo is not None and authority_attempt_id is not None:
+            current = repo.get(authority_attempt_id)
+            if current is not None and current.state in {"ALLOCATED", "SEEDED"}:
+                repo.finish_non_success(
+                    attempt_id=authority_attempt_id,
+                    state=state,
+                    recorded_at_utc=clock() if clock is not None else "",
+                )
+        authority_attempt_id = None
 
     def _unlink_ex5_if_safe(ex5_path: Path) -> None:
         """C3 (cross-agent Judgment Day round 1, parent-verification
@@ -756,7 +772,7 @@ def _run_generation_loop_owned(
                 return
             _check_no_symlink_ancestor(ex5_path, base=project_dir, error_type=ProjectLayoutError)
             ex5_path.unlink()
-        except (OSError, ProjectLayoutError):
+        except OSError, ProjectLayoutError:
             return
 
     def _fail(
@@ -770,6 +786,7 @@ def _run_generation_loop_owned(
         # next to `mq5_path` before this failure is persisted. C3: only
         # if that unlink can be proven safe -- see `_unlink_ex5_if_safe`'s
         # own docstring.
+        _finish_authority("FAILED")
         _unlink_ex5_if_safe(mq5_path.with_suffix(".ex5"))
         if messages is not None:
             # M2a (design.md ledger, cross-agent Judgment Day round 1):
@@ -808,6 +825,7 @@ def _run_generation_loop_owned(
         )
 
     def _repair(stage: GenerationStage, messages: tuple[str, ...]) -> None:
+        _finish_authority("FAILED")
         stage_feedback = StageFeedback(stage=stage, attempt=attempt, messages=messages)
         feedback_history.append(stage_feedback)
         nonlocal feedback
@@ -868,6 +886,7 @@ def _run_generation_loop_owned(
         # docstring for why the evidence block must not be gated on
         # `failed_stage` alone.
         try:
+            _finish_authority("ABORTED")
             _unlink_ex5_if_safe(mq5_path.with_suffix(".ex5"))
             _write_manifest(
                 project_dir,
@@ -887,6 +906,84 @@ def _run_generation_loop_owned(
             return
 
     try:
+        if deps.authority_repository is not None:
+            if deps.authority_design_id is None or deps.authority_now_fn is None:
+                raise GenerationConfigError("generation authority context is incomplete")
+            prior = deps.authority_repository.latest(deps.authority_design_id)
+            if prior is not None and prior.candidate_key == candidate_id:
+                if prior.state == "ALLOCATED":
+                    raise GenerationConfigError(
+                        "allocated generation attempt has uncertain authoring ownership; "
+                        "explicitly abort it before retry"
+                    )
+                prior_ex5 = mq5_path.with_suffix(".ex5")
+                if prior.state == "SEEDED":
+                    seed = deps.authority_repository.seed(prior.attempt_id)
+                    source = seed.source_text
+                    authority_attempt_id = prior.attempt_id
+                    attempt = prior.ordinal
+                    mq5_path.write_bytes(source.encode("utf-8"))
+                    if deps.authority_repository.code_sha256(prior.attempt_id) is not None:
+                        deps.authority_repository.finish_success(
+                            attempt_id=prior.attempt_id,
+                            ex5_path=prior_ex5,
+                            recorded_at_utc=deps.authority_now_fn(),
+                        )
+                        deps.authority_repository.select_success(
+                            candidate_key=candidate_id,
+                            attempt_id=prior.attempt_id,
+                            recorded_at_utc=deps.authority_now_fn(),
+                        )
+                        _write_manifest(
+                            project_dir,
+                            candidate_id=candidate_id,
+                            design=design,
+                            kernel_version=kernel_version,
+                            kernel_hashes=kernel_hashes,
+                            status="generated",
+                            attempts=attempt,
+                            ex5_sha256=hashlib.sha256(prior_ex5.read_bytes()).hexdigest(),
+                        )
+                        return GenerationResult(
+                            GenerationOutcomeKind.GENERATED,
+                            project_dir,
+                            attempt,
+                            dict(repairs),
+                            prior_ex5,
+                            None,
+                            tuple(feedback_history),
+                        )
+                elif prior.state == "SUCCEEDED":
+                    deps.authority_repository.finish_success(
+                        attempt_id=prior.attempt_id,
+                        ex5_path=prior_ex5,
+                        recorded_at_utc=deps.authority_now_fn(),
+                    )
+                    deps.authority_repository.select_success(
+                        candidate_key=candidate_id,
+                        attempt_id=prior.attempt_id,
+                        recorded_at_utc=deps.authority_now_fn(),
+                    )
+                    _write_manifest(
+                        project_dir,
+                        candidate_id=candidate_id,
+                        design=design,
+                        kernel_version=kernel_version,
+                        kernel_hashes=kernel_hashes,
+                        status="generated",
+                        attempts=prior.ordinal,
+                        ex5_sha256=hashlib.sha256(prior_ex5.read_bytes()).hexdigest(),
+                    )
+                    return GenerationResult(
+                        GenerationOutcomeKind.GENERATED,
+                        project_dir,
+                        prior.ordinal,
+                        dict(repairs),
+                        prior_ex5,
+                        None,
+                        tuple(feedback_history),
+                    )
+
         while attempt < limits.max_code_attempts:
             # W5 (design.md ledger): re-read every iteration -- see the
             # seeding comment above this function's local variables for
@@ -894,13 +991,66 @@ def _run_generation_loop_owned(
             kernel_hashes = _kernel_hashes(kernel_root_path)
             kernel_version = _read_kernel_version(kernel_root_path)
 
-            source = deps.generate_mq5_fn(design, feedback)
-            attempt += 1
+            if authority_attempt_id is None:
+                source = deps.generate_mq5_fn(design, feedback)
+                attempt += 1
 
             structural_messages = _structural_check(source, design)
             if structural_messages:
                 _repair(GenerationStage.STRUCTURAL, structural_messages)
                 continue
+
+            authored_source = source
+            if deps.authority_repository is not None and authority_attempt_id is None:
+                if deps.authority_design_id is None or deps.authority_now_fn is None:
+                    raise GenerationConfigError("generation authority context is incomplete")
+                from rtb.tester.attestation import (
+                    instrument_mql_lifecycle,
+                    parse_mql_dependency_plan,
+                )
+
+                generation_input = hashlib.sha256(
+                    json.dumps(
+                        {
+                            "candidate_id": candidate_id,
+                            "design": json.loads(design.model_dump_json()),
+                            "design_id": deps.authority_design_id,
+                            "kernel_hashes": dict(sorted(kernel_hashes.items())),
+                            "kernel_version": kernel_version,
+                        },
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ).encode()
+                ).hexdigest()
+                authority = deps.authority_repository.allocate(
+                    design_id=deps.authority_design_id,
+                    candidate_key=candidate_id,
+                    generation_input_sha256=generation_input,
+                    recorded_at_utc=deps.authority_now_fn(),
+                )
+                authority_attempt_id = authority.attempt_id
+                probes, manifest = parse_mql_dependency_plan(authored_source)
+                source = instrument_mql_lifecycle(
+                    authored_source,
+                    generation_input_sha256=generation_input,
+                    inputs={
+                        parameter.name: {"integer": "int", "float": "double"}.get(
+                            parameter.type.value, parameter.type.value
+                        )
+                        for parameter in design.parameters
+                    },
+                    dependencies=probes,
+                )
+                deps.authority_repository.append_seed(
+                    attempt_id=authority.attempt_id,
+                    source_text=source,
+                    plan_json=json.dumps(
+                        {"dependencies": manifest, "generation_input_sha256": generation_input},
+                        sort_keys=True,
+                        separators=(",", ":"),
+                    ),
+                    recorded_at_utc=deps.authority_now_fn(),
+                )
 
             # C3 (cross-agent Judgment Day round 1, parent-verification
             # follow-up): checked BEFORE `mkdir()`/the write below -- a
@@ -939,7 +1089,7 @@ def _run_generation_loop_owned(
                 _repair(GenerationStage.COMPILE, (str(exc),))
                 continue
 
-            static_report = run_static_checks(source, design)
+            static_report = run_static_checks(authored_source, design)
             if not static_report.passed:
                 # `line` is included so repair feedback can LOCATE the
                 # defect. Some findings name the offending text in their
@@ -1101,7 +1251,7 @@ def _run_generation_loop_owned(
                     "the only VERIFIED acceptance example(s) on this attempt rest on fewer "
                     f"than {MINIMUM_VERIFIED_MATCHING_BARS} distinct matching bars -- "
                     "freeze_and_mint's evidence floor (change `rtb-flow-earned-ceiling-and-"
-                    "evidence-floor`, design.md § \"Decision 2 (F2)\") refuses to mint on a "
+                    'evidence-floor`, design.md § "Decision 2 (F2)") refuses to mint on a '
                     "single matching bar, since it cannot distinguish the declared rule firing "
                     "from a coincidence on that one bar; per-example distinct-matched-bar "
                     f"counts: {verified_example_match_counts(evaluation)} (required: "
@@ -1133,6 +1283,26 @@ def _run_generation_loop_owned(
             write_traceability(project_dir, entries)
 
             ex5_sha256 = hashlib.sha256(Path(ex5_path).read_bytes()).hexdigest()
+            if deps.authority_repository is not None:
+                assert authority_attempt_id is not None and deps.authority_now_fn is not None
+                seed = deps.authority_repository.seed(authority_attempt_id)
+                deps.authority_repository.append_code_authority(
+                    attempt_id=authority_attempt_id,
+                    seed_sha256=seed.seed_sha256,
+                    ex5_sha256=ex5_sha256,
+                    recorded_at_utc=deps.authority_now_fn(),
+                )
+                deps.authority_repository.finish_success(
+                    attempt_id=authority_attempt_id,
+                    ex5_path=ex5_path,
+                    recorded_at_utc=deps.authority_now_fn(),
+                )
+                deps.authority_repository.select_success(
+                    candidate_key=candidate_id,
+                    attempt_id=authority_attempt_id,
+                    recorded_at_utc=deps.authority_now_fn(),
+                )
+                authority_attempt_id = None
             _write_manifest(
                 project_dir,
                 candidate_id=candidate_id,

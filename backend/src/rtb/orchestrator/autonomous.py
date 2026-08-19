@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import sqlite3
 from dataclasses import replace
 
@@ -26,7 +28,14 @@ from rtb.orchestrator.models import (
     OutcomeKind,
 )
 from rtb.orchestrator.service import drive_candidate
-from rtb.storage.campaigns import Candidate, CandidateRepository
+from rtb.storage.campaigns import (
+    Candidate,
+    CandidateCausalAuthority,
+    CandidateCausalAuthorityRepository,
+    CandidateRepository,
+    ExecutionProfileRepository,
+)
+from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 
 __all__ = [
@@ -66,9 +75,7 @@ def _terminal_outcome(
     )
 
 
-def _fresh_candidate(
-    conn: sqlite3.Connection, design: StrategyDesignRecord
-) -> Candidate | None:
+def _fresh_candidate(conn: sqlite3.Connection, design: StrategyDesignRecord) -> Candidate | None:
     if design.candidate_id is None:
         return None
     row = conn.execute(
@@ -88,9 +95,7 @@ def _validated_drive_input(
 
     drive = request.drive_input
     design = (
-        request.design
-        if record is None
-        else StrategyDesign.model_validate_json(record.design_json)
+        request.design if record is None else StrategyDesign.model_validate_json(record.design_json)
     )
     campaign = drive.campaign
     mismatches = {
@@ -110,10 +115,53 @@ def _validated_drive_input(
     bad = [name for name, mismatched in mismatches.items() if mismatched]
     if bad:
         raise InputBindingError(
-            "autonomous drive input disagrees with authoritative lineage: "
-            + ", ".join(bad)
+            "autonomous drive input disagrees with authoritative lineage: " + ", ".join(bad)
         )
     return replace(drive, candidate=candidate)
+
+
+def _bind_generated_authority(
+    conn: sqlite3.Connection,
+    *,
+    record: StrategyDesignRecord,
+    candidate: Candidate,
+    now_utc: str,
+) -> None:
+    if (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='campaign_execution_profiles'"
+        ).fetchone()
+        is None
+    ):
+        return
+    profiles = ExecutionProfileRepository(conn)
+    projection = profiles.project_for_campaign(record.campaign_id)
+    if projection.profile_id is None:
+        return
+    runtime = profiles.runtime_projection(projection.profile_id)
+    selected = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
+    if selected.seed is None or record.code_sha256 is None:
+        raise ValueError("selected generation is missing seed or executable authority")
+    code_sha256 = GenerationAttemptRepository(conn).code_sha256(selected.attempt_id)
+    if code_sha256 != record.code_sha256:
+        raise ValueError("selected generation executable differs from minted design")
+    plan = json.loads(selected.seed.plan_json)
+    manifest = tuple(tuple(item) for item in plan.get("dependencies", ()))
+    profile = runtime.runtime_profile
+    CandidateCausalAuthorityRepository(conn).put_once(
+        CandidateCausalAuthority(
+            campaign_id=record.campaign_id,
+            candidate_id=candidate.id,
+            candidate_key=candidate.candidate_id,
+            design_sha256=hashlib.sha256(record.design_json.encode()).hexdigest(),
+            code_sha256=code_sha256,
+            campaign_profile_sha256=projection.profile_sha256 or "",
+            runtime_profile_sha256=runtime.runtime_profile_sha256,
+            server_timezone=profile.timezone,
+            manifest=manifest,
+            recorded_at_utc=now_utc,
+        )
+    )
 
 
 def run_autonomous_design_pipeline(
@@ -123,9 +171,7 @@ def run_autonomous_design_pipeline(
 
     attempts = 0
     try:
-        with claim_handoff(
-            conn, design_id=request.design_id, owner=deps.claim_owner
-        ):
+        with claim_handoff(conn, design_id=request.design_id, owner=deps.claim_owner):
             repository = StrategyDesignRepository(conn)
             record = repository.get(request.design_id)
             _validated_drive_input(request, record, None)
@@ -146,18 +192,38 @@ def run_autonomous_design_pipeline(
                     raise RuntimeError("registered strategy design could not be reloaded")
 
             candidate = _fresh_candidate(conn, record)
-            terminal = _terminal_outcome(
-                request, record, candidate, attempts=attempts
-            )
+            terminal = _terminal_outcome(request, record, candidate, attempts=attempts)
             if terminal is not None:
                 return terminal
 
             if record.status == "DRAFTED":
                 design = StrategyDesign.model_validate_json(record.design_json)
+                profile_bound = (
+                    conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='campaign_execution_profiles'"
+                    ).fetchone()
+                    is not None
+                    and conn.execute(
+                        "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?",
+                        (record.campaign_id,),
+                    ).fetchone()
+                    is not None
+                )
+                generation_deps = (
+                    replace(
+                        deps.generation,
+                        authority_repository=GenerationAttemptRepository(conn),
+                        authority_design_id=request.design_id,
+                        authority_now_fn=deps.now_fn,
+                    )
+                    if profile_bound
+                    else deps.generation
+                )
                 generation = run_generation_loop(
                     design,
                     request.candidate_id,
-                    deps.generation,
+                    generation_deps,
                     request.generation_limits,
                     workspace_root=request.workspace_root,
                     kernel_root=request.kernel_root,
@@ -230,6 +296,10 @@ def run_autonomous_design_pipeline(
                 raise RuntimeError(
                     f"unsupported persisted design state for autonomous resume: {record.status!r}"
                 )
+
+            _bind_generated_authority(
+                conn, record=record, candidate=candidate, now_utc=deps.now_fn()
+            )
 
             outcome, _strategy = drive_candidate(
                 conn,

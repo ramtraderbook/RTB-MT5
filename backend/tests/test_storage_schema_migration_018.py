@@ -1,4 +1,4 @@
-﻿"""Tests for migration 018 (`rtb.storage.schema`, change
+"""Tests for migration 018 (`rtb.storage.schema`, change
 `rtb-flow-schema-minting-hardening`) -- the additive
 `strategy_designs_fingerprint_immutable` trigger.
 
@@ -221,6 +221,14 @@ class TestMigration018Additivity:
             "research_requests",
             "research_request_checkpoints",
             "research_request_actions",
+            "true_walk_forward_checkpoints",
+            "generation_attempts",
+            "generation_seeds",
+            "generation_code_authorities",
+            "successful_generations",
+            "final_oos_owners",
+            "final_oos_recoveries",
+            "final_oos_bindings",
         }
 
     def test_strategy_designs_column_set_unchanged(self, conn: sqlite3.Connection) -> None:

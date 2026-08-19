@@ -2,109 +2,114 @@
 
 ## Purpose
 
-Compose professional evidence through one driver without weakening approval.
+Compose attested evidence.
 
 ## Requirements
 
 ### Requirement: One Provider-Free Production Path
 
-Profile-bound campaigns MUST use the driver and freeze gate. Authoring MUST remain external through MCP; the application MUST NOT require an LLM/provider/key or second driver.
+Profile-bound campaigns MUST use driver/freeze. Owned generation MUST append each attempt's seed, code authority, terminal status, and successful selection before minting. MCP remains external author; the application MUST NOT require an LLM/provider/key or second driver.
 
 #### Scenario: External authoring reaches the standard path
-- GIVEN MCP mints a profile-bound candidate
+- GIVEN MCP mints a profile-bound candidate from owned artifacts
 - WHEN driven
-- THEN evidence uses the driver and approval authority
+- THEN evidence uses driver and approval authority
 
 ### Requirement: Sole Professional Execution Owner
 
-Exactly one professional owner MUST reserve, claim, spawn, and commit diagnostics. Its tester primitive MUST execute once without ledger access. The attested-backtest wrapper MUST remain compatible by owning reserve/claim/commit around it. Report, log, START/END frames, and receipt MUST come atomically from that spawn.
+At spawn, one launcher MUST emit immutable `SpawnOriginIdentity` containing only Job, PID/OS creation, executable, terminal directory, lease, journal path/before-snapshot, and report path. After exit, its owner MUST seal `PostRunArtifactEvidence(origin_digest, journal_after, report_sha256)`. Observer, receipt, and commit MUST rehash their composite. Execution occurs once.
 
 #### Scenario: Diagnostic executes once
-- GIVEN authority and unclaimed reservation
+- GIVEN authority and an unclaimed reservation
 - WHEN diagnostics run
-- THEN one spawn yields all correlated artifacts
+- THEN one spawn yields artifacts
+
+#### Scenario: Evidence violates origin or time
+- GIVEN reconstructed/foreign origin, premature post-run facts, or a substituted seal/artifact
+- WHEN launch, observation, receipt, or commit validates the composite
+- THEN refusal neither commits nor kills foreign processes
 
 #### Scenario: Primitive is used through the legacy wrapper
-- GIVEN an existing wrapper caller
+- GIVEN a legacy wrapper caller
 - WHEN it executes
-- THEN lifecycle and evidence remain compatible
+- THEN lifecycle/evidence remain compatible
 
 #### Scenario: A second lifecycle owner is attempted
-- GIVEN another layer claims lifecycle ownership
+- GIVEN another lifecycle claimant
 - WHEN validated
-- THEN refusal precedes spawn or mutation
+- THEN refusal precedes spawn
 
 ### Requirement: Decisive Evidence Is Complete and Attested
 
-Before dispatch, canonical reservation MUST contain available facts/nonce, transactionally match candidate identities, and be charged `DISPATCHED`. Evidence MUST bind it and attest terminal, dataset, inputs, runtime/session, parameters, period, window, model, frames, stream, report, and log. One attempt MAY claim a receipt. Every dispatched trial MUST enter history and search cost.
+Before dispatch, reservation MUST bind candidate, source/plan/code, profiles, nonce, parameters, window, and charge `DISPATCHED`. Evidence MUST add independent runtime/dependencies, tick equality, owned journal, frames, report, and log. Echoes MUST NOT attest themselves. Every trial enters search cost.
 
 #### Scenario: Missing or incomplete evidence
-- GIVEN attestation or trial history is incomplete
+- GIVEN incomplete attestation, observation, ownership, or trial history
 - WHEN assembled
 - THEN it is `INCONCLUSIVE`
 
 #### Scenario: Post-run evidence does not belong to reservation
-- GIVEN an observed binding differs
+- GIVEN a differing observed binding
 - WHEN committed
-- THEN refusal preserves `DISPATCHED`
+- THEN `DISPATCHED` is preserved
 
 #### Scenario: Exact committed attempt is replayed
-- GIVEN committed evidence rehashes identically
+- GIVEN identical committed evidence
 - WHEN resumed
-- THEN reuse performs zero spawn or mutation
+- THEN reuse causes zero spawn/mutation
 
 #### Scenario: Receipt is claimed by another attempt
-- GIVEN a receipt is committed
+- GIVEN a committed receipt
 - WHEN another attempt claims it
-- THEN refusal preserves owner replay
+- THEN refusal preserves ownership
 
 #### Scenario: Candidate identities disagree
-- GIVEN candidate identities differ
+- GIVEN differing candidate identities
 - WHEN reserved
 - THEN the transaction charges nothing
 
 ### Requirement: Preconditions and Forward-Only Ordering
 
-Causality MUST PASS before OOS. True walk-forward MUST train, select, freeze, then evaluate the next window without future influence. OOS MUST wait for every precondition.
+Authority and causality MUST PASS before OOS reservation, claim, launch, or look. True walk-forward MUST train, select, freeze, then evaluate its next window. Invalid prerequisites refuse before OOS.
 
 #### Scenario: Causality is unresolved
-- GIVEN causality does not PASS
+- GIVEN non-PASS causality
 - WHEN OOS is reached
-- THEN no process launches or look is spent
+- THEN no launch or look occurs
 
 ### Requirement: One Write-Once Professional Summary
 
-After evidence completes, the system MUST append one lineage-bound summary of profile conformance, causality, search cost, OOS statistics, true walk-forward, blockers, and reproducibility. Freeze MUST remain authoritative.
+After evidence completes, the system MUST append one lineage-bound summary covering profile, causality, search cost, OOS statistics, true walk-forward, blockers, and reproducibility. Freeze remains authoritative.
 
 #### Scenario: Complete passing lineage
-- GIVEN all evidence passes
+- GIVEN passing complete evidence
 - WHEN summary and freeze run
 - THEN the candidate MAY reach `APPROVED_FOR_DEMO`
 
 #### Scenario: Evidence is missing or contradictory
-- GIVEN evidence is unavailable or contradictory
+- GIVEN unavailable or contradictory evidence
 - WHEN evaluated
-- THEN approval is refused without substitute PASS
+- THEN approval refuses substitute PASS
 
 ### Requirement: Resume Is Crash-Safe and Idempotent
 
-Canonical rehash MUST determine resume. Committed replay MUST spawn zero processes. Claimed-uncommitted work MUST NOT redispatch without explicit recovery. Writers MUST be atomic, idempotent, or append-once; OOS, trials, and summary MUST NOT duplicate.
+Canonical rehash MUST determine resume. Committed replay spawns zero. Claimed-uncommitted work MUST NOT redispatch without recovery. Writers MUST append atomically/idempotently; OOS, trials, journals, and summary MUST NOT duplicate or change owner.
 
 #### Scenario: Crash after evidence commit
-- GIVEN evidence committed before response
+- GIVEN evidence committed before response loss
 - WHEN resumed
 - THEN rehash enables reuse without rerun
 
 #### Scenario: Crash after claim before commit
-- GIVEN an attempt is claimed-uncommitted
+- GIVEN a claimed-uncommitted attempt
 - WHEN resume occurs
 - THEN redispatch is refused without explicit recovery
 
 ### Requirement: Proof Preserves the Research Safety Boundary
 
-Proof MUST include deterministic integration, pinned real-MT5, MCP stdio, and Playwright against real API/database. Drift MUST be `INCONCLUSIVE`. Structural scans MUST prove no trade/order-mutation capability exists.
+Proof MUST include generation goldens, integration, pinned real-MT5, MCP, Playwright, replay/crash, and no-trade scans. Drift MUST be `INCONCLUSIVE`.
 
 #### Scenario: Pinned fixture drifts
-- GIVEN pinned fixture identity differs
+- GIVEN differing pinned fixture identity
 - WHEN proof starts
 - THEN it reports `INCONCLUSIVE`

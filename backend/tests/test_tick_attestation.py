@@ -10,6 +10,7 @@ import pytest
 
 from rtb.tester.attestation import (
     DependencyObservation,
+    IndependentRunObserver,
     MqlDependencyProbe,
     TickAttestationError,
     TickRecord,
@@ -64,6 +65,52 @@ def test_tick_stream_matches_normative_golden_bytes_and_preserves_signed_zero() 
     assert evidence.count == 1
 
 
+def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) -> None:
+    stream = canonical_tick_stream((_TICK,))
+    observation = DependencyObservation(
+        "EMA",
+        "H1",
+        "2025-01-01T00:00:00",
+        "2025-01-01T01:00:00",
+        True,
+        "2025-01-01T01:00:00",
+        20,
+    )
+    start = _frame(
+        "START",
+        run_inputs={
+            "parameters_json": '{"period":20}',
+            "period": "H1",
+            "window_from_utc": "2025-01-01T00:00:00+00:00",
+            "window_to_utc": "2025-01-02T00:00:00+00:00",
+        },
+    )
+    end = _frame(
+        "END",
+        count=stream.count,
+        digest=stream.digest,
+        observations=[observation.canonical_payload()],
+    )
+    journal = tmp_path / "tester.log"
+    journal.write_text("before\n", encoding="utf-8")
+    observer = IndependentRunObserver(
+        journal,
+        lambda *_args: (dataclasses.asdict(_TICK),),
+        "EURUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (("EMA", "H1", 14),),
+    )
+    observer.begin()
+    with journal.open("a", encoding="utf-8") as handle:
+        handle.write(start + "\n" + end + "\n")
+    observed_stream, observations = observer.verify()
+    assert observed_stream == stream
+    assert observations == (observation,)
+
+
 def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() -> None:
     source = mql_tick_attestation_source(
         {"Risk": "double", "Enabled": "bool"},
@@ -95,14 +142,15 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
         < source.index("g_rtb_seen0=true")
     )
     assert "Bars(_Symbol" not in source
-    assert 'RTBInputJson()' in source
-    assert 'DoubleToString(Risk,17)' in source
+    assert "RTBInputJson()" in source
+    assert "DoubleToString(Risk,17)" in source
     assert '(Enabled?"true":"false")' in source
-    assert 'SymbolInfoSessionTrade(_Symbol' in source
+    assert "SymbolInfoSessionTrade(_Symbol" in source
 
     with pytest.raises(TickAttestationError, match="dependency declaration"):
         mql_tick_attestation_source(
-            dependencies=(MqlDependencyProbe("ema", "PERIOD_FAKE", "ema_handle", 0, 1),))
+            dependencies=(MqlDependencyProbe("ema", "PERIOD_FAKE", "ema_handle", 0, 1),)
+        )
 
 
 def test_tick_stream_preserves_duplicate_order_and_volume_real_bits() -> None:
@@ -128,7 +176,9 @@ def test_tick_stream_preserves_duplicate_order_and_volume_real_bits() -> None:
         {"volume": -1},
         {"volume": 1 << 64},
         {"flags": -1},
-        {"flags": 1}, {"flags": 0x80}, {"flags": 0x82},
+        {"flags": 1},
+        {"flags": 0x80},
+        {"flags": 0x82},
         {"flags": 1 << 32},
         {"time": True},
     ],
@@ -161,13 +211,22 @@ def test_copy_ticks_range_builds_independent_pinned_stream_once() -> None:
     calls: list[tuple[object, ...]] = []
     rows = np.array(
         [(1, 1000, 0.0, -0.0, 1.0, 2, -0.0, 2)],
-        dtype=[("time", "<i8"), ("time_msc", "<i8"), ("bid", "<f8"),
-               ("ask", "<f8"), ("last", "<f8"), ("volume", "<u8"),
-               ("volume_real", "<f8"), ("flags", "<u4")],
+        dtype=[
+            ("time", "<i8"),
+            ("time_msc", "<i8"),
+            ("bid", "<f8"),
+            ("ask", "<f8"),
+            ("last", "<f8"),
+            ("volume", "<u8"),
+            ("volume_real", "<f8"),
+            ("flags", "<u4"),
+        ],
     )
+
     def copy(*args: object) -> np.ndarray:
         calls.append(args)
         return rows
+
     start, end = datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 2, tzinfo=UTC)
     evidence = copy_ticks_range_evidence(
         copy, symbol="EURUSD", start_utc=start, end_utc=end, selection_flags=-1
@@ -181,9 +240,11 @@ def test_copy_ticks_range_refuses_nonofficial_selection_flags(flags: object) -> 
     calls: list[object] = []
     with pytest.raises(TickAttestationError, match="selection_flags"):
         copy_ticks_range_evidence(
-            lambda *args: calls.append(args), symbol="EURUSD",
+            lambda *args: calls.append(args),
+            symbol="EURUSD",
             start_utc=datetime(2024, 1, 1, tzinfo=UTC),
-            end_utc=datetime(2024, 1, 2, tzinfo=UTC), selection_flags=flags,  # type: ignore[arg-type]
+            end_utc=datetime(2024, 1, 2, tzinfo=UTC),
+            selection_flags=flags,  # type: ignore[arg-type]
         )
     assert calls == []
 
@@ -192,8 +253,10 @@ def test_server_window_refuses_ambiguous_iana_time_before_copy() -> None:
     calls: list[object] = []
     with pytest.raises(TickAttestationError, match="IANA"):
         copy_ticks_server_window_evidence(
-            lambda *args: calls.append(args), symbol="EURUSD",
-            start_local="2024-11-03T01:30:00", end_local="2024-11-03T02:30:00",
+            lambda *args: calls.append(args),
+            symbol="EURUSD",
+            start_local="2024-11-03T01:30:00",
+            end_local="2024-11-03T02:30:00",
             server_timezone="America/New_York",
             selection_flags=-1,
         )
@@ -208,8 +271,11 @@ def test_frames_refuse_non_model4_or_observed_runtime_drift(
     with pytest.raises(TickAttestationError):
         verify_attestation_frames(
             (_frame("START", actual=actual), _frame("END", count=1, digest=evidence.digest)),
-            attempt_id="attempt-1", reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=model,
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=model,
             expected_observations=(),
         )
 
@@ -232,7 +298,8 @@ def test_frames_refuse_missing_duplicate_reordered_or_substituted(frames: tuple[
             attempt_id="attempt-1",
             reservation_sha256="a" * 64,
             expected_ticks=(_TICK,),
-            expected_actual={"model": 4}, requested_model=4,
+            expected_actual={"model": 4},
+            requested_model=4,
             expected_observations=(),
         )
 
@@ -255,7 +322,8 @@ def test_frames_refuse_noncanonical_json() -> None:
             attempt_id="attempt-1",
             reservation_sha256="a" * 64,
             expected_ticks=(_TICK,),
-            expected_actual={"model": 4}, requested_model=4,
+            expected_actual={"model": 4},
+            requested_model=4,
             expected_observations=(),
         )
 
@@ -263,34 +331,64 @@ def test_frames_refuse_noncanonical_json() -> None:
 def test_end_binds_ordered_dependency_time_availability_and_warmup() -> None:
     observations = (
         DependencyObservation(
-            "ema", "MN1", "2024-01-31T00:00:00", "2024-02-29T00:00:00",
-            True, "2024-03-01T00:00:00", 200,
+            "ema",
+            "MN1",
+            "2024-01-31T00:00:00",
+            "2024-02-29T00:00:00",
+            True,
+            "2024-03-01T00:00:00",
+            200,
         ),
         DependencyObservation(
-            "atr", "M15", "2024-03-10T01:30:00", "2024-03-10T03:00:00",
-            True, "2024-03-10T03:30:00", 300,
+            "atr",
+            "M15",
+            "2024-03-10T01:30:00",
+            "2024-03-10T03:00:00",
+            True,
+            "2024-03-10T03:30:00",
+            300,
         ),
     )
     evidence = canonical_tick_stream((_TICK,))
-    end = _frame("END", count=1, digest=evidence.digest,
-                 observations=[item.canonical_payload() for item in observations])
+    end = _frame(
+        "END",
+        count=1,
+        digest=evidence.digest,
+        observations=[item.canonical_payload() for item in observations],
+    )
     decoded = DependencyObservation(**json.loads(end.partition("|")[2])["observations"][0])
     assert decoded.canonical_payload() == observations[0].canonical_payload()
-    assert verify_attestation_frames(
-        (_frame("START", actual={"model": 4}), end), attempt_id="attempt-1",
-        reservation_sha256="a" * 64, expected_ticks=(_TICK,),
-        expected_actual={"model": 4}, requested_model=4,
-        expected_observations=observations,
-    ) == evidence
+    assert (
+        verify_attestation_frames(
+            (_frame("START", actual={"model": 4}), end),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
+            expected_observations=observations,
+        )
+        == evidence
+    )
     with pytest.raises(TickAttestationError):
         verify_attestation_frames(
-            (_frame("START", actual={"model": 4}), _frame(
-                "END", count=1, digest=evidence.digest,
-                observations=[
-                    observations[1].canonical_payload(), observations[0].canonical_payload(),
-                ],
-            )), attempt_id="attempt-1", reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            (
+                _frame("START", actual={"model": 4}),
+                _frame(
+                    "END",
+                    count=1,
+                    digest=evidence.digest,
+                    observations=[
+                        observations[1].canonical_payload(),
+                        observations[0].canonical_payload(),
+                    ],
+                ),
+            ),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
             expected_observations=observations,
         )
 
@@ -298,27 +396,44 @@ def test_end_binds_ordered_dependency_time_availability_and_warmup() -> None:
 @pytest.mark.parametrize(
     "change",
     [
-        {"indicator": "rsi"}, {"timeframe": "M30"},
+        {"indicator": "rsi"},
+        {"timeframe": "M30"},
         {"source_open": "2023-12-31T23:00:00"},
-        {"source_close": "2024-01-03T00:00:00"}, {"available": False},
-        {"source_close": ""}, {"source_close": "2023-12-31T00:00:00"},
+        {"source_close": "2024-01-03T00:00:00"},
+        {"available": False},
+        {"source_close": ""},
+        {"source_close": "2023-12-31T00:00:00"},
         {"decision_server_time": "2024-01-02T02:00:00"},
         {"available_warmup_bars": 199},
     ],
 )
 def test_end_refuses_each_substituted_dependency_axis(change: dict[str, object]) -> None:
     expected = DependencyObservation(
-        "ema", "H1", "2024-01-01T00:00:00", "2024-01-02T00:00:00",
-        True, "2024-01-02T01:00:00", 200,
+        "ema",
+        "H1",
+        "2024-01-01T00:00:00",
+        "2024-01-02T00:00:00",
+        True,
+        "2024-01-02T01:00:00",
+        200,
     )
     substituted = dataclasses.replace(expected, **change)
     evidence = canonical_tick_stream((_TICK,))
     with pytest.raises(TickAttestationError):
         verify_attestation_frames(
-            (_frame("START", actual={"model": 4}), _frame(
-                "END", count=1, digest=evidence.digest,
-                observations=[substituted.canonical_payload()],
-            )), attempt_id="attempt-1", reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            (
+                _frame("START", actual={"model": 4}),
+                _frame(
+                    "END",
+                    count=1,
+                    digest=evidence.digest,
+                    observations=[substituted.canonical_payload()],
+                ),
+            ),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
             expected_observations=(expected,),
         )

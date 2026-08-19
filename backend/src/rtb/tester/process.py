@@ -322,6 +322,85 @@ class ProcessRunner(Protocol):
     def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult: ...
 
 
+class OwnedProcessRunner:
+    """ProcessRunner that owns the exact Job tree and seals its artifacts."""
+
+    def __init__(
+        self,
+        *,
+        owner_name: str,
+        terminal_data_dir: str | Path,
+        lease_sha256: str,
+        journal_path: str | Path,
+        report_path: str | Path | None = None,
+        launcher: object | None = None,
+    ) -> None:
+        from rtb.owned_process import OwnedProcessLauncher
+
+        self.owner_name = owner_name
+        self.terminal_data_dir = Path(terminal_data_dir)
+        self.lease_sha256 = lease_sha256
+        self.journal_path = Path(journal_path)
+        self.report_path = Path(report_path) if report_path is not None else None
+        self.launcher = launcher or OwnedProcessLauncher()
+        self.origin = None
+        self.artifact_evidence = None
+        self.owned_composite_sha256 = None
+
+    def run(self, command: Sequence[str], *, cwd: Path, timeout: float) -> ProcessResult:
+        del cwd
+        from rtb.owned_process import owned_artifact_composite_sha256
+
+        report_path = self.report_path or self._report_path_from_command(command)
+
+        owned, origin = self.launcher.start_attested(
+            self.owner_name,
+            tuple(command),
+            terminal_data_dir=self.terminal_data_dir,
+            lease_sha256=self.lease_sha256,
+            journal_path=self.journal_path,
+            report_path=report_path,
+        )
+        try:
+            owned.resume()
+            try:
+                exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=timeout)
+            except TimeoutError:
+                owned.request_termination()
+                owned.communicate_tree(tree_timeout=timeout)
+                return ProcessResult(None, "", "", True)
+            evidence = owned.seal_artifacts(
+                origin,
+                journal_path=self.journal_path,
+                report_path=report_path,
+            )
+            self.origin = origin
+            self.artifact_evidence = evidence
+            self.owned_composite_sha256 = owned_artifact_composite_sha256(origin, evidence)
+            return ProcessResult(exit_code, stdout, stderr, False)
+        finally:
+            owned.close()
+
+    def _report_path_from_command(self, command: Sequence[str]) -> Path:
+        config_arg = next((value for value in command if value.startswith("/config:")), None)
+        if config_arg is None:
+            raise ValueError("owned tester command lacks a config path")
+        config_path = Path(config_arg.removeprefix("/config:"))
+        raw = config_path.read_bytes()
+        text = raw.decode("utf-16-le") if b"\x00" in raw else raw.decode("utf-8")
+        report = next(
+            (
+                line.partition("=")[2].strip()
+                for line in text.splitlines()
+                if line.startswith("Report=")
+            ),
+            "",
+        )
+        if not report or Path(report).name != report:
+            raise ValueError("owned tester config lacks a safe report name")
+        return self.terminal_data_dir / f"{report}.htm"
+
+
 class ProcessLister(Protocol):
     """Dependency-injection seam for READ-ONLY process enumeration
     (PR4, Phase 4c `phase-4c-real-terminal-compat`, isolation-safe

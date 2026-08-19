@@ -2,49 +2,72 @@
 
 ## Technical Approach
 
-`run_candidate_pipeline()` remains driver; `freeze_approved_package()` remains approval authority. PR4a adds immutable causal authority, one same-spawn diagnostic, and one authenticated precondition. Missing, drifted, ambiguous-time, or incomplete evidence is pre-OOS `INCONCLUSIVE`; gates remain strict.
+Add a generation-first trust root before PR4a evidence production or PR4b walk-forward. Each repair owns an append-only generation attempt; the selected successful attempt supplies instrumented source, plan, profiles, and executable authority. The existing driver remains coordinator and `freeze_approved_package()` remains approval authority.
 
-## Decisions
+## Architecture Decisions
 
-| Topic | Choice and rationale |
+| Topic | Choice, alternatives, rationale |
 |---|---|
-| Profile identities | `ExecutionProfileProjection` validates canonical schema-v2 provenance, extracts every `value`, constructs schema-v1 `TesterExecutionProfile`, and preserves `campaign_profile_sha256` and `runtime_profile_sha256`. Unlike hashes cannot substitute; provenance remains. |
-| Causal authority | Author/mint persists immutable domain/schema-tagged bytes covering campaign/candidate/design/code, both profile hashes, IANA timezone, and ordered `(indicator,timeframe,required_warmup_bars)`. `causal_authority_sha256` hashes exactly them; backfill/inference is forbidden. |
-| Sole execution owner | `run_attested_diagnostic()` alone reserves/claims/spawns/commits. A ledger-free primitive stages immutable EX5, launches once, observes, and returns report/receipt facts. Compatible `run_attested_backtest()` owns its surrounding lifecycle. The real adapter snapshots logs, invokes once, attributes that append/rewrite, and returns same-spawn report, canonical log bundle, and decisive receipt. |
-| In-band authority | The kernel emits canonical domain/schema-tagged `START`/`END` bound to attempt/reservation. MQL5 read-only `input` values reinitialize before `OnInit`; `START` records actual inputs, `_Symbol`/`_Period`, `TerminalInfo*`, `AccountInfo*`, `SymbolInfo*`, and sessions. Observed fields never echo requests. |
-| Dataset/model proof | Pre/post snapshots remain provenance pins, not consumption proof. Hash input is exact bytes `RTBTICK` (`52 54 42 54 49 43 4B`), NUL `00`, schema uint32 BE `00000001`, then one fixed record per delivered `OnTick`, preserving order and duplicates: tag `01`; `time` signed int64 BE; `time_msc` signed int64 BE; raw IEEE-754 binary64 bits BE for bid, ask, last; volume unsigned uint64 BE; raw binary64 bits BE for `volume_real`; flags unsigned uint32 BE. MQL uses a double/ulong union; Python uses binary64 packing/bit reinterpretation over pinned `CopyTicksRange`. No division, rounding, locale text, point/digits conversion, null, omission, or native byte order is allowed. Missing/non-finite double, out-of-range integer, negative `time_msc`, `time != floor(time_msc/1000)`, invalid flags, or failed bit reinterpretation refuses; finite bit patterns including -0/+0 are preserved. SHA-256 covers the exact header plus records; `END` binds digest and unsigned uint64 count. Decisive `Model=4` requires frozen Model 4 plus exact independent count/digest equality; INI alone never attests it. |
-| Causal observations/time | `END` also carries per-dependency source-open/source-close, availability, decision server time, and available warm-up. The pinned IANA zone converts server-local instants; nonexistent or ambiguous DST instants refuse. Subtracting timeframe seconds, appending `Z`, or using global warm-up is forbidden. |
-| Bindings | Reservation binds attempt/reservation, campaign/candidate/design/code, both profile hashes, authority digest, parameters, period, and UTC window. Receipt binds reservation/authority, terminal, dataset pins and delivered-stream digest/count, report digest, actual inputs/period/window, and frame digest. Signed outcome binds attempt/reservation/receipt plus authority/report/log/frame identities. Signed causal envelope binds all preceding identities and digests. |
-| Crash/replay/gates | Pre-spawn refusal requires exact authority, ownership, unclaimed reservation, and no foreign/concurrent terminal. Claimed-but-uncommitted never redispatches. Exact committed replay canonical-rehashes persisted evidence and performs zero spawn. OOS writer and freeze call the identical `require_oos_causality_precondition()`, which exact-matches and rehashes every binding above. |
+| Attempt authority | Allocate `generation_attempt_id` plus ordinal before authoring; append seed and code authority independently. `SUCCEEDED`/selection require exactly one authority with the same attempt, seed, and EX5 hash. Missing, duplicate, foreign, or drifted authority refuses; `FAILED`/`ABORTED` cannot be selected. A code-before-status crash rehashes EX5 and appends success without recompiling. |
+| Directional binding | Derive `generation_input_sha256` from immutable design/campaign/candidate, generator/kernel versions, profiles, timezone, dependencies, warm-up, attempt ID, and ordinal. Source and plan embed that input digest, not their own hashes. The seed then binds both byte hashes; code authority references the seed and EX5 hash; the selector references terminal success. This prevents self-hash cycles. |
+| Crash replay | Re-read the attempt before every step. A seeded nonterminal attempt resumes from stored bytes without re-authoring; terminal failure advances ordinal; terminal success rehashes and reuses; a pre-seed uncertain attempt refuses until ownership-safe recovery appends `ABORTED`. No ID or ordinal is reused. |
+| Spawn authority | At spawn, `OwnedProcessLauncher` emits immutable `SpawnOriginIdentity` containing only then-known Job/PID-creation, executable, data directory, lease, journal path/before-snapshot, and report path. After exit, the process owner seals `PostRunArtifactEvidence(origin_digest, journal_after, report_sha256)`. |
+| Evidence propagation | Canonical hashing composes origin plus sealed evidence. `IndependentRunObserver`, receipt, and atomic commit propagate and rehash that composite. Premature facts, reconstruction, origin/artifact substitution, lease drift, journal rewrite/truncation, or report drift refuses without killing foreign processes. |
+| WFO ordering | Generation success -> causal PASS -> frozen rolling/anchored plan -> training -> selection freeze -> next validation -> forward stitching -> final OOS -> summary -> freeze. Legacy temporal stability remains separate. |
 
-## Flow and Ownership
+## Data Flow
 
 ```text
-schema-v2 profile -> projection + two hashes -> immutable causal authority
-professional owner -> reserve/claim -> atomic adapter -> ledger-free one spawn
-  -> START -> OnTick digest -> END -> report + attributed log + receipt -> commit
-  -> signed causal envelope -> shared precondition -> OOS -> same check -> freeze
+attempt input -> source/plan -> seed -> compile/code authority -> exact success -> selector
+driver -> claim -> SpawnOriginIdentity -> owner-sealed artifacts -> composite -> observer/receipt/commit
+       -> causal PASS -> frozen WFO -> trials -> selection -> validation -> OOS -> freeze
 ```
 
-## PR4a-3 Stacked Slices
+## File Changes
 
-1. **3a, execution seam (<=400 authored lines):** ledger-free primitive, compatibility wrapper, one-spawn/zero-replay/crash RED tests; autonomous API extraction targeting main.
-2. **3b, in-band observer (<=400):** canonical START/END protocol, tick canonicalizer, Python expected digest, environment/DST and frame-substitution RED tests; autonomous decisive receipt producer targeting main.
-3. **3c, composition/gates (<=400):** production adapter and dependency wiring in `models.py`, `__main__.py`, `driver.py`; identical OOS/freeze precondition and end-to-end replay/bypass RED tests targeting main.
+| File | Action | Description |
+|---|---|---|
+| `backend/src/rtb/flow/generation.py` | Modify | Allocate/resume attempts and select terminal success. |
+| `backend/src/rtb/flow/deps.py` | Modify | Add strict generation authority seams. |
+| `backend/src/rtb/storage/schema.py` | Modify | Persist append-only attempt/seed/status/selector records. |
+| `backend/src/rtb/storage/generation_attempts.py` | Create | Own canonical append/replay operations. |
+| `backend/src/rtb/owned_process.py` | Modify | Capture Job and OS PID-creation identity at spawn. |
+| `backend/src/rtb/tester/process.py` | Modify | Propagate terminal data, lease, journal, and report ownership. |
+| `backend/src/rtb/tester/attestation.py` | Modify | Generate lifecycle/probes and consume owned evidence. |
+| `backend/src/rtb/tester/backtest.py` | Modify | Seal artifact snapshots around the same spawn. |
+| `backend/src/rtb/tester/receipt.py` | Modify | Bind spawn, generation, observer, and artifact digests. |
+| `backend/src/rtb/walkforward/professional.py` | Modify | Use authenticated attempt lifecycle for folds. |
+| `backend/src/rtb/orchestrator/{models.py,driver.py,__main__.py}` | Modify | Wire strict adapters and pre-OOS sequencing. |
 
-## Threat Matrix and Validation
+## Interfaces / Contracts
 
-| Threat | Required response |
+`GenerationAttempt(id, ordinal, input_sha256)` precedes authoring. `GenerationSeed` is append-once before compile. `CodeAuthority(attempt_id, seed_sha256, ex5_sha256)` is append-once. `GenerationTerminal(SUCCEEDED)` and `SuccessfulGeneration` require exactly one matching authority; non-success forbids selection.
+
+`SpawnOriginIdentity(job, pid, created_at, executable, data_dir, lease, journal_path, journal_before, report_path)` is launcher-originated. The owner later emits `PostRunArtifactEvidence(origin_digest, journal_after, report_sha256)`. Their canonical composite digest flows observer -> receipt -> commit.
+
+## Testing Strategy
+
+| Layer | Coverage |
 |---|---|
-| Foreign PID, concurrent lease, ownership gap | Refuse before spawn; never signal foreign processes. |
-| Timeout, crash, spawn failure | Leave claimed evidence non-replayable; no commit/envelope. |
-| Missing, duplicate, reordered, noncanonical START/END; attempt/reservation substitution | `INCONCLUSIVE`; no receipt commit. |
-| Report/log truncation or substitution | Digest/correlation mismatch; `INCONCLUSIVE`. |
-| Tick omission, duplicate/order/substitution drift (including `volume_real` only), cache drift, requested/observed environment drift | Independent count/digest or exact-field mismatch; `INCONCLUSIVE`. Golden-byte, width/signedness, endian, -0, nonfinite-refusal, duplicate/order, and `volume_real`-substitution RED cases are mandatory. |
-| Any decisive-axis substitution in receipt/outcome/envelope/OOS/freeze | RED test; shared precondition rejects. |
+| Unit | Exact authority cardinality/identity, code-status crash replay, non-success selection; origin timing and owner sealing. |
+| Integration | Repair/crash points; foreign origin, premature post-run facts, truncation/rewrite, composite substitution, zero-spawn replay. |
+| Real MT5 | Generate/compile one pinned repaired EA, then prove same-spawn Model 4 journal/report attribution and MQL/Python equality. |
 
-Process integration is applicable and tested through the registered research executable and owned Job. Documentation-like paths and Git/commit/push/PR classifiers are N/A: no VCS automation changes.
+## Threat Matrix
 
-## Rollout / Open Questions
+| Boundary | Applicability | Safe/failure behavior and planned RED test |
+|---|---|---|
+| Documentation-like paths | N/A | No executable classification change. |
+| Git repository selection | N/A | No Git invocation. |
+| Commit state | N/A | No VCS automation. |
+| Push state | N/A | No VCS automation. |
+| PR commands | N/A | No PR automation. |
+| Owned MT5 process/journal | Applicable | Spawn-only origin plus later owner-sealed journal/report succeed. Premature, foreign, concurrent, timeout, truncated, rewritten, substituted, or ownership-gap cases refuse without killing foreign processes; RED tests cover each case. |
 
-Additive migration only; no historical mutation. The official MQL5 input/runtime/session/tick and SHA-256 APIs, plus MT5 `CopyTicksRange`, provide the selected same-spawn authority. No authority question remains; PR4b later reuses these attempt/replay rules for true WFO.
+## Migration / Rollout
+
+Additive schema migration only; legacy artifacts cannot gain professional PASS by backfill. Deliver generation-attempt ledger, instrumentation, owned spawn evidence, observer/receipt, PR4a adapters, then PR4b.
+
+## Open Questions
+
+None.

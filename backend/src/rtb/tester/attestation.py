@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import operator
+import re
 import struct
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -18,8 +19,9 @@ _DOMAIN = "rtb.tester.attestation"
 _PREFIX = "RTB_ATTEST|"
 _DIGEST = frozenset("0123456789abcdef")
 _MQL_TIMEFRAMES = frozenset(
-    f"PERIOD_{value}" for value in
-    "M1 M2 M3 M4 M5 M6 M10 M12 M15 M20 M30 H1 H2 H3 H4 H6 H8 H12 D1 W1 MN1".split())
+    f"PERIOD_{value}"
+    for value in "M1 M2 M3 M4 M5 M6 M10 M12 M15 M20 M30 H1 H2 H3 H4 H6 H8 H12 D1 W1 MN1".split()
+)
 
 _MQL_SOURCE = r"""input string InpAttestationAttemptId = "";
 input string InpAttestationReservationSha256 = "";
@@ -118,6 +120,51 @@ class TickAttestationError(ValueError):
     """The observed stream or its in-band identity is not decisive."""
 
 
+def instrument_mql_lifecycle(
+    source: str,
+    *,
+    generation_input_sha256: str,
+    inputs: Mapping[str, str] | None = None,
+    dependencies: Iterable[MqlDependencyProbe] = (),
+) -> str:
+    """Add the audited observer before source hashing and compilation.
+
+    The user lifecycle is renamed, not textually patched inside its body.  The fixed
+    wrappers are therefore the only lifecycle entry points and cannot be skipped by
+    an early return in generated code.
+    """
+    if len(generation_input_sha256) != 64 or set(generation_input_sha256) - _DIGEST:
+        raise TickAttestationError("generation input digest is malformed")
+    if "RTBAttestation" in source or "InpAttestation" in source:
+        raise TickAttestationError("generated source attempted to inject attestation")
+    patterns = {
+        "init": re.compile(r"\bint\s+OnInit\s*\(\s*\)"),
+        "tick": re.compile(r"\bvoid\s+OnTick\s*\(\s*\)"),
+        "deinit": re.compile(r"\bvoid\s+OnDeinit\s*\(\s*const\s+int\s+\w+\s*\)"),
+    }
+    if any(len(pattern.findall(source)) != 1 for pattern in patterns.values()):
+        raise TickAttestationError("generated source requires one complete lifecycle")
+    renamed = patterns["init"].sub("int RTBUserOnInit()", source)
+    renamed = patterns["tick"].sub("void RTBUserOnTick()", renamed)
+    renamed = patterns["deinit"].sub("void RTBUserOnDeinit(const int reason)", renamed)
+    observer = mql_tick_attestation_source(inputs, dependencies=dependencies)
+    wrappers = """
+int OnInit(){if(!RTBAttestationInit()) return INIT_FAILED; return RTBUserOnInit();}
+void OnTick(){MqlTick tick;
+ if(!SymbolInfoTick(_Symbol,tick)||!RTBAttestationTick(tick)) return;
+ RTBUserOnTick();}
+void OnDeinit(const int reason){RTBAttestationEnd();RTBUserOnDeinit(reason);}
+"""
+    return (
+        f"// RTB_GENERATION_INPUT_SHA256={generation_input_sha256}\n"
+        + observer
+        + "\n"
+        + renamed
+        + "\n"
+        + wrappers
+    )
+
+
 @dataclass(frozen=True, slots=True)
 class TickRecord:
     time: int
@@ -148,8 +195,13 @@ class DependencyObservation:
     available_warmup_bars: int
 
     def canonical_payload(self) -> dict[str, object]:
-        text = (self.indicator, self.timeframe, self.source_open,
-                self.source_close, self.decision_server_time)
+        text = (
+            self.indicator,
+            self.timeframe,
+            self.source_open,
+            self.source_close,
+            self.decision_server_time,
+        )
         if any(not value.strip() for value in text) or type(self.available) is not bool:
             raise TickAttestationError("dependency observation is incomplete")
         try:
@@ -161,13 +213,17 @@ class DependencyObservation:
             raise TickAttestationError("dependency boundary is malformed") from exc
         if not opened < closed <= decision:
             raise TickAttestationError("dependency boundary is out of order or future")
-        warmup = _integer(self.available_warmup_bars, low=0, high=(1 << 63) - 1,
-                          field="available_warmup_bars")
+        warmup = _integer(
+            self.available_warmup_bars, low=0, high=(1 << 63) - 1, field="available_warmup_bars"
+        )
         return {
-            "available": self.available, "available_warmup_bars": warmup,
+            "available": self.available,
+            "available_warmup_bars": warmup,
             "decision_server_time": self.decision_server_time,
-            "indicator": self.indicator, "source_close": self.source_close,
-            "source_open": self.source_open, "timeframe": self.timeframe,
+            "indicator": self.indicator,
+            "source_close": self.source_close,
+            "source_open": self.source_open,
+            "timeframe": self.timeframe,
         }
 
 
@@ -178,6 +234,165 @@ class MqlDependencyProbe:
     handle: str
     buffer: int
     shift: int
+
+
+@dataclass(slots=True)
+class IndependentRunObserver:
+    """Read same-spawn journal frames and independently reproduce delivered ticks."""
+
+    journal_path: Any
+    copy_ticks_range: Any
+    symbol: str
+    selection_flags: int
+    reservation_sha256: str
+    attempt_id: str
+    requested_model: int
+    manifest: tuple[tuple[str, str, int], ...]
+    before: bytes = b""
+
+    def begin(self) -> None:
+        path = self.journal_path
+        self.before = path.read_bytes() if path.exists() else b""
+
+    def append_bytes(self) -> bytes:
+        after = self.journal_path.read_bytes()
+        if not after.startswith(self.before):
+            raise TickAttestationError("same-spawn journal prefix was rewritten")
+        return after[len(self.before) :]
+
+    def frames(self) -> tuple[str, ...]:
+        try:
+            lines = self.append_bytes().decode("utf-8").splitlines()
+        except UnicodeError as exc:
+            raise TickAttestationError("same-spawn journal append is not UTF-8") from exc
+        return tuple(line for line in lines if line.startswith(_PREFIX))
+
+    def observed_payloads(self) -> tuple[Mapping[str, object], Mapping[str, object]]:
+        frames = self.frames()
+        if len(frames) != 2:
+            raise TickAttestationError("same-spawn journal requires one START and END")
+        start, end = map(_canonical_payload, frames)
+        common = (self.attempt_id, self.reservation_sha256)
+        if (
+            (start.get("attempt_id"), start.get("reservation_sha256")) != common
+            or (end.get("attempt_id"), end.get("reservation_sha256")) != common
+            or start.get("event") != "START"
+            or end.get("event") != "END"
+        ):
+            raise TickAttestationError("same-spawn frame identity differs")
+        return start, end
+
+    def effective_configuration(self) -> object:
+        from rtb.tester.receipt import EffectiveTesterConfiguration
+
+        start, _end = self.observed_payloads()
+        payload = start.get("effective")
+        if not isinstance(payload, dict):
+            raise TickAttestationError("START lacks independent effective configuration")
+        try:
+            if isinstance(payload.get("sessions"), list):
+                payload = {**payload, "sessions": tuple(payload["sessions"])}
+            return EffectiveTesterConfiguration(**payload)
+        except TypeError as exc:
+            raise TickAttestationError("START effective configuration is incomplete") from exc
+
+    def effective_inputs(self) -> object:
+        from rtb.tester.receipt import EffectiveRunInputs
+
+        start, _end = self.observed_payloads()
+        payload = start.get("run_inputs")
+        if not isinstance(payload, dict):
+            raise TickAttestationError("START lacks independent effective run inputs")
+        try:
+            value = EffectiveRunInputs(**payload)
+            value.require_canonical()
+            return value
+        except TypeError as exc:
+            raise TickAttestationError("START effective run inputs are incomplete") from exc
+
+    def verify(self) -> tuple[TickStreamEvidence, tuple[DependencyObservation, ...]]:
+        start, end = self.observed_payloads()
+        run_inputs = start.get("run_inputs")
+        if not isinstance(run_inputs, dict):
+            raise TickAttestationError("START lacks independently observed run inputs")
+        try:
+            start_utc = datetime.fromisoformat(str(run_inputs["window_from_utc"]))
+            end_utc = datetime.fromisoformat(str(run_inputs["window_to_utc"]))
+        except (KeyError, ValueError) as exc:
+            raise TickAttestationError("START run window is malformed") from exc
+        stream = copy_ticks_range_evidence(
+            self.copy_ticks_range,
+            symbol=self.symbol,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            selection_flags=self.selection_flags,
+        )
+        if (end.get("count"), end.get("digest")) != (stream.count, stream.digest):
+            raise TickAttestationError("owned MQL stream differs from CopyTicksRange")
+        raw = end.get("observations")
+        if not isinstance(raw, list):
+            raise TickAttestationError("END dependency observations are absent")
+        try:
+            observations = tuple(DependencyObservation(**item) for item in raw)
+            payloads = tuple(item.canonical_payload() for item in observations)
+        except (TypeError, ValueError) as exc:
+            raise TickAttestationError("END dependency observations are malformed") from exc
+        expected = tuple((name, timeframe, warmup) for name, timeframe, warmup in self.manifest)
+        actual = tuple(
+            (item.indicator, item.timeframe, item.available_warmup_bars) for item in observations
+        )
+        if len(actual) != len(expected) or any(
+            (name, timeframe) != actual[index][:2] or actual[index][2] < warmup
+            for index, (name, timeframe, warmup) in enumerate(expected)
+        ):
+            raise TickAttestationError("observed dependency plan differs or lacks warm-up")
+        assert len(payloads) == len(observations)
+        return stream, observations
+
+
+_DEPENDENCY_DECLARATION = re.compile(
+    r"^// RTB_DEPENDENCY ([A-Za-z_][A-Za-z0-9_]*) "
+    r"(PERIOD_[A-Z0-9]+) ([A-Za-z_][A-Za-z0-9_]*) "
+    r"([0-9]+) ([1-9][0-9]*) ([1-9][0-9]*)$",
+    re.MULTILINE,
+)
+
+
+def parse_mql_dependency_plan(
+    source: str,
+) -> tuple[tuple[MqlDependencyProbe, ...], tuple[tuple[str, str, int], ...]]:
+    """Extract the generator-authored dependency contract from exact source bytes."""
+    declaration_lines = tuple(
+        line for line in source.splitlines() if line.startswith("// RTB_DEPENDENCY")
+    )
+    matches = tuple(_DEPENDENCY_DECLARATION.finditer(source))
+    if not matches or len(matches) != len(declaration_lines):
+        raise TickAttestationError(
+            "professional source requires only canonical RTB_DEPENDENCY declarations"
+        )
+    parsed = sorted(
+        (
+            match.group(1),
+            match.group(2),
+            match.group(3),
+            int(match.group(4)),
+            int(match.group(5)),
+            int(match.group(6)),
+        )
+        for match in matches
+    )
+    keys = [(item[0], item[1]) for item in parsed]
+    if len(keys) != len(set(keys)):
+        raise TickAttestationError("professional dependency plan contains duplicates")
+    probes = tuple(
+        MqlDependencyProbe(indicator, timeframe, handle, buffer, shift)
+        for indicator, timeframe, handle, buffer, shift, _warmup in parsed
+    )
+    manifest = tuple(
+        (indicator, timeframe.removeprefix("PERIOD_"), warmup)
+        for indicator, timeframe, _handle, _buffer, _shift, warmup in parsed
+    )
+    return probes, manifest
 
 
 def mql_tick_attestation_source(
@@ -196,48 +411,51 @@ def mql_tick_attestation_source(
             "bool": f'({name}?"true":"false")',
             "double": f"DoubleToString({name},17)",
             "int": f"IntegerToString({name})",
-            "string": f'"\\\""+RTBJson({name})+"\\\""',
+            "string": f'"\\""+RTBJson({name})+"\\""',
         }[kind]
-        pieces.append(f'"\\\"{name}\\\":"+{expression}')
+        pieces.append(f'"\\"{name}\\":"+{expression}')
     body = '+","+'.join(pieces) if pieces else '""'
-    serializer = f"string RTBInputJson() {{ return \"{{\"+{body}+\"}}\"; }}"
+    serializer = f'string RTBInputJson() {{ return "{{"+{body}+"}}"; }}'
     observations: list[str] = []
     for index, dependency in enumerate(dependencies):
         if (
             not dependency.indicator.isidentifier()
             or dependency.timeframe not in _MQL_TIMEFRAMES
             or not dependency.handle.isidentifier()
-            or type(dependency.buffer) is not int or dependency.buffer < 0
-            or type(dependency.shift) is not int or dependency.shift < 1
+            or type(dependency.buffer) is not int
+            or dependency.buffer < 0
+            or type(dependency.shift) is not int
+            or dependency.shift < 1
         ):
             raise TickAttestationError("unsupported MQL dependency declaration")
         observations.append(
             f'bool g_rtb_seen{index}=false; string g_rtb_obs{index}=""; '
-            f'bool RTBReadDependency{index}(double &value){{ datetime decision=TimeCurrent(); '
-            f'datetime opened=iTime(_Symbol,{dependency.timeframe},{dependency.shift}); '
-            f'datetime closed=iTime(_Symbol,{dependency.timeframe},{dependency.shift}-1); '
-            f'int warmup=BarsCalculated({dependency.handle}); '
-            f'double observed[1]; if({dependency.handle}==INVALID_HANDLE||opened<=0||'
-            f'closed<=opened||closed>decision||'
-            f'warmup<0||CopyBuffer({dependency.handle},{dependency.buffer},{dependency.shift},1,observed)!=1||'
-            f'observed[0]==EMPTY_VALUE||!MathIsValidNumber(observed[0]))'
-            f'{{g_rtb_invalid=true;return false;}} '
-            f'g_rtb_obs{index}="{{\\\"available\\\":true,\\\"available_warmup_bars\\\":"+IntegerToString(warmup)+'
-            f'",\\\"decision_server_time\\\":\\\""+RTBIso(decision)+'
-            f'"\\\",\\\"indicator\\\":\\\"{dependency.indicator}\\\",\\\"source_close\\\":\\\""+'
-            f'RTBIso(closed)+"\\\",\\\"source_open\\\":\\\""+'
-            f'RTBIso(opened)+'
-            f'"\\\",\\\"timeframe\\\":\\\"{dependency.timeframe.removeprefix("PERIOD_")}\\\"}}"; '
-            f'value=observed[0]; g_rtb_seen{index}=true; return true;}}'
+            f"bool RTBReadDependency{index}(double &value){{ datetime decision=TimeCurrent(); "
+            f"datetime opened=iTime(_Symbol,{dependency.timeframe},{dependency.shift}); "
+            f"datetime closed=iTime(_Symbol,{dependency.timeframe},{dependency.shift}-1); "
+            f"int warmup=BarsCalculated({dependency.handle}); "
+            f"double observed[1]; if({dependency.handle}==INVALID_HANDLE||opened<=0||"
+            f"closed<=opened||closed>decision||"
+            f"warmup<0||CopyBuffer({dependency.handle},{dependency.buffer},{dependency.shift},1,observed)!=1||"
+            f"observed[0]==EMPTY_VALUE||!MathIsValidNumber(observed[0]))"
+            f"{{g_rtb_invalid=true;return false;}} "
+            f'g_rtb_obs{index}="{{\\"available\\":true,\\"available_warmup_bars\\":"+IntegerToString(warmup)+'
+            f'",\\"decision_server_time\\":\\""+RTBIso(decision)+'
+            f'"\\",\\"indicator\\":\\"{dependency.indicator}\\",\\"source_close\\":\\""+'
+            f'RTBIso(closed)+"\\",\\"source_open\\":\\""+'
+            f"RTBIso(opened)+"
+            f'"\\",\\"timeframe\\":\\"{dependency.timeframe.removeprefix("PERIOD_")}\\"}}"; '
+            f"value=observed[0]; g_rtb_seen{index}=true; return true;}}"
         )
     ready = "&&".join(f"g_rtb_seen{i}" for i, _ in enumerate(observations)) or "true"
     joined = '+","+'.join(f"g_rtb_obs{i}" for i, _ in enumerate(observations)) or '""'
     observation_serializer = " ".join(observations) + (
-        f' bool RTBObservationsReady(){{return {ready};}} '
+        f" bool RTBObservationsReady(){{return {ready};}} "
         f'string RTBObservationJson(){{return "["+{joined}+"]";}}'
     )
-    return (_MQL_SOURCE.replace("/*RTB_INPUT_SERIALIZER*/", serializer)
-            .replace("/*RTB_OBSERVATION_SERIALIZER*/", observation_serializer))
+    return _MQL_SOURCE.replace("/*RTB_INPUT_SERIALIZER*/", serializer).replace(
+        "/*RTB_OBSERVATION_SERIALIZER*/", observation_serializer
+    )
 
 
 def copy_ticks_range_evidence(
@@ -258,8 +476,10 @@ def copy_ticks_range_evidence(
     if rows is None:
         raise TickAttestationError("CopyTicksRange failed")
     names = tuple(TickRecord.__dataclass_fields__)
+
     def read(row: object, name: str) -> Any:
         return row[name]  # type: ignore[index]
+
     try:
         ticks = (TickRecord(**{name: read(row, name) for name in names}) for row in rows)
         return canonical_tick_stream(ticks)
@@ -277,6 +497,7 @@ def copy_ticks_server_window_evidence(
     selection_flags: int,
 ) -> TickStreamEvidence:
     """Convert a pinned server-local window without guessing DST folds or gaps."""
+
     def convert(value: str) -> datetime:
         try:
             local, zone = datetime.fromisoformat(value), ZoneInfo(server_timezone)
@@ -291,8 +512,12 @@ def copy_ticks_server_window_evidence(
         if utc.astimezone(zone).replace(tzinfo=None) != local:
             raise TickAttestationError("nonexistent IANA server window")
         return utc
+
     return copy_ticks_range_evidence(
-        copy_ticks_range, symbol=symbol, start_utc=convert(start_local), end_utc=convert(end_local),
+        copy_ticks_range,
+        symbol=symbol,
+        start_utc=convert(start_local),
+        end_utc=convert(end_local),
         selection_flags=selection_flags,
     )
 

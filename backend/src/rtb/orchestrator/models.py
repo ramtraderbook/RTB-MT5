@@ -67,6 +67,7 @@ from rtb.walkforward.errors import (
     FoldWindowError,
     InsufficientFoldTradesError,
 )
+from rtb.walkforward.professional import ProfessionalWalkForwardConfig
 
 if TYPE_CHECKING:
     from rtb.campaign.limits import CampaignUsage
@@ -396,6 +397,7 @@ class PipelineConfigs:
     monte_carlo: MonteCarloConfig
     optimization: OptimizationConfig
     smoke: SmokeConfig
+    true_walk_forward: ProfessionalWalkForwardConfig | None = None
     oos_criterion: Callable[[BacktestMetrics], bool] = default_oos_criterion
 
 
@@ -437,6 +439,8 @@ class TesterDeps:
     compile_ea_fn: CompileFn = compile_ea
     report_sink: object | None = None
     causal_producer_fn: Callable[..., object] | None = None
+    true_walk_forward_fn: Callable[..., object] | None = None
+    final_oos_fn: Callable[..., BacktestReport] | None = None
 
 
 LogCandidateRunFn = Callable[..., str]

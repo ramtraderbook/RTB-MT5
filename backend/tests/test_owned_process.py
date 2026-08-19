@@ -18,6 +18,7 @@ from rtb.owned_process import (
     OwnedProcessMetadata,
     TerminationEvidence,
     _PyWin32Adapter,
+    snapshot_spawn_origin,
 )
 
 
@@ -124,6 +125,47 @@ def _owned(adapter: Adapter) -> OwnedProcess:
         stderr_file=io.BytesIO(b"err"),
         termination_token=0x40001234,
     )
+
+
+def test_only_completed_process_owner_can_seal_its_spawn_artifacts(tmp_path) -> None:
+    journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
+    journal.write_bytes(b"before")
+    report.write_bytes(b"report")
+    owned = _owned(Adapter())
+    origin = snapshot_spawn_origin(
+        owner_name=owned.owner_name, metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, report_path=report,
+    )
+    journal.write_bytes(b"before\nafter")
+    with pytest.raises(RuntimeError, match="completed"):
+        owned.seal_artifacts(origin, journal_path=journal, report_path=report)
+    owned._completed = True
+    evidence = owned.seal_artifacts(origin, journal_path=journal, report_path=report)
+    assert evidence.origin_sha256 == origin.canonical_sha256()
+
+
+def test_owner_seal_rejects_foreign_origin_and_journal_rewrite(tmp_path) -> None:
+    journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
+    journal.write_bytes(b"before")
+    report.write_bytes(b"report")
+    owned = _owned(Adapter())
+    owned._completed = True
+    origin = snapshot_spawn_origin(
+        owner_name="Global\\foreign", metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, report_path=report,
+    )
+    with pytest.raises(ValueError, match="owner"):
+        owned.seal_artifacts(origin, journal_path=journal, report_path=report)
+    own_origin = snapshot_spawn_origin(
+        owner_name=owned.owner_name, metadata=owned.metadata,
+        terminal_data_dir=tmp_path, lease_sha256="a" * 64,
+        journal_path=journal, report_path=report,
+    )
+    journal.write_bytes(b"rewrite")
+    with pytest.raises(ValueError, match="rewritten"):
+        owned.seal_artifacts(own_origin, journal_path=journal, report_path=report)
 
 
 def test_empty_before_shutdown_preserves_natural_outcome() -> None:

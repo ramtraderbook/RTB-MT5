@@ -2,7 +2,7 @@
 
 **Change**: complete-professional-approval-orchestration
 **Mode**: Standard (strict TDD disabled; mapped process threats used RED-first tests)
-**Status**: PR3a and PR3b are implemented. PR4a producer/OOS/freeze wiring, PR4b true WFO/resume, and Phase 5 remain pending.
+**Status**: Generation-first G1/G2, PR4a production composition, and PR4b true walk-forward/resume are implemented. Phase 5 remains pending.
 
 ## Completed Tasks
 
@@ -21,6 +21,8 @@
 - [x] 3.2 PR3a adds frozen canonical `CausalRunIdentity`, ordered exact dependencies, and pure complete order/window validation without adding an authority or decisive gate.
 - [x] 3.3 PR3b RED cases prove arbitrary PASS, raw SQL/direct read, identity replay, and absent coordinator authority cannot authorize OOS.
 - [x] 3.4 PR3b reuses PR2 `EvidenceAuthority` for a versioned authenticated envelope, deterministic append/read revalidation, the minimal coordinator contract, and a fail-closed exact shared precondition.
+- [x] 4.11 PR4b RED covers future-informed selection, incomplete receipt-bound trials, immutable freeze mutation, crash-after-freeze resume, and exact completed replay with zero trial/validation dispatch.
+- [x] 4.12 PR4b persists a campaign-pinned rolling/anchored plan, charged complete training trials, frozen per-fold selection, immediate next-window validation, validation-only stitching, a write-once PASS summary, and composes the producer before causality/OOS in `run_candidate_pipeline()`.
 
 ## RED / GREEN Evidence
 
@@ -150,7 +152,7 @@ The exhausted review lineage was closed through a new, separately bounded correc
 
 ## Remaining Tasks
 
-- [ ] PR3b authenticated causality authority/coordinator; PR4a real producer and shared writer/freeze wiring; PR4b true WFO/resume; Phase 5 projection/proof/docs.
+- [ ] Phase 5 projection/proof/docs.
 
 ## Rejected Work Unit 3 Evidence (Historical, Non-Authorizing)
 
@@ -264,3 +266,91 @@ RED: the standard driver had no authenticated producer seam. GREEN: profile-boun
 
 ### PR4a-3c-1 Judgment Day correction R1
 Professional OOS/freeze authorization now requires an authenticated schema-v5 receipt; fully signed v4 and missing/substituted v5 delivered-stream count/digest/frame fields refuse. Historical v3/v4 parsing remains unchanged. RED reproduced v4 authorization; GREEN focused shared-gate cases: 2 passed.
+
+
+## Work Unit PR4b Evidence
+
+| Evidence | Result |
+|---|---|
+| RED | `C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest backend/tests/test_professional_walkforward_resume.py -q` failed collection with `ImportError: cannot import name 'ForwardValidationOutcome'` before implementation. |
+| Focused | Professional WFO, legacy WFO, bootstrap, driver, approval, and schema coverage: `277 passed in 9.75s`. The smaller PR4b/driver/bootstrap set reports `121 passed in 6.74s`; checkpoint/attempt-memory coverage reports `80 passed in 7.05s`; every migration/attestation/CLI test reports `649 passed in 43.16s`. |
+| Runtime harness | Real `run_candidate_pipeline()` with an in-memory SQLite database and owned fake tester proves true WFO producer -> authenticated causality -> exactly one OOS tester call. Production-path and campaign integration harnesses report `17 passed in 5.97s`. No live MT5, live database, credentials, or order capability was accessed. |
+| Full backend | First full run exposed 38 migration inventory/version guards; after updating those explicit v40 authorities, a second run exposed the one attempt-memory table inventory. After that exact correction, canonical Python 3.14 with `OPENBLAS_NUM_THREADS=1`, bytecode/cache disabled reports `5959 passed, 9 deselected in 243.33s`; only documented upstream Starlette/httpx and MLflow deprecation warnings remain. |
+| Static | Scoped Ruff reports `All checks passed!`; `git diff --check` is clean apart from expected checkout line-ending notices. No configured type checker exists. |
+| Rollback | Revert migration 040, `walkforward/professional.py` checkpoint/coordinator additions, optional pipeline config/producer seam, the pre-OOS driver composition, focused tests, and tasks 4.11-4.12 marks. Existing temporal-stability rows and migration-035 summaries remain readable. |
+| Workload | Auto-chain, stacked-to-main. The real PR4b delta exceeds one 400-line review slice, so delivery must use two conceptual work units: PR4b-a durable checkpoint/coordinator core; PR4b-b driver/config composition plus integration tests. No Git operations were performed by this executor. |
+
+### PR4b design conformance
+
+The plan is frozen before any trial dispatch. Every planned trial must persist finite metrics, a lowercase SHA-256 receipt identity, and `search_cost_charged=true`; selection is limited to a completed planned trial and to that fold's training dates. Selection and validation checkpoints are write-once. Resume canonical-rehashes the plan, reuses committed trials/selections/validations, refuses mutation, and a completed result returns without invoking trial, selection, or validation callbacks. Only validation metrics are stitched. For configured profile-bound campaigns, the driver requires the producer and a canonical PASS summary before causal authorization and the one OOS look; legacy/unconfigured routing remains compatible and still cannot satisfy the professional freeze without true-WFO PASS evidence.
+
+
+## Generation-first / PR4a / PR4b Remediation Evidence
+
+| Evidence | Result |
+|---|---|
+| RED-first threat cases | G1a initially failed collection because `rtb.storage.generation_attempts` did not exist; G1b dependency-plan tests initially failed because the parser did not exist; G2a failed because process-owner sealing was absent; PR4b initially failed collection because `ForwardValidationOutcome` did not exist. The added cases cover missing/foreign/failed generation authority, lifecycle and dependency drift, reconstructed spawn evidence, composite substitution, incomplete/future selection, freeze mutation, claimed-uncommitted resume, non-forward stitching, and completed replay. |
+| Focused implementation | Generation: `77 passed in 3.10s`; autonomous wiring: `16 passed in 2.30s`; owned process/backtest/receipt: `204 passed in 21.61s`; WFO resume: `9 passed`; root/driver/WFO/receipt: `118 passed`; combined affected suite: `471 passed in 43.05s`. |
+| Production composition harness | `backend/tests/test_professional_producers.py` drives the actual `_build_tester_deps()` composition and `run_candidate_pipeline()` with SQLite generation/attempt/checkpoint authorities. Only the external MT5 process boundary is injected; one true-WFO plan runs every training trial, freezes selection, validates the contiguous next window, authenticates PASS, authorizes causality, and permits one OOS dispatch. Exact replay invokes zero boundary callbacks. |
+| Full backend regression | Canonical Python: `python -m pytest backend/tests -q` -> `5977 passed, 9 deselected, 1629 warnings in 276.71s`. The first run found two legacy one-argument `_build_tester_deps` seam regressions; restoring the production call to that compatible seam made the exact nodes pass (`2 passed`) before the full green rerun. |
+| Static / build | `python -m ruff check backend/src backend/tests` -> `All checks passed!`; `python -m compileall -q backend/src backend/tests` -> exit 0; `git diff --check` -> exit 0 with only expected LF-to-CRLF notices. |
+| Runtime safety | No live terminal, credentials, production database, order capability, Git operation, review, push, or commit was used. The independent observer consumes same-spawn journal append plus injected `CopyTicksRange`; absent observations fail closed rather than being reconstructed from request echo. |
+| Workload | Auto-chain, stacked-to-main. The cumulative remediation is intentionally divided into the planned autonomous conceptual slices G1a, G1b, G2a, G2b, PR4a-3c, and PR4b; each has its own rollback boundary and focused evidence. No Git operations were performed by this executor. |
+
+### Crash-safety and replay guarantees
+
+Generation success is selected only from one persisted successful attempt after exact EX5 rehash. Owned process identity contains spawn-time facts only; the process owner seals journal/report observations after a gap-free completion. Professional receipt schema v6 binds and canonically rehashes generation authority plus the owned-artifact composite. Training and validation claims are durable before external dispatch; a claimed-uncommitted resume refuses until an explicit recovery record is present. Completed replay validates the complete persisted plan, charged trials, immutable selection, validation receipts, checkpoint chain, authenticated professional attempts, and PASS summary before returning without callbacks or OOS replay.
+
+## Critical Verification Remediation
+
+| Evidence | Result |
+|---|---|
+| RED | Partial-resume adversarial test failed because persisted TRIAL checkpoints were consumed before authority validation. The vertical root harness then completed all causal/WFO evidence but failed freeze with `no complete professional approval evidence`, proving the approval row was unreachable. |
+| GREEN | Every loaded TRIAL and VALIDATION is now resolved through `ProfessionalAttemptRepository.require_passing_attempt` and receipt identity comparison. The driver appends exactly one canonical, lineage-bound four-PASS approval row after every gate and immediately before freeze. |
+| Production composition | `_build_tester_deps()` constructs `OwnedMt5ProfessionalBoundary` with the configured terminal data root. The boundary uses the reviewed read-only MetaTrader5 tick provider, dynamic owned process/report sealing, independent journal observer, dataset snapshots, and real attested backtest adapter; it no longer reads `artifacts.backtest_kwargs`. The actual root/pipeline harness reaches `APPROVED` with only the external MT5 boundary injected. |
+| Focused / adversarial | Persisted-foreign WFO, v6 receipt, root composition, owned process, attestation, and permissions suites pass. The focused impacted run reports `448 passed in 35.49s`; the structural permissions suite reports `108 passed`. |
+| Full / static / build | `python -m pytest backend/tests -q` -> `5980 passed, 9 deselected in 273.96s`. Full Ruff -> clean. Configured Pyright 1.1.411 -> `0 errors`. `compileall` and `git diff --check` -> exit 0 (line-ending notices only). |
+| Rollback boundary | Revert persisted-checkpoint authentication, approval-row composition, owned MT5 boundary/root wiring, dynamic report discovery, schema-v6 causal requirement, and their focused tests. Generation-first and earlier professional primitives remain independently revertible. |
+
+## Executable Judgment Day R1 — durable final OOS
+
+| Evidence | Result |
+|---|---|
+| RED / threat | The vertical root test reproduced a process crash after the owned final-OOS response but before candidate-stage ingestion; the former route had no `final_oos_fn` or durable professional attempt. |
+| GREEN | Profile-bound final OOS now reserves and claims durably before the owned MT5 boundary, commits its authenticated receipt and complete parsed report before ingestion, and includes the final-OOS attempt in the frozen professional lineage. Committed replay reauthenticates the reservation/outcome and reuses the report with zero boundary calls; claimed-uncommitted state refuses pending explicit recovery. Legacy unprofiled dispatch is unchanged. |
+| Focused | `pytest backend/tests/test_professional_producers.py backend/tests/test_orchestrator_driver.py backend/tests/test_professional_receipts.py backend/tests/test_professional_operator_flow.py -q` -> `139 passed in 11.20s`. |
+| Full / static | `pytest backend/tests -q` -> `5980 passed, 9 deselected in 250.51s`; full Ruff clean; Pyright 1.1.411 reports 0 errors; compileall and diff check exit 0. Frontend `npm run build` passes after `npm ci`. |
+| Scope / workload | Bounded to the jointly confirmed final-OOS defect. No one-judge suspect was changed. Relative to target `7bf493ae`, the executable/test delta is 249 additions and 30 deletions across six paths, below one 400-line review slice. No Git, review, push, or live MT5 action was performed. |
+
+## Executable Judgment Day R2 — final OOS authority closure
+
+| Evidence | Result |
+|---|---|
+| RED / threats | Campaign-race and claimed-recovery tests initially failed collection because `FinalOosRepository` did not exist. The scoped cases now cover legacy unbound resume, authenticated binding substitution, sealed response crash/reconciliation, append-only abandonment/replacement, and a two-candidate same-campaign race. |
+| Binding | Every profile-bound resume with persisted OOS state reauthenticates one active PASS attempt and its immutable receipt/report/outcome/backtest/run-hash/OOS-result/metrics binding before any further dispatch. Missing legacy rows and substituted bindings return INCONCLUSIVE with zero OOS redispatch and are never retro-certified. |
+| Recovery | Same-owner claimed execution reuses an authenticated sealed response. Otherwise production proves the exact owner tree absent and no report before appending an authenticated ABANDONED event and minting a distinct linked attempt; claims are never cleared or reused. |
+| Concurrency | Migration 042 atomically inserts the campaign owner and root attempt in one immediate transaction. The two-connection race proves one owner, one claim, one simulated external spawn, and one pre-claim refusal. |
+| Validation | Focused affected suite: `224 passed in 19.39s`; migration suite: `622 passed in 40.68s`; final full backend: `5983 passed, 9 deselected in 253.99s`. Ruff clean; Pyright 1.1.411 has 0 errors; compileall, frontend build, and diff check pass. |
+| Scope | Only the three accepted R2 final-OOS findings were changed. Relative to target `8461409d`, the complete R2 artifact is 923 additions and 81 deletions across 23 paths, so delivery must retain conceptual boundaries for migration/repository authority, producer/driver composition, and threat/migration tests. No Git, review, push, live MT5, or prior one-judge suspect was touched. |
+
+## Atomic final-OOS projection follow-up
+
+| Evidence | Result |
+|---|---|
+| RED / crash injection | The production composition test first crashed immediately after candidate-stage ingest and observed a persisted `out-of-sample` backtest, proving the projection committed before the OOS result and binding. The final cases inject a crash after ingest and another after OOS result/state but before binding; each now observes no candidate-stage backtest, no OOS result, no binding, and the candidate still `OPTIMIZED`. |
+| Atomic boundary | The authenticated `final-oos` attempt remains separately committed. A single outer nesting-aware SQLite transaction now owns `ingest_report()`, `record_oos_result()` plus the candidate transition, `FinalOosRepository.append_binding()`, and the final authenticated binding check. Nested repositories join the outer transaction and issue no hidden commit. |
+| Zero-spawn resume | After each injected rollback, the same vertical `run_candidate_pipeline()` composition reconstructs the complete derived projection from the already authenticated attempt and finishes atomically. The external boundary call ledger contains exactly one `final-oos` spawn across the initial execution, two injected projection crashes, and final completion. |
+| Focused / runtime | Exact vertical crash test: `1 passed in 1.54s`. Affected driver/campaign/ingest/final-OOS suite: `122 passed in 9.77s`. |
+| Full / static / build | `python -m pytest backend/tests -q` with `OPENBLAS_NUM_THREADS=1` -> `5983 passed, 9 deselected, 1629 warnings in 261.73s`; full Ruff -> `All checks passed!`; configured Pyright 1.1.411 -> `0 errors, 0 warnings, 0 informations`; compileall and frontend `npm run build` exit 0. An intentionally over-broad `pyright backend` invocation reported the repository's unconfigured baseline errors; rerunning the configured root command passed. |
+| Rollback / scope | Revert only `_persist_profiled_final_oos_projection()` and its call-site adjustment in `driver.py`, the owning-transaction prechecked-limits seam in `campaign/service.py`, the two crash phases in `test_professional_producers.py`, and this evidence section. The append-only ABANDONED path and all unrelated one-judge suspects were not changed. No Git, review, push, or live MT5 action was performed. |
+
+## Fresh full-review R1 — checkpoint-derived WFO summary
+
+| Evidence | Result |
+|---|---|
+| RED exploit | A self-consistent replacement of persisted fold metrics and aggregate totals, including a recomputed `result_sha256`, was accepted by completed replay with zero callbacks. Exact RED: `test_completed_replay_refuses_self_consistent_substituted_summary_without_callbacks` failed with `DID NOT RAISE FoldExecutionError`. |
+| Canonical reconstruction | `_build_authenticated_checkpoint_result()` now reconstructs ordered windows, immutable selections, validation metrics, evidence kind, folds, and aggregate totals exclusively from digest-verified PLAN/TRIAL/SELECTION/VALIDATION checkpoints after authenticating every external attempt/receipt. First PASS append and completed replay use the same builder. |
+| Summary / freeze gate | `require_authenticated_true_walk_forward_result()` rehydrates the canonical config, rebuilds the authenticated result, and requires byte equality with the stored result plus its digest. The professional approval composition invokes it immediately before writing the summary and freezing approval. |
+| Adversarial coverage | Self-consistent substitutions of fold metrics/totals, window data, or selected parameters are all refused before any trial, selection, validation, or external spawn: `3 passed in 1.36s`. |
+| Focused / full | WFO resume, production composition, driver, and final-OOS authority: `89 passed in 8.01s`. Full backend: `5986 passed, 9 deselected, 1629 warnings in 261.13s`. |
+| Static / build / scope | Full Ruff clean; configured Pyright 1.1.411 reports 0 errors; compileall, frontend build, and `git diff --check` exit 0. Only WFO canonical reconstruction, its pre-freeze call, the exploit test, and this evidence were changed. Judge-A-only pre-seal OOS recovery and unrelated code were not touched. No Git, review, push, or live MT5 action was performed. |

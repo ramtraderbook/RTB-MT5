@@ -4,67 +4,77 @@
 
 ### Requirement: Exact Dependency Authority
 
-Before dispatch, the system MUST append domain/schema-tagged canonical authority over campaign/candidate/design/code, both profile hashes, IANA timezone, and ordered `(indicator,timeframe,required_warmup_bars)`. Its digest MUST hash those bytes; drift MUST NOT PASS.
+Generation MUST allocate append-only attempt/ordinals per repair. Source/plan share an input digest; their hashes form a non-circular seed. `SUCCEEDED`/selection are valid iff exactly one code authority binds the attempt, seed, and EX5 hash. `FAILED`/`ABORTED` MUST NOT be selected. Weaving/rewrite MUST NOT PASS.
 
 #### Scenario: Partial or duplicate coverage
-- GIVEN coverage is incomplete, duplicate, unexpected, or under-warmed
+- GIVEN partial, duplicate, foreign, or under-warmed coverage
 - WHEN validated
 - THEN it is `INCONCLUSIVE` before OOS
 
 #### Scenario: Synthetic future run
-- GIVEN evidence is unordered, out-of-window, or future-dated
+- GIVEN unordered, out-of-window, or future evidence
 - WHEN checked
 - THEN PASS is refused
 
 #### Scenario: Complete coverage
-- GIVEN exact ordered coverage has sufficient warm-up
+- GIVEN ordered, warmed coverage
 - WHEN causality passes
 - THEN PASS MAY be appended
 
-#### Scenario: Authority is absent or changed
-- GIVEN authority is absent or differs
-- WHEN produced or verified
-- THEN it is `INCONCLUSIVE` without rewrite
+#### Scenario: Code/status cardinality is invalid
+- GIVEN missing, duplicate, foreign-attempt/seed, or EX5-drifted authority
+- WHEN success or selection is appended or replayed
+- THEN it refuses; `FAILED`/`ABORTED` remain unselectable
+
+#### Scenario: Crash separates code from status
+- GIVEN exact code authority committed before terminal status
+- WHEN the same attempt resumes
+- THEN it rehashes EX5 and appends success without recompile; terminal failure advances ordinal
 
 #### Scenario: Server time is ambiguous
-- GIVEN IANA conversion is nonexistent or ambiguous
+- GIVEN nonexistent or ambiguous IANA conversion
 - WHEN UTC is derived
 - THEN refusal occurs without guessing UTC
 
+#### Scenario: Lifecycle is absent or injected later
+- GIVEN missing, duplicate, caller, or post-hash lifecycle
+- WHEN compilation or minting is requested
+- THEN refusal precedes executable authority
+
 ### Requirement: Correlated In-Band Attestation
 
-One execution MUST emit canonical domain/schema-tagged MQL START/END frames bound to attempt/reservation. START MUST attest actual inputs and runtime/session facts; END MUST attest times, availability, warm-up, and delivered-stream count/digest. Invalid or substituted frames MUST be refused.
+One owned execution MUST emit attempt-bound START/Tick/END attesting runtime, stream, dependencies, warm-up, count, and digest. Only its journal MAY verify them.
 
 #### Scenario: Correlated diagnostic commits
-- GIVEN frames, report, log, and receipt match
+- GIVEN matching journal frames, report, log, and receipt
 - WHEN the claim commits
 - THEN observations MAY be signed and appended once
 
 #### Scenario: Frame or time drifts
-- GIVEN frames, facts, or DST conversion differ
+- GIVEN differing frames, ownership, facts, or UTC conversion
 - WHEN verified
 - THEN it is `INCONCLUSIVE` without causal evidence
 
 ### Requirement: Exhaustive Authenticated Bindings
 
-Reservation MUST bind attempt/reservation, campaign/candidate/design/code, both profile hashes, authority digest, parameters, period, and UTC window. Receipt MUST bind reservation/authority, terminal, dataset pins, delivered-stream count/digest, report digest, actual inputs/period/window, and frame digest. Signed outcome MUST bind attempt/reservation/receipt plus authority/report/log/frame identities. Signed envelope MUST bind all preceding identities/digests. Omission or substitution MUST be refused.
+Reservation, receipt, outcome, and envelope MUST bind attempt, candidate, source/plan/code, profiles, authority, runtime, observation, artifacts, and ownership. Omission/substitution MUST be refused.
 
 #### Scenario: Any binding is substituted
-- GIVEN a binding is absent or foreign
+- GIVEN an absent or foreign binding
 - WHEN evidence is verified
 - THEN authentication fails closed
 
 ### Requirement: Shared Decisive Precondition
 
-Before OOS mutation and inside freeze, the identical precondition MUST canonical-rehash authority, receipt, outcome, frames, and envelope and exact-match every binding above. Any mismatch MUST be `INCONCLUSIVE`; legacy unprofiled behavior MUST remain unchanged.
+Before OOS/freeze, one precondition MUST rehash authority/evidence. Request/profile/snapshot echoes MUST NOT supply observations. Legacy behavior remains.
 
 #### Scenario: Writer or freeze is called directly
-- GIVEN sequencing is bypassed
+- GIVEN bypassed sequencing
 - WHEN OOS or freeze is attempted
-- THEN incomplete or mismatched evidence is refused
+- THEN mismatched evidence is refused
 
 #### Scenario: Evidence drifts after OOS
-- GIVEN OOS exists but evidence differs
+- GIVEN existing OOS and differing evidence
 - WHEN freeze rechecks
 - THEN approval is refused without replacing OOS or inventing PASS
 
@@ -72,38 +82,38 @@ Before OOS mutation and inside freeze, the identical precondition MUST canonical
 
 ### Requirement: Deterministic Causality Checks
 
-Before OOS, the system MUST validate every identity, digest, observation, and warm-up above. `CausalRunIdentity` MUST encode them canonically. Manual results MUST NOT authorize OOS.
+Before OOS, the system MUST validate identities, digests, boundaries, decision time, availability, and warm-up. `CausalRunIdentity` MUST encode them. Echoes MUST NOT authorize OOS.
 
 (Previously: observations lacked authenticated professional identity.)
 
 #### Scenario: Evidence has no coordinator authority
-- GIVEN causal JSON lacks authority
+- GIVEN authority-free causal JSON
 - WHEN evaluated
 - THEN it is `INCONCLUSIVE` and OOS does not launch
 
 #### Scenario: Identity is incomplete or mixed
-- GIVEN identity is absent or foreign
+- GIVEN absent or foreign identity
 - WHEN read
 - THEN validation fails closed
 
 #### Scenario: Future value influences a signal
-- GIVEN evidence uses a future value
+- GIVEN future-dependent evidence
 - WHEN validated
 - THEN rejection names dependency and timestamp
 
 #### Scenario: Evidence cannot be established
-- GIVEN evidence cannot be established
+- GIVEN unavailable independent evidence
 - WHEN validation runs
 - THEN it is `INCONCLUSIVE` and no decisive gate advances
 
 ### Requirement: Forward-Only Evidence
 
-Selection MUST use authenticated training preceding validation. Parameters MUST freeze before validation; later results MUST NOT influence selection.
+Selection MUST use preceding authenticated training. Parameters MUST freeze before validation; later results MUST NOT influence selection.
 
 (Previously: training and freeze lacked shared causal identity.)
 
 #### Scenario: Selection requests future metrics
-- GIVEN selection references future data
+- GIVEN future-referencing selection
 - WHEN the plan is validated
 - THEN execution is refused before trials
 

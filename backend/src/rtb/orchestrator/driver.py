@@ -82,6 +82,7 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import hashlib
 import json
 import logging
 import os
@@ -92,7 +93,7 @@ from pathlib import Path
 
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.errors import CampaignClosedError, OOSWriteOnceViolationError
-from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import (
@@ -113,6 +114,7 @@ from rtb.campaign.walk_forward_gate import (
     walk_forward_criterion_from_config,
 )
 from rtb.causality import CausalityPreconditionError, require_oos_causality_precondition
+from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
 from rtb.optimization.runner import run_optimization
@@ -151,18 +153,27 @@ from rtb.storage.campaigns import (
     CampaignTickDatasetRepository,
     Candidate,
     CandidateBacktestRepository,
+    CandidateCausalAuthorityRepository,
     CandidateRepository,
+    ExecutionProfileRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
     OptimizationResultRepository,
     SensitivityResultRepository,
     WalkForwardResultRepository,
 )
-from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
+from rtb.storage.db import transaction
+from rtb.storage.evidence import (
+    FinalOosRepository,
+    ProfessionalApprovalEvidenceRepository,
+    ProfessionalAttemptRepository,
+)
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.receipt import TesterExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.tickdata import (
     canonical_tick_dataset_json,
@@ -170,8 +181,13 @@ from rtb.tester.tickdata import (
     tick_dataset_sha256,
 )
 from rtb.walkforward.config import WalkForwardConfig
-from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
+from rtb.walkforward.professional import (
+    TrueWalkForwardEvidenceRepository,
+    TrueWalkForwardResult,
+    require_authenticated_true_walk_forward_result,
+)
 from rtb.walkforward.runner import run_walk_forward
 
 __all__ = ["run_candidate_pipeline", "verify_robustness_config_usable"]
@@ -624,8 +640,7 @@ def verify_robustness_config_usable(
         in_sample_days: int | None = None
         try:
             in_sample_days = (
-                parse_utc_date(campaign.oos_start_utc)
-                - parse_utc_date(campaign.train_start_utc)
+                parse_utc_date(campaign.oos_start_utc) - parse_utc_date(campaign.train_start_utc)
             ).days
             # The step's OWN function, with the step's OWN arguments
             # (`_step_out_of_sample_passed()` calls exactly this), never a
@@ -849,9 +864,7 @@ def _step_generated(
     normally -- the loop's own fresh re-read then reports
     `REJECTED_BY_GATE`, mirroring every other gate's own FAIL handling
     in this module."""
-    _refuse_if_campaign_closed(
-        conn, campaign=campaign, dispatch="a real MetaEditor compilation"
-    )
+    _refuse_if_campaign_closed(conn, campaign=campaign, dispatch="a real MetaEditor compilation")
     if artifacts.mq5_path is None:
         raise InputBindingError(
             f"candidate {candidate.candidate_id!r} is at GENERATED but "
@@ -996,9 +1009,7 @@ def _step_compiled(
     Execution hiccups (`BacktestError`/`ReportParseError`) are already
     `RETRYABLE` (unchanged classification) -> bounded retry ->
     `INCONCLUSIVE`, no new classification needed here."""
-    _refuse_if_campaign_closed(
-        conn, campaign=campaign, dispatch="a real smoke-test backtest"
-    )
+    _refuse_if_campaign_closed(conn, campaign=campaign, dispatch="a real smoke-test backtest")
     train_start = _parse_date(campaign.train_start_utc)
     to_date = min(
         train_start + timedelta(days=configs.smoke.window_days),
@@ -1061,9 +1072,7 @@ def _step_smoke_test_passed(
     dispatch's own real backtested trades can never include OOS-window
     data for the standard adjacent-window campaign shape (`train_end_utc`'s
     calendar day == `oos_start_utc`'s own calendar day)."""
-    _refuse_if_campaign_closed(
-        conn, campaign=campaign, dispatch="a real in-sample backtest"
-    )
+    _refuse_if_campaign_closed(conn, campaign=campaign, dispatch="a real in-sample backtest")
     cwd = artifacts.jobs_cwd / "insample" if artifacts.jobs_cwd is not None else None
     report_path = deps.run_backtest_fn(
         approved,
@@ -1172,9 +1181,7 @@ def _report_identity(
     )
 
 
-def _search_trial_count(
-    conn: sqlite3.Connection, artifacts: CandidateArtifacts
-) -> int | None:
+def _search_trial_count(conn: sqlite3.Connection, artifacts: CandidateArtifacts) -> int | None:
     """How many designs sharing this candidate's structural fingerprint
     are registered -- the size of the search this run's result is a
     maximum over, for `rtb.analytics.sharpe`'s deflation.
@@ -1205,9 +1212,7 @@ def _search_trial_count(
         # sweeps a whole cross-product grid and keeps the best cell, so
         # charging the design as one trial understates the search by the
         # grid size -- and the ceiling on that grid is 2000.
-        return AttemptMemoryRepository(conn).family_memory(
-            design.fingerprint
-        ).configuration_count
+        return AttemptMemoryRepository(conn).family_memory(design.fingerprint).configuration_count
     except Exception:
         _LOG.exception("could not read the search trial count for design %s", design_id)
         return None
@@ -1453,9 +1458,7 @@ def _step_backtested(
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
-        point_summaries=(
-            point_summaries.summaries if point_summaries is not None else None
-        ),
+        point_summaries=(point_summaries.summaries if point_summaries is not None else None),
     )
     evaluate_optimization_gate(
         conn,
@@ -1725,6 +1728,140 @@ def _emit_unselectable_grid(
     _emit_grid_report(deps, summary, stage="optimization")
 
 
+def _require_profiled_final_oos_binding(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    binding: StrategyBinding,
+) -> None:
+    from rtb.orchestrator.producers import _report_from_payload
+
+    final_oos = FinalOosRepository(conn)
+    bound = final_oos.require_binding(campaign_id=campaign.id, candidate_id=candidate.id)
+    active = final_oos.active_attempt(campaign_id=campaign.id, candidate_id=candidate.id)
+    passes = conn.execute(
+        "SELECT attempt_id FROM professional_stage_attempts WHERE candidate_id=? "
+        "AND stage='final-oos' AND state='COMMITTED' AND verdict='PASS'",
+        (candidate.id,),
+    ).fetchall()
+    if len(passes) != 1 or passes[0][0] != active.attempt_id:
+        raise ValueError("profile-bound OOS requires exactly one active passing attempt")
+    attempt = ProfessionalAttemptRepository(conn).require_passing_attempt(
+        attempt_id=active.attempt_id,
+        candidate_id=candidate.id,
+        stage="final-oos",
+    )
+    receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
+    outcome = json.loads(attempt.outcome_json or "{}")
+    report = _report_from_payload(outcome.get("report"))
+    stage_id = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
+    oos = OOSResultRepository(conn).get(campaign.id)
+    if stage_id is None or oos is None:
+        raise ValueError("profile-bound OOS binding has no persisted result")
+    stored = BacktestRepository(conn).get(stage_id)
+    expected_run_hash = run_hash(
+        report,
+        binding,
+        CandidateStageBinding(candidate.id, "out-of-sample", "binding-check"),
+    )
+    expected = {
+        "attempt_id": active.attempt_id,
+        "backtest_id": stage_id,
+        "campaign_id": campaign.id,
+        "candidate_id": candidate.id,
+        "metrics_sha256": hashlib.sha256(_metrics_json(report.metrics).encode()).hexdigest(),
+        "oos_result_id": oos.id,
+        "outcome_sha256": hashlib.sha256((attempt.outcome_json or "").encode()).hexdigest(),
+        "receipt_sha256": attempt.receipt_sha256,
+        "report_sha256": receipt.report_sha256,
+        "run_hash": expected_run_hash,
+    }
+    if bound != expected or stored.run_hash != expected_run_hash or (
+        oos.candidate_id != candidate.id
+        or oos.backtest_id != stage_id
+        or oos.metrics_json != _metrics_json(report.metrics)
+    ):
+        raise ValueError("profile-bound OOS persisted evidence differs from attempt binding")
+
+
+def _persist_profiled_final_oos_projection(
+    conn: sqlite3.Connection,
+    *,
+    report: BacktestReport,
+    binding: StrategyBinding,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    passed: bool,
+    now_fn: Callable[[], str],
+) -> int:
+    """Commit the complete derived OOS projection as one SQLite unit.
+
+    The authenticated professional attempt is deliberately committed before this
+    helper is entered.  A crash here rolls back only the derived backtest/result/
+    binding projection, allowing replay to reconstruct it without another spawn.
+    """
+    limits_checked_at = now_fn()
+    enforce_campaign_limits(
+        conn, campaign=campaign, usage=usage, now_utc=limits_checked_at
+    )
+    with transaction(conn):
+        recorded_at_utc = now_fn()
+        ingest = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc=recorded_at_utc,
+            candidate_stage=CandidateStageBinding(
+                candidate_id=candidate.id,
+                stage="out-of-sample",
+                recorded_at_utc=recorded_at_utc,
+            ),
+        )
+        metrics_json = _metrics_json(report.metrics)
+        _, oos_result = record_oos_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            passed=passed,
+            backtest_id=ingest.backtest_id,
+            metrics_json=metrics_json,
+            now_utc=now_fn(),
+            limits_already_checked=True,
+        )
+        attempt = FinalOosRepository(conn).active_attempt(
+            campaign_id=campaign.id, candidate_id=candidate.id
+        )
+        authenticated = ProfessionalAttemptRepository(conn).require_passing_attempt(
+            attempt_id=attempt.attempt_id,
+            candidate_id=candidate.id,
+            stage="final-oos",
+        )
+        receipt = TesterExecutionReceipt.from_json(authenticated.receipt_json or "")
+        stored = BacktestRepository(conn).get(ingest.backtest_id)
+        FinalOosRepository(conn).append_binding(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            attempt_id=attempt.attempt_id,
+            receipt_sha256=authenticated.receipt_sha256 or "",
+            report_sha256=receipt.report_sha256,
+            outcome_sha256=hashlib.sha256(
+                (authenticated.outcome_json or "").encode()
+            ).hexdigest(),
+            backtest_id=ingest.backtest_id,
+            run_hash=stored.run_hash,
+            oos_result_id=oos_result.id,
+            metrics_sha256=hashlib.sha256(metrics_json.encode()).hexdigest(),
+            recorded_at_utc=now_fn(),
+        )
+        _require_profiled_final_oos_binding(
+            conn, campaign=campaign, candidate=candidate, binding=binding
+        )
+        return ingest.backtest_id
+
+
 def _step_optimized(
     conn: sqlite3.Connection,
     *,
@@ -1783,44 +1920,120 @@ def _step_optimized(
             "once per campaign"
         )
 
-    profile_bound = conn.execute(
-        "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
-    ).fetchone() is not None
+    profile_bound = (
+        conn.execute(
+            "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
+        ).fetchone()
+        is not None
+    )
     try:
         if profile_bound:
+            if configs.true_walk_forward is None:
+                raise FoldExecutionError(
+                    "profile-bound campaign requires configured true walk-forward"
+                )
+            if deps.true_walk_forward_fn is None:
+                raise FoldExecutionError("profile-bound campaign has no true walk-forward producer")
+            deps.true_walk_forward_fn(
+                conn=conn,
+                approved=approved,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                parameters=params,
+                config=configs.true_walk_forward,
+                optimization_config=configs.optimization,
+                now_fn=now_fn,
+            )
+            true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+            if (
+                true_wfo is None
+                or true_wfo.campaign_id != campaign.id
+                or true_wfo.config_json != configs.true_walk_forward.canonical_json()
+                or true_wfo.verdict != "PASS"
+                or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
+                != true_wfo.result_sha256
+            ):
+                raise FoldExecutionError(
+                    "profile-bound campaign lacks complete true walk-forward PASS evidence"
+                )
+            result = TrueWalkForwardResult.from_json(true_wfo.result_json)
+            if result.evidence_kind != "true_walk_forward" or not result.folds:
+                raise FoldExecutionError(
+                    "profile-bound campaign true walk-forward summary is incomplete"
+                )
             if deps.causal_producer_fn is None:
                 raise CausalityPreconditionError(
                     "profile-bound campaign has no authenticated causal producer"
                 )
             deps.causal_producer_fn(
-                conn=conn, approved=approved, campaign=campaign, candidate=candidate,
-                artifacts=artifacts, parameters=params, now_fn=now_fn,
+                conn=conn,
+                approved=approved,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                parameters=params,
+                now_fn=now_fn,
             )
         require_oos_causality_precondition(
-            conn, campaign_id=campaign.id, candidate_id=candidate.id,
+            conn,
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
             candidate_key=candidate.candidate_id,
             expected_code_sha256=artifacts.code_sha256,
         )
     except Exception as exc:
         raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
 
-    persisted_backtest_id = CandidateBacktestRepository(conn).get(
-        candidate.id, "out-of-sample"
-    )
+    persisted_backtest_id = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
+    if profile_bound and persisted_backtest_id is not None:
+        try:
+            _require_profiled_final_oos_binding(
+                conn, campaign=campaign, candidate=candidate, binding=binding
+            )
+        except Exception as exc:
+            raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
     if persisted_backtest_id is None:
-        cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
-        report_path = deps.run_backtest_fn(
-            approved,
-            artifacts.ex5_path,
-            symbol=artifacts.symbol,
-            period=artifacts.period,
-            from_date=_parse_date(campaign.oos_start_utc),
-            to_date=_parse_date(campaign.oos_end_utc),
-            inputs=params,
-            cwd=cwd,
-            **artifacts.backtest_kwargs,
-        )
-        report = deps.parse_report_fn(report_path)
+        if profile_bound:
+            if deps.final_oos_fn is None:
+                raise _InconclusiveStop(
+                    failure="profile-bound campaign has no owned final OOS producer",
+                    attempts=1,
+                )
+            try:
+                report = deps.final_oos_fn(
+                    conn=conn,
+                    approved=approved,
+                    campaign=campaign,
+                    candidate=candidate,
+                    artifacts=artifacts,
+                    parameters=params,
+                    now_fn=now_fn,
+                )
+                active_final_oos = FinalOosRepository(conn).active_attempt(
+                    campaign_id=campaign.id, candidate_id=candidate.id
+                )
+                ProfessionalAttemptRepository(conn).require_passing_attempt(
+                    attempt_id=active_final_oos.attempt_id,
+                    candidate_id=candidate.id,
+                    stage="final-oos",
+                )
+            except Exception as exc:
+                raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
+        else:
+            cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
+            report_path = deps.run_backtest_fn(
+                approved,
+                artifacts.ex5_path,
+                symbol=artifacts.symbol,
+                period=artifacts.period,
+                from_date=_parse_date(campaign.oos_start_utc),
+                to_date=_parse_date(campaign.oos_end_utc),
+                inputs=params,
+                cwd=cwd,
+                **artifacts.backtest_kwargs,
+            )
+            report = deps.parse_report_fn(report_path)
         _emit_backtest_report(
             deps,
             report,
@@ -1832,6 +2045,17 @@ def _step_optimized(
             window_from=_parse_date(campaign.oos_start_utc),
             window_to=_parse_date(campaign.oos_end_utc),
         )
+        if profile_bound:
+            return _persist_profiled_final_oos_projection(
+                conn,
+                report=report,
+                binding=binding,
+                campaign=campaign,
+                candidate=candidate,
+                usage=usage,
+                passed=bool(configs.oos_criterion(report.metrics)),
+                now_fn=now_fn,
+            )
         recorded_at_utc = now_fn()
         ingest = ingest_report(
             conn,
@@ -1847,6 +2071,8 @@ def _step_optimized(
         persisted_backtest_id = ingest.backtest_id
         metrics = report.metrics
     else:
+        if profile_bound:
+            return persisted_backtest_id
         stored = BacktestRepository(conn).get(persisted_backtest_id)
         metrics = BacktestMetrics(
             total_net_profit=stored.total_net_profit,
@@ -2176,6 +2402,167 @@ def _emit_candidate_tracking(
     )
 
 
+def _persist_professional_approval_evidence(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    strategy: Strategy,
+    artifacts: CandidateArtifacts,
+    recorded_at_utc: str,
+) -> None:
+    """Freeze one canonical professional lineage after every gate has passed."""
+    profiles = ExecutionProfileRepository(conn)
+    profile = profiles.project_for_campaign(campaign.id)
+    if profile.profile_id is None:
+        return
+    _require_profiled_final_oos_binding(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        binding=StrategyBinding(
+            strategy.strategy_id,
+            strategy.version,
+            strategy.magic_number,
+            artifacts.symbol,
+            artifacts.period,
+        ),
+    )
+    if profile.decisive_status != "PROFILE_ELIGIBLE" or profile.profile_sha256 is None:
+        raise ValueError("professional approval profile is not decisive")
+    runtime = profiles.runtime_projection(profile.profile_id)
+    authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+    if authority.code_sha256 != artifacts.code_sha256:
+        raise ValueError("professional approval code lineage differs")
+    causal = CausalityEvidenceRepository(conn).get(candidate.id)
+    true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    robustness = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    oos = OOSResultRepository(conn).get(campaign.id)
+    walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
+    sensitivity = SensitivityResultRepository(conn).get(candidate.id)
+    monte_carlo = MonteCarloResultRepository(conn).get(candidate.id)
+    if (
+        causal is None
+        or causal.verdict != "PASS"
+        or hashlib.sha256(causal.evidence_json.encode()).hexdigest() != causal.evidence_sha256
+        or true_wfo is None
+        or true_wfo.verdict != "PASS"
+        or hashlib.sha256(true_wfo.result_json.encode()).hexdigest() != true_wfo.result_sha256
+        or robustness is None
+        or oos is None
+        or oos.candidate_id != candidate.id
+        or not oos.passed
+        or walk_forward is None
+        or not walk_forward.passed
+        or sensitivity is None
+        or not sensitivity.passed
+        or monte_carlo is None
+        or not monte_carlo.passed
+    ):
+        raise ValueError("professional approval evidence is incomplete")
+
+    require_authenticated_true_walk_forward_result(
+        conn,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        attempt_repository=ProfessionalAttemptRepository(conn),
+    )
+
+    attempts = ProfessionalAttemptRepository(conn)
+    if not attempts.has_authority():
+        raise ValueError("professional approval authority is unavailable")
+    attempt_rows = conn.execute(
+        "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
+        "WHERE candidate_id=? AND "
+        "(stage='causality' OR stage LIKE 'wfo-%') "
+        "ORDER BY stage,ordinal,attempt_id",
+        (candidate.id,),
+    ).fetchall()
+    final_attempt = FinalOosRepository(conn).active_attempt(
+        campaign_id=campaign.id, candidate_id=candidate.id
+    )
+    attempt_rows.append(
+        (final_attempt.attempt_id, final_attempt.stage, final_attempt.ordinal)
+    )
+    if not attempt_rows:
+        raise ValueError("professional approval attempts are absent")
+    authenticated_attempts = []
+    for attempt_id, stage, ordinal in attempt_rows:
+        attempt = attempts.require_passing_attempt(
+            attempt_id=attempt_id,
+            candidate_id=candidate.id,
+            stage=stage,
+        )
+        if attempt.receipt_sha256 is None or attempt.outcome_json is None:
+            raise ValueError("professional approval attempt evidence is incomplete")
+        authenticated_attempts.append(
+            {
+                "attempt_id": attempt.attempt_id,
+                "identity_sha256": hashlib.sha256(attempt.identity_json.encode()).hexdigest(),
+                "ordinal": ordinal,
+                "outcome_sha256": hashlib.sha256(attempt.outcome_json.encode()).hexdigest(),
+                "receipt_sha256": attempt.receipt_sha256,
+                "stage": stage,
+            }
+        )
+
+    policy_json = json.dumps(
+        {
+            "campaign_spec_sha256": hashlib.sha256(campaign.spec_json.encode()).hexdigest(),
+            "monte_carlo": json.loads(robustness.monte_carlo_json),
+            "optimization": json.loads(robustness.optimization_json),
+            "sensitivity": json.loads(robustness.sensitivity_json),
+            "true_walk_forward": json.loads(true_wfo.config_json),
+            "walk_forward": json.loads(robustness.walk_forward_json),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    lineage_json = json.dumps(
+        {
+            "attempts": authenticated_attempts,
+            "campaign_id": campaign.id,
+            "campaign_key": campaign.campaign_id,
+            "candidate_id": candidate.id,
+            "candidate_key": candidate.candidate_id,
+            "causal_authority_sha256": authority.authority_sha256,
+            "causal_evidence_sha256": causal.evidence_sha256,
+            "code_sha256": artifacts.code_sha256,
+            "domain": "rtb.professional-approval-lineage",
+            "legacy_gate_row_ids": {
+                "monte_carlo": monte_carlo.id,
+                "oos": oos.id,
+                "sensitivity": sensitivity.id,
+                "walk_forward": walk_forward.id,
+            },
+            "profile_sha256": profile.profile_sha256,
+            "runtime_profile_sha256": runtime.runtime_profile_sha256,
+            "schema_version": 1,
+            "true_walk_forward_result_sha256": true_wfo.result_sha256,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    repository = ProfessionalApprovalEvidenceRepository(conn)
+    existing = repository.get(candidate.id)
+    if existing is not None:
+        if existing.policy_json != policy_json or existing.lineage_json != lineage_json:
+            raise ValueError("professional approval lineage is write-once")
+        return
+    repository.append(
+        candidate_id=candidate.id,
+        policy_json=policy_json,
+        lineage_json=lineage_json,
+        tester_profile_status="PASS",
+        statistical_status="PASS",
+        causality_status="PASS",
+        walk_forward_status="PASS",
+        recorded_at_utc=recorded_at_utc,
+    )
+
+
 def _step_monte_carlo_passed(
     conn: sqlite3.Connection,
     *,
@@ -2192,6 +2579,15 @@ def _step_monte_carlo_passed(
 
     `deps` is used ONLY to emit the approval summary -- this step
     dispatches no backtest, it freezes the package and reports it."""
+    moment = now_fn()
+    _persist_professional_approval_evidence(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        artifacts=artifacts,
+        recorded_at_utc=moment,
+    )
     freeze_approved_package(
         conn,
         campaign=campaign,
@@ -2199,7 +2595,7 @@ def _step_monte_carlo_passed(
         strategy=strategy,
         code_sha256=artifacts.code_sha256,
         usage=usage,
-        now_utc=now_fn(),
+        now_utc=moment,
     )
 
     # THE OPERATOR'S EXPEDIENTE, written the moment the candidate becomes
@@ -2423,6 +2819,27 @@ def run_candidate_pipeline(
             current = candidate_repo.get(candidate.candidate_id)
             state = CandidateState(current.state)
 
+            profile_bound = (
+                conn.execute(
+                    "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?",
+                    (campaign.id,),
+                ).fetchone()
+                is not None
+            )
+            if profile_bound and (
+                CandidateBacktestRepository(conn).get(current.id, "out-of-sample") is not None
+                or oos_repo.get(campaign.id) is not None
+            ):
+                try:
+                    _require_profiled_final_oos_binding(
+                        conn,
+                        campaign=campaign,
+                        candidate=current,
+                        binding=binding,
+                    )
+                except Exception as exc:
+                    raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
+
             # Fresh effective-params re-read (change
             # `phase-9b-candidate-optimization`, fixing the driver.py:500
             # capture-once bug): computed EVERY iteration, never cached --
@@ -2465,8 +2882,7 @@ def run_candidate_pipeline(
             fresh_usage = dataclasses.replace(
                 usage,
                 elapsed_runtime_seconds=(
-                    usage.elapsed_runtime_seconds
-                    + _elapsed_seconds(pipeline_start_utc, now_fn())
+                    usage.elapsed_runtime_seconds + _elapsed_seconds(pipeline_start_utc, now_fn())
                 ),
             )
 

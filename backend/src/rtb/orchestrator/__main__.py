@@ -381,9 +381,7 @@ _RETRY_POLICY = RetryPolicy()
 # Dropping it is a strict narrowing: `CandidateOwnershipError` keeps the
 # broad-`except Exception` handling it had before this change, so nothing
 # regresses and no other outcome class moves.
-_EVIDENCE_INTEGRITY_ERRORS: tuple[type[Exception], ...] = (
-    IncompleteApprovalEvidenceError,
-)
+_EVIDENCE_INTEGRITY_ERRORS: tuple[type[Exception], ...] = (IncompleteApprovalEvidenceError,)
 
 
 class _Refusal(Exception):
@@ -1010,9 +1008,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             outcome, strategy = drive_candidate(
                 conn,
                 drive_input,
-                compose_artifacts_fn=lambda _drive: _compose_artifacts(
-                    args, design, candidate
-                ),
+                compose_artifacts_fn=lambda _drive: _compose_artifacts(args, design, candidate),
                 compose_usage_fn=lambda _drive: _compose_usage(conn, campaign, candidate),
                 stage_fn=lambda stack, _drive, artifacts: _stage_artifacts(
                     stack, approved, artifacts
@@ -1045,17 +1041,14 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         # before the broad `except Exception` purely so it is reached;
         # `_Refusal` still takes precedence over both.
         logger.exception(
-            "python -m rtb.orchestrator: approval-evidence integrity fault driving "
-            "candidate %r",
+            "python -m rtb.orchestrator: approval-evidence integrity fault driving candidate %r",
             candidate_id,
         )
         return build_result_document(
             LauncherOutcomeKind.FAILED,
             candidate_id=candidate_id,
             campaign_id=campaign_id,
-            failure=(
-                f"approval-evidence integrity fault ({type(exc).__name__}): {exc}"
-            ),
+            failure=(f"approval-evidence integrity fault ({type(exc).__name__}): {exc}"),
         )
     except Exception as exc:  # noqa: BLE001 -- deliberate: see module docstring
         logger.exception(
@@ -1083,7 +1076,11 @@ and the `file://` path is printed alongside it.
 """
 
 
-def _build_tester_deps(args: argparse.Namespace) -> TesterDeps:
+def _build_tester_deps(
+    args: argparse.Namespace,
+    conn: sqlite3.Connection | None = None,
+    professional_boundary: object | None = None,
+) -> TesterDeps:
     """The tester seam, with operator reporting ON unless `--no-report`.
 
     REPORTING IS THE DEFAULT, and that is the whole point of wiring it
@@ -1097,8 +1094,24 @@ def _build_tester_deps(args: argparse.Namespace) -> TesterDeps:
     own work in a catch-all that logs. `--no-report` exists for a run
     where writing files is undesirable, not as a safety valve.
     """
+    from rtb.orchestrator.producers import (
+        OwnedMt5ProfessionalBoundary,
+        build_causal_producer,
+        build_final_oos_producer,
+        build_true_walk_forward_producer,
+    )
+
+    del conn
+    boundary = professional_boundary or OwnedMt5ProfessionalBoundary(
+        terminal_data_dir=Path(args.tick_pin_terminal_dir)
+    )
+    professional = {
+        "causal_producer_fn": build_causal_producer(boundary),
+        "true_walk_forward_fn": build_true_walk_forward_producer(boundary),
+        "final_oos_fn": build_final_oos_producer(boundary),
+    }
     if args.no_report:
-        return TesterDeps()
+        return TesterDeps(**professional)
     from rtb.reporting import ReportWriter
     from rtb.reporting.assets import AssetsUnavailableError, load_page_assets
 
@@ -1114,7 +1127,9 @@ def _build_tester_deps(args: argparse.Namespace) -> TesterDeps:
     except AssetsUnavailableError as exc:
         raise SystemExit(f"python -m rtb.orchestrator: {exc}") from exc
 
-    return TesterDeps(report_sink=ReportWriter(public_base_url=args.report_base_url))
+    return TesterDeps(
+        report_sink=ReportWriter(public_base_url=args.report_base_url), **professional
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

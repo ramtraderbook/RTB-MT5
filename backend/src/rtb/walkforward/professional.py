@@ -13,6 +13,7 @@ from datetime import date, timedelta
 from enum import StrEnum
 
 from rtb.storage.db import transaction
+from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import parse_utc_date
 
@@ -84,6 +85,35 @@ class ForwardMetrics:
         ):
             raise FoldExecutionError("forward metrics must be finite with non-negative trades")
 
+    def to_dict(self) -> dict[str, object]:
+        return {"net_profit": self.net_profit, "total_trades": self.total_trades}
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingTrialOutcome:
+    metrics: ForwardMetrics
+    receipt_sha256: str
+    attempt_id: str = ""
+
+    def __post_init__(self) -> None:
+        _require_sha256(self.receipt_sha256, "training trial receipt")
+
+
+@dataclass(frozen=True, slots=True)
+class TrainingTrialEvidence:
+    parameters: Mapping[str, object]
+    outcome: TrainingTrialOutcome
+
+
+@dataclass(frozen=True, slots=True)
+class ForwardValidationOutcome:
+    metrics: ForwardMetrics
+    receipt_sha256: str
+    attempt_id: str = ""
+
+    def __post_init__(self) -> None:
+        _require_sha256(self.receipt_sha256, "forward validation receipt")
+
 
 @dataclass(frozen=True, slots=True)
 class ForwardFoldEvidence:
@@ -102,6 +132,692 @@ class TrueWalkForwardResult:
     def canonical_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
 
+    @classmethod
+    def from_json(cls, value: str) -> TrueWalkForwardResult:
+        payload = json.loads(value)
+        folds = tuple(
+            ForwardFoldEvidence(
+                ForwardWindow(**item["window"]),
+                FrozenSelection(**item["selection"]),
+                ForwardMetrics(**item["forward_metrics"]),
+            )
+            for item in payload["folds"]
+        )
+        result = cls(
+            payload["evidence_kind"],
+            folds,
+            payload["total_forward_net_profit"],
+            payload["total_forward_trades"],
+        )
+        if result.canonical_json() != value:
+            raise FoldExecutionError("persisted true walk-forward result is not canonical")
+        return result
+
+
+def _require_sha256(value: str, label: str) -> None:
+    if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
+        raise FoldExecutionError(f"{label} must carry a lowercase SHA-256 digest")
+
+
+def _canonical_mapping(value: Mapping[str, object], label: str) -> dict[str, object]:
+    try:
+        return json.loads(
+            json.dumps(dict(value), sort_keys=True, separators=(",", ":"), allow_nan=False)
+        )
+    except (TypeError, ValueError) as exc:
+        raise FoldWindowError(f"{label} must be finite canonical JSON") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class TrueWalkForwardCheckpoint:
+    id: int
+    candidate_id: int
+    kind: str
+    fold_index: int
+    ordinal: int
+    payload_json: str
+    payload_sha256: str
+    recorded_at_utc: str
+
+    @property
+    def payload(self) -> dict[str, object]:
+        value = json.loads(self.payload_json)
+        if not isinstance(value, dict):
+            raise FoldExecutionError("walk-forward checkpoint payload is not an object")
+        return value
+
+
+class TrueWalkForwardCheckpointRepository:
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def append(
+        self,
+        *,
+        candidate_id: int,
+        kind: str,
+        fold_index: int,
+        ordinal: int,
+        payload: Mapping[str, object],
+        recorded_at_utc: str,
+    ) -> TrueWalkForwardCheckpoint:
+        payload_json = json.dumps(
+            dict(payload), sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+        digest_basis = json.dumps(
+            {
+                "candidate_id": candidate_id,
+                "fold_index": fold_index,
+                "kind": kind,
+                "ordinal": ordinal,
+                "payload": json.loads(payload_json),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        digest = hashlib.sha256(digest_basis.encode()).hexdigest()
+        existing = self.get(candidate_id, kind, fold_index, ordinal)
+        if existing is not None:
+            if existing.payload_json != payload_json or existing.payload_sha256 != digest:
+                raise FoldWindowError(f"true walk-forward {kind.lower()} checkpoint is write-once")
+            return existing
+        try:
+            with transaction(self._conn):
+                cursor = self._conn.execute(
+                    "INSERT INTO true_walk_forward_checkpoints "
+                    "(candidate_id,kind,fold_index,ordinal,payload_json,payload_sha256,"
+                    "recorded_at_utc) VALUES (?,?,?,?,?,?,?)",
+                    (
+                        candidate_id,
+                        kind,
+                        fold_index,
+                        ordinal,
+                        payload_json,
+                        digest,
+                        recorded_at_utc,
+                    ),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise FoldWindowError("true walk-forward checkpoint is write-once") from exc
+        return self._get_id(cursor.lastrowid)
+
+    def get(
+        self,
+        candidate_id: int,
+        kind: str,
+        fold_index: int,
+        ordinal: int,
+    ) -> TrueWalkForwardCheckpoint | None:
+        row = self._conn.execute(
+            "SELECT id,candidate_id,kind,fold_index,ordinal,payload_json,payload_sha256,"
+            "recorded_at_utc FROM true_walk_forward_checkpoints "
+            "WHERE candidate_id=? AND kind=? AND fold_index=? AND ordinal=?",
+            (candidate_id, kind, fold_index, ordinal),
+        ).fetchone()
+        return TrueWalkForwardCheckpoint(*row) if row is not None else None
+
+    def list_for_candidate(self, candidate_id: int) -> tuple[TrueWalkForwardCheckpoint, ...]:
+        rows = self._conn.execute(
+            "SELECT id,candidate_id,kind,fold_index,ordinal,payload_json,payload_sha256,"
+            "recorded_at_utc FROM true_walk_forward_checkpoints WHERE candidate_id=? "
+            "ORDER BY id",
+            (candidate_id,),
+        ).fetchall()
+        return tuple(TrueWalkForwardCheckpoint(*row) for row in rows)
+
+    def _get_id(self, row_id: int) -> TrueWalkForwardCheckpoint:
+        row = self._conn.execute(
+            "SELECT id,candidate_id,kind,fold_index,ordinal,payload_json,payload_sha256,"
+            "recorded_at_utc FROM true_walk_forward_checkpoints WHERE id=?",
+            (row_id,),
+        ).fetchone()
+        if row is None:
+            raise KeyError(row_id)
+        return TrueWalkForwardCheckpoint(*row)
+
+
+TrialPlanFn = Callable[[TrainingWindow], tuple[Mapping[str, object], ...]]
+TrainTrialFn = Callable[[TrainingWindow, Mapping[str, object]], TrainingTrialOutcome]
+FrozenSelectFn = Callable[[TrainingWindow, tuple[TrainingTrialEvidence, ...]], FrozenSelection]
+ForwardEvaluateFn = Callable[[ForwardWindow, Mapping[str, object]], ForwardValidationOutcome]
+
+
+def run_resumable_true_walk_forward(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    candidate_id: int,
+    config: ProfessionalWalkForwardConfig,
+    windows: tuple[ForwardWindow, ...],
+    trial_plan_fn: TrialPlanFn,
+    train_trial_fn: TrainTrialFn,
+    select_fn: FrozenSelectFn,
+    evaluate_fn: ForwardEvaluateFn,
+    now_fn: Callable[[], str],
+    recovery_fn: Callable[[str], str] | None = None,
+    attempt_repository: ProfessionalAttemptRepository | None = None,
+) -> TrueWalkForwardResult:
+    """Persist train/select/freeze/next-window work and resume without redispatch."""
+    _validate_forward_plan(windows)
+    checkpoint_repo = TrueWalkForwardCheckpointRepository(conn)
+    result_repo = TrueWalkForwardEvidenceRepository(conn)
+    saved = result_repo.get(candidate_id)
+    if saved is not None:
+        if saved.campaign_id != campaign_id or saved.config_json != config.canonical_json():
+            raise FoldWindowError("completed true walk-forward identity is write-once")
+        return _rehash_completed_result(
+            checkpoint_repo,
+            campaign_id=campaign_id,
+            candidate_id=candidate_id,
+            config=config,
+            saved_json=saved.result_json,
+            saved_sha256=saved.result_sha256,
+            attempt_repository=attempt_repository,
+        )
+    persisted_plan = checkpoint_repo.get(candidate_id, "PLAN", -1, 0)
+    if persisted_plan is None:
+        trial_plans: list[tuple[dict[str, object], ...]] = []
+        for window in windows:
+            planned = tuple(
+                _canonical_mapping(value, "training trial parameters")
+                for value in trial_plan_fn(
+                    TrainingWindow(window.index, window.train_from, window.train_to)
+                )
+            )
+            if not planned:
+                raise FoldExecutionError(f"walk-forward fold {window.index} has no trials")
+            trial_plans.append(planned)
+        plan_payload = {
+            "campaign_id": campaign_id,
+            "config": json.loads(config.canonical_json()),
+            "folds": [
+                {"window": dataclasses.asdict(window), "trials": list(trial_plans[window.index])}
+                for window in windows
+            ],
+        }
+        persisted_plan = checkpoint_repo.append(
+            candidate_id=candidate_id,
+            kind="PLAN",
+            fold_index=-1,
+            ordinal=0,
+            payload=plan_payload,
+            recorded_at_utc=now_fn(),
+        )
+    plan_payload = persisted_plan.payload
+    expected_windows = [dataclasses.asdict(window) for window in windows]
+    if (
+        plan_payload.get("campaign_id") != campaign_id
+        or plan_payload.get("config") != json.loads(config.canonical_json())
+        or not isinstance(plan_payload.get("folds"), list)
+        or [item.get("window") for item in plan_payload["folds"]] != expected_windows
+    ):
+        raise FoldWindowError("persisted true walk-forward plan identity differs")
+    trial_plans = [
+        tuple(_canonical_mapping(value, "training trial parameters") for value in item["trials"])
+        for item in plan_payload["folds"]
+    ]
+    for window, planned in zip(windows, trial_plans, strict=True):
+        training_window = TrainingWindow(window.index, window.train_from, window.train_to)
+        trials: list[TrainingTrialEvidence] = []
+        for ordinal, parameters in enumerate(planned, start=1):
+            row = checkpoint_repo.get(candidate_id, "TRIAL", window.index, ordinal)
+            if row is None:
+                claim = _claim_external_dispatch(
+                    checkpoint_repo,
+                    candidate_id=candidate_id,
+                    stage="TRIAL",
+                    fold_index=window.index,
+                    work_ordinal=ordinal,
+                    now_fn=now_fn,
+                    recovery_fn=recovery_fn,
+                )
+                outcome = train_trial_fn(training_window, parameters)
+                _require_authenticated_outcome(
+                    attempt_repository,
+                    outcome.attempt_id,
+                    outcome.receipt_sha256,
+                    candidate_id=candidate_id,
+                    stage=f"wfo-train-{window.index}",
+                )
+                row = checkpoint_repo.append(
+                    candidate_id=candidate_id,
+                    kind="TRIAL",
+                    fold_index=window.index,
+                    ordinal=ordinal,
+                    payload={
+                        "metrics": outcome.metrics.to_dict(),
+                        "parameters": parameters,
+                        "receipt_sha256": outcome.receipt_sha256,
+                        "attempt_id": outcome.attempt_id,
+                        "search_cost_charged": True,
+                        "claim_sha256": claim.payload_sha256,
+                    },
+                    recorded_at_utc=now_fn(),
+                )
+            payload = row.payload
+            if (
+                payload.get("parameters") != parameters
+                or payload.get("search_cost_charged") is not True
+            ):
+                raise FoldExecutionError("persisted walk-forward trial is incomplete")
+            receipt = payload.get("receipt_sha256")
+            attempt_id = payload.get("attempt_id")
+            if not isinstance(receipt, str) or not isinstance(attempt_id, str):
+                raise FoldExecutionError("persisted walk-forward trial authentication is absent")
+            _require_sha256(receipt, "training trial receipt")
+            _require_authenticated_outcome(
+                attempt_repository,
+                attempt_id,
+                receipt,
+                candidate_id=candidate_id,
+                stage=f"wfo-train-{window.index}",
+            )
+            trials.append(
+                TrainingTrialEvidence(
+                    parameters,
+                    TrainingTrialOutcome(
+                        ForwardMetrics(**payload["metrics"]),
+                        receipt,
+                        attempt_id,
+                    ),
+                )
+            )
+
+        frozen = checkpoint_repo.get(candidate_id, "SELECTION", window.index, 0)
+        if frozen is None:
+            selection = select_fn(training_window, tuple(trials))
+            _validate_selection(window, selection)
+            selected = _canonical_mapping(selection.parameters, "selected parameters")
+            if selected not in planned:
+                raise FoldWindowError("selection must reference one complete training trial")
+            selected_trial = next(
+                row
+                for row in (
+                    checkpoint_repo.get(candidate_id, "TRIAL", window.index, ordinal)
+                    for ordinal in range(1, len(planned) + 1)
+                )
+                if row is not None and row.payload.get("parameters") == selected
+            )
+            frozen = checkpoint_repo.append(
+                candidate_id=candidate_id,
+                kind="SELECTION",
+                fold_index=window.index,
+                ordinal=0,
+                payload={
+                    "evidence_from_utc": selection.evidence_from_utc,
+                    "evidence_sha256": selection.evidence_sha256,
+                    "evidence_to_utc": selection.evidence_to_utc,
+                    "parameters": selected,
+                    "selected_trial_sha256": selected_trial.payload_sha256,
+                },
+                recorded_at_utc=now_fn(),
+            )
+        selection_payload = frozen.payload
+        selection = FrozenSelection(
+            **{
+                key: selection_payload[key]
+                for key in ("parameters", "evidence_from_utc", "evidence_to_utc", "evidence_sha256")
+            }
+        )  # type: ignore[arg-type]
+        _validate_selection(window, selection)
+
+        validation = checkpoint_repo.get(candidate_id, "VALIDATION", window.index, 0)
+        if validation is None:
+            claim = _claim_external_dispatch(
+                checkpoint_repo,
+                candidate_id=candidate_id,
+                stage="VALIDATION",
+                fold_index=window.index,
+                work_ordinal=0,
+                now_fn=now_fn,
+                recovery_fn=recovery_fn,
+            )
+            outcome = evaluate_fn(window, selection.parameters)
+            _require_authenticated_outcome(
+                attempt_repository,
+                outcome.attempt_id,
+                outcome.receipt_sha256,
+                candidate_id=candidate_id,
+                stage=f"wfo-validate-{window.index}",
+            )
+            validation = checkpoint_repo.append(
+                candidate_id=candidate_id,
+                kind="VALIDATION",
+                fold_index=window.index,
+                ordinal=0,
+                payload={
+                    "metrics": outcome.metrics.to_dict(),
+                    "receipt_sha256": outcome.receipt_sha256,
+                    "attempt_id": outcome.attempt_id,
+                    "claim_sha256": claim.payload_sha256,
+                    "selection_sha256": frozen.payload_sha256,
+                },
+                recorded_at_utc=now_fn(),
+            )
+        validation_payload = validation.payload
+        receipt = validation_payload.get("receipt_sha256")
+        attempt_id = validation_payload.get("attempt_id")
+        if not isinstance(receipt, str) or not isinstance(attempt_id, str):
+            raise FoldExecutionError("forward validation authentication is absent")
+        _require_sha256(receipt, "forward validation receipt")
+        _require_authenticated_outcome(
+            attempt_repository,
+            attempt_id,
+            receipt,
+            candidate_id=candidate_id,
+            stage=f"wfo-validate-{window.index}",
+        )
+    result = _build_authenticated_checkpoint_result(
+        checkpoint_repo,
+        campaign_id=campaign_id,
+        candidate_id=candidate_id,
+        config=config,
+        attempt_repository=attempt_repository,
+    )
+    result_repo.append(
+        campaign_id=campaign_id,
+        candidate_id=candidate_id,
+        config=config,
+        result=result,
+        verdict="PASS",
+        recorded_at_utc=now_fn(),
+    )
+    return result
+
+
+def _require_authenticated_outcome(
+    repository: ProfessionalAttemptRepository | None,
+    attempt_id: str,
+    receipt_sha256: str,
+    *,
+    candidate_id: int,
+    stage: str,
+) -> None:
+    if repository is None:
+        return
+    if not attempt_id:
+        raise FoldExecutionError("walk-forward outcome lacks authenticated attempt identity")
+    try:
+        attempt = repository.require_passing_attempt(
+            attempt_id=attempt_id,
+            candidate_id=candidate_id,
+            stage=stage,
+        )
+    except ValueError as exc:
+        raise FoldExecutionError("walk-forward outcome is not an authenticated PASS") from exc
+    if attempt.receipt_sha256 != receipt_sha256:
+        raise FoldExecutionError("walk-forward receipt identity was substituted")
+
+
+def _claim_external_dispatch(
+    repo: TrueWalkForwardCheckpointRepository,
+    *,
+    candidate_id: int,
+    stage: str,
+    fold_index: int,
+    work_ordinal: int,
+    now_fn: Callable[[], str],
+    recovery_fn: Callable[[str], str] | None,
+) -> TrueWalkForwardCheckpoint:
+    rows = repo.list_for_candidate(candidate_id)
+    claims = [
+        row
+        for row in rows
+        if row.kind == "CLAIM"
+        and row.payload.get("stage") == stage
+        and row.fold_index == fold_index
+        and row.payload.get("work_ordinal") == work_ordinal
+    ]
+    commits = [
+        row
+        for row in rows
+        if row.kind == stage and row.fold_index == fold_index and row.ordinal == work_ordinal
+    ]
+    if commits:
+        raise FoldExecutionError("external dispatch is already committed")
+    if claims:
+        last = claims[-1]
+        recoveries = [
+            row
+            for row in rows
+            if row.kind == "RECOVERY" and row.payload.get("claim_sha256") == last.payload_sha256
+        ]
+        if not recoveries:
+            if recovery_fn is None:
+                raise FoldExecutionError(
+                    f"claimed-uncommitted {stage.lower()} requires explicit recovery"
+                )
+            authorization = recovery_fn(last.payload_sha256)
+            _require_sha256(authorization, "recovery authorization")
+            repo.append(
+                candidate_id=candidate_id,
+                kind="RECOVERY",
+                fold_index=fold_index,
+                ordinal=len([row for row in rows if row.kind == "RECOVERY"]) + 1,
+                payload={
+                    "authorization_sha256": authorization,
+                    "claim_sha256": last.payload_sha256,
+                },
+                recorded_at_utc=now_fn(),
+            )
+        else:
+            raise FoldExecutionError(
+                f"claimed-uncommitted {stage.lower()} recovery was already consumed"
+            )
+    return repo.append(
+        candidate_id=candidate_id,
+        kind="CLAIM",
+        fold_index=fold_index,
+        ordinal=len([row for row in rows if row.kind == "CLAIM"]) + 1,
+        payload={"stage": stage, "work_ordinal": work_ordinal},
+        recorded_at_utc=now_fn(),
+    )
+
+
+def _rehash_completed_result(
+    repo: TrueWalkForwardCheckpointRepository,
+    *,
+    campaign_id: int,
+    candidate_id: int,
+    config: ProfessionalWalkForwardConfig,
+    saved_json: str,
+    saved_sha256: str,
+    attempt_repository: ProfessionalAttemptRepository | None = None,
+) -> TrueWalkForwardResult:
+    if hashlib.sha256(saved_json.encode()).hexdigest() != saved_sha256:
+        raise FoldExecutionError("completed true walk-forward summary digest mismatch")
+    expected = _build_authenticated_checkpoint_result(
+        repo,
+        campaign_id=campaign_id,
+        candidate_id=candidate_id,
+        config=config,
+        attempt_repository=attempt_repository,
+    )
+    if expected.canonical_json() != saved_json:
+        raise FoldExecutionError("completed true walk-forward checkpoint-derived summary differs")
+    return expected
+
+
+def require_authenticated_true_walk_forward_result(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    candidate_id: int,
+    attempt_repository: ProfessionalAttemptRepository,
+) -> TrueWalkForwardResult:
+    """Rebuild and authenticate the persisted PASS before approval or freeze."""
+    saved = TrueWalkForwardEvidenceRepository(conn).get(candidate_id)
+    if saved is None or saved.campaign_id != campaign_id or saved.verdict != "PASS":
+        raise FoldExecutionError("completed true walk-forward PASS is absent")
+    try:
+        payload = json.loads(saved.config_json)
+        config = ProfessionalWalkForwardConfig(
+            WalkForwardMode(payload["mode"]),
+            payload["n_windows"],
+            payload["train_days"],
+            payload["validation_days"],
+            payload["step_days"],
+        )
+    except (KeyError, TypeError, ValueError) as exc:
+        raise FoldExecutionError("completed true walk-forward config is invalid") from exc
+    if config.canonical_json() != saved.config_json:
+        raise FoldExecutionError("completed true walk-forward config is not canonical")
+    return _rehash_completed_result(
+        TrueWalkForwardCheckpointRepository(conn),
+        campaign_id=campaign_id,
+        candidate_id=candidate_id,
+        config=config,
+        saved_json=saved.result_json,
+        saved_sha256=saved.result_sha256,
+        attempt_repository=attempt_repository,
+    )
+
+
+def _build_authenticated_checkpoint_result(
+    repo: TrueWalkForwardCheckpointRepository,
+    *,
+    campaign_id: int,
+    candidate_id: int,
+    config: ProfessionalWalkForwardConfig,
+    attempt_repository: ProfessionalAttemptRepository | None,
+) -> TrueWalkForwardResult:
+    rows = repo.list_for_candidate(candidate_id)
+    for row in rows:
+        basis = json.dumps(
+            {
+                "candidate_id": row.candidate_id,
+                "fold_index": row.fold_index,
+                "kind": row.kind,
+                "ordinal": row.ordinal,
+                "payload": row.payload,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if hashlib.sha256(basis.encode()).hexdigest() != row.payload_sha256:
+            raise FoldExecutionError("true walk-forward checkpoint digest mismatch")
+    plans = [row for row in rows if row.kind == "PLAN"]
+    if (
+        len(plans) != 1
+        or plans[0].payload.get("campaign_id") != campaign_id
+        or plans[0].payload.get("config") != json.loads(config.canonical_json())
+    ):
+        raise FoldExecutionError("completed true walk-forward plan is absent or substituted")
+    plan_folds = plans[0].payload.get("folds")
+    if not isinstance(plan_folds, list) or not plan_folds:
+        raise FoldExecutionError("completed true walk-forward plan is incomplete")
+    result_folds: list[ForwardFoldEvidence] = []
+    for fold in plan_folds:
+        window = fold.get("window")
+        trials = fold.get("trials")
+        if not isinstance(window, dict) or not isinstance(trials, list) or not trials:
+            raise FoldExecutionError("completed true walk-forward plan is incomplete")
+        try:
+            forward_window = ForwardWindow(**window)
+        except (TypeError, ValueError) as exc:
+            raise FoldExecutionError("completed true walk-forward plan is incomplete") from exc
+        index = forward_window.index
+        committed = [row for row in rows if row.kind == "TRIAL" and row.fold_index == index]
+        selections = [row for row in rows if row.kind == "SELECTION" and row.fold_index == index]
+        validations = [row for row in rows if row.kind == "VALIDATION" and row.fold_index == index]
+        if len(committed) != len(trials) or len(selections) != 1 or len(validations) != 1:
+            raise FoldExecutionError("completed true walk-forward checkpoint chain is incomplete")
+        for ordinal, (planned, trial) in enumerate(zip(trials, committed, strict=True), 1):
+            if (
+                trial.ordinal != ordinal
+                or trial.payload.get("parameters") != planned
+                or (trial.payload.get("search_cost_charged") is not True)
+            ):
+                raise FoldExecutionError("completed true walk-forward search ledger is invalid")
+            if attempt_repository is not None:
+                attempt_id, receipt_sha256 = (
+                    trial.payload.get("attempt_id"),
+                    trial.payload.get("receipt_sha256"),
+                )
+                if not isinstance(attempt_id, str) or not isinstance(receipt_sha256, str):
+                    raise FoldExecutionError("completed trial authentication is absent")
+                _require_authenticated_outcome(
+                    attempt_repository,
+                    attempt_id,
+                    receipt_sha256,
+                    candidate_id=candidate_id,
+                    stage=f"wfo-train-{index}",
+                )
+        selected_parameters = selections[0].payload.get("parameters")
+        selected_trials = [
+            row for row in committed if row.payload.get("parameters") == selected_parameters
+        ]
+        if (
+            len(selected_trials) != 1
+            or selections[0].payload.get("selected_trial_sha256")
+            != selected_trials[0].payload_sha256
+        ):
+            raise FoldExecutionError("completed true walk-forward selection is substituted")
+        selection_payload = selections[0].payload
+        try:
+            selection = FrozenSelection(
+                parameters=selection_payload["parameters"],
+                evidence_from_utc=selection_payload["evidence_from_utc"],
+                evidence_to_utc=selection_payload["evidence_to_utc"],
+                evidence_sha256=selection_payload["evidence_sha256"],
+            )
+        except (KeyError, TypeError) as exc:
+            raise FoldExecutionError("completed true walk-forward selection is incomplete") from exc
+        _validate_selection(forward_window, selection)
+        if (
+            not isinstance(validations[0].payload.get("claim_sha256"), str)
+            or validations[0].payload.get("selection_sha256") != selections[0].payload_sha256
+        ):
+            raise FoldExecutionError("completed true walk-forward validation receipt is absent")
+        if attempt_repository is not None:
+            validation = validations[0].payload
+            attempt_id, receipt_sha256 = (
+                validation.get("attempt_id"),
+                validation.get("receipt_sha256"),
+            )
+            if not isinstance(attempt_id, str) or not isinstance(receipt_sha256, str):
+                raise FoldExecutionError("completed validation authentication is absent")
+            _require_authenticated_outcome(
+                attempt_repository,
+                attempt_id,
+                receipt_sha256,
+                candidate_id=candidate_id,
+                stage=f"wfo-validate-{index}",
+            )
+        try:
+            metrics = ForwardMetrics(**validations[0].payload["metrics"])
+        except (KeyError, TypeError) as exc:
+            raise FoldExecutionError(
+                "completed true walk-forward validation is incomplete"
+            ) from exc
+        result_folds.append(ForwardFoldEvidence(forward_window, selection, metrics))
+    _validate_forward_plan(tuple(fold.window for fold in result_folds))
+    return TrueWalkForwardResult(
+        "true_walk_forward",
+        tuple(result_folds),
+        sum(fold.forward_metrics.net_profit for fold in result_folds),
+        sum(fold.forward_metrics.total_trades for fold in result_folds),
+    )
+
+
+def _validate_selection(window: ForwardWindow, selection: FrozenSelection) -> None:
+    evidence_from = parse_utc_date(selection.evidence_from_utc)
+    evidence_to = parse_utc_date(selection.evidence_to_utc)
+    if (
+        evidence_from < parse_utc_date(window.train_from)
+        or evidence_to > parse_utc_date(window.train_to)
+        or evidence_from > evidence_to
+    ):
+        raise FoldWindowError(
+            f"future-informed selection for window {window.index}: selection evidence "
+            "must be confined to its training window"
+        )
+    if len(selection.evidence_sha256) != 64 or any(
+        char not in "0123456789abcdef" for char in selection.evidence_sha256
+    ):
+        raise FoldWindowError("selection evidence must carry a SHA-256 digest")
+    _canonical_mapping(selection.parameters, "selected parameters")
+
 
 def build_forward_windows(
     train_start_utc: str, oos_start_utc: str, config: ProfessionalWalkForwardConfig
@@ -110,12 +826,12 @@ def build_forward_windows(
     oos_start = parse_utc_date(oos_start_utc)
     windows: list[ForwardWindow] = []
     for index in range(config.n_windows):
-        train_from = start if config.mode is WalkForwardMode.ANCHORED else start + timedelta(
-            days=index * config.step_days
+        train_from = (
+            start
+            if config.mode is WalkForwardMode.ANCHORED
+            else start + timedelta(days=index * config.step_days)
         )
-        train_to = start + timedelta(
-            days=config.train_days - 1 + index * config.step_days
-        )
+        train_to = start + timedelta(days=config.train_days - 1 + index * config.step_days)
         validation_from = train_to + timedelta(days=1)
         validation_to = validation_from + timedelta(days=config.validation_days - 1)
         if validation_to >= oos_start:
@@ -124,8 +840,11 @@ def build_forward_windows(
             )
         windows.append(
             ForwardWindow(
-                index, train_from.isoformat(), train_to.isoformat(),
-                validation_from.isoformat(), validation_to.isoformat(),
+                index,
+                train_from.isoformat(),
+                train_to.isoformat(),
+                validation_from.isoformat(),
+                validation_to.isoformat(),
             )
         )
     return tuple(windows)
@@ -154,7 +873,7 @@ def _validate_forward_plan(windows: tuple[ForwardWindow, ...]) -> None:
             or validation_from > validation_to
             or (
                 previous_validation_to is not None
-                and validation_from <= previous_validation_to
+                and validation_from != previous_validation_to + timedelta(days=1)
             )
         ):
             raise FoldWindowError(
@@ -174,11 +893,7 @@ def run_true_walk_forward(
         evidence_to = parse_utc_date(selection.evidence_to_utc)
         train_from = parse_utc_date(window.train_from)
         train_to = parse_utc_date(window.train_to)
-        if (
-            evidence_from < train_from
-            or evidence_to > train_to
-            or evidence_from > evidence_to
-        ):
+        if evidence_from < train_from or evidence_to > train_to or evidence_from > evidence_to:
             raise FoldWindowError(
                 f"future-informed selection for window {window.index}: selection evidence "
                 "must be confined to its training window"
@@ -226,9 +941,14 @@ class TrueWalkForwardEvidenceRepository:
         self._conn = conn
 
     def append(
-        self, *, campaign_id: int, candidate_id: int,
-        config: ProfessionalWalkForwardConfig, result: TrueWalkForwardResult,
-        verdict: str, recorded_at_utc: str,
+        self,
+        *,
+        campaign_id: int,
+        candidate_id: int,
+        config: ProfessionalWalkForwardConfig,
+        result: TrueWalkForwardResult,
+        verdict: str,
+        recorded_at_utc: str,
     ) -> TrueWalkForwardEvidenceRecord:
         if verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
             raise ValueError("unsupported true walk-forward verdict")
@@ -240,8 +960,16 @@ class TrueWalkForwardEvidenceRepository:
                 "INSERT INTO true_walk_forward_results "
                 "(campaign_id,candidate_id,mode,config_json,result_json,result_sha256,"
                 "verdict,recorded_at_utc) VALUES (?,?,?,?,?,?,?,?)",
-                (campaign_id, candidate_id, config.mode.value, config_json, result_json,
-                 digest, verdict, recorded_at_utc),
+                (
+                    campaign_id,
+                    candidate_id,
+                    config.mode.value,
+                    config_json,
+                    result_json,
+                    digest,
+                    verdict,
+                    recorded_at_utc,
+                ),
             )
         row = self._conn.execute(
             "SELECT id,campaign_id,candidate_id,mode,config_json,result_json,result_sha256,"

@@ -101,6 +101,7 @@ from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
 from rtb.tester.report import BacktestMetrics
 from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 
 __all__ = [
     "OOS_CRITERION_REGISTRY",
@@ -163,7 +164,7 @@ _SECTION_TYPES: Mapping[str, type] = MappingProxyType(
 )
 
 _REQUIRED_TOP_LEVEL_KEYS = frozenset(_SECTION_TYPES)
-_OPTIONAL_TOP_LEVEL_KEYS = frozenset({"oos_criterion"})
+_OPTIONAL_TOP_LEVEL_KEYS = frozenset({"oos_criterion", "true_walk_forward"})
 _ALL_TOP_LEVEL_KEYS = _REQUIRED_TOP_LEVEL_KEYS | _OPTIONAL_TOP_LEVEL_KEYS
 
 # Section dataclass -> (its one nested-list field name, the dataclass
@@ -350,6 +351,24 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         for name, section_type in _SECTION_TYPES.items()
     }
     oos_criterion = _resolve_oos_criterion(data.get("oos_criterion", "default"))
+    professional = None
+    if "true_walk_forward" in data:
+        raw_professional = data["true_walk_forward"]
+        if not isinstance(raw_professional, Mapping):
+            raise ConfigLoadError(
+                "section 'true_walk_forward' must be a JSON object, got "
+                f"{type(raw_professional).__name__}"
+            )
+        try:
+            mode = WalkForwardMode(raw_professional.get("mode"))
+        except (TypeError, ValueError) as exc:
+            raise ConfigLoadError(
+                "section 'true_walk_forward' mode must be ROLLING or ANCHORED"
+            ) from exc
+        professional = _build_section(
+            "true_walk_forward", ProfessionalWalkForwardConfig,
+            {**raw_professional, "mode": mode},
+        )
 
     return PipelineConfigs(
         walk_forward=sections["walk_forward"],
@@ -357,6 +376,7 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         monte_carlo=sections["monte_carlo"],
         optimization=sections["optimization"],
         smoke=sections["smoke"],
+        true_walk_forward=professional,
         oos_criterion=oos_criterion,
     )
 

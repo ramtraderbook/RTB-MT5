@@ -1,0 +1,346 @@
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+from argparse import Namespace
+
+import pytest
+
+import rtb.orchestrator.driver as production_driver
+from rtb.campaign.states import CandidateState
+from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
+from rtb.orchestrator.__main__ import _build_tester_deps
+from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind
+from rtb.orchestrator.producers import (
+    OwnedMt5ProfessionalBoundary,
+    ProfessionalBoundaryExecution,
+)
+from rtb.owned_process import (
+    OwnedProcessMetadata,
+    owned_artifact_composite_sha256,
+    seal_post_run_artifacts,
+    snapshot_spawn_origin,
+)
+from rtb.storage.campaigns import (
+    CandidateBacktestRepository,
+    CandidateCausalAuthority,
+    CandidateCausalAuthorityRepository,
+    CandidateRepository,
+    ExecutionProfileRepository,
+)
+from rtb.storage.db import connect
+from rtb.storage.evidence import FinalOosRepository, ProfessionalAttemptRepository
+from rtb.storage.generation_attempts import GenerationAttemptRepository
+from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
+from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
+from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
+from tests import test_orchestrator_driver as driver
+from tests.test_professional_evidence import _profile
+
+
+def test_production_root_constructs_owned_mt5_boundary(tmp_path) -> None:
+    deps = _build_tester_deps(Namespace(no_report=True, tick_pin_terminal_dir=str(tmp_path)))
+
+    assert deps.causal_producer_fn is not None
+    assert deps.true_walk_forward_fn is not None
+    assert deps.final_oos_fn is not None
+    boundaries = [
+        value.cell_contents
+        for producer in (
+            deps.causal_producer_fn,
+            deps.true_walk_forward_fn,
+            deps.final_oos_fn,
+        )
+        for value in (producer.__closure__ or ())
+        if isinstance(value.cell_contents, OwnedMt5ProfessionalBoundary)
+    ]
+    assert len(boundaries) == 3
+    assert all(boundary.terminal_data_dir == tmp_path for boundary in boundaries)
+
+
+def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = connect(":memory:")
+    campaign, candidate, strategy, _ = driver._setup(
+        conn, name="production_wfo", entry_state=CandidateState.OPTIMIZED
+    )
+    profile = _profile()
+    values = json.loads(profile.canonical_json())
+    declared = set(
+        "model deposit tester_agent commission_per_lot slippage_points sessions "
+        "timezone dataset_snapshot_json dataset_sha256".split()
+    )
+    envelope = {
+        name: {
+            "value": value,
+            "source_kind": "declared" if name in declared else "observed",
+            "source_identity": "operator" if name in declared else "research_01",
+            "captured_at": "2020-02-01T00:00:00Z",
+            "verification": "verified",
+        }
+        for name, value in values.items()
+    }
+    profile_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
+    conn.execute(
+        "INSERT INTO tester_execution_profiles"
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) VALUES (2,4,?,?,?)",
+        (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), "2020-02-01T00:00:00Z"),
+    )
+    profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "INSERT INTO campaign_execution_profiles"
+        "(campaign_id,profile_id,recorded_at_utc) VALUES (?,?,?)",
+        (campaign.id, profile_id, "2020-02-01T00:00:00Z"),
+    )
+    projection = ExecutionProfileRepository(conn).runtime_projection(profile_id)
+    conn.execute(
+        "INSERT INTO strategy_designs"
+        "(design_id,campaign_id,design_json,status,created_at_utc) VALUES (?,?,?,'DRAFTED',?)",
+        ("design-wfo", campaign.id, "{}", "2020-02-01T00:00:00Z"),
+    )
+    ex5 = tmp_path / "candidate.ex5"
+    ex5.write_bytes(b"owned executable")
+    code_sha = hashlib.sha256(ex5.read_bytes()).hexdigest()
+    repo = GenerationAttemptRepository(conn)
+    attempt = repo.allocate(
+        design_id="design-wfo",
+        candidate_key=candidate.candidate_id,
+        generation_input_sha256="1" * 64,
+        recorded_at_utc="2020-02-01T00:00:01Z",
+    )
+    seed = repo.append_seed(
+        attempt_id=attempt.attempt_id,
+        source_text="// instrumented",
+        plan_json='{"dependencies":[["EMA","H1",14]]}',
+        recorded_at_utc="2020-02-01T00:00:02Z",
+    )
+    repo.append_code_authority(
+        attempt_id=attempt.attempt_id,
+        seed_sha256=seed.seed_sha256,
+        ex5_sha256=code_sha,
+        recorded_at_utc="2020-02-01T00:00:03Z",
+    )
+    repo.finish_success(
+        attempt_id=attempt.attempt_id, ex5_path=ex5, recorded_at_utc="2020-02-01T00:00:04Z"
+    )
+    repo.select_success(
+        candidate_key=candidate.candidate_id,
+        attempt_id=attempt.attempt_id,
+        recorded_at_utc="2020-02-01T00:00:05Z",
+    )
+    CandidateCausalAuthorityRepository(conn).put_once(
+        CandidateCausalAuthority(
+            campaign.id,
+            candidate.id,
+            candidate.candidate_id,
+            "2" * 64,
+            code_sha,
+            projection.campaign_profile_sha256,
+            projection.runtime_profile_sha256,
+            "UTC",
+            (("EMA", "H1", 14),),
+            "2020-02-01T00:00:06Z",
+        )
+    )
+    calls: list[str] = []
+    crash_after_final_oos_seal = True
+
+    def boundary(**kwargs) -> ProfessionalBoundaryExecution:
+        nonlocal crash_after_final_oos_seal
+        reservation = kwargs["reservation"]
+        calls.append(kwargs["stage"])
+        journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
+        journal.write_bytes(b"before")
+        report.write_bytes(b"report")
+        origin = snapshot_spawn_origin(
+            owner_name="Global\\wfo",
+            metadata=OwnedProcessMetadata(
+                len(calls) + 10,
+                kwargs["recorded_at_utc"],
+                "terminal64.exe",
+                "terminal64.exe /portable",
+            ),
+            terminal_data_dir=tmp_path,
+            lease_sha256="3" * 64,
+            journal_path=journal,
+            report_path=report,
+        )
+        journal.write_bytes(b"before\nowned")
+        sealed = seal_post_run_artifacts(
+            origin, owner_name="Global\\wfo", journal_path=journal, report_path=report
+        )
+        post = PostRunEvidence(
+            reservation_sha256=reservation.canonical_sha256(),
+            causal_authority_sha256=reservation.causal_authority_sha256,
+            terminal_id=profile.terminal_id,
+            terminal_build=profile.terminal_build,
+            dataset_sha256=profile.dataset_sha256,
+            model=4,
+            actual_period=reservation.requested_period,
+            effective_parameters_json=reservation.requested_parameters_json,
+            actual_window_from_utc=reservation.requested_window_from_utc,
+            actual_window_to_utc=reservation.requested_window_to_utc,
+            report_sha256="4" * 64,
+            delivered_stream_count=1,
+            delivered_stream_sha256="5" * 64,
+            frame_sha256="6" * 64,
+            spawn_origin_json=origin.canonical_json(),
+            artifact_evidence_json=sealed.canonical_json(),
+            owned_composite_sha256=owned_artifact_composite_sha256(origin, sealed),
+        )
+        receipt = ExecutionReceipt.create(
+            requested_profile=profile,
+            effective=EffectiveTesterConfiguration.from_profile(profile),
+            dataset=DatasetAttestation(
+                profile.dataset_sha256,
+                profile.dataset_sha256,
+                profile.dataset_sha256,
+                profile.dataset_sha256,
+            ),
+            report_sha256="4" * 64,
+            recorded_at_utc=kwargs["recorded_at_utc"],
+            reservation_identity=reservation,
+            post_run_evidence=post,
+        )
+        receipt.require_decisive()
+        diagnostic = b""
+        if kwargs["stage"] == "causality":
+            metadata = StrategyCausalityMetadata(
+                required_warmup_bars=14,
+                available_warmup_bars=20,
+                observations=(
+                    CausalObservation(
+                        "EMA",
+                        "H1",
+                        "2020-01-01T00:00:00Z",
+                        "2020-01-01T01:00:00Z",
+                        "2020-01-01T01:00:00Z",
+                        "2020-01-01T01:00:00Z",
+                        20,
+                    ),
+                ),
+            )
+            diagnostic = json.dumps(
+                {
+                    "attempt_id": kwargs["attempt_id"],
+                    "metadata": json.loads(metadata.canonical_json()),
+                    "receipt_sha256": receipt.canonical_sha256(),
+                    "reservation_sha256": reservation.canonical_sha256(),
+                    "schema": "rtb.attested-diagnostic/v1",
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            ).encode()
+        parsed_report = driver._make_profitable_report()
+        execution = ProfessionalBoundaryExecution(
+            receipt,
+            parsed_report.metrics.total_net_profit,
+            parsed_report.metrics.total_trades,
+            diagnostic,
+            parsed_report,
+        )
+        if kwargs["stage"] == "final-oos" and crash_after_final_oos_seal:
+            kwargs["seal_execution_fn"](execution)
+            crash_after_final_oos_seal = False
+            raise SystemExit("crash after sealed final OOS response")
+        return execution
+
+    deps = _build_tester_deps(Namespace(no_report=True), conn, professional_boundary=boundary)
+    fake = driver.FakeTester([driver._make_profitable_report()])
+    fake_deps = fake.deps()
+    deps = dataclasses.replace(
+        deps,
+        run_backtest_fn=fake_deps.run_backtest_fn,
+        parse_report_fn=fake_deps.parse_report_fn,
+    )
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    run_args = {
+        "campaign": campaign,
+        "candidate": candidate,
+        "strategy": strategy,
+        "deps": deps,
+        "configs": dataclasses.replace(driver._configs(), true_walk_forward=config),
+        "artifacts": CandidateArtifacts(ex5, "EURUSD", "M15", code_sha),
+    }
+    with pytest.raises(SystemExit, match="crash after sealed final OOS response"):
+        driver._run(conn, **run_args)
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+    assert conn.execute(
+        "SELECT state FROM professional_stage_attempts "
+        "WHERE candidate_id=? AND stage='final-oos'",
+        (candidate.id,),
+    ).fetchall() == [("DISPATCHED",)]
+
+    real_record_oos = production_driver.record_oos_result
+
+    def crash_after_ingest(*args, **kwargs):
+        assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is not None
+        raise SystemExit("crash after OOS ingest")
+
+    monkeypatch.setattr(production_driver, "record_oos_result", crash_after_ingest)
+    with pytest.raises(SystemExit, match="crash after OOS ingest"):
+        driver._run(conn, **run_args)
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM final_oos_bindings").fetchone()[0] == 0
+
+    monkeypatch.setattr(production_driver, "record_oos_result", real_record_oos)
+    real_append_binding = FinalOosRepository.append_binding
+
+    def crash_before_binding(self, **kwargs):
+        assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is not None
+        assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 1
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == "OUT_OF_SAMPLE_PASSED"
+        raise SystemExit("crash after OOS result before binding")
+
+    monkeypatch.setattr(FinalOosRepository, "append_binding", crash_before_binding)
+    with pytest.raises(SystemExit, match="crash after OOS result before binding"):
+        driver._run(conn, **run_args)
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM final_oos_bindings").fetchone()[0] == 0
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+
+    monkeypatch.setattr(FinalOosRepository, "append_binding", real_append_binding)
+    outcome = driver._run(conn, **run_args)
+    assert outcome.kind is OutcomeKind.APPROVED
+    final_attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=candidate.id, stage="final-oos"
+    ).attempts[0]
+    authenticated = ProfessionalAttemptRepository(conn).require_passing_attempt(
+        attempt_id=final_attempt.attempt_id, candidate_id=candidate.id, stage="final-oos"
+    )
+    final_receipt = ExecutionReceipt.from_json(authenticated.receipt_json or "")
+    assert final_receipt.reservation_identity is not None
+    assert final_receipt.reservation_identity.candidate_id == candidate.candidate_id
+    assert final_receipt.reservation_identity.campaign_id == campaign.campaign_id
+    assert final_receipt.reservation_identity.requested_window_from_utc.startswith(
+        campaign.oos_start_utc[:10]
+    )
+
+    assert calls == ["wfo-train-0"] * 3 + ["wfo-validate-0", "causality", "final-oos"]
+    evidence = conn.execute(
+        "SELECT tester_profile_status,statistical_status,causality_status,"
+        "walk_forward_status FROM professional_approval_evidence WHERE candidate_id=?",
+        (candidate.id,),
+    ).fetchall()
+    assert evidence == [("PASS", "PASS", "PASS", "PASS")]
+    lineage_json = conn.execute(
+        "SELECT lineage_json FROM professional_approval_evidence WHERE candidate_id=?",
+        (candidate.id,),
+    ).fetchone()[0]
+    assert "final-oos" in {item["stage"] for item in json.loads(lineage_json)["attempts"]}
+
+    calls_before_tamper = list(calls)
+    conn.execute("DROP TRIGGER final_oos_bindings_no_update")
+    conn.execute(
+        "UPDATE final_oos_bindings SET run_hash=? WHERE campaign_id=?",
+        ("f" * 64, campaign.id),
+    )
+    refused = driver._run(conn, **run_args)
+    assert refused.kind is OutcomeKind.INCONCLUSIVE
+    assert "binding" in (refused.failure or "")
+    assert calls == calls_before_tamper

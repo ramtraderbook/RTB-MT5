@@ -1,0 +1,386 @@
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+
+import pytest
+
+from rtb.orchestrator.bootstrap import load_pipeline_configs
+from rtb.storage.schema import apply_migrations
+from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
+from rtb.walkforward.professional import (
+    ForwardMetrics,
+    ForwardValidationOutcome,
+    FrozenSelection,
+    ProfessionalWalkForwardConfig,
+    TrainingTrialOutcome,
+    TrueWalkForwardCheckpointRepository,
+    WalkForwardMode,
+    build_forward_windows,
+    run_resumable_true_walk_forward,
+)
+
+
+def _connection() -> sqlite3.Connection:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    return conn
+
+
+def _config(mode: WalkForwardMode = WalkForwardMode.ANCHORED):
+    return ProfessionalWalkForwardConfig(mode, 2, 20, 5, 5)
+
+
+def _run(conn, *, config=None, train=None, select=None, validate=None):
+    config = config or _config()
+    windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+
+    def trial_plan(window):
+        return ({"period": 10}, {"period": 20})
+
+    train = train or (
+        lambda window, parameters: TrainingTrialOutcome(
+            ForwardMetrics(float(parameters["period"]), 3),
+            ("a" if parameters["period"] == 10 else "b") * 64,
+        )
+    )
+    select = select or (
+        lambda window, trials: FrozenSelection(
+            trials[-1].parameters,
+            window.train_from,
+            window.train_to,
+            ("c" if window.index == 0 else "d") * 64,
+        )
+    )
+    validate = validate or (
+        lambda window, parameters: ForwardValidationOutcome(
+            ForwardMetrics(float(parameters["period"]), 4),
+            ("e" if window.index == 0 else "f") * 64,
+        )
+    )
+    return run_resumable_true_walk_forward(
+        conn,
+        campaign_id=1,
+        candidate_id=11,
+        config=config,
+        windows=windows,
+        trial_plan_fn=trial_plan,
+        train_trial_fn=train,
+        select_fn=select,
+        evaluate_fn=validate,
+        now_fn=lambda: "2026-08-18T00:00:00Z",
+    )
+
+
+def test_plan_trials_freeze_validation_and_stitch_are_persisted() -> None:
+    conn = _connection()
+    result = _run(conn)
+    checkpoints = TrueWalkForwardCheckpointRepository(conn).list_for_candidate(11)
+    assert [row.kind for row in checkpoints] == [
+        "PLAN",
+        "CLAIM",
+        "TRIAL",
+        "CLAIM",
+        "TRIAL",
+        "SELECTION",
+        "CLAIM",
+        "VALIDATION",
+        "CLAIM",
+        "TRIAL",
+        "CLAIM",
+        "TRIAL",
+        "SELECTION",
+        "CLAIM",
+        "VALIDATION",
+    ]
+    assert result.total_forward_net_profit == 40.0
+    assert result.total_forward_trades == 8
+    assert conn.execute(
+        "SELECT verdict FROM true_walk_forward_results WHERE candidate_id=11"
+    ).fetchone() == ("PASS",)
+
+
+def test_checkpoint_schema_is_append_only_and_migration_41_is_current() -> None:
+    from rtb.storage import schema
+
+    conn = _connection()
+    repo = TrueWalkForwardCheckpointRepository(conn)
+    repo.append(
+        candidate_id=11,
+        kind="PLAN",
+        fold_index=-1,
+        ordinal=0,
+        payload={"config": {"mode": "ANCHORED"}},
+        recorded_at_utc="2026-08-18T00:00:00Z",
+    )
+    assert schema.current_version(conn) == 42
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("UPDATE true_walk_forward_checkpoints SET payload_json='{}'")
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("DELETE FROM true_walk_forward_checkpoints")
+
+
+def test_plan_config_is_pinned_across_candidates_in_one_campaign() -> None:
+    from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+
+    conn = _connection()
+    campaign = CampaignRepository(conn).create(
+        campaign_id="campaign",
+        spec_json="{}",
+        limits={
+            "max_candidates": 3,
+            "max_generations": 3,
+            "max_optimization_passes": 3,
+            "max_campaign_runtime_seconds": 3600,
+            "max_parameter_count": 3,
+            "max_strategy_complexity_score": 3.0,
+        },
+        train_start_utc="2025-01-01T00:00:00Z",
+        train_end_utc="2025-02-01T00:00:00Z",
+        validation_start_utc="2025-02-02T00:00:00Z",
+        validation_end_utc="2025-02-10T00:00:00Z",
+        oos_start_utc="2025-03-01T00:00:00Z",
+        oos_end_utc="2025-04-01T00:00:00Z",
+        created_at_utc="2025-01-01T00:00:00Z",
+    )
+    candidates = CandidateRepository(conn)
+    rows = [
+        candidates.create(
+            campaign_id=campaign.id,
+            candidate_id=f"candidate-{index}",
+            state="IDEA",
+            params_json="{}",
+            generation=1,
+            parameter_count=1,
+            complexity_score=1.0,
+            created_at_utc="2025-01-01T00:00:00Z",
+        )
+        for index in (1, 2)
+    ]
+    repo = TrueWalkForwardCheckpointRepository(conn)
+    repo.append(
+        candidate_id=rows[0].id,
+        kind="PLAN",
+        fold_index=-1,
+        ordinal=0,
+        payload={"config": {"mode": "ANCHORED"}},
+        recorded_at_utc="2026-08-18T00:00:00Z",
+    )
+    with pytest.raises(FoldWindowError, match="write-once"):
+        repo.append(
+            candidate_id=rows[1].id,
+            kind="PLAN",
+            fold_index=-1,
+            ordinal=0,
+            payload={"config": {"mode": "ROLLING"}},
+            recorded_at_utc="2026-08-18T00:00:01Z",
+        )
+
+
+def test_crash_after_freeze_refuses_until_explicit_recovery_without_retraining() -> None:
+    conn = _connection()
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    training_calls = 0
+    validation_calls = 0
+
+    def train(window, parameters):
+        nonlocal training_calls
+        training_calls += 1
+        return TrainingTrialOutcome(ForwardMetrics(1.0, 2), "a" * 64)
+
+    def crash(window, parameters):
+        nonlocal validation_calls
+        validation_calls += 1
+        raise FoldExecutionError("crash after freeze")
+
+    with pytest.raises(FoldExecutionError, match="crash after freeze"):
+        _run(conn, config=config, train=train, validate=crash)
+    assert training_calls == 2
+    assert validation_calls == 1
+
+    with pytest.raises(FoldExecutionError, match="explicit recovery"):
+        _run(conn, config=config, train=lambda *_: pytest.fail("completed trials replayed"))
+    windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+    result = run_resumable_true_walk_forward(
+        conn,
+        campaign_id=1,
+        candidate_id=11,
+        config=config,
+        windows=windows,
+        trial_plan_fn=lambda _window: ({"period": 10}, {"period": 20}),
+        train_trial_fn=lambda *_: pytest.fail("completed trials replayed"),
+        select_fn=lambda *_: pytest.fail("selection replayed"),
+        evaluate_fn=lambda _window, parameters: ForwardValidationOutcome(
+            ForwardMetrics(float(parameters["period"]), 4), "e" * 64
+        ),
+        now_fn=lambda: "2026-08-18T00:00:02Z",
+        recovery_fn=lambda _claim: "9" * 64,
+    )
+    assert result.total_forward_trades == 4
+
+
+def test_partial_resume_authenticates_every_persisted_trial_before_validation() -> None:
+    conn = _connection()
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    with pytest.raises(FoldExecutionError, match="crash"):
+        _run(
+            conn,
+            config=config,
+            train=lambda window, parameters: TrainingTrialOutcome(
+                ForwardMetrics(1.0, 2),
+                ("a" if parameters["period"] == 10 else "b") * 64,
+                f"foreign-{parameters['period']}",
+            ),
+            validate=lambda *_: (_ for _ in ()).throw(FoldExecutionError("crash")),
+        )
+
+    class RejectForeignAttempt:
+        calls = 0
+
+        def require_passing_attempt(self, **_kwargs):
+            self.calls += 1
+            raise ValueError("foreign attempt")
+
+    authority = RejectForeignAttempt()
+    windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+    with pytest.raises(FoldExecutionError, match="authenticated PASS"):
+        run_resumable_true_walk_forward(
+            conn,
+            campaign_id=1,
+            candidate_id=11,
+            config=config,
+            windows=windows,
+            trial_plan_fn=lambda _window: ({"period": 10}, {"period": 20}),
+            train_trial_fn=lambda *_: pytest.fail("persisted trials redispatched"),
+            select_fn=lambda *_: pytest.fail("selection replayed"),
+            evaluate_fn=lambda *_: pytest.fail("validation dispatched"),
+            now_fn=lambda: "2026-08-18T00:00:02Z",
+            attempt_repository=authority,  # type: ignore[arg-type]
+        )
+    assert authority.calls == 1
+    assert conn.execute(
+        "SELECT count(*) FROM true_walk_forward_results WHERE candidate_id=11"
+    ).fetchone() == (0,)
+
+
+def test_frozen_selection_cannot_mutate_on_resume() -> None:
+    conn = _connection()
+    with pytest.raises(FoldExecutionError):
+        _run(conn, validate=lambda *_: (_ for _ in ()).throw(FoldExecutionError("crash")))
+    repo = TrueWalkForwardCheckpointRepository(conn)
+    with pytest.raises(FoldWindowError, match="write-once"):
+        repo.append(
+            candidate_id=11,
+            kind="SELECTION",
+            fold_index=0,
+            ordinal=0,
+            payload={"parameters": {"period": 99}},
+            recorded_at_utc="2026-08-18T00:00:01Z",
+        )
+
+
+def test_incomplete_or_future_informed_training_fails_closed() -> None:
+    conn = _connection()
+    with pytest.raises(FoldExecutionError, match="receipt"):
+        _run(conn, train=lambda *_: TrainingTrialOutcome(ForwardMetrics(1.0, 1), "bad"))
+    assert conn.execute("SELECT count(*) FROM true_walk_forward_results").fetchone() == (0,)
+
+    conn = _connection()
+    with pytest.raises(FoldWindowError, match="future-informed"):
+        _run(
+            conn,
+            select=lambda window, trials: FrozenSelection(
+                trials[0].parameters, window.train_from, "2025-12-31", "c" * 64
+            ),
+        )
+
+
+def test_exact_completed_replay_runs_zero_trials_or_validation() -> None:
+    conn = _connection()
+    expected = _run(conn)
+    actual = _run(
+        conn,
+        train=lambda *_: pytest.fail("trial replayed"),
+        select=lambda *_: pytest.fail("selection replayed"),
+        validate=lambda *_: pytest.fail("forward validation replayed"),
+    )
+    assert actual == expected
+
+
+@pytest.mark.parametrize("substitution", ["metrics", "window", "selection"])
+def test_completed_replay_refuses_self_consistent_substituted_summary_without_callbacks(
+    substitution: str,
+) -> None:
+    conn = _connection()
+    _run(conn)
+    stored_json = conn.execute(
+        "SELECT result_json FROM true_walk_forward_results WHERE candidate_id=11"
+    ).fetchone()[0]
+    substituted = json.loads(stored_json)
+    if substitution == "metrics":
+        substituted["folds"][0]["forward_metrics"] = {
+            "net_profit": 999999.0,
+            "total_trades": 999999,
+        }
+        substituted["total_forward_net_profit"] = 1000019.0
+        substituted["total_forward_trades"] = 1000003
+    elif substitution == "window":
+        substituted["folds"][0]["window"]["validation_to"] = "2025-01-26"
+    else:
+        substituted["folds"][0]["selection"]["parameters"] = {"period": 10}
+    substituted_json = json.dumps(substituted, sort_keys=True, separators=(",", ":"))
+    conn.execute("DROP TRIGGER true_walk_forward_results_no_update")
+    conn.execute(
+        "UPDATE true_walk_forward_results SET result_json=?,result_sha256=? "
+        "WHERE candidate_id=11",
+        (substituted_json, hashlib.sha256(substituted_json.encode()).hexdigest()),
+    )
+
+    with pytest.raises(FoldExecutionError, match="checkpoint-derived summary"):
+        _run(
+            conn,
+            train=lambda *_: pytest.fail("trial replayed"),
+            select=lambda *_: pytest.fail("selection replayed"),
+            validate=lambda *_: pytest.fail("forward validation replayed"),
+        )
+
+
+def test_rolling_plan_persists_and_completed_replay_skips_planner() -> None:
+    conn = _connection()
+    expected = _run(conn, config=_config(WalkForwardMode.ROLLING))
+    config = _config(WalkForwardMode.ROLLING)
+    actual = run_resumable_true_walk_forward(
+        conn,
+        campaign_id=1,
+        candidate_id=11,
+        config=config,
+        windows=build_forward_windows("2025-01-01", "2025-03-01", config),
+        trial_plan_fn=lambda *_: pytest.fail("planner replayed"),
+        train_trial_fn=lambda *_: pytest.fail("trial replayed"),
+        select_fn=lambda *_: pytest.fail("selection replayed"),
+        evaluate_fn=lambda *_: pytest.fail("validation replayed"),
+        now_fn=lambda: "2026-08-18T00:00:03Z",
+    )
+    assert actual == expected
+
+
+def test_pipeline_config_loads_explicit_rolling_or_anchored_plan() -> None:
+    base = {
+        "walk_forward": {},
+        "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
+        "monte_carlo": {},
+        "optimization": {"axes": [{"name": "period", "step": 1.0}]},
+        "smoke": {"window_days": 5},
+        "true_walk_forward": {
+            "mode": "ROLLING",
+            "n_windows": 2,
+            "train_days": 20,
+            "validation_days": 5,
+            "step_days": 5,
+        },
+    }
+    loaded = load_pipeline_configs(base)
+    assert loaded.true_walk_forward == ProfessionalWalkForwardConfig(
+        WalkForwardMode.ROLLING, 2, 20, 5, 5
+    )

@@ -223,6 +223,12 @@ def _child(path: str, symbol: str, base_symbol: str) -> int:
         return 0
     finally:
         mt5.shutdown()
+def copy_ticks_range_readonly(symbol, start, end, flags):
+    """Read ticks through the reviewed, non-trading MetaTrader5 boundary."""
+    mt5 = importlib.import_module("MetaTrader5")
+    if mt5.terminal_info() is None:
+        raise ValueError("independent MetaTrader5 observation session is unavailable")
+    return mt5.copy_ticks_range(symbol, start, end, flags)
 def main() -> int:
     args = sys.argv[1:]
     return _child(args[1], args[2], args[3]) if len(args) == 4 and args[0] == "--child" else 2
