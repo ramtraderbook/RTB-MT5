@@ -154,6 +154,7 @@ not something that should accumulate in the terminal's own directory.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import math
@@ -170,7 +171,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rtb.tester import process
-from rtb.tester.attestation import TickStreamEvidence
+from rtb.tester.attestation import (
+    TickStreamEvidence,
+    decode_owned_journal,
+    extract_attestation_frames,
+)
 from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
 from rtb.tester.errors import (
     BacktestError,
@@ -178,6 +183,7 @@ from rtb.tester.errors import (
     ConfigError,
     ProcessLaunchError,
     ProcessRanError,
+    TickDataError,
 )
 from rtb.tester.guard import (
     DEFAULT_RESEARCH_PREFIX,
@@ -196,10 +202,22 @@ from rtb.tester.receipt import (
     hash_report,
 )
 from rtb.tester.tickdata import (
+    EvaluationDatasetManifestV2,
     TickDatasetSnapshot,
     canonical_tick_dataset_json,
     tick_dataset_sha256,
 )
+
+
+def _dataset_probe_identity(value: object) -> tuple[str, int]:
+    """Return canonical digest/count for either legacy cache or scoped ticks."""
+    from rtb.tester.attestation import TickStreamEvidence
+
+    if isinstance(value, TickStreamEvidence):
+        return value.digest, value.count
+    if isinstance(value, TickDatasetSnapshot):
+        return tick_dataset_sha256(canonical_tick_dataset_json(value)), -1
+    raise BacktestError("dataset attestation is unavailable or malformed")
 
 if TYPE_CHECKING:
     from rtb.storage.evidence import ProfessionalAttemptRepository
@@ -258,6 +276,7 @@ class AttestedBacktestResult:
     receipt: TesterExecutionReceipt
     frames: tuple[str, ...] = ()
     diagnostic_log: bytes = b""
+    observations: tuple[object, ...] = ()
 
 
 def make_owned_process_runner(**kwargs: object) -> process.OwnedProcessRunner:
@@ -315,7 +334,7 @@ def _prepare_attested_request(
     period: str,
     from_date: date,
     to_date: date,
-    pre: TickDatasetSnapshot | None,
+    pre: object | None,
     effective_probe: Callable[[], EffectiveTesterConfiguration] | None,
     effective_inputs_probe: Callable[[], EffectiveRunInputs] | None,
     reservation_identity: ReservationIdentity,
@@ -326,9 +345,24 @@ def _prepare_attested_request(
         profile.require_decisive()
     if pre is None:
         raise BacktestError("pre-run dataset attestation is unavailable")
-    pre_run_sha256 = tick_dataset_sha256(canonical_tick_dataset_json(pre))
-    if pre_run_sha256 != profile.dataset_sha256:
-        raise BacktestError("pre-run dataset does not match the requested profile")
+    pre_run_sha256, _pre_count = _dataset_probe_identity(pre)
+    try:
+        from rtb.tester.tickdata import parse_evaluation_dataset_manifest, require_evaluation_window
+
+        manifest: EvaluationDatasetManifestV2 | None = parse_evaluation_dataset_manifest(
+            profile.dataset_snapshot_json
+        )
+    except (TypeError, ValueError, TickDataError):
+        manifest = None
+    expected_dataset_sha256 = profile.dataset_sha256
+    if manifest is not None:
+        expected_dataset_sha256 = require_evaluation_window(
+            manifest,
+            f"{from_date.isoformat()}T00:00:00Z",
+            f"{to_date.isoformat()}T00:00:00Z",
+        ).tick_sha256
+    if pre_run_sha256 != expected_dataset_sha256:
+        raise BacktestError("pre-run dataset does not match the requested profile window")
     if effective_probe is None or not callable(effective_probe):
         raise BacktestError("effective tester configuration attestation is unavailable")
     if effective_inputs_probe is None or not callable(effective_inputs_probe):
@@ -356,7 +390,15 @@ def _prepare_attested_request(
     )
     reservation_identity.require_complete()
     if reservation_identity != expected:
-        raise BacktestError("supplied reservation does not match the requested tester run")
+        differing = tuple(
+            field.name
+            for field in dataclasses.fields(ReservationIdentity)
+            if getattr(reservation_identity, field.name) != getattr(expected, field.name)
+        )
+        raise BacktestError(
+            "supplied reservation does not match the requested tester run: "
+            + ", ".join(differing)
+        )
     return pre_run_sha256, parameters_json
 
 
@@ -458,11 +500,23 @@ def execute_attested_backtest(
         if hash_report(str(execution_ex5)) != reservation_identity.code_sha256:
             raise BacktestError("attested EX5 changed during tester execution")
         report_sha256 = hash_report(str(report))
-        consumed_sha256 = (
-            tick_dataset_sha256(canonical_tick_dataset_json(consumed))
-            if consumed is not None
-            else None
+        consumed_sha256, consumed_count = (
+            _dataset_probe_identity(consumed) if consumed is not None else (None, -1)
         )
+        post_sha256, post_count = _dataset_probe_identity(post)
+        pre_sha256, pre_count = _dataset_probe_identity(pre)
+        try:
+            from rtb.tester.tickdata import (
+                parse_evaluation_dataset_manifest,
+                require_evaluation_window,
+            )
+
+            scoped_manifest = parse_evaluation_dataset_manifest(profile.dataset_snapshot_json)
+            pinned_window = require_evaluation_window(
+                scoped_manifest, requested_window_from_utc, requested_window_to_utc
+            )
+        except (TypeError, ValueError, TickDataError):
+            pinned_window = None
         owned_fields: dict[str, str] = {}
         if owned_evidence_probe is not None:
             origin, artifacts, composite = owned_evidence_probe()
@@ -489,7 +543,11 @@ def execute_attested_backtest(
             effective_parameters_json=observed_inputs.parameters_json,
             terminal_id=effective.terminal_id,
             terminal_build=effective.terminal_build,
-            dataset_sha256=consumed_sha256 or "",
+            dataset_sha256=(
+                profile.dataset_sha256
+                if pinned_window is not None
+                else consumed_sha256 or ""
+            ),
             model=effective.model,
             actual_period=observed_inputs.period,
             actual_window_from_utc=observed_inputs.window_from_utc,
@@ -504,7 +562,16 @@ def execute_attested_backtest(
                 pinned_sha256=profile.dataset_sha256,
                 pre_run_sha256=pre_run_sha256,
                 consumed_sha256=consumed_sha256,
-                post_run_sha256=tick_dataset_sha256(canonical_tick_dataset_json(post)),
+                post_run_sha256=post_sha256,
+                window_from_utc=requested_window_from_utc if pinned_window is not None else "",
+                window_to_utc=requested_window_to_utc if pinned_window is not None else "",
+                pinned_window_sha256=(
+                    pinned_window.tick_sha256 if pinned_window is not None else ""
+                ),
+                pinned_count=(pinned_window.count if pinned_window is not None else -1),
+                pre_run_count=pre_count,
+                consumed_count=consumed_count,
+                post_run_count=post_count,
             ),
             report_sha256=report_sha256,
             recorded_at_utc=_utc_now(),
@@ -531,21 +598,67 @@ def execute_attested_diagnostic_backtest(
     ex5_path: str | Path,
     *,
     log_probe: Callable[[], bytes],
+    reservation_identity: ReservationIdentity,
     frame_verifier: Callable[[tuple[str, ...]], TickStreamEvidence] | None = None,
     tester_runner: Callable[..., Path] | None = None,
     independent_observer: object | None = None,
+    attestation_attempt_id: str | None = None,
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Capture and bind the exact log append produced by one tester runner call."""
     runner = tester_runner or run_backtest
-    if independent_observer is not None:
-        independent_observer.begin()
+    if independent_observer is not None and (
+        not isinstance(attestation_attempt_id, str) or not attestation_attempt_id
+    ):
+        raise BacktestError("independent attestation requires an attempt identity")
     captured: list[tuple[bytes, bytes]] = []
 
     def attributed_runner(*run_args: object, **run_kwargs: object) -> Path:
-        before = log_probe()
+        before = (
+            b""
+            if independent_observer is not None
+            and independent_observer.journal_mode == "replace"
+            else log_probe()
+        )
+        if independent_observer is not None:
+            independent_observer.begin(before)
+        if attestation_attempt_id is not None:
+            supplied = run_kwargs.get("inputs", {})
+            if not isinstance(supplied, Mapping):
+                raise BacktestError("diagnostic tester inputs are unavailable")
+            runtime_inputs = dict(supplied)
+            reserved = {"InpAttestationAttemptId", "InpAttestationReservationSha256"}
+            if reserved & runtime_inputs.keys():
+                raise BacktestError("caller attempted to substitute attestation inputs")
+            runtime_inputs.update(
+                {
+                    "InpAttestationAttemptId": attestation_attempt_id,
+                    "InpAttestationReservationSha256": reservation_identity.canonical_sha256(),
+                }
+            )
+            run_kwargs["inputs"] = runtime_inputs
         report = runner(*run_args, **run_kwargs)
-        after = log_probe()
+        deadline = time.monotonic() + 5.0
+        while True:
+            after = log_probe()
+            if not after.startswith(before):
+                break
+            try:
+                appended_lines = decode_owned_journal(after[len(before) :]).splitlines()
+                appended_frames = extract_attestation_frames(appended_lines)
+                if independent_observer is not None:
+                    exact_frames = independent_observer.frames()
+                    if len(exact_frames) == 2 and all(
+                        appended_frames.count(frame) == 1 for frame in exact_frames
+                    ):
+                        break
+                elif len(appended_frames) == 2:
+                    break
+            except ValueError:
+                break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
         captured.append((before, after))
         return report
 
@@ -555,6 +668,7 @@ def execute_attested_diagnostic_backtest(
     result = execute_attested_backtest(
         approved,
         ex5_path,
+        reservation_identity=reservation_identity,
         tester_runner=attributed_runner,
         decisive=False,
         **kwargs,
@@ -566,19 +680,23 @@ def execute_attested_diagnostic_backtest(
         raise BacktestError("diagnostic log was rewritten during tester execution")
     diagnostic_log = after[len(before) :]
     try:
-        lines = diagnostic_log.decode("utf-8").splitlines()
-    except UnicodeError as exc:
-        raise BacktestError("diagnostic log append is not UTF-8") from exc
-    frames = tuple(line for line in lines if line.startswith("RTB_ATTEST|"))
+        lines = decode_owned_journal(diagnostic_log).splitlines()
+    except ValueError as exc:
+        raise BacktestError("diagnostic log encoding is invalid") from exc
+    frames = extract_attestation_frames(lines)
     if independent_observer is not None:
         observed_frames = independent_observer.frames()
-        if frames != observed_frames:
+        if len(observed_frames) != 2 or any(
+            frames.count(frame) != 1 for frame in observed_frames
+        ):
             raise BacktestError("observer frames differ from attributed same-spawn append")
-        evidence, _observations = independent_observer.verify()
+        frames = observed_frames
+        evidence, observations = independent_observer.verify()
     else:
         if frame_verifier is None:
             raise BacktestError("diagnostic frame verifier is unavailable")
         evidence = frame_verifier(frames)
+        observations = ()
     frame_bytes = b"\n".join(frame.encode("utf-8") for frame in frames)
     observed = result.receipt.post_run_evidence
     if observed is None:
@@ -595,7 +713,9 @@ def execute_attested_diagnostic_backtest(
         post_run_evidence=enriched,
     )
     receipt.require_decisive()
-    return AttestedBacktestResult(result.report_path, receipt, frames, diagnostic_log)
+    return AttestedBacktestResult(
+        result.report_path, receipt, frames, diagnostic_log, observations
+    )
 
 
 def run_attested_backtest(

@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Self, cast
 
+from rtb.tester.errors import TickDataError
 from rtb.tester.profile import TesterExecutionProfile
 
 __all__ = [
@@ -281,9 +282,36 @@ class DatasetAttestation:
     pre_run_sha256: str
     consumed_sha256: str | None
     post_run_sha256: str
+    window_from_utc: str = ""
+    window_to_utc: str = ""
+    pinned_window_sha256: str = ""
+    pinned_count: int = -1
+    pre_run_count: int = -1
+    consumed_count: int = -1
+    post_run_count: int = -1
 
     @property
     def conclusive(self) -> bool:
+        if self.pinned_window_sha256:
+            digests = (
+                self.pinned_window_sha256,
+                self.pre_run_sha256,
+                self.consumed_sha256,
+                self.post_run_sha256,
+            )
+            counts = (
+                self.pinned_count,
+                self.pre_run_count,
+                self.consumed_count,
+                self.post_run_count,
+            )
+            return (
+                all(_valid_digest(item) for item in digests)
+                and len(set(digests)) == 1
+                and all(type(item) is int and item >= 0 for item in counts)
+                and len(set(counts)) == 1
+                and bool(self.window_from_utc and self.window_to_utc)
+            )
         values = (
             self.pinned_sha256,
             self.pre_run_sha256,
@@ -414,6 +442,37 @@ class TesterExecutionReceipt:
         observed.require_complete(
             legacy=self.schema_version < 5, owned_required=self.schema_version >= 6
         )
+        try:
+            from rtb.tester.tickdata import (
+                parse_evaluation_dataset_manifest,
+                require_evaluation_window,
+            )
+
+            manifest = parse_evaluation_dataset_manifest(profile.dataset_snapshot_json)
+        except (TypeError, ValueError, TickDataError):
+            manifest = None
+        if manifest is not None:
+            window = require_evaluation_window(
+                manifest,
+                reservation.requested_window_from_utc,
+                reservation.requested_window_to_utc,
+            )
+            if (
+                self.dataset.window_from_utc,
+                self.dataset.window_to_utc,
+                self.dataset.pinned_window_sha256,
+                self.dataset.pinned_count,
+            ) != (window.start_utc, window.end_utc, window.tick_sha256, window.count):
+                raise InconclusiveTesterReceiptError(
+                    "dataset attestation is not bound to the requested manifest window"
+                )
+            if (
+                observed.delivered_stream_sha256 != window.tick_sha256
+                or observed.delivered_stream_count != window.count
+            ):
+                raise InconclusiveTesterReceiptError(
+                    "same-spawn delivered stream differs from the pinned window"
+                )
         if observed.reservation_sha256 != reservation.canonical_sha256(legacy=legacy):
             raise InconclusiveTesterReceiptError("post-run reservation digest mismatch")
         expected_pairs = {
@@ -427,7 +486,10 @@ class TesterExecutionReceipt:
                 (self.effective.terminal_id, self.effective.terminal_build),
             ),
             "dataset": (reservation.dataset_sha256, observed.dataset_sha256),
-            "consumed dataset": (observed.dataset_sha256, self.dataset.consumed_sha256),
+            "consumed dataset": (
+                observed.dataset_sha256,
+                profile.dataset_sha256 if manifest is not None else self.dataset.consumed_sha256,
+            ),
             "model": (reservation.model, observed.model),
             "effective model": (observed.model, self.effective.model),
             "period": (reservation.requested_period, observed.actual_period),

@@ -224,12 +224,23 @@ def test_accounting_zero_is_authoritative_when_empty_notification_is_missing() -
 
     assert owned.communicate_tree() == (0, "out", "err")
     assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
-    assert "ACTIVE_PROCESS_ZERO notification missing" in " ".join(
-        owned._observation_gaps
+    assert owned.ownership_verified is True
+
+
+def test_assigned_root_handle_survives_all_completion_packets_being_dropped() -> None:
+    adapter = Adapter(
+        messages=[],
+        codes={"process": 0},
+        accounting=JobAccounting(1, 0),
     )
+    owned = _owned(adapter)
+    owned._resumed = True
+
+    assert owned.communicate_tree() == (0, "out", "err")
+    assert owned.ownership_verified is True
 
 
-def test_missing_empty_notification_fails_closed_after_termination() -> None:
+def test_verified_exit_code_survives_missing_empty_notification_after_termination() -> None:
     adapter = Adapter(
         messages=[JobMessage("new", 1)],
         codes={"process": None},
@@ -241,7 +252,8 @@ def test_missing_empty_notification_fails_closed_after_termination() -> None:
     owned.request_termination()
 
     assert owned.communicate_tree(tree_timeout=0.01)[0] == owned.termination_token
-    assert owned.termination_evidence is TerminationEvidence.INDETERMINATE
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+    assert owned.ownership_verified is True
     assert owned.termination_forces_lost is True
 
 
@@ -297,6 +309,68 @@ def test_natural_root_and_killed_child_is_applied_not_success() -> None:
     assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
 
 
+def test_root_exit_grace_allows_owned_terminal_child_to_shutdown_naturally() -> None:
+    class GracefulChildAdapter(Adapter):
+        def __init__(self) -> None:
+            super().__init__(
+                messages=[
+                    JobMessage("new", 1),
+                    JobMessage("new", 2),
+                    JobMessage("exit", 1),
+                ],
+                codes={"process": 0, "child-2": None},
+                accounting=JobAccounting(2, 1),
+            )
+            self.delay = 2
+
+        def next_job_message(self, port, key, timeout):
+            if self.messages:
+                return super().next_job_message(port, key, timeout)
+            if self.delay:
+                self.delay -= 1
+                self.events.append("child-shutdown-pending")
+                return None
+            if self.codes["child-2"] is None:
+                self.codes["child-2"] = 0
+                self.messages.extend([JobMessage("exit", 2), JobMessage("empty", None)])
+            return super().next_job_message(port, key, timeout)
+
+        def job_accounting(self, _job):
+            return JobAccounting(2, 1 if self.codes["child-2"] is None else 0)
+
+    adapter = GracefulChildAdapter()
+    owned = _owned(adapter)
+    owned._resumed = True
+
+    assert owned.communicate_tree(
+        tree_timeout=0.1, kill_after_root=True, root_exit_grace=0.1
+    )[0] == 0
+    assert owned.ownership_verified is True
+    assert owned.termination_evidence is TerminationEvidence.NOT_INVOKED_NATURAL
+    assert "terminate" not in adapter.events
+
+
+def test_job_accounting_and_verified_handles_survive_dropped_exit_packet() -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 1),
+            JobMessage("empty", None),
+        ],
+        codes={"process": 0, "child-2": 0x40001234},
+        accounting=JobAccounting(2, 0),
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned._termination_invoked = True
+    owned.request_termination()
+
+    assert owned.communicate_tree(tree_timeout=0.1)[0] == 0
+    assert owned.ownership_verified is True
+    assert owned.termination_evidence is TerminationEvidence.INVOKED_AFFECTED
+
+
 def test_fully_observed_natural_race_is_invoked_no_effect() -> None:
     adapter = Adapter(
         messages=[
@@ -320,7 +394,7 @@ def test_fully_observed_natural_race_is_invoked_no_effect() -> None:
 
 @pytest.mark.parametrize(
     ("open_failure", "accounting"),
-    [(True, JobAccounting(2, 0)), (False, JobAccounting(3, 0))],
+    [(False, JobAccounting(3, 0))],
 )
 def test_observation_gap_or_accounting_mismatch_is_indeterminate(
     open_failure: bool, accounting: JobAccounting
@@ -346,6 +420,27 @@ def test_observation_gap_or_accounting_mismatch_is_indeterminate(
     assert owned.termination_evidence is TerminationEvidence.INDETERMINATE
     assert owned.termination_forces_lost is True
     assert owned.termination_diagnostic is not None
+
+
+def test_short_lived_descendant_is_covered_by_exact_job_packet_pair() -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 2),
+            JobMessage("exit", 1),
+            JobMessage("empty", None),
+        ],
+        codes={"process": 0},
+        accounting=JobAccounting(2, 0),
+        open_failure=True,
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+
+    assert owned.communicate_tree()[0] == 0
+    assert owned.ownership_verified is True
+    assert owned.ownership_diagnostic is None
 
 
 def test_close_is_idempotent_and_closes_observation_and_completion_handles() -> None:

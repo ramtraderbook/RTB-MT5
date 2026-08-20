@@ -102,6 +102,7 @@ def _run_diagnostic(
     spawn,
     reservation_changes: dict[str, object] | None = None,
     authority: CandidateCausalAuthority | None = None,
+    completed_at_fn=None,
 ):
     authority = authority or _causal_authority()
     CandidateCausalAuthorityRepository(conn).put_once(authority)
@@ -122,6 +123,7 @@ def _run_diagnostic(
         claimed_at_utc="2026-08-14T00:00:01Z",
         committed_at_utc="2026-08-14T00:00:03Z",
         recorded_at_utc="2026-08-14T00:00:04Z",
+        completed_at_fn=completed_at_fn,
     )
 
 
@@ -130,6 +132,7 @@ def _execution(
     reservation: ReservationIdentity,
     *,
     schema_version: int = 5,
+    recorded_at_utc: str | None = None,
 ) -> DiagnosticExecution:
     post = dataclasses.replace(
         _DEFAULT_POST_RUN_EVIDENCE,
@@ -171,6 +174,7 @@ def _execution(
     receipt = dataclasses.replace(
         _receipt(reservation_identity=reservation, post_run_evidence=post),
         schema_version=schema_version,
+        **({"recorded_at_utc": recorded_at_utc} if recorded_at_utc else {}),
     )
     metadata = StrategyCausalityMetadata(
         1,
@@ -199,6 +203,22 @@ def _execution(
         separators=(",", ":"),
     ).encode()
     return DiagnosticExecution(receipt, bundle)
+
+
+def test_diagnostic_samples_completion_clock_after_real_spawn() -> None:
+    conn = _database()
+
+    result = _run_diagnostic(
+        conn,
+        lambda attempt_id, reservation: _execution(
+            attempt_id,
+            reservation,
+            recorded_at_utc="2026-08-14T00:00:05Z",
+        ),
+        completed_at_fn=lambda: "2026-08-14T00:00:06Z",
+    )
+
+    assert result.verdict == "PASS"
 
 
 def test_v6_receipt_rehashes_generation_and_owned_artifact_composite(tmp_path) -> None:

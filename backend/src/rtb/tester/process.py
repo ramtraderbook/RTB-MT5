@@ -176,6 +176,7 @@ spawning, via `_preflight_refuse_if_already_running()`:
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import subprocess
@@ -185,10 +186,15 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
-from rtb.process_inventory import canonical_executable
+from rtb.process_inventory import (
+    canonical_executable,
+    list_terminal_processes,
+    same_executable,
+)
 from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
@@ -334,6 +340,9 @@ class OwnedProcessRunner:
         journal_path: str | Path,
         report_path: str | Path | None = None,
         launcher: object | None = None,
+        journal_ready: Callable[[bytes], bool] | None = None,
+        journal_wait_seconds: float = 5.0,
+        journal_mode: str = "append",
     ) -> None:
         from rtb.owned_process import OwnedProcessLauncher
 
@@ -343,6 +352,11 @@ class OwnedProcessRunner:
         self.journal_path = Path(journal_path)
         self.report_path = Path(report_path) if report_path is not None else None
         self.launcher = launcher or OwnedProcessLauncher()
+        self.journal_ready = journal_ready
+        self.journal_wait_seconds = journal_wait_seconds
+        if journal_mode not in {"append", "replace"}:
+            raise ProcessLaunchError("owned journal mode must be append or replace")
+        self.journal_mode = journal_mode
         self.origin = None
         self.artifact_evidence = None
         self.owned_composite_sha256 = None
@@ -360,6 +374,7 @@ class OwnedProcessRunner:
             lease_sha256=self.lease_sha256,
             journal_path=self.journal_path,
             report_path=report_path,
+            journal_mode=self.journal_mode,
         )
         try:
             owned.resume()
@@ -369,6 +384,39 @@ class OwnedProcessRunner:
                 owned.request_termination()
                 owned.communicate_tree(tree_timeout=timeout)
                 return ProcessResult(None, "", "", True)
+            # MetaTester publishes its per-run Agent journal only after the
+            # completed Job's owner handles are released. Ownership evidence
+            # is already finalized by communicate_tree(); close is idempotent
+            # and seal_artifacts reads only that finalized state plus files.
+            owned.close()
+            if self.journal_ready is not None:
+                if (
+                    not isinstance(self.journal_wait_seconds, (int, float))
+                    or not math.isfinite(self.journal_wait_seconds)
+                    or self.journal_wait_seconds <= 0
+                ):
+                    raise ProcessLaunchError(
+                        "owned journal wait must be finite positive seconds"
+                    )
+                deadline = time.monotonic() + self.journal_wait_seconds
+                while True:
+                    current = (
+                        self.journal_path.read_bytes()
+                        if self.journal_path.exists()
+                        else b""
+                    )
+                    appended = (
+                        current
+                        if self.journal_mode == "replace"
+                        else current[origin.journal_before_size :]
+                    )
+                    if self.journal_ready(appended):
+                        break
+                    if time.monotonic() >= deadline:
+                        raise ProcessLaunchError(
+                            "owned journal did not expose required sealed evidence"
+                        )
+                    time.sleep(0.05)
             evidence = owned.seal_artifacts(
                 origin,
                 journal_path=self.journal_path,
@@ -1541,6 +1589,7 @@ def owned_terminal_process(
     real_executable = os.path.realpath(approved.path)
     if not _is_realpath_within_prefix(real_executable, approved.research_prefix):
         raise GuardRefusal("approved terminal escaped its research prefix")
+    production_inventory = process_lister is None
     lister = process_lister if process_lister is not None else PowerShellProcessLister()
     target_lock = _lock_for_target(real_executable)
     with target_lock:
@@ -1568,7 +1617,13 @@ def owned_terminal_process(
         yield process.pid
     finally:
         try:
-            if process.poll() is None:
+            if production_inventory:
+                _close_owned_terminal_session(
+                    real_executable,
+                    root_pid=process.pid,
+                    timeout=cleanup_timeout,
+                )
+            elif process.poll() is None:
                 _refuse_if_not_own_spawn(process.pid, spawned_pid=process.pid)
                 kill_tree(process.pid)
                 try:
@@ -1579,6 +1634,279 @@ def owned_terminal_process(
                     ) from exc
         finally:
             _unregister_spawned_pid(real_executable, process.pid)
+
+
+def _request_main_window_close(pid: int) -> bool:
+    """Post WM_CLOSE only to the exact PID already proven session-owned."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    requested = False
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _lparam):
+        nonlocal requested
+        window_pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
+        if int(window_pid.value) == pid:
+            requested = bool(user32.PostMessageW(hwnd, 0x0010, 0, 0)) or requested
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return requested
+
+
+def main_window_exists(pid: int) -> bool:
+    """Return whether the exact PID owns a top-level window."""
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    found = False
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def visit(hwnd, _lparam):
+        nonlocal found
+        window_pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
+        if int(window_pid.value) == pid:
+            found = True
+            return False
+        return True
+
+    user32.EnumWindows(visit, 0)
+    return found
+
+
+def request_main_window_close(pid: int) -> bool:
+    """Request graceful shutdown for an already ownership-verified PID."""
+    return _request_main_window_close(pid)
+
+
+def _read_owned_market_data(
+    terminal_path: str | Path, reader, *, owner_prefix: str, timeout: float
+):
+    import importlib
+
+    from rtb.owned_process import OwnedProcessLauncher
+
+    executable = str(terminal_path)
+    if not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise ProcessLaunchError("owned market-data timeout must be finite positive seconds")
+    foreign = next(
+        (
+            item for item in list_terminal_processes()
+            if same_executable(item.executable_path, executable)
+        ),
+        None,
+    )
+    if foreign is not None:
+        raise ProcessLaunchError(
+            f"foreign PID {foreign.pid} already uses the owned market-data terminal"
+        )
+    owner = f"Global\\rtb-{owner_prefix}-{uuid.uuid4().hex}"
+    owned = OwnedProcessLauncher().start(owner, (executable, "/portable"))
+    stop = threading.Event()
+    errors: list[Exception] = []
+    completed = False
+
+    def monitor() -> None:
+        while not stop.wait(0.01):
+            try:
+                owned.poll_tree()
+            except Exception as exc:  # pragma: no cover - OS failure seam
+                errors.append(exc)
+                return
+
+    thread = threading.Thread(target=monitor, daemon=True)
+    try:
+        owned.resume()
+        thread.start()
+        deadline = time.monotonic() + timeout
+        leased_pid: int | None = None
+        while time.monotonic() < deadline:
+            matches = tuple(
+                item
+                for item in list_terminal_processes()
+                if same_executable(item.executable_path, executable)
+            )
+            root_pid = owned.metadata.pid
+            if len(matches) == 1 and (
+                matches[0].pid == root_pid or matches[0].parent_pid == root_pid
+            ) and main_window_exists(matches[0].pid):
+                leased_pid = matches[0].pid
+                break
+            time.sleep(0.1)
+        if leased_pid is None:
+            raise ProcessLaunchError("owned market-data terminal did not become ready")
+        mt5 = importlib.import_module("MetaTrader5")
+        if not mt5.initialize(path=executable, portable=True, timeout=int(timeout * 1000)):
+            raise ProcessLaunchError("owned market-data API could not initialize")
+        try:
+            evidence = reader(mt5)
+        finally:
+            mt5.shutdown()
+        if not request_main_window_close(leased_pid):
+            raise ProcessLaunchError("owned market-data reader refused graceful shutdown")
+        while time.monotonic() < deadline:
+            if not any(
+                same_executable(item.executable_path, executable)
+                for item in list_terminal_processes()
+            ):
+                break
+            time.sleep(0.1)
+        else:
+            raise ProcessLaunchError("owned market-data reader did not shut down")
+        stop.set()
+        thread.join(2.0)
+        owned.request_termination()
+        owned.communicate_tree(tree_timeout=10.0)
+        completed = True
+        if thread.is_alive() or errors or not owned.ownership_verified:
+            raise ProcessLaunchError("owned market-data ownership evidence is incomplete")
+        return evidence
+    finally:
+        stop.set()
+        thread.join(2.0)
+        if not completed:
+            owned.request_termination()
+            try:
+                owned.communicate_tree(tree_timeout=10.0)
+            except Exception:
+                pass
+
+
+def copy_ticks_range_chunked(
+    copy_ticks_range, symbol: str, start_utc: datetime, end_utc: datetime,
+    selection_flags: int, *, chunk_days: int = 31,
+):
+    """Read and hash an inclusive MT5 tick range without retaining its union."""
+    from rtb.tester.attestation import CanonicalNumpyTickAccumulator
+
+    if chunk_days <= 0:
+        raise ValueError("chunk_days must be positive")
+    accumulator = CanonicalNumpyTickAccumulator()
+    cursor = start_utc
+    while cursor <= end_utc:
+        chunk_end = min(cursor + timedelta(days=chunk_days), end_utc)
+        rows = copy_ticks_range(symbol, cursor, chunk_end, selection_flags)
+        if rows is None:
+            return None
+        accumulator.update(
+            rows,
+            start_msc=int(cursor.timestamp() * 1000),
+            end_msc=int(chunk_end.timestamp() * 1000),
+        )
+        if chunk_end == end_utc:
+            break
+        cursor = chunk_end + timedelta(milliseconds=1)
+    return accumulator.evidence()
+
+
+def read_owned_tick_rows(
+    terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
+    selection_flags: int, *, timeout: float = 120.0,
+):
+    """Read canonical tick evidence through a short-lived owned terminal.
+
+    Kept as a compatibility alias for callers introduced before the result
+    became streaming evidence; it no longer returns a materialized ndarray.
+    """
+    return _read_owned_market_data(
+        terminal_path,
+        lambda mt5: copy_ticks_range_chunked(
+            mt5.copy_ticks_range, symbol, start_utc, end_utc, selection_flags,
+        ), owner_prefix="tick-rows", timeout=timeout,
+    )
+
+
+def read_owned_tick_stream(
+    terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
+    selection_flags: int, *, timeout: float = 120.0,
+):
+    """Read and independently canonicalize one Job-owned tick window."""
+    return read_owned_tick_rows(
+        terminal_path, symbol, start_utc, end_utc, selection_flags, timeout=timeout,
+    )
+
+
+def read_owned_m1_bars(
+    terminal_path: str | Path, symbol: str, start_utc: object, end_utc: object,
+    *, timeout: float = 120.0,
+) -> tuple[dict[str, object], ...]:
+    """Read canonicalizable M1 bars through the same Job-owned choke point."""
+    def read(mt5):
+        if not mt5.symbol_select(symbol, True):
+            raise ProcessLaunchError("owned M1 reader could not select the symbol")
+        if not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime):
+            raise ProcessLaunchError("owned M1 reader requires datetime bounds")
+        if start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc:
+            raise ProcessLaunchError("owned M1 reader requires ordered UTC bounds")
+        start_seconds = int(start_utc.timestamp())
+        end_seconds = int(end_utc.timestamp())
+        rows = None
+        substituted = False
+        for _ in range(20):
+            candidate = mt5.copy_rates_range(
+                symbol, mt5.TIMEFRAME_M1, start_utc, end_utc
+            )
+            if candidate is not None and len(candidate) > 0:
+                timestamps = tuple(int(row["time"]) for row in candidate)
+                if all(start_seconds <= value <= end_seconds for value in timestamps):
+                    rows = candidate
+                    break
+                substituted = True
+            time.sleep(0.25)
+        if rows is None:
+            if substituted:
+                raise ProcessLaunchError(
+                    "owned M1 reader returned a bar outside requested window"
+                )
+            raise ProcessLaunchError("owned M1 reader returned no bars")
+        names = ("time", "open", "high", "low", "close", "tick_volume", "spread",
+                 "real_volume")
+        return tuple(
+            {name: (row[name].item() if hasattr(row[name], "item") else row[name])
+             for name in names}
+            for row in rows
+        )
+
+    return _read_owned_market_data(
+        terminal_path, read, owner_prefix="m1-bars", timeout=timeout,
+    )
+
+
+def _close_owned_terminal_session(
+    executable: str, *, root_pid: int, timeout: float
+) -> None:
+    """Close only exact-path PIDs causally bound to this owned preflight."""
+    deadline = time.monotonic() + timeout
+    requested: set[int] = set()
+    while time.monotonic() < deadline:
+        matches = tuple(
+            item
+            for item in list_terminal_processes()
+            if same_executable(item.executable_path, executable)
+        )
+        if not matches:
+            return
+        for item in matches:
+            if item.pid != root_pid and item.parent_pid not in {root_pid, os.getpid()}:
+                raise ProcessLaunchError(
+                    "owned terminal preflight observed an exact-path replacement "
+                    f"outside its spawn lineage (pid={item.pid}, parent={item.parent_pid})"
+                )
+            if item.pid not in requested:
+                # A freshly-created, ownership-proven replacement can be
+                # inventory-visible before Windows has created its top-level
+                # window. Keep the same fail-closed deadline and lineage checks,
+                # but retry until the window becomes available instead of
+                # treating that startup race as a permanent refusal.
+                if _request_main_window_close(item.pid):
+                    requested.add(item.pid)
+        time.sleep(0.1)
+    raise ProcessLaunchError("owned terminal session did not exit during graceful cleanup")
 
 
 def read_utf16le_log(path: str | Path) -> str:

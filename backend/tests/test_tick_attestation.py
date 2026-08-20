@@ -14,12 +14,14 @@ from rtb.tester.attestation import (
     MqlDependencyProbe,
     TickAttestationError,
     TickRecord,
+    TickStreamEvidence,
     canonical_tick_stream,
     copy_ticks_range_evidence,
     copy_ticks_server_window_evidence,
     mql_tick_attestation_source,
     verify_attestation_frames,
 )
+from rtb.tester.receipt import EffectiveRunInputs
 
 _TICK = TickRecord(
     time=1,
@@ -31,6 +33,11 @@ _TICK = TickRecord(
     volume_real=-0.0,
     flags=2,
 )
+
+
+def _tick_at(value: datetime, *, flags: int = 2) -> TickRecord:
+    seconds = int(value.timestamp())
+    return dataclasses.replace(_TICK, time=seconds, time_msc=seconds * 1000, flags=flags)
 _GOLDEN_HEX = (
     "5254425449434b0000000001"
     "01"
@@ -66,7 +73,8 @@ def test_tick_stream_matches_normative_golden_bytes_and_preserves_signed_zero() 
 
 
 def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) -> None:
-    stream = canonical_tick_stream((_TICK,))
+    scoped_tick = _tick_at(datetime(2025, 1, 1, tzinfo=UTC))
+    stream = canonical_tick_stream((scoped_tick,))
     observation = DependencyObservation(
         "EMA",
         "H1",
@@ -95,7 +103,7 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     journal.write_text("before\n", encoding="utf-8")
     observer = IndependentRunObserver(
         journal,
-        lambda *_args: (dataclasses.asdict(_TICK),),
+        lambda *_args: (dataclasses.asdict(scoped_tick),),
         "EURUSD",
         -1,
         "a" * 64,
@@ -111,6 +119,113 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     assert observations == (observation,)
 
 
+def test_independent_observer_waits_for_delayed_end_frame() -> None:
+    start = _frame("START")
+    end = _frame("END", count=0, digest=canonical_tick_stream(()).digest,
+                 observations=[])
+
+    class DelayedJournal:
+        def __init__(self) -> None:
+            self.reads = 0
+
+        def read_bytes(self) -> bytes:
+            self.reads += 1
+            if self.reads == 1:
+                return (start + "\n").encode()
+            return (start + "\n" + end + "\n").encode()
+
+    journal = DelayedJournal()
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (), "EURUSD", -1, "a" * 64,
+        "attempt-1", 4, (),
+    )
+    observer.begin(b"")
+
+    observed_start, observed_end = observer.observed_payloads()
+    assert (observed_start["event"], observed_end["event"]) == ("START", "END")
+    assert journal.reads == 2
+
+
+def test_independent_observer_decodes_owned_mt5_utf16_journal(tmp_path) -> None:
+    start = _frame("START")
+    end = _frame(
+        "END", count=0, digest=canonical_tick_stream(()).digest, observations=[]
+    )
+    journal = tmp_path / "tester.log"
+    journal.write_bytes((start + "\n" + end + "\n").encode("utf-16-le"))
+    observer = IndependentRunObserver(
+        journal,
+        lambda *_args: (),
+        "EURUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
+        journal_mode="replace",
+    )
+    observer.begin()
+
+    observed_start, observed_end = observer.observed_payloads()
+    assert (observed_start["event"], observed_end["event"]) == ("START", "END")
+
+
+def test_independent_observer_derives_inputs_only_after_tick_stream_proof(tmp_path) -> None:
+    start_utc = datetime(2025, 1, 1, tzinfo=UTC)
+    end_utc = datetime(2025, 1, 2, tzinfo=UTC)
+    tick = _tick_at(start_utc)
+    stream = canonical_tick_stream((tick,))
+    start = _frame(
+        "START",
+        actual={
+            "account_margin_mode": 2,
+            "inputs": {"FastPeriod": 9},
+            "period": 15,
+            "sessions": [[1, 0, 86400]],
+            "symbol": "EURUSD",
+            "terminal_build": 6090,
+        },
+    )
+    end = _frame("END", count=1, digest=stream.digest, observations=[])
+    journal = tmp_path / "tester.log"
+    journal.write_text(start + "\n" + end + "\n", encoding="utf-8")
+    expected = EffectiveRunInputs(
+        "M15", '{"FastPeriod":9}', start_utc.isoformat(), end_utc.isoformat()
+    )
+    observer = IndependentRunObserver(
+        journal,
+        lambda *_args: (dataclasses.asdict(tick),),
+        "EURUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
+        journal_mode="replace",
+        expected_inputs=expected,
+    )
+    observer.begin()
+
+    assert observer.effective_inputs() == expected
+
+
+def test_replacement_journal_selects_only_exact_attempt_frames(tmp_path) -> None:
+    exact = (_frame("START"), _frame("END", observations=[]))
+    foreign = (
+        _frame("START", attempt_id="foreign"),
+        _frame("END", attempt_id="foreign", observations=[]),
+    )
+    journal = tmp_path / "tester.log"
+    journal.write_text("\n".join((*foreign, *exact)) + "\n", encoding="utf-8")
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (), "EURUSD", -1, "a" * 64,
+        "attempt-1", 4, (), journal_mode="replace",
+    )
+    observer.begin()
+
+    assert observer.frames() == exact
+
+
 def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() -> None:
     source = mql_tick_attestation_source(
         {"Risk": "double", "Enabled": "bool"},
@@ -122,19 +237,25 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert (
         "RTBPushU64(tick.volume); RTBPushDouble(tick.volume_real); RTBPushU32(tick.flags);"
     ) in source
-    assert "CryptEncode(CRYPT_HASH_SHA256,g_rtb_bytes,key,digest)!=32" in source
+    assert "bool RTBSHA256Final(string &hex)" in source
     assert "AccountInfoInteger(ACCOUNT_MARGIN_MODE)" in source
     assert "TerminalInfoInteger(TERMINAL_BUILD)" in source
     assert "RTBJson(_Symbol)" in source and "(int)_Period" in source
-    assert "(tick.flags&~0x7E)!=0" in source
+    assert "(tick.flags&~0xFE)!=0" in source
     assert "ArrayCopy" not in source
     assert "RTBAttestationEnd()" in source and "observations_json" not in source
     assert "bool RTBReadDependency0(double &value)" in source
+    assert "bool RTBObserveDependencies()" in source
+    assert "RTBObserveDependencies();" in source
     assert "CopyBuffer(ema_handle,0,1,1,observed)!=1" in source
     assert "iTime(_Symbol,PERIOD_MN1,1)" in source and "TimeCurrent()" in source
     assert "iTime(_Symbol,PERIOD_MN1,1-1)" in source and "closed>decision" in source
     assert "TimeToStruct(value,parts)" in source and "TimeToString" not in source
     assert '\\"timeframe\\":\\"MN1\\"' in source and "PeriodSeconds" not in source
+    m15_source = mql_tick_attestation_source(
+        dependencies=(MqlDependencyProbe("ema", "PERIOD_M15", "ema_handle", 0, 1),)
+    )
+    assert "closed-opened!=900" in m15_source
     assert "!RTBObservationsReady()" in source and "g_rtb_seen0=true" in source
     assert (
         source.index("CopyBuffer(")
@@ -146,6 +267,10 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "DoubleToString(Risk,17)" in source
     assert '(Enabled?"true":"false")' in source
     assert "SymbolInfoSessionTrade(_Symbol" in source
+    assert "void RTBSHA256Transform()" in source
+    assert "g_rtb_sha_total==ULONG_MAX" in source
+    assert "ArrayResize(g_rtb_bytes,size+1)" not in source
+    assert "uchar g_rtb_bytes[]" not in source
 
     with pytest.raises(TickAttestationError, match="dependency declaration"):
         mql_tick_attestation_source(
@@ -177,8 +302,7 @@ def test_tick_stream_preserves_duplicate_order_and_volume_real_bits() -> None:
         {"volume": 1 << 64},
         {"flags": -1},
         {"flags": 1},
-        {"flags": 0x80},
-        {"flags": 0x82},
+        {"flags": 0x100},
         {"flags": 1 << 32},
         {"time": True},
     ],
@@ -186,6 +310,31 @@ def test_tick_stream_preserves_duplicate_order_and_volume_real_bits() -> None:
 def test_tick_stream_refuses_nonfinite_range_and_time_coherence(changes: dict[str, object]) -> None:
     with pytest.raises(TickAttestationError):
         canonical_tick_stream((dataclasses.replace(_TICK, **changes),))
+
+
+def test_tick_stream_accepts_official_volume_real_flag() -> None:
+    assert canonical_tick_stream((dataclasses.replace(_TICK, flags=0x82),)).count == 1
+
+
+def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
+    np = pytest.importorskip("numpy")
+    scoped_tick = _tick_at(datetime(2020, 1, 1, tzinfo=UTC), flags=0x82)
+    rows = np.array(
+        [(scoped_tick.time, 0.0, -0.0, 1.0, 2, scoped_tick.time_msc, 0x82, -0.0)],
+        dtype=[
+            ("time", "<i8"), ("bid", "<f8"), ("ask", "<f8"),
+            ("last", "<f8"), ("volume", "<u8"), ("time_msc", "<i8"),
+            ("flags", "<u4"), ("volume_real", "<f8"),
+        ],
+    )
+    evidence = copy_ticks_range_evidence(
+        lambda *_args: rows,
+        symbol="EURUSD",
+        start_utc=datetime(2020, 1, 1, tzinfo=UTC),
+        end_utc=datetime(2020, 1, 2, tzinfo=UTC),
+        selection_flags=-1,
+    )
+    assert evidence == canonical_tick_stream((scoped_tick,))
 
 
 def test_frames_bind_canonical_identity_count_and_digest() -> None:
@@ -209,8 +358,9 @@ def test_frames_bind_canonical_identity_count_and_digest() -> None:
 
 def test_copy_ticks_range_builds_independent_pinned_stream_once() -> None:
     calls: list[tuple[object, ...]] = []
+    scoped_tick = _tick_at(datetime(2024, 1, 1, tzinfo=UTC))
     rows = np.array(
-        [(1, 1000, 0.0, -0.0, 1.0, 2, -0.0, 2)],
+        [(scoped_tick.time, scoped_tick.time_msc, 0.0, -0.0, 1.0, 2, -0.0, 2)],
         dtype=[
             ("time", "<i8"),
             ("time_msc", "<i8"),
@@ -231,7 +381,7 @@ def test_copy_ticks_range_builds_independent_pinned_stream_once() -> None:
     evidence = copy_ticks_range_evidence(
         copy, symbol="EURUSD", start_utc=start, end_utc=end, selection_flags=-1
     )
-    assert evidence == canonical_tick_stream((_TICK,))
+    assert evidence == canonical_tick_stream((scoped_tick,))
     assert calls == [("EURUSD", start, end, -1)]
 
 
@@ -261,6 +411,31 @@ def test_server_window_refuses_ambiguous_iana_time_before_copy() -> None:
             selection_flags=-1,
         )
     assert calls == []
+
+
+@pytest.mark.parametrize("seconds", [1_735_689_599, 1_735_776_001])
+def test_copy_ticks_range_refuses_rows_outside_requested_scope(seconds: int) -> None:
+    with pytest.raises(TickAttestationError, match="outside requested range"):
+        copy_ticks_range_evidence(
+            lambda *_args: [dataclasses.asdict(dataclasses.replace(
+                _TICK, time=seconds, time_msc=seconds * 1000,
+            ))],
+            symbol="EURUSD",
+            start_utc=datetime(2025, 1, 1, tzinfo=UTC),
+            end_utc=datetime(2025, 1, 2, tzinfo=UTC),
+            selection_flags=-1,
+        )
+
+
+def test_copy_ticks_range_refuses_opaque_prehashed_evidence() -> None:
+    with pytest.raises(TickAttestationError, match="raw tick rows"):
+        copy_ticks_range_evidence(
+            lambda *_args: TickStreamEvidence(b"opaque", 1, "a" * 64),
+            symbol="EURUSD",
+            start_utc=datetime(2025, 1, 1, tzinfo=UTC),
+            end_utc=datetime(2025, 1, 2, tzinfo=UTC),
+            selection_flags=-1,
+        )
 
 
 @pytest.mark.parametrize("model,actual", [(0, {"model": 4}), (4, {"model": 0})])

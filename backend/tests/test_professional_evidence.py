@@ -287,7 +287,10 @@ def test_ledger_free_attested_execution_spawns_once_without_attempt_mutation(tmp
     assert repository.ledger(candidate_id=1, stage="optimization").attempts == ()
 
 
-def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(tmp_path) -> None:
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le"])
+def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
+    tmp_path, encoding: str
+) -> None:
     report = tmp_path / "report.htm"
     report.write_text("report", encoding="utf-8")
     ex5 = tmp_path / "candidate.ex5"
@@ -295,11 +298,18 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(tmp_pat
     snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
     reservation = _reservation_for(ex5)
     start, end = "RTB_ATTEST|start", "RTB_ATTEST|end"
-    logs = iter((b"prior\n", f"prior\n{start}\n{end}\n".encode()))
-    calls: list[str] = []
+    logs = iter(
+        (
+            "prior\n".encode(encoding),
+            f"prior\nAA\t0\t12:00:00.000\tCore 01\t{start}\n".encode(encoding),
+            f"prior\nAA\t0\t12:00:00.000\tCore 01\t{start}\n"
+            f"BB\t0\t12:00:01.000\tCore 01\t{end}\n".encode(encoding),
+        )
+    )
+    calls: list[dict[str, object]] = []
 
     def runner(*args, **kwargs):
-        calls.append("runner")
+        calls.append(dict(kwargs))
         return report
 
     result = tester_backtest.execute_attested_diagnostic_backtest(
@@ -311,6 +321,7 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(tmp_pat
             "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
         ),
         reservation_identity=reservation, tester_runner=runner,
+        attestation_attempt_id="professional-attempt-1",
         log_probe=lambda: next(logs),
         frame_verifier=lambda frames: (
             TickStreamEvidence(b"stream", 7, "d" * 64)
@@ -318,13 +329,71 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(tmp_pat
         ),
     )
     observed = result.receipt.post_run_evidence
-    assert calls == ["runner"] and result.frames == (start, end)
-    assert result.diagnostic_log == f"{start}\n{end}\n".encode()
+    assert len(calls) == 1 and result.frames == (start, end)
+    assert calls[0]["inputs"] == {
+        "InpAttestationAttemptId": "professional-attempt-1",
+        "InpAttestationReservationSha256": reservation.canonical_sha256(),
+    }
+    assert result.receipt.reservation_identity.requested_parameters_json == "{}"
+    assert result.diagnostic_log.endswith(f"Core 01\t{end}\n".encode(encoding))
     assert observed is not None and (
         observed.delivered_stream_count, observed.delivered_stream_sha256
     ) == (7, "d" * 64)
     assert observed.frame_sha256 == hashlib.sha256(f"{start}\n{end}".encode()).hexdigest()
     assert result.receipt.schema_version == 5
+
+
+def test_independent_journal_baseline_is_taken_immediately_before_spawn(tmp_path) -> None:
+    report, ex5 = tmp_path / "report.htm", tmp_path / "candidate.ex5"
+    report.write_text("report", encoding="utf-8")
+    ex5.write_bytes(b"compiled")
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    reservation = _reservation_for(ex5)
+    events: list[str] = []
+
+    class Observer:
+        journal_mode = "append"
+
+        def begin(self, baseline: bytes) -> None:
+            assert baseline == b""
+            events.append("begin")
+
+        def effective_configuration(self):
+            return EffectiveTesterConfiguration.from_profile(_profile())
+
+        def effective_inputs(self):
+            return EffectiveRunInputs(
+                "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+            )
+
+        def frames(self):
+            return ("RTB_ATTEST|start", "RTB_ATTEST|end")
+
+        def verify(self):
+            return TickStreamEvidence(b"stream", 7, "d" * 64), ()
+
+    def dataset_probe(stage: str):
+        events.append(stage)
+        return snapshot
+
+    def runner(*_args, **_kwargs):
+        assert events == ["pre", "begin"]
+        events.append("spawn")
+        return report
+
+    tester_backtest.execute_attested_diagnostic_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=dataset_probe,
+        reservation_identity=reservation, tester_runner=runner,
+        attestation_attempt_id="professional-attempt-1",
+        log_probe=lambda: (
+            b"RTB_ATTEST|foreign-start\nRTB_ATTEST|foreign-end\n"
+            b"RTB_ATTEST|start\nRTB_ATTEST|end\n" if "spawn" in events else b""
+        ),
+        independent_observer=Observer(),
+    )
+    assert events == ["pre", "begin", "spawn", "consumed", "post"]
 
 
 def test_diagnostic_execution_refuses_log_rewrite_after_single_runner(tmp_path) -> None:

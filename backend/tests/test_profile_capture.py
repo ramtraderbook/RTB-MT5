@@ -45,10 +45,13 @@ class Owned:
     def __init__(self, *, exit_code: int = 0, gap: bool = False, timeout: bool = False):
         self.exit_code, self.ownership_verified, self.timeout = exit_code, not gap, timeout
         self.terminated = self.closed = self.termination_requested = False
+        self.communicate_kwargs = None
     def resume(self): pass
+    def poll_tree(self): pass
     def request_termination(self): self.terminated = self.termination_requested = True
     def close(self): self.closed = True
-    def communicate_tree(self, **_):
+    def communicate_tree(self, **kwargs):
+        self.communicate_kwargs = kwargs
         if self.timeout:
             raise TimeoutError("late")
         observed, _ = _payload()
@@ -62,13 +65,14 @@ class Launcher:
             raise self.error
         return self.owned
     def owner_exists(self, _): return False
+def _observer(*_): return _payload()[0]
 def _terminal() -> TerminalConfig:
     return TerminalConfig(id="research_01", path="C:/MT5/Research-01/terminal64.exe",
                           mode=Mode.RESEARCH, installed=True)
 def _capture(conn: sqlite3.Connection, launcher: Launcher, **kwargs):
     _, declarations = _payload()
     return capture_profile(conn, _terminal(), declarations, launcher=launcher,
-                           inventory=lambda: (), **kwargs)
+                           inventory=lambda: (), observer=_observer, **kwargs)
 
 
 def test_v2_projection_preserves_envelope_and_distinct_runtime_hashes() -> None:
@@ -82,6 +86,21 @@ def test_v2_projection_preserves_envelope_and_distinct_runtime_hashes() -> None:
     assert projected.runtime_profile.schema_version == 1
     assert projected.runtime_profile_sha256 == projected.runtime_profile.canonical_sha256()
     assert projected.runtime_profile_sha256 != projected.campaign_profile_sha256
+
+
+def test_profile_can_pin_dataset_after_owned_observation_settles() -> None:
+    conn = db.connect(":memory:")
+    settled = '{"entries":[{"relative_path":"ticks/202001.tkc"}],"version":1}'
+    profile_id = _capture(
+        conn,
+        Launcher(),
+        post_observation_dataset_snapshot=lambda: settled,
+    )
+    projected = ExecutionProfileRepository(conn).runtime_projection(profile_id)
+    assert projected.runtime_profile.dataset_snapshot_json == settled
+    assert projected.runtime_profile.dataset_sha256 == hashlib.sha256(
+        settled.encode()
+    ).hexdigest()
 
 
 def test_causal_authority_is_immutable_exact_and_timezone_safe() -> None:
@@ -156,6 +175,10 @@ def test_timeout_terminates_only_owned_tree() -> None:
     with pytest.raises(CaptureBlocked, match="timed out"):
         _capture(db.connect(":memory:"), Launcher(owned))
     assert owned.terminated and owned.closed
+def test_probe_terminates_the_directly_owned_terminal_after_observation() -> None:
+    owned = Owned()
+    _capture(db.connect(":memory:"), Launcher(owned))
+    assert owned.communicate_kwargs == {"tree_timeout": 10.0}
 def test_child_crash_blocks_capture() -> None:
     with pytest.raises(CaptureBlocked, match="child exited 1"):
         _capture(db.connect(":memory:"), Launcher(Owned(exit_code=1)))
@@ -175,7 +198,7 @@ def test_correction_creates_new_profile_and_supersession() -> None:
     first = _capture(conn, Launcher())
     declarations = _payload()[1] | {"slippage_points": 4.0}
     second = capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
-                             inventory=lambda: (), supersedes=first,
+                             inventory=lambda: (), observer=_observer, supersedes=first,
                              reason="operator correction", actor="operator")
     assert conn.execute("SELECT old_profile_id,new_profile_id FROM "
                         "execution_profile_supersessions").fetchone() == (first, second)
@@ -350,7 +373,7 @@ def test_observed_field_correction_is_explicitly_attributed() -> None:
     first = _capture(conn, Launcher())
     declarations = _payload()[1] | {"observed_corrections": {"spread_points": 15.0}}
     second = capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
-                             inventory=lambda: (), supersedes=first,
+                             inventory=lambda: (), observer=_observer, supersedes=first,
                              reason="measured correction", actor="operator")
     assert second != first
     assert conn.execute(
@@ -391,7 +414,7 @@ def test_raw_replace_is_blocked_and_broker_suffix_uses_base_symbol() -> None:
                      (profile_id,))
     declarations = _payload()[1] | {"slippage_points": 4.0}
     corrected = capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
-                                inventory=lambda: (), supersedes=profile_id,
+                                inventory=lambda: (), observer=_observer, supersedes=profile_id,
                                 reason="corrected cost", actor="operator")
     with pytest.raises(sqlite3.IntegrityError, match="write-once"):
         conn.execute("INSERT OR REPLACE INTO execution_profile_supersessions SELECT * FROM "

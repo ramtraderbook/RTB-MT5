@@ -108,7 +108,13 @@ from rtb.tester.errors import (
 )
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, approve
 from rtb.tester.pipeline import run_research_pipeline
-from rtb.tester.process import ProcessResult, ProcessRunner, launch
+from rtb.tester.process import (
+    ProcessResult,
+    ProcessRunner,
+    launch,
+    read_owned_m1_bars,
+    read_owned_tick_stream,
+)
 from rtb.tester.profile import InconclusiveExecutionProfileError, TesterExecutionProfile
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
 from rtb.tester.tickdata import (
@@ -147,6 +153,8 @@ __all__ = [
     "compile_ea",
     "launch",
     "parse_report",
+    "read_owned_m1_bars",
+    "read_owned_tick_stream",
     "run_backtest",
     "run_research_pipeline",
     "snapshot_tick_dataset",

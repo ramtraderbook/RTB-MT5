@@ -38,7 +38,7 @@ def list_terminal_processes() -> tuple[ProcessInfo, ...]:
     """Enumerate terminal64 processes without exposing a termination capability."""
     script = (
         "Get-CimInstance Win32_Process -Filter \"Name='terminal64.exe'\" | "
-        "Select-Object ProcessId, ExecutablePath, CommandLine, CreationDate | "
+        "Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine, CreationDate | "
         "ConvertTo-Json -Compress"
     )
     try:
@@ -70,6 +70,7 @@ def list_terminal_processes() -> tuple[ProcessInfo, ...]:
             executable_path=str(row.get("ExecutablePath") or ""),
             command_line=str(row.get("CommandLine") or ""),
             started_at_utc=str(row.get("CreationDate") or ""),
+            parent_pid=int(row.get("ParentProcessId") or 0),
         )
         for row in rows
         if int(row.get("ProcessId", 0)) > 0

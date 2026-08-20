@@ -70,6 +70,7 @@ running on this machine at test time.
 
 from __future__ import annotations
 
+import importlib
 import os
 import subprocess
 import sys
@@ -77,12 +78,15 @@ import threading
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import process
+from rtb.tester.attestation import TickRecord, canonical_tick_stream
 from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
@@ -93,6 +97,254 @@ from rtb.tester.errors import (
 from rtb.tester.guard import ApprovedTarget
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
+
+
+def test_chunked_tick_reader_preserves_order_without_boundary_replay() -> None:
+    import numpy as np
+
+    calls: list[tuple[datetime, datetime]] = []
+    observed: list[TickRecord] = []
+    dtype = [
+        ("time", "i8"), ("time_msc", "i8"), ("bid", "f8"), ("ask", "f8"),
+        ("last", "f8"), ("volume", "u8"), ("volume_real", "f8"), ("flags", "u4"),
+    ]
+
+    def copy_ticks_range(_symbol, start, end, _flags):
+        calls.append((start, end))
+        values = []
+        for instant in (start, end):
+            time_msc = int(instant.timestamp() * 1000)
+            tick = TickRecord(time_msc // 1000, time_msc, 1.0, 1.1, 1.05, 2, 2.0, 2)
+            observed.append(tick)
+            values.append(tuple(getattr(tick, name) for name, _kind in dtype))
+        return np.array(values, dtype=dtype)
+
+    start = datetime(2019, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=70)
+    evidence = process.copy_ticks_range_chunked(
+        copy_ticks_range, "EURUSD", start, end, -1, chunk_days=31,
+    )
+
+    assert len(calls) == 3
+    assert all(next_start > prior_end for (_, prior_end), (next_start, _) in zip(
+        calls[:-1], calls[1:], strict=True,
+    ))
+    expected = canonical_tick_stream(observed)
+    assert evidence.payload is None
+    assert (evidence.count, evidence.digest) == (expected.count, expected.digest)
+
+
+def test_chunked_tick_reader_never_concatenates_the_complete_union(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import numpy as np
+
+    dtype = [
+        ("time", "i8"), ("time_msc", "i8"), ("bid", "f8"), ("ask", "f8"),
+        ("last", "f8"), ("volume", "u8"), ("volume_real", "f8"), ("flags", "u4"),
+    ]
+
+    def copy_ticks_range(_symbol, start, _end, _flags):
+        time_msc = int(start.timestamp() * 1000)
+        return np.array(
+            [(time_msc // 1000, time_msc, 1.0, 1.1, 1.05, 2, 2.0, 2)], dtype=dtype,
+        )
+
+    monkeypatch.setattr(np, "concatenate", lambda *_a, **_k: pytest.fail("full union allocated"))
+    start = datetime(2019, 1, 1, tzinfo=UTC)
+    evidence = process.copy_ticks_range_chunked(
+        copy_ticks_range, "EURUSD", start, start + timedelta(days=70), -1,
+        chunk_days=31,
+    )
+    assert evidence.count == 3 and evidence.payload is None
+
+
+def test_chunked_tick_reader_preserves_same_millisecond_duplicates() -> None:
+    start = datetime(2019, 1, 1, tzinfo=UTC)
+    time_msc = int(start.timestamp() * 1000)
+    ticks = (
+        {
+            "time": time_msc // 1000, "time_msc": time_msc,
+            "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 2,
+            "volume_real": 2.0, "flags": 2,
+        },
+        {
+            "time": time_msc // 1000, "time_msc": time_msc,
+            "bid": 1.01, "ask": 1.11, "last": 1.06, "volume": 3,
+            "volume_real": 3.0, "flags": 2,
+        },
+    )
+    evidence = process.copy_ticks_range_chunked(
+        lambda *_args: ticks, "EURUSD", start, start + timedelta(days=1), -1,
+    )
+    expected = canonical_tick_stream(tuple(TickRecord(**tick) for tick in ticks))
+    assert (evidence.count, evidence.digest) == (expected.count, expected.digest)
+
+
+@pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan")])
+def test_owned_market_data_refuses_invalid_timeout_before_spawn(
+    monkeypatch: pytest.MonkeyPatch, timeout: float,
+) -> None:
+    started: list[bool] = []
+
+    class Launcher:
+        def start(self, *_args):
+            started.append(True)
+            raise AssertionError("spawn must not occur")
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(ProcessLaunchError, match="finite positive"):
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD", object(), object(), -1,
+            timeout=timeout,
+        )
+    assert started == []
+
+
+def test_owned_market_data_refuses_exact_path_foreign_process_before_spawn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    started: list[bool] = []
+
+    class Launcher:
+        def start(self, *_args):
+            started.append(True)
+            raise AssertionError("spawn must not occur")
+
+    executable = "C:/MT5/Research-01/terminal64.exe"
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    monkeypatch.setattr(
+        process, "list_terminal_processes",
+        lambda: (SimpleNamespace(pid=901, parent_pid=1, executable_path=executable),),
+    )
+    with pytest.raises(ProcessLaunchError, match="foreign PID 901"):
+        process.read_owned_tick_stream(executable, "EURUSD", object(), object(), -1)
+    assert started == []
+
+
+def test_owned_tick_reader_proves_lease_readback_and_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    executable = "C:/MT5/Research-01/terminal64.exe"
+    calls: list[str] = []
+
+    class Owned:
+        metadata = SimpleNamespace(pid=10)
+        ownership_verified = True
+
+        def resume(self): calls.append("resume")
+        def poll_tree(self): return None
+        def request_termination(self): calls.append("terminate")
+        def communicate_tree(self, **_kwargs):
+            calls.append("communicate")
+            return 0, "", ""
+
+    class Launcher:
+        def start(self, _owner, argv):
+            assert argv == (executable, "/portable")
+            calls.append("start")
+            return Owned()
+
+    inventories = iter(((), (SimpleNamespace(
+        pid=11, parent_pid=10, executable_path=executable,
+    ),), ()))
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    monkeypatch.setattr(process, "list_terminal_processes", lambda: tuple(next(inventories)))
+    monkeypatch.setattr(process, "main_window_exists", lambda pid: pid == 11)
+    monkeypatch.setattr(process, "request_main_window_close", lambda pid: pid == 11)
+    tick = {
+        "time": 1_735_689_600, "time_msc": 1_735_689_600_000,
+        "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 2,
+        "volume_real": 2.0, "flags": 2,
+    }
+    mt5 = SimpleNamespace(
+        initialize=lambda **_kwargs: calls.append("initialize") or True,
+        shutdown=lambda: calls.append("shutdown"),
+        copy_ticks_range=lambda *_args: (tick,),
+    )
+    real_import = importlib.import_module
+    monkeypatch.setattr(
+        importlib, "import_module",
+        lambda name: mt5 if name == "MetaTrader5" else real_import(name),
+    )
+    evidence = process.read_owned_tick_stream(
+        executable, "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+        timeout=1.0,
+    )
+    assert evidence.count == 1
+    assert calls == [
+        "start", "resume", "initialize", "shutdown", "terminate", "communicate",
+    ]
+
+
+def test_owned_m1_reader_refuses_substituted_out_of_window_bar(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    requested_from = datetime(2020, 1, 2, tzinfo=UTC)
+    requested_to = datetime(2020, 1, 3, tzinfo=UTC)
+    substituted = ({
+        "time": int(datetime(2026, 5, 14, tzinfo=UTC).timestamp()),
+        "open": 1.1, "high": 1.2, "low": 1.0, "close": 1.15,
+        "tick_volume": 1, "spread": 1, "real_volume": 0,
+    },)
+    mt5 = SimpleNamespace(
+        TIMEFRAME_M1=1,
+        symbol_select=lambda *_args: True,
+        copy_rates_range=lambda *_args: substituted,
+    )
+    monkeypatch.setattr(
+        process, "_read_owned_market_data",
+        lambda _path, reader, **_kwargs: reader(mt5),
+    )
+
+    with pytest.raises(ProcessLaunchError, match="outside requested window"):
+        process.read_owned_m1_bars(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            requested_from, requested_to,
+        )
+
+
+def test_owned_runner_waits_for_required_journal_replacement_before_sealing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    journal = tmp_path / "agent.log"
+    journal.write_bytes(b"baseline\n")
+    report = tmp_path / "report.htm"
+    report.write_bytes(b"report")
+    origin = SimpleNamespace(journal_before_size=len(journal.read_bytes()))
+
+    class Owned:
+        def resume(self): pass
+
+        def communicate_tree(self, **_kwargs):
+            return 0, "", ""
+
+        def seal_artifacts(self, *_args, **_kwargs):
+            assert journal.read_bytes().endswith(b"RTB_ATTEST|END\n")
+            return SimpleNamespace()
+
+        def close(self):
+            journal.write_bytes(b"RTB_ATTEST|START\nRTB_ATTEST|END\n")
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs): return Owned(), origin
+
+    monkeypatch.setattr(
+        "rtb.owned_process.owned_artifact_composite_sha256",
+        lambda *_args: "a" * 64,
+    )
+    runner = process.OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path,
+        lease_sha256="b" * 64, journal_path=journal, report_path=report,
+        launcher=Launcher(),
+        journal_ready=lambda appended: appended.endswith(b"RTB_ATTEST|END\n"),
+        journal_wait_seconds=1.0,
+        journal_mode="replace",
+    )
+
+    result = runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+    assert result.exit_code == 0
 
 # Captured at import time, BEFORE this file's own autouse
 # `_no_real_process_enumeration` fixture (below) ever patches
@@ -2402,6 +2654,22 @@ class TestOneResearchBoundaryPerToken:
         assert len(runner.calls) == 1
 
 class TestOwnedTerminalProcess:
+    def test_cleanup_retries_until_owned_replacement_has_a_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owned = type("Owned", (), {
+            "pid": 4343,
+            "parent_pid": 4242,
+            "executable_path": _approved().path,
+        })()
+        inventories = iter(((owned,), (owned,), ()))
+        closes = iter((False, True))
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
+        monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(process, "_request_main_window_close", lambda _pid: next(closes))
+
+        process._close_owned_terminal_session(_approved().path, root_pid=4242, timeout=1.0)
+
     def test_cleanup_targets_only_the_spawned_pid(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:

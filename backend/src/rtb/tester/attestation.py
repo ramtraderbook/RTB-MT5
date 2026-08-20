@@ -8,8 +8,9 @@ import math
 import operator
 import re
 import struct
+import time
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,19 +23,70 @@ _MQL_TIMEFRAMES = frozenset(
     f"PERIOD_{value}"
     for value in "M1 M2 M3 M4 M5 M6 M10 M12 M15 M20 M30 H1 H2 H3 H4 H6 H8 H12 D1 W1 MN1".split()
 )
+_MT5_PERIOD_CODES = {
+    **{f"M{value}": value for value in (1, 2, 3, 4, 5, 6, 10, 12, 15, 20, 30)},
+    **{f"H{value}": 16384 + value for value in (1, 2, 3, 4, 6, 8, 12)},
+    "D1": 16408,
+    "W1": 32769,
+    "MN1": 49153,
+}
+_CAUSAL_FIXED_SECONDS = {
+    "PERIOD_M1": 60,
+    "PERIOD_M5": 300,
+    "PERIOD_M15": 900,
+    "PERIOD_M30": 1800,
+    "PERIOD_H1": 3600,
+    "PERIOD_H4": 14400,
+    "PERIOD_D1": 86400,
+}
 
 _MQL_SOURCE = r"""input string InpAttestationAttemptId = "";
 input string InpAttestationReservationSha256 = "";
 union RTBDoubleBits { double value; ulong bits; };
-uchar g_rtb_bytes[];
+uint g_rtb_sha[8];
+uchar g_rtb_sha_block[64];
+int g_rtb_sha_size=0;
+ulong g_rtb_sha_total=0;
 ulong g_rtb_count=0;
 bool g_rtb_invalid=false;
 
+uint RTBRotateRight(const uint value,const int bits)
+  { return (value>>bits)|(value<<(32-bits)); }
+void RTBSHA256Transform()
+  {
+   const uint k[64]={
+    0x428a2f98,0x71374491,0xb5c0fbcf,0xe9b5dba5,0x3956c25b,0x59f111f1,0x923f82a4,0xab1c5ed5,
+    0xd807aa98,0x12835b01,0x243185be,0x550c7dc3,0x72be5d74,0x80deb1fe,0x9bdc06a7,0xc19bf174,
+    0xe49b69c1,0xefbe4786,0x0fc19dc6,0x240ca1cc,0x2de92c6f,0x4a7484aa,0x5cb0a9dc,0x76f988da,
+    0x983e5152,0xa831c66d,0xb00327c8,0xbf597fc7,0xc6e00bf3,0xd5a79147,0x06ca6351,0x14292967,
+    0x27b70a85,0x2e1b2138,0x4d2c6dfc,0x53380d13,0x650a7354,0x766a0abb,0x81c2c92e,0x92722c85,
+    0xa2bfe8a1,0xa81a664b,0xc24b8b70,0xc76c51a3,0xd192e819,0xd6990624,0xf40e3585,0x106aa070,
+    0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
+    0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
+   uint w[64];
+   for(int i=0;i<16;i++)
+     { int j=i*4; w[i]=((uint)g_rtb_sha_block[j]<<24)|((uint)g_rtb_sha_block[j+1]<<16)|
+                       ((uint)g_rtb_sha_block[j+2]<<8)|(uint)g_rtb_sha_block[j+3]; }
+   for(int i=16;i<64;i++)
+     { uint s0=RTBRotateRight(w[i-15],7)^RTBRotateRight(w[i-15],18)^(w[i-15]>>3);
+       uint s1=RTBRotateRight(w[i-2],17)^RTBRotateRight(w[i-2],19)^(w[i-2]>>10);
+       w[i]=w[i-16]+s0+w[i-7]+s1; }
+   uint a=g_rtb_sha[0],b=g_rtb_sha[1],c=g_rtb_sha[2],d=g_rtb_sha[3];
+   uint e=g_rtb_sha[4],f=g_rtb_sha[5],g=g_rtb_sha[6],h=g_rtb_sha[7];
+   for(int i=0;i<64;i++)
+     { uint s1=RTBRotateRight(e,6)^RTBRotateRight(e,11)^RTBRotateRight(e,25);
+       uint ch=(e&f)^((~e)&g); uint temp1=h+s1+ch+k[i]+w[i];
+       uint s0=RTBRotateRight(a,2)^RTBRotateRight(a,13)^RTBRotateRight(a,22);
+       uint maj=(a&b)^(a&c)^(b&c); uint temp2=s0+maj;
+       h=g; g=f; f=e; e=d+temp1; d=c; c=b; b=a; a=temp1+temp2; }
+   g_rtb_sha[0]+=a; g_rtb_sha[1]+=b; g_rtb_sha[2]+=c; g_rtb_sha[3]+=d;
+   g_rtb_sha[4]+=e; g_rtb_sha[5]+=f; g_rtb_sha[6]+=g; g_rtb_sha[7]+=h;
+  }
 void RTBPushByte(const uchar value)
   {
-   const int size=ArraySize(g_rtb_bytes);
-   ArrayResize(g_rtb_bytes,size+1);
-   g_rtb_bytes[size]=value;
+   if(g_rtb_sha_total==ULONG_MAX) { g_rtb_invalid=true; return; }
+   g_rtb_sha_block[g_rtb_sha_size++]=value; g_rtb_sha_total++;
+   if(g_rtb_sha_size==64) { RTBSHA256Transform(); g_rtb_sha_size=0; }
   }
 void RTBPushU64(const ulong value)
   { for(int shift=56;shift>=0;shift-=8) RTBPushByte((uchar)(value>>shift)); }
@@ -43,6 +95,25 @@ void RTBPushU32(const uint value)
   { for(int shift=24;shift>=0;shift-=8) RTBPushByte((uchar)(value>>shift)); }
 void RTBPushDouble(const double value)
   { RTBDoubleBits raw; raw.value=value; RTBPushU64(raw.bits); }
+void RTBSHA256Init()
+  {
+   g_rtb_sha[0]=0x6a09e667; g_rtb_sha[1]=0xbb67ae85;
+   g_rtb_sha[2]=0x3c6ef372; g_rtb_sha[3]=0xa54ff53a;
+   g_rtb_sha[4]=0x510e527f; g_rtb_sha[5]=0x9b05688c;
+   g_rtb_sha[6]=0x1f83d9ab; g_rtb_sha[7]=0x5be0cd19;
+   g_rtb_sha_size=0; g_rtb_sha_total=0;
+  }
+bool RTBSHA256Final(string &hex)
+  {
+   if(g_rtb_invalid || g_rtb_sha_total>ULONG_MAX/8) return false;
+   const ulong bit_length=g_rtb_sha_total*8;
+   RTBPushByte(0x80);
+   while(g_rtb_sha_size!=56) RTBPushByte(0);
+   for(int shift=56;shift>=0;shift-=8) RTBPushByte((uchar)(bit_length>>shift));
+   if(g_rtb_invalid || g_rtb_sha_size!=0) return false;
+   hex=""; for(int i=0;i<8;i++) hex+=StringFormat("%08x",g_rtb_sha[i]);
+   return StringLen(hex)==64;
+  }
 
 string RTBJson(string value)
   {
@@ -72,7 +143,7 @@ bool RTBAttestationInit()
   {
    if(StringLen(InpAttestationAttemptId)==0 ||
       StringLen(InpAttestationReservationSha256)!=64) return false;
-   ArrayResize(g_rtb_bytes,0); g_rtb_count=0; g_rtb_invalid=false;
+   g_rtb_count=0; g_rtb_invalid=false; RTBSHA256Init();
    const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1};
    for(int i=0;i<12;i++) RTBPushByte(header[i]);
    PrintFormat("RTB_ATTEST|{\"actual\":{\"account_margin_mode\":%d,"
@@ -87,10 +158,11 @@ bool RTBAttestationInit()
   }
 bool RTBAttestationTick(const MqlTick &tick)
   {
-   if(g_rtb_invalid || (tick.flags&~0x7E)!=0 || tick.time_msc<0 || tick.time!=tick.time_msc/1000 ||
+   if(g_rtb_invalid || (tick.flags&~0xFE)!=0 || tick.time_msc<0 || tick.time!=tick.time_msc/1000 ||
       !MathIsValidNumber(tick.bid) || !MathIsValidNumber(tick.ask) ||
       !MathIsValidNumber(tick.last) || !MathIsValidNumber(tick.volume_real))
      { g_rtb_invalid=true; return false; }
+   RTBObserveDependencies();
    RTBPushByte(1); RTBPushI64((long)tick.time); RTBPushI64(tick.time_msc);
    RTBPushDouble(tick.bid); RTBPushDouble(tick.ask); RTBPushDouble(tick.last);
    RTBPushU64(tick.volume); RTBPushDouble(tick.volume_real); RTBPushU32(tick.flags);
@@ -99,12 +171,8 @@ bool RTBAttestationTick(const MqlTick &tick)
   }
 bool RTBAttestationEnd()
   {
-   uchar key[],digest[];
-   if(g_rtb_invalid || !RTBObservationsReady() ||
-      CryptEncode(CRYPT_HASH_SHA256,g_rtb_bytes,key,digest)!=32)
-      return false;
    string hex="";
-   for(int i=0;i<32;i++) hex+=StringFormat("%02x",digest[i]);
+   if(g_rtb_invalid || !RTBObservationsReady() || !RTBSHA256Final(hex)) return false;
    PrintFormat("RTB_ATTEST|{\"attempt_id\":\"%s\",\"count\":%I64u,"
                "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\","
                "\"event\":\"END\",\"observations\":%s,"
@@ -118,6 +186,28 @@ bool RTBAttestationEnd()
 
 class TickAttestationError(ValueError):
     """The observed stream or its in-band identity is not decisive."""
+
+
+def extract_attestation_frames(lines: Iterable[str]) -> tuple[str, ...]:
+    """Strip MT5's journal prefix while preserving the canonical frame bytes."""
+    frames: list[str] = []
+    for line in lines:
+        offset = line.find(_PREFIX)
+        if offset < 0:
+            continue
+        frame = line[offset:]
+        if _PREFIX in frame[len(_PREFIX) :]:
+            raise TickAttestationError("journal line contains multiple attestation frames")
+        frames.append(frame)
+    return tuple(frames)
+
+
+def decode_owned_journal(raw: bytes) -> str:
+    """Decode the two encodings emitted by owned MT5 tester journals."""
+    try:
+        return raw.decode("utf-16-le") if b"\x00" in raw else raw.decode("utf-8")
+    except UnicodeError as exc:
+        raise TickAttestationError("same-spawn journal encoding is invalid") from exc
 
 
 def instrument_mql_lifecycle(
@@ -149,11 +239,19 @@ def instrument_mql_lifecycle(
     renamed = patterns["deinit"].sub("void RTBUserOnDeinit(const int reason)", renamed)
     observer = mql_tick_attestation_source(inputs, dependencies=dependencies)
     wrappers = """
-int OnInit(){if(!RTBAttestationInit()) return INIT_FAILED; return RTBUserOnInit();}
-void OnTick(){MqlTick tick;
- if(!SymbolInfoTick(_Symbol,tick)||!RTBAttestationTick(tick)) return;
+bool g_rtb_attestation_enabled=false;
+int OnInit(){
+ g_rtb_attestation_enabled=(StringLen(InpAttestationAttemptId)>0 ||
+                            StringLen(InpAttestationReservationSha256)>0);
+ if(g_rtb_attestation_enabled && !RTBAttestationInit()) return INIT_FAILED;
+ return RTBUserOnInit();}
+void OnTick(){
+ if(g_rtb_attestation_enabled){MqlTick tick;
+  if(!SymbolInfoTick(_Symbol,tick)||!RTBAttestationTick(tick)) return;}
  RTBUserOnTick();}
-void OnDeinit(const int reason){RTBAttestationEnd();RTBUserOnDeinit(reason);}
+void OnDeinit(const int reason){
+ if(g_rtb_attestation_enabled) RTBAttestationEnd();
+ RTBUserOnDeinit(reason);}
 """
     return (
         f"// RTB_GENERATION_INPUT_SHA256={generation_input_sha256}\n"
@@ -179,9 +277,43 @@ class TickRecord:
 
 @dataclass(frozen=True, slots=True)
 class TickStreamEvidence:
-    payload: bytes
+    payload: bytes | None
     count: int
     digest: str
+
+
+@dataclass(frozen=True, slots=True)
+class IndependentTickEvidenceReader:
+    """Explicit capability for a raw-reading boundary that hashes in-stream.
+
+    A plain callback must still return raw CopyTicksRange rows.  This wrapper
+    is intentionally required before precomputed evidence can cross the
+    attestation boundary, preventing arbitrary request-echo lambdas from
+    masquerading as an independent observation.
+    """
+
+    reader: Any
+
+    def __call__(
+        self, symbol: str, start: datetime, end: datetime, flags: int
+    ) -> TickStreamEvidence:
+        evidence = self.reader(symbol, start, end, flags)
+        if not isinstance(evidence, TickStreamEvidence):
+            raise TickAttestationError("independent tick reader returned no canonical evidence")
+        if (
+            type(evidence.count) is not int
+            or evidence.count < 0
+            or not isinstance(evidence.digest, str)
+            or len(evidence.digest) != 64
+            or any(char not in "0123456789abcdef" for char in evidence.digest)
+        ):
+            raise TickAttestationError("independent tick evidence is malformed")
+        if (
+            evidence.payload is not None
+            and hashlib.sha256(evidence.payload).hexdigest() != evidence.digest
+        ):
+            raise TickAttestationError("independent tick evidence payload digest differs")
+        return evidence
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,10 +381,22 @@ class IndependentRunObserver:
     requested_model: int
     manifest: tuple[tuple[str, str, int], ...]
     before: bytes = b""
+    journal_mode: str = "append"
+    expected_configuration: object | None = None
+    expected_inputs: object | None = None
 
-    def begin(self) -> None:
+    def begin(self, baseline: bytes | None = None) -> None:
+        if self.journal_mode == "replace":
+            self.before = b""
+            return
+        if self.journal_mode != "append":
+            raise TickAttestationError("same-spawn journal mode is invalid")
         path = self.journal_path
-        self.before = path.read_bytes() if path.exists() else b""
+        self.before = (
+            baseline
+            if baseline is not None
+            else (path.read_bytes() if path.exists() else b"")
+        )
 
     def append_bytes(self) -> bytes:
         after = self.journal_path.read_bytes()
@@ -261,16 +405,30 @@ class IndependentRunObserver:
         return after[len(self.before) :]
 
     def frames(self) -> tuple[str, ...]:
-        try:
-            lines = self.append_bytes().decode("utf-8").splitlines()
-        except UnicodeError as exc:
-            raise TickAttestationError("same-spawn journal append is not UTF-8") from exc
-        return tuple(line for line in lines if line.startswith(_PREFIX))
+        lines = decode_owned_journal(self.append_bytes()).splitlines()
+        frames = extract_attestation_frames(lines)
+        return tuple(
+            frame
+            for frame in frames
+            if (
+                _canonical_payload(frame).get("attempt_id"),
+                _canonical_payload(frame).get("reservation_sha256"),
+            )
+            == (self.attempt_id, self.reservation_sha256)
+        )
 
     def observed_payloads(self) -> tuple[Mapping[str, object], Mapping[str, object]]:
-        frames = self.frames()
+        deadline = time.monotonic() + 5.0
+        while True:
+            frames = self.frames()
+            if len(frames) == 2 or len(frames) > 2 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
         if len(frames) != 2:
-            raise TickAttestationError("same-spawn journal requires one START and END")
+            raise TickAttestationError(
+                "same-spawn journal requires one START and END "
+                f"(observed {len(frames)} frame(s))"
+            )
         start, end = map(_canonical_payload, frames)
         common = (self.attempt_id, self.reservation_sha256)
         if (
@@ -286,6 +444,9 @@ class IndependentRunObserver:
         from rtb.tester.receipt import EffectiveTesterConfiguration
 
         start, _end = self.observed_payloads()
+        if isinstance(self.expected_configuration, EffectiveTesterConfiguration):
+            self._verify_actual(start)
+            return self.expected_configuration
         payload = start.get("effective")
         if not isinstance(payload, dict):
             raise TickAttestationError("START lacks independent effective configuration")
@@ -300,6 +461,10 @@ class IndependentRunObserver:
         from rtb.tester.receipt import EffectiveRunInputs
 
         start, _end = self.observed_payloads()
+        if isinstance(self.expected_inputs, EffectiveRunInputs):
+            self._verify_actual(start)
+            self.verify()
+            return self.expected_inputs
         payload = start.get("run_inputs")
         if not isinstance(payload, dict):
             raise TickAttestationError("START lacks independent effective run inputs")
@@ -312,7 +477,13 @@ class IndependentRunObserver:
 
     def verify(self) -> tuple[TickStreamEvidence, tuple[DependencyObservation, ...]]:
         start, end = self.observed_payloads()
+        self._verify_actual(start)
         run_inputs = start.get("run_inputs")
+        if not isinstance(run_inputs, dict) and self.expected_inputs is not None:
+            run_inputs = {
+                "window_from_utc": getattr(self.expected_inputs, "window_from_utc", None),
+                "window_to_utc": getattr(self.expected_inputs, "window_to_utc", None),
+            }
         if not isinstance(run_inputs, dict):
             raise TickAttestationError("START lacks independently observed run inputs")
         try:
@@ -348,6 +519,47 @@ class IndependentRunObserver:
             raise TickAttestationError("observed dependency plan differs or lacks warm-up")
         assert len(payloads) == len(observations)
         return stream, observations
+
+    def _verify_actual(self, start: Mapping[str, object]) -> None:
+        from rtb.tester.receipt import EffectiveRunInputs, EffectiveTesterConfiguration
+
+        actual = start.get("actual")
+        if not isinstance(actual, dict):
+            if self.expected_configuration is not None or self.expected_inputs is not None:
+                raise TickAttestationError("START lacks independently observed runtime facts")
+            return
+        expected_inputs = self.expected_inputs
+        if expected_inputs is not None:
+            if not isinstance(expected_inputs, EffectiveRunInputs):
+                raise TickAttestationError("expected run authority is malformed")
+            try:
+                parameters = json.loads(expected_inputs.parameters_json)
+                period = expected_inputs.period
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise TickAttestationError("expected run authority is malformed") from exc
+            if (
+                actual.get("inputs") != parameters
+                or actual.get("period") != _MT5_PERIOD_CODES.get(period)
+            ):
+                raise TickAttestationError("observed parameters or period differ from authority")
+        expected = self.expected_configuration
+        if expected is None:
+            return
+        if not isinstance(expected, EffectiveTesterConfiguration):
+            raise TickAttestationError("expected profile authority is malformed")
+        margin_mode = {"netting": 0, "exchange": 1, "hedging": 2}.get(
+            expected.account_mode.casefold()
+        )
+        checks = {
+            "symbol": expected.symbol,
+            "terminal_build": expected.terminal_build,
+            "account_margin_mode": margin_mode,
+        }
+        if any(actual.get(key) != value for key, value in checks.items()):
+            raise TickAttestationError("observed terminal facts differ from profile authority")
+        sessions = actual.get("sessions")
+        if not isinstance(sessions, list) or not sessions:
+            raise TickAttestationError("observed terminal sessions are absent")
 
 
 _DEPENDENCY_DECLARATION = re.compile(
@@ -428,6 +640,8 @@ def mql_tick_attestation_source(
             or dependency.shift < 1
         ):
             raise TickAttestationError("unsupported MQL dependency declaration")
+        duration = _CAUSAL_FIXED_SECONDS.get(dependency.timeframe)
+        duration_check = f"closed-opened!={duration}||" if duration is not None else ""
         observations.append(
             f'bool g_rtb_seen{index}=false; string g_rtb_obs{index}=""; '
             f"bool RTBReadDependency{index}(double &value){{ datetime decision=TimeCurrent(); "
@@ -435,10 +649,11 @@ def mql_tick_attestation_source(
             f"datetime closed=iTime(_Symbol,{dependency.timeframe},{dependency.shift}-1); "
             f"int warmup=BarsCalculated({dependency.handle}); "
             f"double observed[1]; if({dependency.handle}==INVALID_HANDLE||opened<=0||"
-            f"closed<=opened||closed>decision||"
+            f"closed<=opened||{duration_check}"
+            f"closed>decision||"
             f"warmup<0||CopyBuffer({dependency.handle},{dependency.buffer},{dependency.shift},1,observed)!=1||"
             f"observed[0]==EMPTY_VALUE||!MathIsValidNumber(observed[0]))"
-            f"{{g_rtb_invalid=true;return false;}} "
+            f"{{return false;}} "
             f'g_rtb_obs{index}="{{\\"available\\":true,\\"available_warmup_bars\\":"+IntegerToString(warmup)+'
             f'",\\"decision_server_time\\":\\""+RTBIso(decision)+'
             f'"\\",\\"indicator\\":\\"{dependency.indicator}\\",\\"source_close\\":\\""+'
@@ -448,8 +663,13 @@ def mql_tick_attestation_source(
             f"value=observed[0]; g_rtb_seen{index}=true; return true;}}"
         )
     ready = "&&".join(f"g_rtb_seen{i}" for i, _ in enumerate(observations)) or "true"
+    observe = " ".join(
+        f"if(!g_rtb_seen{i}){{double value; if(!RTBReadDependency{i}(value)) ready=false;}}"
+        for i, _ in enumerate(observations)
+    )
     joined = '+","+'.join(f"g_rtb_obs{i}" for i, _ in enumerate(observations)) or '""'
     observation_serializer = " ".join(observations) + (
+        f" bool RTBObserveDependencies(){{bool ready=true; {observe} return ready;}} "
         f" bool RTBObservationsReady(){{return {ready};}} "
         f'string RTBObservationJson(){{return "["+{joined}+"]";}}'
     )
@@ -473,18 +693,171 @@ def copy_ticks_range_evidence(
         raise TickAttestationError("selection_flags is not an official COPY_TICKS value")
     flags = selection_flags
     rows = copy_ticks_range(symbol, start_utc, end_utc, flags)  # type: ignore[operator]
+    if isinstance(rows, TickStreamEvidence):
+        if not isinstance(copy_ticks_range, IndependentTickEvidenceReader):
+            raise TickAttestationError("CopyTicksRange must return raw tick rows")
+        return rows
     if rows is None:
         raise TickAttestationError("CopyTicksRange failed")
+    start_msc = int(start_utc.timestamp() * 1000)
+    end_msc = int(end_utc.timestamp() * 1000)
+    if getattr(getattr(rows, "dtype", None), "names", None) is not None:
+        import numpy as np
+
+        try:
+            times = rows["time_msc"]
+        except (KeyError, TypeError, ValueError) as exc:
+            raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+        if np.any(times < start_msc) or np.any(times > end_msc):
+            raise TickAttestationError(
+                "CopyTicksRange returned a row outside requested range"
+            )
+        return _canonical_numpy_tick_stream(rows)
     names = tuple(TickRecord.__dataclass_fields__)
 
     def read(row: object, name: str) -> Any:
         return row[name]  # type: ignore[index]
 
     try:
-        ticks = (TickRecord(**{name: read(row, name) for name in names}) for row in rows)
+        ticks = tuple(TickRecord(**{name: read(row, name) for name in names}) for row in rows)
+        if any(tick.time_msc < start_msc or tick.time_msc > end_msc for tick in ticks):
+            raise TickAttestationError(
+                "CopyTicksRange returned a row outside requested range"
+            )
         return canonical_tick_stream(ticks)
     except (KeyError, AttributeError, TypeError) as exc:
         raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+
+
+def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
+    """Hash MT5's structured ndarray in bounded vectorized chunks."""
+    import numpy as np
+
+    required = tuple(TickRecord.__dataclass_fields__)
+    if not set(required) <= set(rows.dtype.names or ()) or rows.ndim != 1:
+        raise TickAttestationError("CopyTicksRange row is incomplete")
+    packed_dtype = np.dtype(
+        [
+            ("kind", "u1"), ("time", ">i8"), ("time_msc", ">i8"),
+            ("bid", ">f8"), ("ask", ">f8"), ("last", ">f8"),
+            ("volume", ">u8"), ("volume_real", ">f8"), ("flags", ">u4"),
+        ],
+        align=False,
+    )
+    digest = hashlib.sha256(_HEADER)
+    retained: list[bytes] | None = [] if len(rows) * packed_dtype.itemsize <= 64 << 20 else None
+    for offset in range(0, len(rows), 500_000):
+        source = rows[offset : offset + 500_000]
+        try:
+            if (
+                np.any(source["time_msc"] < 0)
+                or np.any(source["time"] != source["time_msc"] // 1000)
+                or np.any(np.bitwise_and(source["flags"], np.uint32(~0xFE & 0xFFFFFFFF)))
+                or any(
+                    not np.all(np.isfinite(source[name]))
+                    for name in ("bid", "ask", "last", "volume_real")
+                )
+            ):
+                raise TickAttestationError("CopyTicksRange contains invalid tick values")
+            packed = np.empty(len(source), dtype=packed_dtype)
+            packed["kind"] = 1
+            for name in required:
+                packed[name] = source[name]
+            raw = packed.tobytes()
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+        digest.update(raw)
+        if retained is not None:
+            retained.append(raw)
+    payload = _HEADER + b"".join(retained) if retained is not None else None
+    return TickStreamEvidence(payload, len(rows), digest.hexdigest())
+
+
+@dataclass(slots=True)
+class CanonicalNumpyTickAccumulator:
+    """OOM-bounded canonical accumulator for ordered raw MT5 ndarray chunks."""
+
+    _digest: Any = field(default_factory=lambda: hashlib.sha256(_HEADER))
+    _count: int = 0
+    _last_time_msc: int | None = None
+
+    def update(self, rows: Any, *, start_msc: int, end_msc: int) -> None:
+        import numpy as np
+
+        required = tuple(TickRecord.__dataclass_fields__)
+        if getattr(getattr(rows, "dtype", None), "names", None) is None:
+            prior_chunk_last = self._last_time_msc
+            local_last: int | None = None
+            try:
+                for row in rows:
+                    tick = TickRecord(**{name: row[name] for name in required})
+                    time_msc = _integer(
+                        tick.time_msc, low=0, high=(1 << 63) - 1, field="time_msc"
+                    )
+                    if (
+                        not start_msc <= time_msc <= end_msc
+                        or (prior_chunk_last is not None and time_msc <= prior_chunk_last)
+                        or (local_last is not None and time_msc < local_last)
+                    ):
+                        raise TickAttestationError(
+                            "CopyTicksRange chunks are out of range or order"
+                        )
+                    encoded = canonical_tick_stream((tick,))
+                    assert encoded.payload is not None
+                    self._digest.update(encoded.payload[len(_HEADER) :])
+                    self._count += 1
+                    local_last = time_msc
+                if local_last is not None:
+                    self._last_time_msc = local_last
+            except (KeyError, AttributeError, TypeError) as exc:
+                raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+            return
+        if not set(required) <= set(rows.dtype.names or ()) or rows.ndim != 1:
+            raise TickAttestationError("CopyTicksRange row is incomplete")
+        times = rows["time_msc"]
+        if len(rows) and (
+            np.any(times < start_msc)
+            or np.any(times > end_msc)
+            or np.any(times[1:] < times[:-1])
+            or (self._last_time_msc is not None and int(times[0]) <= self._last_time_msc)
+        ):
+            raise TickAttestationError("CopyTicksRange chunks are out of range or order")
+        packed_dtype = np.dtype(
+            [
+                ("kind", "u1"), ("time", ">i8"), ("time_msc", ">i8"),
+                ("bid", ">f8"), ("ask", ">f8"), ("last", ">f8"),
+                ("volume", ">u8"), ("volume_real", ">f8"), ("flags", ">u4"),
+            ],
+            align=False,
+        )
+        for offset in range(0, len(rows), 500_000):
+            source = rows[offset : offset + 500_000]
+            try:
+                if (
+                    np.any(source["time_msc"] < 0)
+                    or np.any(source["time"] != source["time_msc"] // 1000)
+                    or np.any(np.bitwise_and(source["flags"], np.uint32(~0xFE & 0xFFFFFFFF)))
+                    or any(
+                        not np.all(np.isfinite(source[name]))
+                        for name in ("bid", "ask", "last", "volume_real")
+                    )
+                ):
+                    raise TickAttestationError("CopyTicksRange contains invalid tick values")
+                packed = np.empty(len(source), dtype=packed_dtype)
+                packed["kind"] = 1
+                for name in required:
+                    packed[name] = source[name]
+                self._digest.update(packed.tobytes())
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+        self._count += len(rows)
+        if self._count > (1 << 64) - 1:
+            raise TickAttestationError("tick count exceeds uint64")
+        if len(rows):
+            self._last_time_msc = int(times[-1])
+
+    def evidence(self) -> TickStreamEvidence:
+        return TickStreamEvidence(None, self._count, self._digest.hexdigest())
 
 
 def copy_ticks_server_window_evidence(
@@ -555,7 +928,7 @@ def canonical_tick_stream(ticks: Iterable[TickRecord]) -> TickStreamEvidence:
             raise TickAttestationError("time and time_msc are incoherent")
         volume = _integer(tick.volume, low=0, high=(1 << 64) - 1, field="volume")
         flags = _integer(tick.flags, low=0, high=(1 << 32) - 1, field="flags")
-        if flags & ~0x7E:
+        if flags & ~0xFE:
             raise TickAttestationError("flags contain undefined ENUM_TICK_FLAGS bits")
         payload.extend(
             struct.pack(

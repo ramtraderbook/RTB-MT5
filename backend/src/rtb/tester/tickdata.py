@@ -144,6 +144,7 @@ import json
 import os
 import stat
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rtb.tester.errors import TickDataError, TickDataTooLargeError, TickDataUnavailableError
@@ -152,12 +153,20 @@ __all__ = [
     "TICK_DATASET_SNAPSHOT_VERSION",
     "TickDatasetEntry",
     "TickDatasetSnapshot",
+    "DatasetWindow",
+    "EvaluationDatasetManifestV2",
+    "build_evaluation_dataset_manifest",
+    "canonical_evaluation_manifest_json",
     "canonical_tick_dataset_json",
+    "parse_evaluation_dataset_manifest",
+    "require_evaluation_window",
     "snapshot_tick_dataset",
     "tick_dataset_sha256",
 ]
 
 TICK_DATASET_SNAPSHOT_VERSION = 1
+EVALUATION_DATASET_MANIFEST_VERSION = 2
+_SHA256_HEX = frozenset("0123456789abcdef")
 """This DOCUMENT's own schema version -- bumped only if the shape of the
 snapshot dict itself ever changes, independent of `rtb.storage.schema`'s
 `PRAGMA user_version` (which tracks the DATABASE schema, not this
@@ -249,6 +258,190 @@ class TickDatasetSnapshot:
     snapshot_version: int
     symbol: str
     entries: tuple[TickDatasetEntry, ...]
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class DatasetWindow:
+    start_utc: str
+    end_utc: str
+    count: int
+    tick_sha256: str
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationDatasetManifestV2:
+    manifest_version: int
+    terminal_id: str
+    terminal_build: int
+    model: int
+    symbol: str
+    symbol_contract_sha256: str
+    period: str
+    windows: tuple[DatasetWindow, ...]
+
+
+def _canonical_utc(value: str) -> tuple[str, datetime]:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, ValueError) as exc:
+        raise TickDataError("evaluation window bounds must be canonical UTC") from exc
+    if parsed.tzinfo is None or parsed.utcoffset() != UTC.utcoffset(parsed):
+        raise TickDataError("evaluation window bounds must be canonical UTC")
+    canonical = parsed.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+    if value != canonical:
+        raise TickDataError("evaluation window bounds must be canonical UTC")
+    return canonical, parsed
+
+
+def _digest(name: str, value: object) -> str:
+    if (
+        not isinstance(value, str)
+        or len(value) != 64
+        or any(char not in _SHA256_HEX for char in value)
+    ):
+        raise TickDataError(f"{name} must be a lowercase SHA-256 digest")
+    return value
+
+
+def canonical_evaluation_manifest_json(manifest: EvaluationDatasetManifestV2) -> str:
+    payload = {
+        "manifest_version": manifest.manifest_version,
+        "terminal_id": manifest.terminal_id,
+        "terminal_build": manifest.terminal_build,
+        "model": manifest.model,
+        "symbol": manifest.symbol,
+        "symbol_contract_sha256": manifest.symbol_contract_sha256,
+        "period": manifest.period,
+        "windows": [
+            {
+                "start_utc": window.start_utc,
+                "end_utc": window.end_utc,
+                "count": window.count,
+                "tick_sha256": window.tick_sha256,
+            }
+            for window in manifest.windows
+        ],
+    }
+    return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def parse_evaluation_dataset_manifest(
+    value: str, *, decisive: bool = False
+) -> EvaluationDatasetManifestV2:
+    try:
+        payload = json.loads(value)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise TickDataError("evaluation dataset manifest is malformed") from exc
+    if not isinstance(payload, dict) or payload.get("manifest_version") != 2:
+        message = "decisive evaluation requires evaluation dataset manifest v2"
+        raise TickDataError(message if decisive else "evaluation dataset manifest is malformed")
+    if set(payload) != {
+        "manifest_version", "terminal_id", "terminal_build", "model", "symbol",
+        "symbol_contract_sha256", "period", "windows",
+    }:
+        raise TickDataError("evaluation dataset manifest has incomplete bindings")
+    if (
+        not isinstance(payload["terminal_id"], str)
+        or not payload["terminal_id"]
+        or type(payload["terminal_build"]) is not int
+        or payload["terminal_build"] <= 0
+        or payload["model"] != 4
+        or not isinstance(payload["symbol"], str)
+        or not payload["symbol"]
+        or payload["symbol"] != payload["symbol"].casefold()
+        or not isinstance(payload["period"], str)
+        or not payload["period"]
+        or not isinstance(payload["windows"], list)
+        or not payload["windows"]
+    ):
+        raise TickDataError("evaluation dataset manifest has incomplete bindings")
+    contract = _digest("symbol_contract_sha256", payload["symbol_contract_sha256"])
+    windows: list[DatasetWindow] = []
+    for item in payload["windows"]:
+        if not isinstance(item, dict) or set(item) != {
+            "start_utc", "end_utc", "count", "tick_sha256",
+        }:
+            raise TickDataError("evaluation dataset manifest window is malformed")
+        start, start_dt = _canonical_utc(item["start_utc"])
+        end, end_dt = _canonical_utc(item["end_utc"])
+        if start_dt >= end_dt or type(item["count"]) is not int or item["count"] <= 0:
+            raise TickDataError("evaluation dataset manifest window is incomplete")
+        windows.append(
+            DatasetWindow(start, end, item["count"], _digest("tick_sha256", item["tick_sha256"]))
+        )
+    ordered = tuple(sorted(windows))
+    if len(set((item.start_utc, item.end_utc) for item in ordered)) != len(ordered):
+        raise TickDataError("evaluation dataset manifest contains duplicate windows")
+    manifest = EvaluationDatasetManifestV2(
+        2, payload["terminal_id"], payload["terminal_build"], 4,
+        payload["symbol"], contract, payload["period"], ordered,
+    )
+    if canonical_evaluation_manifest_json(manifest) != value:
+        raise TickDataError("evaluation dataset manifest is not canonical")
+    return manifest
+
+
+def build_evaluation_dataset_manifest(
+    copy_ticks_range: object,
+    *,
+    terminal_id: str,
+    terminal_build: int,
+    model: int,
+    symbol: str,
+    symbol_contract_sha256: str,
+    period: str,
+    windows: object,
+) -> EvaluationDatasetManifestV2:
+    from rtb.tester.attestation import copy_ticks_range_evidence
+
+    if model != 4:
+        raise TickDataError("evaluation dataset manifest requires Model 4")
+    identities: list[DatasetWindow] = []
+    try:
+        requested = tuple(windows)  # type: ignore[arg-type]
+    except TypeError as exc:
+        raise TickDataError("evaluation windows are malformed") from exc
+    for bounds in requested:
+        try:
+            raw_start, raw_end = bounds
+        except (TypeError, ValueError) as exc:
+            raise TickDataError("evaluation windows are malformed") from exc
+        start, start_dt = _canonical_utc(raw_start)
+        end, end_dt = _canonical_utc(raw_end)
+        if start_dt >= end_dt:
+            raise TickDataError("evaluation window bounds must be ordered")
+        evidence = copy_ticks_range_evidence(
+            copy_ticks_range,
+            symbol=symbol,
+            start_utc=start_dt,
+            end_utc=end_dt,
+            selection_flags=-1,
+        )
+        if evidence.count <= 0:
+            raise TickDataError("evaluation window has no independently observed ticks")
+        identities.append(DatasetWindow(start, end, evidence.count, evidence.digest))
+    candidate = EvaluationDatasetManifestV2(
+        2, terminal_id, terminal_build, model, symbol.casefold(),
+        _digest("symbol_contract_sha256", symbol_contract_sha256), period,
+        tuple(sorted(identities)),
+    )
+    return parse_evaluation_dataset_manifest(
+        canonical_evaluation_manifest_json(candidate), decisive=True
+    )
+
+
+def require_evaluation_window(
+    manifest: EvaluationDatasetManifestV2, start_utc: str, end_utc: str
+) -> DatasetWindow:
+    _canonical_utc(start_utc)
+    _canonical_utc(end_utc)
+    matches = tuple(
+        window for window in manifest.windows
+        if (window.start_utc, window.end_utc) == (start_utc, end_utc)
+    )
+    if len(matches) != 1:
+        raise TickDataError("requested evaluation window is not pinned")
+    return matches[0]
 
 
 def _hash_streamed(path: Path, *, running_total_bytes: list[int]) -> tuple[str, int]:

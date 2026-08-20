@@ -18,6 +18,7 @@ by BOTH the module's own streamed chunked hasher and a plain one-shot
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import stat
 from pathlib import Path
@@ -46,6 +47,110 @@ _STANDARD_TREE = {
     "bases/Broker-Server/history/Broker-Server/EURUSD/2020.hcc": b"m1-history-cache-eurusd",
     "bases/Broker-Server/ticks/GBPUSD/2020.01.tkc": b"real-tick-cache-content-gbpusd-sibling",
 }
+
+
+def _tick(second: int, *, volume_real: float = 2.0) -> dict[str, object]:
+    return {
+        "time": second,
+        "time_msc": second * 1000,
+        "bid": 1.0,
+        "ask": 1.1,
+        "last": 1.05,
+        "volume": 2,
+        "volume_real": volume_real,
+        "flags": 2,
+    }
+
+
+class TestEvaluationScopedManifestV2:
+    def test_manifest_is_sorted_complete_and_ignores_out_of_range_mutation(self) -> None:
+        windows = (
+            ("2024-02-01T00:00:00Z", "2024-03-01T00:00:00Z"),
+            ("2024-01-01T00:00:00Z", "2024-02-01T00:00:00Z"),
+        )
+        out_of_range = {"volume_real": 1.0}
+
+        def copy(_symbol, start, end, _flags):
+            rows = [
+                _tick(int(start.timestamp())),
+                _tick(1_735_689_600, volume_real=out_of_range["volume_real"]),
+            ]
+            return [
+                row for row in rows
+                if int(start.timestamp()) <= row["time"] <= int(end.timestamp())
+            ]
+
+        first = tickdata.build_evaluation_dataset_manifest(
+            copy,
+            terminal_id="research_01",
+            terminal_build=6000,
+            model=4,
+            symbol="EURUSD",
+            symbol_contract_sha256="a" * 64,
+            period="M15",
+            windows=windows,
+        )
+        out_of_range["volume_real"] = 9.0
+        second = tickdata.build_evaluation_dataset_manifest(
+            copy,
+            terminal_id="research_01",
+            terminal_build=6000,
+            model=4,
+            symbol="EURUSD",
+            symbol_contract_sha256="a" * 64,
+            period="M15",
+            windows=reversed(windows),
+        )
+        assert first == second
+        assert [window.start_utc for window in first.windows] == sorted(
+            start for start, _end in windows
+        )
+
+    def test_relevant_tick_drift_and_window_expansion_change_or_refuse(self) -> None:
+        window = ("2024-01-01T00:00:00Z", "2024-02-01T00:00:00Z")
+        volume = {"value": 2.0}
+
+        def copy(*_args):
+            return [_tick(1_704_067_200, volume_real=volume["value"])]
+
+        manifest = tickdata.build_evaluation_dataset_manifest(
+            copy,
+            terminal_id="research_01",
+            terminal_build=6000,
+            model=4,
+            symbol="EURUSD",
+            symbol_contract_sha256="a" * 64,
+            period="M15",
+            windows=(window,),
+        )
+        volume["value"] = 3.0
+        drifted = tickdata.build_evaluation_dataset_manifest(
+            copy,
+            terminal_id="research_01",
+            terminal_build=6000,
+            model=4,
+            symbol="EURUSD",
+            symbol_contract_sha256="a" * 64,
+            period="M15",
+            windows=(window,),
+        )
+        assert tickdata.canonical_evaluation_manifest_json(manifest) != (
+            tickdata.canonical_evaluation_manifest_json(drifted)
+        )
+        with pytest.raises(TickDataError, match="not pinned"):
+            tickdata.require_evaluation_window(
+                manifest,
+                "2024-02-01T00:00:00Z",
+                "2024-03-01T00:00:00Z",
+            )
+
+    def test_legacy_or_incomplete_manifest_cannot_authorize_decisive_run(self) -> None:
+        legacy = json.dumps({"entries": [], "snapshot_version": 1, "symbol": "eurusd"})
+        with pytest.raises(TickDataError, match="manifest v2"):
+            tickdata.parse_evaluation_dataset_manifest(legacy, decisive=True)
+        malformed = json.dumps({"manifest_version": 2, "windows": []})
+        with pytest.raises(TickDataError, match="manifest"):
+            tickdata.parse_evaluation_dataset_manifest(malformed, decisive=True)
 
 
 class TestDeterminism:

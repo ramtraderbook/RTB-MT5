@@ -3,9 +3,11 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import os
 import sqlite3
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
@@ -15,6 +17,7 @@ from rtb.process_inventory import ProcessInfo, list_terminal_processes, same_exe
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
 from rtb.storage.db import transaction
+from rtb.tester.process import main_window_exists, request_main_window_close
 from rtb.tester.profile import TesterExecutionProfile
 
 _DECLARED = frozenset(("symbol base_symbol model deposit tester_agent commission_per_lot "
@@ -78,6 +81,10 @@ def capture_profile(
     *,
     launcher: OwnedProcessLauncher,
     inventory: Callable[[], tuple[ProcessInfo, ...]] = list_terminal_processes,
+    observer: Callable[[str, str, str], Mapping[str, object]] | None = None,
+    close_main_window: Callable[[int], bool] = request_main_window_close,
+    terminal_ready: Callable[[int], bool] = main_window_exists,
+    post_observation_dataset_snapshot: Callable[[], str] | None = None,
     timeout: float = 120.0,
     supersedes: int | None = None,
     reason: str | None = None,
@@ -109,18 +116,124 @@ def capture_profile(
     except sqlite3.IntegrityError as error:
         raise CaptureBlocked(f"profile capture is already active for {terminal.id}") from error
     owned = None
+    settled_snapshot: str | None = None
     try:
-        argv = (sys.executable, "-m", __name__, "--child", terminal.path,
-                str(declarations["symbol"]), str(declarations["base_symbol"]))
+        production_observer = observer is None
+        observe = observer or _observe_terminal
+        argv = (terminal.path, "/portable")
         try:
             owned = launcher.start(owner_name, argv)
             owned.resume()
+            monitor_stop = threading.Event()
+            monitor_errors: list[Exception] = []
+            def monitor_job() -> None:
+                while not monitor_stop.wait(0.01):
+                    try:
+                        owned.poll_tree()
+                    except Exception as error:
+                        monitor_errors.append(error)
+                        return
+            monitor = threading.Thread(target=monitor_job, daemon=True)
+            monitor.start()
             timed_out = threading.Event()
             timer = threading.Timer(timeout, lambda: (timed_out.set(), owned.request_termination()))
             timer.start()
             try:
-                code, out, err = owned.communicate_tree(tree_timeout=10.0, kill_after_root=True)
+                leased: ProcessInfo | None = None
+                if production_observer:
+                    root_pid = owned.metadata.pid
+                    ready_deadline = time.monotonic() + 10.0
+                    while time.monotonic() < ready_deadline:
+                        matches = tuple(
+                            process
+                            for process in inventory()
+                            if same_executable(process.executable_path, terminal.path)
+                        )
+                        if len(matches) == 1 and (
+                            matches[0].pid == root_pid or matches[0].parent_pid == root_pid
+                        ) and terminal_ready(matches[0].pid):
+                            leased = matches[0]
+                            break
+                        time.sleep(0.1)
+                    if leased is None:
+                        identities = tuple(
+                            (item.pid, item.parent_pid) for item in matches
+                        )
+                        raise CaptureBlocked(
+                            "profile terminal never became bound to the owned spawn "
+                            f"(owned={root_pid}, observed={identities})"
+                        )
+                observed = dict(
+                    observe(
+                        terminal.path,
+                        str(declarations["symbol"]),
+                        str(declarations["base_symbol"]),
+                    )
+                )
+                if post_observation_dataset_snapshot is not None:
+                    settled_snapshot = post_observation_dataset_snapshot()
+                if production_observer:
+                    assert leased is not None
+                    matches = tuple(
+                        process
+                        for process in inventory()
+                        if same_executable(process.executable_path, terminal.path)
+                    )
+                    if len(matches) != 1:
+                        raise CaptureBlocked(
+                            "profile probe did not retain exactly one leased terminal process"
+                        )
+                    current = matches[0]
+                    if current.pid != leased.pid:
+                        raise CaptureBlocked(
+                            "profile probe terminal PID changed during observation "
+                            f"({leased.pid} -> {current.pid})"
+                        )
+                    close_deadline = time.monotonic() + 10.0
+                    requested_close: set[int] = set()
+                    stable_empty_since: float | None = None
+                    while time.monotonic() < close_deadline:
+                        running = tuple(
+                            process
+                            for process in inventory()
+                            if same_executable(process.executable_path, terminal.path)
+                        )
+                        if not running:
+                            if stable_empty_since is None:
+                                stable_empty_since = time.monotonic()
+                            elif time.monotonic() - stable_empty_since >= 1.0:
+                                break
+                        else:
+                            stable_empty_since = None
+                            for process in running:
+                                if process.pid != leased.pid and process.parent_pid not in {
+                                    root_pid,
+                                    os.getpid(),
+                                }:
+                                    raise CaptureBlocked(
+                                        "profile terminal replacement is outside the owned lease "
+                                        f"(pid={process.pid}, parent={process.parent_pid})"
+                                    )
+                                if process.pid not in requested_close:
+                                    if not close_main_window(process.pid):
+                                        raise CaptureBlocked(
+                                            "owned profile terminal refused graceful shutdown"
+                                        )
+                                    requested_close.add(process.pid)
+                        time.sleep(0.1)
+                    else:
+                        raise CaptureBlocked("owned profile terminal did not shut down")
+                monitor_stop.set()
+                monitor.join(2.0)
+                if monitor.is_alive() or monitor_errors:
+                    raise CaptureBlocked("owned profile Job monitor failed")
+                owned.request_termination()
+                code, _out, err = owned.communicate_tree(
+                    tree_timeout=10.0,
+                )
             finally:
+                monitor_stop.set()
+                monitor.join(2.0)
                 timer.cancel()
         except TimeoutError as error:
             if owned is not None:
@@ -130,16 +243,41 @@ def capture_profile(
             raise CaptureBlocked(f"profile probe spawn failed: {error}", state="failed") from error
         if timed_out.is_set():
             raise CaptureBlocked("owned profile probe timed out")
-        if code != 0:
+        if code != 0 and not getattr(owned, "termination_applied", False):
             raise CaptureBlocked(f"profile probe child exited {code}: {err.strip()}")
         if not owned.ownership_verified:
-            raise CaptureBlocked("profile probe ownership evidence is incomplete")
-        try:
-            observed = json.loads(out)
-            if not isinstance(observed, dict):
-                raise ValueError("not an object")
-        except (json.JSONDecodeError, ValueError) as error:
-            raise CaptureBlocked(f"profile probe returned malformed JSON: {error}") from error
+            detail = getattr(owned, "ownership_diagnostic", None)
+            raise CaptureBlocked(
+                "profile probe ownership evidence is incomplete"
+                + (f": {detail}" if detail else "")
+            )
+        if not isinstance(observed, dict):
+            raise CaptureBlocked("profile probe returned malformed observation")
+        if post_observation_dataset_snapshot is not None:
+            if not isinstance(settled_snapshot, str):
+                raise CaptureBlocked("post-observation dataset snapshot is malformed")
+            try:
+                parsed_snapshot = json.loads(settled_snapshot)
+            except (TypeError, ValueError) as error:
+                raise CaptureBlocked(
+                    "post-observation dataset snapshot is malformed"
+                ) from error
+            canonical_snapshot = json.dumps(
+                parsed_snapshot,
+                sort_keys=True,
+                separators=(",", ":"),
+                ensure_ascii=False,
+                allow_nan=False,
+            )
+            if canonical_snapshot != settled_snapshot:
+                raise CaptureBlocked(
+                    "post-observation dataset snapshot is not canonical"
+                )
+            declarations = dict(declarations)
+            declarations["dataset_snapshot_json"] = settled_snapshot
+            declarations["dataset_sha256"] = hashlib.sha256(
+                settled_snapshot.encode("utf-8")
+            ).hexdigest()
         captured_at = _utc_now()
         values = {key: value for key, value in declarations.items()
                   if key not in {"base_symbol", "observed_corrections"}}
@@ -196,16 +334,16 @@ def capture_profile(
     finally:
         if owned is not None:
             owned.close()
-def _child(path: str, symbol: str, base_symbol: str) -> int:
+def _observe_terminal(path: str, symbol: str, base_symbol: str) -> Mapping[str, object]:
     mt5 = importlib.import_module("MetaTrader5")
     if not mt5.initialize(path=path, portable=True, timeout=120_000):
-        return 2
+        raise CaptureBlocked("MetaTrader5 profile observation session could not initialize")
     try:
         account, terminal = mt5.account_info(), mt5.terminal_info()
         contract = mt5.symbol_info(symbol)
         if None in (account, terminal, contract):
-            return 3
-        payload = {
+            raise CaptureBlocked("MetaTrader5 profile observation is incomplete")
+        return {
             "currency": account.currency, "leverage": account.leverage,
             "terminal_build": terminal.build, "broker": account.company,
             "data_server": account.server,
@@ -219,10 +357,15 @@ def _child(path: str, symbol: str, base_symbol: str) -> int:
             "freeze_level_points": contract.trade_freeze_level, "spread_points": contract.spread,
             "swap_long": contract.swap_long, "swap_short": contract.swap_short,
         }
-        print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
-        return 0
     finally:
         mt5.shutdown()
+def _child(path: str, symbol: str, base_symbol: str) -> int:
+    try:
+        payload = _observe_terminal(path, symbol, base_symbol)
+    except CaptureBlocked:
+        return 2
+    print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    return 0
 def copy_ticks_range_readonly(symbol, start, end, flags):
     """Read ticks through the reviewed, non-trading MetaTrader5 boundary."""
     mt5 = importlib.import_module("MetaTrader5")

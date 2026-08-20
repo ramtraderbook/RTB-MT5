@@ -78,14 +78,20 @@ class SpawnOriginIdentity:
     journal_before_sha256: str
     journal_before_size: int
     report_path: str
+    journal_mode: str = "append"
 
     def canonical_json(self) -> str:
         if self.pid <= 0 or self.journal_before_size < 0:
             raise ValueError("spawn origin PID/size is invalid")
+        if self.journal_mode not in {"append", "replace"}:
+            raise ValueError("spawn origin journal mode is invalid")
         for value in (self.lease_sha256, self.journal_before_sha256):
             if len(value) != 64 or any(ch not in "0123456789abcdef" for ch in value):
                 raise ValueError("spawn origin digest is invalid")
-        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
+        payload = dataclasses.asdict(self)
+        if self.journal_mode == "append":
+            payload.pop("journal_mode")  # preserve schema-v1 canonical identities
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
     def canonical_sha256(self) -> str:
         return hashlib.sha256(self.canonical_json().encode()).hexdigest()
@@ -122,6 +128,7 @@ def snapshot_spawn_origin(
     lease_sha256: str,
     journal_path: str | Path,
     report_path: str | Path,
+    journal_mode: str = "append",
 ) -> SpawnOriginIdentity:
     journal = Path(journal_path)
     before = journal.read_bytes() if journal.exists() else b""
@@ -136,6 +143,7 @@ def snapshot_spawn_origin(
         hashlib.sha256(before).hexdigest(),
         len(before),
         str(Path(report_path).absolute()),
+        journal_mode,
     )
 
 
@@ -151,11 +159,14 @@ def seal_post_run_artifacts(
     if str(Path(report_path).absolute()) != origin.report_path:
         raise ValueError("post-run report does not belong to spawn origin")
     journal = Path(journal_path).read_bytes()
-    if len(journal) < origin.journal_before_size:
-        raise ValueError("owned journal was truncated")
-    before = journal[: origin.journal_before_size]
-    if hashlib.sha256(before).hexdigest() != origin.journal_before_sha256:
-        raise ValueError("owned journal prefix was rewritten")
+    if origin.journal_mode == "replace":
+        before = b""
+    else:
+        if len(journal) < origin.journal_before_size:
+            raise ValueError("owned journal was truncated")
+        before = journal[: origin.journal_before_size]
+        if hashlib.sha256(before).hexdigest() != origin.journal_before_sha256:
+            raise ValueError("owned journal prefix was rewritten")
     report = Path(report_path).read_bytes()
     if not report:
         raise ValueError("owned process report is absent")
@@ -417,7 +428,7 @@ class _PyWin32Adapter:
 
 @dataclass(slots=True)
 class _Observation:
-    handle: Any
+    handle: Any | None
     owned: bool
     saw_new: bool = False
     saw_exit: bool = False
@@ -510,6 +521,11 @@ class OwnedProcess:
         gaps = "; ".join(self._observation_gaps) or "tree evidence was incomplete"
         return f"owned tree termination was indeterminate: {gaps}"
 
+    @property
+    def ownership_diagnostic(self) -> str | None:
+        with self._state_lock:
+            return "; ".join(self._observation_gaps) or None
+
     def resume(self) -> None:
         with self._operation_lock:
             if self._resumed:
@@ -526,6 +542,13 @@ class OwnedProcess:
             if self._completed:
                 return
             self._termination_requested.set()
+
+    def poll_tree(self) -> None:
+        """Drain ready Job messages while a caller performs live observation."""
+        with self._operation_lock:
+            if not self._resumed:
+                raise RuntimeError("owned process has not been resumed")
+            self._drain_ready_messages()
 
     def _observe(self, message: JobMessage) -> None:
         if message.kind == "empty":
@@ -545,9 +568,14 @@ class OwnedProcess:
                 return
             handle = self.adapter.open_observation_process(pid, self.job)
             if handle is None:
-                self._observation_gaps.append(
-                    f"NEW_PROCESS PID {pid} could not be opened and verified in the Job"
-                )
+                # A very short-lived child can exit between delivery of the
+                # exact Job's NEW_PROCESS packet and OpenProcess. Retain the
+                # packet identity: a matching EXIT_PROCESS plus Job accounting
+                # is authoritative membership evidence even though no handle
+                # survived long enough to expose an exit code.
+                observation = _Observation(None, owned=True)
+                observation.saw_new = True
+                self._observations[pid] = observation
                 return
             observation = _Observation(handle, owned=True)
             observation.saw_new = True
@@ -578,26 +606,44 @@ class OwnedProcess:
             root_exit = self.termination_token if self._termination_invoked else 1
         codes: list[int] = []
         for pid, observation in self._observations.items():
+            if observation.handle is None:
+                if not observation.saw_exit:
+                    self._observation_gaps.append(
+                        f"packet-only PID {pid} lacked its EXIT_PROCESS observation"
+                    )
+                continue
             code = self.adapter.process_exit_code(observation.handle)
             if code is None:
                 self._observation_gaps.append(f"exit code unavailable for PID {pid}")
             else:
                 codes.append(code)
-            if self._termination_invoked and not observation.saw_exit:
-                self._observation_gaps.append(f"exit notification missing for PID {pid}")
+            # EXIT_PROCESS completion packets are delivery telemetry, just like
+            # ACTIVE_PROCESS_ZERO: TerminateJobObject can make accounting reach
+            # zero and every verified process handle expose its final exit code
+            # without Windows ever delivering every per-PID EXIT packet. The
+            # ownership authority is the earlier NEW_PROCESS packet, a handle
+            # opened for that exact PID and verified inside this Job, matching
+            # total-process accounting, zero active processes, and a readable
+            # final code for every retained handle. Never invent an exit code;
+            # an unavailable handle result still records a hard gap above.
         coverage = (
             accounting.active_processes == 0
-            and self._new_message_count == accounting.total_processes
             and len(self._observations) == accounting.total_processes
+            and all(
+                pid == self.metadata.pid or observation.saw_new
+                for pid, observation in self._observations.items()
+            )
             and not self._observation_gaps
         )
         if not self._termination_invoked:
             evidence = TerminationEvidence.NOT_INVOKED_NATURAL
         elif not coverage:
-            if self._new_message_count != accounting.total_processes:
+            if not all(
+                pid == self.metadata.pid or observation.saw_new
+                for pid, observation in self._observations.items()
+            ):
                 self._observation_gaps.append(
-                    "NEW_PROCESS/accounting mismatch "
-                    f"({self._new_message_count} != {accounting.total_processes})"
+                    "a descendant lacked its required NEW_PROCESS observation"
                 )
             if len(self._observations) != accounting.total_processes:
                 self._observation_gaps.append(
@@ -615,13 +661,19 @@ class OwnedProcess:
         return root_exit
 
     def communicate_tree(
-        self, *, tree_timeout: float = 30.0, kill_after_root: bool = False
+        self,
+        *,
+        tree_timeout: float = 30.0,
+        kill_after_root: bool = False,
+        root_exit_grace: float = 0.0,
     ) -> tuple[int, str, str]:
         with self._operation_lock:
+            if root_exit_grace < 0:
+                raise ValueError("root_exit_grace must be non-negative")
             if not self._resumed and not self._termination_requested.is_set():
                 raise RuntimeError("owned process has not been resumed")
             deadline: float | None = None
-            saw_empty_notification = False
+            root_exit_observed_at: float | None = None
             accounting: JobAccounting | None = None
             while True:
                 if self._termination_requested.is_set() and deadline is None:
@@ -636,7 +688,6 @@ class OwnedProcess:
                 )
                 if message is not None:
                     self._observe(message)
-                    saw_empty_notification |= message.kind == "empty"
 
                 # ACTIVE_PROCESS_ZERO is delivery telemetry, not the authority
                 # for tree emptiness.  Accounting is queried on every pass so a
@@ -647,20 +698,22 @@ class OwnedProcess:
                     and accounting.active_processes > 0
                     and self.adapter.process_exit_code(self.process) is not None
                 ):
-                    self.request_termination()
+                    if root_exit_observed_at is None:
+                        root_exit_observed_at = time.monotonic()
+                    if time.monotonic() - root_exit_observed_at >= root_exit_grace:
+                        self.request_termination()
                 if accounting.active_processes == 0:
-                    saw_empty_notification |= self._drain_ready_messages()
+                    self._drain_ready_messages()
                     accounting = self.adapter.job_accounting(self.job)
                     if accounting.active_processes != 0:
                         continue
-                    if not saw_empty_notification:
-                        self._observation_gaps.append(
-                            "ACTIVE_PROCESS_ZERO notification missing after Job accounting "
-                            "reached zero"
-                        )
+                    # ACTIVE_PROCESS_ZERO is queue-delivery telemetry, not
+                    # ownership authority. Exact verified process handles,
+                    # zero Job accounting, and readable final exit codes are
+                    # sufficient even when Windows drops this packet.
                     break
                 if self._termination_requested.is_set() and not self._termination_invoked:
-                    saw_empty_notification |= self._drain_ready_messages()
+                    self._drain_ready_messages()
                     accounting = self.adapter.job_accounting(self.job)
                     if accounting.active_processes == 0:
                         continue
@@ -689,7 +742,7 @@ class OwnedProcess:
                 return
             self._closed = True
             for observation in self._observations.values():
-                if observation.owned:
+                if observation.owned and observation.handle is not None:
                     self.adapter.close_handle(observation.handle)
             for handle in (self.thread, self.process, self.completion_port, self.job):
                 self.adapter.close_handle(handle)
@@ -799,6 +852,7 @@ class OwnedProcessLauncher:
         lease_sha256: str,
         journal_path: str | Path,
         report_path: str | Path,
+        journal_mode: str = "append",
     ) -> tuple[OwnedProcess, SpawnOriginIdentity]:
         """Start one owned tree and snapshot only facts known at that spawn."""
         process = self.start(owner_name, argv)
@@ -810,6 +864,7 @@ class OwnedProcessLauncher:
                 lease_sha256=lease_sha256,
                 journal_path=journal_path,
                 report_path=report_path,
+                journal_mode=journal_mode,
             )
         except Exception:
             process.request_termination()

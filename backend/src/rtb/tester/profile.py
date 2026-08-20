@@ -13,6 +13,8 @@ import math
 from dataclasses import dataclass
 from typing import Literal, Self
 
+from rtb.tester.errors import TickDataError
+
 __all__ = [
     "InconclusiveExecutionProfileError",
     "TesterExecutionProfile",
@@ -152,6 +154,27 @@ class TesterExecutionProfile:
             raise InconclusiveExecutionProfileError(
                 "decisive evaluation requires MT5 Model 4 real ticks; "
                 f"profile uses Model {self.model}"
+            )
+
+    def require_professional_decisive(self) -> None:
+        """Require the scoped dataset identity used by new professional runs."""
+        self.require_decisive()
+        try:
+            from rtb.tester.tickdata import parse_evaluation_dataset_manifest
+
+            manifest = parse_evaluation_dataset_manifest(self.dataset_snapshot_json)
+        except (TypeError, ValueError, TickDataError) as exc:
+            raise InconclusiveExecutionProfileError(
+                "professional evaluation requires an evaluation-scoped dataset manifest v2"
+            ) from exc
+        if (
+            manifest.terminal_id != self.terminal_id
+            or manifest.terminal_build != self.terminal_build
+            or manifest.model != self.model
+            or manifest.symbol != self.symbol.casefold()
+        ):
+            raise InconclusiveExecutionProfileError(
+                "evaluation-scoped dataset identity differs from the tester profile"
             )
 
     @classmethod
