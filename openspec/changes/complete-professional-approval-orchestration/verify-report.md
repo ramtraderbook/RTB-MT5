@@ -16,8 +16,8 @@ build_output_hash: sha256:d1ca659f2b1ca270b861c8a9796846a07f07b41e4b9533bf8576fe
 
 ## Verification Report
 
-**Change**: `complete-professional-approval-orchestration`  
-**Version**: N/A  
+**Change**: `complete-professional-approval-orchestration`
+**Version**: N/A
 **Mode**: Standard; strict TDD is disabled.
 
 ### Completeness
@@ -139,8 +139,8 @@ Coverage percentage is not configured; runtime scenario coverage is established 
 
 ### Issues Found
 
-**CRITICAL**: None.  
-**WARNING**: Dependency deprecation warnings remain in FastAPI/httpx and MLflow test dependencies; they do not affect the verified behavior. The current Playwright run created an untracked `frontend/test-results/` artifact that must be excluded/removed before candidate freeze.  
+**CRITICAL**: None.
+**WARNING**: Dependency deprecation warnings remain in FastAPI/httpx and MLflow test dependencies; they do not affect the verified behavior. The current Playwright run created an untracked `frontend/test-results/` artifact that must be excluded/removed before candidate freeze.
 **SUGGESTION**: Keep the controlled real-API Playwright node explicitly opt-in; never convert its default skip into inferred evidence.
 
 ### Verdict
