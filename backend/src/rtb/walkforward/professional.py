@@ -418,13 +418,17 @@ def run_resumable_true_walk_forward(
                     recovery_fn=recovery_fn,
                 )
                 outcome = train_trial_fn(training_window, parameters)
-                _require_authenticated_outcome(
+                authenticated = _require_authenticated_outcome(
                     attempt_repository,
                     outcome.attempt_id,
                     outcome.receipt_sha256,
                     candidate_id=candidate_id,
                     stage=f"wfo-train-{window.index}",
                 )
+                if authenticated is not None and authenticated != outcome.metrics:
+                    raise FoldExecutionError(
+                        "walk-forward trial metrics differ from authenticated outcome"
+                    )
                 row = checkpoint_repo.append(
                     candidate_id=candidate_id,
                     kind="TRIAL",
@@ -451,18 +455,26 @@ def run_resumable_true_walk_forward(
             if not isinstance(receipt, str) or not isinstance(attempt_id, str):
                 raise FoldExecutionError("persisted walk-forward trial authentication is absent")
             _require_sha256(receipt, "training trial receipt")
-            _require_authenticated_outcome(
+            authenticated = _require_authenticated_outcome(
                 attempt_repository,
                 attempt_id,
                 receipt,
                 candidate_id=candidate_id,
                 stage=f"wfo-train-{window.index}",
             )
+            try:
+                persisted_metrics = ForwardMetrics(**payload["metrics"])
+            except (KeyError, TypeError) as exc:
+                raise FoldExecutionError("persisted walk-forward metrics are malformed") from exc
+            if authenticated is not None and authenticated != persisted_metrics:
+                raise FoldExecutionError(
+                    "persisted walk-forward metrics differ from authenticated outcome"
+                )
             trials.append(
                 TrainingTrialEvidence(
                     parameters,
                     TrainingTrialOutcome(
-                        ForwardMetrics(**payload["metrics"]),
+                        persisted_metrics,
                         receipt,
                         attempt_id,
                     ),
@@ -519,13 +531,17 @@ def run_resumable_true_walk_forward(
                 recovery_fn=recovery_fn,
             )
             outcome = evaluate_fn(window, selection.parameters)
-            _require_authenticated_outcome(
+            authenticated = _require_authenticated_outcome(
                 attempt_repository,
                 outcome.attempt_id,
                 outcome.receipt_sha256,
                 candidate_id=candidate_id,
                 stage=f"wfo-validate-{window.index}",
             )
+            if authenticated is not None and authenticated != outcome.metrics:
+                raise FoldExecutionError(
+                    "forward validation metrics differ from authenticated outcome"
+                )
             validation = checkpoint_repo.append(
                 candidate_id=candidate_id,
                 kind="VALIDATION",
@@ -546,13 +562,21 @@ def run_resumable_true_walk_forward(
         if not isinstance(receipt, str) or not isinstance(attempt_id, str):
             raise FoldExecutionError("forward validation authentication is absent")
         _require_sha256(receipt, "forward validation receipt")
-        _require_authenticated_outcome(
+        authenticated = _require_authenticated_outcome(
             attempt_repository,
             attempt_id,
             receipt,
             candidate_id=candidate_id,
             stage=f"wfo-validate-{window.index}",
         )
+        try:
+            validation_metrics = ForwardMetrics(**validation_payload["metrics"])
+        except (KeyError, TypeError) as exc:
+            raise FoldExecutionError("forward validation metrics are malformed") from exc
+        if authenticated is not None and authenticated != validation_metrics:
+            raise FoldExecutionError(
+                "forward validation metrics differ from authenticated outcome"
+            )
     result = _build_authenticated_checkpoint_result(
         checkpoint_repo,
         campaign_id=campaign_id,
@@ -578,9 +602,9 @@ def _require_authenticated_outcome(
     *,
     candidate_id: int,
     stage: str,
-) -> None:
+) -> ForwardMetrics | None:
     if repository is None:
-        return
+        return None
     if not attempt_id:
         raise FoldExecutionError("walk-forward outcome lacks authenticated attempt identity")
     try:
@@ -593,6 +617,14 @@ def _require_authenticated_outcome(
         raise FoldExecutionError("walk-forward outcome is not an authenticated PASS") from exc
     if attempt.receipt_sha256 != receipt_sha256:
         raise FoldExecutionError("walk-forward receipt identity was substituted")
+    try:
+        outcome = json.loads(attempt.outcome_json or "")
+        return ForwardMetrics(
+            net_profit=float(outcome["net_profit"]),
+            total_trades=int(outcome["total_trades"]),
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise FoldExecutionError("walk-forward authenticated metrics are malformed") from exc
 
 
 def _claim_external_dispatch(
@@ -782,13 +814,21 @@ def _build_authenticated_checkpoint_result(
                 )
                 if not isinstance(attempt_id, str) or not isinstance(receipt_sha256, str):
                     raise FoldExecutionError("completed trial authentication is absent")
-                _require_authenticated_outcome(
+                authenticated = _require_authenticated_outcome(
                     attempt_repository,
                     attempt_id,
                     receipt_sha256,
                     candidate_id=candidate_id,
                     stage=f"wfo-train-{index}",
                 )
+                try:
+                    metrics = ForwardMetrics(**trial.payload["metrics"])
+                except (KeyError, TypeError) as exc:
+                    raise FoldExecutionError("completed trial metrics are malformed") from exc
+                if authenticated != metrics:
+                    raise FoldExecutionError(
+                        "completed trial metrics differ from authenticated outcome"
+                    )
         selected_parameters = selections[0].payload.get("parameters")
         selected_trials = [
             row for row in committed if row.payload.get("parameters") == selected_parameters
@@ -823,7 +863,7 @@ def _build_authenticated_checkpoint_result(
             )
             if not isinstance(attempt_id, str) or not isinstance(receipt_sha256, str):
                 raise FoldExecutionError("completed validation authentication is absent")
-            _require_authenticated_outcome(
+            authenticated = _require_authenticated_outcome(
                 attempt_repository,
                 attempt_id,
                 receipt_sha256,
@@ -836,6 +876,10 @@ def _build_authenticated_checkpoint_result(
             raise FoldExecutionError(
                 "completed true walk-forward validation is incomplete"
             ) from exc
+        if attempt_repository is not None and authenticated != metrics:
+            raise FoldExecutionError(
+                "completed validation metrics differ from authenticated outcome"
+            )
         result_folds.append(ForwardFoldEvidence(forward_window, selection, metrics))
     _validate_forward_plan(tuple(fold.window for fold in result_folds))
     return TrueWalkForwardResult(

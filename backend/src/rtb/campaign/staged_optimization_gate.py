@@ -23,7 +23,7 @@ from rtb.storage.db import transaction
 from rtb.storage.evidence import StagedOptimizationRepository
 from rtb.tester.receipt import TesterExecutionReceipt
 
-__all__ = ["evaluate_staged_optimization_gate"]
+__all__ = ["evaluate_staged_optimization_gate", "require_staged_decisive_authority"]
 
 
 def _json(value: object) -> str:
@@ -74,7 +74,21 @@ def _resolved(
         outcome = repository.outcome(attempts[-1].dispatch_id)
         if outcome is None or outcome[0] != "PASS" or outcome[2] is None:
             raise ValueError("complete Model4 shortlist evidence is unavailable")
-        resolved[ordinal] = (json.loads(outcome[1]), outcome[2])
+        if stage == "SCREENING_MODEL1_M1_OHLC":
+            payload = json.loads(outcome[1])
+        else:
+            identity = json.loads(attempts[-1].identity_json)
+            objective_name = identity.get("objective_name")
+            minimum_trades = identity.get("minimum_trades")
+            if not isinstance(objective_name, str) or not isinstance(
+                minimum_trades, int
+            ):
+                raise ValueError("staged ranking policy binding is malformed")
+            payload = repository.require_authenticated_ranking(
+                attempts[-1], objective_name=objective_name,
+                minimum_trades=minimum_trades,
+            )
+        resolved[ordinal] = (payload, outcome[2])
     return resolved
 
 
@@ -129,6 +143,24 @@ def _reconstruct(
     if fresh.canonical_json() != supplied.canonical_json():
         raise ValueError("supplied staged result differs from recomputed staged result")
     return document, decisive, ordinals.index(fresh.winner_ordinal)
+
+
+def require_staged_decisive_authority(
+    conn: sqlite3.Connection, candidate_id: int,
+) -> StagedOptimizationResult:
+    """Reauthenticate the committed decisive result before downstream evidence."""
+    row = conn.execute(
+        "SELECT result_json,result_sha256 FROM staged_decisive_results "
+        "WHERE candidate_id=?", (candidate_id,),
+    ).fetchone()
+    if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
+        raise ValueError("authenticated staged decisive result is unavailable")
+    try:
+        result = StagedOptimizationResult(**json.loads(row[0]))
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("staged decisive result is malformed") from exc
+    _reconstruct(conn, candidate_id, result)
+    return result
 
 
 def evaluate_staged_optimization_gate(

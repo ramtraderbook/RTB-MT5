@@ -9,6 +9,7 @@ import json
 import os
 import sqlite3
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Protocol
 
 from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
@@ -956,6 +957,12 @@ def _canonical_document(raw: str, label: str) -> str:
     return hashlib.sha256(raw.encode()).hexdigest()
 
 
+def _json_bytes(value: object) -> bytes:
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), allow_nan=False,
+    ).encode()
+
+
 @dataclass(frozen=True, slots=True)
 class StagedPlanRecord:
     candidate_id: int
@@ -985,8 +992,12 @@ class StagedOptimizationRepository:
         "SCREENING_MODEL1_M1_OHLC", "DECISIVE_MODEL4", "WFO_SELECTION_MODEL4"
     }
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(
+        self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
+    ) -> None:
         self._conn = conn
+        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
+        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
 
     def append_plan(
         self, candidate_id: int, plan_json: str, recorded_at_utc: str
@@ -1046,6 +1057,15 @@ class StagedOptimizationRepository:
         ).fetchall()
         return tuple(StagedDispatchRecord(*row) for row in rows)
 
+    def get_dispatch(self, dispatch_id: str) -> StagedDispatchRecord | None:
+        row = self._conn.execute(
+            "SELECT dispatch_id,candidate_id,plan_sha256,stage,point_ordinal,"
+            "attempt_ordinal,identity_json,identity_sha256,search_cost_charge,"
+            "dispatched_at_utc FROM staged_attempt_dispatches WHERE dispatch_id=?",
+            (dispatch_id,),
+        ).fetchone()
+        return StagedDispatchRecord(*row) if row is not None else None
+
     def claim(
         self, dispatch_id: str, claim_token: str, owner_json: str, claimed_at_utc: str
     ) -> None:
@@ -1064,6 +1084,78 @@ class StagedOptimizationRepository:
             "LEFT JOIN staged_attempt_outcomes o ON o.dispatch_id=c.dispatch_id "
             "WHERE c.dispatch_id=? AND o.dispatch_id IS NULL)", (dispatch_id,),
         ).fetchone()[0] == 1
+
+    def append_sealed(
+        self, dispatch_id: str, outcome_json: str, receipt_json: str,
+        recorded_at_utc: str,
+    ) -> None:
+        """Persist an authenticated response before the staged outcome projection."""
+        if self._authority is None:
+            raise ValueError("staged recovery authority is unavailable")
+        outcome_sha = _canonical_document(outcome_json, "sealed staged outcome")
+        receipt_sha = _canonical_document(receipt_json, "sealed staged receipt")
+        row = self._conn.execute(
+            "SELECT d.identity_json,c.claim_token,c.owner_json FROM staged_attempt_dispatches d "
+            "JOIN staged_attempt_claims c ON c.dispatch_id=d.dispatch_id "
+            "WHERE d.dispatch_id=?", (dispatch_id,),
+        ).fetchone()
+        if row is None or not self.claimed_uncommitted(dispatch_id):
+            raise ValueError("only a claimed-uncommitted dispatch can be sealed")
+        material = {
+            "claim_token": row[1], "dispatch_id": dispatch_id,
+            "dispatch_identity_json": row[0], "outcome_json": outcome_json,
+            "outcome_sha256": outcome_sha, "owner_json": row[2],
+            "receipt_json": receipt_json, "receipt_sha256": receipt_sha,
+        }
+        signature = self._authority.sign(_json_bytes(material))
+        payload_json = json.dumps(
+            {**material, "authority_sha256": signature},
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
+        existing = self.sealed_outcome(dispatch_id)
+        if existing is not None:
+            if existing != (outcome_json, receipt_json):
+                raise ValueError("staged sealed recovery is immutable")
+            return
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_attempt_recoveries VALUES (?,?,?,?,?,?,?)",
+                (dispatch_id, 1, "SEALED", payload_json,
+                 hashlib.sha256(payload_json.encode()).hexdigest(), None, recorded_at_utc),
+            )
+
+    def sealed_outcome(self, dispatch_id: str) -> tuple[str, str] | None:
+        row = self._conn.execute(
+            "SELECT r.payload_json,r.payload_sha256,d.identity_json,c.claim_token,c.owner_json "
+            "FROM staged_attempt_recoveries r JOIN staged_attempt_dispatches d "
+            "ON d.dispatch_id=r.dispatch_id JOIN staged_attempt_claims c "
+            "ON c.dispatch_id=r.dispatch_id WHERE r.dispatch_id=? AND r.kind='SEALED'",
+            (dispatch_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        if self._authority is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
+            raise ValueError("staged sealed recovery is not authentic")
+        try:
+            payload = json.loads(row[0])
+            signature = payload.pop("authority_sha256")
+            outcome_json, receipt_json = payload["outcome_json"], payload["receipt_json"]
+        except (KeyError, TypeError, json.JSONDecodeError) as exc:
+            raise ValueError("staged sealed recovery is malformed") from exc
+        if (
+            payload.get("dispatch_id") != dispatch_id
+            or payload.get("dispatch_identity_json") != row[2]
+            or payload.get("claim_token") != row[3]
+            or payload.get("owner_json") != row[4]
+            or payload.get("outcome_sha256")
+            != _canonical_document(outcome_json, "sealed staged outcome")
+            or payload.get("receipt_sha256")
+            != _canonical_document(receipt_json, "sealed staged receipt")
+            or not isinstance(signature, str)
+            or not self._authority.verify(_json_bytes(payload), signature)
+        ):
+            raise ValueError("staged sealed recovery is not authentic")
+        return outcome_json, receipt_json
 
     def commit_outcome(
         self, dispatch_id: str, status: str, outcome_json: str, recorded_at_utc: str,
@@ -1084,6 +1176,22 @@ class StagedOptimizationRepository:
                 (dispatch_id, status, outcome_json, outcome_sha, receipt_json,
                  receipt_sha, recorded_at_utc),
             )
+            dispatch = self.get_dispatch(dispatch_id)
+            if dispatch is None:
+                raise ValueError("staged dispatch is absent")
+            if status == "PASS" and dispatch.stage != "SCREENING_MODEL1_M1_OHLC":
+                identity = json.loads(dispatch.identity_json)
+                objective_name = identity.get("objective_name")
+                minimum_trades = identity.get("minimum_trades")
+                if not isinstance(objective_name, str) or not isinstance(
+                    minimum_trades, int
+                ):
+                    raise ValueError("staged ranking policy binding is malformed")
+                self.require_authenticated_ranking(
+                    dispatch,
+                    objective_name=objective_name,
+                    minimum_trades=minimum_trades,
+                )
 
     def outcome(self, dispatch_id: str) -> tuple[str, str, str | None] | None:
         row = self._conn.execute(
@@ -1101,36 +1209,97 @@ class StagedOptimizationRepository:
             raise ValueError("staged receipt digest is inconsistent")
         return status, outcome_json, receipt_json
 
+    def require_authenticated_ranking(
+        self, dispatch: StagedDispatchRecord, *, objective_name: str,
+        minimum_trades: int,
+    ) -> dict[str, object]:
+        """Bind a ranked staged value to its exact signed professional attempt."""
+        from rtb.tester.receipt import TesterExecutionReceipt
+
+        saved = self.outcome(dispatch.dispatch_id)
+        if saved is None or saved[0] != "PASS" or saved[2] is None:
+            raise ValueError("authenticated staged ranking evidence is unavailable")
+        try:
+            payload = json.loads(saved[1])
+            identity = json.loads(dispatch.identity_json)
+            attempt_id = payload["attempt_id"]
+            professional_stage = identity["professional_stage"]
+            receipt = TesterExecutionReceipt.from_json(saved[2])
+            attempt = ProfessionalAttemptRepository(self._conn).require_passing_attempt(
+                attempt_id=attempt_id, candidate_id=dispatch.candidate_id,
+                stage=professional_stage,
+            )
+            attempt_outcome = json.loads(attempt.outcome_json or "")
+            attempt_outcome.pop("_pass_authority", None)
+            metrics = {
+                "max_drawdown": attempt_outcome["max_drawdown"],
+                "net_profit": attempt_outcome["net_profit"],
+                "total_trades": attempt_outcome["total_trades"],
+            }
+            reservation = receipt.reservation_identity
+            if reservation is None:
+                raise ValueError("staged ranking reservation is absent")
+            expected_parameters = json.dumps(
+                identity["parameters"], sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("authenticated staged ranking binding is malformed") from exc
+        expected = {
+            "attempt_id": attempt_id,
+            "attempt_outcome_sha256": hashlib.sha256(
+                (attempt.outcome_json or "").encode()
+            ).hexdigest(),
+            "metrics": metrics,
+            "receipt_sha256": attempt.receipt_sha256,
+            "reservation_sha256": reservation.canonical_sha256(),
+        }
+        if any(payload.get(key) != value for key, value in expected.items()):
+            raise ValueError("staged ranking differs from authenticated attempt evidence")
+        if (
+            attempt.receipt_json != saved[2]
+            or receipt.canonical_sha256() != attempt.receipt_sha256
+            or reservation.requested_parameters_json != expected_parameters
+            or reservation.requested_window_from_utc != identity.get("window_from_utc")
+            or reservation.requested_window_to_utc != identity.get("window_to_utc")
+            or reservation.requested_profile_sha256 != identity.get("profile_sha256")
+        ):
+            raise ValueError("staged ranking reservation binding differs")
+        try:
+            net = float(metrics["net_profit"])
+            drawdown = float(metrics["max_drawdown"])
+            trades = int(metrics["total_trades"])
+            if objective_name == "net_profit_over_max_drawdown":
+                recomputed = (
+                    net / drawdown
+                    if trades >= minimum_trades and net > 0 and drawdown > 0
+                    else None
+                )
+            elif objective_name == "net_profit":
+                recomputed = net
+            else:
+                raise ValueError("unsupported staged ranking objective")
+            stored = payload.get("objective")
+            if recomputed is None:
+                valid = stored is None and payload.get("selectable") is False
+            else:
+                valid = (
+                    Decimal(str(stored)) == Decimal(str(recomputed))
+                    and payload.get("selectable") is True
+                )
+        except (InvalidOperation, TypeError, ValueError, ZeroDivisionError) as exc:
+            raise ValueError("staged ranking objective is invalid") from exc
+        if not valid:
+            raise ValueError("staged ranking objective differs from authenticated metrics")
+        return payload
+
     def abandon(
         self, dispatch_id: str, proof_json: str, recorded_at_utc: str
     ) -> StagedDispatchRecord:
-        _canonical_document(proof_json, "abandonment proof")
-        row = self._conn.execute(
-            "SELECT candidate_id,plan_sha256,stage,point_ordinal,attempt_ordinal,"
-            "identity_json FROM staged_attempt_dispatches WHERE dispatch_id=?",
-            (dispatch_id,),
-        ).fetchone()
-        if row is None or not self.claimed_uncommitted(dispatch_id):
-            raise ValueError("only a claimed-uncommitted dispatch can be abandoned")
-        if self._conn.execute(
-            "SELECT 1 FROM staged_attempt_recoveries WHERE dispatch_id=?", (dispatch_id,),
-        ).fetchone() is not None:
-            raise ValueError("staged recovery is append-only")
-        replacement_identity = json.loads(row[5])
-        replacement_identity["attempt_ordinal"] = row[4] + 1
-        with transaction(self._conn):
-            replacement = self.dispatch(
-                row[0], row[1], row[2], row[3], row[4] + 1,
-                json.dumps(replacement_identity, sort_keys=True, separators=(",", ":")),
-                recorded_at_utc,
-            )
-            self._conn.execute(
-                "INSERT INTO staged_attempt_recoveries VALUES (?,?,?,?,?,?,?)",
-                (dispatch_id, 1, "ABANDONED", proof_json,
-                 hashlib.sha256(proof_json.encode()).hexdigest(),
-                 replacement.dispatch_id, recorded_at_utc),
-            )
-        return replacement
+        del dispatch_id, proof_json, recorded_at_utc
+        raise ValueError(
+            "staged abandonment is unsupported; authenticated sealed recovery is required"
+        )
 
     def replacement_for(self, dispatch_id: str) -> str | None:
         row = self._conn.execute(

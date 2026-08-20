@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from rtb.campaign.staged_optimization_gate import require_staged_decisive_authority
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
@@ -150,9 +151,10 @@ def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[...,
         if not attempts.has_authority():
             raise ValueError("professional evidence authority is unavailable")
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
-        profile = ExecutionProfileRepository(conn).runtime_projection(
+        runtime_projection = ExecutionProfileRepository(conn).runtime_projection(
             projection.profile_id
-        ).runtime_profile
+        )
+        profile = runtime_projection.runtime_profile
         grid = generate_optimization_grid(parameters, config)
         by_parameters = {
             json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")): point
@@ -221,6 +223,10 @@ def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     attempt_id=attempt_id, candidate_id=candidate.id, stage="optimization"
                 ).outcome_json or "{}"
             )
+            saved_attempt = attempts.require_passing_attempt(
+                attempt_id=attempt_id, candidate_id=candidate.id, stage="optimization"
+            )
+            saved_outcome.pop("_pass_authority", None)
             point_result = OptimizationPointResult(
                 point.index, point.offsets, metrics.net_profit,
                 saved_outcome["max_drawdown"], metrics.total_trades,
@@ -229,15 +235,32 @@ def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[...,
             if score is None:
                 raise ValueError("decisive shortlist point is not selectable")
             return (
-                {"net_profit": metrics.net_profit, "objective": score,
-                 "selectable": True, "total_trades": metrics.total_trades},
+                {"attempt_id": attempt_id,
+                 "attempt_outcome_sha256": hashlib.sha256(
+                     (saved_attempt.outcome_json or "").encode()
+                 ).hexdigest(),
+                 "metrics": {
+                     "max_drawdown": saved_outcome["max_drawdown"],
+                     "net_profit": metrics.net_profit,
+                     "total_trades": metrics.total_trades,
+                 },
+                 "objective": score, "receipt_sha256": receipt.canonical_sha256(),
+                 "reservation_sha256": receipt.reservation_identity.canonical_sha256(),
+                 "selectable": True},
                 json.loads(receipt.canonical_json()),
             )
 
+        decisive_end = date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1)
         return run_staged_optimization(
             StagedOptimizationRepository(conn), candidate_id=candidate.id,
             points=tuple(dict(point.params) for point in grid), policy=policy,
             execute=execute, now_fn=now_fn,
+            minimum_trades_per_point=config.min_trades_per_point,
+            decisive_context={
+                "profile_sha256": runtime_projection.runtime_profile_sha256,
+                "window_from_utc": f"{campaign.train_start_utc[:10]}T00:00:00Z",
+                "window_to_utc": decisive_end.strftime("%Y-%m-%dT00:00:00Z"),
+            },
         )
     return produce
 
@@ -542,13 +565,13 @@ def _reservation(
 
 def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
+        require_staged_decisive_authority(conn, candidate.id)
         authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
-        profile = (
-            ExecutionProfileRepository(conn)
-            .runtime_projection(projection.profile_id)
-            .runtime_profile
+        runtime_projection = (
+            ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
         )
+        profile = runtime_projection.runtime_profile
         reservation = _reservation(
             conn,
             campaign,
@@ -759,6 +782,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
     """Own the single profile-bound final OOS execution before ingestion."""
 
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
+        require_staged_decisive_authority(conn, candidate.id)
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
         profile = (
             ExecutionProfileRepository(conn)
@@ -921,6 +945,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
         optimization_config: OptimizationConfig,
         now_fn,
     ):
+        require_staged_decisive_authority(conn, candidate.id)
         windows = build_forward_windows(
             campaign.train_start_utc[:10], campaign.oos_start_utc[:10], config
         )
@@ -950,11 +975,10 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             "staged_plan_sha256": staged_plan.plan_sha256,
         }
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
-        profile = (
-            ExecutionProfileRepository(conn)
-            .runtime_projection(projection.profile_id)
-            .runtime_profile
+        runtime_projection = ExecutionProfileRepository(conn).runtime_projection(
+            projection.profile_id
         )
+        profile = runtime_projection.runtime_profile
         ordinal_by_parameters = {
             json.dumps(point, sort_keys=True, separators=(",", ":")): index
             for index, point in enumerate(shortlist, start=1)
@@ -976,14 +1000,19 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 saved = staged.outcome(search.dispatch_id)
                 if saved is None:
                     raise ValueError("claimed-uncommitted WFO training requires recovery")
-                payload = json.loads(saved[1])
+                payload = staged.require_authenticated_ranking(
+                    search, objective_name="net_profit", minimum_trades=0,
+                )
                 receipt = TesterExecutionReceipt.from_json(saved[2] or "")
                 attempts.require_passing_attempt(
                     attempt_id=payload["attempt_id"], candidate_id=candidate.id,
                     stage=f"wfo-train-{window.index}",
                 )
                 return TrainingTrialOutcome(
-                    ForwardMetrics(**payload["metrics"]), receipt.canonical_sha256(),
+                    ForwardMetrics(
+                        payload["metrics"]["net_profit"],
+                        payload["metrics"]["total_trades"],
+                    ), receipt.canonical_sha256(),
                     payload["attempt_id"],
                 )
             search = staged.dispatch(
@@ -991,8 +1020,13 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 search_ordinal, 1,
                 json.dumps(
                     {"fold_index": window.index, "parameters": dict(point),
+                     "minimum_trades": 0, "objective_name": "net_profit",
+                     "professional_stage": f"wfo-train-{window.index}",
+                     "profile_sha256": runtime_projection.runtime_profile_sha256,
                      "promotion_sha256": promotion_row[2],
-                     "window_from": window.train_from, "window_to": window.train_to},
+                     "window_from": window.train_from, "window_to": window.train_to,
+                     "window_from_utc": f"{window.train_from}T00:00:00Z",
+                     "window_to_utc": f"{window.train_to}T00:00:00Z"},
                     sort_keys=True, separators=(",", ":"),
                 ), now_fn(),
             )
@@ -1024,11 +1058,28 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 professional_profile=profile,
                 now_fn=now_fn,
             )
+            saved_attempt = attempts.require_passing_attempt(
+                attempt_id=attempt_id, candidate_id=candidate.id,
+                stage=f"wfo-train-{window.index}",
+            )
+            attempt_outcome = json.loads(saved_attempt.outcome_json or "{}")
+            attempt_outcome.pop("_pass_authority", None)
             staged.commit_outcome(
                 search.dispatch_id, "PASS",
                 json.dumps(
-                    {"attempt_id": attempt_id, "dispatch_id": search.dispatch_id,
-                     "metrics": metrics.to_dict()},
+                    {"attempt_id": attempt_id,
+                     "attempt_outcome_sha256": hashlib.sha256(
+                         (saved_attempt.outcome_json or "").encode()
+                     ).hexdigest(),
+                     "dispatch_id": search.dispatch_id,
+                     "metrics": {
+                         "max_drawdown": attempt_outcome["max_drawdown"],
+                         **metrics.to_dict(),
+                     },
+                     "objective": metrics.net_profit,
+                     "receipt_sha256": receipt.canonical_sha256(),
+                     "reservation_sha256": receipt.reservation_identity.canonical_sha256(),
+                     "selectable": True},
                     sort_keys=True, separators=(",", ":"),
                 ),
                 now_fn(), receipt_json=receipt.canonical_json(),

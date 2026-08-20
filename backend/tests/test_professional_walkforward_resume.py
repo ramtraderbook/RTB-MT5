@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 
@@ -262,6 +263,62 @@ def test_partial_resume_authenticates_every_persisted_trial_before_validation() 
     assert conn.execute(
         "SELECT count(*) FROM true_walk_forward_results WHERE candidate_id=11"
     ).fetchone() == (0,)
+
+
+def test_partial_resume_refuses_self_consistent_trial_metric_substitution() -> None:
+    conn = _connection()
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    with pytest.raises(FoldExecutionError, match="crash"):
+        _run(
+            conn,
+            config=config,
+            train=lambda _window, parameters: TrainingTrialOutcome(
+                ForwardMetrics(float(parameters["period"]), 3),
+                ("a" if parameters["period"] == 10 else "b") * 64,
+                f"attempt-{parameters['period']}",
+            ),
+            validate=lambda *_: (_ for _ in ()).throw(FoldExecutionError("crash")),
+        )
+    row = conn.execute(
+        "SELECT candidate_id,kind,fold_index,ordinal,payload_json FROM "
+        "true_walk_forward_checkpoints WHERE kind='TRIAL' ORDER BY ordinal LIMIT 1"
+    ).fetchone()
+    payload = json.loads(row[4])
+    payload["metrics"] = {"net_profit": 999.0, "total_trades": 999}
+    substituted = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    conn.execute("DROP TRIGGER true_walk_forward_checkpoints_no_update")
+    conn.execute(
+        "UPDATE true_walk_forward_checkpoints SET payload_json=?,payload_sha256=? "
+        "WHERE candidate_id=? AND kind=? AND fold_index=? AND ordinal=?",
+        (substituted, hashlib.sha256(substituted.encode()).hexdigest(), *row[:4]),
+    )
+
+    class ExactAttempts:
+        def require_passing_attempt(self, *, attempt_id, **_kwargs):
+            period = int(attempt_id.rsplit("-", 1)[1])
+            return SimpleNamespace(
+                receipt_sha256=("a" if period == 10 else "b") * 64,
+                outcome_json=json.dumps(
+                    {"net_profit": float(period), "total_trades": 3},
+                    sort_keys=True, separators=(",", ":"),
+                ),
+            )
+
+    windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+    with pytest.raises(FoldExecutionError, match="metrics differ"):
+        run_resumable_true_walk_forward(
+            conn,
+            campaign_id=1,
+            candidate_id=11,
+            config=config,
+            windows=windows,
+            trial_plan_fn=lambda _window: ({"period": 10}, {"period": 20}),
+            train_trial_fn=lambda *_: pytest.fail("trial redispatched"),
+            select_fn=lambda *_: pytest.fail("selection replayed"),
+            evaluate_fn=lambda *_: pytest.fail("validation dispatched"),
+            now_fn=lambda: "2026-08-18T00:00:02Z",
+            attempt_repository=ExactAttempts(),  # type: ignore[arg-type]
+        )
 
 
 def test_frozen_selection_cannot_mutate_on_resume() -> None:

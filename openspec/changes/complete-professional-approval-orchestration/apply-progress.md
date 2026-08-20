@@ -762,3 +762,34 @@ not an inferred live result. `git diff --check` exits 0 (line-ending notices
 only). The backend full suite includes migration, rollback, structural
 permissions, and no-order gates. Generated `frontend/test-results` content was
 removed, and final host cleanup remains zero session processes/clones/rules.
+
+## Judgment Day R1 bounded fix — authenticated ranking and sealed recovery
+
+The authorized R1 fix is limited to the two severe clusters agreed by both
+judges. Decisive staged and WFO ranking values now resolve the exact signed
+professional attempt, receipt and reservation; parameters, profile and window
+must match the immutable dispatch, and the objective is recomputed from the
+authenticated report metrics. The same reconstruction runs during commit,
+gate/dossier/freeze, and before WFO, causality or final OOS can dispatch.
+Persisted WFO trial and validation metrics are re-derived from their signed
+attempt outcomes on partial and completed replay.
+
+Claimed staged callbacks now write an HMAC-authenticated `SEALED` response bound
+to the exact dispatch, claim, owner, identity, outcome and receipt before the
+projection commit. A response-before-outcome crash resumes from that seal with
+zero callback/MT5 replay. Arbitrary abandonment proof is refused and cannot mint
+a replacement dispatch; a self-consistently rewritten seal is rejected before
+any callback.
+
+RED: `pytest backend/tests/test_staged_optimization_resume.py -q` originally
+reported `3 failed, 6 passed`, covering arbitrary abandonment, missing sealed
+response recovery and decisive metric/receipt substitution. GREEN focused:
+`pytest backend/tests/test_staged_optimization_resume.py
+backend/tests/test_professional_walkforward_resume.py
+backend/tests/test_professional_producers.py
+backend/tests/test_optimization_promotion.py backend/tests/test_approval_gate.py
+backend/tests/test_api_projections.py -q` -> `83 passed, 1 warning in 6.67s`.
+Full backend: `6067 passed, 10 deselected, 1629 warnings in 312.10s`.
+Full Ruff passed; configured Pyright reported zero errors/warnings; compileall
+and `git diff --check` exited zero (line-ending notices only). No MT5 process,
+Git operation, review, push, or excluded single-judge issue was touched.
