@@ -10,6 +10,10 @@ from pathlib import Path
 from rtb.operator_jobs.mutex import database_identity
 from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
 from rtb.storage.db import connect
+from rtb.storage.evidence import (
+    PROFESSIONAL_EVIDENCE_KEY_ENV,
+    load_professional_evidence_authority,
+)
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 from rtb.telemetry import (
     DEFAULT_TELEMETRY_SINK,
@@ -181,6 +185,19 @@ def start_accepting_jobs(db_path: Path) -> None:
 def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
     """Launch asynchronously after validating the exact composition-root grammar."""
     _validate(arguments)
+    if (
+        arguments[2] == "rtb.orchestrator"
+        and os.environ.get(PROFESSIONAL_EVIDENCE_KEY_ENV) is not None
+    ):
+        load_professional_evidence_authority(required=True)
+        child_environment = dict(os.environ)
+    else:
+        authority_name = PROFESSIONAL_EVIDENCE_KEY_ENV.casefold()
+        child_environment = {
+            name: value
+            for name, value in os.environ.items()
+            if name.casefold() != authority_name
+        }
     key = _key(db_path, job_id)
     with _REGISTRY_CHANGED:
         if key[0] in _CLOSING_DATABASES:
@@ -200,7 +217,9 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
             job = repository.get(job_id)
             if job.owner_kind != "windows-job" or not job.owner_name:
                 raise RuntimeError("queued operator job has no Windows ownership identity")
-            owned = OwnedProcessLauncher().start(job.owner_name, arguments)
+            owned = OwnedProcessLauncher().start(
+                job.owner_name, arguments, environment=child_environment
+            )
             metadata = owned.metadata
             repository.mark_running(
                 job_id,

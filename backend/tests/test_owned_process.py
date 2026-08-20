@@ -42,6 +42,7 @@ class Adapter:
         self.terminate_effect = terminate_effect
         self.open_failure = open_failure
         self.events: list[str] = []
+        self.environment = None
         self.waiting = threading.Event()
 
     def create_job(self, _name):
@@ -55,7 +56,8 @@ class Adapter:
     def associate_completion_port(self, _job, _port, _key):
         self.events.append("associate")
 
-    def create_suspended(self, _argv):
+    def create_suspended(self, _argv, *, environment=None):
+        self.environment = environment
         self.events.append("create-suspended")
         return "process", "thread", 1, io.BytesIO(b"out"), io.BytesIO(b"err")
 
@@ -468,7 +470,10 @@ def test_close_is_idempotent_and_closes_observation_and_completion_handles() -> 
 
 def test_launcher_associates_completion_port_before_assign_and_resume() -> None:
     adapter = Adapter()
-    owned = OwnedProcessLauncher(adapter).start("Global\\owner", (sys.executable, "-V"))
+    environment = {"RTB_TEST_SENTINEL": "preserved"}
+    owned = OwnedProcessLauncher(adapter).start(
+        "Global\\owner", (sys.executable, "-V"), environment=environment
+    )
 
     assert adapter.events == [
         "create-job",
@@ -477,6 +482,7 @@ def test_launcher_associates_completion_port_before_assign_and_resume() -> None:
         "create-suspended",
         "assign",
     ]
+    assert adapter.environment == environment
     owned.resume()
     assert adapter.events[-1] == "resume"
 
@@ -711,7 +717,8 @@ def test_inheritable_pipe_creation_window_is_serialized_between_launches(
     allow_first_to_leave = threading.Event()
     state_lock = threading.Lock()
 
-    def fake_create(_self, argv):
+    def fake_create(_self, argv, *, environment=None):
+        del environment
         nonlocal active, maximum
         with state_lock:
             active += 1

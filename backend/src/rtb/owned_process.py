@@ -17,6 +17,7 @@ import secrets
 import subprocess
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -200,7 +201,9 @@ class Win32Adapter(Protocol):
     def create_job(self, name: str) -> Any: ...
     def create_completion_port(self) -> Any: ...
     def associate_completion_port(self, job: Any, port: Any, key: int) -> None: ...
-    def create_suspended(self, argv: tuple[str, ...]) -> tuple[Any, Any, int, Any, Any]: ...
+    def create_suspended(
+        self, argv: tuple[str, ...], *, environment: Mapping[str, str] | None = None,
+    ) -> tuple[Any, Any, int, Any, Any]: ...
     def assign(self, job: Any, process: Any) -> None: ...
     def resume(self, thread: Any) -> None: ...
     def next_job_message(self, port: Any, key: int, timeout: float) -> JobMessage | None: ...
@@ -295,11 +298,15 @@ class _PyWin32Adapter:
             error = ctypes.get_last_error()
             raise OSError(error, "SetInformationJobObject completion-port association failed")
 
-    def create_suspended(self, argv: tuple[str, ...]) -> tuple[Any, Any, int, Any, Any]:
+    def create_suspended(
+        self, argv: tuple[str, ...], *, environment: Mapping[str, str] | None = None,
+    ) -> tuple[Any, Any, int, Any, Any]:
         with _CREATE_PROCESS_LOCK:
-            return self._create_suspended_locked(argv)
+            return self._create_suspended_locked(argv, environment=environment)
 
-    def _create_suspended_locked(self, argv: tuple[str, ...]) -> tuple[Any, Any, int, Any, Any]:
+    def _create_suspended_locked(
+        self, argv: tuple[str, ...], *, environment: Mapping[str, str] | None = None,
+    ) -> tuple[Any, Any, int, Any, Any]:
         import _winapi
 
         security = self.types.SECURITY_ATTRIBUTES()
@@ -325,7 +332,7 @@ class _PyWin32Adapter:
                 None,
                 True,
                 flags,
-                None,
+                None if environment is None else dict(environment),
                 None,
                 startup,
             )
@@ -801,7 +808,13 @@ class OwnedProcessLauncher:
     def __init__(self, adapter: Win32Adapter | None = None) -> None:
         self.adapter = adapter or _PyWin32Adapter()
 
-    def start(self, owner_name: str, argv: tuple[str, ...]) -> OwnedProcess:
+    def start(
+        self,
+        owner_name: str,
+        argv: tuple[str, ...],
+        *,
+        environment: Mapping[str, str] | None = None,
+    ) -> OwnedProcess:
         job = self.adapter.create_job(owner_name)
         completion_port = process = thread = stdout_file = stderr_file = None
         assigned = False
@@ -810,7 +823,9 @@ class OwnedProcessLauncher:
         try:
             completion_port = self.adapter.create_completion_port()
             self.adapter.associate_completion_port(job, completion_port, completion_key)
-            process, thread, pid, stdout_file, stderr_file = self.adapter.create_suspended(argv)
+            process, thread, pid, stdout_file, stderr_file = self.adapter.create_suspended(
+                argv, environment=environment
+            )
             self.adapter.assign(job, process)
             assigned = True
             metadata = OwnedProcessMetadata(
@@ -853,9 +868,10 @@ class OwnedProcessLauncher:
         journal_path: str | Path,
         report_path: str | Path,
         journal_mode: str = "append",
+        environment: Mapping[str, str] | None = None,
     ) -> tuple[OwnedProcess, SpawnOriginIdentity]:
         """Start one owned tree and snapshot only facts known at that spawn."""
-        process = self.start(owner_name, argv)
+        process = self.start(owner_name, argv, environment=environment)
         try:
             origin = snapshot_spawn_origin(
                 owner_name=owner_name,

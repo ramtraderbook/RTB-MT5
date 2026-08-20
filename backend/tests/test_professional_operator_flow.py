@@ -31,6 +31,11 @@ from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.storage.schema import apply_migrations
 
 
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
 def test_campaign_schema_derives_required_limits_defaults_and_hides_seed() -> None:
     schema = campaign_creation_schema()
     by_path = {item["path"]: item for item in schema["fields"]}
@@ -123,7 +128,8 @@ class FakeAdapter:
     def associate_completion_port(self, _job, _port, _key):
         self.events.append("associate-port")
 
-    def create_suspended(self, _argv):
+    def create_suspended(self, _argv, *, environment=None):
+        self.environment = environment
         self.events.append("create-suspended")
         return "process", "thread", 42, io.BytesIO(b"stdout"), io.BytesIO(b"stderr")
 
@@ -415,9 +421,16 @@ def test_supervisor_persists_handle_outcome(
         arguments=arguments,
     )
     owned = FakeOwned(exit_code)
+    captured_environment: dict[str, str] = {}
+
+    class Launcher:
+        def start(self, _name, _argv, *, environment=None):
+            captured_environment.update(environment or {})
+            return owned
+
     monkeypatch.setattr(
         "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
-        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+        Launcher,
     )
     monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
 
@@ -430,6 +443,45 @@ def test_supervisor_persists_handle_outcome(
         "complete output",
     )
     assert owned.closed
+    if arguments[2] == "rtb.orchestrator":
+        assert captured_environment["RTB_PROFESSIONAL_EVIDENCE_KEY"] == "ab" * 32
+    else:
+        assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in captured_environment
+    conn.close()
+
+
+def test_legacy_drive_without_authority_launches_with_sanitized_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "legacy-jobs.db"
+    conn = db.connect(path)
+    arguments = _drive_arguments(tmp_path)
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="drive",
+        candidate_public_id="legacy-candidate",
+        campaign_public_id="legacy-campaign",
+        terminal_id="term-a",
+        arguments=arguments,
+    )
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    monkeypatch.setenv("RTB_OPERATOR_ENV_SENTINEL", "preserved")
+    owned = FakeOwned(0)
+    captured_environment: dict[str, str] = {}
+
+    class Launcher:
+        def start(self, _name, _argv, *, environment=None):
+            captured_environment.update(environment or {})
+            return owned
+
+    monkeypatch.setattr("rtb.operator_jobs.supervisor.OwnedProcessLauncher", Launcher)
+    monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
+
+    launch_job(path, job.id, arguments)
+
+    assert repository.get(job.id).state == "succeeded"
+    assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in captured_environment
+    assert captured_environment["RTB_OPERATOR_ENV_SENTINEL"] == "preserved"
     conn.close()
 
 
@@ -451,7 +503,9 @@ def test_supervisor_preserves_natural_outcome_when_shutdown_was_only_requested(
     owned.termination_requested = True
     monkeypatch.setattr(
         "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
-        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+        lambda: type(
+            "Launcher", (), {"start": lambda _self, _name, _argv, **_kwargs: owned}
+        )(),
     )
     monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
 
@@ -496,7 +550,9 @@ def test_supervisor_marks_applied_or_indeterminate_tree_termination_lost(
     )
     monkeypatch.setattr(
         "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
-        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+        lambda: type(
+            "Launcher", (), {"start": lambda _self, _name, _argv, **_kwargs: owned}
+        )(),
     )
     monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
 
@@ -567,7 +623,9 @@ def test_supervisor_maps_exception_cleanup_from_tree_evidence(
     owned = CleanupOwned()
     monkeypatch.setattr(
         "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
-        lambda: type("Launcher", (), {"start": lambda _self, _name, _argv: owned})(),
+        lambda: type(
+            "Launcher", (), {"start": lambda _self, _name, _argv, **_kwargs: owned}
+        )(),
     )
     monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
 
@@ -701,7 +759,7 @@ def test_shutdown_blocks_admission_and_waits_for_pending_owner_registration(
     owned = PausedOwned()
 
     class PausedLauncher:
-        def start(self, _name, _arguments):
+        def start(self, _name, _arguments, **_kwargs):
             create_entered.set()
             assert allow_create.wait(5)
             return owned

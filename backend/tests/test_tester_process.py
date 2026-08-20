@@ -239,9 +239,14 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
             calls.append("communicate")
             return 0, "", ""
 
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
+    monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
+
     class Launcher:
-        def start(self, _owner, argv):
+        def start(self, _owner, argv, *, environment=None):
             assert argv == (executable, "/portable")
+            assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in environment
+            assert environment["RTB_TESTER_ENV_SENTINEL"] == "preserved"
             calls.append("start")
             return Owned()
 
@@ -327,8 +332,15 @@ def test_owned_runner_waits_for_required_journal_replacement_before_sealing(
         def close(self):
             journal.write_bytes(b"RTB_ATTEST|START\nRTB_ATTEST|END\n")
 
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
+    monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
+
     class Launcher:
-        def start_attested(self, *_args, **_kwargs): return Owned(), origin
+        def start_attested(self, *_args, **kwargs):
+            environment = kwargs["environment"]
+            assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in environment
+            assert environment["RTB_TESTER_ENV_SENTINEL"] == "preserved"
+            return Owned(), origin
 
     monkeypatch.setattr(
         "rtb.owned_process.owned_artifact_composite_sha256",

@@ -375,6 +375,7 @@ class OwnedProcessRunner:
             journal_path=self.journal_path,
             report_path=report_path,
             journal_mode=self.journal_mode,
+            environment=_sanitized_child_environment(),
         )
         try:
             owned.resume()
@@ -1706,7 +1707,9 @@ def _read_owned_market_data(
             f"foreign PID {foreign.pid} already uses the owned market-data terminal"
         )
     owner = f"Global\\rtb-{owner_prefix}-{uuid.uuid4().hex}"
-    owned = OwnedProcessLauncher().start(owner, (executable, "/portable"))
+    owned = OwnedProcessLauncher().start(
+        owner, (executable, "/portable"), environment=_sanitized_child_environment()
+    )
     stop = threading.Event()
     errors: list[Exception] = []
     completed = False

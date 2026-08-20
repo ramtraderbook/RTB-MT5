@@ -17,7 +17,11 @@ from rtb.process_inventory import ProcessInfo, list_terminal_processes, same_exe
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
 from rtb.storage.db import transaction
-from rtb.tester.process import main_window_exists, request_main_window_close
+from rtb.tester.process import (
+    _sanitized_child_environment,
+    main_window_exists,
+    request_main_window_close,
+)
 from rtb.tester.profile import TesterExecutionProfile
 
 _DECLARED = frozenset(("symbol base_symbol model deposit tester_agent commission_per_lot "
@@ -122,7 +126,9 @@ def capture_profile(
         observe = observer or _observe_terminal
         argv = (terminal.path, "/portable")
         try:
-            owned = launcher.start(owner_name, argv)
+            owned = launcher.start(
+                owner_name, argv, environment=_sanitized_child_environment()
+            )
             owned.resume()
             monitor_stop = threading.Event()
             monitor_errors: list[Exception] = []

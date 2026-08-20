@@ -59,8 +59,10 @@ class Owned:
 class Launcher:
     def __init__(self, owned: Owned | None = None, error: Exception | None = None):
         self.owned, self.error, self.started = owned or Owned(), error, False
-    def start(self, *_):
+        self.environment = None
+    def start(self, *_, environment=None):
         self.started = True
+        self.environment = environment
         if self.error:
             raise self.error
         return self.owned
@@ -179,6 +181,19 @@ def test_probe_terminates_the_directly_owned_terminal_after_observation() -> Non
     owned = Owned()
     _capture(db.connect(":memory:"), Launcher(owned))
     assert owned.communicate_kwargs == {"tree_timeout": 10.0}
+
+
+def test_profile_probe_strips_professional_authority_from_owned_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setenv("RTB_PROFILE_ENV_SENTINEL", "preserved")
+    launcher = Launcher()
+
+    _capture(db.connect(":memory:"), launcher)
+
+    assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in launcher.environment
+    assert launcher.environment["RTB_PROFILE_ENV_SENTINEL"] == "preserved"
 def test_child_crash_blocks_capture() -> None:
     with pytest.raises(CaptureBlocked, match="child exited 1"):
         _capture(db.connect(":memory:"), Launcher(Owned(exit_code=1)))
