@@ -25,9 +25,40 @@ index are available at <http://127.0.0.1:8010/> and
 <http://127.0.0.1:8010/reports/index.html>. `scripts/dev.py` is the preferred
 development launcher because it replaces only processes whose command line is
 anchored to this checkout; it never kills an unrelated process merely because
-it owns one of the ports. Normal startup requires no model, provider, API key,
-or application-side LLM composition. Strategy instructions belong in any
-terminal/TUI LLM client that supports MCP.
+it owns one of the ports. Normal startup requires no model, provider, external
+API key, or application-side LLM composition. A professional candidate drive
+does require the local evidence authority described below. Strategy instructions
+belong in any terminal/TUI LLM client that supports MCP.
+
+## Professional evidence authority
+
+Before starting the API or running `python -m rtb.orchestrator` for a
+profile-bound campaign, inject `RTB_PROFESSIONAL_EVIDENCE_KEY` into that parent
+process. The value must use lowercase hexadecimal (`0-9a-f`) and contain at
+least 256 bits (64 hex characters). Prefer the protected secret manager's cryptographically secure
+generator: create 32 random bytes encoded as 64 lowercase hexadecimal characters and keep
+the value inside that manager. If the manager cannot generate hexadecimal
+secrets, generate the value once with the locked Python environment and save the
+output immediately:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Immediately store the output in a protected password/secret manager, keep a
+separately protected backup, and inject it through that manager's process or
+service integration. Do not commit it, write it to `.env`, put it in command
+arguments, or persist it as a Windows User/Machine environment variable; those
+registry-backed scopes are not encrypted secret storage. Restart RTB processes
+after injection so the API can pass the same authority explicitly to an
+orchestrator job. RTB removes it at every MT5/tester child-process boundary.
+
+Treat the value as persistent authority, not a routinely rotated password.
+Changing or losing it makes existing professional evidence unverifiable. Until
+evidence records carry key versions and RTB supports a keyring, restore the same
+backed-up key with its database rather than rotating it. A suspected compromise
+requires preserving the old database and key offline and treating prior evidence
+as untrusted; substituting a new key does not re-authorize old records.
 
 ## Operator path
 

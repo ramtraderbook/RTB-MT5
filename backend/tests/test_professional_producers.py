@@ -55,6 +55,11 @@ from tests import test_orchestrator_driver as driver
 from tests.test_professional_evidence import _profile
 
 
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
 def test_professional_journal_date_uses_host_local_calendar_day() -> None:
     local_evening = datetime(
         2026, 8, 19, 17, 1, tzinfo=timezone(-timedelta(hours=7))

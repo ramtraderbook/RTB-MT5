@@ -64,6 +64,11 @@ _EXECUTION_PROFILE = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
 def _campaign_body(
     campaign_id: str, *, execution_profile_id: int = 1
 ) -> dict[str, object]:
@@ -286,6 +291,29 @@ def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
     launch.assert_not_called()
 
 
+def test_profile_bound_drive_refuses_missing_authority_before_job_mutation_or_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert response.status_code == 503
+    assert "RTB_PROFESSIONAL_EVIDENCE_KEY" in response.json()["detail"]
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
 def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -316,7 +344,7 @@ def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
             launch_finished.set()
 
     class PausedLauncher:
-        def start(self, _name: str, _arguments: tuple[str, ...]) -> PausedOwned:
+        def start(self, _name: str, _arguments: tuple[str, ...], **_kwargs) -> PausedOwned:
             launch_entered.set()
             assert allow_owner_creation.wait(5)
             return PausedOwned()

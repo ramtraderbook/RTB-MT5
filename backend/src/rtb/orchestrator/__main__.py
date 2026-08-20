@@ -145,7 +145,8 @@ threshold), so the two can never silently drift apart.
 argv -> logging(stderr) -> argparse -> `--db` preflight (read-only,
 never creates/migrates) -> `--registry` load (read-only) ->
 `guard.approve()` (resolves `--terminal-id`; refuses an unknown id or a
-non-`research` mode) -- FIRST SIDE-EFFECT BOUNDARY -- `db.connect()`
+non-`research` mode) -> profile-bound professional-authority preflight
+(read-only SQLite connection) -- FIRST SIDE-EFFECT BOUNDARY -- `db.connect()`
 (idempotent migrations) -> candidate resolve (read-only) -> campaign
 resolve (read-only) -> design resolve (read-only; requires `status ==
 GENERATED` and a non-empty `code_sha256`) -> entry-state pre-check
@@ -295,6 +296,10 @@ from rtb.storage.errors import (
     SchemaDowngradeError,
     StorageError,
     StrategyDesignStateError,
+)
+from rtb.storage.evidence import (
+    ProfessionalEvidenceAuthorityConfigurationError,
+    load_professional_evidence_authority,
 )
 from rtb.storage.repositories import Strategy
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
@@ -561,6 +566,36 @@ def _preflight_db_path(path: Path) -> None:
             "reports schema version 0, so it was not created by this project -- refusing to "
             "drive. Point --db at a different path."
         )
+
+
+def _preflight_professional_evidence_authority(path: Path, candidate_id: str) -> None:
+    """Reject a profile-bound candidate before the migration-capable connection."""
+    uri = f"{path.resolve().as_uri()}?mode=ro"
+    conn: sqlite3.Connection | None = None
+    try:
+        conn = sqlite3.connect(uri, uri=True)
+        bound = conn.execute(
+            "SELECT 1 FROM candidates AS candidate "
+            "JOIN campaign_execution_profiles AS binding "
+            "ON binding.campaign_id=candidate.campaign_id "
+            "WHERE candidate.candidate_id=? LIMIT 1",
+            (candidate_id,),
+        ).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such table" in str(exc).lower():
+            return
+        raise _Refusal(
+            f"--db {str(path)!r} could not be inspected for professional authority "
+            f"({exc}) -- refusing to drive."
+        ) from exc
+    finally:
+        if conn is not None:
+            conn.close()
+    if bound is not None:
+        try:
+            load_professional_evidence_authority(required=True)
+        except ProfessionalEvidenceAuthorityConfigurationError as exc:
+            raise _Refusal(str(exc)) from exc
 
 
 def _load_registry(path: str) -> TerminalRegistry:
@@ -947,6 +982,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
         _preflight_db_path(db_path)
         registry = _load_registry(args.registry)
         approved = _approve(registry, args.terminal_id)
+        _preflight_professional_evidence_authority(db_path, candidate_id)
         conn = _connect_db(db_path)
         try:
             candidate = _resolve_candidate(conn, candidate_id)

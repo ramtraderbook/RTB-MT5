@@ -682,6 +682,7 @@ _PREFLIGHT_STEPS = (
     "_preflight_db_path",
     "_load_registry",
     "_approve",
+    "_preflight_professional_evidence_authority",
     "_connect_db",
     "_resolve_candidate",
     "_resolve_campaign",
@@ -779,8 +780,14 @@ class TestDriveFullRefusalOrdering:
 
         document, exit_code = orchestrator_main._drive(argv)
 
-        assert call_order == ["_preflight_db_path", "_load_registry", "_approve", "_connect_db",
-                              "_resolve_candidate"]
+        assert call_order == [
+            "_preflight_db_path",
+            "_load_registry",
+            "_approve",
+            "_preflight_professional_evidence_authority",
+            "_connect_db",
+            "_resolve_candidate",
+        ]
         assert document["kind"] == "REFUSED"
         assert document["campaign_id"] is None
         assert exit_code == 5
@@ -819,6 +826,50 @@ class TestDriveFullRefusalOrdering:
         assert connect_calls == []
         assert document["kind"] == "REFUSED"
         assert "darwinex_demo" in document["failure"]
+        assert exit_code == 5
+
+    def test_profile_bound_missing_authority_refuses_before_mutating_db_connect(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_missing_authority"
+        )
+        conn = db.connect(rtb_db_path)
+        conn.execute(
+            "INSERT INTO tester_execution_profiles "
+            "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+            "VALUES (2,4,'{}',?,'now')",
+            ("a" * 64,),
+        )
+        profile_id = conn.execute("SELECT id FROM tester_execution_profiles").fetchone()[0]
+        conn.execute(
+            "INSERT INTO campaign_execution_profiles "
+            "(campaign_id,profile_id,recorded_at_utc) VALUES (?,?,?)",
+            (campaign.id, profile_id, "now"),
+        )
+        conn.close()
+        monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        connect_calls: list[Path] = []
+
+        def _mutating_connect_must_not_run(path: Path):
+            connect_calls.append(path)
+            raise AssertionError("migration-capable _connect_db must not run")
+
+        monkeypatch.setattr(orchestrator_main, "_connect_db", _mutating_connect_must_not_run)
+
+        document, exit_code = orchestrator_main._drive(
+            _argv(
+                candidate_id=candidate.candidate_id,
+                db_path=rtb_db_path,
+                config_path=_write_config_file(tmp_path),
+                workspace_root=workspace_root,
+            )
+        )
+
+        assert connect_calls == []
+        assert document["kind"] == "REFUSED"
+        assert "RTB_PROFESSIONAL_EVIDENCE_KEY" in document["failure"]
         assert exit_code == 5
 
     def test_unsupported_entry_state_refuses_no_strategies_row_no_dispatch(

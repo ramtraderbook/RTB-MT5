@@ -21,6 +21,14 @@ from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizati
 from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
 
 
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority():
+    authority_patch = pytest.MonkeyPatch()
+    authority_patch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    yield
+    authority_patch.undo()
+
+
 def _policy() -> PromotionPolicyV1:
     return PromotionPolicyV1(
         quantum="0.01", normalization_bounds={"p": ("0", "2")},

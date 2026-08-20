@@ -4,7 +4,6 @@ import dataclasses
 import hashlib
 import json
 import math
-import os
 import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -42,7 +41,11 @@ from rtb.tester.receipt import (
 )
 from rtb.tester.tickdata import TickDatasetSnapshot
 
-os.environ["RTB_PROFESSIONAL_EVIDENCE_KEY"] = "ab" * 32
+
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep authority state local to each test instead of mutating it at import."""
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
 
 def _profile() -> ExecutionProfile:

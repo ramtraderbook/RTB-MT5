@@ -13,6 +13,11 @@ from rtb.storage.schema import apply_migrations
 from tests.test_professional_evidence import _DEFAULT_RESERVATION
 
 
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
 def _database(path: str):
     conn = connect(path)
     apply_migrations(conn)

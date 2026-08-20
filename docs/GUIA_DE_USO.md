@@ -128,6 +128,40 @@ ya exista. `uv sync` crea o actualiza `.venv` desde `uv.lock`; no mezcle este
 entorno con una instalación editable manual, porque perdería la reproducibilidad
 de dependencias que utiliza CI.
 
+### Configurar la autoridad de evidencia profesional
+
+Antes de iniciar la API o ejecutar el orquestador para una campaña con perfil
+profesional, el proceso padre debe recibir `RTB_PROFESSIONAL_EVIDENCE_KEY`. El
+valor debe usar hexadecimal en minúsculas (`0-9a-f`) y contener como mínimo 256
+bits (64 caracteres).
+Utilice preferentemente el generador criptográfico del gestor de secretos: cree
+32 bytes aleatorios codificados como 64 caracteres hexadecimales en minúsculas y mantenga el
+valor dentro del gestor. Si el gestor no permite generar valores hexadecimales,
+genérelo una sola vez con el entorno Python bloqueado y guarde la salida de
+inmediato:
+
+```powershell
+.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+```
+
+Guarde inmediatamente el resultado en un gestor de contraseñas o secretos y
+mantenga una copia de respaldo protegida por separado. Utilice la integración
+del gestor para inyectarlo como variable del proceso que inicia `scripts/dev.py`
+o `rtb.orchestrator`. No lo guarde en el repositorio, `.env`, argumentos de
+comando ni en los scopes User/Machine de Windows: estos últimos quedan en el
+registro y no son almacenamiento cifrado de secretos. Reinicie todos los
+procesos de RTB después de inyectarlo. Los jobs del operador reciben la autoridad
+de forma explícita y RTB la elimina antes de iniciar cualquier proceso MT5 o
+tester.
+
+La autoridad debe respaldarse junto con cada copia de la base de datos y debe
+probarse su restauración sobre una copia aislada. No la rote de forma rutinaria:
+cambiarla o perderla impide verificar la evidencia histórica. Hasta que los
+registros incluyan una versión de clave y RTB admita un keyring, restaure la
+misma clave respaldada. Ante una posible exposición, conserve la base y la clave
+anteriores fuera de línea y trate esa evidencia como no confiable; una clave
+nueva no vuelve a autorizar registros antiguos.
+
 ### Iniciar backend y frontend
 
 ```powershell

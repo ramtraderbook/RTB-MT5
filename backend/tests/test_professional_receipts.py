@@ -50,6 +50,11 @@ from tests.test_professional_evidence import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
 def _identity(**changes: object) -> ReservationIdentity:
     return dataclasses.replace(_DEFAULT_RESERVATION, **changes)
 

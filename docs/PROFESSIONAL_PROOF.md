@@ -26,6 +26,32 @@ profitable strategy is required.
 | Drift becomes inconclusive | profile, generation, attempt, causal, WFO, OOS, and summary validators | original append-only evidence remains unchanged | canonical identity/digest comparison at each dependent boundary | one-axis drift cases stop before OOS or project `INCONCLUSIVE` with zero redispatch | Production validation; tampering is test-only. |
 | Same-candidate gate chain | standard driver state dispatch | compilation, smoke, in-sample, optimization, OOS, walk-forward, sensitivity, Monte Carlo, package freeze | every real gate and the final approved-package binding | the candidate identity minted by MCP is read from its response and asserted at every downstream projection | Production gates; deterministic tester fixtures replace only terminal executions in default CI. |
 
+## Evidence authority lifecycle
+
+`RTB_PROFESSIONAL_EVIDENCE_KEY` is a persistent local signing authority, not an
+external API credential. A profile-bound CLI or API drive validates its canonical
+lowercase hexadecimal (`0-9a-f`) form and minimum 256-bit size before staging files, allocating an
+identity, creating an operator job, reserving an attempt, or spawning a process.
+The API passes a captured environment explicitly to the Python orchestrator job;
+all direct and Job-Object-owned MT5/tester boundaries remove the authority while
+preserving unrelated runtime variables.
+
+Generate 32 random bytes with the protected secret manager's cryptographically
+secure generator and retain their 64-character lowercase hexadecimal encoding inside the
+vault. Use the locked Python `secrets.token_hex(32)` command documented in the
+operator guide only when the manager cannot generate hexadecimal values, then
+store its output immediately. Keep the primary and backup in protected vaults
+and inject the authority only into the parent RTB process. Repository files,
+`.env`, command arguments, and Windows User/Machine environment scopes are not
+approved secret-at-rest storage. Backup and restore exercises must keep the
+database and its original authority paired.
+
+Current evidence has no key identifier. Therefore routine rotation is forbidden:
+replacement makes historical signatures unverifiable. A future rotation design
+must version evidence and retain a verification keyring. Until then, suspected
+compromise requires quarantining the previous database/key pair and treating its
+evidence as untrusted; a replacement key applies only to newly produced evidence.
+
 ## Current proof evidence
 
 - Controlled non-edge: candidate `20260804-cand-whole-path` crossed the nine

@@ -22,6 +22,10 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
+from rtb.storage.evidence import (
+    ProfessionalEvidenceAuthorityConfigurationError,
+    load_professional_evidence_authority,
+)
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 
 router = APIRouter()
@@ -126,14 +130,19 @@ def drive_candidate(
         raise HTTPException(status_code=422, detail=f"invalid profile: {error}") from error
     if record is None or not profile_matches(loaded, record):
         raise HTTPException(status_code=422, detail="profile does not match immutable campaign pin")
-    if (
+    profile_bound = (
         ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None
-        and loaded.true_walk_forward is None
-    ):
+    )
+    if profile_bound and loaded.true_walk_forward is None:
         raise HTTPException(
             status_code=422,
             detail="profile-bound campaign requires true_walk_forward configuration",
         )
+    if profile_bound:
+        try:
+            load_professional_evidence_authority(required=True)
+        except ProfessionalEvidenceAuthorityConfigurationError as error:
+            raise HTTPException(status_code=503, detail=str(error)) from error
     spec = json.loads(campaign.spec_json)
     symbol = str(spec.get("symbol") or "")
     period = str(spec.get("timeframe") or spec.get("period") or "")
