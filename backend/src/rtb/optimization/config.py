@@ -20,8 +20,12 @@ N individually-deterministic backtests).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import math
+from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 
 from rtb.optimization.errors import OptimizationError
 
@@ -30,6 +34,7 @@ __all__ = [
     "MAX_GRID_POINTS",
     "OptimizationAxis",
     "OptimizationConfig",
+    "PromotionPolicyV1",
 ]
 
 MAX_GRID_POINTS = 2000
@@ -235,8 +240,117 @@ class OptimizationConfig:
     axes: tuple[OptimizationAxis, ...]
     max_grid_points: int = DEFAULT_GRID_POINTS
     min_trades_per_point: int = 10
+    promotion_shortlist_k: int = 3
+    promotion_minimum_k: int = 1
+    promotion_quantum: str = "0.000001"
+    promotion_plateau_radius: str = "1"
+    promotion_plateau_epsilon: str = "0"
+    promotion_minimum_neighbours: int = 0
     # NO seed field -- no randomness exists anywhere in optimization
     # orchestration (design decision "Determinism").
 
     def __post_init__(self) -> None:
         _validate_config(self)
+        _policy_decimal(self.promotion_quantum, "promotion_quantum", positive=True)
+        _policy_decimal(
+            self.promotion_plateau_radius, "promotion_plateau_radius", positive=True
+        )
+        _policy_decimal(
+            self.promotion_plateau_epsilon, "promotion_plateau_epsilon", positive=False
+        )
+        if (
+            isinstance(self.promotion_shortlist_k, bool)
+            or not isinstance(self.promotion_shortlist_k, int)
+            or self.promotion_shortlist_k < 1
+            or isinstance(self.promotion_minimum_k, bool)
+            or not isinstance(self.promotion_minimum_k, int)
+            or not 1 <= self.promotion_minimum_k <= self.promotion_shortlist_k
+            or isinstance(self.promotion_minimum_neighbours, bool)
+            or not isinstance(self.promotion_minimum_neighbours, int)
+            or self.promotion_minimum_neighbours < 0
+        ):
+            raise OptimizationError("promotion K/minimum/neighbour configuration is invalid")
+
+
+def _policy_decimal(raw: str, label: str, *, positive: bool | None) -> Decimal:
+    try:
+        value = Decimal(raw)
+    except (InvalidOperation, TypeError) as exc:
+        raise ValueError(f"{label} must be a finite decimal") from exc
+    finite = value.is_finite()
+    invalid_sign = finite and (
+        (positive is True and value <= 0) or (positive is False and value < 0)
+    )
+    if not finite or invalid_sign:
+        qualifier = "positive" if positive else "non-negative"
+        raise ValueError(f"{label} must be a finite {qualifier} decimal")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class PromotionPolicyV1:
+    quantum: str
+    normalization_bounds: Mapping[str, tuple[str, str]]
+    plateau_radius: str
+    plateau_epsilon: str
+    minimum_neighbours: int
+    shortlist_k: int
+    minimum_k: int
+    objective_name: str
+    plateau_version: str = "plateau-v1"
+    diversity_version: str = "normalized-farthest-v1"
+    tie_order: tuple[str, ...] = ("worst", "median", "objective", "parameters")
+
+    def __post_init__(self) -> None:
+        _policy_decimal(self.quantum, "quantum", positive=True)
+        _policy_decimal(self.plateau_radius, "plateau_radius", positive=True)
+        _policy_decimal(self.plateau_epsilon, "plateau_epsilon", positive=False)
+        if not self.normalization_bounds:
+            raise ValueError("normalization_bounds must be non-empty")
+        for name, bounds in self.normalization_bounds.items():
+            if not name or len(bounds) != 2:
+                raise ValueError("normalization bounds are malformed")
+            low = _policy_decimal(bounds[0], f"{name} lower bound", positive=None)
+            high = _policy_decimal(bounds[1], f"{name} upper bound", positive=None)
+            if high <= low:
+                raise ValueError(f"{name} normalization bounds must increase")
+        if (
+            isinstance(self.minimum_neighbours, bool)
+            or self.minimum_neighbours < 0
+            or isinstance(self.shortlist_k, bool)
+            or self.shortlist_k < 1
+            or isinstance(self.minimum_k, bool)
+            or not 1 <= self.minimum_k <= self.shortlist_k
+        ):
+            raise ValueError("promotion neighbour/K/minimum_k values are invalid")
+        if (
+            not self.objective_name
+            or not self.plateau_version
+            or not self.diversity_version
+            or self.tie_order != (
+            "worst", "median", "objective", "parameters"
+            )
+        ):
+            raise ValueError("promotion objective/tie order is unsupported")
+
+    def canonical_json(self) -> str:
+        payload = {
+            "diversity_version": self.diversity_version,
+            "minimum_k": self.minimum_k,
+            "minimum_neighbours": self.minimum_neighbours,
+            "normalization_bounds": {
+                name: list(self.normalization_bounds[name])
+                for name in sorted(self.normalization_bounds)
+            },
+            "objective_name": self.objective_name,
+            "plateau_epsilon": self.plateau_epsilon,
+            "plateau_radius": self.plateau_radius,
+            "plateau_version": self.plateau_version,
+            "quantum": self.quantum,
+            "shortlist_k": self.shortlist_k,
+            "tie_order": list(self.tie_order),
+        }
+        return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def canonical_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode()).hexdigest()

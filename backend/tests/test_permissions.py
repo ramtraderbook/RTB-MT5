@@ -118,6 +118,9 @@ _MT5_IMPORT_ALLOWED_DIRS = (_REPO_RTB_SRC / "mt5client",)
 _MT5_IMPORT_ALLOWED_FILES = (
     _REPO_RTB_SRC / "api" / "deps.py",
     _REPO_RTB_SRC / "mcp" / "__main__.py",
+    # Sole ownership-contained raw market-data choke point.  The dynamic
+    # import is immediately confined behind the read-only connection wrapper.
+    _REPO_RTB_SRC / "tester" / "process.py",
     _REPO_RTB_SRC / "tester" / "profile_probe.py",
 )
 

@@ -244,6 +244,13 @@ class TestMigration017Additivity:
             "final_oos_owners",
             "final_oos_recoveries",
             "final_oos_bindings",
+    "staged_optimization_plans",
+    "staged_attempt_dispatches",
+    "staged_attempt_claims",
+    "staged_attempt_outcomes",
+    "staged_attempt_recoveries",
+    "staged_promotions",
+    "staged_decisive_results",
         }
 
     def test_strategy_designs_column_set_gains_fingerprint(

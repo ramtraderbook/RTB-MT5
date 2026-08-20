@@ -3497,6 +3497,30 @@ BEGIN SELECT RAISE(ABORT,'final OOS binding is append-only'); END;
 CREATE TRIGGER final_oos_bindings_no_delete BEFORE DELETE ON final_oos_bindings
 BEGIN SELECT RAISE(ABORT,'final OOS binding is append-only'); END;
 """  # noqa: E501
+
+_MIGRATION_043_STAGED_OPTIMIZATION_AUTHORITY = """
+CREATE TABLE staged_optimization_plans (candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id), plan_json TEXT NOT NULL, plan_sha256 TEXT UNIQUE NOT NULL CHECK(length(plan_sha256)=64), recorded_at_utc TEXT NOT NULL) STRICT;
+CREATE TRIGGER staged_plans_profile_bound BEFORE INSERT ON staged_optimization_plans WHEN NOT EXISTS(SELECT 1 FROM candidates c JOIN campaign_execution_profiles p ON p.campaign_id=c.campaign_id WHERE c.id=NEW.candidate_id) BEGIN SELECT RAISE(ABORT,'staged optimization requires a profile-bound candidate'); END;
+CREATE TRIGGER staged_plans_no_reinsert BEFORE INSERT ON staged_optimization_plans WHEN EXISTS(SELECT 1 FROM staged_optimization_plans WHERE (NEW.candidate_id>0 AND candidate_id=NEW.candidate_id) OR plan_sha256=NEW.plan_sha256) BEGIN SELECT RAISE(ABORT,'staged optimization plan is append-only'); END;
+
+CREATE TABLE staged_attempt_dispatches (dispatch_id TEXT PRIMARY KEY CHECK(length(dispatch_id)=64), candidate_id INTEGER NOT NULL REFERENCES candidates(id), plan_sha256 TEXT NOT NULL REFERENCES staged_optimization_plans(plan_sha256), stage TEXT NOT NULL CHECK(stage IN ('SCREENING_MODEL1_M1_OHLC','DECISIVE_MODEL4','WFO_SELECTION_MODEL4')), point_ordinal INTEGER NOT NULL CHECK(point_ordinal>=0), attempt_ordinal INTEGER NOT NULL CHECK(attempt_ordinal>0), identity_json TEXT NOT NULL, identity_sha256 TEXT UNIQUE NOT NULL CHECK(length(identity_sha256)=64), search_cost_charge INTEGER NOT NULL CHECK(search_cost_charge=1), dispatched_at_utc TEXT NOT NULL, UNIQUE(candidate_id,stage,point_ordinal,attempt_ordinal)) STRICT;
+CREATE TABLE staged_attempt_claims (dispatch_id TEXT PRIMARY KEY REFERENCES staged_attempt_dispatches(dispatch_id), claim_token TEXT UNIQUE NOT NULL CHECK(length(claim_token)=64), owner_json TEXT NOT NULL, claimed_at_utc TEXT NOT NULL) STRICT;
+CREATE TABLE staged_attempt_outcomes (dispatch_id TEXT PRIMARY KEY REFERENCES staged_attempt_dispatches(dispatch_id), status TEXT NOT NULL CHECK(status IN ('PASS','FAIL','INCONCLUSIVE')), outcome_json TEXT NOT NULL, outcome_sha256 TEXT UNIQUE NOT NULL CHECK(length(outcome_sha256)=64), receipt_json TEXT, receipt_sha256 TEXT UNIQUE CHECK(receipt_sha256 IS NULL OR length(receipt_sha256)=64), recorded_at_utc TEXT NOT NULL, CHECK((status='PASS')=(receipt_json IS NOT NULL AND receipt_sha256 IS NOT NULL))) STRICT;
+CREATE TRIGGER staged_outcomes_require_claim BEFORE INSERT ON staged_attempt_outcomes WHEN NOT EXISTS(SELECT 1 FROM staged_attempt_claims WHERE dispatch_id=NEW.dispatch_id) BEGIN SELECT RAISE(ABORT,'staged outcome requires a durable claim'); END;
+CREATE TRIGGER staged_outcomes_no_reinsert BEFORE INSERT ON staged_attempt_outcomes WHEN EXISTS(SELECT 1 FROM staged_attempt_outcomes WHERE dispatch_id=NEW.dispatch_id OR outcome_sha256=NEW.outcome_sha256 OR (NEW.receipt_sha256 IS NOT NULL AND receipt_sha256=NEW.receipt_sha256) OR (NEW.rowid>0 AND rowid=NEW.rowid)) BEGIN SELECT RAISE(ABORT,'staged outcome is append-only'); END;
+CREATE TABLE staged_attempt_recoveries (dispatch_id TEXT NOT NULL REFERENCES staged_attempt_dispatches(dispatch_id), ordinal INTEGER NOT NULL CHECK(ordinal>0), kind TEXT NOT NULL CHECK(kind IN ('SEALED','ABANDONED')), payload_json TEXT NOT NULL, payload_sha256 TEXT UNIQUE NOT NULL CHECK(length(payload_sha256)=64), replacement_dispatch_id TEXT UNIQUE REFERENCES staged_attempt_dispatches(dispatch_id), recorded_at_utc TEXT NOT NULL, PRIMARY KEY(dispatch_id,ordinal), CONSTRAINT staged_recovery_replacement CHECK((kind='SEALED' AND replacement_dispatch_id IS NULL) OR (kind='ABANDONED' AND replacement_dispatch_id IS NOT NULL AND replacement_dispatch_id<>dispatch_id))) STRICT;
+
+CREATE TABLE staged_promotions (candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id), plan_sha256 TEXT UNIQUE NOT NULL REFERENCES staged_optimization_plans(plan_sha256), screening_root_sha256 TEXT UNIQUE NOT NULL CHECK(length(screening_root_sha256)=64), policy_json TEXT NOT NULL, shortlist_json TEXT NOT NULL, promotion_sha256 TEXT UNIQUE NOT NULL CHECK(length(promotion_sha256)=64), recorded_at_utc TEXT NOT NULL) STRICT;
+CREATE TABLE staged_decisive_results (candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id), promotion_sha256 TEXT UNIQUE NOT NULL REFERENCES staged_promotions(promotion_sha256), decisive_root_sha256 TEXT UNIQUE NOT NULL CHECK(length(decisive_root_sha256)=64), result_json TEXT NOT NULL, result_sha256 TEXT UNIQUE NOT NULL CHECK(length(result_sha256)=64), recorded_at_utc TEXT NOT NULL) STRICT;
+
+CREATE TRIGGER staged_plans_no_update BEFORE UPDATE ON staged_optimization_plans BEGIN SELECT RAISE(ABORT,'staged plans are append-only'); END; CREATE TRIGGER staged_plans_no_delete BEFORE DELETE ON staged_optimization_plans BEGIN SELECT RAISE(ABORT,'staged plans are append-only'); END;
+CREATE TRIGGER staged_dispatches_no_update BEFORE UPDATE ON staged_attempt_dispatches BEGIN SELECT RAISE(ABORT,'staged dispatches are append-only'); END; CREATE TRIGGER staged_dispatches_no_delete BEFORE DELETE ON staged_attempt_dispatches BEGIN SELECT RAISE(ABORT,'staged dispatches are append-only'); END;
+CREATE TRIGGER staged_claims_no_update BEFORE UPDATE ON staged_attempt_claims BEGIN SELECT RAISE(ABORT,'staged claims are append-only'); END; CREATE TRIGGER staged_claims_no_delete BEFORE DELETE ON staged_attempt_claims BEGIN SELECT RAISE(ABORT,'staged claims are append-only'); END;
+CREATE TRIGGER staged_outcomes_no_update BEFORE UPDATE ON staged_attempt_outcomes BEGIN SELECT RAISE(ABORT,'staged outcomes are append-only'); END; CREATE TRIGGER staged_outcomes_no_delete BEFORE DELETE ON staged_attempt_outcomes BEGIN SELECT RAISE(ABORT,'staged outcomes are append-only'); END;
+CREATE TRIGGER staged_recoveries_no_update BEFORE UPDATE ON staged_attempt_recoveries BEGIN SELECT RAISE(ABORT,'staged recoveries are append-only'); END; CREATE TRIGGER staged_recoveries_no_delete BEFORE DELETE ON staged_attempt_recoveries BEGIN SELECT RAISE(ABORT,'staged recoveries are append-only'); END;
+CREATE TRIGGER staged_promotions_no_update BEFORE UPDATE ON staged_promotions BEGIN SELECT RAISE(ABORT,'staged promotions are append-only'); END; CREATE TRIGGER staged_promotions_no_delete BEFORE DELETE ON staged_promotions BEGIN SELECT RAISE(ABORT,'staged promotions are append-only'); END;
+CREATE TRIGGER staged_decisive_no_update BEFORE UPDATE ON staged_decisive_results BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END; CREATE TRIGGER staged_decisive_no_delete BEFORE DELETE ON staged_decisive_results BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END;
+"""  # noqa: E501
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3540,6 +3564,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (40, _MIGRATION_040_TRUE_WALK_FORWARD_CHECKPOINTS),
     (41, _MIGRATION_041_GENERATION_ATTEMPT_AUTHORITY),
     (42, _MIGRATION_042_FINAL_OOS_AUTHORITY),
+    (43, _MIGRATION_043_STAGED_OPTIMIZATION_AUTHORITY),
 )
 
 

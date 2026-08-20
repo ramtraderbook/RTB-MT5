@@ -19,6 +19,7 @@ __all__ = [
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
     "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
     "ProfessionalApprovalEvidenceRecord", "ProfessionalApprovalEvidenceRepository",
+    "StagedDispatchRecord", "StagedOptimizationRepository", "StagedPlanRecord",
     "TesterReceiptRecord", "TesterReceiptRepository",
 ]
 
@@ -942,3 +943,394 @@ class OptimizationTrialRepository:
     def _row(row: tuple[object, ...]) -> OptimizationTrialRecord:
         row_id, *values = row
         return OptimizationTrialRecord(*values, id=row_id)
+
+
+def _canonical_document(raw: str, label: str) -> str:
+    try:
+        value = json.loads(raw)
+        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError(f"{label} must be finite canonical JSON") from exc
+    if raw != canonical:
+        raise ValueError(f"{label} must use canonical JSON bytes")
+    return hashlib.sha256(raw.encode()).hexdigest()
+
+
+@dataclass(frozen=True, slots=True)
+class StagedPlanRecord:
+    candidate_id: int
+    plan_json: str
+    plan_sha256: str
+    recorded_at_utc: str
+
+
+@dataclass(frozen=True, slots=True)
+class StagedDispatchRecord:
+    dispatch_id: str
+    candidate_id: int
+    plan_sha256: str
+    stage: str
+    point_ordinal: int
+    attempt_ordinal: int
+    identity_json: str
+    identity_sha256: str
+    search_cost_charge: int
+    dispatched_at_utc: str
+
+
+class StagedOptimizationRepository:
+    """Typed append-only authority for one staged professional search."""
+
+    _STAGES = {
+        "SCREENING_MODEL1_M1_OHLC", "DECISIVE_MODEL4", "WFO_SELECTION_MODEL4"
+    }
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def append_plan(
+        self, candidate_id: int, plan_json: str, recorded_at_utc: str
+    ) -> StagedPlanRecord:
+        digest = _canonical_document(plan_json, "staged plan")
+        existing = self.get_plan(candidate_id)
+        if existing is not None:
+            if (existing.plan_json, existing.plan_sha256) != (plan_json, digest):
+                raise ValueError("staged plan authority is immutable")
+            return existing
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_optimization_plans "
+                "(candidate_id,plan_json,plan_sha256,recorded_at_utc) VALUES (?,?,?,?)",
+                (candidate_id, plan_json, digest, recorded_at_utc),
+            )
+        return StagedPlanRecord(candidate_id, plan_json, digest, recorded_at_utc)
+
+    def get_plan(self, candidate_id: int) -> StagedPlanRecord | None:
+        row = self._conn.execute(
+            "SELECT candidate_id,plan_json,plan_sha256,recorded_at_utc "
+            "FROM staged_optimization_plans WHERE candidate_id=?", (candidate_id,),
+        ).fetchone()
+        return StagedPlanRecord(*row) if row is not None else None
+
+    def dispatch(
+        self, candidate_id: int, plan_sha256: str, stage: str, point_ordinal: int,
+        attempt_ordinal: int, identity_json: str, dispatched_at_utc: str,
+    ) -> StagedDispatchRecord:
+        if stage not in self._STAGES or point_ordinal < 0 or attempt_ordinal < 1:
+            raise ValueError("invalid staged dispatch coordinates")
+        identity_sha256 = _canonical_document(identity_json, "dispatch identity")
+        basis = json.dumps(
+            {"attempt_ordinal": attempt_ordinal, "candidate_id": candidate_id,
+             "identity_sha256": identity_sha256, "plan_sha256": plan_sha256,
+             "point_ordinal": point_ordinal, "stage": stage},
+            sort_keys=True, separators=(",", ":"),
+        )
+        dispatch_id = hashlib.sha256(basis.encode()).hexdigest()
+        record = StagedDispatchRecord(
+            dispatch_id, candidate_id, plan_sha256, stage, point_ordinal,
+            attempt_ordinal, identity_json, identity_sha256, 1, dispatched_at_utc,
+        )
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_attempt_dispatches VALUES (?,?,?,?,?,?,?,?,?,?)",
+                dataclasses.astuple(record),
+            )
+        return record
+
+    def list_dispatches(self, candidate_id: int) -> tuple[StagedDispatchRecord, ...]:
+        rows = self._conn.execute(
+            "SELECT dispatch_id,candidate_id,plan_sha256,stage,point_ordinal,attempt_ordinal,"
+            "identity_json,identity_sha256,search_cost_charge,dispatched_at_utc "
+            "FROM staged_attempt_dispatches WHERE candidate_id=? "
+            "ORDER BY stage,point_ordinal,attempt_ordinal", (candidate_id,),
+        ).fetchall()
+        return tuple(StagedDispatchRecord(*row) for row in rows)
+
+    def claim(
+        self, dispatch_id: str, claim_token: str, owner_json: str, claimed_at_utc: str
+    ) -> None:
+        if len(claim_token) != 64:
+            raise ValueError("claim token must be a SHA-256 identity")
+        _canonical_document(owner_json, "claim owner")
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_attempt_claims VALUES (?,?,?,?)",
+                (dispatch_id, claim_token, owner_json, claimed_at_utc),
+            )
+
+    def claimed_uncommitted(self, dispatch_id: str) -> bool:
+        return self._conn.execute(
+            "SELECT EXISTS(SELECT 1 FROM staged_attempt_claims c "
+            "LEFT JOIN staged_attempt_outcomes o ON o.dispatch_id=c.dispatch_id "
+            "WHERE c.dispatch_id=? AND o.dispatch_id IS NULL)", (dispatch_id,),
+        ).fetchone()[0] == 1
+
+    def commit_outcome(
+        self, dispatch_id: str, status: str, outcome_json: str, recorded_at_utc: str,
+        *, receipt_json: str | None = None,
+    ) -> None:
+        if status not in {"PASS", "FAIL", "INCONCLUSIVE"}:
+            raise ValueError("invalid staged outcome status")
+        outcome_sha = _canonical_document(outcome_json, "staged outcome")
+        receipt_sha = (
+            _canonical_document(receipt_json, "staged receipt")
+            if receipt_json is not None else None
+        )
+        if (status == "PASS") != (receipt_json is not None):
+            raise ValueError("PASS staged outcomes require a receipt")
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_attempt_outcomes VALUES (?,?,?,?,?,?,?)",
+                (dispatch_id, status, outcome_json, outcome_sha, receipt_json,
+                 receipt_sha, recorded_at_utc),
+            )
+
+    def outcome(self, dispatch_id: str) -> tuple[str, str, str | None] | None:
+        row = self._conn.execute(
+            "SELECT status,outcome_json,outcome_sha256,receipt_json,receipt_sha256 "
+            "FROM staged_attempt_outcomes WHERE dispatch_id=?", (dispatch_id,),
+        ).fetchone()
+        if row is None:
+            return None
+        status, outcome_json, outcome_sha, receipt_json, receipt_sha = row
+        if _canonical_document(outcome_json, "staged outcome") != outcome_sha:
+            raise ValueError("staged outcome digest is inconsistent")
+        if receipt_json is not None and (
+            _canonical_document(receipt_json, "staged receipt") != receipt_sha
+        ):
+            raise ValueError("staged receipt digest is inconsistent")
+        return status, outcome_json, receipt_json
+
+    def abandon(
+        self, dispatch_id: str, proof_json: str, recorded_at_utc: str
+    ) -> StagedDispatchRecord:
+        _canonical_document(proof_json, "abandonment proof")
+        row = self._conn.execute(
+            "SELECT candidate_id,plan_sha256,stage,point_ordinal,attempt_ordinal,"
+            "identity_json FROM staged_attempt_dispatches WHERE dispatch_id=?",
+            (dispatch_id,),
+        ).fetchone()
+        if row is None or not self.claimed_uncommitted(dispatch_id):
+            raise ValueError("only a claimed-uncommitted dispatch can be abandoned")
+        if self._conn.execute(
+            "SELECT 1 FROM staged_attempt_recoveries WHERE dispatch_id=?", (dispatch_id,),
+        ).fetchone() is not None:
+            raise ValueError("staged recovery is append-only")
+        replacement_identity = json.loads(row[5])
+        replacement_identity["attempt_ordinal"] = row[4] + 1
+        with transaction(self._conn):
+            replacement = self.dispatch(
+                row[0], row[1], row[2], row[3], row[4] + 1,
+                json.dumps(replacement_identity, sort_keys=True, separators=(",", ":")),
+                recorded_at_utc,
+            )
+            self._conn.execute(
+                "INSERT INTO staged_attempt_recoveries VALUES (?,?,?,?,?,?,?)",
+                (dispatch_id, 1, "ABANDONED", proof_json,
+                 hashlib.sha256(proof_json.encode()).hexdigest(),
+                 replacement.dispatch_id, recorded_at_utc),
+            )
+        return replacement
+
+    def replacement_for(self, dispatch_id: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT replacement_dispatch_id FROM staged_attempt_recoveries "
+            "WHERE dispatch_id=? AND kind='ABANDONED'", (dispatch_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    def append_promotion(
+        self, candidate_id: int, plan_sha256: str, screening_root_sha256: str,
+        policy_json: str, shortlist_json: str, promotion_sha256: str,
+        recorded_at_utc: str,
+    ) -> None:
+        _canonical_document(policy_json, "promotion policy")
+        _canonical_document(shortlist_json, "promotion shortlist")
+        existing = self._conn.execute(
+            "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
+            "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
+            (candidate_id,),
+        ).fetchone()
+        values = (plan_sha256, screening_root_sha256, policy_json, shortlist_json,
+                  promotion_sha256)
+        if existing is not None:
+            if tuple(existing) != values:
+                raise ValueError("staged promotion authority is immutable")
+            return
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_promotions VALUES (?,?,?,?,?,?,?)",
+                (candidate_id, *values, recorded_at_utc),
+            )
+
+    def lineage_snapshot(self, candidate_id: int) -> dict[str, object] | None:
+        """Revalidate and project complete categorized v2 search evidence."""
+        from rtb.campaign.staged_optimization_gate import _reconstruct
+        from rtb.optimization.models import StagedOptimizationResult
+        from rtb.tester.exploratory import (
+            ExploratoryExecutionReceipt,
+            ExploratoryReservation,
+        )
+        from rtb.tester.receipt import TesterExecutionReceipt
+
+        plan = self.get_plan(candidate_id)
+        if plan is None:
+            return None
+        complete = _canonical_document(plan.plan_json, "staged plan") == plan.plan_sha256
+        promotion = self._conn.execute(
+            "SELECT screening_root_sha256,policy_json,shortlist_json,promotion_sha256 "
+            "FROM staged_promotions WHERE candidate_id=?", (candidate_id,),
+        ).fetchone()
+        decisive = self._conn.execute(
+            "SELECT promotion_sha256,decisive_root_sha256,result_json,result_sha256 "
+            "FROM staged_decisive_results WHERE candidate_id=?", (candidate_id,),
+        ).fetchone()
+        roots: dict[str, str | None] = {
+            "staged_plan_sha256": plan.plan_sha256,
+            "screening_root_sha256": promotion[0] if promotion else None,
+            "promotion_sha256": promotion[3] if promotion else None,
+            "decisive_root_sha256": decisive[1] if decisive else None,
+        }
+        policy: object = None
+        shortlist: object = None
+        try:
+            if promotion is None or decisive is None:
+                raise ValueError("staged terminal roots are absent")
+            _canonical_document(promotion[1], "promotion policy")
+            _canonical_document(promotion[2], "promotion shortlist")
+            if _canonical_document(decisive[2], "decisive result") != decisive[3]:
+                raise ValueError("decisive result digest differs")
+            decisive_payload = json.loads(decisive[2])
+            if (
+                decisive[0] != promotion[3]
+                or decisive_payload.get("promotion_sha256") != promotion[3]
+                or decisive_payload.get("decisive_root_sha256") != decisive[1]
+            ):
+                raise ValueError("staged terminal roots contradict")
+            supplied = StagedOptimizationResult(**decisive_payload)
+            _reconstruct(self._conn, candidate_id, supplied)
+            policy, shortlist = json.loads(promotion[1]), json.loads(promotion[2])
+        except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
+            complete = False
+
+        categories = {
+            "SCREENING_MODEL1_M1_OHLC": "screening_model1_m1_ohlc",
+            "DECISIVE_MODEL4": "decisive_model4",
+            "WFO_SELECTION_MODEL4": "wfo_selection_model4",
+        }
+        attempts: list[dict[str, object]] = []
+        counts = {category: 0 for category in categories.values()}
+        root_material: dict[str, list[dict[str, object]]] = {
+            category: [] for category in categories.values()
+        }
+        for dispatch in self.list_dispatches(candidate_id):
+            claim = self._conn.execute(
+                "SELECT claim_token FROM staged_attempt_claims WHERE dispatch_id=?",
+                (dispatch.dispatch_id,),
+            ).fetchone()
+            outcome = self.outcome(dispatch.dispatch_id)
+            replacement = self.replacement_for(dispatch.dispatch_id)
+            category = categories.get(dispatch.stage)
+            status = outcome[0] if outcome else "ABANDONED" if replacement else "CLAIMED"
+            if category is None or claim is None or (
+                outcome is None and replacement is None
+            ):
+                complete = False
+            if category is None:
+                continue
+            outcome_sha256: str | None = None
+            receipt_sha256: str | None = None
+            if outcome is not None:
+                try:
+                    payload = json.loads(outcome[1])
+                    if payload.get("dispatch_id") != dispatch.dispatch_id:
+                        raise ValueError("staged outcome dispatch binding differs")
+                    outcome_sha256 = hashlib.sha256(outcome[1].encode()).hexdigest()
+                    if outcome[2] is None:
+                        raise ValueError("staged PASS receipt is absent")
+                    receipt_sha256 = hashlib.sha256(outcome[2].encode()).hexdigest()
+                    if dispatch.stage == "SCREENING_MODEL1_M1_OHLC":
+                        raw_receipt = json.loads(outcome[2])
+                        receipt = ExploratoryExecutionReceipt(
+                            **{
+                                **raw_receipt,
+                                "reservation": ExploratoryReservation(
+                                    **raw_receipt["reservation"]
+                                ),
+                            }
+                        )
+                        receipt.require_non_decisive()
+                        if receipt.reservation.dispatch_id != dispatch.dispatch_id:
+                            raise ValueError("screening receipt dispatch binding differs")
+                    else:
+                        receipt = TesterExecutionReceipt.from_json(outcome[2])
+                        receipt.require_decisive()
+                        attempt_row = self._conn.execute(
+                            "SELECT attempt_id,stage FROM professional_stage_attempts "
+                            "WHERE candidate_id=? AND receipt_sha256=?",
+                            (candidate_id, receipt.canonical_sha256()),
+                        ).fetchone()
+                        if attempt_row is None:
+                            raise ValueError("staged receipt has no authenticated attempt")
+                        ProfessionalAttemptRepository(self._conn).require_passing_attempt(
+                            attempt_id=attempt_row[0], candidate_id=candidate_id,
+                            stage=attempt_row[1],
+                        )
+                        if dispatch.stage == "WFO_SELECTION_MODEL4" and (
+                            payload.get("attempt_id") != attempt_row[0]
+                        ):
+                            raise ValueError("WFO search outcome attempt binding differs")
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+                    complete = False
+            counts[category] += dispatch.search_cost_charge
+            evidence = {
+                "attempt_ordinal": dispatch.attempt_ordinal,
+                "category": category,
+                "dispatch_id": dispatch.dispatch_id,
+                "identity_sha256": dispatch.identity_sha256,
+                "point_ordinal": dispatch.point_ordinal,
+                "outcome_sha256": outcome_sha256,
+                "receipt_sha256": receipt_sha256,
+                "search_cost_charge": dispatch.search_cost_charge,
+                "status": status,
+            }
+            attempts.append(evidence)
+            root_material[category].append(evidence)
+        wfo_material = _canonical_document(
+            json.dumps(root_material["wfo_selection_model4"], sort_keys=True,
+                       separators=(",", ":")), "WFO selection root",
+        )
+        roots["wfo_selection_root_sha256"] = wfo_material
+
+        validation: list[dict[str, object]] = []
+        validation_counts = {"wfo_validation_model4": 0, "final_oos_model4": 0}
+        rows = self._conn.execute(
+            "SELECT attempt_id,stage,state,outcome_json,receipt_sha256 FROM "
+            "professional_stage_attempts WHERE candidate_id=? AND "
+            "(stage LIKE 'wfo-validate-%' OR stage='final-oos') ORDER BY stage,ordinal",
+            (candidate_id,),
+        ).fetchall()
+        attempt_repository = ProfessionalAttemptRepository(self._conn)
+        for attempt_id, stage, state, outcome_json, receipt_sha256 in rows:
+            category = "final_oos_model4" if stage == "final-oos" else "wfo_validation_model4"
+            validation_counts[category] += 1
+            if state != "COMMITTED" or outcome_json is None or receipt_sha256 is None:
+                complete = False
+            else:
+                try:
+                    attempt_repository.require_passing_attempt(
+                        attempt_id=attempt_id, candidate_id=candidate_id, stage=stage,
+                    )
+                except ValueError:
+                    complete = False
+            validation.append({"attempt_id": attempt_id, "category": category,
+                               "receipt_sha256": receipt_sha256, "state": state})
+        roots["validation_root_sha256"] = hashlib.sha256(
+            json.dumps(validation, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        return {
+            "attempts": attempts, "categories": counts,
+            "integrity": "PASS" if complete else "INCONCLUSIVE",
+            "policy": policy, "roots": roots, "selection_total": sum(counts.values()),
+            "shortlist": shortlist, "validation_counts": validation_counts,
+        }

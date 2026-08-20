@@ -19,6 +19,7 @@ does)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 from collections.abc import Callable, Mapping
@@ -35,9 +36,78 @@ __all__ = [
     "OptimizationGridPoint",
     "OptimizationPointResult",
     "OptimizationResult",
+    "PromotionResultV1",
+    "PromotedPointV1",
+    "ScreeningPointV1",
+    "StagedOptimizationResult",
     "build_optimization_result",
     "whole_grid_unprofitable",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class StagedOptimizationResult:
+    plan_sha256: str
+    promotion_sha256: str
+    winner_ordinal: int
+    winner_parameters_json: str
+    decisive_root_sha256: str
+
+    def canonical_json(self) -> str:
+        return json.dumps(
+            {"decisive_root_sha256": self.decisive_root_sha256,
+             "plan_sha256": self.plan_sha256,
+             "promotion_sha256": self.promotion_sha256,
+             "winner_ordinal": self.winner_ordinal,
+             "winner_parameters_json": self.winner_parameters_json},
+            sort_keys=True, separators=(",", ":"),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ScreeningPointV1:
+    ordinal: int
+    parameters_json: str
+    objective: str
+    selectable: bool
+
+
+@dataclass(frozen=True, slots=True)
+class PromotedPointV1:
+    ordinal: int
+    parameters_json: str
+    quantized_objective: str
+    plateau_worst: str
+    plateau_median: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "ordinal": self.ordinal,
+            "parameters_json": self.parameters_json,
+            "quantized_objective": self.quantized_objective,
+            "plateau_worst": self.plateau_worst,
+            "plateau_median": self.plateau_median,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class PromotionResultV1:
+    policy_sha256: str
+    screening_root_sha256: str
+    eligible_ordinals: tuple[int, ...]
+    shortlist: tuple[PromotedPointV1, ...]
+
+    def canonical_json(self) -> str:
+        return json.dumps(
+            {"eligible_ordinals": list(self.eligible_ordinals),
+             "policy_sha256": self.policy_sha256,
+             "screening_root_sha256": self.screening_root_sha256,
+             "shortlist": [point.to_dict() for point in self.shortlist]},
+            sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
+
+    def canonical_sha256(self) -> str:
+        return hashlib.sha256(self.canonical_json().encode()).hexdigest()
 
 
 def _is_finite_number(value: object) -> bool:
