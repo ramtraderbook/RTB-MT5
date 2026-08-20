@@ -408,15 +408,20 @@ def run_resumable_true_walk_forward(
         for ordinal, parameters in enumerate(planned, start=1):
             row = checkpoint_repo.get(candidate_id, "TRIAL", window.index, ordinal)
             if row is None:
-                claim = _claim_external_dispatch(
-                    checkpoint_repo,
-                    candidate_id=candidate_id,
-                    stage="TRIAL",
-                    fold_index=window.index,
-                    work_ordinal=ordinal,
-                    now_fn=now_fn,
-                    recovery_fn=recovery_fn,
+                claim = _existing_external_claim(
+                    checkpoint_repo, candidate_id=candidate_id, stage="TRIAL",
+                    fold_index=window.index, work_ordinal=ordinal,
                 )
+                if claim is None:
+                    claim = _claim_external_dispatch(
+                        checkpoint_repo,
+                        candidate_id=candidate_id,
+                        stage="TRIAL",
+                        fold_index=window.index,
+                        work_ordinal=ordinal,
+                        now_fn=now_fn,
+                        recovery_fn=recovery_fn,
+                    )
                 outcome = train_trial_fn(training_window, parameters)
                 authenticated = _require_authenticated_outcome(
                     attempt_repository,
@@ -690,6 +695,30 @@ def _claim_external_dispatch(
         payload={"stage": stage, "work_ordinal": work_ordinal},
         recorded_at_utc=now_fn(),
     )
+
+
+def _existing_external_claim(
+    repo: TrueWalkForwardCheckpointRepository, *, candidate_id: int, stage: str,
+    fold_index: int, work_ordinal: int,
+) -> TrueWalkForwardCheckpoint | None:
+    rows = repo.list_for_candidate(candidate_id)
+    commits = [
+        row for row in rows
+        if row.kind == stage and row.fold_index == fold_index and row.ordinal == work_ordinal
+    ]
+    if commits:
+        return None
+    claims = [
+        row for row in rows
+        if row.kind == "CLAIM" and row.payload.get("stage") == stage
+        and row.fold_index == fold_index
+        and row.payload.get("work_ordinal") == work_ordinal
+    ]
+    recoveries = [
+        row for row in rows if row.kind == "RECOVERY"
+        and claims and row.payload.get("claim_sha256") == claims[-1].payload_sha256
+    ]
+    return claims[-1] if claims and not recoveries else None
 
 
 def _rehash_completed_result(

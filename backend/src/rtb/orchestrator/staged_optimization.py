@@ -55,6 +55,8 @@ def _execute_point(
         return json.loads(saved[1])
     if repository.claimed_uncommitted(dispatch.dispatch_id):
         sealed = repository.sealed_outcome(dispatch.dispatch_id)
+        if sealed is None and stage != "SCREENING_MODEL1_M1_OHLC":
+            sealed = repository.recover_committed_ranking(dispatch.dispatch_id, now_fn())
         if sealed is None:
             raise StagedOptimizationBlocked(
                 "claimed-uncommitted staged execution requires explicit recovery"

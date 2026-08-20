@@ -793,3 +793,31 @@ Full backend: `6067 passed, 10 deselected, 1629 warnings in 312.10s`.
 Full Ruff passed; configured Pyright reported zero errors/warnings; compileall
 and `git diff --check` exited zero (line-ending notices only). No MT5 process,
 Git operation, review, push, or excluded single-judge issue was touched.
+
+## Judgment Day R2 final fix — dispatch authority and pre-seal recovery
+
+Every typed staged-dispatch read now recomputes the canonical identity digest
+and derived dispatch ID, then binds campaign, candidate, plan, stage, attempt
+and point ordinals, policy digest, frozen plan point and exact decisive context.
+WFO dispatches additionally bind their original frozen-plan ordinal and exact
+professional ordinal. Self-consistent identity, ordinal and point substitutions
+are rejected even when both stored digests are also recomputed.
+
+For the crash window after a professional attempt commits PASS but before the
+staged seal is appended, resume resolves the single expected candidate/stage/
+ordinal attempt, authenticates its signed outcome and receipt, compares its
+reservation parameters/window/profile/campaign/candidate/deterministic nonce to
+the frozen dispatch, derives the ranking payload, and persists the normal HMAC
+seal. Decisive and WFO training resume without another callback or MT5 spawn.
+Missing or foreign attempts refuse; append-only unique stage/ordinal authority
+prevents ambiguous attempts. Arbitrary abandonment remains disabled.
+
+Threat RED against R1 behavior: `6 failed, 10 passed`. GREEN focused aggregate:
+`91 passed, 1 warning in 7.12s`; the vertical WFO crash/resume test passed in
+`1.57s`. The first full run exposed one legacy migration fixture with an
+intentionally incomplete staged plan (`6074 passed, 1 failed`); after giving
+that fixture its required frozen point/policy authority, the exact regression
+passed and the complete rerun reported `6075 passed, 10 deselected, 1629
+warnings in 272.11s`. Full Ruff passed, configured Pyright reported zero
+errors/warnings, compileall exited zero, and `git diff --check` passed with only
+line-ending notices. No MT5, Git, review, push, or excluded suspect was touched.

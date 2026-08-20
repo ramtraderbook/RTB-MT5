@@ -179,7 +179,11 @@ def test_staged_repository_rehashes_authorities_and_exposes_ambiguous_claim() ->
     schema.apply_migrations(conn)
     candidate = _candidate(conn, profiled=True)
     repository = StagedOptimizationRepository(conn)
-    plan = repository.append_plan(candidate, '{"schema_version":2}', "now")
+    plan = repository.append_plan(
+        candidate,
+        '{"points":["{\\"p\\":1}"],"promotion_policy":{},"schema_version":2}',
+        "now",
+    )
     assert repository.append_plan(candidate, plan.plan_json, "later") == plan
     with pytest.raises(ValueError, match="immutable"):
         repository.append_plan(candidate, '{"schema_version":3}', "later")

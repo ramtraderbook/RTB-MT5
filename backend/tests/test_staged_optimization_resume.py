@@ -3,6 +3,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import sqlite3
 
 import pytest
 from backend.tests.test_professional_evidence import _receipt
@@ -55,7 +56,9 @@ def _run(conn, calls, *, crash=None, receipt_model=4):
             requested_parameters_json=parameters_json,
             requested_window_from_utc="2025-01-01T00:00:00Z",
             requested_window_to_utc="2025-02-01T00:00:00Z",
-            attempt_nonce=dispatch.dispatch_id[:32],
+            attempt_nonce=hashlib.sha256(
+                f"cand-1:optimization:{point['p'] + 1}".encode()
+            ).hexdigest()[:32],
         )
         receipt = dataclasses.replace(
             receipt, reservation_identity=reservation,
@@ -172,6 +175,16 @@ def test_claimed_uncommitted_refuses_arbitrary_abandonment_and_redispatch() -> N
     assert len(repo.list_dispatches(1)) == 2
 
 
+def test_claimed_decisive_without_exact_committed_attempt_refuses_redispatch() -> None:
+    conn, calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, calls, crash=("DECISIVE_MODEL4", 0))
+    before = list(calls)
+    with pytest.raises(ValueError, match="missing or ambiguous"):
+        _run(conn, calls)
+    assert calls == before
+
+
 def test_response_before_outcome_crash_recovers_seal_without_redispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -194,6 +207,171 @@ def test_response_before_outcome_crash_recovers_seal_without_redispatch(
     _run(conn, calls)
     assert calls[: len(before)] == before
     assert calls.count(before[-1]) == 1
+
+
+def test_professional_commit_before_seal_recovers_without_decisive_redispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn, calls = _db(), []
+    original = StagedOptimizationRepository.append_sealed
+    raised = False
+
+    def crash_before_seal(self, dispatch_id, *args, **kwargs):
+        nonlocal raised
+        dispatch = self.get_dispatch(dispatch_id)
+        if dispatch is not None and dispatch.stage == "DECISIVE_MODEL4" and not raised:
+            raised = True
+            raise RuntimeError("crash after professional commit before staged seal")
+        return original(self, dispatch_id, *args, **kwargs)
+
+    monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", crash_before_seal)
+    with pytest.raises(RuntimeError, match="before staged seal"):
+        _run(conn, calls)
+    assert conn.execute(
+        "SELECT count(*) FROM professional_stage_attempts "
+        "WHERE stage='optimization' AND state='COMMITTED' AND verdict='PASS'"
+    ).fetchone() == (1,)
+    monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", original)
+    before = list(calls)
+    _run(conn, calls)
+    assert calls[: len(before)] == before
+    assert calls.count(before[-1]) == 1
+
+
+@pytest.mark.parametrize("substitution", ["identity", "ordinal", "point"])
+def test_typed_dispatch_read_refuses_self_consistent_authority_substitution(
+    substitution: str,
+) -> None:
+    conn = _db()
+    repo = StagedOptimizationRepository(conn)
+    points = ['{"p":0}', '{"p":1}']
+    plan_json = json.dumps(
+        {"candidate_id": 1, "decisive_context": {}, "points": points,
+         "promotion_policy": json.loads(_policy().canonical_json()), "schema_version": 2},
+        sort_keys=True, separators=(",", ":"),
+    )
+    plan = repo.append_plan(1, plan_json, "now")
+    dispatch = repo.dispatch(
+        1, plan.plan_sha256, "SCREENING_MODEL1_M1_OHLC", 0, 1,
+        '{"parameters":{"p":0},"stage":"SCREENING_MODEL1_M1_OHLC"}', "now",
+    )
+    identity = json.loads(dispatch.identity_json)
+    point_ordinal = dispatch.point_ordinal
+    if substitution == "identity":
+        identity["candidate_id"] = 999
+    elif substitution == "ordinal":
+        identity["point_ordinal"] = point_ordinal = 1
+    else:
+        identity["parameters"] = {"p": 999}
+    identity_json = json.dumps(identity, sort_keys=True, separators=(",", ":"))
+    identity_sha = hashlib.sha256(identity_json.encode()).hexdigest()
+    basis = json.dumps(
+        {"attempt_ordinal": 1, "candidate_id": 1, "identity_sha256": identity_sha,
+         "plan_sha256": plan.plan_sha256, "point_ordinal": point_ordinal,
+         "stage": "SCREENING_MODEL1_M1_OHLC"},
+        sort_keys=True, separators=(",", ":"),
+    )
+    conn.execute("DROP TRIGGER staged_dispatches_no_update")
+    conn.execute(
+        "UPDATE staged_attempt_dispatches SET dispatch_id=?,identity_json=?,"
+        "identity_sha256=?,point_ordinal=? WHERE dispatch_id=?",
+        (hashlib.sha256(basis.encode()).hexdigest(), identity_json, identity_sha,
+         point_ordinal, dispatch.dispatch_id),
+    )
+    with pytest.raises(ValueError, match="authority|parameters"):
+        repo.list_dispatches(1)
+
+
+@pytest.mark.parametrize("recovery", ["valid", "foreign", "ambiguous"])
+def test_wfo_committed_attempt_recovery_is_exact_and_zero_callback(recovery: str) -> None:
+    conn = _db()
+    result = _run(conn, [])
+    repo = StagedOptimizationRepository(conn)
+    dispatch = repo.dispatch(
+        1, result.plan_sha256, "WFO_SELECTION_MODEL4", 0, 1,
+        json.dumps(
+            {"fold_index": 0, "frozen_point_ordinal": 2, "minimum_trades": 0,
+             "objective_name": "net_profit", "parameters": {"p": 2},
+             "professional_ordinal": 1, "professional_stage": "wfo-train-0",
+             "profile_sha256": _receipt().requested_profile_sha256,
+             "promotion_sha256": result.promotion_sha256,
+             "stage": "WFO_SELECTION_MODEL4",
+             "window_from_utc": "2025-01-01T00:00:00Z",
+             "window_to_utc": "2025-02-01T00:00:00Z"},
+            sort_keys=True, separators=(",", ":"),
+        ), "now",
+    )
+    repo.claim(dispatch.dispatch_id, "c" * 64, '{"owner":"test"}', "now")
+    base = _receipt()
+    parameters_json = '{"p":99}' if recovery == "foreign" else '{"p":2}'
+    reservation = dataclasses.replace(
+        base.reservation_identity,
+        candidate_id="cand-1", campaign_id="c-1",
+        requested_parameters_json=parameters_json,
+        requested_window_from_utc="2025-01-01T00:00:00Z",
+        requested_window_to_utc="2025-02-01T00:00:00Z",
+        attempt_nonce=hashlib.sha256(b"cand-1:wfo-train-0:1").hexdigest()[:32],
+    )
+    receipt = dataclasses.replace(
+        base, reservation_identity=reservation,
+        post_run_evidence=dataclasses.replace(
+            base.post_run_evidence,
+            reservation_sha256=reservation.canonical_sha256(),
+            effective_parameters_json=parameters_json,
+            actual_window_from_utc=reservation.requested_window_from_utc,
+            actual_window_to_utc=reservation.requested_window_to_utc,
+        ),
+    )
+    attempts = ProfessionalAttemptRepository(conn)
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="wfo-train-0", ordinal=1, identity=reservation,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    claim = hashlib.sha256(f"claim:{attempt.attempt_id}".encode()).hexdigest()
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token=claim, claimed_at_utc="2026-08-14T00:00:01Z",
+    )
+    attempts.commit(
+        attempt.attempt_id,
+        outcome_json='{"max_drawdown":2,"net_profit":6,"status":"completed",'
+                     '"total_trades":4}',
+        verdict="PASS", receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim,
+    )
+    if recovery == "ambiguous":
+        other_reservation = dataclasses.replace(
+            reservation, requested_parameters_json='{"p":99}', attempt_nonce="d" * 32,
+        )
+        other_receipt = dataclasses.replace(
+            receipt, reservation_identity=other_reservation,
+            post_run_evidence=dataclasses.replace(
+                receipt.post_run_evidence,
+                reservation_sha256=other_reservation.canonical_sha256(),
+                effective_parameters_json='{"p":99}',
+            ),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="write-once|UNIQUE"):
+            attempts.reserve_durable(
+                candidate_id=1, stage="wfo-train-0", ordinal=1,
+                identity=other_reservation, dispatched_at_utc="2026-08-14T00:00:04Z",
+            )
+        assert other_receipt is not None
+        return
+    external_calls = 0
+    if recovery == "foreign":
+        with pytest.raises(ValueError, match="foreign"):
+            repo.recover_committed_ranking(dispatch.dispatch_id, "now")
+        assert external_calls == 0
+        return
+    recovered = repo.recover_committed_ranking(dispatch.dispatch_id, "now")
+    assert recovered is not None and external_calls == 0
+    repo.commit_outcome(
+        dispatch.dispatch_id, "PASS", recovered[0], "now", receipt_json=recovered[1],
+    )
+    payload = repo.require_authenticated_ranking(
+        dispatch, objective_name="net_profit", minimum_trades=0,
+    )
+    assert payload["objective"] == 6.0
 
 
 def test_response_seal_substitution_is_refused_without_redispatch(

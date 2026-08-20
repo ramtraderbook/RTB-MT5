@@ -35,7 +35,11 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.db import connect
-from rtb.storage.evidence import FinalOosRepository, ProfessionalAttemptRepository
+from rtb.storage.evidence import (
+    FinalOosRepository,
+    ProfessionalAttemptRepository,
+    StagedOptimizationRepository,
+)
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
@@ -389,9 +393,42 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
             ex5, "EURUSD", "M15", code_sha, mq5_path=mq5, design_id="design-wfo"
         ),
     }
+    real_append_sealed = StagedOptimizationRepository.append_sealed
+    crashed_wfo_dispatch: str | None = None
+
+    def crash_after_wfo_attempt(self, dispatch_id, *args, **kwargs):
+        nonlocal crashed_wfo_dispatch
+        dispatch = self.get_dispatch(dispatch_id)
+        if (
+            dispatch is not None
+            and dispatch.stage == "WFO_SELECTION_MODEL4"
+            and crashed_wfo_dispatch is None
+        ):
+            crashed_wfo_dispatch = dispatch_id
+            raise RuntimeError("crash after WFO attempt before staged seal")
+        return real_append_sealed(self, dispatch_id, *args, **kwargs)
+
+    monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", crash_after_wfo_attempt)
+    preseal = driver._run(conn, **run_args)
+    assert preseal.kind is OutcomeKind.INCONCLUSIVE
+    assert "crash after WFO attempt before staged seal" in (preseal.failure or "")
+    assert crashed_wfo_dispatch is not None
+    assert conn.execute(
+        "SELECT count(*) FROM professional_stage_attempts WHERE candidate_id=? "
+        "AND stage='wfo-train-0' AND state='COMMITTED' AND verdict='PASS'",
+        (candidate.id,),
+    ).fetchone() == (1,)
+    first_wfo_stage = next(call for call in calls if call.startswith("wfo-train-"))
+    monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", real_append_sealed)
     with pytest.raises(SystemExit, match="crash after sealed final OOS response"):
         first_outcome = driver._run(conn, **run_args)
         pytest.fail(f"pipeline stopped before final OOS: {first_outcome}")
+    assert calls.count(first_wfo_stage) == driver._OPTIMIZATION_GRID_SIZE
+    assert conn.execute(
+        "SELECT count(*) FROM professional_stage_attempts WHERE candidate_id=? "
+        "AND stage='wfo-train-0' AND ordinal=1",
+        (candidate.id,),
+    ).fetchone() == (1,)
     assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
     assert conn.execute(
         "SELECT state FROM professional_stage_attempts "

@@ -983,6 +983,9 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             json.dumps(point, sort_keys=True, separators=(",", ":")): index
             for index, point in enumerate(shortlist, start=1)
         }
+        frozen_ordinal_by_parameters = {
+            point["parameters_json"]: point["ordinal"] for point in promotion["shortlist"]
+        }
 
         def trial_plan(_window):
             return shortlist
@@ -991,6 +994,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             ordinal = ordinal_by_parameters[
                 json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             ]
+            point_json = json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             search_ordinal = window.index * len(shortlist) + ordinal - 1
             existing = [row for row in staged.list_dispatches(candidate.id)
                         if row.stage == "WFO_SELECTION_MODEL4"
@@ -999,7 +1003,18 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 search = existing[-1]
                 saved = staged.outcome(search.dispatch_id)
                 if saved is None:
-                    raise ValueError("claimed-uncommitted WFO training requires recovery")
+                    recovered = staged.recover_committed_ranking(
+                        search.dispatch_id, now_fn()
+                    )
+                    if recovered is None:
+                        raise ValueError("claimed-uncommitted WFO training requires recovery")
+                    staged.commit_outcome(
+                        search.dispatch_id, "PASS", recovered[0], now_fn(),
+                        receipt_json=recovered[1],
+                    )
+                    saved = staged.outcome(search.dispatch_id)
+                    if saved is None:
+                        raise ValueError("recovered WFO staged outcome is absent")
                 payload = staged.require_authenticated_ranking(
                     search, objective_name="net_profit", minimum_trades=0,
                 )
@@ -1020,7 +1035,9 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 search_ordinal, 1,
                 json.dumps(
                     {"fold_index": window.index, "parameters": dict(point),
+                     "frozen_point_ordinal": frozen_ordinal_by_parameters[point_json],
                      "minimum_trades": 0, "objective_name": "net_profit",
+                     "professional_ordinal": ordinal,
                      "professional_stage": f"wfo-train-{window.index}",
                      "profile_sha256": runtime_projection.runtime_profile_sha256,
                      "promotion_sha256": promotion_row[2],
@@ -1064,25 +1081,27 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             )
             attempt_outcome = json.loads(saved_attempt.outcome_json or "{}")
             attempt_outcome.pop("_pass_authority", None)
+            outcome_json = json.dumps(
+                {"attempt_id": attempt_id,
+                 "attempt_outcome_sha256": hashlib.sha256(
+                     (saved_attempt.outcome_json or "").encode()
+                 ).hexdigest(),
+                 "dispatch_id": search.dispatch_id,
+                 "metrics": {
+                     "max_drawdown": attempt_outcome["max_drawdown"],
+                     **metrics.to_dict(),
+                 },
+                 "objective": metrics.net_profit,
+                 "receipt_sha256": receipt.canonical_sha256(),
+                 "reservation_sha256": receipt.reservation_identity.canonical_sha256(),
+                 "selectable": True},
+                sort_keys=True, separators=(",", ":"),
+            )
+            receipt_json = receipt.canonical_json()
+            staged.append_sealed(search.dispatch_id, outcome_json, receipt_json, now_fn())
             staged.commit_outcome(
-                search.dispatch_id, "PASS",
-                json.dumps(
-                    {"attempt_id": attempt_id,
-                     "attempt_outcome_sha256": hashlib.sha256(
-                         (saved_attempt.outcome_json or "").encode()
-                     ).hexdigest(),
-                     "dispatch_id": search.dispatch_id,
-                     "metrics": {
-                         "max_drawdown": attempt_outcome["max_drawdown"],
-                         **metrics.to_dict(),
-                     },
-                     "objective": metrics.net_profit,
-                     "receipt_sha256": receipt.canonical_sha256(),
-                     "reservation_sha256": receipt.reservation_identity.canonical_sha256(),
-                     "selectable": True},
-                    sort_keys=True, separators=(",", ":"),
-                ),
-                now_fn(), receipt_json=receipt.canonical_json(),
+                search.dispatch_id, "PASS", outcome_json, now_fn(),
+                receipt_json=receipt_json,
             )
             return TrainingTrialOutcome(metrics, receipt.canonical_sha256(), attempt_id)
 
