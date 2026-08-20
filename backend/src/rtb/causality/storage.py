@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import sqlite3
 from dataclasses import dataclass
 
@@ -23,8 +22,8 @@ from rtb.storage.campaigns import (
 from rtb.storage.db import transaction
 from rtb.storage.evidence import (
     EvidenceAuthority,
-    HmacEvidenceAuthority,
     ProfessionalAttemptRepository,
+    load_professional_evidence_authority,
 )
 from rtb.tester.receipt import TesterExecutionReceipt
 
@@ -46,8 +45,9 @@ class CausalityEvidenceRepository:
         authority: EvidenceAuthority | None = None,
     ) -> None:
         self._conn = conn
-        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
-        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
+        self._authority = (
+            authority if authority is not None else load_professional_evidence_authority()
+        )
 
     def append(
         self,

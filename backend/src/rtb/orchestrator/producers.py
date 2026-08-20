@@ -5,7 +5,6 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
-import os
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -31,9 +30,9 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.evidence import (
     FinalOosRepository,
-    HmacEvidenceAuthority,
     ProfessionalAttemptRepository,
     StagedOptimizationRepository,
+    load_professional_evidence_authority,
 )
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.tester.backtest import (
@@ -584,10 +583,8 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
         )
         attempts = ProfessionalAttemptRepository(conn)
-        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
-        if not key:
-            raise ValueError("professional evidence authority is unavailable")
-        evidence_authority = HmacEvidenceAuthority(bytes.fromhex(key))
+        evidence_authority = load_professional_evidence_authority(required=True)
+        assert evidence_authority is not None
         coordinator = ProfessionalEvidenceCoordinator(
             CausalityEvidenceRepository(conn, evidence_authority), evidence_authority
         )

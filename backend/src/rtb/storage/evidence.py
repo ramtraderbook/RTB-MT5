@@ -16,13 +16,22 @@ from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
 from rtb.storage.db import transaction
 
 __all__ = [
+    "PROFESSIONAL_EVIDENCE_KEY_ENV",
+    "ProfessionalEvidenceAuthorityConfigurationError",
     "FinalOosRepository",
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
     "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
     "ProfessionalApprovalEvidenceRecord", "ProfessionalApprovalEvidenceRepository",
     "StagedDispatchRecord", "StagedOptimizationRepository", "StagedPlanRecord",
     "TesterReceiptRecord", "TesterReceiptRepository",
+    "load_professional_evidence_authority",
 ]
+
+PROFESSIONAL_EVIDENCE_KEY_ENV = "RTB_PROFESSIONAL_EVIDENCE_KEY"
+
+
+class ProfessionalEvidenceAuthorityConfigurationError(ValueError):
+    """The process cannot construct the persistent professional signer."""
 
 
 class ReceiptLike(Protocol):
@@ -60,6 +69,36 @@ class HmacEvidenceAuthority:
         return hmac.digest(self._key, payload, "sha256").hex()
     def verify(self, payload: bytes, signature: str) -> bool:
         return hmac.compare_digest(self.sign(payload), signature)
+
+
+def load_professional_evidence_authority(
+    *, required: bool = False,
+) -> HmacEvidenceAuthority | None:
+    """Load one canonical hexadecimal HMAC key from the process environment."""
+    raw = os.environ.get(PROFESSIONAL_EVIDENCE_KEY_ENV)
+    if raw is None:
+        if required:
+            raise ProfessionalEvidenceAuthorityConfigurationError(
+                f"{PROFESSIONAL_EVIDENCE_KEY_ENV} is not configured; professional drive refused"
+            )
+        return None
+    if not raw or any(character not in "0123456789abcdef" for character in raw):
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"{PROFESSIONAL_EVIDENCE_KEY_ENV} must be hexadecimal using lowercase 0-9a-f "
+            "without whitespace or prefixes"
+        )
+    if len(raw) % 2:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"{PROFESSIONAL_EVIDENCE_KEY_ENV} must contain an even number of hexadecimal characters"
+        )
+    if len(raw) < 64:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"{PROFESSIONAL_EVIDENCE_KEY_ENV} must contain at least 256 bits "
+            "(64 hexadecimal characters)"
+        )
+    return HmacEvidenceAuthority(bytes.fromhex(raw))
+
+
 @dataclass(frozen=True, slots=True)
 class ProfessionalAttemptRecord:
     attempt_id: str
@@ -109,8 +148,9 @@ class ProfessionalAttemptRepository:
         self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
     ) -> None:
         self._conn = conn
-        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
-        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
+        self._authority = (
+            authority if authority is not None else load_professional_evidence_authority()
+        )
     def has_authority(self) -> bool:
         return self._authority is not None
     def reserve(
@@ -466,8 +506,9 @@ class FinalOosRepository:
         self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None
     ) -> None:
         self._conn = conn
-        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
-        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
+        self._authority = (
+            authority if authority is not None else load_professional_evidence_authority()
+        )
 
     def _candidate_key(self, candidate_id: int, campaign_id: int) -> str:
         row = self._conn.execute(
@@ -996,8 +1037,9 @@ class StagedOptimizationRepository:
         self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
     ) -> None:
         self._conn = conn
-        key = os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY")
-        self._authority = authority or (HmacEvidenceAuthority(bytes.fromhex(key)) if key else None)
+        self._authority = (
+            authority if authority is not None else load_professional_evidence_authority()
+        )
 
     def append_plan(
         self, candidate_id: int, plan_json: str, recorded_at_utc: str
