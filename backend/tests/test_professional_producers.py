@@ -4,17 +4,22 @@ import dataclasses
 import hashlib
 import json
 from argparse import Namespace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 import rtb.orchestrator.driver as production_driver
+from rtb.api.routes.campaigns import _professional_evidence_projection
 from rtb.campaign.states import CandidateState
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
-from rtb.orchestrator.__main__ import _build_tester_deps
+from rtb.orchestrator.__main__ import _build_tester_deps, _now_utc_iso
 from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind
 from rtb.orchestrator.producers import (
+    ExploratoryBoundaryExecution,
     OwnedMt5ProfessionalBoundary,
     ProfessionalBoundaryExecution,
+    _professional_journal_date_stamp,
+    _professional_journal_path,
 )
 from rtb.owned_process import (
     OwnedProcessMetadata,
@@ -32,11 +37,33 @@ from rtb.storage.campaigns import (
 from rtb.storage.db import connect
 from rtb.storage.evidence import FinalOosRepository, ProfessionalAttemptRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
+from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
 from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
+from rtb.tester.tickdata import (
+    DatasetWindow,
+    EvaluationDatasetManifestV2,
+    canonical_evaluation_manifest_json,
+    require_evaluation_window,
+)
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 from tests import test_orchestrator_driver as driver
 from tests.test_professional_evidence import _profile
+
+
+def test_professional_journal_date_uses_host_local_calendar_day() -> None:
+    local_evening = datetime(
+        2026, 8, 19, 17, 1, tzinfo=timezone(-timedelta(hours=7))
+    )
+
+    assert _professional_journal_date_stamp(local_evening) == "20260819"
+
+
+def test_production_orchestrator_clock_emits_canonical_evidence_time() -> None:
+    value = _now_utc_iso()
+
+    assert value.endswith("Z")
+    assert "." not in value
 
 
 def test_production_root_constructs_owned_mt5_boundary(tmp_path) -> None:
@@ -45,18 +72,45 @@ def test_production_root_constructs_owned_mt5_boundary(tmp_path) -> None:
     assert deps.causal_producer_fn is not None
     assert deps.true_walk_forward_fn is not None
     assert deps.final_oos_fn is not None
+    assert deps.optimization_fn is not None
     boundaries = [
         value.cell_contents
         for producer in (
             deps.causal_producer_fn,
             deps.true_walk_forward_fn,
             deps.final_oos_fn,
+            deps.optimization_fn,
         )
         for value in (producer.__closure__ or ())
         if isinstance(value.cell_contents, OwnedMt5ProfessionalBoundary)
     ]
-    assert len(boundaries) == 3
+    assert len(boundaries) == 4
     assert all(boundary.terminal_data_dir == tmp_path for boundary in boundaries)
+
+
+def test_owned_boundary_exposes_streamed_ticks_to_independent_attestor(
+    tmp_path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rtb.tester.attestation import TickStreamEvidence
+
+    streamed = TickStreamEvidence(None, 1, "a" * 64)
+    calls: list[tuple[object, ...]] = []
+
+    def read_stream(*args):
+        calls.append(args)
+        return streamed
+
+    monkeypatch.setattr("rtb.tester.read_owned_tick_stream", read_stream)
+    boundary = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)
+
+    assert boundary.copy_ticks_range("EURUSD", "from", "to", -1) is streamed
+    assert calls == [(tmp_path / "terminal64.exe", "EURUSD", "from", "to", -1)]
+
+
+def test_professional_journal_is_the_local_tester_agent_log(tmp_path) -> None:
+    assert _professional_journal_path(tmp_path, "20260819") == (
+        tmp_path / "Tester" / "Agent-127.0.0.1-3000" / "logs" / "20260819.log"
+    )
 
 
 def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
@@ -65,9 +119,33 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
 ) -> None:
     conn = connect(":memory:")
     campaign, candidate, strategy, _ = driver._setup(
-        conn, name="production_wfo", entry_state=CandidateState.OPTIMIZED
+        conn, name="production_wfo", entry_state=CandidateState.GENERATED
     )
     profile = _profile()
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    pipeline_configs = dataclasses.replace(driver._configs(), true_walk_forward=config)
+    manifest_json = canonical_evaluation_manifest_json(
+        EvaluationDatasetManifestV2(
+            2,
+            profile.terminal_id,
+            profile.terminal_build,
+            4,
+            profile.symbol.casefold(),
+            "7" * 64,
+            "M15",
+            tuple(
+                DatasetWindow(start, end, 1, "5" * 64)
+                for start, end in production_driver.required_evaluation_windows(
+                    campaign, pipeline_configs
+                )
+            ),
+        )
+    )
+    profile = dataclasses.replace(
+        profile,
+        dataset_snapshot_json=manifest_json,
+        dataset_sha256=hashlib.sha256(manifest_json.encode()).hexdigest(),
+    )
     values = json.loads(profile.canonical_json())
     declared = set(
         "model deposit tester_agent commission_per_lot slippage_points sessions "
@@ -103,6 +181,10 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     )
     ex5 = tmp_path / "candidate.ex5"
     ex5.write_bytes(b"owned executable")
+    mq5 = tmp_path / "candidate.mq5"
+    mq5.write_text("// generated candidate", encoding="utf-8")
+    approved = Namespace(terminal_id="research_01", path=str(tmp_path / "terminal64.exe"))
+    monkeypatch.setattr(driver, "_approved_target", lambda: approved)
     code_sha = hashlib.sha256(ex5.read_bytes()).hexdigest()
     repo = GenerationAttemptRepository(conn)
     attempt = repo.allocate(
@@ -113,7 +195,7 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     )
     seed = repo.append_seed(
         attempt_id=attempt.attempt_id,
-        source_text="// instrumented",
+        source_text="// generated candidate",
         plan_json='{"dependencies":[["EMA","H1",14]]}',
         recorded_at_utc="2020-02-01T00:00:02Z",
     )
@@ -151,6 +233,12 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     def boundary(**kwargs) -> ProfessionalBoundaryExecution:
         nonlocal crash_after_final_oos_seal
         reservation = kwargs["reservation"]
+        window = require_evaluation_window(
+            __import__("rtb.tester.tickdata", fromlist=["parse_evaluation_dataset_manifest"])
+            .parse_evaluation_dataset_manifest(profile.dataset_snapshot_json),
+            reservation.requested_window_from_utc,
+            reservation.requested_window_to_utc,
+        )
         calls.append(kwargs["stage"])
         journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
         journal.write_bytes(b"before")
@@ -194,12 +282,19 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         receipt = ExecutionReceipt.create(
             requested_profile=profile,
             effective=EffectiveTesterConfiguration.from_profile(profile),
-            dataset=DatasetAttestation(
-                profile.dataset_sha256,
-                profile.dataset_sha256,
-                profile.dataset_sha256,
-                profile.dataset_sha256,
-            ),
+                dataset=DatasetAttestation(
+                    profile.dataset_sha256,
+                    window.tick_sha256,
+                    window.tick_sha256,
+                    window.tick_sha256,
+                    reservation.requested_window_from_utc,
+                    reservation.requested_window_to_utc,
+                    window.tick_sha256,
+                    window.count,
+                    window.count,
+                    window.count,
+                    window.count,
+                ),
             report_sha256="4" * 64,
             recorded_at_utc=kwargs["recorded_at_utc"],
             reservation_identity=reservation,
@@ -234,7 +329,11 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
                 sort_keys=True,
                 separators=(",", ":"),
             ).encode()
-        parsed_report = driver._make_profitable_report()
+        parsed_report = (
+            driver._optimization_probe_report()
+            if kwargs["stage"] == "optimization"
+            else driver._make_profitable_report()
+        )
         execution = ProfessionalBoundaryExecution(
             receipt,
             parsed_report.metrics.total_net_profit,
@@ -248,25 +347,51 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
             raise SystemExit("crash after sealed final OOS response")
         return execution
 
+    def exploratory(**kwargs) -> ExploratoryBoundaryExecution:
+        dispatch = kwargs["dispatch"]
+        reservation = ExploratoryReservation(
+            candidate.candidate_id, dispatch.dispatch_id, dispatch.plan_sha256,
+            kwargs["generation"].attempt_id, code_sha,
+            kwargs["professional_profile"].canonical_sha256(),
+            json.dumps(dict(kwargs["parameters"]), sort_keys=True, separators=(",", ":")),
+            profile.symbol, "M1", "2020-01-01T00:00:00Z",
+            "2020-01-31T00:00:00Z", "8" * 64,
+        )
+        receipt = ExploratoryExecutionReceipt(
+            1, reservation, 1, "M1_OHLC", "8" * 64, "8" * 64, "8" * 64,
+            "9" * 64, "a" * 64, "b" * 64, kwargs["recorded_at_utc"],
+        )
+        receipt.require_non_decisive()
+        return ExploratoryBoundaryExecution(receipt, driver._optimization_probe_report())
+
+    boundary.execute_exploratory = exploratory  # type: ignore[attr-defined]
+
     deps = _build_tester_deps(Namespace(no_report=True), conn, professional_boundary=boundary)
-    fake = driver.FakeTester([driver._make_profitable_report()])
+    fake = driver.FakeTester(
+        [driver._make_profitable_report(), driver._make_profitable_report()]
+        + [driver._optimization_probe_report()] * driver._OPTIMIZATION_GRID_SIZE
+        + [driver._make_profitable_report()]
+    )
     fake_deps = fake.deps()
     deps = dataclasses.replace(
         deps,
         run_backtest_fn=fake_deps.run_backtest_fn,
         parse_report_fn=fake_deps.parse_report_fn,
+        compile_ea_fn=lambda *_args, **_kwargs: ex5,
     )
-    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
     run_args = {
         "campaign": campaign,
         "candidate": candidate,
         "strategy": strategy,
         "deps": deps,
-        "configs": dataclasses.replace(driver._configs(), true_walk_forward=config),
-        "artifacts": CandidateArtifacts(ex5, "EURUSD", "M15", code_sha),
+        "configs": pipeline_configs,
+        "artifacts": CandidateArtifacts(
+            ex5, "EURUSD", "M15", code_sha, mq5_path=mq5, design_id="design-wfo"
+        ),
     }
     with pytest.raises(SystemExit, match="crash after sealed final OOS response"):
-        driver._run(conn, **run_args)
+        first_outcome = driver._run(conn, **run_args)
+        pytest.fail(f"pipeline stopped before final OOS: {first_outcome}")
     assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
     assert conn.execute(
         "SELECT state FROM professional_stage_attempts "
@@ -321,7 +446,50 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         campaign.oos_start_utc[:10]
     )
 
-    assert calls == ["wfo-train-0"] * 3 + ["wfo-validate-0", "causality", "final-oos"]
+    assert calls == ["optimization"] * 3 + ["wfo-train-0"] * 3 + [
+        "wfo-validate-0", "causality", "final-oos"
+    ]
+    optimization_ledger = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=candidate.id, stage="optimization"
+    )
+    assert optimization_ledger.complete is True
+    assert optimization_ledger.total_search_cost == 3
+    assert all(item.evidence_valid for item in optimization_ledger.attempts)
+    staged_cost = conn.execute(
+        "SELECT stage,count(*),sum(search_cost_charge) FROM staged_attempt_dispatches "
+        "WHERE candidate_id=? GROUP BY stage ORDER BY stage", (candidate.id,),
+    ).fetchall()
+    assert staged_cost == [
+        ("DECISIVE_MODEL4", 3, 3),
+        ("SCREENING_MODEL1_M1_OHLC", 3, 3),
+        ("WFO_SELECTION_MODEL4", 3, 3),
+    ]
+    screening_receipts = conn.execute(
+        "SELECT o.receipt_json FROM staged_attempt_outcomes o "
+        "JOIN staged_attempt_dispatches d ON d.dispatch_id=o.dispatch_id "
+        "WHERE d.candidate_id=? AND d.stage='SCREENING_MODEL1_M1_OHLC'",
+        (candidate.id,),
+    ).fetchall()
+    assert len(screening_receipts) == 3
+    for (raw,) in screening_receipts:
+        receipt = ExploratoryExecutionReceipt(**{
+            **json.loads(raw),
+            "reservation": ExploratoryReservation(**json.loads(raw)["reservation"]),
+        })
+        receipt.require_non_decisive()
+    transitions = [
+        row[0]
+        for row in conn.execute(
+            "SELECT to_state FROM transition_log WHERE candidate_id=? AND from_state<>'IDEA' "
+            "ORDER BY id",
+            (candidate.id,),
+        )
+    ]
+    assert transitions == [
+        "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
+        "OUT_OF_SAMPLE_PASSED", "WALK_FORWARD_PASSED", "SENSITIVITY_PASSED",
+        "MONTE_CARLO_PASSED", "APPROVED_FOR_DEMO",
+    ]
     evidence = conn.execute(
         "SELECT tester_profile_status,statistical_status,causality_status,"
         "walk_forward_status FROM professional_approval_evidence WHERE candidate_id=?",
@@ -333,6 +501,56 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         (candidate.id,),
     ).fetchone()[0]
     assert "final-oos" in {item["stage"] for item in json.loads(lineage_json)["attempts"]}
+    lineage = json.loads(lineage_json)
+    assert lineage["schema_version"] == 2
+    assert lineage["staged_search"]["selection_total"] == 9
+    before_projection = conn.total_changes
+    dossier = _professional_evidence_projection(
+        conn, campaign=campaign, candidate=CandidateRepository(conn).get(candidate.candidate_id),
+        oos=production_driver.OOSResultRepository(conn).get(campaign.id),
+    )
+    assert conn.total_changes == before_projection
+    assert dossier.integrity == "PASS"
+    assert dossier.total_search_cost == 9
+    assert dossier.staged_search.integrity == "PASS"
+    assert dossier.staged_search.categories == {
+        "screening_model1_m1_ohlc": 3,
+        "decisive_model4": 3,
+        "wfo_selection_model4": 3,
+    }
+    assert dossier.staged_search.validation_counts == {
+        "wfo_validation_model4": 1,
+        "final_oos_model4": 1,
+    }
+    assert all(lineage["staged_search"]["roots"].values())
+
+    original_decisive_root = conn.execute(
+        "SELECT decisive_root_sha256 FROM staged_decisive_results WHERE candidate_id=?",
+        (candidate.id,),
+    ).fetchone()[0]
+    conn.execute("DROP TRIGGER staged_decisive_no_update")
+    conn.execute(
+        "UPDATE staged_decisive_results SET decisive_root_sha256=? WHERE candidate_id=?",
+        ("e" * 64, candidate.id),
+    )
+    before_drift_projection = conn.total_changes
+    drifted = _professional_evidence_projection(
+        conn, campaign=campaign, candidate=CandidateRepository(conn).get(candidate.candidate_id),
+        oos=production_driver.OOSResultRepository(conn).get(campaign.id),
+    )
+    assert conn.total_changes == before_drift_projection
+    assert drifted.integrity == "INCONCLUSIVE"
+    assert drifted.staged_search.integrity == "INCONCLUSIVE"
+    assert len(drifted.staged_search.attempts) == 9
+    conn.execute(
+        "UPDATE staged_decisive_results SET decisive_root_sha256=? WHERE candidate_id=?",
+        (original_decisive_root, candidate.id),
+    )
+    conn.execute(
+        "CREATE TRIGGER staged_decisive_no_update BEFORE UPDATE ON "
+        "staged_decisive_results BEGIN SELECT RAISE(ABORT,'staged decisive results "
+        "are append-only'); END"
+    )
 
     calls_before_tamper = list(calls)
     conn.execute("DROP TRIGGER final_oos_bindings_no_update")

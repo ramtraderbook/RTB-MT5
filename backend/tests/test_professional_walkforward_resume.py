@@ -114,7 +114,7 @@ def test_checkpoint_schema_is_append_only_and_migration_41_is_current() -> None:
         payload={"config": {"mode": "ANCHORED"}},
         recorded_at_utc="2026-08-18T00:00:00Z",
     )
-    assert schema.current_version(conn) == 42
+    assert schema.current_version(conn) == 43
     with pytest.raises(sqlite3.IntegrityError, match="write-once"):
         conn.execute("UPDATE true_walk_forward_checkpoints SET payload_json='{}'")
     with pytest.raises(sqlite3.IntegrityError, match="write-once"):
@@ -306,6 +306,58 @@ def test_exact_completed_replay_runs_zero_trials_or_validation() -> None:
         validate=lambda *_: pytest.fail("forward validation replayed"),
     )
     assert actual == expected
+
+
+def test_staged_shortlist_binding_refuses_expansion_before_dispatch() -> None:
+    conn = _connection()
+    windows = build_forward_windows("2025-01-01", "2025-03-01", _config())
+    binding = {
+        "promotion_sha256": "a" * 64,
+        "shortlist": [{"period": 10}],
+        "staged_plan_sha256": "b" * 64,
+    }
+    with pytest.raises(FoldWindowError, match="frozen staged shortlist"):
+        run_resumable_true_walk_forward(
+            conn, campaign_id=1, candidate_id=11, config=_config(), windows=windows,
+            trial_plan_fn=lambda _window: ({"period": 10}, {"period": 20}),
+            train_trial_fn=lambda *_: pytest.fail("expanded point dispatched"),
+            select_fn=lambda *_: pytest.fail("selection reached"),
+            evaluate_fn=lambda *_: pytest.fail("validation reached"),
+            now_fn=lambda: "2026-08-19T00:00:00Z", plan_binding=binding,
+        )
+
+
+def test_completed_replay_revalidates_staged_binding_without_callbacks() -> None:
+    conn = _connection()
+    binding = {
+        "promotion_sha256": "a" * 64,
+        "shortlist": [{"period": 10}, {"period": 20}],
+        "staged_plan_sha256": "b" * 64,
+    }
+    config = _config()
+    windows = build_forward_windows("2025-01-01", "2025-03-01", config)
+    kwargs = dict(
+        campaign_id=1, candidate_id=11, config=config, windows=windows,
+        trial_plan_fn=lambda _window: ({"period": 10}, {"period": 20}),
+        train_trial_fn=lambda _w, p: TrainingTrialOutcome(
+            ForwardMetrics(float(p["period"]), 3), "a" * 64
+        ),
+        select_fn=lambda w, trials: FrozenSelection(
+            trials[-1].parameters, w.train_from, w.train_to, "c" * 64
+        ),
+        evaluate_fn=lambda _w, p: ForwardValidationOutcome(
+            ForwardMetrics(float(p["period"]), 4), "e" * 64
+        ), now_fn=lambda: "2026-08-19T00:00:00Z",
+    )
+    run_resumable_true_walk_forward(conn, **kwargs, plan_binding=binding)
+    changed = dict(binding, promotion_sha256="f" * 64)
+    with pytest.raises(FoldWindowError, match="staged shortlist binding"):
+        run_resumable_true_walk_forward(
+            conn, **dict(kwargs, trial_plan_fn=lambda *_: pytest.fail("planner replayed"),
+                         train_trial_fn=lambda *_: pytest.fail("trial replayed"),
+                         evaluate_fn=lambda *_: pytest.fail("validation replayed")),
+            plan_binding=changed,
+        )
 
 
 @pytest.mark.parametrize("substitution", ["metrics", "window", "selection"])

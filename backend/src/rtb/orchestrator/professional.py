@@ -149,6 +149,7 @@ def run_attested_diagnostic(
     spawn: Callable[[str, ReservationIdentity], DiagnosticExecution],
     dispatched_at_utc: str, claimed_at_utc: str, committed_at_utc: str,
     recorded_at_utc: str,
+    completed_at_fn: Callable[[], str] | None = None,
 ) -> CausalityEvidenceRecord:
     """Own exactly one diagnostic claim/spawn and persist its signed causal chain."""
     authority_digest = authority.authority_sha256
@@ -192,8 +193,10 @@ def run_attested_diagnostic(
         )
     except ValueError as exc:
         raise ValueError("diagnostic execution claim is already owned") from exc
+    completion_time: str | None = None
     try:
         execution = spawn(attempt.attempt_id, reservation)
+        completion_time = completed_at_fn() if completed_at_fn is not None else None
         receipt = execution.receipt
         receipt.require_decisive()
         if receipt.reservation_identity != reservation:
@@ -217,7 +220,8 @@ def run_attested_diagnostic(
         committed = attempts.commit(
             attempt.attempt_id,
             outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
-            verdict="PASS", receipt=receipt, committed_at_utc=committed_at_utc,
+            verdict="PASS", receipt=receipt,
+            committed_at_utc=completion_time or committed_at_utc,
             execution_claim_token=claim,
         )
         assert committed.outcome_json is not None
@@ -227,15 +231,19 @@ def run_attested_diagnostic(
         )
         return coordinator.append_causality(
             candidate_id=candidate_db_id, identity=identity, expected_identity=identity,
-            manifest=manifest, metadata=metadata, recorded_at_utc=recorded_at_utc,
+            manifest=manifest, metadata=metadata,
+            recorded_at_utc=completion_time or recorded_at_utc,
         )
     except Exception as exc:
         failure = json.dumps({"error": type(exc).__name__, "status": "execution_failed"},
                              sort_keys=True, separators=(",", ":"))
         try:
+            failure_time = completion_time or (
+                completed_at_fn() if completed_at_fn is not None else committed_at_utc
+            )
             attempts.commit(
                 attempt.attempt_id, outcome_json=failure, verdict="INCONCLUSIVE",
-                receipt=None, committed_at_utc=committed_at_utc,
+                receipt=None, committed_at_utc=failure_time,
                 execution_claim_token=claim,
             )
         except Exception as commit_exc:

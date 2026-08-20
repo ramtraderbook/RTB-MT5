@@ -326,6 +326,19 @@ class TestRule2Bounds:
         with pytest.raises(ParameterBoundsError):
             validate_strategy_design(design)
 
+    def test_fixed_parameter_uses_equal_canonical_bounds(self) -> None:
+        design = _design(parameters=(
+            _parameter(default=30, minimum=30, maximum=30, optimizable=False),
+        ))
+        assert validate_strategy_design(design) is None
+
+    def test_fixed_equal_bounds_must_equal_default(self) -> None:
+        design = _design(parameters=(
+            _parameter(default=29, minimum=30, maximum=30, optimizable=False),
+        ))
+        with pytest.raises(ParameterBoundsError, match="fixed value"):
+            validate_strategy_design(design)
+
     def test_default_below_minimum_raises(self) -> None:
         design = _design(parameters=(_parameter(default=4, minimum=5, maximum=30),))
         with pytest.raises(ParameterBoundsError):

@@ -92,7 +92,11 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from rtb.campaign.approval_gate import freeze_approved_package
-from rtb.campaign.errors import CampaignClosedError, OOSWriteOnceViolationError
+from rtb.campaign.errors import (
+    CampaignClosedError,
+    OOSWriteOnceViolationError,
+    OptimizationEvidenceError,
+)
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -108,6 +112,7 @@ from rtb.campaign.sensitivity_gate import (
     sensitivity_criterion_from_config,
 )
 from rtb.campaign.service import record_oos_result
+from rtb.campaign.staged_optimization_gate import evaluate_staged_optimization_gate
 from rtb.campaign.states import CampaignState, CandidateState
 from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
@@ -117,6 +122,7 @@ from rtb.causality import CausalityPreconditionError, require_oos_causality_prec
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
+from rtb.optimization.models import StagedOptimizationResult
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.errors import (
     InputBindingError,
@@ -167,7 +173,9 @@ from rtb.storage.evidence import (
     FinalOosRepository,
     ProfessionalApprovalEvidenceRepository,
     ProfessionalAttemptRepository,
+    StagedOptimizationRepository,
 )
+from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -177,6 +185,7 @@ from rtb.tester.receipt import TesterExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.tickdata import (
     canonical_tick_dataset_json,
+    parse_evaluation_dataset_manifest,
     snapshot_tick_dataset,
     tick_dataset_sha256,
 )
@@ -186,11 +195,51 @@ from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.professional import (
     TrueWalkForwardEvidenceRepository,
     TrueWalkForwardResult,
+    build_forward_windows,
     require_authenticated_true_walk_forward_result,
 )
 from rtb.walkforward.runner import run_walk_forward
 
 __all__ = ["run_candidate_pipeline", "verify_robustness_config_usable"]
+
+
+def required_evaluation_windows(
+    campaign: Campaign, configs: PipelineConfigs
+) -> tuple[tuple[str, str], ...]:
+    """Return the exact immutable window union for a professional campaign."""
+    if configs.true_walk_forward is None:
+        raise InputBindingError("profile-bound campaign requires true walk-forward config")
+    planned = {
+        (campaign.train_start_utc, campaign.train_end_utc),
+        (
+            campaign.train_start_utc,
+            (
+                date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1)
+            ).isoformat()
+            + "T00:00:00Z",
+        ),
+        (campaign.train_start_utc, campaign.validation_end_utc),
+        (campaign.oos_start_utc, campaign.oos_end_utc),
+    }
+    for window in generate_fold_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
+    ):
+        planned.add(
+            (f"{window.from_date}T00:00:00Z", f"{window.to_date}T00:00:00Z")
+        )
+    for window in build_forward_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, configs.true_walk_forward
+    ):
+        planned.update(
+            {
+                (f"{window.train_from}T00:00:00Z", f"{window.train_to}T00:00:00Z"),
+                (
+                    f"{window.validation_from}T00:00:00Z",
+                    f"{window.validation_to}T00:00:00Z",
+                ),
+            }
+        )
+    return tuple(sorted(planned))
 
 _ENTRY_STATES: frozenset[CandidateState] = frozenset(
     {
@@ -888,6 +937,40 @@ def _step_generated(
             "pair"
         )
 
+    # A profile-bound MCP candidate already crossed the real generation
+    # compiler boundary before minting. Recompiling it would overwrite the
+    # selected EX5 whose digest anchors every professional receipt. Revalidate
+    # the staged source/binary bytes and consume that completed compilation.
+    # Legacy campaigns retain the historical compiler dispatch below.
+    profile = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+    if profile.profile_id is not None:
+        try:
+            generation_repo = GenerationAttemptRepository(conn)
+            selected = generation_repo.selected(candidate.candidate_id)
+            seed = selected.seed
+            expected_code_sha256 = generation_repo.code_sha256(selected.attempt_id)
+            if seed is None or expected_code_sha256 != artifacts.code_sha256:
+                raise ValueError("selected generation authority does not bind candidate code")
+            if artifacts.mq5_path.read_bytes() != seed.source_text.encode("utf-8"):
+                raise ValueError("selected generation source bytes drifted")
+            if hashlib.sha256(artifacts.ex5_path.read_bytes()).hexdigest() != expected_code_sha256:
+                raise ValueError("selected generation EX5 bytes drifted")
+        except (OSError, ValueError) as exc:
+            raise InputBindingError(
+                f"candidate {candidate.candidate_id!r}'s profile-bound selected generation "
+                f"authority is not reusable: {exc}"
+            ) from exc
+        record_compile_result(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            now_utc=now_fn(),
+            ex5_path=artifacts.ex5_path,
+            reason=f"compile:selected-generation:{selected.attempt_id}",
+        )
+        return
+
     # Research-tree confinement (Judgment Day Phase-9 consolidated audit,
     # item 6 -> ROUND 2 item R5, now implemented): `artifacts.mq5_path`/
     # `ex5_path` are suffix- and sibling-checked above, but an
@@ -1402,23 +1485,43 @@ def _step_backtested(
     # unreported run pay nothing: `run_optimization` skips the callback
     # entirely rather than calling a collector whose result is discarded.
     on_point_report = point_summaries.observe if point_summaries is not None else None
+    profile_bound = conn.execute(
+        "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
+    ).fetchone() is not None
+    trial_receipts = ()
     try:
-        result = run_optimization(
-            approved,
-            artifacts.ex5_path,
-            grid,
-            configs.optimization,
-            base_params=params,
-            symbol=artifacts.symbol,
-            period=artifacts.period,
-            from_date=train_start,
-            to_date=is_upper,
-            run_backtest_fn=deps.run_backtest_fn,
-            parse_report_fn=deps.parse_report_fn,
-            on_point_report=on_point_report,
-            cwd=cwd,
-            **artifacts.backtest_kwargs,
-        )
+        if profile_bound:
+            if deps.optimization_fn is None:
+                raise OptimizationEvidenceError(
+                    "profile-bound optimization producer is unavailable"
+                )
+            produced = deps.optimization_fn(
+                conn=conn, approved=approved, campaign=campaign, candidate=candidate,
+                artifacts=artifacts, parameters=params, config=configs.optimization,
+                now_fn=now_fn,
+            )
+            if not isinstance(produced, StagedOptimizationResult):
+                raise OptimizationEvidenceError(
+                    "profile-bound optimization did not produce a staged result"
+                )
+            result = produced
+        else:
+            result = run_optimization(
+                approved,
+                artifacts.ex5_path,
+                grid,
+                configs.optimization,
+                base_params=params,
+                symbol=artifacts.symbol,
+                period=artifacts.period,
+                from_date=train_start,
+                to_date=is_upper,
+                run_backtest_fn=deps.run_backtest_fn,
+                parse_report_fn=deps.parse_report_fn,
+                on_point_report=on_point_report,
+                cwd=cwd,
+                **artifacts.backtest_kwargs,
+            )
     except AllPointsUnprofitableError as exc:
         # `configs.optimization.min_trades_per_point`, NOT
         # `exc.min_trades_per_point`: the writer re-derives the verdict
@@ -1452,6 +1555,12 @@ def _step_backtested(
             now_utc=now_fn(),
         )
         return
+    if isinstance(result, StagedOptimizationResult):
+        evaluate_staged_optimization_gate(
+            conn, campaign=campaign, candidate=candidate, result=result,
+            usage=usage, now_utc=now_fn(),
+        )
+        return
     _emit_optimization_grid(
         deps,
         result,
@@ -1470,6 +1579,7 @@ def _step_backtested(
         evaluation_to_utc=is_upper.isoformat(),
         usage=usage,
         now_utc=now_fn(),
+        trial_receipts=trial_receipts,
     )
 
 
@@ -2471,10 +2581,13 @@ def _persist_professional_approval_evidence(
     attempts = ProfessionalAttemptRepository(conn)
     if not attempts.has_authority():
         raise ValueError("professional approval authority is unavailable")
+    staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
+    if staged_search is None or staged_search["integrity"] != "PASS":
+        raise ValueError("professional staged-search lineage is incomplete")
     attempt_rows = conn.execute(
         "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
         "WHERE candidate_id=? AND "
-        "(stage='causality' OR stage LIKE 'wfo-%') "
+        "(stage='causality' OR stage='optimization' OR stage LIKE 'wfo-%') "
         "ORDER BY stage,ordinal,attempt_id",
         (candidate.id,),
     ).fetchall()
@@ -2538,7 +2651,8 @@ def _persist_professional_approval_evidence(
             },
             "profile_sha256": profile.profile_sha256,
             "runtime_profile_sha256": runtime.runtime_profile_sha256,
-            "schema_version": 1,
+            "schema_version": 2,
+            "staged_search": staged_search,
             "true_walk_forward_result_sha256": true_wfo.result_sha256,
         },
         sort_keys=True,
@@ -2792,8 +2906,36 @@ def run_candidate_pipeline(
     # once-per-drive placement. A snapshot refusal or a pin mismatch
     # propagates unchanged, stopping the drive before any candidate
     # state is advanced.
-    snapshot = snapshot_tick_dataset(tick_pin_terminal_dir, binding.symbol)
-    snapshot_json = canonical_tick_dataset_json(snapshot)
+    profile_row = conn.execute(
+        "SELECT profile_id FROM campaign_execution_profiles WHERE campaign_id=?",
+        (campaign.id,),
+    ).fetchone()
+    if profile_row is not None:
+        runtime_profile = ExecutionProfileRepository(conn).runtime_projection(
+            int(profile_row[0])
+        ).runtime_profile
+        runtime_profile.require_professional_decisive()
+        manifest = parse_evaluation_dataset_manifest(
+            runtime_profile.dataset_snapshot_json, decisive=True
+        )
+
+        # A legacy caller may still reach the driver without the newly-required
+        # true-WFO config.  Preserve that route long enough for the dispatch
+        # loop to return its established fail-closed INCONCLUSIVE outcome; do
+        # not turn a compatibility omission into an uncaught preflight error.
+        # Once true-WFO is configured, the exact evaluation scope remains a
+        # mandatory immutable binding before any external dispatch.
+        if configs.true_walk_forward is not None:
+            planned = set(required_evaluation_windows(campaign, configs))
+            actual = {(item.start_utc, item.end_utc) for item in manifest.windows}
+            if actual != planned:
+                raise InputBindingError("professional dataset manifest scope differs from campaign")
+        snapshot_json = runtime_profile.dataset_snapshot_json
+        snapshot_symbol = manifest.symbol
+    else:
+        snapshot = snapshot_tick_dataset(tick_pin_terminal_dir, binding.symbol)
+        snapshot_json = canonical_tick_dataset_json(snapshot)
+        snapshot_symbol = snapshot.symbol
     # `snapshot.symbol` (CASEFOLDED), NOT `binding.symbol` (the
     # caller's original-case value): the snapshot's own identity is
     # already the casefolded form its matcher used, and keying the
@@ -2804,7 +2946,7 @@ def run_candidate_pipeline(
     # docstring.
     CampaignTickDatasetRepository(conn).put_once(
         campaign.id,
-        symbol=snapshot.symbol,
+        symbol=snapshot_symbol,
         snapshot_json=snapshot_json,
         snapshot_sha256=tick_dataset_sha256(snapshot_json),
         recorded_at_utc=now_fn(),

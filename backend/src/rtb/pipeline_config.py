@@ -12,6 +12,7 @@ from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.serialization import canonical_config_json, canonical_monte_carlo_json
 from rtb.storage.campaigns import CampaignRobustnessConfigRecord
 from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +22,7 @@ class PipelineProfile:
     monte_carlo: MonteCarloConfig
     optimization: OptimizationConfig
     smoke: SmokeProfile
+    true_walk_forward: ProfessionalWalkForwardConfig | None
     oos_criterion_name: str
 
 
@@ -53,7 +55,7 @@ def load_profile(path: Path) -> PipelineProfile:
     if not isinstance(document, dict):
         raise ValueError("pipeline profile must be a JSON object")
     required = {"walk_forward", "sensitivity", "monte_carlo", "optimization", "smoke"}
-    allowed = required | {"oos_criterion"}
+    allowed = required | {"oos_criterion", "true_walk_forward"}
     if missing := required - set(document):
         raise ValueError(f"pipeline profile is missing required sections: {sorted(missing)!r}")
     if unknown := set(document) - allowed:
@@ -70,12 +72,24 @@ def load_profile(path: Path) -> PipelineProfile:
     monte_carlo = dict(document["monte_carlo"])
     if "methods" in monte_carlo:
         monte_carlo["methods"] = tuple(monte_carlo["methods"])
+    professional = None
+    if "true_walk_forward" in document:
+        raw_professional = document["true_walk_forward"]
+        if not isinstance(raw_professional, dict):
+            raise ValueError("pipeline profile true_walk_forward must be a JSON object")
+        try:
+            professional = ProfessionalWalkForwardConfig(
+                **{**raw_professional, "mode": WalkForwardMode(raw_professional.get("mode"))}
+            )
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"pipeline profile true_walk_forward is invalid: {error}") from error
     return PipelineProfile(
         walk_forward=WalkForwardConfig(**document["walk_forward"]),
         sensitivity=SensitivityConfig(**sensitivity),
         monte_carlo=MonteCarloConfig(**monte_carlo),
         optimization=OptimizationConfig(**optimization),
         smoke=SmokeProfile(**document["smoke"]),
+        true_walk_forward=professional,
         oos_criterion_name=oos_criterion_name,
     )
 

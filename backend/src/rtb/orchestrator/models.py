@@ -441,6 +441,7 @@ class TesterDeps:
     causal_producer_fn: Callable[..., object] | None = None
     true_walk_forward_fn: Callable[..., object] | None = None
     final_oos_fn: Callable[..., BacktestReport] | None = None
+    optimization_fn: Callable[..., object] | None = None
 
 
 LogCandidateRunFn = Callable[..., str]

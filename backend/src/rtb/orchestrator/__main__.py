@@ -253,6 +253,7 @@ from rtb.campaign.robustness_config_store import canonical_config_json, canonica
 from rtb.campaign.states import CampaignState, CandidateState
 from rtb.flow.generation import DEFAULT_WORKSPACE_ROOT
 from rtb.orchestrator import driver
+from rtb.orchestrator.autonomous import bind_generated_authority
 from rtb.orchestrator.bootstrap import (
     LauncherOutcomeKind,
     build_result_document,
@@ -401,7 +402,7 @@ def _now_utc_iso() -> str:
     a fixed fake in tests, this in production (mirrors `rtb.mcp.
     __main__._now_utc_iso`'s own convention, duplicated rather than
     imported for the same reason `_TABLE_NAMES_SQL` above is)."""
-    return datetime.now(UTC).isoformat()
+    return datetime.now(UTC).replace(microsecond=0).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 def _configure_logging() -> None:
@@ -1014,7 +1015,9 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                     stack, approved, artifacts
                 ),
                 resolve_identity_fn=lambda _drive: _resolve_identity(conn, args, design),
-                tester_deps_fn=lambda: _build_tester_deps(args),
+                tester_deps_fn=lambda: _compose_tester_deps(
+                    conn, args=args, design=design, candidate=candidate
+                ),
                 run_pipeline_fn=run_candidate_pipeline,
             )
             return outcome_to_document(
@@ -1098,6 +1101,7 @@ def _build_tester_deps(
         OwnedMt5ProfessionalBoundary,
         build_causal_producer,
         build_final_oos_producer,
+        build_optimization_producer,
         build_true_walk_forward_producer,
     )
 
@@ -1109,6 +1113,7 @@ def _build_tester_deps(
         "causal_producer_fn": build_causal_producer(boundary),
         "true_walk_forward_fn": build_true_walk_forward_producer(boundary),
         "final_oos_fn": build_final_oos_producer(boundary),
+        "optimization_fn": build_optimization_producer(boundary),
     }
     if args.no_report:
         return TesterDeps(**professional)
@@ -1130,6 +1135,23 @@ def _build_tester_deps(
     return TesterDeps(
         report_sink=ReportWriter(public_base_url=args.report_base_url), **professional
     )
+
+
+def _compose_tester_deps(
+    conn: sqlite3.Connection,
+    *,
+    args: argparse.Namespace,
+    design: StrategyDesignRecord,
+    candidate: Candidate,
+) -> TesterDeps:
+    """Bind minted generation authority before constructing professional producers."""
+    bind_generated_authority(
+        conn,
+        record=design,
+        candidate=candidate,
+        now_utc=_now_utc_iso(),
+    )
+    return _build_tester_deps(args, conn)
 
 
 def main(argv: list[str] | None = None) -> None:

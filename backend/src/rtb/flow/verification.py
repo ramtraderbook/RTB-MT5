@@ -105,8 +105,10 @@ from rtb.flow.workspace_paths import (
     _is_symlink_or_junction,
     reject_symlinked_design_root,
 )
-from rtb.storage.campaigns import Campaign, CampaignRepository
+from rtb.storage.campaigns import Campaign, CampaignRepository, ExecutionProfileRepository
+from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
+from rtb.tester.attestation import instrument_mql_lifecycle, parse_mql_dependency_plan
 from rtb.tester.errors import CompileError, CompileLaunchError
 
 __all__ = [
@@ -159,6 +161,111 @@ class VerificationDeps:
     compile_fn: CompileProjectFn
     smoke_fn: SmokeBacktestFn
     diagnostic_backtest_fn: DiagnosticBacktestFn
+
+
+def _ensure_mcp_generation_authority(
+    workspace: VerificationWorkspace,
+    deps: VerificationDeps,
+    *,
+    design_id: str,
+    candidate_id: str,
+    design: StrategyDesign,
+    mq5_path: Path,
+    ex5_path: Path,
+    design_root: Path,
+    now_utc: str,
+) -> tuple[str, str]:
+    """Bridge MCP-authored bytes into the audited generation-attempt lifecycle."""
+    repository = GenerationAttemptRepository(workspace.conn)
+    try:
+        selected = repository.selected(candidate_id)
+    except ValueError:
+        selected = None
+    if selected is not None:
+        if repository.code_sha256(selected.attempt_id) != _hash_ex5(ex5_path):
+            raise StaleCompiledArtifactError("selected generation authority disagrees with MCP EX5")
+        plan = json.loads(selected.seed.plan_json if selected.seed else "{}")
+        return selected.attempt_id, str(plan["authored_source"])
+
+    latest = repository.latest(design_id)
+    if latest is not None and latest.candidate_key == candidate_id and latest.state == "SUCCEEDED":
+        if repository.code_sha256(latest.attempt_id) != _hash_ex5(ex5_path):
+            raise StaleCompiledArtifactError(
+                "successful MCP generation authority disagrees with EX5"
+            )
+        plan = json.loads(repository.seed(latest.attempt_id).plan_json)
+        return latest.attempt_id, str(plan["authored_source"])
+    if latest is not None and latest.state in {"ALLOCATED", "SEEDED"}:
+        repository.finish_non_success(
+            attempt_id=latest.attempt_id, state="ABORTED", recorded_at_utc=now_utc
+        )
+
+    authored_source = mq5_path.read_text(encoding="utf-8")
+    kernel_hashes = _kernel_hashes(Path(workspace.kernel_root))
+    generation_input = hashlib.sha256(
+        json.dumps(
+            {
+                "candidate_id": candidate_id,
+                "design": json.loads(design.model_dump_json()),
+                "design_id": design_id,
+                "kernel_hashes": dict(sorted(kernel_hashes.items())),
+                "kernel_version": _read_kernel_version_from_workspace(design_root),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+    attempt = repository.allocate(
+        design_id=design_id,
+        candidate_key=candidate_id,
+        generation_input_sha256=generation_input,
+        recorded_at_utc=now_utc,
+    )
+    probes, manifest = parse_mql_dependency_plan(authored_source)
+    instrumented = instrument_mql_lifecycle(
+        authored_source,
+        generation_input_sha256=generation_input,
+        inputs={
+            parameter.name: {"integer": "int", "float": "double"}.get(
+                parameter.type.value, parameter.type.value
+            )
+            for parameter in design.parameters
+        },
+        dependencies=probes,
+    )
+    seed = repository.append_seed(
+        attempt_id=attempt.attempt_id,
+        source_text=instrumented,
+        plan_json=json.dumps(
+            {
+                "authored_source": authored_source,
+                "authored_source_sha256": hashlib.sha256(authored_source.encode()).hexdigest(),
+                "dependencies": manifest,
+                "generation_input_sha256": generation_input,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+        recorded_at_utc=now_utc,
+    )
+    mq5_path.write_bytes(instrumented.encode("utf-8"))
+    compiled = verify_compile(workspace, deps, design_id=design_id)
+    if compiled.get("ok") is not True:
+        repository.finish_non_success(
+            attempt_id=attempt.attempt_id, state="FAILED", recorded_at_utc=now_utc
+        )
+        raise CompiledArtifactMissingError("instrumented MCP generation did not compile")
+    ex5_sha256 = _hash_ex5(ex5_path)
+    repository.append_code_authority(
+        attempt_id=attempt.attempt_id,
+        seed_sha256=seed.seed_sha256,
+        ex5_sha256=ex5_sha256,
+        recorded_at_utc=now_utc,
+    )
+    repository.finish_success(
+        attempt_id=attempt.attempt_id, ex5_path=ex5_path, recorded_at_utc=now_utc
+    )
+    return attempt.attempt_id, authored_source
 
 
 def _load_design(
@@ -970,6 +1077,36 @@ def freeze_and_mint(
     ):
         raise _stale_receipt("trusted compile receipt no longer matches current source and binary")
 
+    try:
+        campaign = CampaignRepository(workspace.conn).get(campaign_id)
+    except KeyError as exc:
+        raise CampaignNotFoundError(
+            f"no campaigns row exists for campaign_id {campaign_id!r}; freeze_and_mint refuses "
+            "to mint"
+        ) from exc
+    authority_attempt_id: str | None = None
+    authority_authored_source: str | None = None
+    if ExecutionProfileRepository(workspace.conn).project_for_campaign(campaign.id).profile_id:
+        authority_attempt_id, authority_authored_source = _ensure_mcp_generation_authority(
+            workspace,
+            deps,
+            design_id=design_id,
+            candidate_id=candidate_id,
+            design=design,
+            mq5_path=mq5_path,
+            ex5_path=ex5_path,
+            design_root=design_root,
+            now_utc=now_utc,
+        )
+        receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+        current_source_sha256 = hash_ea_source(mq5_path)
+        current_ex5_sha256 = _hash_ex5(ex5_path)
+        if (
+            receipt["source_sha256"] != current_source_sha256
+            or receipt["ex5_sha256"] != current_ex5_sha256
+        ):
+            raise _stale_receipt("generation-authority compile receipt is not current")
+
     kernel_root_path = Path(workspace.kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
@@ -1008,7 +1145,7 @@ def freeze_and_mint(
             f"{analysed_source_sha256!r}) -- refusing to mint on analysis of bytes "
             "that are not the ones this receipt and binary attest to"
         )
-    source = source_bytes.decode("utf-8")
+    source = authority_authored_source or source_bytes.decode("utf-8")
     static_report = run_static_checks(source, design)
     if not static_report.passed:
         return {
@@ -1140,13 +1277,6 @@ def freeze_and_mint(
     # required argument" even though `campaign_id` WAS supplied -- wrap
     # it into a typed `CampaignNotFoundError` so it maps correctly via
     # the adapter's `except FlowError` path instead.
-    try:
-        campaign = CampaignRepository(workspace.conn).get(campaign_id)
-    except KeyError as exc:
-        raise CampaignNotFoundError(
-            f"no campaigns row exists for campaign_id {campaign_id!r}; freeze_and_mint refuses "
-            "to mint"
-        ) from exc
     usage = usage_fn(
         campaign,
         design,
@@ -1193,6 +1323,12 @@ def freeze_and_mint(
         generation_result=generation_result,
         reason="generation:minted",
     )
+    if authority_attempt_id is not None:
+        GenerationAttemptRepository(workspace.conn).select_success(
+            candidate_key=candidate_id,
+            attempt_id=authority_attempt_id,
+            recorded_at_utc=now_utc,
+        )
 
     return {
         "status": "minted",

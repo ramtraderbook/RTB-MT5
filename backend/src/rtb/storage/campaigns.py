@@ -2668,14 +2668,29 @@ class ExecutionProfileRepository:
     def runtime_projection(self, profile_id: int) -> ExecutionProfileProjection:
         from rtb.tester.profile import TesterExecutionProfile
         record = self._get_profile_by_id(profile_id)
-        if record.schema_version != 2:
-            raise ValueError("decisive runtime projection requires a schema-v2 profile")
-        payload = json.loads(record.profile_json)
-        values = {name: field["value"] for name, field in payload.items()}
-        values["schema_version"] = 1
-        canonical = json.dumps(values, sort_keys=True, separators=(",", ":"),
-                               ensure_ascii=False, allow_nan=False)
-        runtime = TesterExecutionProfile.from_json(canonical)
+        if record.schema_version == 1:
+            expected = hashlib.sha256(record.profile_json.encode("utf-8")).hexdigest()
+            if expected != record.profile_sha256:
+                raise ValueError("schema-v1 runtime profile digest does not match stored bytes")
+            try:
+                runtime = TesterExecutionProfile.from_json(record.profile_json)
+            except (TypeError, ValueError, json.JSONDecodeError) as exc:
+                raise ValueError("schema-v1 runtime profile is malformed") from exc
+            if (
+                runtime.canonical_json() != record.profile_json
+                or runtime.schema_version != record.schema_version
+                or runtime.model != record.model
+            ):
+                raise ValueError("schema-v1 runtime profile identity drift")
+        elif record.schema_version == 2:
+            payload = json.loads(record.profile_json)
+            values = {name: field["value"] for name, field in payload.items()}
+            values["schema_version"] = 1
+            canonical = json.dumps(values, sort_keys=True, separators=(",", ":"),
+                                   ensure_ascii=False, allow_nan=False)
+            runtime = TesterExecutionProfile.from_json(canonical)
+        else:
+            raise ValueError("unsupported execution profile schema_version")
         return ExecutionProfileProjection(runtime, record.profile_sha256,
                                           runtime.canonical_sha256())
 

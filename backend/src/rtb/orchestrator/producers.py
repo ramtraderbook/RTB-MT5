@@ -9,17 +9,21 @@ import os
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
-from rtb.optimization.config import OptimizationConfig
+from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
 from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import OptimizationPointResult
+from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, objective_from_config
 from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
     run_attested_diagnostic,
 )
+from rtb.orchestrator.staged_optimization import run_staged_optimization
 from rtb.storage.campaigns import (
     CandidateCausalAuthorityRepository,
     ExecutionProfileRepository,
@@ -28,14 +32,25 @@ from rtb.storage.evidence import (
     FinalOosRepository,
     HmacEvidenceAuthority,
     ProfessionalAttemptRepository,
+    StagedOptimizationRepository,
 )
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.tester.backtest import (
     execute_attested_diagnostic_backtest,
     make_owned_process_runner,
 )
-from rtb.tester.profile_probe import copy_ticks_range_readonly
-from rtb.tester.receipt import ReservationIdentity, TesterExecutionReceipt
+from rtb.tester.exploratory import (
+    ExploratoryExecutionReceipt,
+    ExploratoryReservation,
+    canonical_m1_ohlc_identity,
+    execute_exploratory_backtest,
+)
+from rtb.tester.receipt import (
+    EffectiveRunInputs,
+    EffectiveTesterConfiguration,
+    ReservationIdentity,
+    TesterExecutionReceipt,
+)
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
 from rtb.walkforward.professional import (
     ForwardMetrics,
@@ -56,7 +71,175 @@ class ProfessionalBoundaryExecution:
     report: BacktestReport | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class ExploratoryBoundaryExecution:
+    receipt: ExploratoryExecutionReceipt
+    report: BacktestReport
+
+
+def _professional_journal_path(terminal_data_dir: Path, date_stamp: str) -> Path:
+    """Return the local tester agent journal that owns EA ``Print`` frames."""
+    return (
+        terminal_data_dir
+        / "Tester"
+        / "Agent-127.0.0.1-3000"
+        / "logs"
+        / f"{date_stamp}.log"
+    )
+
+
+def _professional_journal_date_stamp(observed_at: datetime | None = None) -> str:
+    """Match MT5's host-local daily journal rotation, not UTC rollover."""
+    local_time = observed_at or datetime.now().astimezone()
+    return f"{local_time:%Y%m%d}"
+
+
+def _causal_diagnostic_bundle(
+    *, attempt_id: str, reservation: ReservationIdentity,
+    receipt: TesterExecutionReceipt, observations: tuple[object, ...],
+    manifest: tuple[tuple[str, str, int], ...],
+) -> bytes:
+    from rtb.tester.attestation import DependencyObservation
+
+    typed = tuple(item for item in observations if isinstance(item, DependencyObservation))
+    if len(typed) != len(manifest) or not typed:
+        raise ValueError("causal dependency observations are incomplete")
+
+    def canonical_utc(value: str) -> str:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    metadata = StrategyCausalityMetadata(
+        max(item[2] for item in manifest),
+        min(item.available_warmup_bars for item in typed),
+        tuple(
+            CausalObservation(
+                item.indicator,
+                item.timeframe,
+                canonical_utc(item.source_open),
+                canonical_utc(item.source_close),
+                canonical_utc(item.source_close),
+                canonical_utc(item.decision_server_time),
+                item.available_warmup_bars,
+            )
+            for item in typed
+        ),
+    )
+    return json.dumps(
+        {
+            "attempt_id": attempt_id,
+            "metadata": json.loads(metadata.canonical_json()),
+            "receipt_sha256": receipt.canonical_sha256(),
+            "reservation_sha256": reservation.canonical_sha256(),
+            "schema": "rtb.attested-diagnostic/v1",
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode()
+
+
 ProfessionalBoundary = Callable[..., ProfessionalBoundaryExecution]
+
+
+def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
+    """Run the frozen Model1 screening and exact Model4 decisive shortlist."""
+    def produce(*, conn, approved, campaign, candidate, artifacts, parameters, config, now_fn):
+        attempts = ProfessionalAttemptRepository(conn)
+        if not attempts.has_authority():
+            raise ValueError("professional evidence authority is unavailable")
+        projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+        profile = ExecutionProfileRepository(conn).runtime_projection(
+            projection.profile_id
+        ).runtime_profile
+        grid = generate_optimization_grid(parameters, config)
+        by_parameters = {
+            json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")): point
+            for point in grid
+        }
+        bounds = {
+            axis.name: (
+                str(min(point.params[axis.name] for point in grid)),
+                str(max(point.params[axis.name] for point in grid)),
+            ) for axis in config.axes
+        }
+        policy = PromotionPolicyV1(
+            config.promotion_quantum, bounds, config.promotion_plateau_radius,
+            config.promotion_plateau_epsilon, config.promotion_minimum_neighbours,
+            config.promotion_shortlist_k, config.promotion_minimum_k,
+            DEFAULT_OBJECTIVE_NAME,
+        )
+        selected_generation = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
+        explore = getattr(boundary, "execute_exploratory", None)
+        if not callable(explore):
+            raise ValueError("professional boundary lacks owned Model1 exploratory execution")
+        objective = objective_from_config(config)
+
+        def execute(stage, point_parameters, dispatch):
+            point = by_parameters[
+                json.dumps(dict(point_parameters), sort_keys=True, separators=(",", ":"))
+            ]
+            if stage == "SCREENING_MODEL1_M1_OHLC":
+                execution = explore(
+                    approved=approved, artifacts=artifacts, candidate=candidate,
+                    campaign=campaign, parameters=point.params, dispatch=dispatch,
+                    generation=selected_generation, professional_profile=profile,
+                    from_date=date.fromisoformat(campaign.train_start_utc[:10]),
+                    to_date=date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1),
+                    recorded_at_utc=now_fn(),
+                )
+                execution.receipt.require_non_decisive()
+                metrics = execution.report.metrics
+                score = objective(OptimizationPointResult(
+                    point.index, point.offsets, metrics.total_net_profit,
+                    metrics.max_drawdown, metrics.total_trades,
+                ))
+                return (
+                    {"max_drawdown": metrics.max_drawdown,
+                     "net_profit": metrics.total_net_profit,
+                     "objective": score if score is not None else "0",
+                     "selectable": score is not None,
+                     "total_trades": metrics.total_trades},
+                    json.loads(execution.receipt.canonical_json()),
+                )
+            ordinal = point.index + 1
+            reservation = _reservation(
+                conn, campaign, candidate, artifacts, point.params,
+                stage="optimization", ordinal=ordinal,
+                from_date=date.fromisoformat(campaign.train_start_utc[:10]),
+                to_date=date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1),
+            )
+            attempt_id, receipt, metrics = _execute_attempt(
+                attempts=attempts, boundary=boundary, approved=approved,
+                artifacts=artifacts, candidate=candidate, reservation=reservation,
+                stage="optimization", ordinal=ordinal, professional_profile=profile,
+                now_fn=now_fn,
+            )
+            saved_outcome = json.loads(
+                attempts.require_passing_attempt(
+                    attempt_id=attempt_id, candidate_id=candidate.id, stage="optimization"
+                ).outcome_json or "{}"
+            )
+            point_result = OptimizationPointResult(
+                point.index, point.offsets, metrics.net_profit,
+                saved_outcome["max_drawdown"], metrics.total_trades,
+            )
+            score = objective(point_result)
+            if score is None:
+                raise ValueError("decisive shortlist point is not selectable")
+            return (
+                {"net_profit": metrics.net_profit, "objective": score,
+                 "selectable": True, "total_trades": metrics.total_trades},
+                json.loads(receipt.canonical_json()),
+            )
+
+        return run_staged_optimization(
+            StagedOptimizationRepository(conn), candidate_id=candidate.id,
+            points=tuple(dict(point.params) for point in grid), policy=policy,
+            execute=execute, now_fn=now_fn,
+        )
+    return produce
 
 
 class OwnedMt5ProfessionalBoundary:
@@ -64,7 +247,82 @@ class OwnedMt5ProfessionalBoundary:
 
     def __init__(self, *, terminal_data_dir: str | Path, copy_ticks_range=None) -> None:
         self.terminal_data_dir = Path(terminal_data_dir)
-        self.copy_ticks_range = copy_ticks_range or copy_ticks_range_readonly
+        if copy_ticks_range is None:
+            from rtb.tester import read_owned_tick_stream
+            from rtb.tester.attestation import IndependentTickEvidenceReader
+
+            terminal_path = self.terminal_data_dir / "terminal64.exe"
+            self.copy_ticks_range = IndependentTickEvidenceReader(
+                lambda symbol, start, end, flags: read_owned_tick_stream(
+                    terminal_path, symbol, start, end, flags
+                )
+            )
+        else:
+            self.copy_ticks_range = copy_ticks_range
+
+    def execute_exploratory(
+        self, *, approved, artifacts, candidate, parameters, dispatch, generation,
+        professional_profile, from_date, to_date, recorded_at_utc, **_kwargs,
+    ) -> ExploratoryBoundaryExecution:
+        from rtb.tester import backtest as tester_backtest
+        from rtb.tester import read_owned_m1_bars
+
+        start = datetime.combine(from_date, datetime.min.time(), tzinfo=UTC)
+        end = datetime.combine(to_date + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
+
+        def identity(_stage):
+            bars = read_owned_m1_bars(
+                self.terminal_data_dir / "terminal64.exe",
+                professional_profile.symbol, start, end,
+            )
+            return canonical_m1_ohlc_identity(
+                bars, symbol=professional_profile.symbol, period="M1",
+                window_from_utc=start.isoformat().replace("+00:00", "Z"),
+                window_to_utc=end.isoformat().replace("+00:00", "Z"),
+            )
+
+        pinned = identity("pin")
+        reservation = ExploratoryReservation(
+            candidate.candidate_id, dispatch.dispatch_id, dispatch.plan_sha256,
+            generation.attempt_id, artifacts.code_sha256,
+            professional_profile.canonical_sha256(),
+            json.dumps(dict(parameters), sort_keys=True, separators=(",", ":")),
+            professional_profile.symbol, "M1", pinned.window_from_utc,
+            pinned.window_to_utc, pinned.canonical_sha256(),
+        )
+        journal = _professional_journal_path(
+            self.terminal_data_dir, _professional_journal_date_stamp()
+        )
+        work_root = Path(artifacts.jobs_cwd or "backend/var/tester_jobs")
+        runner = make_owned_process_runner(
+            owner_name=f"Global\\rtb-exploratory-{dispatch.dispatch_id[:16]}",
+            terminal_data_dir=self.terminal_data_dir,
+            lease_sha256=reservation.dispatch_id, journal_path=journal,
+        )
+
+        def run_model1(**_forced):
+            return tester_backtest.run_backtest(
+                approved, artifacts.ex5_path, symbol=professional_profile.symbol,
+                period=artifacts.period, from_date=from_date, to_date=to_date,
+                inputs=parameters, model=1, runner=runner,
+                cwd=work_root / "exploratory" / dispatch.dispatch_id,
+            )
+
+        def owned_evidence():
+            if runner.origin is None or runner.artifact_evidence is None:
+                raise ValueError("owned exploratory process evidence is incomplete")
+            return (
+                runner.origin.canonical_sha256(), runner.artifact_evidence.report_sha256,
+                runner.owned_composite_sha256 or "",
+            )
+
+        receipt = execute_exploratory_backtest(
+            reservation, bar_probe=identity, tester_runner=run_model1,
+            owned_evidence_probe=owned_evidence, recorded_at_utc=recorded_at_utc,
+        )
+        return ExploratoryBoundaryExecution(receipt, parse_report(
+            work_root / "exploratory" / dispatch.dispatch_id / "report.htm"
+        ))
 
     def __call__(
         self,
@@ -77,12 +335,19 @@ class OwnedMt5ProfessionalBoundary:
         professional_profile=None,
         **_kwargs,
     ):
-        from rtb.tester.attestation import IndependentRunObserver, parse_mql_dependency_plan
-        from rtb.tester.tickdata import snapshot_tick_dataset
+        from rtb.tester.attestation import (
+            IndependentRunObserver,
+            TickAttestationError,
+            copy_ticks_range_evidence,
+            decode_owned_journal,
+            extract_attestation_frames,
+            parse_mql_dependency_plan,
+        )
 
         profile = professional_profile
         if profile is None:
             raise ValueError("professional MT5 boundary lacks runtime profile projection")
+        profile.require_professional_decisive()
         attempt_id = _kwargs.get("attempt_id")
         if not isinstance(attempt_id, str) or not attempt_id:
             raise ValueError("professional MT5 boundary lacks attempt identity")
@@ -91,16 +356,41 @@ class OwnedMt5ProfessionalBoundary:
         _probes, manifest = parse_mql_dependency_plan(
             artifacts.mq5_path.read_text(encoding="utf-8")
         )
-        journal_path = (
-            self.terminal_data_dir / "Tester" / "logs" / f"{datetime.now(UTC):%Y%m%d}.log"
+        journal_path = _professional_journal_path(
+            self.terminal_data_dir, _professional_journal_date_stamp()
         )
         work_root = Path(artifacts.jobs_cwd or "backend/var/tester_jobs")
         work_dir = work_root / "professional" / attempt_id
+        reservation_sha256 = reservation.canonical_sha256()
+
+        def journal_ready(appended: bytes) -> bool:
+            try:
+                frames = extract_attestation_frames(
+                    decode_owned_journal(appended).splitlines()
+                )
+                payloads = tuple(
+                    json.loads(frame.removeprefix("RTB_ATTEST|")) for frame in frames
+                )
+            except (ValueError, TickAttestationError):
+                return False
+            matching = tuple(
+                item for item in payloads
+                if (
+                    item.get("attempt_id"), item.get("reservation_sha256")
+                ) == (attempt_id, reservation_sha256)
+            )
+            return len(matching) == 2 and tuple(
+                item.get("event") for item in matching
+            ) == ("START", "END")
+
         runner = make_owned_process_runner(
             owner_name=f"Global\\rtb-professional-{attempt_id[:16]}",
             terminal_data_dir=self.terminal_data_dir,
-            lease_sha256=reservation.canonical_sha256(),
+            lease_sha256=reservation_sha256,
             journal_path=journal_path,
+            journal_ready=journal_ready,
+            journal_wait_seconds=15.0,
+            journal_mode="replace",
         )
         observer = IndependentRunObserver(
             journal_path,
@@ -111,6 +401,14 @@ class OwnedMt5ProfessionalBoundary:
             attempt_id,
             profile.model,
             manifest,
+            journal_mode="replace",
+            expected_configuration=EffectiveTesterConfiguration.from_profile(profile),
+            expected_inputs=EffectiveRunInputs(
+                reservation.requested_period,
+                reservation.requested_parameters_json,
+                reservation.requested_window_from_utc,
+                reservation.requested_window_to_utc,
+            ),
         )
 
         def run_owned(*args, **kwargs):
@@ -128,7 +426,17 @@ class OwnedMt5ProfessionalBoundary:
             return runner.origin, runner.artifact_evidence, runner.owned_composite_sha256
 
         def dataset_probe(_stage):
-            return snapshot_tick_dataset(self.terminal_data_dir, profile.symbol)
+            return copy_ticks_range_evidence(
+                self.copy_ticks_range,
+                symbol=profile.symbol,
+                start_utc=datetime.fromisoformat(
+                    reservation.requested_window_from_utc.replace("Z", "+00:00")
+                ),
+                end_utc=datetime.fromisoformat(
+                    reservation.requested_window_to_utc.replace("Z", "+00:00")
+                ),
+                selection_flags=-1,
+            )
 
         result = execute_attested_diagnostic_backtest(
             approved,
@@ -142,6 +450,7 @@ class OwnedMt5ProfessionalBoundary:
             dataset_probe=dataset_probe,
             frame_verifier=None,
             independent_observer=observer,
+            attestation_attempt_id=attempt_id,
             log_probe=journal_path.read_bytes,
             owned_evidence_probe=owned_evidence,
             tester_runner=run_owned,
@@ -151,7 +460,17 @@ class OwnedMt5ProfessionalBoundary:
             result.receipt,
             report.metrics.total_net_profit,
             report.metrics.total_trades,
-            result.diagnostic_log,
+            (
+                _causal_diagnostic_bundle(
+                    attempt_id=attempt_id,
+                    reservation=reservation,
+                    receipt=result.receipt,
+                    observations=result.observations,
+                    manifest=manifest,
+                )
+                if stage == "causality"
+                else result.diagnostic_log
+            ),
             report,
         )
         seal_execution_fn = _kwargs.get("seal_execution_fn")
@@ -280,6 +599,7 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             claimed_at_utc=moment,
             committed_at_utc=moment,
             recorded_at_utc=moment,
+            completed_at_fn=now_fn,
         )
 
     return produce
@@ -335,6 +655,10 @@ def _execute_attempt(
         raise ValueError("professional boundary receipt differs from reservation")
     outcome = json.dumps(
         {
+            "max_drawdown": (
+                execution.report.metrics.max_drawdown
+                if execution.report is not None else None
+            ),
             "net_profit": execution.net_profit,
             "status": "completed",
             "total_trades": execution.total_trades,
@@ -603,7 +927,28 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
         attempts = ProfessionalAttemptRepository(conn)
         if not attempts.has_authority():
             raise ValueError("professional evidence authority is unavailable")
-        grid = generate_optimization_grid(parameters, optimization_config)
+        staged = StagedOptimizationRepository(conn)
+        staged_plan = staged.get_plan(candidate.id)
+        promotion_row = conn.execute(
+            "SELECT plan_sha256,shortlist_json,promotion_sha256 FROM staged_promotions "
+            "WHERE candidate_id=?", (candidate.id,),
+        ).fetchone()
+        if (
+            staged_plan is None
+            or promotion_row is None
+            or promotion_row[0] != staged_plan.plan_sha256
+        ):
+            raise ValueError("walk-forward requires the frozen staged shortlist")
+        promotion = json.loads(promotion_row[1])
+        shortlist = tuple(json.loads(point["parameters_json"])
+                          for point in promotion["shortlist"])
+        if not shortlist:
+            raise ValueError("walk-forward frozen shortlist is empty")
+        plan_binding = {
+            "promotion_sha256": promotion_row[2],
+            "shortlist": list(shortlist),
+            "staged_plan_sha256": staged_plan.plan_sha256,
+        }
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
         profile = (
             ExecutionProfileRepository(conn)
@@ -611,17 +956,51 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             .runtime_profile
         )
         ordinal_by_parameters = {
-            json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")): point.index + 1
-            for point in grid
+            json.dumps(point, sort_keys=True, separators=(",", ":")): index
+            for index, point in enumerate(shortlist, start=1)
         }
 
         def trial_plan(_window):
-            return tuple(dict(point.params) for point in grid)
+            return shortlist
 
         def train(window, point):
             ordinal = ordinal_by_parameters[
                 json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             ]
+            search_ordinal = window.index * len(shortlist) + ordinal - 1
+            existing = [row for row in staged.list_dispatches(candidate.id)
+                        if row.stage == "WFO_SELECTION_MODEL4"
+                        and row.point_ordinal == search_ordinal]
+            if existing:
+                search = existing[-1]
+                saved = staged.outcome(search.dispatch_id)
+                if saved is None:
+                    raise ValueError("claimed-uncommitted WFO training requires recovery")
+                payload = json.loads(saved[1])
+                receipt = TesterExecutionReceipt.from_json(saved[2] or "")
+                attempts.require_passing_attempt(
+                    attempt_id=payload["attempt_id"], candidate_id=candidate.id,
+                    stage=f"wfo-train-{window.index}",
+                )
+                return TrainingTrialOutcome(
+                    ForwardMetrics(**payload["metrics"]), receipt.canonical_sha256(),
+                    payload["attempt_id"],
+                )
+            search = staged.dispatch(
+                candidate.id, staged_plan.plan_sha256, "WFO_SELECTION_MODEL4",
+                search_ordinal, 1,
+                json.dumps(
+                    {"fold_index": window.index, "parameters": dict(point),
+                     "promotion_sha256": promotion_row[2],
+                     "window_from": window.train_from, "window_to": window.train_to},
+                    sort_keys=True, separators=(",", ":"),
+                ), now_fn(),
+            )
+            staged.claim(
+                search.dispatch_id, secrets.token_hex(32),
+                json.dumps({"candidate_id": candidate.id, "fold_index": window.index},
+                           sort_keys=True, separators=(",", ":")), now_fn(),
+            )
             reservation = _reservation(
                 conn,
                 campaign,
@@ -644,6 +1023,15 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 ordinal=ordinal,
                 professional_profile=profile,
                 now_fn=now_fn,
+            )
+            staged.commit_outcome(
+                search.dispatch_id, "PASS",
+                json.dumps(
+                    {"attempt_id": attempt_id, "dispatch_id": search.dispatch_id,
+                     "metrics": metrics.to_dict()},
+                    sort_keys=True, separators=(",", ":"),
+                ),
+                now_fn(), receipt_json=receipt.canonical_json(),
             )
             return TrainingTrialOutcome(metrics, receipt.canonical_sha256(), attempt_id)
 
@@ -711,6 +1099,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             evaluate_fn=validate,
             now_fn=now_fn,
             attempt_repository=attempts,
+            plan_binding=plan_binding,
         )
 
     return produce

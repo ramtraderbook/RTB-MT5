@@ -168,6 +168,35 @@ def _canonical_mapping(value: Mapping[str, object], label: str) -> dict[str, obj
         raise FoldWindowError(f"{label} must be finite canonical JSON") from exc
 
 
+def _staged_plan_binding(value: Mapping[str, object] | None) -> dict[str, object] | None:
+    if value is None:
+        return None
+    binding = _canonical_mapping(value, "staged shortlist binding")
+    if set(binding) != {"promotion_sha256", "shortlist", "staged_plan_sha256"}:
+        raise FoldWindowError("staged shortlist binding fields are incomplete")
+    for name in ("promotion_sha256", "staged_plan_sha256"):
+        digest = binding[name]
+        if not isinstance(digest, str):
+            raise FoldWindowError(f"{name} must carry a SHA-256 digest")
+        _require_sha256(digest, name)
+    raw_shortlist = binding["shortlist"]
+    if not isinstance(raw_shortlist, list) or not raw_shortlist:
+        raise FoldWindowError("frozen staged shortlist must be non-empty")
+    shortlist = [
+        _canonical_mapping(point, "frozen staged shortlist point")
+        for point in raw_shortlist
+        if isinstance(point, Mapping)
+    ]
+    canonical = [json.dumps(point, sort_keys=True, separators=(",", ":")) for point in shortlist]
+    if len(shortlist) != len(raw_shortlist) or len(set(canonical)) != len(shortlist):
+        raise FoldWindowError("frozen staged shortlist is malformed or duplicated")
+    return {
+        "promotion_sha256": binding["promotion_sha256"],
+        "shortlist": shortlist,
+        "staged_plan_sha256": binding["staged_plan_sha256"],
+    }
+
+
 @dataclass(frozen=True, slots=True)
 class TrueWalkForwardCheckpoint:
     id: int
@@ -296,15 +325,22 @@ def run_resumable_true_walk_forward(
     now_fn: Callable[[], str],
     recovery_fn: Callable[[str], str] | None = None,
     attempt_repository: ProfessionalAttemptRepository | None = None,
+    plan_binding: Mapping[str, object] | None = None,
 ) -> TrueWalkForwardResult:
     """Persist train/select/freeze/next-window work and resume without redispatch."""
     _validate_forward_plan(windows)
+    staged_binding = _staged_plan_binding(plan_binding)
     checkpoint_repo = TrueWalkForwardCheckpointRepository(conn)
     result_repo = TrueWalkForwardEvidenceRepository(conn)
+    persisted_plan = checkpoint_repo.get(candidate_id, "PLAN", -1, 0)
     saved = result_repo.get(candidate_id)
     if saved is not None:
         if saved.campaign_id != campaign_id or saved.config_json != config.canonical_json():
             raise FoldWindowError("completed true walk-forward identity is write-once")
+        if persisted_plan is None or (
+            persisted_plan.payload.get("staged_shortlist_binding") != staged_binding
+        ):
+            raise FoldWindowError("completed staged shortlist binding differs")
         return _rehash_completed_result(
             checkpoint_repo,
             campaign_id=campaign_id,
@@ -314,7 +350,6 @@ def run_resumable_true_walk_forward(
             saved_sha256=saved.result_sha256,
             attempt_repository=attempt_repository,
         )
-    persisted_plan = checkpoint_repo.get(candidate_id, "PLAN", -1, 0)
     if persisted_plan is None:
         trial_plans: list[tuple[dict[str, object], ...]] = []
         for window in windows:
@@ -326,6 +361,10 @@ def run_resumable_true_walk_forward(
             )
             if not planned:
                 raise FoldExecutionError(f"walk-forward fold {window.index} has no trials")
+            if staged_binding is not None and planned != tuple(staged_binding["shortlist"]):
+                raise FoldWindowError(
+                    "walk-forward trials must equal the frozen staged shortlist"
+                )
             trial_plans.append(planned)
         plan_payload = {
             "campaign_id": campaign_id,
@@ -335,6 +374,8 @@ def run_resumable_true_walk_forward(
                 for window in windows
             ],
         }
+        if staged_binding is not None:
+            plan_payload["staged_shortlist_binding"] = staged_binding
         persisted_plan = checkpoint_repo.append(
             candidate_id=candidate_id,
             kind="PLAN",
@@ -350,12 +391,17 @@ def run_resumable_true_walk_forward(
         or plan_payload.get("config") != json.loads(config.canonical_json())
         or not isinstance(plan_payload.get("folds"), list)
         or [item.get("window") for item in plan_payload["folds"]] != expected_windows
+        or plan_payload.get("staged_shortlist_binding") != staged_binding
     ):
         raise FoldWindowError("persisted true walk-forward plan identity differs")
     trial_plans = [
         tuple(_canonical_mapping(value, "training trial parameters") for value in item["trials"])
         for item in plan_payload["folds"]
     ]
+    if staged_binding is not None and any(
+        planned != tuple(staged_binding["shortlist"]) for planned in trial_plans
+    ):
+        raise FoldWindowError("persisted folds differ from the frozen staged shortlist")
     for window, planned in zip(windows, trial_plans, strict=True):
         training_window = TrainingWindow(window.index, window.train_from, window.train_to)
         trials: list[TrainingTrialEvidence] = []

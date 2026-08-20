@@ -441,16 +441,32 @@ def _check_contradiction(design: StrategyDesign) -> None:
 
 
 def _check_bounds(parameter: ParameterDefinition) -> None:
-    """Rule 2, per parameter: `step > 0`, `minimum < maximum`,
-    `minimum <= default <= maximum`."""
+    """Validate ranged axes and the canonical single-value fixed form.
+
+    ``minimum == maximum == default`` is meaningful only for a
+    non-optimizable MQL input.  Optimizable axes retain the strict range
+    contract; legacy non-optimizable declarations with wider bounds remain
+    readable, while new callers can express a fixed value without inventing
+    fake optimization bounds.
+    """
     if parameter.step <= 0:
         raise ParameterBoundsError(
             f"parameter {parameter.name!r}: step must be > 0, got {parameter.step!r}"
         )
-    if parameter.minimum >= parameter.maximum:
+    if parameter.minimum > parameter.maximum or (
+        parameter.minimum == parameter.maximum and parameter.optimizable
+    ):
         raise ParameterBoundsError(
             f"parameter {parameter.name!r}: minimum ({parameter.minimum!r}) must be < "
             f"maximum ({parameter.maximum!r})"
+        )
+    if (
+        parameter.minimum == parameter.maximum
+        and parameter.default != parameter.minimum
+    ):
+        raise ParameterBoundsError(
+            f"parameter {parameter.name!r}: fixed value must equal default, minimum, "
+            "and maximum"
         )
     if not (parameter.minimum <= parameter.default <= parameter.maximum):
         raise ParameterBoundsError(

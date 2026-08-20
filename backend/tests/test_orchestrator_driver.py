@@ -48,6 +48,7 @@ from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import (
     _in_sample_upper_bound,
     _resolve_effective_params,
+    required_evaluation_windows,
     run_candidate_pipeline,
     verify_robustness_config_usable,
 )
@@ -99,8 +100,14 @@ from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_re
 from rtb.storage.repositories import DealRepository, Strategy, StrategyRepository
 from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
+from rtb.tester.profile import TesterExecutionProfile as _TesterExecutionProfile
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from rtb.tester.tickdata import (
+    DatasetWindow,
+    EvaluationDatasetManifestV2,
+    canonical_evaluation_manifest_json,
+)
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows
@@ -682,12 +689,35 @@ def _setup(
     return campaign, candidate, strategy, oos_backtest_id
 
 
-def _bind_professional_profile(conn: sqlite3.Connection, campaign: Campaign) -> None:
+def _bind_professional_profile(
+    conn: sqlite3.Connection,
+    campaign: Campaign,
+    *,
+    configs: PipelineConfigs | None = None,
+) -> None:
+    windows = (
+        required_evaluation_windows(campaign, configs)
+        if configs is not None
+        else ((campaign.train_start_utc, campaign.train_end_utc),)
+    )
+    manifest = EvaluationDatasetManifestV2(
+        2, "research-01", 5370, 4, "eurusd", "b" * 64, "M15",
+        tuple(DatasetWindow(start, end, 1, "a" * 64) for start, end in windows),
+    )
+    snapshot = canonical_evaluation_manifest_json(manifest)
+    profile = _TesterExecutionProfile(
+        1, 4, 10_000.0, "USD", 100, "research-01", 5370, "local",
+        "Broker", "Demo", "hedging", "EURUSD", "", 5, 0.00001,
+        100_000.0, 0.01, 100.0, 0.01, 0, 0, 10.0, 0.0, 0.0, 0.0,
+        0.0, ("mon-fri:00:00-23:59",), "UTC", snapshot,
+        hashlib.sha256(snapshot.encode("utf-8")).hexdigest(),
+    )
+    canonical = profile.canonical_json()
     conn.execute(
         "INSERT INTO tester_execution_profiles "
         "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
-        "VALUES (1,4,'{}',?,'now')",
-        ("f" * 64,),
+        "VALUES (1,4,?,?,'now')",
+        (canonical, profile.canonical_sha256()),
     )
     profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
     conn.execute(
@@ -807,10 +837,11 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
         name="true_wfo_before_oos",
         entry_state=CandidateState.OPTIMIZED,
     )
-    _bind_professional_profile(conn, campaign)
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    configs = dataclasses.replace(_configs(), true_walk_forward=config)
+    _bind_professional_profile(conn, campaign, configs=configs)
     tester = FakeTester([_make_losing_report()])
     events: list[str] = []
-    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
 
     def produce_wfo(**kwargs: object) -> None:
         events.append("wfo")
@@ -858,7 +889,7 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
         candidate=candidate,
         strategy=strategy,
         deps=deps,
-        configs=dataclasses.replace(_configs(), true_walk_forward=config),
+        configs=configs,
     )
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert events == ["wfo", "causal", "final-oos"]

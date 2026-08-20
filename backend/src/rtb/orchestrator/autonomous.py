@@ -39,6 +39,7 @@ from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 
 __all__ = [
+    "bind_generated_authority",
     "run_autonomous_design_pipeline",
 ]
 
@@ -120,7 +121,7 @@ def _validated_drive_input(
     return replace(drive, candidate=candidate)
 
 
-def _bind_generated_authority(
+def bind_generated_authority(
     conn: sqlite3.Connection,
     *,
     record: StrategyDesignRecord,
@@ -297,7 +298,7 @@ def run_autonomous_design_pipeline(
                     f"unsupported persisted design state for autonomous resume: {record.status!r}"
                 )
 
-            _bind_generated_authority(
+            bind_generated_authority(
                 conn, record=record, candidate=candidate, now_utc=deps.now_fn()
             )
 
