@@ -33,6 +33,7 @@ const dossier = {
     { key: "monte_carlo_summary_only", title: "Monte Carlo paths are not persisted", explanation: "Percentiles are summaries." },
   ],
   professional_summary: null,
+  professional_evidence: null,
   optimization_trials: [],
 };
 

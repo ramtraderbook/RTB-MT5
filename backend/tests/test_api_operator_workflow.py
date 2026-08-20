@@ -41,6 +41,10 @@ _PROFILE = {
     "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
     "optimization": {"axes": [{"name": "period", "step": 1, "n_steps": 3}]},
     "smoke": {"window_days": 30, "min_smoke_trades": 1},
+    "true_walk_forward": {
+        "mode": "ROLLING", "n_windows": 2, "train_days": 120,
+        "validation_days": 30, "step_days": 30,
+    },
 }
 
 _EXECUTION_PROFILE = {
@@ -253,6 +257,33 @@ def test_drive_requires_oos_confirmation_and_deduplicates_active_terminal(
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, _database, settings = _setup(tmp_path)
+    profile = dict(_PROFILE)
+    profile.pop("true_walk_forward")
+    (Path(settings.pipeline_profile_root) / "config" / "pipeline.json").write_text(
+        json.dumps(profile), encoding="utf-8"
+    )
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == (
+        "profile-bound campaign requires true_walk_forward configuration"
+    )
+    launch.assert_not_called()
 
 
 def test_get_does_not_reconcile_a_locally_launching_job_as_lost(

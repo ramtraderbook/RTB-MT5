@@ -38,6 +38,7 @@ binding does and does not buy."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import sqlite3
@@ -61,9 +62,15 @@ from rtb.api.models import (
     MonteCarloVisualizationResponse,
     OOSResultResponse,
     OptimizationResultResponse,
+    PersistedEvidenceReference,
+    ProfessionalAttemptProjection,
+    ProfessionalEvidenceProjection,
+    ProfessionalProfileProjection,
     SensitivityResultResponse,
+    StagedSearchCostProjection,
     StoredExecutionProfileResponse,
     ThresholdProjection,
+    WalkForwardCheckpointProjection,
     WalkForwardResultResponse,
 )
 from rtb.api.projections import (
@@ -87,10 +94,6 @@ from rtb.storage.campaigns import (
     SensitivityResultRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
-)
-from rtb.storage.evidence import (
-    OptimizationTrialRepository,
-    ProfessionalApprovalEvidenceRepository,
 )
 from rtb.storage.repositories import BacktestRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -393,9 +396,236 @@ def get_candidate_monte_carlo_visualization(
     return monte_carlo_visualization(record)
 
 
+def _professional_evidence_projection(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    oos: object | None,
+) -> ProfessionalEvidenceProjection:
+    # Keep the read API import-safe: authenticated evidence types depend on the
+    # tester package, so load them only when this dossier is actually requested.
+    from rtb.causality.models import AuthenticatedCausalityEnvelope, CausalityPreconditionError
+    from rtb.causality.storage import CausalityEvidenceRepository
+    from rtb.storage.evidence import (
+        ProfessionalApprovalEvidenceRepository,
+        ProfessionalAttemptRepository,
+        StagedOptimizationRepository,
+    )
+    from rtb.walkforward.errors import FoldExecutionError
+    from rtb.walkforward.professional import (
+        TrueWalkForwardCheckpointRepository,
+        TrueWalkForwardEvidenceRepository,
+        require_authenticated_true_walk_forward_result,
+    )
+
+    profiles = ExecutionProfileRepository(conn)
+    bound = profiles.project_for_campaign(campaign.id)
+    stored = next(
+        (item for item in profiles.list_stored() if item.record.id == bound.profile_id),
+        None,
+    )
+    profile = (
+        ProfessionalProfileProjection(
+            profile_id=stored.record.id,
+            profile_sha256=stored.record.profile_sha256,
+            model=stored.record.model,
+            status=(
+                "PASS"
+                if stored.readiness == "READY" and bound.decisive_status == "PROFILE_ELIGIBLE"
+                else "INCONCLUSIVE"
+            ),
+            fields=stored.fields,
+        )
+        if stored is not None
+        else None
+    )
+    causal = CausalityEvidenceRepository(conn).get(candidate.id)
+    causal_valid = False
+    if causal is not None:
+        try:
+            envelope = AuthenticatedCausalityEnvelope.from_json(causal.evidence_json)
+            CausalityEvidenceRepository(conn).require_pass(
+                candidate_id=candidate.id,
+                candidate_key=candidate.candidate_id,
+                expected_identity=envelope.identity,
+                expected_manifest=envelope.manifest,
+            )
+            causal_valid = True
+        except (CausalityPreconditionError, TypeError, ValueError):
+            causal_valid = False
+    causal_reference = (
+        PersistedEvidenceReference(
+            record_id=causal.id,
+            status=(
+                "PASS"
+                if causal_valid
+                else "INCONCLUSIVE"
+            ),
+            sha256=causal.evidence_sha256,
+            recorded_at_utc=causal.recorded_at_utc,
+        )
+        if causal is not None
+        else None
+    )
+    true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    true_wfo_valid = False
+    if true_wfo is not None:
+        try:
+            require_authenticated_true_walk_forward_result(
+                conn,
+                campaign_id=campaign.id,
+                candidate_id=candidate.id,
+                attempt_repository=ProfessionalAttemptRepository(conn),
+            )
+            true_wfo_valid = True
+        except (FoldExecutionError, TypeError, ValueError):
+            true_wfo_valid = False
+    true_wfo_reference = (
+        PersistedEvidenceReference(
+            record_id=true_wfo.id,
+            status=(
+                "PASS"
+                if true_wfo_valid
+                else "INCONCLUSIVE"
+            ),
+            sha256=true_wfo.result_sha256,
+            recorded_at_utc=true_wfo.recorded_at_utc,
+        )
+        if true_wfo is not None
+        else None
+    )
+    attempt_repository = ProfessionalAttemptRepository(conn)
+    stages = tuple(
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT stage FROM professional_stage_attempts "
+            "WHERE candidate_id=? ORDER BY stage",
+            (candidate.id,),
+        ).fetchall()
+    )
+    ledgers = tuple(
+        attempt_repository.ledger(candidate_id=candidate.id, stage=stage) for stage in stages
+    )
+    attempts = tuple(attempt for ledger in ledgers for attempt in ledger.attempts)
+    checkpoints = TrueWalkForwardCheckpointRepository(conn).list_for_candidate(candidate.id)
+    summary = ProfessionalApprovalEvidenceRepository(conn).get(candidate.id)
+    legacy_staged = {
+        "integrity": "LEGACY", "selection_total": None, "categories": {},
+        "validation_counts": {}, "roots": {}, "policy": None, "shortlist": None,
+        "attempts": [],
+    }
+    try:
+        staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        staged_search = {
+            **legacy_staged,
+            "integrity": "INCONCLUSIVE",
+        }
+    if staged_search is None:
+        staged_search = (
+            legacy_staged
+            if bound.profile_id is None
+            else {**legacy_staged, "integrity": "INCONCLUSIVE"}
+        )
+    valid_summary = False
+    if summary is not None:
+        try:
+            lineage = json.loads(summary.lineage_json)
+            if not isinstance(lineage, dict):
+                raise ValueError("professional summary lineage must be an object")
+            canonical = json.dumps(lineage, sort_keys=True, separators=(",", ":"))
+            named_attempts = {
+                item["attempt_id"] for item in lineage.get("attempts", []) if isinstance(item, dict)
+            }
+            valid_summary = (
+                isinstance(lineage, dict)
+                and canonical == summary.lineage_json
+                and hashlib.sha256(summary.lineage_json.encode()).hexdigest()
+                == summary.lineage_sha256
+                and lineage.get("candidate_id") == candidate.id
+                and lineage.get("schema_version") == 2
+                and staged_search.get("integrity") == "PASS"
+                and lineage.get("staged_search") == staged_search
+                and profile is not None
+                and profile.status == "PASS"
+                and lineage.get("profile_sha256") == profile.profile_sha256
+                and causal_reference is not None
+                and causal_reference.status == "PASS"
+                and lineage.get("causal_evidence_sha256") == causal_reference.sha256
+                and true_wfo_reference is not None
+                and true_wfo_reference.status == "PASS"
+                and lineage.get("true_walk_forward_result_sha256")
+                == true_wfo_reference.sha256
+                and all(attempt.evidence_valid for attempt in attempts)
+                and named_attempts == {attempt.attempt_id for attempt in attempts}
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            valid_summary = False
+    integrity = (
+        "PASS"
+        if valid_summary
+        else "LEGACY"
+        if summary is None and bound.profile_id is None
+        else "INCONCLUSIVE"
+    )
+    selection_total = staged_search.get("selection_total")
+    total_search_cost = (
+        selection_total
+        if isinstance(selection_total, int)
+        else sum(ledger.total_search_cost for ledger in ledgers)
+    )
+    return ProfessionalEvidenceProjection(
+        integrity=integrity,
+        next_action=(
+            "Review approved package and reproducibility lineage."
+            if integrity == "PASS" and candidate.state == "APPROVED_FOR_DEMO"
+            else f"Resume the standard driver from {candidate.state}."
+            if integrity == "PASS"
+            else "Resolve professional evidence blockers, then resume the standard driver."
+        ),
+        oos_status=("PASS" if getattr(oos, "passed", False) else "FAIL" if oos else "NOT_SPENT"),
+        profile=profile,
+        causality=causal_reference,
+        true_walk_forward=true_wfo_reference,
+        total_search_cost=total_search_cost,
+        staged_search=StagedSearchCostProjection.model_validate(staged_search),
+        attempts=[
+            ProfessionalAttemptProjection(
+                attempt_id=item.attempt_id,
+                stage=item.stage,
+                ordinal=item.ordinal,
+                state=item.state,
+                verdict=item.verdict,
+                receipt_sha256=item.receipt_sha256,
+                evidence_valid=item.evidence_valid,
+                dispatched_at_utc=item.dispatched_at_utc,
+                committed_at_utc=item.committed_at_utc,
+            )
+            for item in attempts
+        ],
+        walk_forward_checkpoints=[
+            WalkForwardCheckpointProjection(
+                kind=item.kind,
+                fold_index=item.fold_index,
+                ordinal=item.ordinal,
+                payload=item.payload,
+                payload_sha256=item.payload_sha256,
+            )
+            for item in checkpoints
+        ],
+        summary_lineage_sha256=summary.lineage_sha256 if summary is not None else None,
+    )
+
+
 def _candidate_dossier(
     conn: sqlite3.Connection, candidate: Candidate, campaign: Campaign
 ) -> CandidateDossierResponse:
+    from rtb.storage.evidence import (
+        OptimizationTrialRepository,
+        ProfessionalApprovalEvidenceRepository,
+    )
+
     # Kept beside the routes so every endpoint composes the identical,
     # SELECT-only evidence set.
     design_repo = StrategyDesignRepository(conn)
@@ -443,6 +673,9 @@ def _candidate_dossier(
         monte_carlo=MonteCarloResultRepository(conn).get(candidate.id),
         thresholds_by_stage=thresholds,
         professional=ProfessionalApprovalEvidenceRepository(conn).get(candidate.id),
+        professional_evidence=_professional_evidence_projection(
+            conn, campaign=campaign, candidate=candidate, oos=oos
+        ),
         trials=OptimizationTrialRepository(conn).list_for_candidate(candidate.id),
         has_execution_profile=(
             conn.execute(

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 
@@ -131,6 +132,67 @@ def test_dossier_routes_are_read_only_and_link_exact_slugs(tmp_path: Path) -> No
         "design-one",
         "design-failed",
     ]
+    assert path.read_bytes() == before
+
+
+def test_professional_dossier_is_select_only_and_never_infers_pass_from_incomplete_lineage(
+    tmp_path: Path,
+) -> None:
+    client, path = _client(tmp_path)
+    conn = db.connect(path)
+    candidate = CandidateRepository(conn).get("cand-one")
+    lineage_json = json.dumps(
+        {"attempts": [], "candidate_id": candidate.id},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    conn.execute(
+        "INSERT INTO professional_approval_evidence "
+        "(candidate_id,policy_json,lineage_json,lineage_sha256,tester_profile_status,"
+        "statistical_status,causality_status,walk_forward_status,recorded_at_utc) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
+        (
+            candidate.id,
+            "{}",
+            lineage_json,
+            hashlib.sha256(lineage_json.encode()).hexdigest(),
+            "PASS",
+            "PASS",
+            "PASS",
+            "PASS",
+            "2020-01-03T00:00:00Z",
+        ),
+    )
+    conn.close()
+    before = path.read_bytes()
+
+    response = client.get("/candidates/cand-one/dossier")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["professional_summary"]["status"] == "INCONCLUSIVE"
+    assert payload["professional_evidence"] == {
+        "integrity": "INCONCLUSIVE",
+        "next_action": "Resolve professional evidence blockers, then resume the standard driver.",
+        "oos_status": "NOT_SPENT",
+        "profile": None,
+        "causality": None,
+        "true_walk_forward": None,
+            "total_search_cost": 0,
+            "staged_search": {
+                "integrity": "LEGACY",
+                "selection_total": None,
+                "categories": {},
+                "validation_counts": {},
+                "roots": {},
+                "policy": None,
+                "shortlist": None,
+                "attempts": [],
+            },
+        "attempts": [],
+        "walk_forward_checkpoints": [],
+        "summary_lineage_sha256": hashlib.sha256(lineage_json.encode()).hexdigest(),
+    }
     assert path.read_bytes() == before
 
 

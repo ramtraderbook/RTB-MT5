@@ -40,6 +40,70 @@ test("keyboard-accessible browser monitors MCP-authored requests without authori
   expect(violations.violations).toEqual([]);
 });
 
+test("professional dossier renders exact persisted lineage through read-only requests", async ({ page }) => {
+  const methods: string[] = [];
+  const pageErrors: string[] = [];
+  page.on("pageerror", (error) => pageErrors.push(error.message));
+  const candidate = {
+    id: 42, campaign_id: 7, candidate_id: "cand-professional", state: "APPROVED_FOR_DEMO",
+    params: {}, lineage_strategy_id: "strategy-professional", generation: 0,
+    optimization_passes: 1, parameter_count: 1, complexity_score: 1,
+    created_at_utc: "2026-01-01T00:00:00Z",
+  };
+  const dossier = {
+    candidate, outcome: "APPROVED_FOR_DEMO", outcome_reason: "Authenticated approval.",
+    timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+    professional_summary: {
+      status: "PASS", profile_conformance: "PASS", statistical_sufficiency: "PASS",
+      causality: "PASS", true_walk_forward: "PASS", reproducibility: "PASS", blockers: [],
+    },
+    professional_evidence: {
+      integrity: "PASS", next_action: "Review approved package and reproducibility lineage.",
+      oos_status: "PASS", total_search_cost: 2, summary_lineage_sha256: "d".repeat(64),
+      staged_search: {
+        integrity: "PASS", selection_total: 2,
+        categories: { decisive_model4: 2 }, validation_counts: { final_oos_model4: 1 },
+        roots: { decisive_root_sha256: "1".repeat(64) }, policy: {}, shortlist: {}, attempts: [],
+      },
+      profile: { profile_id: 7, profile_sha256: "a".repeat(64), model: 4, status: "PASS", fields: { terminal_id: { value: "research-01" } } },
+      causality: { record_id: 8, status: "PASS", sha256: "b".repeat(64), recorded_at_utc: "2026-01-01T00:00:00Z" },
+      true_walk_forward: { record_id: 9, status: "PASS", sha256: "c".repeat(64), recorded_at_utc: "2026-01-02T00:00:00Z" },
+      attempts: [{ attempt_id: "attempt-final", stage: "final-oos", ordinal: 1, state: "COMMITTED", verdict: "PASS", receipt_sha256: "e".repeat(64), evidence_valid: true, dispatched_at_utc: "2026-01-01T00:00:00Z", committed_at_utc: "2026-01-01T01:00:00Z" }],
+      walk_forward_checkpoints: [{ kind: "VALIDATION", fold_index: 1, ordinal: 1, payload: { net_profit: 2 }, payload_sha256: "f".repeat(64) }],
+    }, optimization_trials: [],
+  };
+  await page.route(/^http:\/\/127\.0\.0\.1:5183\/api\//, async (route) => {
+    methods.push(route.request().method());
+    const url = route.request().url();
+    if (url.endsWith("/reports")) return route.fulfill({ json: [], status: 200 });
+    if (url.endsWith("/monte-carlo-visualization")) return route.fulfill({ json: { status: "legacy_absent", artifact: null, reason: "Not recorded." }, status: 200 });
+    return route.fulfill({ json: dossier, status: 200 });
+  });
+  await page.goto("/candidates/cand-professional");
+  expect(pageErrors).toEqual([]);
+  await expect(page.getByRole("heading", { name: "Evidence lineage" })).toBeVisible();
+  await expect(page.getByText("attempt-final")).toBeVisible();
+  await expect(page.getByText("VALIDATION fold 1 ordinal 1")).toBeVisible();
+  expect(methods.length).toBeGreaterThan(0);
+  expect(new Set(methods)).toEqual(new Set(["GET"]));
+});
+
+test("controlled non-edge dossier reads the same candidate from the real API", async ({ page }) => {
+  const candidateId = process.env.RTB_CONTROLLED_PROOF_CANDIDATE_ID;
+  test.skip(!candidateId, "RTB_CONTROLLED_PROOF_CANDIDATE_ID is required");
+  const methods: string[] = [];
+  page.on("request", (request) => {
+    if (request.url().includes("/api/")) methods.push(request.method());
+  });
+
+  await page.goto(`/candidates/${candidateId}`);
+  await expect(page.getByRole("heading", { name: "Evidence lineage" })).toBeVisible();
+  await expect(page.getByText("Integrity: PASS", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText(/Outcome:\s*APPROVED FOR DEMO/)).toBeVisible();
+  expect(methods.length).toBeGreaterThan(0);
+  expect(new Set(methods)).toEqual(new Set(["GET"]));
+});
+
 test("audit result is attributed to the exact edited candidate", async ({ page }) => {
   await page.route("**/api/audits/run", async (route) => route.fulfill({ status: 200, json: {
     id: 1, approved_package_id: 2, audit_hash: "a".repeat(64), deals_sha256: "b".repeat(64), terminal_id: "demo-terminal",

@@ -543,6 +543,31 @@ class TestCreateCampaignSuccess:
         assert record is not None
         assert profile_matches(load_profile(profile_path), record)
 
+    def test_api_profile_loader_preserves_required_true_walk_forward(self, tmp_path: Path) -> None:
+        profile_path = tmp_path / "professional.json"
+        profile_path.write_text(
+            json.dumps(
+                {
+                    **_ROBUSTNESS_CONFIG,
+                    "smoke": {"window_days": 1},
+                    "true_walk_forward": {
+                        "mode": "ROLLING",
+                        "n_windows": 2,
+                        "train_days": 120,
+                        "validation_days": 30,
+                        "step_days": 30,
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        loaded = load_profile(profile_path)
+
+        assert loaded.true_walk_forward is not None
+        assert loaded.true_walk_forward.mode.value == "ROLLING"
+        assert loaded.true_walk_forward.train_days == 120
+
     def test_an_explicit_null_risk_of_ruin_ceiling_is_accepted(
         self, client: TestClient, db_path: Path
     ) -> None:

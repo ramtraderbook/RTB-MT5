@@ -77,9 +77,14 @@ runs in the default suite, in about a second.
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
+import shutil
 import sqlite3
-from contextlib import contextmanager
+import subprocess
+import uuid
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -90,9 +95,11 @@ import pytest
 import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
 from rtb.campaign.states import CandidateState
+from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.flow.deps import SmokeReport
 from rtb.flow.models import (
     AcceptanceExample,
+    ConditionScale,
     Direction,
     EvaluationTiming,
     ExecutionSettings,
@@ -105,9 +112,17 @@ from rtb.flow.models import (
     StrategyDesign,
     StrategyRequest,
 )
+from rtb.flow.staticcheck import run_static_checks
 from rtb.mcp.server import RtbMcpServer
 from rtb.orchestrator.models import CandidateArtifacts
 from rtb.orchestrator.models import TesterDeps as _TesterDeps
+from rtb.orchestrator.producers import ExploratoryBoundaryExecution, ProfessionalBoundaryExecution
+from rtb.owned_process import (
+    OwnedProcessMetadata,
+    owned_artifact_composite_sha256,
+    seal_post_run_artifacts,
+    snapshot_spawn_origin,
+)
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
@@ -116,11 +131,31 @@ from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
     CandidateRepository,
+    ExecutionProfileRepository,
 )
+from rtb.storage.evidence import ProfessionalAttemptRepository
+from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
+from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
+from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from rtb.tester.tickdata import (
+    DatasetWindow,
+    EvaluationDatasetManifestV2,
+    canonical_evaluation_manifest_json,
+    require_evaluation_window,
+)
+from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.folds import generate_fold_windows
+from rtb.walkforward.professional import (
+    ProfessionalWalkForwardConfig,
+    WalkForwardMode,
+    build_forward_windows,
+)
 from tests.conftest import read_kernel_version
+from tests.test_professional_evidence import _profile
 
 _KERNEL_VERSION = read_kernel_version()
 _GOOD_SOURCE = (
@@ -129,6 +164,40 @@ _GOOD_SOURCE = (
 
 _SYMBOL = "EURUSD"
 _PERIOD = "M15"
+_LIVE_SYMBOL = "EURUSD"
+_LIVE_PERIOD = "M5"
+_LIVE_PARAMETER_NAME = "DisplacementAtrPct"
+_LIVE_TRAIN_START = "2019-01-01T00:00:00Z"
+_LIVE_TRAIN_END = "2020-07-31T00:00:00Z"
+_LIVE_VALIDATION_START = "2020-08-01T00:00:00Z"
+_LIVE_VALIDATION_END = "2020-08-28T00:00:00Z"
+_LIVE_OOS_START = "2020-08-31T00:00:00Z"
+_LIVE_OOS_END = "2020-09-04T00:00:00Z"
+_LIVE_TRAIN_DAYS = 578
+_LIVE_VALIDATION_DAYS = 28
+_TECHNICAL_CONTROL_SOURCE_PATH = (
+    Path(__file__).resolve().parent / "fixtures" / "mql5" / "technical_control_m15.mq5"
+)
+_TECHNICAL_CONTROL_SOURCE_SHA256 = (
+    "51a5e0a2806d4623cd91ce7ee9cf44d1ba4a36facb587e187a8dd475b7124cae"
+)
+_TECHNICAL_TRAIN_START = "2020-01-01T00:00:00Z"
+_TECHNICAL_TRAIN_END = "2020-01-20T00:00:00Z"
+_TECHNICAL_VALIDATION_START = "2020-01-21T00:00:00Z"
+_TECHNICAL_VALIDATION_END = "2020-01-26T00:00:00Z"
+_TECHNICAL_OOS_START = "2020-01-27T00:00:00Z"
+_TECHNICAL_OOS_END = "2020-01-31T00:00:00Z"
+_TREND_PULLBACK_SOURCE_PATH = (
+    Path(__file__).resolve().parent / "fixtures" / "mql5" / "trend_pullback_h1.mq5"
+)
+_TREND_PULLBACK_SOURCE_SHA256 = "fa53a56a370ebf8e1e0240c3d5b9f7113397c7a44439baabd87938bbde8b436d"
+_ICT_SILVER_BULLET_SOURCE_PATH = (
+    Path(__file__).resolve().parent / "fixtures" / "mql5" / "ict_silver_bullet_m5.mq5"
+)
+# Frozen only after the RED source-absence threat and before live/OOS.
+_ICT_SILVER_BULLET_SOURCE_SHA256 = (
+    "2f87ad10e31592d1e405fcd16e1a44988b8b92dea74cc304e0de3a9f8c39b67f"
+)
 
 # The fake research terminal's own tree. Kept identical to
 # `test_orchestrator_launcher.py::_RESEARCH_TREE`: `rtb.tester.guard.
@@ -402,6 +471,13 @@ def _fake_stage_candidate_artifacts(*, approved, artifacts: CandidateArtifacts):
     )
 
 
+@contextmanager
+def _passthrough_candidate_artifacts(*, approved, artifacts: CandidateArtifacts):
+    """Keep the real minted bytes visible when testing selected-generation reuse."""
+    del approved
+    yield artifacts
+
+
 # ---------------------------------------------------------------------------
 # Shared setup
 # ---------------------------------------------------------------------------
@@ -449,6 +525,435 @@ def _seed_campaign(db_path: Path, *, campaign_id: str) -> Campaign:
         return _make_campaign(conn, campaign_id=campaign_id)
     finally:
         conn.close()
+
+
+def _bind_professional_profile(db_path: Path, campaign: Campaign) -> None:
+    profile = _profile()
+    windows = {
+        (campaign.train_start_utc, campaign.train_end_utc),
+        (campaign.train_start_utc, "2021-05-31T00:00:00Z"),
+        (campaign.train_start_utc, campaign.validation_end_utc),
+        (campaign.oos_start_utc, campaign.oos_end_utc),
+    }
+    for window in generate_fold_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, WalkForwardConfig()
+    ):
+        windows.add((f"{window.from_date}T00:00:00Z", f"{window.to_date}T00:00:00Z"))
+    for window in build_forward_windows(
+        campaign.train_start_utc,
+        campaign.oos_start_utc,
+        ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5),
+    ):
+        windows.update(
+            {
+                (f"{window.train_from}T00:00:00Z", f"{window.train_to}T00:00:00Z"),
+                (
+                    f"{window.validation_from}T00:00:00Z",
+                    f"{window.validation_to}T00:00:00Z",
+                ),
+            }
+        )
+    manifest_json = canonical_evaluation_manifest_json(
+        EvaluationDatasetManifestV2(
+            2,
+            profile.terminal_id,
+            profile.terminal_build,
+            4,
+            profile.symbol.casefold(),
+            "7" * 64,
+            _PERIOD,
+            tuple(DatasetWindow(start, end, 1, "5" * 64) for start, end in sorted(windows)),
+        )
+    )
+    profile = replace(
+        profile,
+        dataset_snapshot_json=manifest_json,
+        dataset_sha256=hashlib.sha256(manifest_json.encode()).hexdigest(),
+    )
+    captured_at = "2020-02-01T00:00:00Z"
+    declared = set(
+        "model deposit tester_agent commission_per_lot slippage_points sessions "
+        "timezone dataset_snapshot_json dataset_sha256".split()
+    )
+    envelope = {
+        name: {
+            "value": value,
+            "source_kind": "declared" if name in declared else "observed",
+            "source_identity": "operator" if name in declared else "research_01",
+            "captured_at": captured_at,
+            "verification": "verified",
+        }
+        for name, value in json.loads(profile.canonical_json()).items()
+    }
+    profile_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tester_execution_profiles"
+            "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+            "VALUES (2,4,?,?,?)",
+            (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), captured_at),
+        )
+        profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "INSERT INTO campaign_execution_profiles"
+            "(campaign_id,profile_id,recorded_at_utc) VALUES (?,?,?)",
+            (campaign.id, profile_id, captured_at),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def _live_design(*, strategy_id: str) -> StrategyDesign:
+    """Frozen user-authorized EURUSD ICT Silver Bullet authority."""
+    return StrategyDesign(
+        schema_version=2,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol=_LIVE_SYMBOL, timeframe=_LIVE_PERIOD),
+        behavior=(
+            "Symmetric M5 Silver Bullet execution under confirmed H1 fractal/BOS bias, "
+            "DST-safe New York killzones, liquidity sweep, displacement, three-candle "
+            "FVG, and a closed-bar return to its midpoint."
+        ),
+        signals=SignalSpec(
+            entry_description=(
+                "In a pinned New York 02-05, 10-11, or 14-15 window, require H1 "
+                "two-swing structure and BOS, a sweep of the prior 12 closed M5 "
+                "extremes with close-back, middle-candle displacement at the frozen "
+                "ATR multiple, a three-closed-candle FVG, then midpoint return within "
+                "12 closed bars."
+            ),
+            exit_description=(
+                "Stop beyond the sweep/FVG boundary plus 0.1 ATR14 and target fixed "
+                "at two times initial risk."
+            ),
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(
+            evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1,
+        ),
+        required_capabilities=(),
+        parameters=(
+            ParameterDefinition(
+                name=_LIVE_PARAMETER_NAME,
+                type=ParameterType.INT,
+                default=150,
+                minimum=125,
+                maximum=175,
+                step=25,
+                optimizable=True,
+            ),
+            ParameterDefinition(
+                name="ServerUtcOffsetMinutes",
+                type=ParameterType.INT,
+                default=0,
+                minimum=0,
+                maximum=0,
+                step=1,
+                optimizable=False,
+            ),
+        ),
+        assumptions=(
+            "ServerUtcOffsetMinutes must equal the immutable execution-profile "
+            "timezone authority; the live proof pins UTC and therefore value zero.",
+        ),
+        acceptance_examples=(
+            AcceptanceExample(
+                example_id="ex-ict-silver-bullet-long",
+                given="bullish H1 BOS, sell-side sweep, bullish displacement/FVG, midpoint return",
+                expect="one kernel-wrapper long signal and no short signal",
+                conditions={"silver_bullet_long": 1.0, "silver_bullet_short": 0.0},
+                condition_scales={
+                    "silver_bullet_long": "unit_interval",
+                    "silver_bullet_short": "unit_interval",
+                },
+                expected_long_signal=True,
+                expected_short_signal=False,
+            ),
+            AcceptanceExample(
+                example_id="ex-ict-silver-bullet-short",
+                given="bearish H1 BOS, buy-side sweep, bearish displacement/FVG, midpoint return",
+                expect="one kernel-wrapper short signal and no long signal",
+                conditions={"silver_bullet_long": 0.0, "silver_bullet_short": 1.0},
+                condition_scales={
+                    "silver_bullet_long": "unit_interval",
+                    "silver_bullet_short": "unit_interval",
+                },
+                expected_long_signal=False,
+                expected_short_signal=True,
+            ),
+        ),
+    )
+
+
+def test_live_ict_silver_bullet_authority_is_static_check_clean() -> None:
+    assert _ICT_SILVER_BULLET_SOURCE_PATH.is_file()
+    source_bytes = _ICT_SILVER_BULLET_SOURCE_PATH.read_bytes()
+    assert hashlib.sha256(source_bytes).hexdigest() == _ICT_SILVER_BULLET_SOURCE_SHA256
+    source = source_bytes.decode()
+    assert "PERIOD_H1" in source
+    assert "ServerUtcOffsetMinutes" in source
+    assert "CTrade" not in source
+    assert "OrderSend" not in source
+    report = run_static_checks(source, _live_design(strategy_id="ict-silver-bullet-authority"))
+    assert report.passed, report.findings
+
+
+def test_ict_geometry_and_time_authority_are_frozen_before_untouched_oos(
+    tmp_path: Path,
+) -> None:
+    from rtb.flow.validator import validate_strategy_design_for_registration
+    from rtb.optimization.grid import generate_optimization_grid
+    from rtb.pipeline_config import load_profile
+
+    profile = load_profile(_write_config_file(
+        tmp_path,
+        professional=True,
+        live_minimal=True,
+        rare_signal_horizon=True,
+        parameter_name=_LIVE_PARAMETER_NAME,
+        parameter_step=25,
+    ))
+    windows = build_forward_windows(
+        _LIVE_TRAIN_START, _LIVE_OOS_START, profile.true_walk_forward,
+    )
+
+    assert hashlib.sha256(_ICT_SILVER_BULLET_SOURCE_PATH.read_bytes()).hexdigest() == (
+        _ICT_SILVER_BULLET_SOURCE_SHA256
+    )
+    design = _live_design(strategy_id="ict-silver-bullet-authority")
+    validate_strategy_design_for_registration(design)
+    assert design.market.symbol == "EURUSD"
+    assert design.market.timeframe == "M5"
+    assert {parameter.name: parameter.default for parameter in design.parameters} == {
+        "DisplacementAtrPct": 150,
+        "ServerUtcOffsetMinutes": 0,
+    }
+    fixed_time_authority = next(
+        parameter for parameter in design.parameters
+        if parameter.name == "ServerUtcOffsetMinutes"
+    )
+    assert (fixed_time_authority.minimum, fixed_time_authority.maximum) == (0, 0)
+    assert fixed_time_authority.step == 1
+    assert not fixed_time_authority.optimizable
+    assert [axis.name for axis in profile.optimization.axes] == ["DisplacementAtrPct"]
+    grid = generate_optimization_grid(
+        {parameter.name: parameter.default for parameter in design.parameters},
+        profile.optimization,
+    )
+    assert {point.params["ServerUtcOffsetMinutes"] for point in grid} == {0}
+    assert all("ServerUtcOffsetMinutes" not in point.offsets for point in grid)
+    assert profile.smoke.window_days == _LIVE_TRAIN_DAYS
+    assert [
+        (window.train_from, window.train_to, window.validation_from, window.validation_to)
+        for window in windows
+    ] == [(
+        _LIVE_TRAIN_START[:10],
+        _LIVE_TRAIN_END[:10],
+        _LIVE_VALIDATION_START[:10],
+        _LIVE_VALIDATION_END[:10],
+    )]
+
+
+def _technical_control_design(*, strategy_id: str) -> StrategyDesign:
+    """Frequent deterministic control for infrastructure, never edge evidence."""
+    return StrategyDesign(
+        schema_version=2,
+        strategy_id=strategy_id,
+        market=MarketSpec(symbol=_SYMBOL, timeframe=_PERIOD),
+        behavior="Non-edge moving-average direction control for infrastructure proof.",
+        signals=SignalSpec(
+            entry_description="Compare the two latest closed-bar moving averages.",
+            exit_description="Kernel-managed; the control makes no profitability claim.",
+        ),
+        risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.10),
+        execution=ExecutionSettings(
+            evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1,
+        ),
+        required_capabilities=(),
+        parameters=(ParameterDefinition(
+            name=_PARAMETER_NAME,
+            type=ParameterType.INT,
+            default=10,
+            minimum=9,
+            maximum=11,
+            step=1,
+            optimizable=True,
+        ),),
+        assumptions=("This fixture proves plumbing, not strategy edge.",),
+        acceptance_examples=(AcceptanceExample(
+            example_id="technical-control-long",
+            given="the latest closed-bar moving average exceeds its predecessor",
+            expect="a long control signal and no short control signal",
+            conditions={"ma_cross_up": 1.0},
+            condition_scales={"ma_cross_up": ConditionScale.UNIT_INTERVAL},
+            expected_long_signal=True,
+            expected_short_signal=False,
+        ),),
+    )
+
+
+def test_live_technical_control_is_frozen_and_static_check_clean() -> None:
+    from rtb.tester.attestation import parse_mql_dependency_plan
+
+    source = _TECHNICAL_CONTROL_SOURCE_PATH.read_bytes()
+    assert hashlib.sha256(source).hexdigest() == _TECHNICAL_CONTROL_SOURCE_SHA256
+    design = _technical_control_design(strategy_id="phase5-technical-control")
+    assert run_static_checks(source.decode(), design).passed
+    probes, manifest = parse_mql_dependency_plan(source.decode())
+    assert [(item.indicator, item.timeframe, item.handle, item.buffer, item.shift)
+            for item in probes] == [("SMA", "PERIOD_M15", "g_ma_handle", 0, 1)]
+    assert manifest == (("SMA", "M15", 10),)
+    assert (
+        _TECHNICAL_TRAIN_START,
+        _TECHNICAL_TRAIN_END,
+        _TECHNICAL_VALIDATION_START,
+        _TECHNICAL_VALIDATION_END,
+        _TECHNICAL_OOS_START,
+        _TECHNICAL_OOS_END,
+    ) == (
+        "2020-01-01T00:00:00Z",
+        "2020-01-20T00:00:00Z",
+        "2020-01-21T00:00:00Z",
+        "2020-01-26T00:00:00Z",
+        "2020-01-27T00:00:00Z",
+        "2020-01-31T00:00:00Z",
+    )
+
+
+def _professional_process_boundary(tmp_path: Path, calls: list[str]):
+    def execute(**kwargs) -> ProfessionalBoundaryExecution:
+        reservation = kwargs["reservation"]
+        profile = kwargs["professional_profile"]
+        window = require_evaluation_window(
+            __import__("rtb.tester.tickdata", fromlist=["parse_evaluation_dataset_manifest"])
+            .parse_evaluation_dataset_manifest(profile.dataset_snapshot_json),
+            reservation.requested_window_from_utc,
+            reservation.requested_window_to_utc,
+        )
+        calls.append(kwargs["stage"])
+        journal = tmp_path / f"journal-{len(calls)}.log"
+        report = tmp_path / f"report-{len(calls)}.htm"
+        journal.write_bytes(b"before")
+        report.write_bytes(b"report")
+        origin = snapshot_spawn_origin(
+            owner_name="Global\\professional-e2e",
+            metadata=OwnedProcessMetadata(
+                len(calls) + 100,
+                kwargs["recorded_at_utc"],
+                "terminal64.exe",
+                "terminal64.exe /portable",
+            ),
+            terminal_data_dir=tmp_path,
+            lease_sha256="3" * 64,
+            journal_path=journal,
+            report_path=report,
+        )
+        journal.write_bytes(b"before\nowned")
+        sealed = seal_post_run_artifacts(
+            origin,
+            owner_name="Global\\professional-e2e",
+            journal_path=journal,
+            report_path=report,
+        )
+        post = PostRunEvidence(
+            reservation_sha256=reservation.canonical_sha256(),
+            causal_authority_sha256=reservation.causal_authority_sha256,
+            terminal_id=profile.terminal_id,
+            terminal_build=profile.terminal_build,
+            dataset_sha256=profile.dataset_sha256,
+            model=4,
+            actual_period=reservation.requested_period,
+            effective_parameters_json=reservation.requested_parameters_json,
+            actual_window_from_utc=reservation.requested_window_from_utc,
+            actual_window_to_utc=reservation.requested_window_to_utc,
+            report_sha256="4" * 64,
+            delivered_stream_count=1,
+            delivered_stream_sha256="5" * 64,
+            frame_sha256="6" * 64,
+            spawn_origin_json=origin.canonical_json(),
+            artifact_evidence_json=sealed.canonical_json(),
+            owned_composite_sha256=owned_artifact_composite_sha256(origin, sealed),
+        )
+        receipt = ExecutionReceipt.create(
+            requested_profile=profile,
+            effective=EffectiveTesterConfiguration.from_profile(profile),
+            dataset=DatasetAttestation(
+                profile.dataset_sha256,
+                window.tick_sha256,
+                window.tick_sha256,
+                window.tick_sha256,
+                reservation.requested_window_from_utc,
+                reservation.requested_window_to_utc,
+                window.tick_sha256,
+                window.count,
+                window.count,
+                window.count,
+                window.count,
+            ),
+            report_sha256="4" * 64,
+            recorded_at_utc=kwargs["recorded_at_utc"],
+            reservation_identity=reservation,
+            post_run_evidence=post,
+        )
+        diagnostic = b""
+        if kwargs["stage"] == "causality":
+            metadata = StrategyCausalityMetadata(
+                required_warmup_bars=14,
+                available_warmup_bars=20,
+                observations=(CausalObservation(
+                    "EMA", "H1", "2020-01-01T00:00:00Z", "2020-01-01T01:00:00Z",
+                    "2020-01-01T01:00:00Z", "2020-01-01T01:00:00Z", 20,
+                ),),
+            )
+            diagnostic = json.dumps({
+                "attempt_id": kwargs["attempt_id"],
+                "metadata": json.loads(metadata.canonical_json()),
+                "receipt_sha256": receipt.canonical_sha256(),
+                "reservation_sha256": reservation.canonical_sha256(),
+                "schema": "rtb.attested-diagnostic/v1",
+            }, sort_keys=True, separators=(",", ":")).encode()
+        parsed = (
+            _optimization_probe_report()
+            if kwargs["stage"] == "optimization"
+            else _make_report()
+        )
+        return ProfessionalBoundaryExecution(
+            receipt,
+            parsed.metrics.total_net_profit,
+            parsed.metrics.total_trades,
+            diagnostic,
+            parsed,
+        )
+
+    def execute_exploratory(**kwargs) -> ExploratoryBoundaryExecution:
+        dispatch = kwargs["dispatch"]
+        from_utc = f"{kwargs['from_date'].isoformat()}T00:00:00Z"
+        to_utc = f"{kwargs['to_date'].isoformat()}T00:00:00Z"
+        reservation = ExploratoryReservation(
+            kwargs["candidate"].candidate_id,
+            dispatch.dispatch_id,
+            dispatch.plan_sha256,
+            kwargs["generation"].attempt_id,
+            kwargs["artifacts"].code_sha256,
+            kwargs["professional_profile"].canonical_sha256(),
+            json.dumps(dict(kwargs["parameters"]), sort_keys=True, separators=(",", ":")),
+            kwargs["professional_profile"].symbol,
+            "M1",
+            from_utc,
+            to_utc,
+            "8" * 64,
+        )
+        receipt = ExploratoryExecutionReceipt(
+            1, reservation, 1, "M1_OHLC", "8" * 64, "8" * 64, "8" * 64,
+            "9" * 64, "a" * 64, "b" * 64, kwargs["recorded_at_utc"],
+        )
+        receipt.require_non_decisive()
+        return ExploratoryBoundaryExecution(receipt, _optimization_probe_report())
+
+    execute.execute_exploratory = execute_exploratory  # type: ignore[attr-defined]
+    return execute
 
 
 def _mcp_argv(*, db_path: Path, workspace_root: Path, campaign_id: str) -> list[str]:
@@ -536,6 +1041,7 @@ def _walk_authoring_to_mint(
     design_id: str,
     campaign: Campaign,
     candidate_id: str,
+    source: str = _GOOD_SOURCE,
 ) -> dict[str, dict[str, object]]:
     """Drive the production authoring -> verify -> mint sequence through
     `RtbMcpServer.dispatch()` ONLY. Nothing here calls `rtb.flow.*`
@@ -616,7 +1122,7 @@ def _walk_authoring_to_mint(
             {
                 "design_id": design_id,
                 "relpath": f"{design.strategy_id}.mq5",
-                "content": _GOOD_SOURCE,
+                "content": source,
             },
         )
     )
@@ -703,24 +1209,133 @@ class TestStageOneAuthoringThroughMint:
         finally:
             conn.close()
 
+    def test_profile_bound_mcp_mint_creates_exact_generation_authority(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_professional_mcp")
+        profile = _profile()
+        values = json.loads(profile.canonical_json())
+        declared = set(
+            "model deposit tester_agent commission_per_lot slippage_points sessions "
+            "timezone dataset_snapshot_json dataset_sha256".split()
+        )
+        envelope = {
+            name: {
+                "value": value,
+                "source_kind": "declared" if name in declared else "observed",
+                "source_identity": "operator" if name in declared else "research_01",
+                "captured_at": "2020-02-01T00:00:00Z",
+                "verification": "verified",
+            }
+            for name, value in values.items()
+        }
+        profile_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
+        conn = db.connect(rtb_db_path)
+        try:
+            conn.execute(
+                "INSERT INTO tester_execution_profiles"
+                "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+                "VALUES (2,4,?,?,?)",
+                (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), _MCP_NOW),
+            )
+            profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            conn.execute(
+                "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
+                "VALUES (?,?,?)",
+                (campaign.id, profile_id, _MCP_NOW),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+        design = _design(strategy_id="professional-mcp-strategy")
+        workspace_root = tmp_path / "generation"
+        design_id = "20260804-design-professional-mcp"
+        candidate_id = "20260804-cand-professional-mcp"
+        server, connection = _bootstrap_research_server(
+            monkeypatch, db_path=rtb_db_path, workspace_root=workspace_root,
+            fake_mt5=fake_mt5, campaign_id=campaign.campaign_id,
+        )
+        try:
+            result = _walk_authoring_to_mint(
+                server, design=design, design_id=design_id, campaign=campaign,
+                candidate_id=candidate_id,
+                source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
+            )
+        finally:
+            connection.disconnect()
+        assert result["freeze_and_mint"]["status"] == "minted", result["freeze_and_mint"]
+        conn = db.connect(rtb_db_path)
+        try:
+            selected = GenerationAttemptRepository(conn).selected(candidate_id)
+            assert selected.attempt is not None and selected.attempt.design_id == design_id
+            assert selected.seed is not None
+            source_path = workspace_root / design_id / "Experts" / f"{design.strategy_id}.mq5"
+            assert selected.seed.source_sha256 == hashlib.sha256(
+                source_path.read_bytes()
+            ).hexdigest()
+            candidate = CandidateRepository(conn).get(candidate_id)
+            record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+            assert record is not None
+            assert (
+                GenerationAttemptRepository(conn).code_sha256(selected.attempt_id)
+                == record.code_sha256
+            )
+        finally:
+            conn.close()
+
 
 # ---------------------------------------------------------------------------
 # Stage 2 -- that SAME candidate through the REAL orchestrator launcher
 # ---------------------------------------------------------------------------
 
 
-def _write_config_file(tmp_path: Path) -> Path:
+def _write_config_file(
+    tmp_path: Path, *, professional: bool = False, live_minimal: bool = False,
+    rare_signal_horizon: bool = False,
+    parameter_name: str = _PARAMETER_NAME, parameter_step: int = 1,
+) -> Path:
     """A `--config` file whose grid-building sections name the parameter
     the MINT actually persisted (`params_json` comes from
     `design.parameters`), with INT steps to match its int base value --
     both grid builders refuse an int base paired with a float step."""
     body = {
         "walk_forward": {},
-        "sensitivity": {"perturbations": [{"name": _PARAMETER_NAME, "step": 1, "n_steps": 2}]},
+        "sensitivity": {"perturbations": [{
+            "name": parameter_name, "step": parameter_step, "n_steps": 2,
+        }]},
         "monte_carlo": {"n_simulations": 100, "seed": 12345},
-        "optimization": {"axes": [{"name": _PARAMETER_NAME, "step": 1, "n_steps": 1}]},
+        "optimization": {"axes": [{
+            "name": parameter_name, "step": parameter_step, "n_steps": 1,
+        }]},
         "smoke": {"window_days": 30},
     }
+    if professional:
+        body["true_walk_forward"] = {
+            "mode": "ANCHORED",
+            "n_windows": 1,
+            "train_days": 20,
+            "validation_days": 5,
+            "step_days": 5,
+        }
+    if live_minimal:
+        body["optimization"]["min_trades_per_point"] = 1
+        body["walk_forward"].update(
+            n_folds=2,
+            min_fold_days=1,
+            min_trades_per_fold=1,
+            min_profitable_fold_fraction=0.5,
+            max_fold_profit_share=1.0,
+        )
+        body["true_walk_forward"].update(
+            train_days=13, validation_days=6, step_days=6,
+        )
+    if rare_signal_horizon:
+        body["smoke"]["window_days"] = _LIVE_TRAIN_DAYS
+        body["true_walk_forward"].update(
+            train_days=_LIVE_TRAIN_DAYS,
+            validation_days=_LIVE_VALIDATION_DAYS,
+            step_days=_LIVE_VALIDATION_DAYS,
+        )
     path = tmp_path / "config.json"
     path.write_text(json.dumps(body), encoding="utf-8")
     return path
@@ -755,8 +1370,12 @@ def _counting_now_fn(start: str = _ORCHESTRATOR_NOW_BASE):
 
 
 def _patch_orchestrator_boundaries(
-    monkeypatch: pytest.MonkeyPatch, *, tester: FakeTester, compiler: FakeCompiler
-) -> None:
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    tester: FakeTester,
+    compiler: FakeCompiler,
+    professional_tmp_path: Path | None = None,
+) -> list[str]:
     """Substitute ONLY the two external boundaries, leaving `_drive()`
     itself, every preflight, `resolve_strategy_identity()`, the whole
     gate chain and the approval gate real.
@@ -778,15 +1397,36 @@ def _patch_orchestrator_boundaries(
     ))
     monkeypatch.setattr(orchestrator_main, "_now_utc_iso", _counting_now_fn())
     monkeypatch.setattr(
-        orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        orchestrator_main,
+        "stage_candidate_artifacts",
+        _passthrough_candidate_artifacts
+        if professional_tmp_path is not None
+        else _fake_stage_candidate_artifacts,
     )
-    deps = _TesterDeps(
+    basic = _TesterDeps(
         run_backtest_fn=tester.run_backtest_fn,
         parse_report_fn=tester.parse_report_fn,
         compile_ea_fn=compiler.compile_ea_fn,
     )
+    professional_calls: list[str] = []
+    if professional_tmp_path is None:
+        deps = basic
+    else:
+        deps = orchestrator_main._build_tester_deps(
+            SimpleNamespace(no_report=True, tick_pin_terminal_dir=str(professional_tmp_path)),
+            professional_boundary=_professional_process_boundary(
+                professional_tmp_path, professional_calls
+            ),
+        )
+        deps = replace(
+            deps,
+            run_backtest_fn=basic.run_backtest_fn,
+            parse_report_fn=basic.parse_report_fn,
+            compile_ea_fn=basic.compile_ea_fn,
+        )
 
-    monkeypatch.setattr(orchestrator_main, "_build_tester_deps", lambda args: deps)
+    monkeypatch.setattr(orchestrator_main, "_build_tester_deps", lambda args, conn=None: deps)
+    return professional_calls
 
 
 class TestTheWholeProductionPath:
@@ -796,7 +1436,9 @@ class TestTheWholeProductionPath:
     def test_a_minted_candidate_is_driven_to_approved_for_demo(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
+        """Controlled non-edge proof of one identity through all nine transitions."""
         campaign = _seed_campaign(rtb_db_path, campaign_id="camp_whole_path")
+        _bind_professional_profile(rtb_db_path, campaign)
         design = _design(strategy_id="whole-path-strategy")
         workspace_root = tmp_path / "generation"
         design_id = "20260804-design-whole-path"
@@ -817,11 +1459,14 @@ class TestTheWholeProductionPath:
                 design_id=design_id,
                 campaign=campaign,
                 candidate_id=candidate_id,
+                source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
             )
         finally:
             connection.disconnect()
         assert mint["freeze_and_mint"]["status"] == "minted"
         minted_candidate_id = mint["freeze_and_mint"]["candidate_id"]
+        selected_ex5 = workspace_root / design_id / "Experts" / f"{design.strategy_id}.ex5"
+        selected_ex5_before = hashlib.sha256(selected_ex5.read_bytes()).hexdigest()
 
         # --- Stage 2: the real orchestrator launcher -------------------
         # `minted_candidate_id` is read back out of stage 1's own
@@ -830,30 +1475,516 @@ class TestTheWholeProductionPath:
         # blind spot this file exists to close.
         tester = _full_chain_tester()
         compiler = FakeCompiler([Path("fake.ex5")])
-        _patch_orchestrator_boundaries(monkeypatch, tester=tester, compiler=compiler)
+        professional_calls = _patch_orchestrator_boundaries(
+            monkeypatch,
+            tester=tester,
+            compiler=compiler,
+            professional_tmp_path=tmp_path,
+        )
 
         document, exit_code = orchestrator_main._drive(
             _orchestrator_argv(
                 candidate_id=str(minted_candidate_id),
                 db_path=rtb_db_path,
-                config_path=_write_config_file(tmp_path),
+                config_path=_write_config_file(tmp_path, professional=True),
                 workspace_root=workspace_root,
             )
         )
 
-        assert document["kind"] == "APPROVED", document
+        assert document["kind"] == "APPROVED", json.dumps(document, sort_keys=True)
         assert exit_code == 0
         assert document["final_state"] == CandidateState.APPROVED_FOR_DEMO.value
         assert document["candidate_id"] == candidate_id
         assert document["campaign_id"] == campaign.campaign_id
+        assert compiler.calls == []
+        assert hashlib.sha256(selected_ex5.read_bytes()).hexdigest() == selected_ex5_before
 
         conn = db.connect(rtb_db_path)
         try:
             candidate = CandidateRepository(conn).get(candidate_id)
             assert candidate.state == CandidateState.APPROVED_FOR_DEMO.value
             assert ApprovedPackageRepository(conn).get(candidate.id) is not None
+            assert CandidateRepository(conn).get(candidate_id).id == candidate.id
+            assert ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id
+            attempts = ProfessionalAttemptRepository(conn).ledger(
+                candidate_id=candidate.id, stage="optimization"
+            )
+            assert attempts.complete is True
+            assert attempts.total_search_cost == 3
+            transitions = [
+                row[0]
+                for row in conn.execute(
+                    "SELECT to_state FROM transition_log WHERE candidate_id=? "
+                    "AND from_state<>'IDEA' ORDER BY id",
+                    (candidate.id,),
+                )
+            ]
+            assert transitions == [
+                "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
+                "OUT_OF_SAMPLE_PASSED", "WALK_FORWARD_PASSED", "SENSITIVITY_PASSED",
+                "MONTE_CARLO_PASSED", "APPROVED_FOR_DEMO",
+            ]
         finally:
             conn.close()
+        from fastapi.testclient import TestClient
+
+        from rtb.api.app import create_app
+        from rtb.api.deps import ApiSettings
+
+        registry = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+        dossier = TestClient(
+            create_app(ApiSettings(db_path=rtb_db_path, registry_path=registry)),
+            base_url="http://127.0.0.1",
+        ).get(f"/candidates/{candidate_id}/dossier")
+        assert dossier.status_code == 200
+        assert dossier.json()["candidate"]["candidate_id"] == candidate_id
+        assert dossier.json()["professional_evidence"]["integrity"] == "PASS"
+
+        export_path = os.environ.get("RTB_CONTROLLED_PROOF_DB_PATH")
+        if export_path:
+            source = sqlite3.connect(rtb_db_path)
+            target = sqlite3.connect(export_path)
+            try:
+                source.backup(target)
+            finally:
+                target.close()
+                source.close()
+        assert professional_calls == ["optimization"] * 3 + ["wfo-train-0"] * 3 + [
+            "wfo-validate-0", "causality", "final-oos"
+        ]
+
+
+@contextmanager
+def _isolated_live_terminal(source_root: Path, tmp_path: Path):
+    """Clone Research-01 into a network-blocked, immutable-cache test install."""
+    clone_root = Path("C:/MT5") / f"Research-Phase5-{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    rule_name = f"RTB Phase5 offline {uuid.uuid4().hex}"
+    assert clone_root.parent == Path("C:/MT5")
+    assert clone_root.name.startswith("Research-Phase5-")
+    subprocess.run(
+        [
+            "netsh", "advfirewall", "firewall", "add", "rule",
+            f"name={rule_name}", "dir=out", "action=block",
+            f"program={clone_root / 'terminal64.exe'}", "enable=yes",
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+    try:
+        clone_root.mkdir()
+        for name in ("terminal64.exe", "MetaEditor64.exe", "metatester64.exe"):
+            shutil.copy2(source_root / name, clone_root / name)
+        for name in ("MQL5", "Profiles"):
+            shutil.copytree(source_root / name, clone_root / name)
+        shutil.copytree(source_root / "Config", clone_root / "Config")
+        common_ini = clone_root / "Config" / "common.ini"
+        common_text = common_ini.read_text(encoding="utf-16")
+        marker = "MaxBars=100000"
+        assert common_text.count(marker) == 1
+        # The source terminal's chart cap is smaller than this frozen campaign;
+        # enlarge only this disposable clone before profile capture/pinning.
+        common_ini.write_text(
+            common_text.replace(marker, "MaxBars=5000000"),
+            encoding="utf-16",
+        )
+        server = source_root / "Bases" / "Darwinex-Demo"
+        clone_server = clone_root / "Bases" / "Darwinex-Demo"
+        (clone_server / "history").mkdir(parents=True)
+        (clone_server / "ticks").mkdir()
+        clone_history = clone_server / "history" / _LIVE_SYMBOL
+        clone_ticks = clone_server / "ticks" / _LIVE_SYMBOL
+        clone_history.mkdir()
+        clone_ticks.mkdir()
+        for year in (2019, 2020):
+            shutil.copy2(server / "history" / _LIVE_SYMBOL / f"{year}.hcc", clone_history)
+        for cached_tick_file in (server / "ticks" / _LIVE_SYMBOL).iterdir():
+            if cached_tick_file.is_file():
+                shutil.copy2(cached_tick_file, clone_ticks)
+        shutil.copytree(server / "symbols", clone_server / "symbols")
+        for metadata in (*server.glob("symbols-*.dat"), *server.glob("selected-*.dat")):
+            shutil.copy2(metadata, clone_server / metadata.name)
+        default_history = source_root / "Bases" / "Default" / "History" / _LIVE_SYMBOL
+        if default_history.is_dir():
+            shutil.copytree(
+                default_history,
+                clone_root / "Bases" / "Default" / "History" / _LIVE_SYMBOL,
+            )
+        shutil.copytree(source_root / "Tester" / "bases", clone_root / "Tester" / "bases")
+        for source_agent in (source_root / "Tester").glob("Agent-*"):
+            clone_agent = clone_root / "Tester" / source_agent.name
+            shutil.copytree(
+                source_agent,
+                clone_agent,
+                ignore=shutil.ignore_patterns("logs", "temp"),
+            )
+        # MT5 opens broker indexes for update even during an offline tester
+        # run. The campaign pin is therefore enforced by canonical hash
+        # readback before and after the run, rather than a filesystem
+        # read-only bit that makes the terminal discard the symbol entirely.
+        def file_sha256(path: Path) -> str:
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                while chunk := handle.read(1024 * 1024):
+                    digest.update(chunk)
+            return digest.hexdigest()
+
+        assert file_sha256(clone_root / "terminal64.exe") == file_sha256(
+            source_root / "terminal64.exe"
+        )
+        registry_path = tmp_path / "isolated-terminals.yaml"
+        registry_path.write_text(
+            "terminals:\n"
+            "  - id: research_01\n"
+            f'    path: "{(clone_root / "terminal64.exe").as_posix()}"\n'
+            "    mode: research\n",
+            encoding="utf-8",
+        )
+        yield clone_root, registry_path
+    finally:
+        from rtb.process_inventory import list_terminal_processes, same_executable
+        from rtb.tester.process import _request_main_window_close
+
+        cleanup_error: Exception | None = None
+        try:
+            deadline = datetime.now().timestamp() + 15.0
+            requested: set[int] = set()
+            while datetime.now().timestamp() < deadline:
+                running = tuple(
+                    item
+                    for item in list_terminal_processes()
+                    if same_executable(
+                        item.executable_path, clone_root / "terminal64.exe"
+                    )
+                )
+                if not running:
+                    break
+                for item in running:
+                    if item.parent_pid != os.getpid():
+                        raise RuntimeError(
+                            f"isolated terminal PID {item.pid} escaped test ownership"
+                        )
+                    if item.pid not in requested:
+                        if not _request_main_window_close(item.pid):
+                            raise RuntimeError(
+                                "isolated terminal PID "
+                                f"{item.pid} refused graceful cleanup"
+                            )
+                        requested.add(item.pid)
+                __import__("time").sleep(0.1)
+            else:
+                raise RuntimeError("isolated terminal did not exit during cleanup")
+        except Exception as exc:
+            cleanup_error = exc
+        finally:
+            subprocess.run(
+                [
+                    "netsh", "advfirewall", "firewall", "delete", "rule",
+                    f"name={rule_name}",
+                ],
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+        if cleanup_error is None and clone_root.exists():
+            for path in clone_root.rglob("*"):
+                if path.is_file():
+                    path.chmod(path.stat().st_mode | 0o200)
+            shutil.rmtree(clone_root)
+        if cleanup_error is not None:
+            raise cleanup_error
+
+
+@pytest.mark.real_terminal
+def test_profile_bound_mcp_candidate_proves_owned_research_infrastructure(
+    rtb_db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Owned real-terminal proof with a frozen frequent non-edge control."""
+    if os.environ.get("RTB_PROFESSIONAL_LIVE_E2E_OPT_IN") != "1":
+        pytest.skip(
+            "RTB_PROFESSIONAL_LIVE_E2E_OPT_IN=1 is required for the owned "
+            "profile-bound same-candidate real-terminal proof"
+        )
+
+    from fastapi.testclient import TestClient
+
+    from rtb.api.app import create_app
+    from rtb.api.deps import ApiSettings
+    from rtb.orchestrator.driver import required_evaluation_windows
+    from rtb.owned_process import OwnedProcessLauncher
+    from rtb.pipeline_config import load_profile
+    from rtb.registry.loader import load_registry
+    from rtb.storage.campaigns import CampaignExecutionProfileInput
+    from rtb.tester.attestation import IndependentTickEvidenceReader
+    from rtb.tester.backtest import run_backtest
+    from rtb.tester.guard import approve
+    from rtb.tester.process import copy_ticks_range_chunked
+    from rtb.tester.profile_probe import capture_profile
+    from rtb.tester.tickdata import build_evaluation_dataset_manifest
+
+    source_registry = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+    source_registry_model = load_registry(source_registry)
+    source_terminal = source_registry_model.get("research_01")
+    source_root = Path(source_terminal.path).parent
+    assert source_terminal.installed and source_root == Path("C:/MT5/Research-01")
+    tester_history_root = (
+        source_root / "Tester" / "bases" / "Darwinex-Demo" / "history"
+        / _SYMBOL
+    )
+    tester_histories = tuple(tester_history_root / f"{year}.hcs" for year in (2019, 2020))
+    if not all(path.is_file() for path in tester_histories):
+        provision_report = run_backtest(
+            approve(source_registry_model, "research_01"),
+            source_root / "MQL5" / "Experts" / "Examples" / "ChartInChart"
+            / "ChartInChart.ex5",
+            symbol=_SYMBOL,
+            period=_PERIOD,
+            from_date=datetime.fromisoformat(_TECHNICAL_TRAIN_START.replace("Z", "+00:00")).date(),
+            to_date=datetime.fromisoformat(_TECHNICAL_OOS_END.replace("Z", "+00:00")).date(),
+            model=4,
+            jobs_root=tmp_path / "provision-jobs",
+            timeout=1_200,
+        )
+        assert provision_report.is_file()
+        assert all(path.is_file() for path in tester_histories)
+    cleanup = ExitStack()
+    request.addfinalizer(cleanup.close)
+    terminal_root, registry_path = cleanup.enter_context(
+        _isolated_live_terminal(source_root, tmp_path)
+    )
+    terminal = load_registry(registry_path).get("research_01")
+    terminal_root = Path(terminal.path).parent
+    assert terminal.installed and terminal_root.name.startswith("Research-Phase5-")
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    live_conn = db.connect(rtb_db_path)
+    campaign = CampaignRepository(live_conn).create(
+        campaign_id="camp_phase5_non_edge_technical_control_live",
+        spec_json="{}",
+        limits=_LIMITS,
+        train_start_utc=_TECHNICAL_TRAIN_START,
+        train_end_utc=_TECHNICAL_TRAIN_END,
+        validation_start_utc=_TECHNICAL_VALIDATION_START,
+        validation_end_utc=_TECHNICAL_VALIDATION_END,
+        oos_start_utc=_TECHNICAL_OOS_START,
+        oos_end_utc=_TECHNICAL_OOS_END,
+        created_at_utc=_CAMPAIGN_CREATED_AT,
+    )
+    live_conn.close()
+    config_path = _write_config_file(
+        tmp_path, professional=True, live_minimal=True,
+        rare_signal_horizon=False,
+        parameter_name=_PARAMETER_NAME, parameter_step=1,
+    )
+    evaluation_windows = required_evaluation_windows(campaign, load_profile(config_path))
+
+    def scoped_manifest() -> str:
+        mt5 = __import__("MetaTrader5")
+        if not mt5.initialize(path=terminal.path, portable=True, timeout=120_000):
+            raise RuntimeError("owned scoped tick observation could not initialize")
+        try:
+            terminal_info = mt5.terminal_info()
+            contract = mt5.symbol_info(_SYMBOL)
+            if terminal_info is None or contract is None:
+                raise RuntimeError("owned scoped tick observation is incomplete")
+            if not mt5.symbol_select(_SYMBOL, True):
+                raise RuntimeError(f"owned scoped symbol selection failed: {mt5.last_error()}")
+
+            def raw_copy_ticks(symbol, start, end, flags):
+                for _ in range(20):
+                    rows = mt5.copy_ticks_range(symbol, start, end, flags)
+                    if rows is not None:
+                        return rows
+                    __import__("time").sleep(0.25)
+                raise RuntimeError(f"owned CopyTicksRange failed: {mt5.last_error()}")
+            copy_ticks = IndependentTickEvidenceReader(
+                lambda symbol, start, end, flags: copy_ticks_range_chunked(
+                    raw_copy_ticks, symbol, start, end, flags,
+                )
+            )
+            contract_payload = json.dumps(
+                {
+                    name: getattr(contract, name)
+                    for name in (
+                        "name", "digits", "point", "trade_contract_size", "volume_min",
+                        "volume_max", "volume_step", "trade_stops_level",
+                        "trade_freeze_level",
+                    )
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+                allow_nan=False,
+            )
+            manifest = build_evaluation_dataset_manifest(
+                copy_ticks,
+                terminal_id=terminal.id,
+                terminal_build=terminal_info.build,
+                model=4,
+                symbol=_SYMBOL,
+                symbol_contract_sha256=hashlib.sha256(contract_payload.encode()).hexdigest(),
+                period=_PERIOD,
+                windows=evaluation_windows,
+            )
+            return canonical_evaluation_manifest_json(manifest)
+        finally:
+            mt5.shutdown()
+
+    snapshot_json = "{}"
+    conn = db.connect(rtb_db_path)
+    profile_id = capture_profile(
+        conn,
+        terminal,
+        {
+            "symbol": _SYMBOL,
+            "base_symbol": _SYMBOL,
+            "model": 4,
+            "deposit": 10_000.0,
+            "tester_agent": "local",
+            "commission_per_lot": 0.0,
+            "slippage_points": 0.0,
+            "sessions": ["mon-fri:00:00-23:59"],
+            "timezone": "UTC",
+            "dataset_snapshot_json": snapshot_json,
+            "dataset_sha256": hashlib.sha256(snapshot_json.encode()).hexdigest(),
+        },
+        launcher=OwnedProcessLauncher(),
+        post_observation_dataset_snapshot=scoped_manifest,
+        timeout=600.0,
+        actor="phase5-live-proof",
+    )
+    stored_profile = conn.execute(
+        "SELECT schema_version,model,profile_json,profile_sha256 "
+        "FROM tester_execution_profiles WHERE id=?",
+        (profile_id,),
+    ).fetchone()
+    conn.close()
+
+    conn = db.connect(rtb_db_path)
+    conn.execute(
+        "UPDATE campaigns SET created_at_utc=? WHERE id=?",
+        ((datetime.now().astimezone() - timedelta(hours=1)).isoformat(), campaign.id),
+    )
+    ExecutionProfileRepository(conn).bind_once(
+        campaign.id,
+        profile=CampaignExecutionProfileInput(*stored_profile),
+        recorded_at_utc=datetime.now().astimezone().isoformat(),
+    )
+    conn.close()
+
+    workspace_root = tmp_path / "live-generation"
+    design = _technical_control_design(strategy_id="phase5-non-edge-technical-control-v1")
+    mcp_argv = _mcp_argv(
+        db_path=rtb_db_path,
+        workspace_root=workspace_root,
+        campaign_id=campaign.campaign_id,
+    )
+    mcp_argv[mcp_argv.index("--registry") + 1] = str(registry_path)
+    mcp_argv[mcp_argv.index("--staging-root") + 1] = str(terminal_root / "staging")
+    mcp_argv[mcp_argv.index("--symbol") + 1] = _SYMBOL
+    mcp_argv[mcp_argv.index("--period") + 1] = _PERIOD
+    # Authoring observes only the already-frozen in-sample interval; validation
+    # and OOS remain unavailable while the executable authority is minted.
+    mcp_argv[mcp_argv.index("--from-date") + 1] = _TECHNICAL_TRAIN_START[:10]
+    mcp_argv[mcp_argv.index("--to-date") + 1] = _TECHNICAL_TRAIN_END[:10]
+    server, connection = mcp_main._bootstrap(
+        mcp_argv,
+        mt5_api_factory=mcp_main._default_mt5_api_factory,
+    )
+    try:
+        mint = _walk_authoring_to_mint(
+            server,
+            design=design,
+            design_id="20260821-design-phase5-technical-control-v1",
+            campaign=campaign,
+            candidate_id="20260821-cand-phase5-technical-control-v1",
+            source=_TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8"),
+        )
+    finally:
+        connection.disconnect()
+
+    mint_result = mint["freeze_and_mint"]
+    if mint_result["status"] != "minted":
+        # This is an infrastructure proof, not an edge-discovery mandate.
+        # A semantic evidence-floor refusal is an honest fail-closed result
+        # after owned profile capture and scoped raw-tick pinning; it must not
+        # be converted into another strategy/window attempt.
+        assert mint_result["status"] == "rejected"
+        assert mint_result["stage"] == "semantic"
+        conn = db.connect(rtb_db_path)
+        try:
+            assert ExecutionProfileRepository(conn).project_for_campaign(
+                campaign.id
+            ).profile_id == profile_id
+            assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM approved_packages").fetchone()[0] == 0
+        finally:
+            conn.close()
+        print("LIVE_INFRASTRUCTURE_INCONCLUSIVE", json.dumps(mint_result, sort_keys=True))
+        return
+    candidate_id = str(mint["freeze_and_mint"]["candidate_id"])
+    orchestrator_argv = _orchestrator_argv(
+        candidate_id=candidate_id,
+        db_path=rtb_db_path,
+        config_path=config_path,
+        workspace_root=workspace_root,
+    )
+    orchestrator_argv[orchestrator_argv.index("--registry") + 1] = str(registry_path)
+    orchestrator_argv[orchestrator_argv.index("--symbol") + 1] = _SYMBOL
+    orchestrator_argv[orchestrator_argv.index("--period") + 1] = _PERIOD
+    orchestrator_argv[orchestrator_argv.index("--tick-pin-terminal-dir") + 1] = str(
+        terminal_root
+    )
+    monkeypatch.setattr(orchestrator_main, "_RETRY_POLICY", __import__(
+        "rtb.orchestrator.models", fromlist=["RetryPolicy"]
+    ).RetryPolicy(max_attempts=1))
+    document, exit_code = orchestrator_main._drive(orchestrator_argv)
+    print("LIVE_DOCUMENT", json.dumps(document, sort_keys=True))
+    if document["kind"] != "APPROVED":
+        for live_log in terminal_root.rglob("*.log"):
+            raw_log = live_log.read_bytes()
+            encoding = "utf-16-le" if "RTB_ATTEST|".encode("utf-16-le") in raw_log else "utf-8"
+            decoded_log = raw_log.decode(encoding, errors="replace")
+            lines = [line for line in decoded_log.splitlines() if "RTB_ATTEST|" in line]
+            if lines:
+                print("LIVE_ATTESTATION_LOG", live_log, json.dumps(lines[-4:]))
+            if "error" in decoded_log.casefold() or "failed" in decoded_log.casefold():
+                print("LIVE_TESTER_LOG_TAIL", live_log, json.dumps(decoded_log.splitlines()[-20:]))
+    assert document["kind"] in {"APPROVED", "REJECTED_BY_GATE", "INCONCLUSIVE"}, document
+    assert exit_code in {0, 3, 4}, document
+
+    conn = db.connect(rtb_db_path)
+    candidate = CandidateRepository(conn).get(candidate_id)
+    transitions = [
+        row[0]
+        for row in conn.execute(
+            "SELECT to_state FROM transition_log WHERE candidate_id=? "
+            "AND from_state<>'IDEA' ORDER BY id",
+            (candidate.id,),
+        )
+    ]
+    assert transitions[:3] == ["COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM campaign_tick_datasets WHERE campaign_id=?",
+        (campaign.id,),
+    ).fetchone()[0] == 1
+    assert conn.execute(
+        "SELECT COUNT(*) FROM staged_attempt_dispatches WHERE candidate_id=?",
+        (candidate.id,),
+    ).fetchone()[0] > 0
+    package = ApprovedPackageRepository(conn).get(candidate.id)
+    assert (package is not None) == (document["kind"] == "APPROVED")
+    conn.close()
+
+    client = TestClient(
+        create_app(ApiSettings(db_path=rtb_db_path, registry_path=registry_path)),
+        base_url="http://127.0.0.1",
+    )
+    dossier = client.get(f"/candidates/{candidate_id}/dossier")
+    assert dossier.status_code == 200
+    assert dossier.json()["professional_evidence"]["integrity"] in {"PASS", "INCONCLUSIVE"}
 
     def test_main_prints_the_approved_document_and_exits_zero(
         self,

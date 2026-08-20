@@ -217,6 +217,7 @@ export interface CandidateDossierResponse {
   report_slugs: string[];
   limitations: AnalyticalLimitation[];
   professional_summary: ProfessionalDecisionSummary | null;
+  professional_evidence: ProfessionalEvidenceProjection | null;
   optimization_trials: OptimizationTrialProjection[];
 }
 
@@ -229,6 +230,41 @@ export interface ProfessionalDecisionSummary {
   true_walk_forward: ProfessionalEvidenceStatus;
   reproducibility: ProfessionalEvidenceStatus;
   blockers: string[];
+}
+export interface PersistedEvidenceReference {
+  record_id: number; status: ProfessionalEvidenceStatus; sha256: string; recorded_at_utc: string;
+}
+export interface ProfessionalProfileProjection {
+  profile_id: number; profile_sha256: string; model: number;
+  status: "PASS" | "INCONCLUSIVE" | "LEGACY"; fields: Record<string, unknown>;
+}
+export interface ProfessionalAttemptProjection {
+  attempt_id: string; stage: string; ordinal: number; state: string; verdict: string | null;
+  receipt_sha256: string | null; evidence_valid: boolean;
+  dispatched_at_utc: string; committed_at_utc: string | null;
+}
+export interface WalkForwardCheckpointProjection {
+  kind: string; fold_index: number; ordinal: number;
+  payload: Record<string, unknown>; payload_sha256: string;
+}
+export interface StagedSearchAttemptProjection {
+  attempt_ordinal: number; category: string; dispatch_id: string; identity_sha256: string;
+  point_ordinal: number; outcome_sha256: string | null; receipt_sha256: string | null;
+  search_cost_charge: number; status: string;
+}
+export interface StagedSearchCostProjection {
+  integrity: "PASS" | "INCONCLUSIVE" | "LEGACY"; selection_total: number | null;
+  categories: Record<string, number>; validation_counts: Record<string, number>;
+  roots: Record<string, string | null>; policy: Record<string, unknown> | null;
+  shortlist: Record<string, unknown> | null; attempts: StagedSearchAttemptProjection[];
+}
+export interface ProfessionalEvidenceProjection {
+  integrity: "PASS" | "INCONCLUSIVE" | "LEGACY"; next_action: string;
+  oos_status: "PASS" | "FAIL" | "NOT_SPENT"; profile: ProfessionalProfileProjection | null;
+  causality: PersistedEvidenceReference | null; true_walk_forward: PersistedEvidenceReference | null;
+  total_search_cost: number; attempts: ProfessionalAttemptProjection[];
+  staged_search: StagedSearchCostProjection;
+  walk_forward_checkpoints: WalkForwardCheckpointProjection[]; summary_lineage_sha256: string | null;
 }
 export interface OptimizationTrialProjection {
   pass_number: number; ordinal: number; parameters: Record<string, unknown>;

@@ -683,6 +683,7 @@ class CandidateDossierResponse(BaseModel):
     report_slugs: list[str]
     limitations: list[AnalyticalLimitation]
     professional_summary: ProfessionalDecisionSummary | None = None
+    professional_evidence: ProfessionalEvidenceProjection | None = None
     optimization_trials: list[OptimizationTrialProjection] = []
 
 
@@ -694,6 +695,78 @@ class ProfessionalDecisionSummary(BaseModel):
     true_walk_forward: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
     reproducibility: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
     blockers: list[str]
+
+
+class PersistedEvidenceReference(BaseModel):
+    record_id: int
+    status: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    sha256: str
+    recorded_at_utc: str
+
+
+class ProfessionalProfileProjection(BaseModel):
+    profile_id: int
+    profile_sha256: str
+    model: int
+    status: Literal["PASS", "INCONCLUSIVE", "LEGACY"]
+    fields: dict[str, Any]
+
+
+class ProfessionalAttemptProjection(BaseModel):
+    attempt_id: str
+    stage: str
+    ordinal: int
+    state: str
+    verdict: str | None
+    receipt_sha256: str | None
+    evidence_valid: bool
+    dispatched_at_utc: str
+    committed_at_utc: str | None
+
+
+class WalkForwardCheckpointProjection(BaseModel):
+    kind: str
+    fold_index: int
+    ordinal: int
+    payload: dict[str, Any]
+    payload_sha256: str
+
+
+class StagedSearchAttemptProjection(BaseModel):
+    attempt_ordinal: int
+    category: str
+    dispatch_id: str
+    identity_sha256: str
+    point_ordinal: int
+    outcome_sha256: str | None
+    receipt_sha256: str | None
+    search_cost_charge: int
+    status: str
+
+
+class StagedSearchCostProjection(BaseModel):
+    integrity: Literal["PASS", "INCONCLUSIVE", "LEGACY"]
+    selection_total: int | None
+    categories: dict[str, int]
+    validation_counts: dict[str, int]
+    roots: dict[str, str | None]
+    policy: dict[str, Any] | None
+    shortlist: dict[str, Any] | None
+    attempts: list[StagedSearchAttemptProjection]
+
+
+class ProfessionalEvidenceProjection(BaseModel):
+    integrity: Literal["PASS", "INCONCLUSIVE", "LEGACY"]
+    next_action: str
+    oos_status: Literal["PASS", "FAIL", "NOT_SPENT"]
+    profile: ProfessionalProfileProjection | None
+    causality: PersistedEvidenceReference | None
+    true_walk_forward: PersistedEvidenceReference | None
+    total_search_cost: int
+    staged_search: StagedSearchCostProjection
+    attempts: list[ProfessionalAttemptProjection]
+    walk_forward_checkpoints: list[WalkForwardCheckpointProjection]
+    summary_lineage_sha256: str | None
 
 
 class OptimizationTrialProjection(BaseModel):
@@ -1018,6 +1091,12 @@ class OptimizationConfigRequest(BaseModel):
     axes: list[OptimizationAxisRequest]
     max_grid_points: _JsonNumber | None = None
     min_trades_per_point: _JsonNumber | None = None
+    promotion_shortlist_k: _JsonNumber | None = None
+    promotion_minimum_k: _JsonNumber | None = None
+    promotion_quantum: str | None = None
+    promotion_plateau_radius: str | None = None
+    promotion_plateau_epsilon: str | None = None
+    promotion_minimum_neighbours: _JsonNumber | None = None
 
     def to_config(self) -> OptimizationConfig:
         kwargs = self.model_dump(exclude_unset=True)

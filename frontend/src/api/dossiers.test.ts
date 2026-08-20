@@ -13,6 +13,7 @@ const valid = {
   report_slugs: ["cand-5"],
   limitations: [{ key: "balance_not_equity", title: "Balance", explanation: "Not equity" }],
   professional_summary: null,
+  professional_evidence: null,
   optimization_trials: [],
 };
 

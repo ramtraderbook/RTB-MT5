@@ -21,6 +21,7 @@ from rtb.api.models import (
     OptimizationAttemptProjection,
     OptimizationTrialProjection,
     ProfessionalDecisionSummary,
+    ProfessionalEvidenceProjection,
     StageProjection,
     ThresholdProjection,
 )
@@ -342,6 +343,7 @@ def candidate_dossier(
     monte_carlo: MonteCarloResultRecord | None,
     thresholds_by_stage: dict[str, list[ThresholdProjection]] | None = None,
     professional: ProfessionalApprovalEvidenceRecord | None = None,
+    professional_evidence: ProfessionalEvidenceProjection | None = None,
     trials: tuple[OptimizationTrialRecord, ...] = (),
     has_execution_profile: bool = False,
 ) -> CandidateDossierResponse:
@@ -644,6 +646,21 @@ def candidate_dossier(
             reproducibility="PASS" if overall == "PASS" else "INCONCLUSIVE",
             blockers=blockers,
         )
+    if (
+        professional_evidence is not None
+        and professional_evidence.integrity != "PASS"
+        and professional_summary.status == "PASS"
+    ):
+        professional_summary = professional_summary.model_copy(
+            update={
+                "status": "INCONCLUSIVE",
+                "reproducibility": "INCONCLUSIVE",
+                "blockers": [
+                    *professional_summary.blockers,
+                    "Professional summary lineage is incomplete, malformed, or drifted.",
+                ],
+            }
+        )
     return CandidateDossierResponse(
         candidate=CandidateResponse.from_candidate(candidate),
         outcome=candidate.state,
@@ -675,6 +692,7 @@ def candidate_dossier(
             ),
         ],
         professional_summary=professional_summary,
+        professional_evidence=professional_evidence,
         optimization_trials=[
             OptimizationTrialProjection(
                 pass_number=row.pass_number,

@@ -212,6 +212,7 @@ function legacyDossier(candidate: CandidateDetailResponse): CandidateDossierResp
       causality: "LEGACY", true_walk_forward: "LEGACY", reproducibility: "LEGACY",
       blockers: ["Legacy candidate predates professional evidence."],
     },
+    professional_evidence: null,
     optimization_trials: [],
     limitations: [
       {

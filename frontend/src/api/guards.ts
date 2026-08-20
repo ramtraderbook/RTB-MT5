@@ -309,6 +309,44 @@ const professionalSummary: FieldCheck = (value) => matchesSpec(value, {
   true_walk_forward: professionalStatus, reproducibility: professionalStatus,
   blockers: stringArray,
 });
+const evidenceReference: FieldCheck = (value) => matchesSpec(value, {
+  record_id: integer, status: professionalStatus, sha256: nonEmptyStr, recorded_at_utc: str,
+});
+const professionalProfile: FieldCheck = (value) => matchesSpec(value, {
+  profile_id: integer, profile_sha256: nonEmptyStr, model: integer,
+  status: professionalStatus, fields: jsonObject,
+});
+const professionalAttempt: FieldCheck = (value) => matchesSpec(value, {
+  attempt_id: nonEmptyStr, stage: nonEmptyStr, ordinal: integer, state: nonEmptyStr,
+  verdict: nullable(str), receipt_sha256: nullable(str), evidence_valid: bool,
+  dispatched_at_utc: str, committed_at_utc: nullable(str),
+});
+const walkForwardCheckpoint: FieldCheck = (value) => matchesSpec(value, {
+  kind: nonEmptyStr, fold_index: integer, ordinal: integer, payload: jsonObject,
+  payload_sha256: nonEmptyStr,
+});
+const stagedSearchAttempt: FieldCheck = (value) => matchesSpec(value, {
+  attempt_ordinal: integer, category: nonEmptyStr, dispatch_id: nonEmptyStr,
+  identity_sha256: nonEmptyStr, point_ordinal: integer, outcome_sha256: nullable(str),
+  receipt_sha256: nullable(str), search_cost_charge: integer, status: nonEmptyStr,
+});
+const stagedSearch: FieldCheck = (value) => matchesSpec(value, {
+  integrity: professionalStatus, selection_total: nullable(integer),
+  categories: (item) => isJsonObject(item) && Object.values(item).every(integer),
+  validation_counts: (item) => isJsonObject(item) && Object.values(item).every(integer),
+  roots: (item) => isJsonObject(item) && Object.values(item).every(nullable(str)),
+  policy: nullable(jsonObject), shortlist: nullable(jsonObject),
+  attempts: arrayOf(stagedSearchAttempt),
+});
+const professionalEvidence: FieldCheck = (value) => matchesSpec(value, {
+  integrity: professionalStatus, next_action: nonEmptyStr,
+  oos_status: (item) => item === "PASS" || item === "FAIL" || item === "NOT_SPENT",
+  profile: nullable(professionalProfile), causality: nullable(evidenceReference),
+  true_walk_forward: nullable(evidenceReference), total_search_cost: integer,
+  staged_search: stagedSearch,
+  attempts: arrayOf(professionalAttempt), walk_forward_checkpoints: arrayOf(walkForwardCheckpoint),
+  summary_lineage_sha256: nullable(str),
+});
 const optimizationTrial: FieldCheck = (value) => matchesSpec(value, {
   pass_number: integer, ordinal: integer, parameters: jsonObject, metrics: jsonObject,
   verdict: nonEmptyStr, tester_receipt_sha256: nonEmptyStr,
@@ -325,6 +363,7 @@ export function isCandidateDossierResponse(value: unknown): value is CandidateDo
     report_slugs: stringArray,
     limitations: arrayOf(limitation),
     professional_summary: nullable(professionalSummary),
+    professional_evidence: nullable(professionalEvidence),
     optimization_trials: arrayOf(optimizationTrial),
   });
 }

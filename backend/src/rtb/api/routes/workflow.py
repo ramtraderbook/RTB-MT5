@@ -19,6 +19,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     CandidateRepository,
+    ExecutionProfileRepository,
 )
 
 router = APIRouter()
@@ -109,6 +110,9 @@ def candidate_readiness(
 
     root = Path(str(settings.pipeline_profile_root)).resolve()  # type: ignore[attr-defined]
     pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    profile_bound = (
+        ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None
+    )
     compatible_profiles: list[str] = []
     for profile_candidate in sorted((root / "config").glob("*.json")):
         try:
@@ -116,7 +120,8 @@ def candidate_readiness(
         except Exception:
             continue
         if pin is not None and profile_matches(loaded_candidate, pin):
-            compatible_profiles.append(str(profile_candidate.relative_to(root)))
+            if not profile_bound or loaded_candidate.true_walk_forward is not None:
+                compatible_profiles.append(str(profile_candidate.relative_to(root)))
 
     args: list[str] | None = None
     if selected is not None and profile:
@@ -131,6 +136,10 @@ def candidate_readiness(
             else:
                 if pin is None or not profile_matches(loaded, pin):
                     blockers.append("pipeline profile does not match the campaign's immutable pin")
+                if profile_bound and loaded.true_walk_forward is None:
+                    blockers.append(
+                        "profile-bound campaign requires true_walk_forward configuration"
+                    )
                 symbol = str(spec.get("symbol") or "")
                 period = str(spec.get("timeframe") or spec.get("period") or "")
                 if not symbol or not period:

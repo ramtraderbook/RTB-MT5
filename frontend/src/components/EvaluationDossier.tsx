@@ -81,6 +81,47 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
         <dl>{(["profile_conformance", "statistical_sufficiency", "causality", "true_walk_forward", "reproducibility"] as const).map((field) => <div key={field}><dt>{displayEnum(field)}</dt><dd>{dossier.professional_summary![field]}</dd></div>)}</dl>
         {dossier.professional_summary.blockers.length > 0 && <><h3>Blockers</h3><ul>{dossier.professional_summary.blockers.map((blocker) => <li key={blocker}>{blocker}</li>)}</ul></>}
       </section>}
+      {dossier.professional_evidence && <section className="evidence-lineage">
+        <h2>Evidence lineage</h2>
+        <p><strong>Integrity:</strong> {dossier.professional_evidence.integrity}</p>
+        <p><strong>Next action:</strong> {dossier.professional_evidence.next_action}</p>
+        <p><strong>OOS:</strong> {dossier.professional_evidence.oos_status}</p>
+        <p><strong>Total search cost:</strong> {dossier.professional_evidence.total_search_cost}</p>
+        <h3>Staged search cost</h3>
+        <p><strong>Integrity:</strong> {dossier.professional_evidence.staged_search.integrity}</p>
+        <ul>{Object.entries(dossier.professional_evidence.staged_search.categories).map(([key, count]) => (
+          <li key={key}>{displayEnum(key)}: {count}</li>
+        ))}</ul>
+        <h4>Validation executions</h4>
+        <ul>{Object.entries(dossier.professional_evidence.staged_search.validation_counts).map(([key, count]) => (
+          <li key={key}>{displayEnum(key)}: {count}</li>
+        ))}</ul>
+        <h4>Staged evidence roots</h4>
+        <dl>{Object.entries(dossier.professional_evidence.staged_search.roots).map(([key, root]) => (
+          <div key={key}><dt>{displayEnum(key)}</dt><dd>{root ? <code>{root}</code> : "Unavailable"}</dd></div>
+        ))}</dl>
+        {dossier.professional_evidence.profile && <>
+          <h3>Execution profile</h3>
+          <p>Profile {dossier.professional_evidence.profile.profile_id} · Model {dossier.professional_evidence.profile.model}</p>
+          <p>{String((dossier.professional_evidence.profile.fields.terminal_id as { value?: unknown } | undefined)?.value ?? "Terminal unavailable")}</p>
+          <code>{dossier.professional_evidence.profile.profile_sha256}</code>
+        </>}
+        {dossier.professional_evidence.causality && <p>
+          <strong>Causal evidence:</strong> record {dossier.professional_evidence.causality.record_id} · {dossier.professional_evidence.causality.status} · <code>{dossier.professional_evidence.causality.sha256}</code>
+        </p>}
+        {dossier.professional_evidence.true_walk_forward && <p>
+          <strong>True walk-forward:</strong> record {dossier.professional_evidence.true_walk_forward.record_id} · {dossier.professional_evidence.true_walk_forward.status} · <code>{dossier.professional_evidence.true_walk_forward.sha256}</code>
+        </p>}
+        {dossier.professional_evidence.summary_lineage_sha256 && <p><strong>Summary lineage:</strong> <code>{dossier.professional_evidence.summary_lineage_sha256}</code></p>}
+        <h3>Authenticated attempts</h3>
+        {dossier.professional_evidence.attempts.length === 0 ? <p>No professional attempts are persisted.</p> : <ul>{dossier.professional_evidence.attempts.map((attempt) => <li key={attempt.attempt_id}>
+          <strong>{attempt.attempt_id}</strong> · {attempt.stage} · {attempt.state} · evidence {attempt.evidence_valid ? "verified" : "inconclusive"}
+        </li>)}</ul>}
+        <h3>Walk-forward checkpoints</h3>
+        {dossier.professional_evidence.walk_forward_checkpoints.length === 0 ? <p>No walk-forward checkpoints are persisted.</p> : <ul>{dossier.professional_evidence.walk_forward_checkpoints.map((checkpoint) => <li key={`${checkpoint.kind}-${checkpoint.fold_index}-${checkpoint.ordinal}`}>
+          {checkpoint.kind} fold {checkpoint.fold_index} ordinal {checkpoint.ordinal}
+        </li>)}</ul>}
+      </section>}
       <header>
         <h2>{dossier.candidate.candidate_id}</h2>
         <p><strong>Outcome:</strong> {displayEnum(dossier.outcome)}</p>
@@ -137,6 +178,17 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
             </article>
           ))
         )}
+      </section>
+
+      <section>
+        <h3>Optimization trials</h3>
+        {dossier.optimization_trials.length === 0 ? <p>No optimization trials are persisted.</p> : <table>
+          <thead><tr><th>Pass</th><th>Ordinal</th><th>Verdict</th><th>Parameters</th><th>Receipt</th></tr></thead>
+          <tbody>{dossier.optimization_trials.map((trial) => <tr key={`${trial.pass_number}-${trial.ordinal}`}>
+            <td>{trial.pass_number}</td><td>{trial.ordinal}</td><td>{trial.verdict}</td>
+            <td><code>{JSON.stringify(trial.parameters)}</code></td><td><code>{trial.tester_receipt_sha256}</code></td>
+          </tr>)}</tbody>
+        </table>}
       </section>
 
       <section><h3>Reports</h3><ReportCatalogue slugs={dossier.report_slugs} /></section>
