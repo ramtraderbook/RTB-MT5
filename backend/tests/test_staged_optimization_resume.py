@@ -18,6 +18,7 @@ from rtb.orchestrator.staged_optimization import (
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.db import connect
 from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
+from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
 
 
 def _policy() -> PromotionPolicyV1:
@@ -141,6 +142,48 @@ def _db():
     ).fetchone()[0]
     assert candidate == 1
     return conn
+
+
+def _wfo_plan(conn, result) -> None:
+    promotion = json.loads(conn.execute(
+        "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=1"
+    ).fetchone()[0])
+    TrueWalkForwardCheckpointRepository(conn).append(
+        candidate_id=1, kind="PLAN", fold_index=-1, ordinal=0,
+        payload={
+            "campaign_id": 1,
+            "config": {"mode": "ROLLING", "n_windows": 1, "step_days": 31,
+                       "train_days": 31, "validation_days": 1},
+            "folds": [{
+                "trials": [json.loads(point["parameters_json"])
+                           for point in promotion["shortlist"]],
+                "window": {"index": 0, "train_from": "2025-01-01",
+                           "train_to": "2025-02-01", "validation_from": "2025-02-01",
+                           "validation_to": "2025-02-02"},
+            }],
+            "staged_shortlist_binding": {
+                "promotion_sha256": result.promotion_sha256,
+                "shortlist": [json.loads(point["parameters_json"])
+                              for point in promotion["shortlist"]],
+                "staged_plan_sha256": result.plan_sha256,
+            },
+        }, recorded_at_utc="now",
+    )
+
+
+def _wfo_identity(result, **changes) -> str:
+    value = {
+        "fold_index": 0, "frozen_point_ordinal": 0, "minimum_trades": 0,
+        "objective_name": "net_profit", "parameters": {"p": 0},
+        "professional_ordinal": 1, "professional_stage": "wfo-train-0",
+        "profile_sha256": _receipt().requested_profile_sha256,
+        "promotion_sha256": result.promotion_sha256,
+        "stage": "WFO_SELECTION_MODEL4", "window_from": "2025-01-01",
+        "window_to": "2025-02-01", "window_from_utc": "2025-01-01T00:00:00Z",
+        "window_to_utc": "2025-02-01T00:00:00Z",
+    }
+    value.update(changes)
+    return json.dumps(value, sort_keys=True, separators=(",", ":"))
 
 
 def test_staged_resume_is_zero_spawn_and_model1_never_selects_winner() -> None:
@@ -286,24 +329,15 @@ def test_typed_dispatch_read_refuses_self_consistent_authority_substitution(
 def test_wfo_committed_attempt_recovery_is_exact_and_zero_callback(recovery: str) -> None:
     conn = _db()
     result = _run(conn, [])
+    _wfo_plan(conn, result)
     repo = StagedOptimizationRepository(conn)
     dispatch = repo.dispatch(
         1, result.plan_sha256, "WFO_SELECTION_MODEL4", 0, 1,
-        json.dumps(
-            {"fold_index": 0, "frozen_point_ordinal": 2, "minimum_trades": 0,
-             "objective_name": "net_profit", "parameters": {"p": 2},
-             "professional_ordinal": 1, "professional_stage": "wfo-train-0",
-             "profile_sha256": _receipt().requested_profile_sha256,
-             "promotion_sha256": result.promotion_sha256,
-             "stage": "WFO_SELECTION_MODEL4",
-             "window_from_utc": "2025-01-01T00:00:00Z",
-             "window_to_utc": "2025-02-01T00:00:00Z"},
-            sort_keys=True, separators=(",", ":"),
-        ), "now",
+        _wfo_identity(result), "now",
     )
     repo.claim(dispatch.dispatch_id, "c" * 64, '{"owner":"test"}', "now")
     base = _receipt()
-    parameters_json = '{"p":99}' if recovery == "foreign" else '{"p":2}'
+    parameters_json = '{"p":99}' if recovery == "foreign" else '{"p":0}'
     reservation = dataclasses.replace(
         base.reservation_identity,
         candidate_id="cand-1", campaign_id="c-1",
@@ -372,6 +406,49 @@ def test_wfo_committed_attempt_recovery_is_exact_and_zero_callback(recovery: str
         dispatch, objective_name="net_profit", minimum_trades=0,
     )
     assert payload["objective"] == 6.0
+
+
+@pytest.mark.parametrize(
+    ("mutation", "point_ordinal"),
+    [
+        ({"frozen_point_ordinal": 1, "parameters": {"p": 1}}, 0),
+        ({"promotion_sha256": "f" * 64}, 0),
+        ({"fold_index": 1, "professional_stage": "wfo-train-1"}, 0),
+        ({"window_from": "2025-01-02", "window_from_utc": "2025-01-02T00:00:00Z"}, 0),
+        ({"profile_sha256": "e" * 64}, 0),
+        ({"professional_ordinal": 2}, 0),
+        ({}, 1),
+    ],
+    ids=["non-shortlisted", "promotion", "fold", "window", "profile",
+         "professional-ordinal", "search-ordinal"],
+)
+def test_wfo_dispatch_requires_exact_frozen_promotion_identity(
+    mutation: dict[str, object], point_ordinal: int,
+) -> None:
+    conn = _db()
+    result = _run(conn, [])
+    _wfo_plan(conn, result)
+    repo = StagedOptimizationRepository(conn)
+    with pytest.raises(ValueError, match="WFO|promotion|shortlist|authority"):
+        repo.dispatch(
+            1, result.plan_sha256, "WFO_SELECTION_MODEL4", point_ordinal, 1,
+            _wfo_identity(result, **mutation), "now",
+        )
+    assert conn.execute(
+        "SELECT count(*) FROM staged_attempt_dispatches "
+        "WHERE stage='WFO_SELECTION_MODEL4'"
+    ).fetchone() == (0,)
+
+
+def test_wfo_dispatch_accepts_exact_frozen_promotion_identity() -> None:
+    conn = _db()
+    result = _run(conn, [])
+    _wfo_plan(conn, result)
+    dispatch = StagedOptimizationRepository(conn).dispatch(
+        1, result.plan_sha256, "WFO_SELECTION_MODEL4", 0, 1,
+        _wfo_identity(result), "now",
+    )
+    assert dispatch.point_ordinal == 0
 
 
 def test_response_seal_substitution_is_refused_without_redispatch(

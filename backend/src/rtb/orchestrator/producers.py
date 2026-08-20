@@ -983,10 +983,6 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             json.dumps(point, sort_keys=True, separators=(",", ":")): index
             for index, point in enumerate(shortlist, start=1)
         }
-        frozen_ordinal_by_parameters = {
-            point["parameters_json"]: point["ordinal"] for point in promotion["shortlist"]
-        }
-
         def trial_plan(_window):
             return shortlist
 
@@ -994,11 +990,17 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             ordinal = ordinal_by_parameters[
                 json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             ]
-            point_json = json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             search_ordinal = window.index * len(shortlist) + ordinal - 1
+            expected_ordinal, expected_identity = staged.expected_wfo_dispatch_identity(
+                candidate_id=candidate.id, plan_sha256=staged_plan.plan_sha256,
+                fold_index=window.index, professional_ordinal=ordinal,
+            )
+            if search_ordinal != expected_ordinal:
+                raise ValueError("WFO canonical search ordinal differs")
             existing = [row for row in staged.list_dispatches(candidate.id)
                         if row.stage == "WFO_SELECTION_MODEL4"
-                        and row.point_ordinal == search_ordinal]
+                        and row.point_ordinal == search_ordinal
+                        and row.identity_json == expected_identity]
             if existing:
                 search = existing[-1]
                 saved = staged.outcome(search.dispatch_id)
@@ -1032,20 +1034,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 )
             search = staged.dispatch(
                 candidate.id, staged_plan.plan_sha256, "WFO_SELECTION_MODEL4",
-                search_ordinal, 1,
-                json.dumps(
-                    {"fold_index": window.index, "parameters": dict(point),
-                     "frozen_point_ordinal": frozen_ordinal_by_parameters[point_json],
-                     "minimum_trades": 0, "objective_name": "net_profit",
-                     "professional_ordinal": ordinal,
-                     "professional_stage": f"wfo-train-{window.index}",
-                     "profile_sha256": runtime_projection.runtime_profile_sha256,
-                     "promotion_sha256": promotion_row[2],
-                     "window_from": window.train_from, "window_to": window.train_to,
-                     "window_from_utc": f"{window.train_from}T00:00:00Z",
-                     "window_to_utc": f"{window.train_to}T00:00:00Z"},
-                    sort_keys=True, separators=(",", ":"),
-                ), now_fn(),
+                search_ordinal, 1, expected_identity, now_fn(),
             )
             staged.claim(
                 search.dispatch_id, secrets.token_hex(32),

@@ -1064,11 +1064,115 @@ class StagedOptimizationRepository:
             if identity.get("professional_ordinal", expected_ordinal) != expected_ordinal:
                 raise ValueError("staged professional ordinal differs")
             identity["professional_ordinal"] = expected_ordinal
-        elif stage == "WFO_SELECTION_MODEL4" and not isinstance(
-            identity.get("professional_ordinal"), int
-        ):
-            raise ValueError("WFO professional ordinal is absent")
+        elif stage == "WFO_SELECTION_MODEL4":
+            fold_index = identity.get("fold_index")
+            professional_ordinal = identity.get("professional_ordinal")
+            if (
+                isinstance(fold_index, bool) or not isinstance(fold_index, int)
+                or isinstance(professional_ordinal, bool)
+                or not isinstance(professional_ordinal, int)
+            ):
+                raise ValueError("WFO fold and professional ordinals are absent")
+            expected_point, expected_json = self.expected_wfo_dispatch_identity(
+                candidate_id=candidate_id, plan_sha256=plan_sha256,
+                fold_index=fold_index, professional_ordinal=professional_ordinal,
+                attempt_ordinal=attempt_ordinal,
+            )
+            canonical = json.dumps(
+                identity, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            if point_ordinal != expected_point or canonical != expected_json:
+                raise ValueError("WFO dispatch authority differs from frozen promotion")
+            return expected_json
         return json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+    def expected_wfo_dispatch_identity(
+        self, *, candidate_id: int, plan_sha256: str, fold_index: int,
+        professional_ordinal: int, attempt_ordinal: int = 1,
+    ) -> tuple[int, str]:
+        """Derive one WFO dispatch solely from persisted plan/promotion authority."""
+        if fold_index < 0 or professional_ordinal < 1 or attempt_ordinal < 1:
+            raise ValueError("WFO dispatch ordinals are invalid")
+        plan = self.get_plan(candidate_id)
+        promotion_row = self._conn.execute(
+            "SELECT plan_sha256,shortlist_json,promotion_sha256 FROM staged_promotions "
+            "WHERE candidate_id=?", (candidate_id,),
+        ).fetchone()
+        checkpoint = self._conn.execute(
+            "SELECT fold_index,ordinal,payload_json,payload_sha256 "
+            "FROM true_walk_forward_checkpoints WHERE candidate_id=? AND kind='PLAN'",
+            (candidate_id,),
+        ).fetchone()
+        candidate = self._conn.execute(
+            "SELECT campaign_id FROM candidates WHERE id=?", (candidate_id,),
+        ).fetchone()
+        if plan is None or plan.plan_sha256 != plan_sha256 or promotion_row is None:
+            raise ValueError("WFO frozen promotion authority is unavailable")
+        if checkpoint is None or candidate is None:
+            raise ValueError("WFO persisted evaluation plan is unavailable")
+        try:
+            document = json.loads(plan.plan_json)
+            promotion = json.loads(promotion_row[1])
+            payload = json.loads(checkpoint[2])
+            payload_canonical = json.dumps(
+                payload, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            checkpoint_basis = json.dumps(
+                {"candidate_id": candidate_id, "fold_index": checkpoint[0],
+                 "kind": "PLAN", "ordinal": checkpoint[1], "payload": payload},
+                sort_keys=True, separators=(",", ":"),
+            )
+            shortlist = promotion["shortlist"]
+            promoted = shortlist[professional_ordinal - 1]
+            frozen_ordinal = promoted["ordinal"]
+            parameters_json = promoted["parameters_json"]
+            parameters = json.loads(parameters_json)
+            folds = payload["folds"]
+            fold = folds[fold_index]
+            window = fold["window"]
+            profile_sha256 = document["decisive_context"]["profile_sha256"]
+            policy_sha256 = hashlib.sha256(
+                _json_bytes(document["promotion_policy"])
+            ).hexdigest()
+        except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("WFO frozen promotion authority is malformed") from exc
+        promotion_sha256 = hashlib.sha256(promotion_row[1].encode()).hexdigest()
+        expected_shortlist = [json.loads(point["parameters_json"]) for point in shortlist]
+        binding = payload.get("staged_shortlist_binding")
+        if (
+            promotion_row[0] != plan_sha256
+            or promotion_sha256 != promotion_row[2]
+            or promotion.get("policy_sha256") != policy_sha256
+            or checkpoint[0:2] != (-1, 0)
+            or payload_canonical != checkpoint[2]
+            or hashlib.sha256(checkpoint_basis.encode()).hexdigest() != checkpoint[3]
+            or payload.get("campaign_id") != candidate[0]
+            or binding != {"promotion_sha256": promotion_row[2],
+                           "shortlist": expected_shortlist,
+                           "staged_plan_sha256": plan_sha256}
+            or fold.get("trials") != expected_shortlist
+            or window.get("index") != fold_index
+            or document["points"][frozen_ordinal] != parameters_json
+        ):
+            raise ValueError("WFO promotion plan or digest differs")
+        search_ordinal = fold_index * len(shortlist) + professional_ordinal - 1
+        identity = {
+            "attempt_ordinal": attempt_ordinal, "campaign_id": candidate[0],
+            "candidate_id": candidate_id, "fold_index": fold_index,
+            "frozen_point_ordinal": frozen_ordinal, "minimum_trades": 0,
+            "objective_name": "net_profit", "parameters": parameters,
+            "plan_sha256": plan_sha256, "point_ordinal": search_ordinal,
+            "policy_sha256": policy_sha256, "professional_ordinal": professional_ordinal,
+            "professional_stage": f"wfo-train-{fold_index}",
+            "profile_sha256": profile_sha256, "promotion_sha256": promotion_row[2],
+            "stage": "WFO_SELECTION_MODEL4", "window_from": window["train_from"],
+            "window_from_utc": f"{window['train_from']}T00:00:00Z",
+            "window_to": window["train_to"],
+            "window_to_utc": f"{window['train_to']}T00:00:00Z",
+        }
+        return search_ordinal, json.dumps(
+            identity, sort_keys=True, separators=(",", ":"), allow_nan=False,
+        )
 
     def _validated_dispatch(self, record: StagedDispatchRecord) -> StagedDispatchRecord:
         identity_sha = _canonical_document(record.identity_json, "dispatch identity")
@@ -1115,14 +1219,6 @@ class StagedOptimizationRepository:
                 expected_names.update(plan.get("decisive_context", {}))
             if set(identity) != expected_names:
                 raise ValueError("staged decisive context is not exact")
-        if record.stage == "WFO_SELECTION_MODEL4":
-            frozen_ordinal = identity.get("frozen_point_ordinal")
-            try:
-                expected_parameters = json.loads(plan["points"][frozen_ordinal])
-            except (IndexError, KeyError, TypeError, json.JSONDecodeError) as exc:
-                raise ValueError("WFO dispatch point is outside the frozen plan") from exc
-            if identity.get("parameters") != expected_parameters:
-                raise ValueError("WFO dispatch parameters differ from frozen plan")
         return record
 
     def dispatch(
