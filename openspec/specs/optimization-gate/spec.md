@@ -45,26 +45,40 @@ The gate MUST validate `candidate.campaign_id == campaign.id` before any write, 
 
 ### Requirement: Pass-Count Enforcement
 
-The gate MUST refuse to write `OPTIMIZED` if `usage.optimization_passes >= limits.max_optimization_passes`, and MUST increment `optimization_passes` as part of the same atomic transaction on a passing write.
+For staged professional optimization, screening, shortlist promotion, and exact Model 4 reevaluation MUST constitute one logical optimization pass. The gate MUST refuse a second successful logical pass when `usage.optimization_passes >= limits.max_optimization_passes`, increment the counter exactly once only after the complete staged result passes, and MUST NOT count its internal stages separately. Legacy pass counting MUST remain unchanged.
+
+(Previously: each accepted grid result incremented the pass counter without staged internal phases.)
 
 #### Scenario: Pass limit reached refuses the write
-- GIVEN a candidate whose `optimization_passes` already equals `max_optimization_passes`
-- WHEN the gate is evaluated for another pass
-- THEN it raises a typed limit error, no evidence row is written, and the candidate is unchanged
+- GIVEN logical optimization passes equal the configured maximum
+- WHEN another staged result is evaluated
+- THEN no stage dispatches, no evidence row is written, and the candidate is unchanged
 
 #### Scenario: Passing write increments the counter
-- GIVEN a candidate under its pass limit with a selectable-best result
-- WHEN the gate commits
-- THEN `optimization_passes` is incremented by exactly 1 within the same transaction
+- GIVEN screening, promotion, and Model 4 reevaluation are complete
+- WHEN the gate commits the winner
+- THEN `optimization_passes` increments by exactly one
 
 ### Requirement: Gate Recomputes Ground Truth From Raw Per-Point Results
 
-The gate MUST NOT trust a caller-supplied "best point"; it MUST recompute the objective and best-point selection from the raw per-point results using the campaign's trusted configuration, and reject with a typed error if the recomputed best differs from the supplied one.
+For a staged plan, the gate MUST recompute screening completeness, the frozen shortlist, and exact shortlist membership before accepting every Model 4 reevaluation. It MUST select the winner solely from complete authenticated Model 4 metrics using the frozen decisive objective and tie-breaks; Model 1 score or order MUST NOT decide the winner. Legacy results MUST retain their trusted-config full-grid recomputation.
+
+(Previously: the gate recomputed one full-grid winner without separate screening and decisive stages.)
+
+#### Scenario: Model 1 leader loses under ticks
+- GIVEN another shortlisted point has the best Model 4 objective
+- WHEN the gate recomputes selection
+- THEN that Model 4 winner becomes canonical
 
 #### Scenario: Inflated self-reported best is rejected
-- GIVEN a result whose genuine per-point data would select point A, but the caller supplies point B as "best"
-- WHEN the gate recomputes ground truth
-- THEN it raises a typed error, the candidate is not transitioned, and no row is written
+- GIVEN supplied selection differs from recomputed Model 4 ground truth
+- WHEN the gate evaluates
+- THEN it refuses without transition or evidence write
+
+#### Scenario: Shortlist reevaluation is incomplete
+- GIVEN any frozen shortlist member lacks a resolved Model 4 outcome
+- WHEN the gate evaluates
+- THEN the result is `INCONCLUSIVE` and no winner is accepted
 
 ### Requirement: optimization_results Persistence Contract (Migration 010)
 
@@ -87,16 +101,16 @@ The gate MUST NOT trust a caller-supplied "best point"; it MUST recompute the ob
 
 ### Requirement: Write-Once Per-Trial Evidence
 
-Every evaluated parameter point MUST be persisted with canonical parameters, window, metrics, tester receipt, ordinal, and verdict before best-point selection is accepted. The gate MUST recompute total search cost from these rows and MUST fail closed on missing, duplicate, non-finite, or profile-mismatched trials.
+Every screening and decisive parameter attempt MUST persist canonical stage, parameters, window, metrics/status, receipt, ordinal, retry lineage, and search-cost charge before promotion or selection. Validation-only executions MUST persist separately and MUST NOT be misclassified as selection trials. The gate MUST fail closed on missing, duplicate, non-finite, foreign-profile, or ambiguous evidence.
+
+(Previously: every evaluated point required one decisive-style record without staged fidelity or separate validation reporting.)
 
 #### Scenario: Complete search evidence
-
-- GIVEN all dispatched trials have valid write-once records
-- WHEN the gate selects the best point
-- THEN selection and total trial count are reproducible from persisted evidence
+- GIVEN all planned screening and shortlisted decisive attempts are resolved
+- WHEN the gate selects
+- THEN shortlist and winner reproduce from write-once evidence
 
 #### Scenario: Trial evidence is incomplete
-
-- GIVEN a dispatched trial lacks a valid record or receipt
+- GIVEN a dispatch is missing, duplicated, ambiguous, or unauthenticated
 - WHEN the gate evaluates
-- THEN no best point is accepted and the candidate remains unpromoted
+- THEN no winner is accepted and every known dispatch remains visible
