@@ -1084,6 +1084,10 @@ DETECTION, not prevention — whatever produced it already committed.
 > no-regression controls that must stay green either way). The helper is
 > still not a general "any DDL" hasher — extend it (superseding rows
 > rather than appending them) before adding such a migration.
+>
+> **Superseded by migration 028:** the hasher now executes DDL on an
+> isolated live-database copy and supports superseding schema changes, as
+> pinned by `TestCanonicalSchemaShaAfterSupportsSupersedingDDL`.
 
 > **Open item (bookkeeping):** these four rounds shipped as fix branches
 > without retroactive SDD `openspec/changes/` folders. Reconstructing

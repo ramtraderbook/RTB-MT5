@@ -16,11 +16,14 @@ and reported 0.027 days of stagnation where the backtest page reported
 for the same class of error on the same report.
 
 WHY A NEW TABLE AND NOT TWO COLUMNS on `backtests`: that table is
-write-once, so `ALTER TABLE ... ADD COLUMN` would leave every
-already-ingested row NULL with no backfill path -- and that DDL shape is
-additionally REFUSED by `_canonical_schema_sha256_after()`, which would
-merge the rewritten table row twice and write a permanently wrong hash
-into a write-once ledger row.
+write-once, so the separate table provides an explicit backfill path for
+already-ingested rows. At migration 026 design time, `ALTER TABLE ... ADD
+COLUMN` was additionally REFUSED by `_canonical_schema_sha256_after()`:
+its then-current merge model duplicated the rewritten table row and would
+have written a permanently wrong hash into a write-once ledger row.
+Migration 028 superseded that limitation by hashing isolated execution on
+a copy of the live database; the explicit backfill path remains the lasting
+reason for the separate table.
 
 The guards are the three-part write-once rule migrations 021/022
 established, for the same reason: `*_no_update`/`*_no_delete` alone are

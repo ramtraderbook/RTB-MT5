@@ -768,15 +768,16 @@ three-part write-once rule 021/022 established, rowid arm included.
   stagnation where the backtest page reported **1.030** — a factor of
   38, over a 1444-minute gap between deposit and first trade.
 
-  A NEW TABLE rather than two columns on `backtests`, and the third
-  reason is the one that decides it: that table is write-once so an
-  `ADD COLUMN` could never be backfilled; the pair is meaningless split,
-  so a row that exists or does not enforces "both or neither"
-  structurally; and `ALTER TABLE ... ADD COLUMN` makes SQLite REWRITE the
-  owning table's `sqlite_master.sql`, a shape
-  `_canonical_schema_sha256_after()` REFUSES as `extra_ddl` — it would
-  merge the table twice and write a permanently wrong hash into a
-  write-once ledger row.
+  A NEW TABLE rather than two columns on `backtests`: the durable reason
+  is an explicit backfill path for existing rows in that write-once table;
+  the pair is meaningless split, so a row that exists or does not enforces
+  "both or neither" structurally. At migration 026 design time,
+  `_canonical_schema_sha256_after()` also refused `ALTER TABLE ... ADD
+  COLUMN` as `extra_ddl`, because its then-current merge model would have
+  duplicated the rewritten `sqlite_master.sql` row and persisted a wrong
+  hash. Migration 028 later replaced that model with isolated live-copy
+  execution, so this DDL limitation is historical rather than a lasting
+  reason for the separate table.
 
   **INGESTION NOW REQUIRES SCHEMA >= 26**, deliberately. `db.connect()`
   always migrates to `latest_version()`, so a lower schema is not a state
@@ -829,26 +830,26 @@ three-part write-once rule 021/022 established, rowid arm included.
   1.75 → **209.91**, because the derivation was seeding weeks after the
   deposit.
 
-**`NEW.<rowid alias>` is `-1`, not NULL — and that turns a guard into an
-outage** (change `storage-nonpositive-rowid-detection`, module
-`rtb.storage.rowid_audit`). Every `*_no_reinsert_*` arm written as
-`WHERE <alias> = NEW.<alias>` (migrations 011, 012, 021, 022, 023)
-evaluates `<alias> = -1` on every sanctioned insert, because production
-writers OMIT the rowid and SQLite 3.50.4 hands a BEFORE-INSERT trigger
-the placeholder `-1` (measured by a probe, not asserted). Normally
-nothing matches; but SQLite permits negative rowids, so ONE planted row
-at `-1` makes the guard refuse every subsequent legitimate insert, for
-that table, permanently. It ships as an AUDIT rather than a fix on
-purpose: no code path here can reach the state (no production `INSERT`
-under `backend/src/rtb` names a rowid column), and correcting the arms
-needs DROP + CREATE TRIGGER on objects an earlier migration created — the
-exact DDL shape 019's `_canonical_schema_sha256_after()` refuses. Call
-`audit_non_positive_rowids(conn)` explicitly (never from `db.connect()`,
-mirroring `rtb.storage.attestation`); it derives the affected set from
-the LIVE schema, so a corrected guard drops out on its own and reports
-`clean` / `incomplete` / the offending rows. If ingestion suddenly
-refuses everything with "a row with this identity already exists", this
-is the first thing to check — it reads like corruption and is not.
+**`NEW.<rowid alias>` is `-1`, not NULL — and an unbounded guard can turn
+that into an outage** (change `storage-nonpositive-rowid-detection`, module
+`rtb.storage.rowid_audit`). The vulnerable `*_no_reinsert_*` arms from
+migrations 011, 012, 021, 022, and 023 used `WHERE <alias> = NEW.<alias>`.
+That evaluates `<alias> = -1` on sanctioned inserts because production
+writers omit the rowid and SQLite 3.50.4 gives a BEFORE-INSERT trigger the
+placeholder `-1` (measured by a probe, not asserted). Normally nothing
+matches; SQLite nevertheless permits negative rowids, so one planted row
+at `-1` could make the affected guard refuse every later legitimate insert.
+
+Migration 028 repairs every vulnerable guard derived from the live schema
+by adding `NEW.<alias> > 0`, then attests the resulting schema. A healthy
+latest schema therefore classifies those guards as immune. Keep
+`audit_non_positive_rowids(conn)` as an explicit audit (never call it from
+`db.connect()`, mirroring `rtb.storage.attestation`) for pre-028 databases
+and tampered schemas: it derives the affected set from the LIVE schema and
+reports `clean` / `incomplete` / the offending rows. If an older or altered
+database suddenly refuses every insert with "a row with this identity
+already exists", this remains the first thing to check — it reads like
+corruption and is not.
 
 Two facts worth carrying, both measured rather than inferred: an FK
 `ON DELETE CASCADE` **does** fire the child's `BEFORE DELETE` trigger
@@ -1042,21 +1043,19 @@ deliberately — the per-example distinct-bar counts now ship in both
 `verify_semantic`'s and `freeze_and_mint`'s payloads, so tightening later
 is a data-informed decision rather than a guess.
 
-**Closed (2026-07-27).** `_canonical_schema_sha256_after()` used to
-merely DOCUMENT that migrations are additive with respect to the replayed
-prior schema; a future `ALTER TABLE ... ADD COLUMN` would have recorded a
-wrong `schema_sha256` into an immutable row. Reproduced first (precomputed
-`c083bc1b…` vs live `38cf98e9…`; the merged row set carried
-`strategy_designs` twice), then closed: the helper now RAISES
-`UnsupportedMigrationShapeError` when the DDL supersedes an object the
-replayed prefix created, or creates one the live database already carries.
-Note the gap was real, not theoretical — this module's append-only
-contract explicitly permits "new tables/columns/indexes", and migration
-017 is already an `ALTER TABLE ... ADD COLUMN`; it is harmless only
-because it lands in the replayed prefix rather than in `extra_ddl`. The
-helper is still not a general "any DDL" hasher: extend it (superseding
-rows rather than appending them) before adding a migration of that shape —
-the guard now makes that a loud failure instead of a silent wrong hash.
+**Closed (2026-07-27; superseded by migration 028).**
+`_canonical_schema_sha256_after()` originally merged predicted schema rows.
+That model would have recorded a wrong `schema_sha256` into an immutable row
+for `ALTER TABLE ... ADD COLUMN` (precomputed `c083bc1b…` vs live
+`38cf98e9…`; the merged row set carried `strategy_designs` twice). Its first
+fix failed closed with `UnsupportedMigrationShapeError` when DDL superseded
+an object from the replayed prefix or created one already present live.
+
+Migration 028 replaced merged-row prediction with isolated execution on a
+copy of the live database. The helper now supports additive and superseding
+DDL and hashes SQLite's actual resulting schema, including rewritten or
+removed rows. Invalid or otherwise unreplayable DDL still fails closed; it
+is not converted into a predicted schema result.
 
 ## The gated E2E backlog is closed
 
