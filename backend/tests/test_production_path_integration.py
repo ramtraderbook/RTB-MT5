@@ -198,6 +198,7 @@ _ICT_SILVER_BULLET_SOURCE_PATH = (
 _ICT_SILVER_BULLET_SOURCE_SHA256 = (
     "2f87ad10e31592d1e405fcd16e1a44988b8b92dea74cc304e0de3a9f8c39b67f"
 )
+_REPOSITORY_ATTRIBUTES_PATH = Path(__file__).resolve().parents[2] / ".gitattributes"
 
 # The fake research terminal's own tree. Kept identical to
 # `test_orchestrator_launcher.py::_RESEARCH_TREE`: `rtb.tester.guard.
@@ -698,6 +699,13 @@ def test_live_ict_silver_bullet_authority_is_static_check_clean() -> None:
     assert "OrderSend" not in source
     report = run_static_checks(source, _live_design(strategy_id="ict-silver-bullet-authority"))
     assert report.passed, report.findings
+
+
+def test_frozen_mql_authority_bytes_are_checkout_stable() -> None:
+    attributes = _REPOSITORY_ATTRIBUTES_PATH.read_text(encoding="utf-8").splitlines()
+    assert "*.mq5 text eol=lf" in attributes
+    for source_path in (_ICT_SILVER_BULLET_SOURCE_PATH, _TECHNICAL_CONTROL_SOURCE_PATH):
+        assert b"\r\n" not in source_path.read_bytes()
 
 
 def test_ict_geometry_and_time_authority_are_frozen_before_untouched_oos(

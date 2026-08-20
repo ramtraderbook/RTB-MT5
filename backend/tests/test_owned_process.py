@@ -624,23 +624,33 @@ def test_windows_normal_execution_outlives_short_tree_timeout() -> None:
 def test_windows_adapter_allowlists_only_output_handles_under_concurrent_launches() -> None:
     import pywintypes
     import win32api
-    import win32con
     import win32event
-    import win32file
 
     security = pywintypes.SECURITY_ATTRIBUTES()
     security.bInheritHandle = True
-    event = win32event.CreateEvent(security, True, True, None)
-    inherited_file = win32file.CreateFile(
-        "NUL", win32con.GENERIC_READ, win32con.FILE_SHARE_READ, security,
-        win32con.OPEN_EXISTING, 0, None,
-    )
-    script = (
-        "import ctypes,json,sys; k=ctypes.WinDLL('kernel32',use_last_error=True); "
-        "f=lambda h: bool(k.GetHandleInformation(h,ctypes.byref(ctypes.c_ulong()))); "
-        "print(json.dumps([f(int(sys.argv[1])),f(int(sys.argv[2]))])); "
-        "sys.stderr.write('e'*100000); sys.stdout.write('o'*100000)"
-    )
+    names = [f"Global\\RTB-MT5-foreign-{uuid4().hex}" for _ in range(2)]
+    sentinels = [win32event.CreateEvent(security, True, True, name) for name in names]
+    script = """
+import ctypes
+import json
+import sys
+k = ctypes.WinDLL("kernel32", use_last_error=True)
+kb = ctypes.WinDLL("kernelbase", use_last_error=True)
+k.OpenEventW.argtypes = [ctypes.c_ulong, ctypes.c_int, ctypes.c_wchar_p]
+k.OpenEventW.restype = ctypes.c_void_p
+kb.CompareObjectHandles.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+kb.CompareObjectHandles.restype = ctypes.c_int
+k.CloseHandle.argtypes = [ctypes.c_void_p]
+matches = []
+for raw_handle, name in zip(sys.argv[1:3], sys.argv[3:5], strict=True):
+    known = k.OpenEventW(0x00100000, False, name)
+    matches.append(bool(known and kb.CompareObjectHandles(int(raw_handle), known)))
+    if known:
+        k.CloseHandle(known)
+print(json.dumps(matches))
+sys.stderr.write("e" * 100000)
+sys.stdout.write("o" * 100000)
+"""
     results: list[tuple[int, str, str]] = []
     errors: list[BaseException] = []
 
@@ -648,7 +658,8 @@ def test_windows_adapter_allowlists_only_output_handles_under_concurrent_launche
         try:
             owned = OwnedProcessLauncher().start(
                 f"Global\\RTB-MT5-allowlist-{uuid4().hex}",
-                (sys.executable, "-c", script, str(int(event)), str(int(inherited_file))),
+                (sys.executable, "-c", script,
+                 *(str(int(handle)) for handle in sentinels), *names),
             )
             try:
                 owned.resume()
@@ -665,15 +676,16 @@ def test_windows_adapter_allowlists_only_output_handles_under_concurrent_launche
         for worker in workers:
             worker.join(15)
     finally:
-        win32api.CloseHandle(event)
-        win32api.CloseHandle(inherited_file)
+        for handle in sentinels:
+            win32api.CloseHandle(handle)
 
     assert not errors
     assert all(not worker.is_alive() for worker in workers)
     assert len(results) == 2
     for exit_code, stdout, stderr in results:
-        first_line, verbose = stdout.split("\r\n", 1)
-        assert (exit_code, json.loads(first_line), len(verbose), len(stderr)) == (
+        first_line, separator, verbose = stdout.partition("\n")
+        assert separator == "\n"
+        assert (exit_code, json.loads(first_line.rstrip("\r")), len(verbose), len(stderr)) == (
             0, [False, False], 100_000, 100_000,
         )
 
