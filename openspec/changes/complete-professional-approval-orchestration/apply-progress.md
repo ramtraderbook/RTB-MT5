@@ -4,6 +4,298 @@
 **Mode**: Standard (strict TDD disabled; mapped process threats used RED-first tests)
 **Status**: Generation-first G1/G2, PR4a production composition, and PR4b true walk-forward/resume are implemented. Phase 5 remains pending.
 
+
+## PR5j ICT request-contract remediation and authorized continuation - fail-closed
+
+- The prior pre-mint failure consumed no candidate, search charge, or OOS, so a
+  continuation was explicitly authorized. RED reproduced
+  `ParameterBoundsError` for the non-optimizable fixed time-authority parameter.
+  GREEN changed only StrategyDesign declaration bounds for
+  `ServerUtcOffsetMinutes` from `0..0 step 1` to validator-legal
+  `-840..840 step 60`; default/runtime value remained 0 and
+  `optimizable=false`. The MQL5 source and SHA-256 remained exactly
+  `2f87ad10e31592d1e405fcd16e1a44988b8b92dea74cc304e0de3a9f8c39b67f`.
+- The contract test proves registration succeeds, the configured optimization
+  axis is only `DisplacementAtrPct`, every generated point retains
+  `ServerUtcOffsetMinutes=0`, and that fixed parameter never appears in point
+  offsets. Focused result: `2 passed in 1.02s`; portable result:
+  `8 passed, 1 deselected in 2.61s`; Ruff and diff check passed.
+- The authorized Research-01 continuation captured/bound the same profile and
+  campaign authority, registered the request/design, compiled the unchanged
+  source with `0 errors, 0 warnings`, and authenticated generation attempt
+  `583bcf55ae1e70a4021279bef6aa439cd2de86c5291772874d48686ba9c277dc`
+  plus EX5 SHA-256
+  `e3bfc49a782fcbb25097649b37492b0a7a0f560b14d83df30f19c66267a0f25c`.
+- The fresh authoritative semantic diagnostic observed two IS trades (one long
+  and one short; net `-11.00` before the mint) and verified both declared
+  example shapes, but rejected mint at the minimum distinct-matching-bar
+  evidence floor. The response was `status=rejected`, `stage=semantic`,
+  `outcome=VERIFIED`, with both examples `VERIFIED`; no successful-generation
+  row or candidate was minted. Exact live result:
+  `1 failed, 1 warning in 221.71s`.
+- Preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5149/test_profile_bound_mcp_candida0/rtb.db`.
+  Counts are campaign/profile/binding/request/design/generation attempt/code
+  authority=1 each, and successful generations/candidates/optimization trials/
+  professional attempts/receipts/WFO/causal/OOS/evidence/packages=0. No OOS was
+  accessed and no optimization search charge was consumed.
+- The strategy authority is now exhausted by genuine IS semantic evidence and
+  was not changed or replayed. Cleanup removed the five tester-job directories
+  created by this continuation and found zero Research-Phase5 clones, matching
+  processes, frontend test-results, or temporary live outputs. Tasks 5.2s,
+  5.2t, and 5.3 remain pending.
+
+
+## PR5j ICT Silver Bullet authority ? incomplete, fail-closed
+
+- Froze the deterministic EURUSD M5 authority before live/OOS at source SHA-256
+  `2f87ad10e31592d1e405fcd16e1a44988b8b92dea74cc304e0de3a9f8c39b67f`.
+  It implements H1 confirmed five-bar fractal/BOS bias, the three DST-safe New
+  York windows 02-05/10-11/14-15 from explicit pinned UTC server authority,
+  a sweep of the prior 12 closed M5 extremes, middle-candle displacement grid
+  `{1.25,1.50,1.75}*ATR14`, three-closed-candle FVG, midpoint return within 12
+  closed bars, sweep/FVG stop plus 0.1 ATR, fixed 2R target, symmetric kernel
+  wrapper entries, and no direct order API.
+- Frozen geometry was train 2019-01-01..2020-07-31, validation
+  2020-08-01..2020-08-28, and untouched OOS 2020-08-31..2020-09-04. RED was
+  the absent source authority (`2 failed`); static/geometry GREEN was
+  `2 passed in 1.12s`. Portable/MCP composition was
+  `8 passed, 1 deselected in 2.68s`; scoped Ruff and diff check were clean.
+- The exactly-one Research-01 live run successfully captured and bound the
+  independent Model4 profile, then stopped before research-request persistence,
+  mint, compile, candidate, performance, or OOS. Strategy-design registration
+  refused the non-optimizable `ServerUtcOffsetMinutes` authority because the IR
+  validator requires `minimum < maximum`; its frozen bounds were `0..0` with
+  step 1. Exact exception:
+  `ParameterBoundsError: parameter 'ServerUtcOffsetMinutes': minimum (0) must be
+  < maximum (0)`.
+- Exact live command:
+  `RTB_PROFESSIONAL_LIVE_E2E_OPT_IN=1 python -m pytest backend/tests/test_production_path_integration.py::test_profile_bound_mcp_candidate_crosses_nine_gates_on_owned_research_terminal -q -s -m real_terminal`;
+  result: `1 failed, 1 warning in 138.03s`.
+- Preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5144/test_profile_bound_mcp_candida0/rtb.db`.
+  Counts are campaigns=1, tester profiles=1, campaign-profile bindings=1, and
+  research requests/designs/generation attempts/candidates/optimization trials/
+  professional attempts/receipts/WFO/causal/OOS/evidence/packages=0. The OOS
+  remained untouched and no search-cost attempt was consumed.
+- Cleanup found zero matching processes and zero temporary Research-Phase5
+  clones; no frontend test-results or temporary live outputs remain. Per the
+  exactly-one-live and fail-preserve-stop constraint, the frozen source/design
+  was not changed and the live was not replayed. Tasks 5.2s, 5.2t, and 5.3
+  remain pending.
+- Post-preservation scoped verification remained green: `8 passed, 1 deselected in 2.59s`; Ruff, compileall, and `git diff --check` all exited 0. Full frontend/Playwright and release gates were not run because no candidate or approval existed.
+
+## PR5j final USDCHF mean-reversion continuation ? terminal blocker
+
+- Reused the exact frozen mean-reversion source SHA-256
+  `2a4748e1520f02d9479edf59c79eeb3a83dd0637f54dcab73f621f571e6f3f80`
+  and `TimeStopBars={12,24,36}` under a fresh USDCHF H1 campaign. Before any
+  performance access, cache coverage froze train 2026-01-05..2026-06-30,
+  validation 2026-07-01..2026-07-31, and untouched OOS
+  2026-08-03..2026-08-14.
+- RED proved the live geometry still named EURUSD. GREEN changed only the
+  asset and frozen dates. Static/portable evidence reported
+  `9 passed, 1 deselected in 2.93s`; scoped Ruff was clean.
+- Research-01 initially lacked USDCHF tester HCS. The one authorized live
+  harness used the guarded ownership-safe cached-session path with bundled
+  `ChartInChart.ex5`, Model 4, and no trade/order API. It materialized
+  `Tester/bases/Darwinex-Demo/history/USDCHF/2026.hcs` (1,093,998 bytes),
+  then cloned and pinned offline.
+- Offline independent profile pinning received cached USDCHF ticks but failed
+  closed on the first reported row (`time=1767571500`, `bid=0.79097`,
+  `ask=0.79282`, `time_msc=1767571500171`, `flags=1158`). The canonical
+  validator raised `TickAttestationError('CopyTicksRange contains invalid tick
+  values')`, rewrapped as an incomplete row. Flag 1158 includes unsupported
+  bit 1024, so the authenticated schema cannot reinterpret it.
+- Exact live command:
+  `RTB_PROFESSIONAL_LIVE_E2E_OPT_IN=1 python -m pytest backend/tests/test_production_path_integration.py::test_profile_bound_mcp_candidate_crosses_nine_gates_on_owned_research_terminal -q -s -m real_terminal`;
+  result: `FAILED in 47.41s` before profile persistence, MCP mint, candidate,
+  optimization, performance, or OOS access.
+- Preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5126/test_profile_bound_mcp_candida0/rtb.db`.
+  Counts are campaigns=1 and profiles/candidates/optimization trials/stage
+  attempts/receipts/WFO/causal/OOS/professional evidence/packages=0. Cleanup
+  found zero owned matching processes and zero temporary Research-Phase5
+  clones.
+- Disclosure remains campaign-scoped: trend-pullback EURUSD consumed three
+  authenticated Model1 attempts, mean-reversion EURUSD consumed three
+  authenticated Model1 attempts, while XAUUSD/GBPUSD/USDCHF stopped at
+  profile/provisioning and incurred no optimization charge. No ledgers were
+  combined or falsified. Per the final continuation constraint there are no
+  further authorized assets or retries. Tasks 5.2s, 5.2t, and 5.3 remain
+  pending.
+- Final scoped verification after preservation: `107 passed, 1 deselected in 15.25s`; Ruff, compileall, and `git diff --check` all exited 0. Full frontend/Playwright and full release gates were not run because real approval never became reachable.
+
+## PR5j EURUSD mean-reversion authority — incomplete, fail-closed
+
+- New authority was frozen before live access as source SHA-256
+  `2a4748e1520f02d9479edf59c79eeb3a83dd0637f54dcab73f621f571e6f3f80`:
+  EURUSD H1, Bollinger SMA20 +/-2 sigma, RSI14 lower/upper thresholds, ADX14
+  below 25, setup outside a band followed by next-closed-bar return inside,
+  symmetric long/short, 1.5 ATR14 stop, current SMA20 target, RSI50 exit, and
+  `TimeStopBars={12,24,36}`. It uses kernel trade wrappers, closed-bar
+  observations, no H4 filter, and no direct order API.
+- Frozen campaign geometry was train 2019-01-01..2020-07-31, validation
+  2020-08-01..2020-08-28, and untouched OOS 2020-08-31..2020-09-04.
+  RED was the absent source fixture; static authority/geometry reported
+  `2 passed in 1.12s`. MCP/portable reported
+  `9 passed, 1 deselected in 2.95s`; scoped Ruff and diff check were clean.
+- The one Research-01 run minted/compiled the real MCP candidate, passed smoke,
+  and committed all three authenticated Model1 screenings. Every point was
+  non-selectable: 12 bars (`23` trades, net `-148.46`, drawdown `158.17`),
+  24 (`23`, `-115.56`, `171.66`), 36 (`23`, `-109.25`, `171.66`). Promotion
+  failed closed with `promotion has 0 eligible point(s), below minimum_k=1`.
+  No Model4, WFO, causal, OOS, or package dispatch occurred.
+- Preserved DB:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5123/test_profile_bound_mcp_candida0/rtb.db`;
+  plan SHA-256
+  `3552b3b2884190c657d2629cb1a1a1509708f229363fdfaaaab7da671cd0e03b`.
+  Cleanup found zero owned processes and zero temporary clones. The exact
+  campaign may not be tuned or replayed; its OOS remains untouched. Tasks
+  5.2s, 5.2t, and 5.3 remain pending.
+
+## PR5j final GBPUSD authorized-universe proof — terminal blocker
+
+- Reused the exact pullback source SHA and grid under a fresh GBPUSD H1
+  authority. Before any performance access, cache coverage froze train
+  2026-01-05..2026-06-30, validation 2026-07-01..2026-07-31, and untouched
+  OOS 2026-08-03..2026-08-14.
+- RED proved the live identity was still XAUUSD. GREEN changed only asset and
+  frozen geometry; portable/static evidence reported
+  `9 passed, 1 deselected in 2.98s`, with Ruff clean.
+- Research-01 initially lacked GBPUSD tester HCS. The single live harness used
+  the guarded cached-session path with bundled `ChartInChart.ex5` (its source
+  has no trade/order calls), Model 4, and never parsed the report. It
+  ownership-safely materialized
+  `Tester/bases/Darwinex-Demo/history/GBPUSD/2026.hcs` (1,184,434 bytes), then
+  cloned and pinned offline.
+- Offline independent profile pinning returned cached GBPUSD raw ticks but
+  failed closed on the same unsupported flag family, with the first reported
+  row carrying flag 1158. The canonical validator raised
+  `TickAttestationError('CopyTicksRange contains invalid tick values')`; no
+  profile, MCP candidate, optimization, performance, or OOS access followed.
+- Preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5109/test_profile_bound_mcp_candida0/rtb.db`.
+  It contains one campaign and zero profiles, candidates, OOS results, or
+  packages. Cleanup found zero owned processes and zero temporary clones.
+- Cross-asset disclosure remains: EURUSD consumed three authenticated Model1
+  search attempts; XAUUSD and GBPUSD each consumed one pre-candidate profile
+  pin/provisioning attempt but no optimization search charge. Campaign-scoped
+  ledgers were not falsified. The user-authorized asset/window/rule universe is
+  now exhausted. Tasks 5.2s, 5.2t, and 5.3 remain pending and no additional
+  asset, window, rule, retry, or validator relaxation is authorized.
+
+## PR5j XAUUSD authorized-universe proof — incomplete, fail-closed
+
+- Reused the exact pullback semantics, source SHA-256
+  `fa53a56a370ebf8e1e0240c3d5b9f7113397c7a44439baabd87938bbde8b436d`,
+  and `PullbackTolerancePct={15,20,25}` under a fresh XAUUSD H1 identity.
+  Cache coverage, not performance, froze train 2023-01-01..2024-12-31,
+  validation 2025-01-01..2025-06-30, and untouched OOS
+  2025-07-01..2025-08-29 before the run.
+- RED proved the live design still named EURUSD. GREEN changed only asset and
+  frozen geometry; focused/portable/static evidence reported
+  `9 passed, 1 deselected in 2.71s`, with Ruff and diff check clean.
+- The one authorized live run stopped fail-closed during independent profile
+  pinning. XAUUSD `CopyTicksRange` returned raw cached rows, but canonical
+  validation rejected the stream with
+  `TickAttestationError('CopyTicksRange contains invalid tick values')`
+  (surfaced as `CopyTicksRange row is incomplete`). The failure occurred before
+  profile persistence, MCP mint, candidate creation, optimization, or OOS.
+- One consolidated read-only audit scanned 184,099,995 ordered raw ticks over
+  the frozen union. Time coherence failures: 0; non-finite fields: 0; unknown
+  flag-mask rows: 65,058,876 (35.3389%). Exact flag distribution was
+  `4:34,570,589`, `130:34,898,588`, `134:49,571,942`,
+  `1028:18,353,698`, `1154:18,216,751`, `1158:28,488,427`; the first captured
+  unknown-bit row was 2024-11-04T01:01:00Z with flag 1158. Bits 1024 in the
+  final three values are absent from both MetaTrader5 5.0.6090's exported
+  `TICK_FLAG_*` constants and MetaQuotes' MqlTick flag list. The canonical spec
+  requires invalid fields to remain INCONCLUSIVE without reinterpretation, and
+  the threat suite explicitly rejects unknown flag masks. This is therefore
+  data outside the authenticated schema, not a validator bug; no mask was
+  widened and profile capture was not replayed.
+- Preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5106/test_profile_bound_mcp_candida0/rtb.db`.
+  It contains one frozen campaign and zero profiles, candidates, OOS results,
+  or packages. Host cleanup found zero owned processes and zero temporary
+  Research-Phase5 clones.
+- The earlier EURUSD campaign's three authenticated Model1 attempts remain
+  disclosed as cross-asset research search cost. The typed ledger is
+  campaign-scoped, so they are not falsely inserted into the XAUUSD campaign.
+  Tasks 5.2s, 5.2t, and 5.3 remain pending; no retry, stream relaxation, window
+  change, rule tuning, or OOS access is permitted for this frozen campaign.
+
+## PR5j statistically sufficient H1 geometry proof — incomplete, fail-closed
+
+- The exact source SHA-256
+  `fa53a56a370ebf8e1e0240c3d5b9f7113397c7a44439baabd87938bbde8b436d`,
+  `PullbackTolerancePct={15,20,25}`, and untouched OOS
+  2020-08-31..2020-09-04 were preserved. Only pre-OOS geometry was refrozen
+  under a fresh campaign/candidate: train 2019-01-01..2020-07-31 (578 days),
+  validation 2020-08-01..2020-08-28 (28 days), with smoke covering the full
+  rare-signal IS horizon. The rationale was statistical sufficiency, not PnL.
+- Threat RED: the exact geometry test failed because `rare_signal_horizon` did
+  not exist. GREEN portable/static result:
+  `.venv/Scripts/python.exe -m pytest backend/tests/test_production_path_integration.py -q -m "not real_terminal"`
+  -> `8 passed, 1 deselected in 3.12s`.
+- The first live provisioning attempt stopped before mint when one 578-day
+  `CopyTicksRange` returned `(-3, 'Terminal: Out of memory')`. RED/GREEN added
+  bounded 31-day inclusive chunks with one-millisecond non-overlap to the owned
+  production reader and profile snapshot. Focused plus portable result:
+  `9 passed, 1 deselected in 3.00s`. No candidate or OOS existed in that run.
+- The authoritative live candidate
+  `20260820-cand-trend-pullback-h1-long-is-v1` minted, compiled, and passed the
+  long-horizon smoke, then completed all three authenticated Model1 screening
+  dispatches. All were non-selectable: tolerance 15 (`11` trades,
+  net `-66.70`), 20 (`12`, `-14.45`), and 25 (`14`, `-48.03`). Promotion
+  therefore failed closed with
+  `PromotionError('promotion has 0 eligible point(s), below minimum_k=1')`.
+  No Model4 promotion, WFO, causal, OOS, or package occurred.
+- Preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5102/test_profile_bound_mcp_candida0/rtb.db`.
+  The plan SHA is
+  `ba08c0a716e81a5ed3d30ce48ad3c14ddc5514a9a70e1c64d295e66184cdace0`;
+  three dispatch/outcome receipts and search-cost charges are present.
+- Host cleanup verified: no owned pytest/terminal/metatester process and no
+  `C:/MT5/Research-Phase5-*` clone remains. Per the frozen-authority rule this
+  selectability failure is terminal for this strategy proof: no tuning or
+  replay is permitted. Tasks 5.2s, 5.2t, and 5.3 remain pending.
+
+## PR5j user-authorized H1 trend-pullback proof — incomplete, fail-closed
+
+- RED/GREEN authority: the missing strategy fixture failed the focused node; the
+  frozen source then passed the real static checker. Additional REDs removed
+  three source clauses stricter than the supplied rule (a lower touch bound,
+  rising MACD-main, and prior-close positioning). Final authored source SHA-256:
+  `fa53a56a370ebf8e1e0240c3d5b9f7113397c7a44439baabd87938bbde8b436d`.
+- Frozen before evaluation: EURUSD H1, EMA50/EMA200, MACD 12/26/9, ADX14
+  above 25 and rising, closed-bar pullback confirmation, 1.5 ATR14 stop, fixed
+  2R target, `PullbackTolerancePct={15,20,25}`, train
+  2020-08-03..2020-08-21, validation 2020-08-22..2020-08-28, and untouched
+  OOS 2020-08-31..2020-09-04.
+- Two preliminary authoring runs stopped before mint because the rare positive
+  semantic example was absent/under the two-bar floor. A discriminating
+  long-only negative example fixed authoring evidence without changing trading
+  behavior. Three minted exact-rule revisions then stopped at the in-sample
+  smoke gate with `trades=0:min=1`; no run reached optimization or OOS.
+- Final preserved database:
+  `C:/Users/Administrator/AppData/Local/Temp/2/pytest-of-Administrator/pytest-5093/test_profile_bound_mcp_candida0/rtb.db`.
+  It contains `GENERATED -> COMPILED -> CANDIDATE_REJECTED`,
+  `optimization_passes=0`, `oos_results=0`, and no approved package.
+- Host cleanup was verified after the run: no owned pytest/terminal/metatester
+  process and no `C:/MT5/Research-Phase5-*` clone remained.
+- Tasks 5.2s, 5.2t, and 5.3 remain pending. Choosing a new window or relaxing
+  the now-exact strategy after this IS result would be a new research decision,
+  not an orchestration correction; the untouched OOS was not spent.
+
+## Phase 5 Staged-Fidelity Work Units
+
+| Work unit | RED / GREEN evidence | Runtime harness | Rollback boundary |
+|---|---|---|---|
+| PR5a migration 043 and ledger | RED: new migration suite reported `3 failed`; repository import RED then failed collection. GREEN: focused migration/operator suite `49 passed in 5.40s`; repository/schema Ruff clean. | `test_migration_043_reopens_and_concurrent_migrators_converge` migrates v42->43 using two concurrent connections, reopens, and proves one ledger row. | Migration 043 declaration/tuple entry, staged typed repository/records, migration 043 tests, and three schema-version expectation updates. 370 authored lines. |
+| PR5b promotion-v1 | RED: `test_optimization_promotion.py` failed collection because `PromotionPolicyV1` did not exist. GREEN: `7 passed in 0.93s`; scoped Ruff and diff-check clean. | Golden replay constructs the policy/result twice and requires byte-identical JSON/root; stable plateau ranking promotes ordinals `[0,2]`, proving diversity rather than adjacent-score selection. | `optimization/config.py` policy, `models.py` staged records, new `promotion.py`, and focused tests. 366 authored lines. |
+| PR5c exploratory Model1 receipt | RED: module import failed; added report/window substitution cases then produced `3 failed, 3 passed`. GREEN: `6 passed in 1.16s`; scoped Ruff/diff clean. | Runtime boundary writes and hashes a real report file, probes exact pre/consumed/post canonical M1 bars, checks owned report/composite identities, forces Model=1/non-optimizer dispatch, and proves `require_decisive()` always refuses. Actual MT5 ownership composition remains PR5d/PR5j. | New `tester/exploratory.py` and focused tests only. 350 authored lines. |
+
 ## Completed Tasks
 
 - [x] 1.1 Nine process/profile safety cases were introduced RED-first and are GREEN.
@@ -354,3 +646,119 @@ Generation success is selected only from one persisted successful attempt after 
 | Adversarial coverage | Self-consistent substitutions of fold metrics/totals, window data, or selected parameters are all refused before any trial, selection, validation, or external spawn: `3 passed in 1.36s`. |
 | Focused / full | WFO resume, production composition, driver, and final-OOS authority: `89 passed in 8.01s`. Full backend: `5986 passed, 9 deselected, 1629 warnings in 261.13s`. |
 | Static / build / scope | Full Ruff clean; configured Pyright 1.1.411 reports 0 errors; compileall, frontend build, and `git diff --check` exit 0. Only WFO canonical reconstruction, its pre-freeze call, the exploit test, and this evidence were changed. Judge-A-only pre-seal OOS recovery and unrelated code were not touched. No Git, review, push, or live MT5 action was performed. |
+
+
+## Phase 5 ? read-only dossier and same-candidate product proof
+
+| Work unit | Focused test / exact result | Runtime harness / exact result | Rollback boundary |
+|---|---|---|---|
+| PR5a backend dossier | `pytest backend/tests/test_api_projections.py -q` (included in final focused import/API run: `11 passed in 3.57s`) | FastAPI dossier read preserves exact database bytes and revalidates profile, causal, WFO, attempts, checkpoints, search cost, and summary | Revert API models/projections/campaign dossier route and API projection tests |
+| PR5b React dossier | `npm test -- --run` -> `38 files, 397 tests passed` | `npm run test:e2e` -> `3 passed`; professional browser case renders exact candidate lineage and observes GET-only API traffic | Revert frontend API types/guards, EvaluationDossier, component/API/page tests, and Playwright case |
+| PR5c profile/API handoff | Affected backend focused suite, including API readiness/launch guards, reports `113 passed in 16.54s` | Missing `true_walk_forward` refuses profile-bound launch before subprocess dispatch; canonical profile preserves configured WFO | Revert pipeline config, workflow/jobs routes, and corresponding API tests |
+| PR5d MCP generation authority | Production-path focused suite is part of `113 passed in 16.54s` | Real MCP bootstrap/dispatch instruments before hash, persists seed/code/success/selection, and the production root binds exact selected authority to reservations | Revert flow verification authority bridge, shared autonomous binder, and production-path generation assertions |
+| PR5e authenticated optimization + vertical proof | `test_a_minted_candidate_is_driven_to_approved_for_demo` -> `1 passed in 1.69s`; combined affected suite -> `113 passed in 16.54s` | The candidate id returned by real MCP dispatch traverses COMPILED -> SMOKE_TEST_PASSED -> BACKTESTED -> OPTIMIZED -> OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED -> SENSITIVITY_PASSED -> MONTE_CARLO_PASSED -> APPROVED_FOR_DEMO in one SQLite DB. Owned process/MT5 is the only injected boundary. Three optimization trials carry authenticated receipts and total search cost 3. | Revert orchestrator optimization producer/model/driver/root wiring and the profile-bound production-path harness |
+| PR5f documentation and checks | Full backend `5990 passed, 9 deselected, 1628 warnings in 263.21s`; Ruff clean; configured Pyright `0 errors`; compileall and diff check exit 0 | Full Playwright `3 passed`; frontend unit `397 passed`, lint and production build pass. Real-terminal marker selection: `1 passed, 8 skipped`; skips name missing explicit opt-ins or required real MQ5/EX5 paths, so no live result is claimed for them. | Revert `docs/PROFESSIONAL_PROOF.md`, architecture/usage additions, Phase 5 task marks, and this section |
+
+### Phase 5 threat and conformance evidence
+
+The first professional profile loader test failed because `true_walk_forward` was rejected as an unknown section. The first MCP profile test failed because the minted candidate had no selected successful generation attempt. The profile-bound vertical path then stopped because optimization had no decisive receipt per trial. Finally, the first full regression failed the structural API-import guard because eager evidence imports loaded `rtb.tester`; request-local typed repository imports restored the read-only API boundary. All four RED conditions are now GREEN.
+
+The vertical proof carries the MCP response's candidate identity forward rather than rebuilding a candidate fixture. `bind_generated_authority()` is shared by autonomous and standard composition, and `_compose_tester_deps()` receives the live connection before constructing professional producers. Persisted generation seed, pre-hash instrumentation, EX5 authority, campaign/runtime profile, reservations, receipts, search charges, checkpoints, causal evidence, final OOS, approval summary, API dossier, and React identity remain independently checked. Drift or malformed lineage projects `INCONCLUSIVE`; dossier reads never launch, advance, or mutate.
+
+### Phase 5 workload boundary
+
+Auto-chain with `stacked-to-main` remains mandatory. The authored Phase 5 delta exceeds 400 lines and is intentionally partitioned into PR5a dossier API, PR5b dossier UI, PR5c configuration handoff, PR5d MCP authority, PR5e optimization/vertical proof, and PR5f docs/checks. Each row above is an autonomous rollback boundary. This executor performed no Git, review, push, terminal process, credential, or order operation.
+
+
+### Phase 5 completion correction ? live same-candidate proof remains pending
+
+Tasks 5.2 and 5.3 remain unchecked. The deterministic vertical harness proves the exact MCP-minted, profile-bound candidate across nine real application gates with only the external MT5/process boundary injected, but it is **not** evidence of nine real terminal dispatches. The marker run `python -m pytest backend/tests -m "mt5live or real_terminal" -vv -rs` selected nine nodes and produced `1 passed, 8 skipped, 5990 deselected in 4.36s`. The only PASS was `test_mcp_server.py::TestLiveConnectSkippedByDefault::test_real_terminal_connect_and_read_account_via_mcp_server`, which proves read-only live connection/account access only. It does not mint or drive a candidate.
+
+The eight skips were exact and intentional: `RTB_FULL_PROGRAM_E2E_OPT_IN=1` absent; two flow tests lacked `RTB_FLOW_E2E_OPT_IN=1`; compile/smoke lacked `RTB_FRONT_LIVE_MQ5_PATH`; full legacy orchestrator lacked `RTB_LIVE_E2E_MQ5_PATH`; live optimization lacked `RTB_LIVE_OPTIMIZATION_EX5_PATH`; and two tester E2Es lacked `RTB_E2E_MQ5_PATH`. `C:/MT5/Research-01` exists and contains a research terminal plus several MQ5 fixtures, but the repository has no gated live test that composes MCP minting, a profile-bound professional campaign, generation/causal authority, authenticated optimization/WFO/final-OOS producers, and all nine transitions on one candidate. Existing live full-program/orchestrator tests are legacy/unprofiled. Supplying their safe opt-ins would not establish the required claim, so no unrelated live run is counted as completion.
+
+Phase 5.1 is complete. Phase 5.2 requires a new gated, profile-bound same-candidate real-terminal harness and its successful execution against a provisioned research session without order surface. Phase 5.3 remains pending until that proof joins the otherwise-green backend/frontend/static/migration/no-order evidence. No live evidence is inferred from skipped nodes or the deterministic process-boundary fixture.
+
+
+### Phase 5 live harness attempt
+
+A new opt-in `real_terminal` test now composes the intended live path: ephemeral HMAC evidence key, isolated SQLite DB, real tick snapshot, owned profile capture for `C:/MT5/Research-01`, profile binding, real MCP bootstrap/dispatch and sanctioned generation authority, production orchestrator/OwnedMt5ProfessionalBoundary, exact nine-transition assertion, package/evidence revalidation, and real FastAPI dossier read. A companion opt-in Playwright case reads that candidate through the actual Vite `/api` proxy using only GET requests.
+
+Exact invocation: `$env:RTB_PROFESSIONAL_LIVE_E2E_OPT_IN='1'; python -m pytest -m real_terminal backend/tests/test_production_path_integration.py::test_profile_bound_mcp_candidate_crosses_nine_gates_on_owned_research_terminal -vv -s`. It failed before MCP or any tester dispatch at the first authenticated prerequisite: `rtb.tester.profile_probe.CaptureBlocked: profile probe ownership evidence is incomplete`. The research terminal executable exists, the EURUSD snapshot succeeded (17 entries, canonical SHA-256 `e81df84e80e28da62e8d8b69ceba8e58a31825a2255f8a09bab5485a737c9283` in the standalone probe), and no foreign `C:/MT5/Research-01/terminal64.exe` process was present. The owned child returned but its Windows Job/process-tree evidence did not satisfy `OwnedProcess.ownership_verified`; production correctly refused rather than accepting unauthenticated profile facts. No broker credential, order API, foreign-process termination, candidate, package, or OOS reservation was touched.
+
+The default portable production-path file remains GREEN (`6 passed, 1 deselected in 2.59s`). The Playwright suite reports `3 passed, 1 skipped`; the live browser case is gated by `RTB_PROFESSIONAL_LIVE_CANDIDATE_ID` and cannot run because the profile prerequisite produced no candidate. Ruff, configured Pyright, compileall, and diff check remain green. Tasks 5.2/5.3 stay pending until the owned profile-capture environment provides complete process-tree evidence and the live harness then reaches all downstream assertions.
+
+## Phase 5 staged-fidelity refresh
+
+| Work unit | RED / GREEN evidence | Runtime harness | Rollback boundary |
+|---|---|---|---|
+| PR5d coordinator/resume | RED: missing `rtb.orchestrator.staged_optimization` failed collection. GREEN: `pytest backend/tests/test_staged_optimization_resume.py backend/tests/test_storage_schema_migration_043.py backend/tests/test_optimization_promotion.py backend/tests/test_exploratory_receipt.py -q` -> `22 passed in 2.08s`; scoped Ruff clean. | Five focused coordinator threats prove durable pre-dispatch claims, refusal of ambiguous claimed-uncommitted work, append-only charged replacement, committed outcome/promotion crash replay without duplicate callback, immutable plan/policy, deterministic promotion, and Model4-only winner selection. | Revert `orchestrator/staged_optimization.py`, the PR5d repository methods in `storage/evidence.py`, and `test_staged_optimization_resume.py`. Authored unit is approximately 370 lines and has no Git operation. |
+| PR5e staged gate | RED: import of `rtb.campaign.staged_optimization_gate` failed collection. GREEN: `pytest backend/tests/test_staged_optimization_resume.py backend/tests/test_optimization_gate.py -q` -> `28 passed in 3.26s`; scoped Ruff clean after normalization. | Gate rehydrates the immutable plan, complete screening, promotion, retry lineage and exact shortlist; authenticates decisive typed receipts, recomputes the Model4-only winner/root, writes the decisive authority plus legacy projection atomically, and increments one logical pass exactly once. Inflated winner, incomplete shortlist and Model1 receipt refuse before transition. | Revert `campaign/staged_optimization_gate.py` and PR5e gate cases in `test_staged_optimization_resume.py`; approximately 270 authored lines. |
+| PR5f-a production staged composition | RED: product-root integration stopped at `OPTIMIZED` with `walk-forward requires the frozen staged shortlist`, proving the root still used the legacy full-Model4 producer. GREEN: the root now invokes owned Model1 exploratory evidence for every grid point, freezes deterministic promotion, decisively reevaluates only the shortlist in Model4, and commits through the staged gate. | `test_composition_root_runs_authenticated_wfo_through_pipeline_boundary` -> `1 passed in 1.45s`; it carries one candidate through the production root and asserts 3 screening, 3 decisive, and typed non-decisive receipts without backfill. The owned production adapter uses the common Job-owned market-data choke point and exact M1 bars. | Revert promotion config/API fields, staged producer/driver composition, `OwnedMt5ProfessionalBoundary.execute_exploratory`, owned M1 reader, and production-root test additions. Keep as an autonomous fidelity-adapter rollback group. |
+| PR5f-b frozen-shortlist WFO | RED: `plan_binding` was rejected as an unknown argument and an expanded fold plan reached the old API. GREEN aggregate: scoped Ruff clean plus `pytest` over staged/WFO/producers/gate/API/process -> `205 passed in 23.21s`. | WFO persists staged-plan/promotion/shortlist binding, requires every fold plan byte-equal to that shortlist, revalidates it on completed zero-callback replay, charges each Model4 training attempt in `WFO_SELECTION_MODEL4`, authenticates exact committed reuse, and keeps validation in the separate professional-attempt ledger. | Revert `walkforward/professional.py` binding, the WFO producer staged-ledger block, and two WFO threat tests. |
+| PR5g-a authenticated lineage/API | RED: the production-root threat failed at `lineage["schema_version"] == 2` because the approval summary omitted staged roots/categories/cost. GREEN: `pytest backend/tests/test_professional_evidence.py backend/tests/test_api_projections.py backend/tests/test_professional_producers.py -q` -> `51 passed in 4.71s`; scoped Ruff clean and configured Pyright for API models/routes reports `0 errors`. | The read-only dossier reconstructs the staged decisive result through the authoritative gate, authenticates every Model4 receipt through its signed professional attempt, validates non-decisive owned Model1 receipts, counts every dispatch/retry by category, separates WFO validation/final OOS, and compares the exact v2 snapshot with the frozen approval lineage. A self-consistent decisive-root substitution projects `INCONCLUSIVE`, preserves all nine visible attempts, and performs zero writes. | Revert the staged `lineage_snapshot`, v2 approval summary, API staged models/projection, and backend threat assertions. |
+| PR5g-b React categorized dossier | RED: component test failed because categorized screening/decisive/WFO costs and evidence roots were absent. GREEN: focused Vitest `10 passed`; `npm run lint` clean; `npm run build` passes (`tsc -b` plus Vite). | The GET-only dossier renders selection categories, separate validation counts, and immutable roots without controls or producer calls; runtime guards reject malformed staged shapes. | Revert frontend staged types/guards, dossier rendering/fixtures, and this evidence row. |
+| PR5h evaluation-scoped pin | RED: three threats failed: raw rows before/after the requested range were accepted, and an opaque caller-supplied `TickStreamEvidence` could bypass independent canonicalization. GREEN: exact pin/attestation set `85 passed in 1.55s`; broader receipt/backtest/profile set `211 passed in 19.45s`; scoped Ruff clean and attestation Pyright `0 errors`. | Every `CopyTicksRange` provider must return raw structured rows; their `time_msc` values must be within the exact requested UTC range before canonical chunk hashing. Manifest-v2 binds the complete campaign-required optimization/WFO/causal/OOS window set, receipt verification requires exact pre/consumed/post digest and count equality for the requested window, expansion is refused, legacy whole-symbol profiles cannot pass `require_professional_decisive`, and a real out-of-range source mutation is ignored by the scoped provider. | Revert range enforcement in `tester/attestation.py`, the scoped tick threat tests, 5.2o/p marks, and this row; legacy whole-symbol snapshot/read compatibility remains. |
+| PR5i ownership/process seam | RED: finite/non-positive timeout and exact-path foreign-process tests produced five failures because the owned reader spawned before validation. A separate RED proved canonical Model1 identity accepted bars outside its declared window. GREEN: ownership/profile/process/exploratory aggregate `188 passed in 12.01s`; scoped Ruff clean; exploratory/attestation Pyright `0 errors`. | `tester/process.py` remains the sole tester Windows/ctypes/process choke point. Owned market-data reads now reject invalid bounds and any exact-path foreign PID before Job creation; the injected lifecycle harness proves start/resume, attributed lease, raw readback, MT5 shutdown, graceful close, Job termination/communication, and verified ownership. Model1 bars must be canonical UTC-window-contained. Existing threats cover incomplete owner, timeout, partial rows, foreign replacement, and no external ctypes in other tester modules. The shared journal baseline remains intentionally unclaimed until PR5j real-spawn evidence. | Revert owned-reader preflight, Model1 UTC bounds, focused tests, 5.2q/r marks, and this row; no Windows process was spawned by this unit. |
+
+## PR5j live same-candidate result — incomplete, fail-closed
+
+The opt-in production harness now crosses the real MCP composition root, sanctioned
+generation authority, owned Research-01 profile capture, staged Model1/Model4,
+authenticated true WFO, causality, and exactly-once final OOS. It has not produced an
+approved candidate, so tasks 5.2s, 5.2t, and 5.3 remain unchecked.
+
+| Evidence | Exact result |
+|---|---|
+| Preserved Jan campaign | Live #20, `910.37s`: staged decisive PASS, true WFO PASS, causality PASS, one authenticated final OOS, then legitimate rejection. Frozen IS winner FastPeriod=9 was independently reauthenticated and ranked 95.09 above 90.06/88.94; OOS Jan20-24 was net `-32.53`, PF `0.16`, 3 trades. It was not replayed or tuned. |
+| Dataset-drift campaign | Preserved December campaign reached WFO/causal PASS, then its one OOS dispatch refused exact MQL/CopyTicksRange mismatch; `oos_results=0` and state remained `OPTIMIZED`. It was not replayed. |
+| Separate untouched OOS campaign | `pytest ...::test_profile_bound_mcp_candidate_crosses_nine_gates_on_owned_research_terminal -vv -s` -> `REJECTED_BY_GATE` in `612.58s`. May IS selected FastPeriod=10 from authenticated Model1 `+67.46` and Model4 `+67.16`; true WFO and causality passed; one authenticated/bound May25-29 OOS produced net `-181.75`, PF `0`, one trade and `CANDIDATE_REJECTED`. No package was created. |
+| Portable regression | RED: `professional boundary lacks owned Model1 exploratory execution`. GREEN after adding a typed non-decisive exploratory receipt to the portable process-boundary double: focused `1 passed in 1.52s`; whole portable file `6 passed, 1 deselected in 2.55s`; scoped Ruff clean. |
+| Host safety | Every run used an ephemeral clone and finalizer. Final inspection found zero session pytest/terminal/metatester processes, zero `C:/MT5/Research-Phase5-*` clones, no broker credentials, and no order surface. |
+| Blocker | The repository has no pre-existing strategy with a documented untouched-OOS PASS. Creating or tuning another fixture after these OOS results would be selection leakage and would invalidate the professional proof. A genuinely predeclared known-good campaign/strategy is required before 5.2s/t can become GREEN. |
+
+## Phase 5 software-validation / edge-separation correction
+
+| Work unit | RED / GREEN evidence | Runtime harness | Rollback boundary |
+|---|---|---|---|
+| Schema compatibility | RED `test_orchestrator_driver.py`: `4 failed, 68 passed` because every schema-v1 runtime projection was rejected. GREEN: `72 passed`; canonical/hash-valid v1 projects byte-identically while approval eligibility remains schema-v2-only, and malformed/drifted evidence still refuses. | Four profile-bound driver regressions traverse legitimate runtime profiles; missing true-WFO remains fail-closed with zero producer/OOS dispatch. | Revert v1 projection validation, the preflight compatibility branch, and canonical driver profile fixtures. |
+| Fixed parameters | RED: two new equal-bound threats failed. GREEN: `TestRule2Bounds` plus the ICT grid identity case report `9 passed`. | Canonical fixed input is `minimum == maximum == default`, `optimizable=false`; equal-bound optimizable axes refuse and the fixed time authority remains unchanged/excluded from grid offsets. | Revert validator fixed-form support, ICT fixed metadata, and focused tests. |
+| OOM-bounded tick evidence | RED: the old reader accumulated chunks and called `numpy.concatenate`; duplicate threat then failed `1 failed`. GREEN: streaming focused `4 passed`, duplicate exact `1 passed`, aggregate affected `360 passed, 1 deselected`. | Raw owned chunks feed `CanonicalNumpyTickAccumulator` directly; full union is never retained, digest/count match canonical bytes, same-ms duplicates survive, and cross-chunk overlap/order drift refuses. Arbitrary opaque evidence still cannot cross the attestor without the explicit independent-reader capability. | Revert accumulator/capability, owned boundary streaming adapter, process reader, and focused tests. |
+| Controlled non-edge proof (5.2s) | Backend exact: `1 passed in 1.88s`. Playwright initially exposed two stale selectors; after correction, exact real-API case: `1 passed in 2.7s`. | MCP returned candidate `20260804-cand-whole-path`; the same SQLite row crossed all nine transitions, FastAPI dossier integrity was `PASS`, and Playwright reached the real API through Vite while recording only `GET`. The external MT5/process boundary is controlled and this evidence claims no strategy edge. | Revert controlled DB export/API assertion, GET-only Playwright case, 5.2s mark, and this evidence. |
+| Research-01 technical result (5.2t pending) | Exact opt-in command exited 1 in `243.32s` because its obsolete oracle still required mint/approval. Post-run DB audit: one schema-v2 Model-4 profile, seven scoped raw tick windows, one campaign binding, zero candidates/OOS/packages. | An isolated owned Research-01 clone captured/persisted profile and raw scoped identity, then the pre-existing ICT harness refused at its semantic evidence floor before mint. The oracle now classifies this as infrastructure `INCONCLUSIVE` and asserts zero downstream mutation, but no second live run was made. It therefore does **not** prove real Model1/Model4 staged dispatch and 5.2t remains unchecked. | Revert edge-neutral live oracle and documentation. Host finalizer removed clone/firewall/processes; foreign Darwinex terminals were untouched. |
+
+The proposal, design, specs, tasks, and `docs/PROFESSIONAL_PROOF.md` now separate controlled software reachability from real-terminal edge-neutral validation. Neither proof requires discovering a profitable strategy; relevant drift remains `INCONCLUSIVE`. Task 5.3 remains pending while 5.2t lacks an executed GREEN downstream real-terminal attempt proof.
+
+## Phase 5 Research-01 technical control completion
+
+The first frozen control source stopped pre-mint with the exact contractual
+error `professional source requires only canonical RTB_DEPENDENCY declarations`.
+The single authorized mechanical remediation added only
+`RTB_DEPENDENCY SMA PERIOD_M15 g_ma_handle 0 1 10`; source logic, FastPeriod
+grid `{9,10,11}`, acceptance, and the predeclared Jan 1-31 geometry were
+unchanged. The corrected LF-normalized source SHA-256 is
+`51a5e0a2806d4623cd91ce7ee9cf44d1ba4a36facb587e187a8dd475b7124cae`;
+static/dependency focused proof passed (`1 passed in 1.16s`).
+
+Exact live command:
+`RTB_PROFESSIONAL_LIVE_E2E_OPT_IN=1 pytest -m real_terminal backend/tests/test_production_path_integration.py::test_profile_bound_mcp_candidate_proves_owned_research_infrastructure -vv -s`.
+It passed in `1030.47s` with an honest `REJECTED_BY_GATE` document and final
+state `CANDIDATE_REJECTED`. The same candidate persisted three authenticated
+Model1 screening PASS outcomes, three decisive Model4 PASS outcomes, three WFO
+selection Model4 PASS outcomes, authenticated WFO/causality evidence, and one
+final-OOS result/binding. OOS used 382,762 EURUSD M15 ticks and 384 bars; its
+negative result was preserved without tuning or replay. Final host inspection:
+zero owned pytest/terminal/metatester processes, zero `Research-Phase5-*`
+clones, and zero Phase5 firewall rules. This completes edge-neutral task 5.2t;
+it is infrastructure correctness evidence, not a profitable-strategy claim.
+
+Final task 5.3 gates use the normalized post-live tree. Full backend reports
+`6063 passed, 10 deselected, 1629 warnings in 281.20s`; full Ruff reports
+`All checks passed!`; configured Pyright reports `0 errors, 0 warnings, 0
+informations`; compileall exits 0. Frontend Vitest reports `38 files / 397
+tests passed`, oxlint exits 0, and the production TypeScript/Vite build exits 0.
+Playwright reports `3 passed, 1 skipped in 3.6s`; the skipped case is the
+separately gated controlled real-API export already executed GREEN earlier,
+not an inferred live result. `git diff --check` exits 0 (line-ending notices
+only). The backend full suite includes migration, rollback, structural
+permissions, and no-order gates. Generated `frontend/test-results` content was
+removed, and final host cleanup remains zero session processes/clones/rules.

@@ -553,3 +553,21 @@ below for the historical decision record.
 > --no-deps`; if any lacked a `cp314` wheel, provision Python **3.13**
 > and re-pin `.python-version` / `pyproject.toml` before that phase — do
 > not assume 3.14 coverage carries forward to the analytics deps.
+
+## Professional product proof
+
+A profile-bound candidate uses one evidence identity from MCP mint through
+approval. MCP freeze instruments and recompiles authored source before hashing,
+then persists the generation attempt, seed, plan, EX5 authority, and selected
+candidate binding. The standard driver routes optimization trials, true
+walk-forward trials/validations, causality, and final OOS through the same
+`OwnedMt5ProfessionalBoundary`; each dispatch is reserved, claimed, receipted,
+and committed before a gate can consume it. The nine candidate transitions are
+therefore exercised on one candidate row, not inferred from independent tests.
+
+`GET /candidates/{candidate_id}/dossier` is a SELECT-only projection. It
+revalidates authenticated attempts, causal evidence, checkpoint-derived true
+walk-forward evidence, and approval-summary lineage. Missing, substituted, or
+malformed evidence is projected as `INCONCLUSIVE`; neither FastAPI nor React
+repairs evidence or launches a decisive terminal run while reading a dossier.
+See `docs/PROFESSIONAL_PROOF.md` for the producer/persistence/verifier matrix.

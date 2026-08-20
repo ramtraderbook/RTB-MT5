@@ -4,9 +4,9 @@
 
 ### Requirement: Full Gate-Chain Sequencing
 
-`run_candidate_pipeline()` MUST remain the single state-dispatch loop. Legacy unprofiled campaigns MUST retain their compatible path. Profile-bound campaigns MUST require owned pre-hash generated source/attestation-plan authority, independently observed decisive runs, complete trial/search-cost evidence, causal PASS before OOS, statistical OOS policy, true walk-forward, and one professional summary before unchanged freeze authority. Missing, echoed, foreign, drifted, or claimed-uncommitted prerequisites MUST return `INCONCLUSIVE` before reserving, launching, or spending OOS.
+`run_candidate_pipeline()` MUST remain the single state-dispatch loop. Legacy unprofiled campaigns MUST retain their compatible path. Profile-bound campaigns MUST freeze one staged plan, complete Model 1 M1-OHLC screening, freeze its deterministic shortlist, reevaluate that exact shortlist in Model 4, and choose solely from Model 4 before Model 4-only WFO, causality, and OOS. The three optimization phases count as one logical pass. Missing, mutated, incomplete, foreign, drifted, or ambiguous evidence MUST return `INCONCLUSIVE` before OOS.
 
-(Previously: the driver sequenced ordinary backtest, optimization, OOS, temporal-stability walk-forward, sensitivity, Monte Carlo, and freeze without composing all professional evidence.)
+(Previously: profile-bound optimization dispatched one full Model 4 grid without staged screening/promotion.)
 
 #### Scenario: Full chain reaches APPROVED
 - GIVEN a generated candidate with a compiled `.ex5` and params, and fakes that pass every stage
@@ -28,6 +28,11 @@
 - WHEN the standard driver completes
 - THEN the existing freeze gate may transition it to `APPROVED_FOR_DEMO`
 
+#### Scenario: Screening completes and decisive ranking begins
+- GIVEN every planned screening point and the frozen shortlist verify
+- WHEN optimization resumes
+- THEN only exact shortlist members dispatch in Model 4 and Model 1 rank cannot choose the winner
+
 #### Scenario: Professional prerequisite is absent
 - GIVEN a profile-bound candidate lacks required causal, trial, fidelity, or forward evidence
 - WHEN the driver reaches the dependent stage
@@ -40,9 +45,9 @@
 
 ### Requirement: Resume-on-Restart Is Idempotent
 
-Re-invoking the driver MUST re-read persisted state, attempt ownership, and canonical bindings. It MUST reuse verified committed evidence with zero spawn, MUST NOT redispatch claimed-uncommitted work without explicit recovery, MUST NOT repeat OOS or completed decisive work, and MUST append the summary only after referenced evidence is durable.
+Re-invoking the driver MUST re-read persisted stage, per-point ownership, and canonical roots. It MUST reuse committed screening/decisive/WFO points with zero spawn, refuse claimed-uncommitted work without authenticated recovery, and MUST NOT repeat validation, OOS, or completed work. Summary MUST follow durable evidence.
 
-(Previously: resume skipped completed write-once state steps but did not define ordering for professional trial and summary evidence.)
+(Previously: resume did not address staged per-point authorities or shortlist replay.)
 
 #### Scenario: Re-run resumes past a completed step
 - GIVEN a candidate already at `OUT_OF_SAMPLE_PASSED` with its `oos_results` row written

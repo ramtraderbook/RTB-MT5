@@ -4,14 +4,14 @@
 
 ### Requirement: True Rolling or Anchored Walk-Forward Optimization
 
-The production driver MUST persist and freeze a campaign-pinned rolling or anchored plan before trials. Each fold MUST dispatch and persist every attested training trial, charge total search cost, select from training only, durably freeze parameters, and evaluate only its next validation window. Every attempt MUST bind plan/fold, source/code, attestation plan, both profile hashes, parameters, dataset, period, and window. Approval MUST stitch only independently validated forward returns. Resume MUST reuse verified committed attempts, MUST NOT redispatch claimed-uncommitted work without explicit recovery, and MUST NOT repeat validation.
+The production driver MUST persist and freeze a campaign-pinned rolling or anchored plan before trials. Every fold MUST use the exact frozen professional shortlist as its complete training search space, execute all training selection attempts and its next validation entirely in Model 4, charge every training dispatch/retry/failure as search cost, and report validation executions separately. Selection MUST use training only and freeze before validation. Every attempt MUST bind staged-plan/shortlist roots, plan/fold, authority, profiles, parameters, scoped tick identity, period, and window. Approval MUST stitch only authenticated forward validation. Resume MUST reuse committed points, refuse ambiguous claims without authenticated recovery, and MUST NOT repeat validation.
 
-(Previously: true train-select-freeze-forward behavior was required without production adapters, complete trial accounting, or crash-resume semantics.)
+(Previously: true WFO could regenerate the broad grid and did not bind a staged shortlist or fidelity-specific cost categories.)
 
 #### Scenario: Anchored forward chain
 - GIVEN an anchored configuration with sufficient windows
 - WHEN walk-forward optimization runs
-- THEN each training window expands, selection freezes, and only its next validation contributes to forward metrics
+- THEN each training window evaluates the frozen shortlist in Model 4, selection freezes, and only its next validation contributes to forward metrics
 
 #### Scenario: Future-informed selection
 - GIVEN a fold attempts to select parameters using validation or later evidence
@@ -27,6 +27,11 @@ The production driver MUST persist and freeze a campaign-pinned rolling or ancho
 - GIVEN any dispatched fold trial lacks a durable outcome or search-cost charge
 - WHEN professional walk-forward evidence is evaluated
 - THEN it is `INCONCLUSIVE` and cannot satisfy approval
+
+#### Scenario: Fold expands beyond the shortlist
+- GIVEN a fold proposes a parameter set absent from the frozen shortlist
+- WHEN its training plan is verified
+- THEN execution is refused before dispatch
 
 #### Scenario: Fold evidence is echoed or foreign
 - GIVEN a trial or validation relies on request/profile/snapshot echo or mismatched binding

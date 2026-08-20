@@ -4,9 +4,9 @@
 
 ### Requirement: Professional Decision Summary
 
-The dossier MUST lead with current state, next action, blockers, OOS status, immutable profile identity and field provenance, causal verdict, statistical sufficiency, true walk-forward result, total search cost, and reproducibility. Each item MUST link to its persisted lineage. Legacy, missing, malformed, drifted, and inconclusive evidence MUST remain distinct, and the API/frontend MUST project it without editing or recomputing approval evidence.
+The dossier MUST lead with state, next action, blockers, OOS status, profile provenance, causality, statistical sufficiency, true WFO, categorized search cost, and reproducibility. It MUST label each attempt as `screening_model1_m1_ohlc`, `decisive_model4`, `wfo_selection_model4`, or validation with its actual fidelity; show the frozen shortlist and selection policy/version; and link staged-plan, screening, shortlist, decisive, WFO, validation, summary, and freeze roots. Legacy, missing, malformed, drifted, and inconclusive evidence MUST remain distinct; projections MUST NOT recompute PASS.
 
-(Previously: the summary exposed professional status without field provenance, total search cost, true-forward lineage, or an explicit read-only projection boundary.)
+(Previously: the summary did not expose staged fidelity, shortlist policy, categorized cost, or all optimization roots.)
 
 #### Scenario: Approval blocked by fidelity
 - GIVEN profitability passes but effective profile evidence mismatches
@@ -23,9 +23,14 @@ The dossier MUST lead with current state, next action, blockers, OOS status, imm
 - WHEN the dossier is projected
 - THEN it reports malformed or inconclusive rather than reconstructing a PASS
 
+#### Scenario: Model 1 evidence is displayed
+- GIVEN complete screening evidence exists
+- WHEN the dossier renders it
+- THEN it is labelled non-decisive and cannot appear as a professional PASS
+
 ### Requirement: Trial and Forward Evidence
 
-The dossier MUST expose every dispatched optimization and walk-forward trial, including failures and unselectable outcomes, total search cost, train-select-freeze-next-validation lineage, and stitched forward-only metrics. It MUST distinguish legacy temporal stability from true walk-forward.
+The dossier MUST expose every screening, decisive, and WFO selection dispatch, including retries, failures, and unselectable outcomes, while reporting forward-validation/OOS executions separately. It MUST distinguish legacy temporal stability from Model 4 true WFO.
 
 (Previously: trial and forward evidence was required without explicitly covering every dispatched outcome or separating legacy temporal stability.)
 

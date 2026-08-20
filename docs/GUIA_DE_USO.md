@@ -989,3 +989,18 @@ RTB-MT5 aplica las reglas y conserva la evidencia.
 MetaTrader 5 ejecuta las pruebas. La persona responsable define el objetivo,
 autoriza el gasto OOS, instala manualmente en demo y conserva el control sobre
 toda decisión que pueda afectar una cuenta demo o real.
+
+## 22. Expediente profesional de solo lectura
+
+El expediente del candidato muestra primero el estado, la siguiente acción,
+los bloqueos, el estado OOS, la identidad y procedencia del perfil, causalidad,
+true walk-forward, costo total de búsqueda, intentos autenticados y checkpoints.
+Abrir o refrescar este expediente solo ejecuta lecturas. Si una identidad,
+receipt, checkpoint o resumen no puede revalidarse, la interfaz muestra
+`INCONCLUSIVE`; nunca completa ni corrige evidencia desde React.
+
+Para una campaña con perfil de ejecución, el archivo de pipeline debe declarar
+`true_walk_forward` (`mode`, `n_windows`, `train_days`, `validation_days` y
+`step_days`). La API rechaza el handoff antes de lanzar el driver si falta esa
+sección. Los controles de conducción continúan siendo un handoff al driver
+estándar; no son una ejecución MT5 embebida en la vista del expediente.
