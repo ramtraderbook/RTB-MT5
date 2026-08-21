@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -49,6 +50,36 @@ def test_api_launch_is_provider_free(monkeypatch) -> None:
     argv, _kwargs = launched[0]
     assert "--research-composition" not in argv
     assert "--read-only" not in argv
+
+
+def test_running_matches_vite_server_but_not_vitest(monkeypatch) -> None:
+    module = _module()
+    frontend = str(module.FRONTEND)
+    monkeypatch.setattr(module, "os_pid", lambda: 999)
+    monkeypatch.setattr(
+        module,
+        "_powershell",
+        lambda _script: json.dumps(
+            [
+                {
+                    "ProcessId": 41,
+                    "CommandLine": (f"node.exe {frontend}\\node_modules\\vite\\bin\\vite.js"),
+                },
+                {
+                    "ProcessId": 42,
+                    "CommandLine": (f"node.exe {frontend}\\node_modules\\vitest\\vitest.mjs run"),
+                },
+                {
+                    "ProcessId": 43,
+                    "CommandLine": f"npm.cmd --prefix {frontend} test",
+                },
+            ]
+        ),
+    )
+
+    running = module._running()
+
+    assert [(process.pid, process.kind) for process in running] == [(41, "web")]
 
 
 def test_failed_web_preflight_never_stops_a_healthy_process(monkeypatch) -> None:
