@@ -21,8 +21,8 @@ COMMAND LINE, anchored to THIS REPOSITORY's path:
 
 - the API: a `python.exe` whose command line names this repo's `.venv`
   and the `rtb.api` module;
-- the React shell: a `node.exe`/`npm` whose command line names this
-  repo's `frontend` directory and vite.
+- the React shell: Vite's `node.exe` child whose command line names this
+  repo's `frontend` directory and Vite's package entry point.
 
 A stranger on the port is REPORTED, never touched -- and reported is
 useful on its own, because the usual holder is an instance of the very
@@ -122,7 +122,7 @@ def _running() -> list[Process]:
             continue
         if root in low and "rtb.api" in low:
             found.append(Process(pid=pid, kind="api", command=command))
-        elif frontend in low and ("vite" in low or "npm" in low):
+        elif frontend in low and "/vite/bin/vite.js" in low.replace("\\", "/"):
             found.append(Process(pid=pid, kind="web", command=command))
     return found
 
