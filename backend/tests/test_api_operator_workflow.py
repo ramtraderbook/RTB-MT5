@@ -25,6 +25,7 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
+from tests.test_api_campaign_create import _professional_profile_values
 from tests.test_storage_lists import _setup_approved_package
 
 _LIMITS = {
@@ -99,10 +100,9 @@ def _seed_ready_execution_profile(database: Path) -> int:
         "slippage_points",
         "sessions",
         "timezone",
-        "dataset_snapshot_json",
-        "dataset_sha256",
     }
     captured_at = "2026-08-16T00:00:00Z"
+    body = _campaign_body("20260813-flow-one")
     payload = {
         name: {
             "value": value,
@@ -111,7 +111,10 @@ def _seed_ready_execution_profile(database: Path) -> int:
             "captured_at": captured_at,
             "verification": "verified",
         }
-        for name, value in _EXECUTION_PROFILE.items()
+        for name, value in _professional_profile_values(
+            body=body,
+            robustness_config=_PROFILE,
+        ).items()
     }
     profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     with db.connect(database) as conn:
@@ -123,6 +126,21 @@ def _seed_ready_execution_profile(database: Path) -> int:
                 profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
             ),
             recorded_at_utc=captured_at,
+        )
+        conn.executemany(
+            "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+            [
+                (
+                    record.id,
+                    name,
+                    json.dumps(field["value"], separators=(",", ":")),
+                    field["source_kind"],
+                    field["source_identity"],
+                    field["captured_at"],
+                    field["verification"],
+                )
+                for name, field in payload.items()
+            ],
         )
     return record.id
 

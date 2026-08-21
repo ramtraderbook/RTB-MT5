@@ -2533,6 +2533,30 @@ class ExecutionProfileRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
+    def _has_persisted_field_authority(self, record: ExecutionProfileRecord) -> bool:
+        try:
+            payload = json.loads(record.profile_json)
+            expected = sorted(
+                (
+                    name,
+                    json.dumps(field["value"], separators=(",", ":")),
+                    field["source_kind"],
+                    field["source_identity"],
+                    field["captured_at"],
+                    field["verification"],
+                )
+                for name, field in payload.items()
+            )
+        except (KeyError, TypeError, json.JSONDecodeError):
+            return False
+        actual = self._conn.execute(
+            "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,"
+            "verification FROM execution_profile_fields WHERE profile_id=? "
+            "ORDER BY field_name",
+            (record.id,),
+        ).fetchall()
+        return actual == expected
+
     def put_once(
         self,
         *,
@@ -2583,9 +2607,7 @@ class ExecutionProfileRepository:
         recorded_at_utc: str,
     ) -> CampaignExecutionProfileProjection:
         with transaction(self._conn):
-            return self._bind_once(
-                campaign_id, profile=profile, recorded_at_utc=recorded_at_utc
-            )
+            return self._bind_once(campaign_id, profile=profile, recorded_at_utc=recorded_at_utc)
 
     def _bind_once(
         self,
@@ -2634,7 +2656,14 @@ class ExecutionProfileRepository:
         record = ExecutionProfileRecord(*row)
         return record if _valid_v2_profile_record(record) else None
 
-    def get_selectable(self, profile_id: int) -> ExecutionProfileRecord:
+    def get_selectable(
+        self,
+        profile_id: int,
+        *,
+        symbol: str | None = None,
+        period: str | None = None,
+        windows: tuple[tuple[str, str], ...] | None = None,
+    ) -> ExecutionProfileRecord:
         """Return one current READY profile or fail before campaign creation.
 
         Stored schema-v1 rows remain readable history, but never carry authority for
@@ -2643,7 +2672,25 @@ class ExecutionProfileRepository:
         bindings continue to project their original profile unchanged.
         """
         record = self._get_profile_by_id(profile_id)
-        if record.schema_version != 2 or not _valid_v2_profile_record(record):
+        valid = (
+            record.schema_version == 2
+            and _valid_v2_profile_record(record)
+            and _has_observed_dataset_provenance(record)
+            and self._has_persisted_field_authority(record)
+        )
+        if valid:
+            try:
+                from rtb.tester.professional_profile import require_professional_profile
+
+                require_professional_profile(
+                    self.runtime_projection(profile_id).runtime_profile,
+                    symbol=symbol,
+                    period=period,
+                    windows=windows,
+                )
+            except ValueError:
+                valid = False
+        if not valid:
             raise ValueError(
                 f"tester execution profile row {profile_id!r} is not a stored READY "
                 "schema-v2 Model-4 provenance-valid profile"
@@ -2674,8 +2721,17 @@ class ExecutionProfileRepository:
             valid = (
                 record.schema_version == 2
                 and _valid_v2_profile_record(record)
+                and _has_observed_dataset_provenance(record)
+                and self._has_persisted_field_authority(record)
                 and not replacements
             )
+            if valid:
+                try:
+                    from rtb.tester.professional_profile import require_professional_profile
+
+                    require_professional_profile(self.runtime_projection(record.id).runtime_profile)
+                except ValueError:
+                    valid = False
             if replacements:
                 replacement_text = ", ".join(str(item) for item in replacements)
                 blockers = (
@@ -2694,12 +2750,14 @@ class ExecutionProfileRepository:
                 fields = decoded if isinstance(decoded, dict) else {}
             except (TypeError, json.JSONDecodeError):
                 fields = {}
-            projections.append(StoredExecutionProfileProjection(
+            projections.append(
+                StoredExecutionProfileProjection(
                 record=record,
                 fields=fields,
                 readiness="READY" if valid else "INCONCLUSIVE",
                 blockers=blockers,
-            ))
+                )
+            )
         return tuple(projections)
 
     def _superseding_profile_ids(self, profile_id: int) -> tuple[int, ...]:
@@ -2737,7 +2795,19 @@ class ExecutionProfileRepository:
             profile_sha256,
             recorded_at_utc,
         )
-        current = schema_version == 2 and _valid_v2_profile_record(record)
+        current = (
+            schema_version == 2
+            and _valid_v2_profile_record(record)
+            and _has_observed_dataset_provenance(record)
+            and self._has_persisted_field_authority(record)
+        )
+        if current:
+            try:
+                from rtb.tester.professional_profile import require_professional_profile
+
+                require_professional_profile(self.runtime_projection(profile_id).runtime_profile)
+            except ValueError:
+                current = False
         return CampaignExecutionProfileProjection(
             campaign_id=campaign_id,
             profile_id=profile_id,
@@ -2749,6 +2819,7 @@ class ExecutionProfileRepository:
 
     def runtime_projection(self, profile_id: int) -> ExecutionProfileProjection:
         from rtb.tester.profile import TesterExecutionProfile
+
         record = self._get_profile_by_id(profile_id)
         if record.schema_version == 1:
             expected = hashlib.sha256(record.profile_json.encode("utf-8")).hexdigest()
@@ -2768,13 +2839,15 @@ class ExecutionProfileRepository:
             payload = json.loads(record.profile_json)
             values = {name: field["value"] for name, field in payload.items()}
             values["schema_version"] = 1
-            canonical = json.dumps(values, sort_keys=True, separators=(",", ":"),
-                                   ensure_ascii=False, allow_nan=False)
+            canonical = json.dumps(
+                values, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+            )
             runtime = TesterExecutionProfile.from_json(canonical)
         else:
             raise ValueError("unsupported execution profile schema_version")
-        return ExecutionProfileProjection(runtime, record.profile_sha256,
-                                          runtime.canonical_sha256())
+        return ExecutionProfileProjection(
+            runtime, record.profile_sha256, runtime.canonical_sha256()
+        )
 
     def _get_profile_by_id(self, profile_id: int) -> ExecutionProfileRecord:
         row = self._conn.execute(
@@ -2808,12 +2881,15 @@ class ExecutionProfileRepository:
 
 
 class CandidateCausalAuthorityRepository:
-    _COLUMNS = ("campaign_id,candidate_id,candidate_key,design_sha256,code_sha256,"
+    _COLUMNS = (
+        "campaign_id,candidate_id,candidate_key,design_sha256,code_sha256,"
                 "campaign_profile_sha256,runtime_profile_sha256,server_timezone,"
-                "manifest_json,recorded_at_utc,authority_sha256")
+        "manifest_json,recorded_at_utc,authority_sha256"
+    )
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+
     def put_once(self, value: CandidateCausalAuthority) -> CandidateCausalAuthority:
         existing = self.get(value.candidate_id)
         if existing is not None:

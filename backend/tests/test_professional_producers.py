@@ -42,6 +42,7 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
+from rtb.tester.professional_profile import canonical_symbol_contract_sha256
 from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
 from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
 from rtb.tester.tickdata import (
@@ -140,7 +141,7 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
             profile.terminal_build,
             4,
             profile.symbol.casefold(),
-            "7" * 64,
+            canonical_symbol_contract_sha256(profile),
             "M15",
             tuple(
                 DatasetWindow(start, end, 1, "5" * 64)
@@ -158,7 +159,7 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     values = json.loads(profile.canonical_json())
     declared = set(
         "model deposit tester_agent commission_per_lot slippage_points sessions "
-        "timezone dataset_snapshot_json dataset_sha256".split()
+        "timezone".split()
     )
     envelope = {
         name: {
@@ -177,6 +178,21 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), "2020-02-01T00:00:00Z"),
     )
     profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.executemany(
+        "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+        (
+            (
+                profile_id,
+                name,
+                json.dumps(field["value"], separators=(",", ":")),
+                field["source_kind"],
+                field["source_identity"],
+                field["captured_at"],
+                field["verification"],
+            )
+            for name, field in envelope.items()
+        ),
+    )
     conn.execute(
         "INSERT INTO campaign_execution_profiles"
         "(campaign_id,profile_id,recorded_at_utc) VALUES (?,?,?)",
