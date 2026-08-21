@@ -85,7 +85,13 @@ def _campaign_body(
         "oos_end_utc": "2022-01-01",
         "robustness_config": {
             key: _PROFILE[key]
-            for key in ("walk_forward", "sensitivity", "monte_carlo", "optimization")
+            for key in (
+                "walk_forward",
+                "sensitivity",
+                "monte_carlo",
+                "optimization",
+                "true_walk_forward",
+            )
         },
         "execution_profile_id": execution_profile_id,
     }
