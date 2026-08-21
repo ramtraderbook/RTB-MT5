@@ -386,7 +386,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-043, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-044, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -504,9 +504,9 @@ minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 43. Migrations 031-036 add durable jobs/ownership,
+database is at schema 44. Migrations 031-036 add durable jobs/ownership,
 canonical tester profiles, professional evidence, causality/true WFO, and request
-idempotency; 037-043 add profile provenance, authenticated attempts, causal
+idempotency; 037-044 add profile provenance, authenticated attempts, causal
 authority, resumable true-WFO checkpoints, generation authority, final-OOS
 authority, and staged-optimization authority. Rollback restores an offline,
 verified backup and never down-migrates in place. The
@@ -594,7 +594,7 @@ NOTHING about execution history; 019's own row is self-reported.
 
 The SQLite schema is at `PRAGMA user_version` **43**; `schema.MIGRATIONS` is the
 authority and `docs/ROADMAP.md` its compact summary. Migrations 031-036 cover jobs
-through research requests; 037-043 cover profile, attempt, causal, resumable-WFO,
+through research requests; 037-044 cover profile, attempt, causal, resumable-WFO,
 generation, final-OOS, and staged-optimization authority. Migration 030 has no
 legacy backfill; candidate reads never reconstruct missing visualization evidence.
 
