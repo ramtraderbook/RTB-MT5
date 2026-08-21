@@ -181,6 +181,7 @@ _ALL_SCHEMA_TABLES = (
     "strategy_designs",
     "schema_migrations",
     "campaign_tick_datasets",
+    "campaign_true_walk_forward_configs",
     "candidate_backtests",
     "backtest_openings",
     "monte_carlo_visualization_artifacts",

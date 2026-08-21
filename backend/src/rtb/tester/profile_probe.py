@@ -78,6 +78,30 @@ def _reconcile_stale(conn: sqlite3.Connection, terminal_id: str,
             stale = False
         if stale and not launcher.owner_exists(str(owner_name)):
             _finish(conn, str(operation_id), "failed", "stale capture owner is absent")
+
+
+def require_profile_capture_available(
+    conn: sqlite3.Connection,
+    terminal: TerminalConfig,
+    *,
+    launcher: OwnedProcessLauncher,
+    inventory: Callable[[], tuple[ProcessInfo, ...]] = list_terminal_processes,
+    timeout: float = 120.0,
+) -> None:
+    """Fail before scope derivation when terminal ownership is unavailable."""
+    if terminal.mode is not Mode.RESEARCH or not terminal.installed:
+        raise CaptureBlocked("capture requires an installed registered research terminal")
+    for process in inventory():
+        if same_executable(process.executable_path, terminal.path):
+            raise CaptureBlocked(f"foreign PID {process.pid} already uses the research terminal")
+    _reconcile_stale(conn, terminal.id, launcher, timeout)
+    if conn.execute(
+        "SELECT 1 FROM terminal_profile_operations WHERE terminal_id=? AND state='active'",
+        (terminal.id,),
+    ).fetchone() is not None:
+        raise CaptureBlocked(f"profile capture is already active for {terminal.id}")
+
+
 def capture_profile(
     conn: sqlite3.Connection,
     terminal: TerminalConfig,
@@ -104,14 +128,11 @@ def capture_profile(
     missing = sorted(_DECLARED - declarations.keys())
     if missing:
         raise CaptureBlocked(f"missing required declarations: {', '.join(missing)}")
-    if terminal.mode is not Mode.RESEARCH or not terminal.installed:
-        raise CaptureBlocked("capture requires an installed registered research terminal")
-    for process in inventory():
-        if same_executable(process.executable_path, terminal.path):
-            raise CaptureBlocked(f"foreign PID {process.pid} already uses the research terminal")
+    require_profile_capture_available(
+        conn, terminal, launcher=launcher, inventory=inventory, timeout=timeout
+    )
     operation_id = uuid.uuid4().hex
     owner_name = f"Global\\RTB-MT5-profile-{terminal.id}-{operation_id}"
-    _reconcile_stale(conn, terminal.id, launcher, timeout)
     try:
         conn.execute(
             "INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
@@ -293,9 +314,15 @@ def capture_profile(
         profile = TesterExecutionProfile(**values)
         canonical_values = json.loads(profile.canonical_json())
         provenance = {
-            field: ("declared", actor, "operator-corrected" if field in corrections else "verified")
-            if field in (_DECLARED - {"symbol", "base_symbol"}) or field in corrections
-            else ("observed", terminal.id, "verified")
+            field: (
+                ("observed", terminal.id, "verified")
+                if post_observation_dataset_snapshot is not None
+                and field in {"dataset_snapshot_json", "dataset_sha256"}
+                else ("declared", actor,
+                      "operator-corrected" if field in corrections else "verified")
+                if field in (_DECLARED - {"symbol", "base_symbol"}) or field in corrections
+                else ("observed", terminal.id, "verified")
+            )
             for field in canonical_values
         }
         identity_json = _canonical_v2_identity(canonical_values, provenance, captured_at)
@@ -378,6 +405,59 @@ def copy_ticks_range_readonly(symbol, start, end, flags):
     if mt5.terminal_info() is None:
         raise ValueError("independent MetaTrader5 observation session is unavailable")
     return mt5.copy_ticks_range(symbol, start, end, flags)
+def capture_evaluation_manifest(
+    terminal: TerminalConfig, *, symbol: str, period: str,
+    windows: tuple[tuple[str, str], ...],
+) -> str:
+    """Observe one canonical evaluation manifest through owned read-only MT5."""
+    from rtb.tester.attestation import IndependentTickEvidenceReader
+    from rtb.tester.process import copy_ticks_range_chunked
+    from rtb.tester.professional_profile import symbol_contract_sha256
+    from rtb.tester.tickdata import (
+        build_evaluation_dataset_manifest,
+        canonical_evaluation_manifest_json,
+    )
+
+    mt5 = importlib.import_module("MetaTrader5")
+    if not mt5.initialize(path=terminal.path, portable=True, timeout=120_000):
+        raise CaptureBlocked("owned scoped tick observation could not initialize")
+    try:
+        terminal_info = mt5.terminal_info()
+        contract = mt5.symbol_info(symbol)
+        if terminal_info is None or contract is None:
+            raise CaptureBlocked("owned scoped tick observation is incomplete")
+        if not mt5.symbol_select(symbol, True):
+            raise CaptureBlocked("owned scoped symbol selection failed")
+
+        def raw_copy_ticks(requested_symbol, start, end, flags):
+            rows = copy_ticks_range_readonly(requested_symbol, start, end, flags)
+            if rows is None:
+                raise CaptureBlocked("owned CopyTicksRange failed")
+            return rows
+
+        reader = IndependentTickEvidenceReader(
+            lambda requested_symbol, start, end, flags: copy_ticks_range_chunked(
+                raw_copy_ticks, requested_symbol, start, end, flags
+            )
+        )
+        manifest = build_evaluation_dataset_manifest(
+            reader, terminal_id=terminal.id, terminal_build=terminal_info.build, model=4,
+            symbol=symbol,
+            symbol_contract_sha256=symbol_contract_sha256(
+                name=contract.name, digits=contract.digits, point=contract.point,
+                trade_contract_size=contract.trade_contract_size,
+                volume_min=contract.volume_min, volume_max=contract.volume_max,
+                volume_step=contract.volume_step,
+                trade_stops_level=contract.trade_stops_level,
+                trade_freeze_level=contract.trade_freeze_level,
+            ),
+            period=period, windows=windows,
+        )
+        return canonical_evaluation_manifest_json(manifest)
+    finally:
+        mt5.shutdown()
+
+
 def main() -> int:
     args = sys.argv[1:]
     return _child(args[1], args[2], args[3]) if len(args) == 4 and args[0] == "--child" else 2

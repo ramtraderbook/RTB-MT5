@@ -3521,6 +3521,27 @@ CREATE TRIGGER staged_recoveries_no_update BEFORE UPDATE ON staged_attempt_recov
 CREATE TRIGGER staged_promotions_no_update BEFORE UPDATE ON staged_promotions BEGIN SELECT RAISE(ABORT,'staged promotions are append-only'); END; CREATE TRIGGER staged_promotions_no_delete BEFORE DELETE ON staged_promotions BEGIN SELECT RAISE(ABORT,'staged promotions are append-only'); END;
 CREATE TRIGGER staged_decisive_no_update BEFORE UPDATE ON staged_decisive_results BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END; CREATE TRIGGER staged_decisive_no_delete BEFORE DELETE ON staged_decisive_results BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END;
 """  # noqa: E501
+
+_MIGRATION_044_CAMPAIGN_TRUE_WALK_FORWARD_CONFIG = """
+CREATE TABLE campaign_true_walk_forward_configs (
+    campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
+    config_json TEXT NOT NULL,
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER campaign_true_walk_forward_configs_no_update
+BEFORE UPDATE ON campaign_true_walk_forward_configs
+BEGIN SELECT RAISE(ABORT,'campaign true walk-forward config is write-once'); END;
+CREATE TRIGGER campaign_true_walk_forward_configs_no_delete
+BEFORE DELETE ON campaign_true_walk_forward_configs
+BEGIN SELECT RAISE(ABORT,'campaign true walk-forward config is write-once'); END;
+CREATE TRIGGER campaign_true_walk_forward_configs_no_reinsert
+BEFORE INSERT ON campaign_true_walk_forward_configs
+WHEN NEW.campaign_id > 0 AND EXISTS (
+    SELECT 1 FROM campaign_true_walk_forward_configs
+    WHERE campaign_id = NEW.campaign_id
+)
+BEGIN SELECT RAISE(ABORT,'campaign true walk-forward config is write-once'); END;
+"""
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3565,6 +3586,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (41, _MIGRATION_041_GENERATION_ATTEMPT_AUTHORITY),
     (42, _MIGRATION_042_FINAL_OOS_AUTHORITY),
     (43, _MIGRATION_043_STAGED_OPTIMIZATION_AUTHORITY),
+    (44, _MIGRATION_044_CAMPAIGN_TRUE_WALK_FORWARD_CONFIG),
 )
 
 
@@ -3632,9 +3654,8 @@ def _unreplayable_ddl_message(version: int, cause: sqlite3.Error) -> str:
         "whether the DDL or the scratch connection itself caused the failure."
     )
 
-def _canonical_schema_sha256_after(
-    conn: sqlite3.Connection, version: int, extra_ddl: str
-) -> str:
+
+def _canonical_schema_sha256_after(conn: sqlite3.Connection, version: int, extra_ddl: str) -> str:
     """Hash the exact live schema that would result from ``extra_ddl``.
 
     The live database is copied into an isolated in-memory connection,
@@ -3658,9 +3679,7 @@ def _canonical_schema_sha256_after(
         try:
             scratch.executescript(extra_ddl)
         except sqlite3.Error as exc:
-            raise UnsupportedMigrationShapeError(
-                _unreplayable_ddl_message(version, exc)
-            ) from exc
+            raise UnsupportedMigrationShapeError(_unreplayable_ddl_message(version, exc)) from exc
         return _canonical_schema_sha256(scratch)
     finally:
         scratch.close()
@@ -3711,9 +3730,7 @@ def _migration_029_sql(conn: sqlite3.Connection) -> str:
     parts: list[str] = []
     for ordinal, identity in enumerate(missing, start=1):
         table = _quote_identifier(identity.table)
-        trigger = _quote_identifier(
-            f"{identity.table}_derived_identity_{ordinal:02d}_guard"
-        )
+        trigger = _quote_identifier(f"{identity.table}_derived_identity_{ordinal:02d}_guard")
         comparisons = " AND ".join(
             f"{_quote_identifier(column)} = NEW.{_quote_identifier(column)}"
             for column in identity.columns
@@ -3723,17 +3740,13 @@ def _migration_029_sql(conn: sqlite3.Connection) -> str:
             comparisons = f"(NEW.{column} > 0 AND {comparisons})"
         new_predicate = ""
         if identity.predicate is not None:
-            columns = tuple(
-                str(row[1])
-                for row in conn.execute(f"PRAGMA table_info({table})")
-            )
+            columns = tuple(str(row[1]) for row in conn.execute(f"PRAGMA table_info({table})"))
             projected_new = ", ".join(
                 f"NEW.{_quote_identifier(column)} AS {_quote_identifier(column)}"
                 for column in columns
             )
             new_predicate = (
-                "EXISTS (SELECT 1 FROM (SELECT "
-                f"{projected_new}) WHERE ({identity.predicate})) AND "
+                f"EXISTS (SELECT 1 FROM (SELECT {projected_new}) WHERE ({identity.predicate})) AND "
             )
             comparisons = f"{comparisons} AND ({identity.predicate})"
         parts.append(
@@ -3747,9 +3760,7 @@ def _migration_029_sql(conn: sqlite3.Connection) -> str:
     return "\n".join(parts) if parts else "SELECT 1;"
 
 
-def _migration_sql_for_connection(
-    conn: sqlite3.Connection, version: int, declared_sql: str
-) -> str:
+def _migration_sql_for_connection(conn: sqlite3.Connection, version: int, declared_sql: str) -> str:
     """Resolve a declared migration recipe against its current prefix."""
     if version == 28:
         return _migration_028_sql(conn)
@@ -3942,9 +3953,7 @@ def _build_ledgered_migration_script(
     return "\n".join(parts)
 
 
-def _prepared_migration_statements(
-    conn: sqlite3.Connection, version: int
-) -> tuple[str, ...]:
+def _prepared_migration_statements(conn: sqlite3.Connection, version: int) -> tuple[str, ...]:
     """Prepare one pending migration for an already-owned transaction.
 
     Offline legacy-job recovery must acquire an EXCLUSIVE transaction before
