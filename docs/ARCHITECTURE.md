@@ -221,9 +221,10 @@ Missing, malformed, or substituted evidence remains a fail-closed refusal or
 before migration 033 retain only the explicitly implemented legacy
 compatibility behavior.
 
-There are exactly five backend `__main__.py` composition roots: `rtb.api`,
-`rtb.mcp`, `rtb.orchestrator`, `rtb.reporting`, and `rtb.approved`. The dev
-launcher and React/Vite are process launchers outside that backend root count.
+There are exactly six backend `__main__.py` composition roots: `rtb.api`,
+`rtb.approved`, `rtb.doctor`, `rtb.mcp`, `rtb.orchestrator`, and `rtb.reporting`.
+`rtb.doctor` owns readiness diagnosis and exclusive tester-profile capture. The
+dev launcher and React/Vite remain process launchers outside that root count.
 
 Operator jobs are durable and exclusive by active terminal, campaign, and
 candidate. On Windows the payload is created suspended, assigned to a
@@ -274,8 +275,10 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **43**; see `docs/ROADMAP.md`
-for the per-migration ledger), with deterministic deal analytics in
+currently at `user_version` **43**). The executable migration authority is the
+append-only `schema.MIGRATIONS` tuple in `backend/src/rtb/storage/schema.py`;
+`docs/ROADMAP.md` is its human-readable summary, not an execution ledger. Deal
+analytics remain deterministic in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never
 a mirror of live terminal state.

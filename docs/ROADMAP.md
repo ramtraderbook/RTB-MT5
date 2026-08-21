@@ -23,6 +23,28 @@ file is updated as each phase's PRs land.
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 | Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Done** (standard driver and controlled vertical proof integrated) |
 
+### Current migration authority (schema 43)
+
+`backend/src/rtb/storage/schema.py::MIGRATIONS` is the executable, append-only
+authority. This ROADMAP is only a human summary; do not derive or apply database
+changes from this table.
+
+| Migration | Operational purpose |
+|---|---|
+| 031 | Durable operator jobs. |
+| 032 | Persisted ownership and active drive scope. |
+| 033 | Canonical tester execution profiles. |
+| 034 | Professional receipts, optimization trials, and approval evidence. |
+| 035 | Causal validation and true walk-forward results. |
+| 036 | Durable research-request lifecycle and job idempotency. |
+| 037 | Profile capture, field provenance, and supersession. |
+| 038 | Authenticated professional-stage attempts. |
+| 039 | Candidate causal authority. |
+| 040 | Resumable true walk-forward checkpoints. |
+| 041 | Generation attempt, seed, and compiled-code authority. |
+| 042 | Final-OOS owner, recovery, and binding authority. |
+| 043 | Staged-optimization plan, dispatch, outcome, and promotion authority. |
+
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
 > 2026-07-29; P3 later added and executed a ninth full-program test. They

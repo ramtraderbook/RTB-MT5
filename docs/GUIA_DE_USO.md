@@ -10,22 +10,18 @@ allí se escribe, compila, verifica y acuña la estrategia.
 > ejecuta las pruebas y la persona conserva el control sobre los pasos
 > irreversibles. Ninguna superficie envía órdenes.
 
-## Recorrido rápido
+## Recorrido rápido diario
 
-1. Abrir una terminal en el directorio del proyecto.
-2. Iniciar los servicios del backend y la interfaz web.
-3. Abrir un cliente LLM compatible con MCP, como Codex o Claude Code.
-4. Describir la idea de trading en lenguaje natural.
-5. Crear y confirmar la campaña con el formulario guiado de React.
-6. Reabrir la sesión del agente: el binding solo cambia en el próximo arranque MCP.
-7. Pedir al agente que revise antecedentes, construya, verifique y acuñe un
-   candidato `GENERATED` sin utilizar todavía el período OOS.
-8. En el dossier, comprobar readiness y cerrar manualmente cualquier terminal
-   marcado como extranjero; RTB no lo mata.
-9. Conducir el candidato desde React y confirmar expresamente el gasto OOS.
-10. Consultar el resultado: aprobado, rechazado o inconcluso.
-11. Si se aprueba, preparar el paquete desde React y copiarlo manualmente a demo.
-12. Ejecutar auditorías bajo demanda desde React; RTB-MT5 no opera la cuenta.
+> **Antes del primer uso:** prepare instalación, base, clave, pipeline y MCP (3–4), y el perfil real (6).
+
+1. Cargue `RTB_PROFESSIONAL_EVIDENCE_KEY` desde el gestor de secretos.
+2. Ejecute `.\.venv\Scripts\python.exe scripts\dev.py` y abra `http://localhost:5183`.
+3. Describa la idea y cree la campaña desde **Campaigns -> Create campaign**.
+4. Pulse **Work on this campaign** y abra una sesión nueva; el vínculo cambia al reiniciar MCP.
+5. Pida un candidato `GENERATED` sin consumir todavía el período OOS.
+6. En **Candidate detail**, seleccione el pipeline, compruebe readiness y resuelva bloqueos.
+7. Pulse **Drive pipeline** y confirme el gasto OOS solo tras revisar la evidencia previa.
+8. Consulte el expediente; si se aprueba, exporte y copie manualmente a demo. RTB nunca opera la cuenta.
 
 ## 1. Qué es RTB-MT5
 
@@ -95,8 +91,23 @@ MCP es el puente que conecta al agente con las herramientas de RTB-MT5. Mediante
 ese puente, el agente puede registrar diseños, escribir archivos, compilar,
 ejecutar comprobaciones y crear candidatos.
 
-Normalmente no es necesario iniciar el servidor MCP manualmente. El cliente LLM
-lo inicia a partir de la configuración de `.mcp.json`.
+El cliente inicia el servidor stdio; el repositorio no incluye `.mcp.json` ni ese
+archivo es universal. Desde el proyecto, sustituya `<repo>` y no añada la campaña:
+
+```powershell
+codex mcp add rtb-mt5 -- "<repo>\.venv\Scripts\python.exe" -m rtb.mcp `
+  --terminal-id research_01 --db "<repo>\research.db" `
+  --registry "<repo>\config\terminals.yaml"
+codex mcp get rtb-mt5
+claude mcp add --scope local rtb-mt5 -- "<repo>\.venv\Scripts\python.exe" -m rtb.mcp `
+  --terminal-id research_01 --db "<repo>\research.db" `
+  --registry "<repo>\config\terminals.yaml"
+claude mcp get rtb-mt5
+```
+Codex guarda en `~/.codex/config.toml`; Claude local, en la entrada del proyecto de
+`~/.claude.json` ([guía oficial](https://code.claude.com/docs/en/mcp)). **Work on
+this campaign** escribe `config/active-research.json`: reconecte el cliente y deje
+fijos solamente terminal, base y registro.
 
 ## 4. Preparar el entorno
 
@@ -118,15 +129,55 @@ uv sync --locked --all-extras
 Push-Location frontend
 npm ci
 Pop-Location
+```
+
+`uv sync` crea o actualiza `.venv` desde `uv.lock`; no mezcle este entorno con
+una instalación editable manual. Para una **base nueva**, ejecute una sola vez:
+
+```powershell
 .\.venv\Scripts\python.exe -m rtb.api --db research.db --init-db
 ```
 
-`--init-db` crea o migra la base y termina sin iniciar el servidor. Es la vía
-operativa prevista para crearla. El esquema actual es
-`PRAGMA user_version = 43`; una ejecución normal de la API espera que el archivo
-ya exista. `uv sync` crea o actualiza `.venv` desde `uv.lock`; no mezcle este
-entorno con una instalación editable manual, porque perdería la reproducibilidad
-de dependencias que utiliza CI.
+Para una **base existente**, no use `--init-db` como procedimiento de upgrade.
+Detenga API, agentes y MT5, confirme que no existen `research.db-wal` ni
+`research.db-shm`, y utilice la herramienta offline autorizada:
+
+```powershell
+.\.venv\Scripts\python.exe -m rtb.storage.migration_cli migrate --db research.db
+.\.venv\Scripts\python.exe -m rtb.storage.migration_cli verify --db research.db
+```
+
+El esquema actual es `PRAGMA user_version = 43`. `migrate` crea una copia hermana,
+la verifica por SHA-256, migra una copia de trabajo y solo sustituye la base tras
+validar versión, integridad, atestación y rowids. Conserve el archivo `backup-*` y
+su `.sha256`; la restauración se explica en **Recuperación y migraciones**.
+
+### Crear la configuración del pipeline
+
+El checkout no trae pipeline: créelo y valídelo; `config/pipeline.json` en React es solo texto inicial.
+
+Esta plantilla está validada estructuralmente, pero sus valores NO son productivos; mídalos antes de guardarla:
+
+```json
+{
+  "walk_forward": {"n_folds": 4, "min_fold_days": 30},
+  "sensitivity": {"perturbations": [{"name": "period", "step": 1, "n_steps": 2}]},
+  "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+  "optimization": {"axes": [{"name": "period", "step": 1, "n_steps": 3}]},
+  "smoke": {"window_days": 30, "min_smoke_trades": 1},
+  "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+    "validation_days": 30, "step_days": 30}
+}
+```
+
+El perfil profesional exige `true_walk_forward` (`ROLLING` o `ANCHORED`). Valídelo sin ejecutar MT5:
+
+```powershell
+.\.venv\Scripts\python.exe -c "from rtb.orchestrator.bootstrap import load_pipeline_config_file; load_pipeline_config_file(r'config/pipeline-h4.json'); print('pipeline válido')"
+```
+
+La ruta debe coincidir con el pin de la campaña. Sustituya el placeholder de
+**Candidate detail** antes de **Check readiness** o **Drive pipeline**.
 
 ### Configurar la autoridad de evidencia profesional
 
@@ -318,7 +369,7 @@ Al crear la campaña se fijan sus fechas, límites y configuración de robustez.
 esa configuración contiene un error importante, debe crearse una campaña nueva;
 no debe modificarse silenciosamente después de conocer resultados.
 
-También queda fijado un **perfil canónico de ejecución del tester**. Debe
+También queda fijado un **perfil inmutable de ejecución del tester**. Debe
 describir valores reales de la terminal y del símbolo: build y agente del tester,
 broker/servidor/modo de cuenta, contrato del símbolo, volumen, spread, comisión,
 swaps, deslizamiento, sesiones, zona horaria y snapshot exacto del dataset. El
@@ -329,9 +380,43 @@ rechaza antes de confiar en el resultado.
 
 ### Crear y confirmar desde React
 
-Primero ejecute doctor con la base, el registro y el pipeline reales. Si falta un perfil, confirme un JSON con costes, sesiones, zona horaria y dataset que MT5 no puede acreditar. Ejecute
-`python -m rtb.doctor --database research.db --registry config/terminals.yaml --pipeline pipeline_h4.json --capture declaraciones-perfil.json --terminal-id research_01 --json`. Doctor bloquea declaraciones
-incompletas o terminales inseguras; no invente valores para conseguir `READY`.
+Primero cree `declaraciones-perfil.json` con `symbol`, `base_symbol`, `model`,
+`deposit`, `tester_agent`, `commission_per_lot`, `slippage_points`, `sessions`,
+`timezone`, `dataset_snapshot_json` y `dataset_sha256`. Los dos primeros eligen el
+contrato; declare el resto con mediciones reales. Se exige `model: 4`; no use fixtures.
+
+**Límite actual:** no existe CLI ni caller productivo para construir e insertar el
+`EvaluationDatasetManifestV2`. Un mantenedor debe pasar `copy_ticks_range` real de
+todas las `required_evaluation_windows()` a `build_evaluation_dataset_manifest()`.
+El v2 vincula terminal, build, modelo 4, símbolo, contrato, período y ventanas UTC
+con conteo/hash de ticks; `canonical_evaluation_manifest_json()` fija sus bytes.
+Verifíquelos antes de declararlos:
+```powershell
+.\.venv\Scripts\python.exe -c "from pathlib import Path; from rtb.tester.tickdata import parse_evaluation_dataset_manifest,tick_dataset_sha256; s=Path('evaluation-manifest-v2.json').read_text(encoding='utf-8'); parse_evaluation_dataset_manifest(s,decisive=True); print(tick_dataset_sha256(s))"
+```
+Copie el texto exacto como `dataset_snapshot_json` y la salida como
+`dataset_sha256`; la captura observa además terminal, cuenta, contrato y costes.
+
+Con API y MT5 cerrados, capture el perfil:
+
+```powershell
+.\.venv\Scripts\python.exe -m rtb.doctor `
+  --database research.db --registry config/terminals.yaml `
+  --pipeline config/pipeline-h4.json `
+  --capture declaraciones-perfil.json --terminal-id research_01 --json
+```
+
+Después ejecute doctor **sin** `--capture` para comprobar el estado final:
+
+```powershell
+.\.venv\Scripts\python.exe -m rtb.doctor `
+  --database research.db --registry config/terminals.yaml `
+  --pipeline config/pipeline-h4.json --json
+```
+
+Continúe solo con `"ready": true` y `"blockers": []`. `READY` acredita forma,
+hash y procedencia, pero **no prueba un v2 productivo ni su cobertura decisiva**:
+es necesario, pero insuficiente, y tampoco demuestra rentabilidad.
 
 Abra **Campaigns -> Create campaign**. El formulario proviene de
 `GET /campaigns/creation-schema`: React no copia defaults ni reglas del motor.
@@ -438,8 +523,10 @@ En este punto el período OOS todavía puede permanecer sin utilizar.
 
 ### Conducir un candidato acuñado desde React
 
-En **Candidate detail**, seleccione terminal y perfil, pulse **Check readiness**
-y resuelva los blockers. La tabla de procesos es de solo lectura: si una
+En **Candidate detail**, seleccione la terminal y escriba la ruta del pipeline
+validado, por ejemplo `config/pipeline-h4.json`; el valor inicial
+`config/pipeline.json` es solo un placeholder. Pulse **Check readiness** y
+resuelva los blockers. La tabla de procesos es de solo lectura: si una
 instancia bloquearía el launch guard, ciérrela usted. No existe kill por nombre
 de imagen ni por PID descubierto.
 
@@ -461,7 +548,7 @@ invocación, incluida una reanudación:
   --db research.db `
   --registry config/terminals.yaml `
   --terminal-id research_01 `
-  --config pipeline_h4.json `
+  --config config/pipeline-h4.json `
   --symbol EURUSD `
   --period H4 `
   --tick-pin-terminal-dir C:/MT5/Research-01
@@ -550,10 +637,23 @@ segundo par `-wal`/`-shm` bajo otro nombre. La preparación de migration 032 que
 atada a `user_version` y al hash canónico del esquema; ambos se comparan otra
 vez dentro de `BEGIN EXCLUSIVE` antes de ejecutar DDL o cambiar un job.
 
-El esquema actual es 43 y sus migraciones son únicamente hacia adelante. Antes
-de actualizar una base existente, conserve y verifique una copia previa al
-upgrade. El rollback consiste en restaurar esa copia verificada, nunca en hacer
-una migración inversa sobre el archivo en uso.
+### Recuperación y migraciones de la base
+
+El esquema actual es 43 y sus migraciones son únicamente hacia adelante. No copie
+manualmente una base activa en modo WAL: el archivo principal sin sus sidecars
+puede no contener la transacción más reciente. Detenga todos los procesos y use
+`rtb.storage.migration_cli migrate` y `verify` como se indica en la sección 4.
+
+Si debe volver a la copia creada por `migrate`, mantenga todo detenido y ejecute:
+
+```powershell
+.\.venv\Scripts\python.exe -m rtb.storage.migration_cli restore `
+  --db research.db --backup <archivo-backup-verificado>
+.\.venv\Scripts\python.exe -m rtb.storage.migration_cli verify --db research.db
+```
+
+`restore` exige el `.sha256` hermano y rechaza bases activas o sidecars WAL/SHM.
+El rollback restaura la copia completa; nunca ejecuta una migración inversa.
 
 ## 10. Autorizar la evaluación OOS
 
@@ -909,7 +1009,7 @@ configuración y dataset. Un candidato `APPROVED_FOR_DEMO` o
 | La UI no conecta | Abra exactamente `http://localhost:5183` y confirme la API en `http://127.0.0.1:8010`. |
 | MT5 es rechazado como proceso ajeno | Cierre la instancia iniciada manualmente y deje que el runner abra la suya. |
 | El agente sigue en la campaña anterior | Vuelva a vincular la campaña y reinicie o reconecte el cliente MCP; el proceso no relee el archivo en caliente. |
-| La configuración no coincide | Compare el perfil elegido (`pipeline_h4.json` o `pipeline_d1.json`) con la configuración canónica de la campaña; el valor inicial `config/pipeline.json` de la UI es solo un placeholder que debe reemplazarse. No cambie el pin después de observar resultados. |
+| La configuración no coincide | Seleccione el JSON real creado y validado en la sección 4; `config/pipeline.json` es solo un placeholder de React. Confirme que incluye `true_walk_forward` y coincide con el pin de la campaña. No cambie el pin después de observar resultados. |
 | Cambió el dataset de ticks | Investigue el origen de los bytes. No omita `--tick-pin-terminal-dir` ni fuerce la continuación. |
 | No aparece el fan chart | Consulte `legacy_absent`, `malformed` o `unsupported`; la lectura no reconstruye evidencia faltante. |
 | No aparece Deflated Sharpe | El sidecar puede ser heredado, inválido o carecer del conteo y las confidencias necesarias. |
@@ -926,7 +1026,8 @@ propón una campaña. No ejecutes nada irreversible todavía.
 ### Crear la campaña
 
 ```text
-Aprobado. Crea la campaña con esa configuración y confirma que quedó activa.
+Aprobado. Crea la campaña con esa configuración. Después muéstrame su id; yo
+prepararé el vínculo para la próxima sesión por separado.
 ```
 
 ### Construir el candidato
@@ -989,6 +1090,8 @@ evidencia en **Audit results**.
 ## 20. Lista de comprobación diaria
 
 - [ ] La terminal está abierta en el directorio correcto.
+- [ ] `RTB_PROFESSIONAL_EVIDENCE_KEY` está cargada desde el gestor antes de iniciar los servicios.
+- [ ] `scripts/dev.py --status` confirma que API y React pertenecen a este checkout.
 - [ ] El cliente LLM cargó las instrucciones y herramientas del proyecto.
 - [ ] La sesión está vinculada a la campaña correcta.
 - [ ] La hipótesis y el riesgo están claramente declarados.
