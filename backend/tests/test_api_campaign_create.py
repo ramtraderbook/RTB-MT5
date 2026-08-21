@@ -40,7 +40,7 @@ from rtb.campaign.robustness_config_store import (
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.pipeline_config import load_profile, profile_matches
+from rtb.pipeline_config import load_profile
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
@@ -72,14 +72,6 @@ _LIMITS = {
 # (`per_trade_cost: 0` is an INT, `dropout_rate: 0.1` a float) -- see
 # `TestDeclaredConfigCanonicalizesLikeTheDriversOwn` for why that mix is
 # the point rather than sloppiness.
-_TRUE_WALK_FORWARD_CONFIG = {
-    "mode": "ROLLING",
-    "n_windows": 2,
-    "train_days": 120,
-    "validation_days": 30,
-    "step_days": 30,
-}
-
 _ROBUSTNESS_CONFIG = {
     "walk_forward": {"n_folds": 4, "min_fold_days": 30},
     "sensitivity": {
@@ -94,6 +86,13 @@ _ROBUSTNESS_CONFIG = {
             {"name": "fast_period", "step": 2, "n_steps": 3},
             {"name": "slow_period", "step": 5, "n_steps": 3},
         ]
+    },
+    "true_walk_forward": {
+        "mode": "ROLLING",
+        "n_windows": 2,
+        "train_days": 120,
+        "validation_days": 30,
+        "step_days": 30,
     },
 }
 
@@ -178,7 +177,7 @@ def _professional_profile_values(
         "ACTIVE",
         "",
     )
-    true_wfo = robustness_config.get("true_walk_forward", _TRUE_WALK_FORWARD_CONFIG)
+    true_wfo = robustness_config["true_walk_forward"]
     windows = required_evaluation_windows_for_configs(
         campaign,
         walk_forward=WalkForwardConfig(**robustness_config["walk_forward"]),
