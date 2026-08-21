@@ -86,6 +86,8 @@ __all__ = [
     "CampaignRobustnessConfigInput",
     "CampaignRobustnessConfigRecord",
     "CampaignRobustnessConfigRepository",
+    "CampaignTrueWalkForwardConfigRecord",
+    "CampaignTrueWalkForwardConfigRepository",
     "Candidate",
     "CandidateRepository",
     "ExecutionProfileRecord",
@@ -156,7 +158,7 @@ def _is_finite_number(value: object) -> bool:
     reached after the positivity check has confirmed a non-bool int/float."""
     try:
         return math.isfinite(value)
-    except TypeError, OverflowError:
+    except (TypeError, OverflowError):
         return False
 
 
@@ -359,6 +361,14 @@ class CampaignRobustnessConfigInput:
     sensitivity_json: str
     monte_carlo_json: str
     optimization_json: str
+    true_walk_forward_json: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CampaignTrueWalkForwardConfigRecord:
+    campaign_id: int
+    config_json: str
+    recorded_at_utc: str
 
 
 _V2_PROFILE_FIELDS = frozenset(
@@ -1128,6 +1138,9 @@ class CampaignRepository:
                     created_at_utc,
                 ),
             )
+            campaign_row_id = cursor.lastrowid
+            if campaign_row_id is None:
+                raise RuntimeError("campaign insert did not return an identity")
             # Same transaction as the INSERT above, deliberately: the
             # `transaction()` context manager rolls the WHOLE block back
             # on any exception (spec `storage-transactions`, "failure on
@@ -1147,7 +1160,7 @@ class CampaignRepository:
                     "(campaign_id, walk_forward_json, sensitivity_json, monte_carlo_json, "
                     "optimization_json, recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
                     (
-                        cursor.lastrowid,
+                        campaign_row_id,
                         robustness_config.walk_forward_json,
                         robustness_config.sensitivity_json,
                         robustness_config.monte_carlo_json,
@@ -1155,12 +1168,22 @@ class CampaignRepository:
                         created_at_utc,
                     ),
                 )
+                if robustness_config.true_walk_forward_json is not None:
+                    self._conn.execute(
+                        "INSERT INTO campaign_true_walk_forward_configs "
+                        "(campaign_id, config_json, recorded_at_utc) VALUES (?, ?, ?)",
+                        (
+                            campaign_row_id,
+                            robustness_config.true_walk_forward_json,
+                            created_at_utc,
+                        ),
+                    )
             if execution_profile is not None:
                 # The profile and campaign binding share this transaction with
                 # campaign creation. A malformed/drifting binding therefore
                 # cannot leave a half-created campaign behind.
                 ExecutionProfileRepository(self._conn)._bind_once(
-                    cursor.lastrowid,
+                    campaign_row_id,
                     profile=execution_profile,
                     recorded_at_utc=created_at_utc,
                 )
@@ -1171,9 +1194,9 @@ class CampaignRepository:
                 self._conn.execute(
                     "INSERT INTO campaign_execution_profiles "
                     "(campaign_id, profile_id, recorded_at_utc) VALUES (?, ?, ?)",
-                    (cursor.lastrowid, selected_profile.id, created_at_utc),
+                    (campaign_row_id, selected_profile.id, created_at_utc),
                 )
-        return self._get_by_row_id(cursor.lastrowid)
+        return self._get_by_row_id(campaign_row_id)
 
     def get(self, campaign_id: str) -> Campaign:
         """Read one campaign row by its public `campaign_id`. Raises
@@ -2443,6 +2466,49 @@ class CampaignRobustnessConfigRepository:
             optimization_json=optimization_json,
             recorded_at_utc=recorded_at_utc,
         )
+
+
+class CampaignTrueWalkForwardConfigRepository:
+    """Write-once canonical true walk-forward configuration per campaign."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    def put_once(
+        self, campaign_id: int, *, config_json: str, recorded_at_utc: str
+    ) -> CampaignTrueWalkForwardConfigRecord:
+        existing = self.get(campaign_id)
+        if existing is not None:
+            if existing.config_json != config_json:
+                raise ValueError("campaign true walk-forward configuration differs")
+            return existing
+        try:
+            with transaction(self._conn):
+                self._conn.execute(
+                    "INSERT INTO campaign_true_walk_forward_configs "
+                    "(campaign_id,config_json,recorded_at_utc) VALUES (?,?,?)",
+                    (campaign_id, config_json, recorded_at_utc),
+                )
+        except sqlite3.IntegrityError:
+            existing = self.get(campaign_id)
+            if existing is None or existing.config_json != config_json:
+                raise
+            return existing
+        return self.get_required(campaign_id)
+
+    def get(self, campaign_id: int) -> CampaignTrueWalkForwardConfigRecord | None:
+        row = self._conn.execute(
+            "SELECT campaign_id,config_json,recorded_at_utc "
+            "FROM campaign_true_walk_forward_configs WHERE campaign_id=?",
+            (campaign_id,),
+        ).fetchone()
+        return CampaignTrueWalkForwardConfigRecord(*row) if row is not None else None
+
+    def get_required(self, campaign_id: int) -> CampaignTrueWalkForwardConfigRecord:
+        record = self.get(campaign_id)
+        if record is None:
+            raise KeyError(campaign_id)
+        return record
 
 
 class ExecutionProfileRepository:

@@ -69,7 +69,7 @@ def test_migration_043_is_additive_and_refuses_legacy_impersonation() -> None:
     profiled = _candidate(conn, profiled=True)
     conn.commit()
 
-    assert schema.apply_migrations(conn) == schema.latest_version() == 43
+    assert schema.apply_migrations(conn, target_version=43) == 43
     tables = {
         row[0]
         for row in conn.execute(
@@ -166,8 +166,8 @@ def test_migration_043_reopens_and_concurrent_migrators_converge(tmp_path) -> No
     for thread in threads:
         thread.join()
     reopened = sqlite3.connect(path)
-    assert versions == [43, 43]
-    assert reopened.execute("PRAGMA user_version").fetchone()[0] == 43
+    assert versions == [44, 44]
+    assert reopened.execute("PRAGMA user_version").fetchone()[0] == 44
     assert reopened.execute(
         "SELECT count(*) FROM schema_migrations WHERE version=43"
     ).fetchone()[0] == 1
