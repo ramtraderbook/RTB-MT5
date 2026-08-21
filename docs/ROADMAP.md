@@ -152,7 +152,7 @@ The separate `run_autonomous_design_pipeline()` service starts from an
 already-typed design and is not an LLM surface. Only the generic MCP
 `compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
 verification tools execute real gated work. The API has exactly five sanctioned
-POST actions and still exposes no edit/removal verb.
+mutating POST actions, plus one read-only profile-compatibility POST, and still exposes no edit/removal verb.
 
 Migrations 031-032 take SQLite to schema 32. Durable operator jobs are exclusive
 by active terminal/campaign/candidate; v31 overlaps survive upgrade but block new

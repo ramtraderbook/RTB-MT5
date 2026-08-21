@@ -11,9 +11,11 @@ import type {
   CampaignCreateRequest,
   CampaignCreationSchema,
   CampaignResponse,
+  CampaignProfileCompatibilityRequest,
   CandidateResponse,
   DesignDossierResponse,
   StoredExecutionProfileResponse,
+  ExecutionProfileCompatibilityResponse,
 } from "./types";
 
 const isCreationSchema = (value: unknown): value is CampaignCreationSchema => {
@@ -45,6 +47,23 @@ const isStoredProfile = (value: unknown): value is StoredExecutionProfileRespons
 
 export const getExecutionProfiles = (): Promise<ApiResult<StoredExecutionProfileResponse[]>> =>
   apiFetch("/execution-profiles", undefined, isArrayOf(isStoredProfile));
+
+const isProfileCompatibility = (value: unknown): value is ExecutionProfileCompatibilityResponse => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return false;
+  const item = value as Record<string, unknown>;
+  return Number.isInteger(item.profile_id) && typeof item.compatible === "boolean" &&
+    Array.isArray(item.blockers) && item.blockers.every((blocker) => typeof blocker === "string");
+};
+
+export function getExecutionProfileCompatibility(
+  scope: CampaignProfileCompatibilityRequest,
+): Promise<ApiResult<ExecutionProfileCompatibilityResponse[]>> {
+  return apiFetch("/execution-profiles/compatibility", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(scope),
+  }, isArrayOf(isProfileCompatibility));
+}
 
 /** Invokes `POST /campaigns` — the ONE writer this module has, and the
  * only way a campaign's write-once robustness config is bound from a

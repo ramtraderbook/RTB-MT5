@@ -214,6 +214,7 @@ __all__ = [
     "AuditResultResponse",
     "AuditRunRequest",
     "CampaignCreateRequest",
+    "CampaignProfileCompatibilityRequest",
     "CampaignResponse",
     "CandidateDetailResponse",
     "CandidateResponse",
@@ -229,6 +230,7 @@ __all__ = [
     "SensitivityConfigRequest",
     "SensitivityResultResponse",
     "StoredExecutionProfileResponse",
+    "ExecutionProfileCompatibilityResponse",
     "WalkForwardConfigRequest",
     "WalkForwardResultResponse",
 ]
@@ -1254,6 +1256,34 @@ def _reject_non_finite_numbers(value: Any, *, path: str = "spec") -> None:
     elif isinstance(value, (list, tuple)):
         for index, item in enumerate(value):
             _reject_non_finite_numbers(item, path=f"{path}[{index}]")
+
+
+class CampaignProfileCompatibilityRequest(BaseModel):
+    model_config = _FORBID_EXTRA
+
+    symbol: StrictStr
+    timeframe: StrictStr
+    limits: dict[str, _JsonNumber]
+    train_start_utc: StrictStr
+    train_end_utc: StrictStr
+    validation_start_utc: StrictStr
+    validation_end_utc: StrictStr
+    oos_start_utc: StrictStr
+    oos_end_utc: StrictStr
+    robustness_config: RobustnessConfigRequest
+
+    @field_validator("symbol", "timeframe")
+    @classmethod
+    def _validate_instrument_text(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError("must be non-empty and contain no surrounding whitespace")
+        return value
+
+
+class ExecutionProfileCompatibilityResponse(BaseModel):
+    profile_id: int
+    compatible: bool
+    blockers: tuple[str, ...]
 
 
 class CampaignCreateRequest(BaseModel):

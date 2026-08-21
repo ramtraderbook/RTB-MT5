@@ -779,6 +779,7 @@ _SANCTIONED_MUTATION_ROUTES = frozenset(
         ("/research-requests/{request_id}/advance", "POST"),
     }
 )
+_SANCTIONED_READ_ONLY_POST_ROUTES = frozenset({("/execution-profiles/compatibility", "POST")})
 
 # No route in this app may ever expose an in-place-change or removal verb
 # (change `campaign-config-bound-at-creation`). Stated as its own rule
@@ -821,12 +822,15 @@ class TestNoMutationRouteExists:
             "POST /campaigns route -- this test cannot prove anything "
             "about mutation routes if it can't even see them"
         )
+        assert "/execution-profiles/compatibility" in seen_paths
 
         for route in api_routes:
             path = getattr(route, "path", route)
             mutation_methods = route.methods - {"GET", "HEAD", "OPTIONS"}
             for method in mutation_methods:
-                assert (path, method) in _SANCTIONED_MUTATION_ROUTES, (
+                assert (path, method) in (
+                    _SANCTIONED_MUTATION_ROUTES | _SANCTIONED_READ_ONLY_POST_ROUTES
+                ), (
                     f"route {path!r} exposes unsanctioned mutation method {method!r}"
                 )
 

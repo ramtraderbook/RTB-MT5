@@ -388,6 +388,39 @@ class TestCreateCampaignSuccess:
         assert detail.json()["fields"]["deposit"]["source_kind"] == "declared"
         assert detail.json()["fields"]["terminal_build"]["source_kind"] == "observed"
 
+    def test_profile_compatibility_uses_the_same_exact_campaign_scope(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        scope = _body(symbol="EURUSD", timeframe="H1")
+        for field in ("campaign_id", "spec", "execution_profile_id"):
+            scope.pop(field)
+        observer = db.connect(db_path)
+        data_version = observer.execute("PRAGMA data_version").fetchone()
+
+        compatible = client.post("/execution-profiles/compatibility", json=scope)
+        incompatible = client.post(
+            "/execution-profiles/compatibility",
+            json={**scope, "timeframe": "M5"},
+        )
+
+        assert compatible.status_code == 200
+        assert compatible.json() == [{"profile_id": 1, "compatible": True, "blockers": []}]
+        assert incompatible.status_code == 200
+        assert incompatible.json()[0]["compatible"] is False
+        assert "period differs" in incompatible.json()[0]["blockers"][0]
+        assert observer.execute("PRAGMA data_version").fetchone() == data_version
+        observer.close()
+
+    def test_unrelated_value_error_is_not_mislabeled_as_profile_selection(
+        self, client: TestClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def fail(*args, **kwargs):
+            raise ValueError("unrelated creation defect")
+
+        monkeypatch.setattr(CampaignRepository, "create", fail)
+        with pytest.raises(ValueError, match="unrelated creation defect"):
+            client.post("/campaigns", json=_body())
+
     def test_legacy_profile_is_auditable_but_not_selectable_or_creatable(
         self, client: TestClient, db_path: Path
     ) -> None:
@@ -429,7 +462,7 @@ class TestCreateCampaignSuccess:
                 conn.execute("SELECT COUNT(*) FROM campaign_execution_profiles").fetchone()[0] == 0
             )
 
-    def test_malformed_legacy_profile_returns_422_without_type_error_or_mutation(
+    def test_malformed_v2_profile_is_stable_in_compatibility_and_creation(
         self, client: TestClient, db_path: Path
     ) -> None:
         malformed_json = "[]"
@@ -437,7 +470,7 @@ class TestCreateCampaignSuccess:
             cursor = conn.execute(
                 "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
                 (
-                    1,
+                    2,
                     4,
                     malformed_json,
                     hashlib.sha256(malformed_json.encode()).hexdigest(),
@@ -445,6 +478,13 @@ class TestCreateCampaignSuccess:
                 ),
             )
             malformed_id = cursor.lastrowid
+
+        scope = _body(symbol="EURUSD", timeframe="H1")
+        for field in ("campaign_id", "spec", "execution_profile_id"):
+            scope.pop(field)
+        compatibility = client.post("/execution-profiles/compatibility", json=scope)
+        assert compatibility.status_code == 200
+        assert "invalid authority" in compatibility.json()[0]["blockers"][0]
 
         response = client.post(
             "/campaigns",

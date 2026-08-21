@@ -83,6 +83,7 @@ __all__ = [
     "CandidateCausalAuthority",
     "CandidateCausalAuthorityRepository",
     "ExecutionProfileProjection",
+    "ExecutionProfileSelectionError",
     "CampaignExecutionProfileProjection",
     "CampaignRobustnessConfigInput",
     "CampaignRobustnessConfigRecord",
@@ -118,6 +119,11 @@ __all__ = [
     "WalkForwardResultRecord",
     "WalkForwardResultRepository",
 ]
+
+
+class ExecutionProfileSelectionError(ValueError):
+    pass
+
 
 INITIAL_CANDIDATE_STATE: str = "IDEA"
 """The only legitimate state a candidate may be CREATED in --
@@ -1180,10 +1186,6 @@ class CampaignRepository:
                     period=execution_profile_period,
                     windows=execution_profile_windows,
                 )
-                if execution_profile_symbol is not None:
-                    stored_symbol = json.loads(selected_profile.profile_json)["symbol"]["value"]
-                    if execution_profile_symbol != stored_symbol:
-                        raise ValueError("stored profile symbol does not match the campaign")
             cursor = self._conn.execute(
                 "INSERT INTO campaigns "
                 "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
@@ -2717,36 +2719,44 @@ class ExecutionProfileRepository:
         named as the old side of an immutable supersession; existing campaign
         bindings continue to project their original profile unchanged.
         """
-        record = self._get_profile_by_id(profile_id)
+        try:
+            record = self._get_profile_by_id(profile_id)
+        except KeyError as exc:
+            raise ExecutionProfileSelectionError(
+                f"stored profile {profile_id!r} does not exist"
+            ) from exc
+        except ValueError as exc:
+            raise ExecutionProfileSelectionError(
+                f"stored profile {profile_id!r} has invalid authority"
+            ) from exc
         valid = (
             record.schema_version == 2
             and _valid_v2_profile_record(record)
             and _has_observed_dataset_provenance(record)
             and self._has_persisted_field_authority(record)
         )
-        if valid:
-            try:
-                from rtb.tester.professional_profile import require_professional_profile
-
-                require_professional_profile(
-                    self.runtime_projection(profile_id).runtime_profile,
-                    symbol=symbol,
-                    period=period,
-                    windows=windows,
-                )
-            except ValueError:
-                valid = False
         if not valid:
-            raise ValueError(
+            raise ExecutionProfileSelectionError(
                 f"tester execution profile row {profile_id!r} is not a stored READY "
                 "schema-v2 Model-4 provenance-valid profile"
             )
         replacements = self._superseding_profile_ids(profile_id)
         if replacements:
-            raise ValueError(
+            raise ExecutionProfileSelectionError(
                 f"tester execution profile row {profile_id!r} was superseded by "
                 f"profile(s) {replacements!r}"
             )
+        try:
+            from rtb.tester.professional_profile import require_professional_profile
+
+            require_professional_profile(
+                self.runtime_projection(profile_id).runtime_profile,
+                symbol=symbol,
+                period=period,
+                windows=windows,
+            )
+        except ValueError as exc:
+            raise ExecutionProfileSelectionError(str(exc)) from exc
         return record
 
     def list_stored(self) -> tuple[StoredExecutionProfileProjection, ...]:
