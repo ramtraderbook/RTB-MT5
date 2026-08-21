@@ -40,7 +40,7 @@ from rtb.campaign.robustness_config_store import (
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.pipeline_config import load_profile, profile_matches
+from rtb.pipeline_config import load_profile
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
@@ -72,14 +72,6 @@ _LIMITS = {
 # (`per_trade_cost: 0` is an INT, `dropout_rate: 0.1` a float) -- see
 # `TestDeclaredConfigCanonicalizesLikeTheDriversOwn` for why that mix is
 # the point rather than sloppiness.
-_TRUE_WALK_FORWARD_CONFIG = {
-    "mode": "ROLLING",
-    "n_windows": 2,
-    "train_days": 120,
-    "validation_days": 30,
-    "step_days": 30,
-}
-
 _ROBUSTNESS_CONFIG = {
     "walk_forward": {"n_folds": 4, "min_fold_days": 30},
     "sensitivity": {
@@ -94,6 +86,13 @@ _ROBUSTNESS_CONFIG = {
             {"name": "fast_period", "step": 2, "n_steps": 3},
             {"name": "slow_period", "step": 5, "n_steps": 3},
         ]
+    },
+    "true_walk_forward": {
+        "mode": "ROLLING",
+        "n_windows": 2,
+        "train_days": 120,
+        "validation_days": 30,
+        "step_days": 30,
     },
 }
 
@@ -178,7 +177,7 @@ def _professional_profile_values(
         "ACTIVE",
         "",
     )
-    true_wfo = robustness_config.get("true_walk_forward", _TRUE_WALK_FORWARD_CONFIG)
+    true_wfo = robustness_config["true_walk_forward"]
     windows = required_evaluation_windows_for_configs(
         campaign,
         walk_forward=WalkForwardConfig(**robustness_config["walk_forward"]),
@@ -426,9 +425,9 @@ class TestCreateCampaignSuccess:
         assert response.status_code == 422
         with db.connect(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
-            assert conn.execute(
-                "SELECT COUNT(*) FROM campaign_execution_profiles"
-            ).fetchone()[0] == 0
+            assert (
+                conn.execute("SELECT COUNT(*) FROM campaign_execution_profiles").fetchone()[0] == 0
+            )
 
     def test_malformed_legacy_profile_returns_422_without_type_error_or_mutation(
         self, client: TestClient, db_path: Path
@@ -460,16 +459,14 @@ class TestCreateCampaignSuccess:
         )
         with db.connect(db_path) as conn:
             assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
-            assert conn.execute(
-                "SELECT COUNT(*) FROM campaign_execution_profiles"
-            ).fetchone()[0] == 0
+            assert (
+                conn.execute("SELECT COUNT(*) FROM campaign_execution_profiles").fetchone()[0] == 0
+            )
 
     def test_superseded_profile_is_auditable_but_rejected_for_future_campaigns(
         self, client: TestClient, db_path: Path
     ) -> None:
-        first = client.post(
-            "/campaigns", json=_body(campaign_id="20260816-before-correction")
-        )
+        first = client.post("/campaigns", json=_body(campaign_id="20260816-before-correction"))
         assert first.status_code == 201
 
         with db.connect(db_path) as conn:
@@ -478,9 +475,7 @@ class TestCreateCampaignSuccess:
             ).fetchone()[0]
             corrected_payload = json.loads(old_profile)
             corrected_payload["spread_points"]["value"] = 13.0
-            corrected_json = json.dumps(
-                corrected_payload, sort_keys=True, separators=(",", ":")
-            )
+            corrected_json = json.dumps(corrected_payload, sort_keys=True, separators=(",", ":"))
             cursor = conn.execute(
                 "INSERT INTO tester_execution_profiles VALUES (NULL,?,?,?,?,?)",
                 (
@@ -549,10 +544,13 @@ class TestCreateCampaignSuccess:
         assert refused.status_code == 422
         assert accepted.status_code == 201
         with db.connect(db_path) as conn:
-            assert conn.execute(
+            assert (
+                conn.execute(
                 "SELECT COUNT(*) FROM campaigns WHERE campaign_id=?",
                 ("20260816-after-correction-old",),
-            ).fetchone()[0] == 0
+                ).fetchone()[0]
+                == 0
+            )
             bound_ids = conn.execute(
                 "SELECT profile_id FROM campaign_execution_profiles ORDER BY id"
             ).fetchall()
@@ -621,9 +619,9 @@ class TestCreateCampaignSuccess:
                 "SELECT COUNT(*) FROM campaigns WHERE campaign_id=?",
                 ("20260816-raced-profile",),
             ).fetchone() == (0,)
-            assert conn.execute(
-                "SELECT COUNT(*) FROM campaign_execution_profiles"
-            ).fetchone() == (0,)
+            assert conn.execute("SELECT COUNT(*) FROM campaign_execution_profiles").fetchone() == (
+                0,
+            )
 
     def test_campaign_and_its_declared_config_are_both_persisted(
         self, client: TestClient, db_path: Path
@@ -649,11 +647,17 @@ class TestCreateCampaignSuccess:
         assert record is not None
         assert record.recorded_at_utc == campaign.created_at_utc
 
-    def test_real_schema_defaults_create_a_profile_matching_pin(
-        self, client: TestClient, db_path: Path, tmp_path: Path
+    def test_real_schema_defaults_refuse_a_profile_captured_for_different_windows(
+        self, client: TestClient, db_path: Path
     ) -> None:
         fields = client.get("/campaigns/creation-schema").json()["fields"]
-        sections = ("walk_forward", "sensitivity", "monte_carlo", "optimization")
+        sections = (
+            "walk_forward",
+            "sensitivity",
+            "monte_carlo",
+            "optimization",
+            "true_walk_forward",
+        )
         robustness = {name: {} for name in sections}
         for field in fields:
             parts = field["path"].split(".")
@@ -664,19 +668,18 @@ class TestCreateCampaignSuccess:
             )
         robustness["sensitivity"]["perturbations"] = [{"name": "period", "step": 1.0}]
         robustness["optimization"]["axes"] = [{"name": "period", "step": 1.0}]
+        robustness["true_walk_forward"] = _ROBUSTNESS_CONFIG["true_walk_forward"]
         body = _body(campaign_id="20260804-schema-roundtrip", robustness_config=robustness)
         response = client.post("/campaigns", json=body)
-        assert response.status_code == 201, response.text
-        profile_path = tmp_path / "profile.json"
-        profile_path.write_text(json.dumps({**robustness, "smoke": {"window_days": 1}}))
-        conn = db.connect(db_path)
-        try:
-            campaign = CampaignRepository(conn).get(body["campaign_id"])
-            record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
-        finally:
-            conn.close()
-        assert record is not None
-        assert profile_matches(load_profile(profile_path), record)
+        assert response.status_code == 422
+        assert response.json()["detail"] == (
+            "execution_profile_id must name a stored READY profile"
+        )
+        with db.connect(db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM campaigns WHERE campaign_id=?",
+                (body["campaign_id"],),
+            ).fetchone() == (0,)
 
     def test_api_profile_loader_preserves_required_true_walk_forward(self, tmp_path: Path) -> None:
         profile_path = tmp_path / "professional.json"
@@ -925,9 +928,7 @@ class TestInvalidInputIsRefusedFailClosed:
         finally:
             conn.close()
 
-    def test_missing_robustness_config_is_refused(
-        self, client: TestClient, db_path: Path
-    ) -> None:
+    def test_missing_robustness_config_is_refused(self, client: TestClient, db_path: Path) -> None:
         """Pins the endpoint's core promise: the production path can NEVER
         create a campaign whose config is left to be self-certified by
         whichever candidate drives first."""
@@ -1079,9 +1080,7 @@ class TestInvalidInputIsRefusedFailClosed:
         default) and posting raw bytes reproduces exactly what a
         non-`httpx` HTTP client can and does send on the wire."""
         raw = json.dumps(body)
-        return client.post(
-            "/campaigns", content=raw, headers={"content-type": "application/json"}
-        )
+        return client.post("/campaigns", content=raw, headers={"content-type": "application/json"})
 
     def test_a_non_finite_number_in_spec_is_refused(
         self, client: TestClient, db_path: Path
@@ -1101,9 +1100,7 @@ class TestInvalidInputIsRefusedFailClosed:
         assert response.status_code == 422, response.text
         self._assert_nothing_written(db_path)
 
-    def test_infinity_nested_in_spec_is_refused(
-        self, client: TestClient, db_path: Path
-    ) -> None:
+    def test_infinity_nested_in_spec_is_refused(self, client: TestClient, db_path: Path) -> None:
         """Same defect as the NaN case above, exercised through a nested
         list to pin the recursive walk, not just a top-level value."""
         body = _body(spec={"strategy": "dual_ma", "levels": [1.0, float("inf")]})
@@ -1188,7 +1185,6 @@ class TestCreatedAtIsServerMinted:
 
 
 class TestCreationAndActivationAreSeparate:
-
     def test_creation_does_not_change_binding_until_explicit_activation(
         self, client: TestClient, tmp_path: Path
     ) -> None:
@@ -1224,9 +1220,7 @@ class TestCreationAndActivationAreSeparate:
         assert created["activated"] is False
         assert client.get("/research/binding").json()["campaign_id"] is None
 
-    def test_a_colliding_declaration_is_REFUSED_not_resolved(
-        self, client: TestClient
-    ) -> None:
+    def test_a_colliding_declaration_is_REFUSED_not_resolved(self, client: TestClient) -> None:
         """UPDATED, and what decided it: a first version let the explicit
         field win, on the reasoning that the form presents it and a
         reader would assume it authoritative.
