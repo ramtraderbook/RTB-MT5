@@ -147,7 +147,7 @@ Detenga API, agentes y MT5, confirme que no existen `research.db-wal` ni
 .\.venv\Scripts\python.exe -m rtb.storage.migration_cli verify --db research.db
 ```
 
-El esquema actual es `PRAGMA user_version = 43`. `migrate` crea una copia hermana,
+El esquema actual es `PRAGMA user_version = 44`. `migrate` crea una copia hermana,
 la verifica por SHA-256, migra una copia de trabajo y solo sustituye la base tras
 validar versión, integridad, atestación y rowids. Conserve el archivo `backup-*` y
 su `.sha256`; la restauración se explica en **Recuperación y migraciones**.
@@ -646,7 +646,7 @@ vez dentro de `BEGIN EXCLUSIVE` antes de ejecutar DDL o cambiar un job.
 
 ### Recuperación y migraciones de la base
 
-El esquema actual es 43 y sus migraciones son únicamente hacia adelante. No copie
+El esquema actual es 44 y sus migraciones son únicamente hacia adelante. No copie
 manualmente una base activa en modo WAL: el archivo principal sin sus sidecars
 puede no contener la transacción más reciente. Detenga todos los procesos y use
 `rtb.storage.migration_cli migrate` y `verify` como se indica en la sección 4.

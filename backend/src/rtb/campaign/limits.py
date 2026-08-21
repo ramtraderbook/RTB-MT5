@@ -33,11 +33,10 @@ committed once by
 `CampaignLimitExceededError`. It is a no-op (returns normally, no
 mutation) when no limit is violated.
 
-`complexity_score` is a CALLER-SUPPLIED value in Phase 4 — this module
-only enforces the ceiling (`usage.complexity_score >
-limits.max_strategy_complexity_score`). The scoring FORMULA that
-produces `complexity_score` is deferred to Phase 5 (design's "Open
-question", pinned in task 4.4): nothing in `rtb.campaign` computes it.
+This module only enforces the `complexity_score` ceiling
+(`usage.complexity_score > limits.max_strategy_complexity_score`). The
+production usage provider derives the score from the persisted design and
+derives generation from design lineage before constructing `CampaignUsage`.
 """
 
 from __future__ import annotations
@@ -178,26 +177,18 @@ class CampaignUsage:
 
 @dataclass(frozen=True, slots=True)
 class CampaignUsageInputs:
-    """The DECLARED half of a `CampaignUsage`, supplied by the caller of
-    `usage_fn` (change `campaign-usage-computation`, design.md Decision
-    2) -- the only two `CampaignUsage` fields that cannot be derived
-    from persisted database state: `generation` (nothing in the
-    codebase computes or increments it -- it is supplied as an argument
-    at every call site) and `complexity_score` (the scoring FORMULA is
-    deferred; see this module's own docstring). Plus `now_utc`, the
-    injected clock reading a `compute_campaign_usage()` implementation
-    uses to derive `elapsed_runtime_seconds` -- never a direct wall-clock
-    read (spec `campaign-usage-computation`, requirement
-    "`elapsed_runtime_seconds` Is `now_utc` Minus the Campaign's
-    Persisted Creation Time").
+    """Inputs that are not part of the authoritative persisted result.
 
-    A frozen, single dataclass parameter rather than three trailing
-    positional arguments to `usage_fn`: an `(int, float, str)` positional
-    tail invites transposition, and any future field would break every
-    implementation and every test fake again. `usage_fn`'s callable type
-    widens from 2-arg to 3-arg with this dataclass as the third
-    positional parameter; a future field added here with a default
-    breaks nothing."""
+    `now_utc` is the injected clock reading used to derive
+    `elapsed_runtime_seconds` -- never a direct wall-clock read (spec
+    `campaign-usage-computation`, requirement
+    "`elapsed_runtime_seconds` Is `now_utc` Minus the Campaign's
+    Persisted Creation Time"). `design_row_id` optionally disambiguates
+    the persisted design lineage used to derive generation.
+
+    `generation` and `complexity_score` remain optional compatibility-only
+    inputs for older in-process adapters. The authoritative computation ignores
+    both and derives their values from persisted lineage and design structure."""
 
     now_utc: str
     design_row_id: int | None = None

@@ -447,6 +447,9 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
+Local gates are the ordinary authority. GitHub Actions mirrors them only through
+manual `workflow_dispatch`; pushes and pull requests do not trigger remote runs.
+
 Release evidence changes with every revision. Use the canonical, dated evidence
 in `README.md` rather than copying counts here. Gated real-terminal results are
 historical measurements, not a promise that the current machine can reproduce
@@ -593,7 +596,7 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **43**; `schema.MIGRATIONS` is the
+The SQLite schema is at `PRAGMA user_version` **44**; `schema.MIGRATIONS` is the
 authority and `docs/ROADMAP.md` its compact summary. Migrations 031-036 cover jobs
 through research requests; 037-044 cover profile, attempt, causal, resumable-WFO,
 generation, final-OOS, and staged-optimization authority. Migration 030 has no
@@ -606,27 +609,29 @@ The API passes it only to the orchestrator and strips it before MT5/tester spawn
 
 ### Professional operator flow and process ownership
 
-The happy path is one surface with one deliberate MCP handoff:
+The happy path is one capture command, one React selection, and one deliberate
+MCP handoff:
 
-1. React creates a campaign from `GET /campaigns/creation-schema`, previews the
-   write-once pin, requires an immutable captured tester profile, and
-   reports binding activation truthfully. The profile is also write-once; use
-   measured terminal/symbol/dataset values, never copied fixture data.
-2. The operator reopens the MCP session; open stdio sessions never change
+1. Doctor's professional capture creates the immutable tester profile, creates
+   the campaign, binds them, and reports the existing `campaign_id`. Use measured
+   terminal/symbol/dataset values, never copied fixture data.
+2. React opens that existing campaign, previews its write-once pin and binding,
+   and the operator selects **Work on this campaign**. Do not create it again.
+3. The operator reopens the MCP session; open stdio sessions never change
    campaign in place. Any compatible terminal/TUI LLM can submit typed requests,
    inspect or advance their checkpoints, perform prior-attempt checks, author,
    compile, verify, and mint through MCP. `AUTOMATIC` continuation is agent
    behavior; `STAGED` pauses the agent after each durable checkpoint. React
    monitors these persisted projections but cannot create or advance them.
-3. React reads candidate readiness and process inventory, then creates a
+4. React reads candidate readiness and process inventory, then creates a
    durable drive only after the required OOS confirmation. It never kills MT5.
-4. The standard driver composes staged optimization, authenticated tester
+5. The standard driver composes staged optimization, authenticated tester
    receipts, causal authority and validation, true walk-forward, final OOS, and
    approval evidence against one profile-bound candidate identity. Missing or
    substituted evidence fails closed; fixtures are not production evidence.
-5. An actually approved package can be exported by a closed `rtb.approved` job;
+6. An actually approved package can be exported by a closed `rtb.approved` job;
    the UI returns the confined path but never installs or operates it.
-6. The human copies to demo and uses `POST /audits/run` for read-only audits.
+7. The human copies to demo and uses `POST /audits/run` for read-only audits.
 
 `rtb.api` never imports `rtb.tester` and launches only the closed orchestrator
 and approved composition roots. On Windows, each payload is created suspended,

@@ -25,15 +25,12 @@ name-resolving the `rtb.flow.models` import eagerly, so no runtime
 `rtb.campaign -> rtb.flow` edge exists and no import cycle can form with
 `rtb.flow.minting -> rtb.campaign.limits`.
 
-Four of `CampaignUsage`'s six fields are DERIVED here from persisted
-state and the injected clock (`candidate_count`, `parameter_count`,
-`optimization_passes`, `elapsed_runtime_seconds`); the remaining two
-(`generation`, `complexity_score`) are ECHOED byte-identically from
-`CampaignUsageInputs`, never recomputed -- no formula for either exists
-in this codebase (`rtb.campaign.limits`'s own docstring defers
-`complexity_score`; nothing computes `generation`), and echoing keeps
-`rtb.flow.minting`'s `CampaignUsageMismatchError` guard meaningful: it
-still fires if some OTHER implementation ignores its inputs.
+All six `CampaignUsage` fields are code-owned here. Candidate count comes from
+persisted candidates, generation from persisted design lineage, complexity from
+the design's structural shape, parameter count from the design, optimization
+passes from the mint invariant, and elapsed runtime from persisted creation time
+plus the injected clock. Legacy `CampaignUsageInputs.generation` and
+`.complexity_score` values are compatibility-only and deliberately ignored.
 
 Every failure mode here raises a `rtb.campaign.errors.CampaignError`
 subclass (`CampaignUsageComputationError`/`CampaignRuntimeOrderingError`)
@@ -131,7 +128,7 @@ def compute_campaign_usage(
 ) -> CampaignUsage:
     """The real, database-derived `usage_fn` implementation (change
     `campaign-usage-computation`). See this module's own docstring for
-    the derived/echoed split and the failure-mode/transaction contract.
+    the code-owned authoritative fields and failure-mode/transaction contract.
 
     - `candidate_count`: `CandidateRepository.count_candidates_for_campaign
       (campaign.id)` (the campaign's INTEGER row id) PLUS one for the
@@ -166,10 +163,11 @@ def compute_campaign_usage(
       -- and unnecessary, since the true gap between the two readings is
       always minutes, so a skew large enough to invert it is a stepped
       clock, not jitter).
-    - `generation`/`complexity_score`: echoed byte-identically from
-      `inputs`, never recomputed, never touching `design` or the
-      database for either value (no `complexity_score` formula exists
-      in this codebase, and none is invented here)."""
+    - `generation`: derived from the persisted design's ordinal within its
+      campaign. `design_row_id` disambiguates byte-identical designs when needed.
+    - `complexity_score`: derived deterministically by `_strategy_complexity()`
+      from structural design counts. Compatibility-only caller declarations for
+      both fields are ignored."""
     try:
         persisted_count = CandidateRepository(conn).count_candidates_for_campaign(campaign.id)
     except sqlite3.Error as exc:
