@@ -27,7 +27,8 @@ from rtb.tester.professional_profile import require_professional_profile
 
 _DECLARED_PROFILE_FIELDS = frozenset(
     (
-        "model deposit tester_agent commission_per_lot slippage_points sessions timezone"
+        "model deposit tester_agent commission_per_lot slippage_points sessions timezone "
+        "dataset_snapshot_json dataset_sha256"
     ).split()
 )
 _CORRECTABLE_OBSERVED_FIELDS = frozenset(
