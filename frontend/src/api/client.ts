@@ -134,6 +134,9 @@ export async function apiFetch<T>(
 
   if (response.status === 422) {
     const body = (await safeJson(response)) as { detail?: unknown } | undefined;
+    if (typeof body?.detail === "string") {
+      return { kind: "validationError", fieldErrors: [{ field: "request", message: body.detail }] };
+    }
     const items = Array.isArray(body?.detail) ? body.detail : [];
     // Each item is defensively treated as a *possibly malformed*
     // `PydanticValidationErrorItem` — a `detail[]` item lacking a `loc`
