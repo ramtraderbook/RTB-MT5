@@ -74,6 +74,7 @@ from rtb.storage.errors import (
 
 __all__ = [
     "REQUIRED_LIMIT_KEYS",
+    "validate_campaign_declaration",
     "ApprovedPackageRecord",
     "ApprovedPackageRepository",
     "Campaign",
@@ -1018,6 +1019,28 @@ def _validate_limits(limits: Mapping[str, float]) -> None:
         )
 
 
+def validate_campaign_declaration(
+    *,
+    limits: Mapping[str, float],
+    train_start_utc: str,
+    train_end_utc: str,
+    validation_start_utc: str,
+    validation_end_utc: str,
+    oos_start_utc: str,
+    oos_end_utc: str,
+) -> None:
+    """Run the repository-owned immutable campaign checks without writing."""
+    _validate_limits(limits)
+    _validate_window(
+        train_start_utc=train_start_utc,
+        train_end_utc=train_end_utc,
+        validation_start_utc=validation_start_utc,
+        validation_end_utc=validation_end_utc,
+        oos_start_utc=oos_start_utc,
+        oos_end_utc=oos_end_utc,
+    )
+
+
 class CampaignRepository:
     """Repository for the `campaigns` table."""
 
@@ -1042,6 +1065,8 @@ class CampaignRepository:
         execution_profile: CampaignExecutionProfileInput | None = None,
         selectable_execution_profile_id: int | None = None,
         execution_profile_symbol: str | None = None,
+        execution_profile_period: str | None = None,
+        execution_profile_windows: tuple[tuple[str, str], ...] | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -1127,14 +1152,15 @@ class CampaignRepository:
             selected_profile = None
             if selectable_execution_profile_id is not None:
                 selected_profile = ExecutionProfileRepository(self._conn).get_selectable(
-                    selectable_execution_profile_id
+                    selectable_execution_profile_id,
+                    symbol=execution_profile_symbol,
+                    period=execution_profile_period,
+                    windows=execution_profile_windows,
                 )
                 if execution_profile_symbol is not None:
                     stored_symbol = json.loads(selected_profile.profile_json)["symbol"]["value"]
                     if execution_profile_symbol != stored_symbol:
-                        raise ValueError(
-                            "stored profile symbol does not match the campaign"
-                        )
+                        raise ValueError("stored profile symbol does not match the campaign")
             cursor = self._conn.execute(
                 "INSERT INTO campaigns "
                 "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
