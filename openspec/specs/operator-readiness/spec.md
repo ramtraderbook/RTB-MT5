@@ -15,3 +15,16 @@ The system SHALL report candidate state, next stage, binding, compatible profile
 - GIVEN compatible campaign, profile, binding, and terminal data
 - WHEN readiness is requested
 - THEN the next stage and complete copyable command are returned
+
+### Requirement: Shared Professional Readiness
+
+Doctor SHALL report `READY` only when the same central acceptance contract used by
+repository selection, campaign creation, and the driver accepts the immutable
+profile. The contract SHALL verify decisive Model 4, observed dataset provenance,
+terminal/build/model/symbol/period, canonical symbol contract digest, exact windows,
+and nonzero coverage.
+
+#### Scenario: Legacy completeness false-positive
+- GIVEN a complete-looking profile whose dataset was manually declared or is not manifest v2
+- WHEN Doctor diagnoses readiness
+- THEN it reports blocked and campaign creation and the driver also refuse that profile

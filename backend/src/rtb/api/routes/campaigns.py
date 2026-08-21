@@ -79,6 +79,7 @@ from rtb.api.projections import (
     monte_carlo_visualization,
 )
 from rtb.campaign_schema import campaign_creation_schema
+from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -94,6 +95,7 @@ from rtb.storage.campaigns import (
     SensitivityResultRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
+    validate_campaign_declaration,
 )
 from rtb.storage.repositories import BacktestRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -105,6 +107,7 @@ router = APIRouter()
 def get_campaign_creation_schema() -> dict[str, object]:
     """Describe the write-once form without copying engine defaults into React."""
     return campaign_creation_schema()
+
 
 # Same `rtb.api` logger `app.py`'s exception handlers write to (see
 # `routes/audits.py`'s identical logger for the same reasoning) -- used
@@ -165,6 +168,34 @@ def create_campaign(
         above."""
     try:
         campaign_spec = _spec_with_instrument(request)
+        validate_campaign_declaration(
+            limits=request.limits,
+            train_start_utc=request.train_start_utc,
+            train_end_utc=request.train_end_utc,
+            validation_start_utc=request.validation_start_utc,
+            validation_end_utc=request.validation_end_utc,
+            oos_start_utc=request.oos_start_utc,
+            oos_end_utc=request.oos_end_utc,
+        )
+        scope_campaign = Campaign(
+            0,
+            request.campaign_id,
+            json.dumps(campaign_spec, sort_keys=True),
+            json.dumps(request.limits, sort_keys=True),
+            request.train_start_utc,
+            request.train_end_utc,
+            request.validation_start_utc,
+            request.validation_end_utc,
+            request.oos_start_utc,
+            request.oos_end_utc,
+            "ACTIVE",
+            "",
+        )
+        profile_windows = required_evaluation_windows_for_configs(
+            scope_campaign,
+            walk_forward=request.robustness_config.walk_forward.to_config(),
+            true_walk_forward=request.robustness_config.true_walk_forward.to_config(),
+        )
         campaign = CampaignRepository(conn).create(
             campaign_id=request.campaign_id,
             spec_json=json.dumps(campaign_spec, sort_keys=True),
@@ -181,6 +212,12 @@ def create_campaign(
             execution_profile_symbol=(
                 str(campaign_spec["symbol"]) if campaign_spec.get("symbol") is not None else None
             ),
+            execution_profile_period=(
+                str(campaign_spec["timeframe"])
+                if campaign_spec.get("timeframe") is not None
+                else None
+            ),
+            execution_profile_windows=profile_windows,
         )
     except (KeyError, ValueError) as exc:
         raise HTTPException(
@@ -272,8 +309,11 @@ def get_execution_profile(
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> StoredExecutionProfileResponse:
     profile = next(
-        (item for item in ExecutionProfileRepository(conn).list_stored()
-         if item.record.id == profile_id),
+        (
+            item
+            for item in ExecutionProfileRepository(conn).list_stored()
+            if item.record.id == profile_id
+        ),
         None,
     )
     if profile is None:
@@ -457,11 +497,7 @@ def _professional_evidence_projection(
     causal_reference = (
         PersistedEvidenceReference(
             record_id=causal.id,
-            status=(
-                "PASS"
-                if causal_valid
-                else "INCONCLUSIVE"
-            ),
+            status=("PASS" if causal_valid else "INCONCLUSIVE"),
             sha256=causal.evidence_sha256,
             recorded_at_utc=causal.recorded_at_utc,
         )
@@ -484,11 +520,7 @@ def _professional_evidence_projection(
     true_wfo_reference = (
         PersistedEvidenceReference(
             record_id=true_wfo.id,
-            status=(
-                "PASS"
-                if true_wfo_valid
-                else "INCONCLUSIVE"
-            ),
+            status=("PASS" if true_wfo_valid else "INCONCLUSIVE"),
             sha256=true_wfo.result_sha256,
             recorded_at_utc=true_wfo.recorded_at_utc,
         )
@@ -511,8 +543,13 @@ def _professional_evidence_projection(
     checkpoints = TrueWalkForwardCheckpointRepository(conn).list_for_candidate(candidate.id)
     summary = ProfessionalApprovalEvidenceRepository(conn).get(candidate.id)
     legacy_staged = {
-        "integrity": "LEGACY", "selection_total": None, "categories": {},
-        "validation_counts": {}, "roots": {}, "policy": None, "shortlist": None,
+        "integrity": "LEGACY",
+        "selection_total": None,
+        "categories": {},
+        "validation_counts": {},
+        "roots": {},
+        "policy": None,
+        "shortlist": None,
         "attempts": [],
     }
     try:
@@ -555,8 +592,7 @@ def _professional_evidence_projection(
                 and lineage.get("causal_evidence_sha256") == causal_reference.sha256
                 and true_wfo_reference is not None
                 and true_wfo_reference.status == "PASS"
-                and lineage.get("true_walk_forward_result_sha256")
-                == true_wfo_reference.sha256
+                and lineage.get("true_walk_forward_result_sha256") == true_wfo_reference.sha256
                 and all(attempt.evidence_valid for attempt in attempts)
                 and named_attempts == {attempt.attempt_id for attempt in attempts}
             )
@@ -681,7 +717,8 @@ def _candidate_dossier(
             conn.execute(
                 "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?",
                 (campaign.id,),
-            ).fetchone() is not None
+            ).fetchone()
+            is not None
         ),
     )
 

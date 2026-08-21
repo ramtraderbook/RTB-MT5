@@ -75,7 +75,7 @@ from rtb.storage.campaigns import (
     StoredExecutionProfileProjection,
     WalkForwardResultRecord,
 )
-from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardConfig, WalkForwardMode
 from rtb.walkforward.errors import WalkForwardError
 
 _FORBID_EXTRA = ConfigDict(extra="forbid")
@@ -121,8 +121,14 @@ class TesterExecutionProfileRequest(BaseModel):
     def _validate_profile(self) -> TesterExecutionProfileRequest:
         if self.schema_version != 1 or self.model not in {0, 1, 2, 4}:
             raise ValueError("execution profile requires schema_version 1 and model 0, 1, 2, or 4")
-        positive = (self.deposit, self.point, self.contract_size, self.volume_min,
-                    self.volume_max, self.volume_step)
+        positive = (
+            self.deposit,
+            self.point,
+            self.contract_size,
+            self.volume_min,
+            self.volume_max,
+            self.volume_step,
+        )
         if any(not math.isfinite(value) or value <= 0 for value in positive):
             raise ValueError("execution profile positive numeric fields must be finite")
         costs = (self.spread_points, self.commission_per_lot, self.slippage_points)
@@ -136,8 +142,16 @@ class TesterExecutionProfileRequest(BaseModel):
             raise ValueError("execution profile stop/freeze levels must be non-negative")
         if self.volume_max < self.volume_min or not self.sessions:
             raise ValueError("execution profile volume/session declaration is invalid")
-        text_fields = (self.currency, self.terminal_id, self.tester_agent, self.broker,
-                       self.data_server, self.symbol, self.timezone, *self.sessions)
+        text_fields = (
+            self.currency,
+            self.terminal_id,
+            self.tester_agent,
+            self.broker,
+            self.data_server,
+            self.symbol,
+            self.timezone,
+            *self.sessions,
+        )
         if any(not value or value != value.strip() for value in text_fields):
             raise ValueError("execution profile text fields must be non-empty and trimmed")
         if self.currency != self.currency.upper():
@@ -155,8 +169,11 @@ class TesterExecutionProfileRequest(BaseModel):
 
     def to_storage_input(self) -> CampaignExecutionProfileInput:
         profile_json = json.dumps(
-            self.model_dump(mode="json"), sort_keys=True, separators=(",", ":"),
-            ensure_ascii=False, allow_nan=False,
+            self.model_dump(mode="json"),
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
         )
         return CampaignExecutionProfileInput(
             schema_version=self.schema_version,
@@ -164,6 +181,8 @@ class TesterExecutionProfileRequest(BaseModel):
             profile_json=profile_json,
             profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
         )
+
+
 class StoredExecutionProfileResponse(BaseModel):
     id: int
     schema_version: int
@@ -188,6 +207,8 @@ class StoredExecutionProfileResponse(BaseModel):
             blockers=profile.blockers,
             fields=profile.fields,
         )
+
+
 __all__ = [
     "ApprovedPackageResponse",
     "AuditResultResponse",
@@ -1104,6 +1125,27 @@ class OptimizationConfigRequest(BaseModel):
         return OptimizationConfig(**kwargs)
 
 
+class ProfessionalWalkForwardConfigRequest(BaseModel):
+    """Request shape for the campaign's canonical professional WFO plan."""
+
+    model_config = _FORBID_EXTRA
+
+    mode: Literal["ROLLING", "ANCHORED"]
+    n_windows: StrictInt
+    train_days: StrictInt
+    validation_days: StrictInt
+    step_days: StrictInt
+
+    def to_config(self) -> ProfessionalWalkForwardConfig:
+        return ProfessionalWalkForwardConfig(
+            mode=WalkForwardMode(self.mode),
+            n_windows=self.n_windows,
+            train_days=self.train_days,
+            validation_days=self.validation_days,
+            step_days=self.step_days,
+        )
+
+
 class RobustnessConfigRequest(BaseModel):
     """The campaign's DECLARED canonical robustness config -- all four
     sections, all required.
@@ -1124,6 +1166,7 @@ class RobustnessConfigRequest(BaseModel):
     sensitivity: SensitivityConfigRequest
     monte_carlo: MonteCarloConfigRequest
     optimization: OptimizationConfigRequest
+    true_walk_forward: ProfessionalWalkForwardConfigRequest
 
     def to_canonical_json(self) -> CampaignRobustnessConfigInput:
         """The four canonical JSON strings this campaign binds itself to,
@@ -1148,6 +1191,7 @@ class RobustnessConfigRequest(BaseModel):
             sensitivity_json=canonical_config_json(self.sensitivity.to_config()),
             monte_carlo_json=canonical_monte_carlo_json(self.monte_carlo.to_config()),
             optimization_json=canonical_config_json(self.optimization.to_config()),
+            true_walk_forward_json=self.true_walk_forward.to_config().canonical_json(),
         )
 
     @model_validator(mode="after")
