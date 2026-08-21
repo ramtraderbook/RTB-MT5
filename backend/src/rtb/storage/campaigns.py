@@ -74,6 +74,7 @@ from rtb.storage.errors import (
 
 __all__ = [
     "REQUIRED_LIMIT_KEYS",
+    "validate_campaign_declaration",
     "ApprovedPackageRecord",
     "ApprovedPackageRepository",
     "Campaign",
@@ -386,6 +387,7 @@ _V2_DECLARED_FIELDS = frozenset(
         "dataset_snapshot_json dataset_sha256"
     ).split()
 )
+_V2_DATASET_FIELDS = frozenset({"dataset_snapshot_json", "dataset_sha256"})
 _V2_CORRECTABLE_OBSERVED_FIELDS = frozenset(
     (
         "currency leverage terminal_build broker data_server account_mode symbol symbol_suffix "
@@ -413,8 +415,10 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
         raise ValueError("profile_json v2 authority requires MT5 Model 4")
     if not isinstance(payload, dict) or set(payload) != _V2_PROFILE_FIELDS:
         raise ValueError("profile_json v2 must contain the exact canonical profile fields")
-    if any(not isinstance(field, dict) or set(field) != _V2_PROVENANCE_KEYS
-           for field in payload.values()):
+    if any(
+        not isinstance(field, dict) or set(field) != _V2_PROVENANCE_KEYS
+        for field in payload.values()
+    ):
         raise ValueError("profile_json v2 must contain canonical provenance fields")
 
     terminal_id = payload["terminal_id"]["value"]
@@ -439,9 +443,7 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
             )
         )
     except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "profile_json v2 has invalid TesterExecutionProfile values"
-        ) from exc
+        raise ValueError("profile_json v2 has invalid TesterExecutionProfile values") from exc
 
     for name, field in payload.items():
         source_kind = field["source_kind"]
@@ -454,7 +456,9 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
             or not _is_utc_timestamp(field["captured_at"])
         ):
             raise ValueError(f"profile_json v2 field {name!r} has invalid provenance")
-        if name in _V2_DECLARED_FIELDS:
+        if name in _V2_DATASET_FIELDS and source_kind == "observed":
+            valid = source_identity == terminal_id and verification == "verified"
+        elif name in _V2_DECLARED_FIELDS:
             valid = source_kind == "declared" and verification == "verified"
         elif source_kind == "observed":
             valid = source_identity == terminal_id and verification == "verified"
@@ -484,6 +488,19 @@ def _valid_v2_profile_record(record: ExecutionProfileRecord) -> bool:
     except (TypeError, ValueError, json.JSONDecodeError):
         return False
     return True
+
+
+def _has_observed_dataset_provenance(record: ExecutionProfileRecord) -> bool:
+    try:
+        payload = json.loads(record.profile_json)
+        return all(
+            payload[name]["source_kind"] == "observed"
+            and payload[name]["source_identity"] == payload["terminal_id"]["value"]
+            and payload[name]["verification"] == "verified"
+            for name in _V2_DATASET_FIELDS
+        )
+    except (KeyError, TypeError, json.JSONDecodeError):
+        return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -549,6 +566,7 @@ class StoredExecutionProfileProjection:
     readiness: Literal["READY", "INCONCLUSIVE"]
     blockers: tuple[str, ...]
 
+
 @dataclass(frozen=True, slots=True)
 class CampaignExecutionProfileProjection:
     """Truthful compatibility view; absent legacy evidence stays absent."""
@@ -599,10 +617,15 @@ class CandidateCausalAuthority:
     recorded_at_utc: str
 
     def __post_init__(self) -> None:
-        digests = (self.design_sha256, self.code_sha256, self.campaign_profile_sha256,
-                   self.runtime_profile_sha256)
-        if any(len(item) != 64 or any(ch not in "0123456789abcdef" for ch in item)
-               for item in digests):
+        digests = (
+            self.design_sha256,
+            self.code_sha256,
+            self.campaign_profile_sha256,
+            self.runtime_profile_sha256,
+        )
+        if any(
+            len(item) != 64 or any(ch not in "0123456789abcdef" for ch in item) for item in digests
+        ):
             raise ValueError("causal authority digest is malformed")
         try:
             ZoneInfo(self.server_timezone)
@@ -611,22 +634,39 @@ class CandidateCausalAuthority:
         keys = [(indicator, timeframe) for indicator, timeframe, _ in self.manifest]
         if not self.manifest or len(keys) != len(set(keys)):
             raise ValueError("causal authority manifest is empty or contains a duplicate")
-        if any(type(indicator) is not str or not indicator or indicator.strip() != indicator
-               or type(timeframe) is not str or not timeframe or timeframe.strip() != timeframe
-               or type(warmup) is not int or warmup <= 0
-               for indicator, timeframe, warmup in self.manifest):
+        if any(
+            type(indicator) is not str
+            or not indicator
+            or indicator.strip() != indicator
+            or type(timeframe) is not str
+            or not timeframe
+            or timeframe.strip() != timeframe
+            or type(warmup) is not int
+            or warmup <= 0
+            for indicator, timeframe, warmup in self.manifest
+        ):
             raise ValueError("causal authority manifest is malformed")
 
     def canonical_json(self) -> str:
-        return json.dumps({"domain": "rtb.candidate-causal-authority", "schema_version": 1,
-            "campaign_id": self.campaign_id, "candidate_id": self.candidate_id,
-            "candidate_key": self.candidate_key, "design_sha256": self.design_sha256,
+        return json.dumps(
+            {
+                "domain": "rtb.candidate-causal-authority",
+                "schema_version": 1,
+                "campaign_id": self.campaign_id,
+                "candidate_id": self.candidate_id,
+                "candidate_key": self.candidate_key,
+                "design_sha256": self.design_sha256,
             "code_sha256": self.code_sha256,
             "campaign_profile_sha256": self.campaign_profile_sha256,
             "runtime_profile_sha256": self.runtime_profile_sha256,
-            "server_timezone": self.server_timezone, "manifest": self.manifest,
-            "recorded_at_utc": self.recorded_at_utc}, sort_keys=True, separators=(",", ":"),
-            allow_nan=False)
+                "server_timezone": self.server_timezone,
+                "manifest": self.manifest,
+                "recorded_at_utc": self.recorded_at_utc,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
 
     @property
     def authority_sha256(self) -> str:
@@ -1002,6 +1042,28 @@ def _validate_limits(limits: Mapping[str, float]) -> None:
         )
 
 
+def validate_campaign_declaration(
+    *,
+    limits: Mapping[str, float],
+    train_start_utc: str,
+    train_end_utc: str,
+    validation_start_utc: str,
+    validation_end_utc: str,
+    oos_start_utc: str,
+    oos_end_utc: str,
+) -> None:
+    """Run the repository-owned immutable campaign checks without writing."""
+    _validate_limits(limits)
+    _validate_window(
+        train_start_utc=train_start_utc,
+        train_end_utc=train_end_utc,
+        validation_start_utc=validation_start_utc,
+        validation_end_utc=validation_end_utc,
+        oos_start_utc=oos_start_utc,
+        oos_end_utc=oos_end_utc,
+    )
+
+
 class CampaignRepository:
     """Repository for the `campaigns` table."""
 
@@ -1026,6 +1088,8 @@ class CampaignRepository:
         execution_profile: CampaignExecutionProfileInput | None = None,
         selectable_execution_profile_id: int | None = None,
         execution_profile_symbol: str | None = None,
+        execution_profile_period: str | None = None,
+        execution_profile_windows: tuple[tuple[str, str], ...] | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -1111,14 +1175,15 @@ class CampaignRepository:
             selected_profile = None
             if selectable_execution_profile_id is not None:
                 selected_profile = ExecutionProfileRepository(self._conn).get_selectable(
-                    selectable_execution_profile_id
+                    selectable_execution_profile_id,
+                    symbol=execution_profile_symbol,
+                    period=execution_profile_period,
+                    windows=execution_profile_windows,
                 )
                 if execution_profile_symbol is not None:
                     stored_symbol = json.loads(selected_profile.profile_json)["symbol"]["value"]
                     if execution_profile_symbol != stored_symbol:
-                        raise ValueError(
-                            "stored profile symbol does not match the campaign"
-                        )
+                        raise ValueError("stored profile symbol does not match the campaign")
             cursor = self._conn.execute(
                 "INSERT INTO campaigns "
                 "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
@@ -2202,15 +2267,12 @@ class CandidateBacktestRepository:
         page does when it cannot draw the in-sample half of its curve.
         """
         row = self._conn.execute(
-            "SELECT backtest_id FROM candidate_backtests "
-            "WHERE candidate_id = ? AND stage = ?",
+            "SELECT backtest_id FROM candidate_backtests WHERE candidate_id = ? AND stage = ?",
             (candidate_id, stage),
         ).fetchone()
         return int(row[0]) if row is not None else None
 
-    def get_evidence(
-        self, candidate_id: int, stage: str
-    ) -> CandidateBacktestEvidence | None:
+    def get_evidence(self, candidate_id: int, stage: str) -> CandidateBacktestEvidence | None:
         row = self._conn.execute(
             "SELECT backtest_id, inputs_json, evaluation_from_utc, evaluation_to_utc "
             "FROM candidate_backtests WHERE candidate_id = ? AND stage = ?",
@@ -2517,6 +2579,30 @@ class ExecutionProfileRepository:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
 
+    def _has_persisted_field_authority(self, record: ExecutionProfileRecord) -> bool:
+        try:
+            payload = json.loads(record.profile_json)
+            expected = sorted(
+                (
+                    name,
+                    json.dumps(field["value"], separators=(",", ":")),
+                    field["source_kind"],
+                    field["source_identity"],
+                    field["captured_at"],
+                    field["verification"],
+                )
+                for name, field in payload.items()
+            )
+        except (KeyError, TypeError, json.JSONDecodeError):
+            return False
+        actual = self._conn.execute(
+            "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,"
+            "verification FROM execution_profile_fields WHERE profile_id=? "
+            "ORDER BY field_name",
+            (record.id,),
+        ).fetchall()
+        return actual == expected
+
     def put_once(
         self,
         *,
@@ -2567,9 +2653,7 @@ class ExecutionProfileRepository:
         recorded_at_utc: str,
     ) -> CampaignExecutionProfileProjection:
         with transaction(self._conn):
-            return self._bind_once(
-                campaign_id, profile=profile, recorded_at_utc=recorded_at_utc
-            )
+            return self._bind_once(campaign_id, profile=profile, recorded_at_utc=recorded_at_utc)
 
     def _bind_once(
         self,
@@ -2618,7 +2702,14 @@ class ExecutionProfileRepository:
         record = ExecutionProfileRecord(*row)
         return record if _valid_v2_profile_record(record) else None
 
-    def get_selectable(self, profile_id: int) -> ExecutionProfileRecord:
+    def get_selectable(
+        self,
+        profile_id: int,
+        *,
+        symbol: str | None = None,
+        period: str | None = None,
+        windows: tuple[tuple[str, str], ...] | None = None,
+    ) -> ExecutionProfileRecord:
         """Return one current READY profile or fail before campaign creation.
 
         Stored schema-v1 rows remain readable history, but never carry authority for
@@ -2627,7 +2718,25 @@ class ExecutionProfileRepository:
         bindings continue to project their original profile unchanged.
         """
         record = self._get_profile_by_id(profile_id)
-        if record.schema_version != 2 or not _valid_v2_profile_record(record):
+        valid = (
+            record.schema_version == 2
+            and _valid_v2_profile_record(record)
+            and _has_observed_dataset_provenance(record)
+            and self._has_persisted_field_authority(record)
+        )
+        if valid:
+            try:
+                from rtb.tester.professional_profile import require_professional_profile
+
+                require_professional_profile(
+                    self.runtime_projection(profile_id).runtime_profile,
+                    symbol=symbol,
+                    period=period,
+                    windows=windows,
+                )
+            except ValueError:
+                valid = False
+        if not valid:
             raise ValueError(
                 f"tester execution profile row {profile_id!r} is not a stored READY "
                 "schema-v2 Model-4 provenance-valid profile"
@@ -2658,8 +2767,17 @@ class ExecutionProfileRepository:
             valid = (
                 record.schema_version == 2
                 and _valid_v2_profile_record(record)
+                and _has_observed_dataset_provenance(record)
+                and self._has_persisted_field_authority(record)
                 and not replacements
             )
+            if valid:
+                try:
+                    from rtb.tester.professional_profile import require_professional_profile
+
+                    require_professional_profile(self.runtime_projection(record.id).runtime_profile)
+                except ValueError:
+                    valid = False
             if replacements:
                 replacement_text = ", ".join(str(item) for item in replacements)
                 blockers = (
@@ -2678,12 +2796,14 @@ class ExecutionProfileRepository:
                 fields = decoded if isinstance(decoded, dict) else {}
             except (TypeError, json.JSONDecodeError):
                 fields = {}
-            projections.append(StoredExecutionProfileProjection(
+            projections.append(
+                StoredExecutionProfileProjection(
                 record=record,
                 fields=fields,
                 readiness="READY" if valid else "INCONCLUSIVE",
                 blockers=blockers,
-            ))
+                )
+            )
         return tuple(projections)
 
     def _superseding_profile_ids(self, profile_id: int) -> tuple[int, ...]:
@@ -2721,7 +2841,19 @@ class ExecutionProfileRepository:
             profile_sha256,
             recorded_at_utc,
         )
-        current = schema_version == 2 and _valid_v2_profile_record(record)
+        current = (
+            schema_version == 2
+            and _valid_v2_profile_record(record)
+            and _has_observed_dataset_provenance(record)
+            and self._has_persisted_field_authority(record)
+        )
+        if current:
+            try:
+                from rtb.tester.professional_profile import require_professional_profile
+
+                require_professional_profile(self.runtime_projection(profile_id).runtime_profile)
+            except ValueError:
+                current = False
         return CampaignExecutionProfileProjection(
             campaign_id=campaign_id,
             profile_id=profile_id,
@@ -2733,6 +2865,7 @@ class ExecutionProfileRepository:
 
     def runtime_projection(self, profile_id: int) -> ExecutionProfileProjection:
         from rtb.tester.profile import TesterExecutionProfile
+
         record = self._get_profile_by_id(profile_id)
         if record.schema_version == 1:
             expected = hashlib.sha256(record.profile_json.encode("utf-8")).hexdigest()
@@ -2752,13 +2885,15 @@ class ExecutionProfileRepository:
             payload = json.loads(record.profile_json)
             values = {name: field["value"] for name, field in payload.items()}
             values["schema_version"] = 1
-            canonical = json.dumps(values, sort_keys=True, separators=(",", ":"),
-                                   ensure_ascii=False, allow_nan=False)
+            canonical = json.dumps(
+                values, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+            )
             runtime = TesterExecutionProfile.from_json(canonical)
         else:
             raise ValueError("unsupported execution profile schema_version")
-        return ExecutionProfileProjection(runtime, record.profile_sha256,
-                                          runtime.canonical_sha256())
+        return ExecutionProfileProjection(
+            runtime, record.profile_sha256, runtime.canonical_sha256()
+        )
 
     def _get_profile_by_id(self, profile_id: int) -> ExecutionProfileRecord:
         row = self._conn.execute(
@@ -2792,12 +2927,15 @@ class ExecutionProfileRepository:
 
 
 class CandidateCausalAuthorityRepository:
-    _COLUMNS = ("campaign_id,candidate_id,candidate_key,design_sha256,code_sha256,"
+    _COLUMNS = (
+        "campaign_id,candidate_id,candidate_key,design_sha256,code_sha256,"
                 "campaign_profile_sha256,runtime_profile_sha256,server_timezone,"
-                "manifest_json,recorded_at_utc,authority_sha256")
+        "manifest_json,recorded_at_utc,authority_sha256"
+    )
 
     def __init__(self, conn: sqlite3.Connection) -> None:
         self._conn = conn
+
     def put_once(self, value: CandidateCausalAuthority) -> CandidateCausalAuthority:
         existing = self.get(value.candidate_id)
         if existing is not None:
@@ -2811,13 +2949,22 @@ class CandidateCausalAuthorityRepository:
             raise ValueError("causal authority candidate/campaign identity mismatch")
         self._conn.execute(
             "INSERT INTO candidate_causal_authorities VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (value.candidate_id, value.campaign_id, value.candidate_key, value.design_sha256,
-             value.code_sha256, value.campaign_profile_sha256,
-             value.runtime_profile_sha256, value.server_timezone,
-             json.dumps(value.manifest, separators=(",", ":")), value.authority_sha256,
-             value.recorded_at_utc),
+            (
+                value.candidate_id,
+                value.campaign_id,
+                value.candidate_key,
+                value.design_sha256,
+                value.code_sha256,
+                value.campaign_profile_sha256,
+                value.runtime_profile_sha256,
+                value.server_timezone,
+                json.dumps(value.manifest, separators=(",", ":")),
+                value.authority_sha256,
+                value.recorded_at_utc,
+            ),
         )
         return self.require(value.candidate_id)
+
     def get(self, candidate_id: int) -> CandidateCausalAuthority | None:
         row = self._conn.execute(
             f"SELECT {self._COLUMNS} FROM candidate_causal_authorities WHERE candidate_id=?",
@@ -2831,6 +2978,7 @@ class CandidateCausalAuthorityRepository:
         if value.authority_sha256 != digest:
             raise ValueError("stored causal authority digest mismatch")
         return value
+
     def require(self, candidate_id: int) -> CandidateCausalAuthority:
         value = self.get(candidate_id)
         if value is None:
