@@ -123,7 +123,7 @@ Pop-Location
 
 `--init-db` crea o migra la base y termina sin iniciar el servidor. Es la vía
 operativa prevista para crearla. El esquema actual es
-`PRAGMA user_version = 36`; una ejecución normal de la API espera que el archivo
+`PRAGMA user_version = 43`; una ejecución normal de la API espera que el archivo
 ya exista. `uv sync` crea o actualiza `.venv` desde `uv.lock`; no mezcle este
 entorno con una instalación editable manual, porque perdería la reproducibilidad
 de dependencias que utiliza CI.
@@ -550,7 +550,7 @@ segundo par `-wal`/`-shm` bajo otro nombre. La preparación de migration 032 que
 atada a `user_version` y al hash canónico del esquema; ambos se comparan otra
 vez dentro de `BEGIN EXCLUSIVE` antes de ejecutar DDL o cambiar un job.
 
-El esquema actual es 36 y sus migraciones son únicamente hacia adelante. Antes
+El esquema actual es 43 y sus migraciones son únicamente hacia adelante. Antes
 de actualizar una base existente, conserve y verifique una copia previa al
 upgrade. El rollback consiste en restaurar esa copia verificada, nunca en hacer
 una migración inversa sobre el archivo en uso.
@@ -767,15 +767,16 @@ No significa:
 En la salida de la CLI, esta clasificación aparece como `APPROVED`; el estado
 persistido del candidato es `APPROVED_FOR_DEMO`.
 
-**Limitación actual:** los perfiles, receipts atestados, control de intentos,
-validación causal, true walk-forward y gate profesional existen y rechazan de
-forma segura la evidencia incompleta. Sin embargo, el driver estándar todavía
-no compone todos esos productores de evidencia. Por eso una campaña nueva,
-vinculada obligatoriamente a un perfil, puede terminar de forma honesta en
-rechazo o resultado inconcluso, pero no llegará por la ruta normal de React/CLI
-a `APPROVED_FOR_DEMO` hasta integrar esa composición o hasta que otra composición
-confiable haya persistido toda la evidencia. No fuerce ni rellene manualmente la
-aprobación: el rechazo sin mutación es el comportamiento correcto.
+**Ruta profesional actual:** el driver estándar compone los perfiles, receipts
+atestados, control de intentos, validación causal, true walk-forward, OOS final y
+gate profesional sobre la misma identidad de candidato. Por eso una campaña
+nueva vinculada a un perfil puede llegar por la ruta normal de React/CLI a
+`APPROVED_FOR_DEMO` cuando supera todos los gates. Antes de iniciar la conducción,
+configure `RTB_PROFESSIONAL_EVIDENCE_KEY` como se indica en la sección 4; la API
+y la CLI la validan antes de cualquier mutación profesional o creación de
+procesos. Si la evidencia falta, está mal formada o no coincide, el resultado
+correcto sigue siendo rechazo o `INCONCLUSIVE`; nunca fuerce ni rellene
+manualmente la aprobación.
 
 ## 14. Revisar y exportar una estrategia aprobada
 
