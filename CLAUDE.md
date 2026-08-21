@@ -95,26 +95,11 @@ non-goal with a guard test, and do not treat one as permanent.
   tooling via `./.venv/Scripts/python.exe` (Windows). Do not replace this with
   an ad-hoc editable install: it bypasses the dependency lock.
 
-## How to run the program (the five entry points)
+## How to run the program (six backend entry points)
 
-There are exactly FIVE `__main__.py` composition roots on the BACKEND;
-everything else under `backend/src/rtb/` is a library they wire
-together. The fourth (`rtb.reporting`) is read-only and was added rather
-than folded into an existing root because neither candidate could host
-it: `rtb.api` may not import `rtb.reporting` at all, and attaching a
-reporting subcommand to `rtb.orchestrator` would put a harmless read
-behind the one entry point that spends the campaign's out-of-sample
-look. The fifth (`rtb.approved`) exists for the SAME reason, and the
-argument transfers verbatim: it reads the database and a generation
-workspace and writes an export bundle. `rtb.api` may launch that closed
-composition root as a durable operator job, but it may not implement a
-filesystem-writing subcommand of its own, accept arbitrary arguments, or
-write/install the bundle directly. Hanging export off
-`rtb.orchestrator` would again put a harmless read behind the OOS-
-spending entry point. The frontend is its own separately-run process
-(`cd frontend && npm run dev`) — `rtb.api` serves the JSON API only and
-mounts no static bundle, so the React shell does not come up by running
-any of the five below.
+There are exactly SIX `__main__.py` composition roots under `backend/src/rtb`:
+`api`, `approved`, `doctor`, `mcp`, `orchestrator`, and `reporting`. `doctor`
+captures profiles; `reporting` reads; `approved` exports. Other launchers are not roots.
 
 ```bash
 # EVERY command below uses the venv interpreter, NOT a bare `python`.
@@ -220,17 +205,13 @@ any of the five below.
   --min-trades 30 --staging-root C:/MT5/Research-01/MQL5/Experts
 
 #    THE SEVEN RESEARCH FLAGS MAY NOW COME FROM A FILE, and for most
-#    work they should. An MCP stdio server is spawned by its CLIENT,
-#    which reads `.mcp.json` ONCE when the agent session opens and holds
-#    that argument vector for the session's life. Measured: editing
-#    `.mcp.json` does nothing to an open session, and killing the server
-#    brings it back from the CACHED spec, still on the old campaign --
-#    four sessions were found bound to a campaign the file had not named
-#    for a day. So switching campaigns meant editing JSON and restarting
-#    every agent session.
+#    work they should. The MCP stdio server is spawned from a CLIENT-SPECIFIC
+#    server configuration; this repo ships no `.mcp.json`, and that filename is
+#    not a universal MCP contract. Clients cache their process specification for
+#    an open session, so editing any client config does not retarget that session.
 #
-#    Instead, keep `.mcp.json` campaign-agnostic (terminal, db, registry)
-#    and declare the rest once:
+#    Keep whichever client-specific server spec you use campaign-agnostic
+#    (terminal, db, registry) and declare the rest once:
 #
 #      ./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
 #
@@ -278,8 +259,8 @@ any of the five below.
 #    calls `_apply_active_binding_or_exit()` only `if cfg.mode is
 #    Mode.RESEARCH`, so an `audit_readonly` terminal never reads the
 #    file at all: a file-supplied value is IGNORED, never refused. The
-#    retired behaviour broke System B outright -- `POST /campaigns`
-#    writes that file on every campaign creation, so from the first
+#    retired behaviour broke System B outright -- at that time `POST /campaigns`
+#    wrote that file on every campaign creation, so from the first
 #    campaign onward EVERY `audit_readonly` start exited 2 refusing seven
 #    flags the operator never passed. What IS still refused, and is the
 #    case the rule was written for, is an `audit_readonly` invocation
@@ -288,12 +269,12 @@ any of the five below.
 #    A FLAG STILL BEATS THE FILE. `merge_into()` fills only fields the
 #    command line left as `None` ("THE COMMAND LINE WINS, always"), and
 #    `_apply_active_binding_or_exit()` returns without opening the file
-#    when nothing is missing. So a `.mcp.json` that still carries all
-#    seven -- the shape every one of them had before this change --
+#    when nothing is missing. So a client spec that still carries all
+#    seven research values
 #    makes the binding file decide NOTHING, and `--bind-campaign` a
-#    silent no-op across even a full reconnect. Keeping `.mcp.json`
-#    campaign-agnostic is what makes the file authoritative; it is not
-#    tidiness.
+#    silent no-op across even a full reconnect. Keeping the client-specific
+#    server configuration campaign-agnostic is what makes the
+#    binding file authoritative; it is not tidiness.
 
 # 3. System-A driver -- drives ONE minted candidate to a terminal outcome.
 #    --config is required on EVERY invocation, first drive or resume alike.
@@ -301,7 +282,7 @@ any of the five below.
 #    --report-base-url sets the host the printed http link points at.
 ./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <public-candidate-id> \
   --db research.db --registry config/terminals.yaml \
-  --terminal-id research_01 --config pipeline_h4.json --symbol EURUSD --period H4 \
+  --terminal-id research_01 --config config/pipeline-h4.json --symbol EURUSD --period H4 \
   --tick-pin-terminal-dir C:/MT5/Research-01
 
 # 4. Operator reports for work that did NOT go through a driver. Read-only:
@@ -405,7 +386,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-036, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-043, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -420,11 +401,12 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `tracking` | MLflow experiment tracking (Phase 8c). |
 | `portfolio` | skfolio portfolio selection (Phase 8d). |
 | `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
-| `approved` | The APPROVED_FOR_DEMO export bundle — the FIFTH composition root (entry point 5 above). Reads the database and a generation workspace, writes one directory an operator copies into a terminal. |
+| `approved` | The APPROVED_FOR_DEMO export bundle composition root. Reads the database and a generation workspace, then writes one directory an operator copies into a terminal. |
+| `doctor` | Professional-readiness diagnosis and exclusive tester-profile capture composition root. |
 | `operator_jobs` | Durable drive/export admission, exclusivity, supervision, reconciliation, and explicit offline recovery. It launches only sanctioned composition roots and never owns MT5 processes discovered by inventory. |
 | `owned_process.py` | Windows suspended-process launch and machine-wide Job Object ownership. Payload execution starts only after containment and explicit inherited-handle setup succeed. |
 | `identifiers.py` | The third leaf, and the one the date-first identifier rule lives in. `validate_identifier()` is applied at exactly three production surfaces; see "Naming anything: date first". Imports nothing from `rtb`, for the reason the other two leaves do not. |
-| `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which is what keeps `scripts/dev.py` from becoming a sixth composition root. |
+| `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which keeps `scripts/dev.py` outside the backend composition-root count. |
 | `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
 | `reports_root.py` | The second leaf, same rule. Owns WHERE reports live and the `<stage>-<date>-<time>.html` filename contract, shared by `rtb.reporting` (which writes them) and `rtb.api` (which serves them) — two packages that may not import each other. When each parsed that filename on its own they disagreed within a day. |
 
@@ -464,12 +446,10 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
-Release evidence for this revision (2026-08-15): 5,726 default backend tests
-passed with 9 real-terminal tests deselected; frontend passed 392 tests across
-38 files. Ruff, scoped Pyright, Oxlint, TypeScript, Vite, 2 Playwright journeys,
-and `npm audit` were green. A separate explicitly opted-in run against the
-installed Darwinex demo environment passed all 9 real-terminal tests.
-These are measured revision evidence, not thresholds.
+Release evidence changes with every revision. Use the canonical, dated evidence
+in `README.md` rather than copying counts here. Gated real-terminal results are
+historical measurements, not a promise that the current machine can reproduce
+them without the documented terminal and environment opt-ins.
 
 **DO NOT ADD `--ignore=backend/tests/test_mcp_server.py` BY REFLEX.**
 This line used to prescribe it, on the grounds that `mcp` was an
@@ -524,9 +504,12 @@ minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 36 (migrations 031-032 add durable jobs, persisted Win32
-ownership, and conflict-tolerant terminal/campaign/candidate exclusivity;
-rollback restores a verified backup and never down-migrates in place). The
+database is at schema 43. Migrations 031-036 add durable jobs/ownership,
+canonical tester profiles, professional evidence, causality/true WFO, and request
+idempotency; 037-043 add profile provenance, authenticated attempts, causal
+authority, resumable true-WFO checkpoints, generation authority, final-OOS
+authority, and staged-optimization authority. Rollback restores an offline,
+verified backup and never down-migrates in place. The
 React shell is now the unified interactive operator path and never authors.
 It monitors MCP-authored request checkpoints and lineage through GET projections.
 In the human-operated flow, a compatible terminal/TUI LLM performs request
@@ -609,36 +592,23 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **36** (001-014 hardening
-ledger — see the ROADMAP's "Post-phase security-hardening rounds" — plus
-migration 015 `strategy_designs`, migration 016 minting/schema-integrity
-hardening, migration 017 the generation-memory fingerprint column,
-migration 018 (change `rtb-flow-schema-minting-hardening`) a dedicated
-write-once trigger for `strategy_designs.fingerprint`, closing a gap
-where migration 017's own comment claimed a protection the column did
-not actually have during the DRAFTED window, migration 019 the
-`schema_migrations` attestation ledger above, and migration 020 (change
-`campaign-tick-data-pinning`) the write-once `campaign_tick_datasets`
-table pinning a campaign's tick dataset per `(campaign, symbol)` pair —
-see `docs/ROADMAP.md` "Migration 020" for the full snapshot-primitive
-and driver-seam writeup — plus the four append-only rounds below, and
-migrations 025-026 at the end of this section, migrations 027-029's
-priority-closure execution-context and derived rowid/completeness
-hardening, and migration 030's immutable one-to-one
-`monte_carlo_visualization_artifacts` table, migration 031's durable
-`operator_jobs`, migration 032's persisted owner identity plus
-conflict-tolerant active-scope triggers, migration 033's canonical tester
-execution profiles, migration 034's professional evidence/receipt/trial ledger,
-migration 035's causal-validation and true walk-forward evidence, and migration
-036's durable research-request lifecycle and action identities. Migration 030 has no legacy backfill;
-candidate reads are SELECT-only and never recompute evidence.)
+The SQLite schema is at `PRAGMA user_version` **43**; `schema.MIGRATIONS` is the
+authority and `docs/ROADMAP.md` its compact summary. Migrations 031-036 cover jobs
+through research requests; 037-043 cover profile, attempt, causal, resumable-WFO,
+generation, final-OOS, and staged-optimization authority. Migration 030 has no
+legacy backfill; candidate reads never reconstruct missing visualization evidence.
+
+### Professional evidence HMAC authority
+
+`RTB_PROFESSIONAL_EVIDENCE_KEY` is a secret-manager-injected lowercase hex key of at least 32 bytes.
+The API passes it only to the orchestrator and strips it before MT5/tester spawns; never commit it or pass it in argv, and back it up with the database.
 
 ### Professional operator flow and process ownership
 
 The happy path is one surface with one deliberate MCP handoff:
 
 1. React creates a campaign from `GET /campaigns/creation-schema`, previews the
-   write-once pin, requires a canonical tester execution-profile JSON, and
+   write-once pin, requires an immutable captured tester profile, and
    reports binding activation truthfully. The profile is also write-once; use
    measured terminal/symbol/dataset values, never copied fixture data.
 2. The operator reopens the MCP session; open stdio sessions never change
@@ -649,10 +619,10 @@ The happy path is one surface with one deliberate MCP handoff:
    monitors these persisted projections but cannot create or advance them.
 3. React reads candidate readiness and process inventory, then creates a
    durable drive only after the required OOS confirmation. It never kills MT5.
-4. The standard driver currently stops short of profile-bound approval unless a
-   trusted composition has already persisted every professional receipt,
-   causal-validation row, and true-WFO row required by the fail-closed approval
-   gate. Do not describe these primitives as fully wired production evidence.
+4. The standard driver composes staged optimization, authenticated tester
+   receipts, causal authority and validation, true walk-forward, final OOS, and
+   approval evidence against one profile-bound candidate identity. Missing or
+   substituted evidence fails closed; fixtures are not production evidence.
 5. An actually approved package can be exported by a closed `rtb.approved` job;
    the UI returns the confined path but never installs or operates it.
 6. The human copies to demo and uses `POST /audits/run` for read-only audits.
@@ -1157,18 +1127,13 @@ already correct for their purpose is an outage, not a guard. The two MCP
 tools are the production authoring path under Model A, so they stand to
 `rtb.flow.*` exactly as `POST /campaigns` stands to the repository.
 
-**THE ROUTE NOW DOES A SECOND THING THE REPOSITORY DOES NOT, so "use
-the repository and apply `validate_identifier` yourself" is no longer
-equivalent.** `POST /campaigns` calls `_activate_or_log()`
-(`api/routes/campaigns.py`), which ATTEMPTS to write
-`config/active-research.json` for the campaign it just created and
-reports the outcome as `activated` in the response — the helper is
-`_or_log` because it catches its own failures rather than failing the
-request, so "created through the route" does not entail "activated".
-`CampaignRepository.create()` contains no reference to
-`rtb.research_binding` at all, so an in-process creation leaves the
-binding pointing wherever it already pointed. The next MCP server then
-comes up bound to the OLD campaign — the START succeeds, cleanly — and
+**Current binding contract (the earlier auto-activation behavior is retired).**
+`POST /campaigns` creates the row with `activated=false` and never writes
+`config/active-research.json`. Only explicit
+`POST /campaigns/{campaign_id}/bind` (React: **Work on this campaign**) writes
+the next-start binding. `CampaignRepository.create()` also leaves the binding
+unchanged. Without that explicit bind, the next MCP server can therefore come
+up bound to the OLD campaign — the START succeeds, cleanly — and
 it is `register_strategy_design` and every design-keyed TOOL that then
 refuses the new campaign with `CampaignBindingError`.
 
@@ -1511,21 +1476,22 @@ an ordering rule, and getting it backwards is the one way to end up
 working against the wrong campaign:
 
 1. **Create the campaign first** (the React form, or `POST /campaigns`),
-   declaring its `symbol` and `timeframe`. That alone makes it the active
-   research binding — `config/active-research.json` is written for it.
-2. **Then open a NEW agent session.** Its MCP server reads the binding at
+   declaring its `symbol` and `timeframe`; creation is non-activating.
+2. **Bind it explicitly** with **Work on this campaign** or
+   `POST /campaigns/{campaign_id}/bind`.
+3. **Then open a NEW agent session.** Its MCP server reads the binding at
    process start and comes up bound to that campaign.
-3. Work it to its outcome. When it ends, go back to step 1 for the next
+4. Work it to its outcome. When it ends, go back to step 1 for the next
    strategy. The old session can be closed or just left; it holds nothing
    anyone needs.
 
 **A session already open keeps its campaign until it is reopened, and no
 command changes that.** An MCP stdio server is spawned by its CLIENT,
 which fixes the server's whole argument vector when the session opens and
-never re-reads it. Measured twice: editing `.mcp.json` does not reach an
-open session, and killing the server makes the client respawn it from the
-CACHED spec — still on the old campaign, even after the campaign was
-removed from the file entirely. Reopening the session is the only remedy,
+never re-reads it. Measured twice: editing the client-specific MCP
+configuration does not reach an open session, and killing the server makes the
+client respawn it from the CACHED spec — still on the old campaign. Reopening
+the session is the only remedy,
 and it is not a workaround: it is what a fresh argument vector means.
 
 It is the SESSION that matters, not the terminal window. Closing and
@@ -1538,22 +1504,17 @@ orphans. Judging them by age and killing them is how a live session loses
 its tools — do not. If you need to know what is bound to what, look at
 the PARENT process, never the start time.
 
-**Going BACK to an earlier campaign** is the one case that takes a
-command, because it is the one the system cannot infer:
+**Every new or revisited campaign must be bound explicitly** with **Work on this
+campaign**, `POST /campaigns/{campaign_id}/bind`, or:
 
 ```bash
 ./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
 ```
 
-Only the id — symbol, timeframe and the evidence window come from the
-campaign row. Then open a new session, as above.
-
-**Activation fails LOUDLY-in-the-response, never silently-with-a-guess.**
-A campaign declaring no `symbol`/`timeframe` cannot yield a binding, so
-`POST /campaigns` returns `activated: false` rather than inventing one
-and pointing every smoke and diagnostic backtest at the wrong
-instrument. `GET /research/binding` reports what the next server start
-will use.
+Only the id is supplied; the campaign supplies the rest. Then open a new session.
+`POST /campaigns` always returns `activated: false`; the later bind fails rather
+than guess missing `symbol`/`timeframe`. `GET /research/binding` reports the next
+server start's binding.
 
 ### Default: run the whole pipeline, stop only at a real decision
 
@@ -2254,10 +2215,11 @@ time on 2026-07-30. Two of the defects it found were invisible to the
 whole green suite AND to the gated live tests, for the same reason: two
 well-tested halves had never been exercised TOGETHER.
 
-**Historical boundary:** that walk predates migrations 033-035 and does not
-prove that today's standard driver produces the complete profile-bound
-professional evidence now required for approval. It does not. Preserve this
-section as defect history, not as a current operational claim.
+**Historical boundary:** that walk predates migrations 033-035, so its captured
+artifacts do not prove the newer profile-bound path. That limitation was
+superseded on 2026-08-20: the current standard driver composes the complete
+professional evidence chain. Preserve the 2026-07-30 walk below as defect history,
+not as a description of current driver capability.
 `backend/tests/test_production_path_integration.py` now walks it with
 REAL wiring (real
 `_bootstrap()`, real `RtbMcpServer.dispatch()`, real orchestrator to
