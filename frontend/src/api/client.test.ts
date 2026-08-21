@@ -56,6 +56,15 @@ describe("apiFetch", () => {
     });
   });
 
+  it("preserves a string-valued 422 detail as a visible validation error", async () => {
+    mockFetch(422, { detail: "execution profile scope changed" });
+    const result = await apiFetch("/campaigns");
+    expect(result).toEqual({
+      kind: "validationError",
+      fieldErrors: [{ field: "request", message: "execution profile scope changed" }],
+    });
+  });
+
   it("maps 403 to a backendError carrying the descriptive 4xx detail", async () => {
     mockFetch(403, {
       detail: "terminal_id 'x' has mode 'research', not 'audit_readonly' -- refusing to connect",
