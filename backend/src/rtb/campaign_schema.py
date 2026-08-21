@@ -10,7 +10,7 @@ from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage.campaigns import REQUIRED_LIMIT_KEYS
-from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardConfig
 
 SCHEMA_VERSION = 1
 
@@ -89,6 +89,11 @@ def campaign_creation_schema() -> dict[str, object]:
     descriptors += _dataclass_fields(SensitivityConfig, "robustness_config.sensitivity")
     descriptors += _dataclass_fields(MonteCarloConfig, "robustness_config.monte_carlo")
     descriptors += _dataclass_fields(OptimizationConfig, "robustness_config.optimization")
+    descriptors += _dataclass_fields(
+        ProfessionalWalkForwardConfig,
+        "robustness_config.true_walk_forward",
+        required_all=True,
+    )
     # Seed is accepted by the engine object but deliberately not part of a campaign pin.
     descriptors = [
         item for item in descriptors if item["path"] != "robustness_config.monte_carlo.seed"
