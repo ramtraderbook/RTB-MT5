@@ -20,16 +20,46 @@ backtests; adding a seed would imply nonexistent RNG").
 
 from __future__ import annotations
 
+import dataclasses
+import json
 from dataclasses import dataclass
+from enum import StrEnum
 
-from rtb.walkforward.errors import WalkForwardError
+from rtb.walkforward.errors import FoldWindowError, WalkForwardError
 
 __all__ = [
     "DEFAULT_MAX_FOLD_PROFIT_SHARE",
     "DEFAULT_MIN_PROFITABLE_FOLD_FRACTION",
     "MAX_N_FOLDS",
+    "ProfessionalWalkForwardConfig",
     "WalkForwardConfig",
+    "WalkForwardMode",
 ]
+
+
+class WalkForwardMode(StrEnum):
+    ROLLING = "ROLLING"
+    ANCHORED = "ANCHORED"
+
+
+@dataclass(frozen=True, slots=True)
+class ProfessionalWalkForwardConfig:
+    mode: WalkForwardMode
+    n_windows: int
+    train_days: int
+    validation_days: int
+    step_days: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.mode, WalkForwardMode):
+            raise FoldWindowError("mode must be a WalkForwardMode")
+        for name in ("n_windows", "train_days", "validation_days", "step_days"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                raise FoldWindowError(f"{name} must be a positive integer")
+
+    def canonical_json(self) -> str:
+        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
 
 DEFAULT_MIN_PROFITABLE_FOLD_FRACTION = 0.6
 """Single source of truth for the default `min_profitable_fold_fraction`

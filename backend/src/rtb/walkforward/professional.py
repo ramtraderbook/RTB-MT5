@@ -10,46 +10,14 @@ import sqlite3
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
-from enum import StrEnum
 
 from rtb.storage.db import transaction
 from rtb.storage.evidence import ProfessionalAttemptRepository
+from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode
 from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import parse_utc_date
-
-
-class WalkForwardMode(StrEnum):
-    ROLLING = "ROLLING"
-    ANCHORED = "ANCHORED"
-
-
-@dataclass(frozen=True, slots=True)
-class ProfessionalWalkForwardConfig:
-    mode: WalkForwardMode
-    n_windows: int
-    train_days: int
-    validation_days: int
-    step_days: int
-
-    def __post_init__(self) -> None:
-        if not isinstance(self.mode, WalkForwardMode):
-            raise FoldWindowError("mode must be a WalkForwardMode")
-        for name in ("n_windows", "train_days", "validation_days", "step_days"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-                raise FoldWindowError(f"{name} must be a positive integer")
-
-    def canonical_json(self) -> str:
-        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
-
-
-@dataclass(frozen=True, slots=True)
-class ForwardWindow:
-    index: int
-    train_from: str
-    train_to: str
-    validation_from: str
-    validation_to: str
+from rtb.walkforward.windows import ForwardWindow
+from rtb.walkforward.windows import build_forward_windows as build_forward_windows
 
 
 @dataclass(frozen=True, slots=True)
@@ -936,37 +904,6 @@ def _validate_selection(window: ForwardWindow, selection: FrozenSelection) -> No
     ):
         raise FoldWindowError("selection evidence must carry a SHA-256 digest")
     _canonical_mapping(selection.parameters, "selected parameters")
-
-
-def build_forward_windows(
-    train_start_utc: str, oos_start_utc: str, config: ProfessionalWalkForwardConfig
-) -> tuple[ForwardWindow, ...]:
-    start = parse_utc_date(train_start_utc)
-    oos_start = parse_utc_date(oos_start_utc)
-    windows: list[ForwardWindow] = []
-    for index in range(config.n_windows):
-        train_from = (
-            start
-            if config.mode is WalkForwardMode.ANCHORED
-            else start + timedelta(days=index * config.step_days)
-        )
-        train_to = start + timedelta(days=config.train_days - 1 + index * config.step_days)
-        validation_from = train_to + timedelta(days=1)
-        validation_to = validation_from + timedelta(days=config.validation_days - 1)
-        if validation_to >= oos_start:
-            raise FoldWindowError(
-                f"forward window {index} reaches locked OOS boundary {oos_start.isoformat()}"
-            )
-        windows.append(
-            ForwardWindow(
-                index,
-                train_from.isoformat(),
-                train_to.isoformat(),
-                validation_from.isoformat(),
-                validation_to.isoformat(),
-            )
-        )
-    return tuple(windows)
 
 
 SelectFn = Callable[[TrainingWindow], FrozenSelection]

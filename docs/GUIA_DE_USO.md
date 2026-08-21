@@ -382,29 +382,32 @@ rechaza antes de confiar en el resultado.
 
 Primero cree `declaraciones-perfil.json` con `symbol`, `base_symbol`, `model`,
 `deposit`, `tester_agent`, `commission_per_lot`, `slippage_points`, `sessions`,
-`timezone`, `dataset_snapshot_json` y `dataset_sha256`. Los dos primeros eligen el
-contrato; declare el resto con mediciones reales. Se exige `model: 4`; no use fixtures.
+`timezone`. Los dos primeros eligen el contrato; declare el resto con mediciones
+reales. Se exige `model: 4`; no use fixtures.
 
-**Límite actual:** no existe CLI ni caller productivo para construir e insertar el
-`EvaluationDatasetManifestV2`. Un mantenedor debe pasar `copy_ticks_range` real de
-todas las `required_evaluation_windows()` a `build_evaluation_dataset_manifest()`.
-El v2 vincula terminal, build, modelo 4, símbolo, contrato, período y ventanas UTC
-con conteo/hash de ticks; `canonical_evaluation_manifest_json()` fija sus bytes.
-Verifíquelos antes de declararlos:
-```powershell
-.\.venv\Scripts\python.exe -c "from pathlib import Path; from rtb.tester.tickdata import parse_evaluation_dataset_manifest,tick_dataset_sha256; s=Path('evaluation-manifest-v2.json').read_text(encoding='utf-8'); parse_evaluation_dataset_manifest(s,decisive=True); print(tick_dataset_sha256(s))"
-```
-Copie el texto exacto como `dataset_snapshot_json` y la salida como
-`dataset_sha256`; la captura observa además terminal, cuenta, contrato y costes.
+El modo profesional de Doctor construye el manifiesto automáticamente: deriva las
+ventanas exactas de la campaña y del pipeline, abre la terminal registrada bajo
+propiedad del proceso, lee los ticks reales con `CopyTicksRange` por bloques, valida
+conteos y hashes, persiste el perfil inmutable y crea la campaña con su vínculo.
+`dataset_snapshot_json` y `dataset_sha256` no se declaran manualmente en este modo.
 
-Con API y MT5 cerrados, capture el perfil:
+Prepare `campana-profesional.json` con `campaign_id`, `spec`, `limits`, las seis
+fechas, `symbol` y `period`. El pipeline debe incluir `true_walk_forward`. Con API y
+MT5 cerrados, capture y vincule todo en una sola operación sancionada:
 
 ```powershell
 .\.venv\Scripts\python.exe -m rtb.doctor `
   --database research.db --registry config/terminals.yaml `
   --pipeline config/pipeline-h4.json `
-  --capture declaraciones-perfil.json --terminal-id research_01 --json
+  --capture declaraciones-perfil.json `
+  --capture-professional campana-profesional.json `
+  --terminal-id research_01 --json
 ```
+
+La clave `RTB_PROFESSIONAL_EVIDENCE_KEY` debe estar inyectada por el gestor de
+secretos antes de iniciar el comando. La captura manual sin
+`--capture-professional` sigue disponible para diagnóstico, pero sus declaraciones
+de dataset no convierten un perfil en profesional ni en `READY`.
 
 Después ejecute doctor **sin** `--capture` para comprobar el estado final:
 
@@ -414,9 +417,10 @@ Después ejecute doctor **sin** `--capture` para comprobar el estado final:
   --pipeline config/pipeline-h4.json --json
 ```
 
-Continúe solo con `"ready": true` y `"blockers": []`. `READY` acredita forma,
-hash y procedencia, pero **no prueba un v2 productivo ni su cobertura decisiva**:
-es necesario, pero insuficiente, y tampoco demuestra rentabilidad.
+Continúe solo con `"ready": true` y `"blockers": []`. `READY` acredita un
+manifiesto v2 observado por la terminal, contrato, período, ventanas exactas y
+cobertura no vacía. Sigue sin demostrar rentabilidad: solo confirma que la
+infraestructura profesional está preparada.
 
 Abra **Campaigns -> Create campaign**. El formulario proviene de
 `GET /campaigns/creation-schema`: React no copia defaults ni reglas del motor.

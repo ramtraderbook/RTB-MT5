@@ -223,8 +223,14 @@ compatibility behavior.
 
 There are exactly six backend `__main__.py` composition roots: `rtb.api`,
 `rtb.approved`, `rtb.doctor`, `rtb.mcp`, `rtb.orchestrator`, and `rtb.reporting`.
-`rtb.doctor` owns readiness diagnosis and exclusive tester-profile capture. The
-dev launcher and React/Vite remain process launchers outside that root count.
+`rtb.doctor` owns readiness diagnosis and exclusive tester-profile capture. Its
+professional capture service derives the campaign evaluation windows, streams real
+`CopyTicksRange` observations through the owned MT5 lease, builds the canonical v2
+manifest, persists the immutable profile, and atomically creates the campaign,
+robustness/true-WFO configuration, and profile binding. Doctor, repository selection,
+campaign creation, and the driver reuse one professional acceptance verifier; manual
+dataset declarations remain non-professional. The dev launcher and React/Vite remain
+process launchers outside that root count.
 
 Operator jobs are durable and exclusive by active terminal, campaign, and
 candidate. On Windows the payload is created suspended, assigned to a

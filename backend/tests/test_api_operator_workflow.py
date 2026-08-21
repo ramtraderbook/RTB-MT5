@@ -25,6 +25,7 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
+from tests.test_api_campaign_create import _professional_profile_values
 from tests.test_storage_lists import _setup_approved_package
 
 _LIMITS = {
@@ -42,23 +43,45 @@ _PROFILE = {
     "optimization": {"axes": [{"name": "period", "step": 1, "n_steps": 3}]},
     "smoke": {"window_days": 30, "min_smoke_trades": 1},
     "true_walk_forward": {
-        "mode": "ROLLING", "n_windows": 2, "train_days": 120,
-        "validation_days": 30, "step_days": 30,
+        "mode": "ROLLING",
+        "n_windows": 2,
+        "train_days": 120,
+        "validation_days": 30,
+        "step_days": 30,
     },
 }
 
 _EXECUTION_PROFILE = {
-    "schema_version": 1, "model": 4, "deposit": 10000.0, "currency": "USD",
-    "leverage": 100, "terminal_id": "research_01", "terminal_build": 5370,
-    "tester_agent": "local", "broker": "Darwinex", "data_server": "Darwinex-Demo",
-    "account_mode": "hedging", "symbol": "EURUSD", "symbol_suffix": "",
-    "symbol_digits": 5, "point": 0.00001, "contract_size": 100000.0,
-    "volume_min": 0.01, "volume_max": 100.0, "volume_step": 0.01,
-    "stops_level_points": 0, "freeze_level_points": 0, "spread_points": 12.0,
-    "commission_per_lot": 2.5, "swap_long": -6.3, "swap_short": 2.1,
-    "slippage_points": 3.0, "sessions": ["mon-fri:00:00-23:59"], "timezone": "UTC",
+    "schema_version": 1,
+    "model": 4,
+    "deposit": 10000.0,
+    "currency": "USD",
+    "leverage": 100,
+    "terminal_id": "research_01",
+    "terminal_build": 5370,
+    "tester_agent": "local",
+    "broker": "Darwinex",
+    "data_server": "Darwinex-Demo",
+    "account_mode": "hedging",
+    "symbol": "EURUSD",
+    "symbol_suffix": "",
+    "symbol_digits": 5,
+    "point": 0.00001,
+    "contract_size": 100000.0,
+    "volume_min": 0.01,
+    "volume_max": 100.0,
+    "volume_step": 0.01,
+    "stops_level_points": 0,
+    "freeze_level_points": 0,
+    "spread_points": 12.0,
+    "commission_per_lot": 2.5,
+    "swap_long": -6.3,
+    "swap_short": 2.1,
+    "slippage_points": 3.0,
+    "sessions": ["mon-fri:00:00-23:59"],
+    "timezone": "UTC",
     "dataset_snapshot_json": (
-        "{\"entries\":[{\"path\":\"bases/eurusd.hcc\",\"sha256\":\"abc\"}],\"version\":1}"
+        '{"entries":[{"path":"bases/eurusd.hcc","sha256":"abc"}],"version":1}'
     ),
     "dataset_sha256": "956e31819918aa8cd479d80eb36716b641feb4e975bed6b2e10b347667515744",
 }
@@ -69,9 +92,7 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
 
-def _campaign_body(
-    campaign_id: str, *, execution_profile_id: int = 1
-) -> dict[str, object]:
+def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1) -> dict[str, object]:
     return {
         "campaign_id": campaign_id,
         "spec": {"symbol": "EURUSD", "timeframe": "H1"},
@@ -84,7 +105,13 @@ def _campaign_body(
         "oos_end_utc": "2022-01-01",
         "robustness_config": {
             key: _PROFILE[key]
-            for key in ("walk_forward", "sensitivity", "monte_carlo", "optimization")
+            for key in (
+                "walk_forward",
+                "sensitivity",
+                "monte_carlo",
+                "optimization",
+                "true_walk_forward",
+            )
         },
         "execution_profile_id": execution_profile_id,
     }
@@ -99,10 +126,9 @@ def _seed_ready_execution_profile(database: Path) -> int:
         "slippage_points",
         "sessions",
         "timezone",
-        "dataset_snapshot_json",
-        "dataset_sha256",
     }
     captured_at = "2026-08-16T00:00:00Z"
+    body = _campaign_body("20260813-flow-one")
     payload = {
         name: {
             "value": value,
@@ -111,7 +137,10 @@ def _seed_ready_execution_profile(database: Path) -> int:
             "captured_at": captured_at,
             "verification": "verified",
         }
-        for name, value in _EXECUTION_PROFILE.items()
+        for name, value in _professional_profile_values(
+            body=body,
+            robustness_config=_PROFILE,
+        ).items()
     }
     profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     with db.connect(database) as conn:
@@ -123,6 +152,21 @@ def _seed_ready_execution_profile(database: Path) -> int:
                 profile_sha256=hashlib.sha256(profile_json.encode()).hexdigest(),
             ),
             recorded_at_utc=captured_at,
+        )
+        conn.executemany(
+            "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+            [
+                (
+                    record.id,
+                    name,
+                    json.dumps(field["value"], separators=(",", ":")),
+                    field["source_kind"],
+                    field["source_identity"],
+                    field["captured_at"],
+                    field["verification"],
+                )
+                for name, field in payload.items()
+            ],
         )
     return record.id
 
@@ -175,9 +219,7 @@ def _setup(
     client = TestClient(create_app(settings), base_url="http://127.0.0.1")
     response = client.post(
         "/campaigns",
-        json=_campaign_body(
-            "20260813-flow-one", execution_profile_id=execution_profile_id
-        ),
+        json=_campaign_body("20260813-flow-one", execution_profile_id=execution_profile_id),
     )
     assert response.status_code == 201, response.text
     conn = db.connect(database)
@@ -279,7 +321,8 @@ def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
     response = client.post(
         "/candidates/cand-one/drive",
         json={
-            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
             "oos_spend_confirmed": True,
         },
     )
@@ -302,7 +345,8 @@ def test_profile_bound_drive_refuses_missing_authority_before_job_mutation_or_la
     response = client.post(
         "/candidates/cand-one/drive",
         json={
-            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
             "oos_spend_confirmed": True,
         },
     )

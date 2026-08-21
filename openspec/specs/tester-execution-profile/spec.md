@@ -89,3 +89,28 @@ Decisive verification MUST read same-spawn runtime/session/dependencies from own
 - GIVEN owned frames/readers match all bindings and bytes
 - WHEN verified
 - THEN a decisive receipt MAY commit
+
+### Requirement: Sanctioned Professional Bootstrap
+
+The Doctor composition root SHALL provide the production caller from a validated
+campaign and canonical pipeline configuration to exact required evaluation windows,
+an owned bounded `CopyTicksRange` stream, canonical
+`EvaluationDatasetManifestV2`, immutable profile persistence, and atomic campaign,
+true-WFO configuration, and profile binding. External tick reads MUST NOT hold a
+long database transaction. Manual dataset declarations MUST remain declared and
+MUST NOT satisfy professional readiness.
+
+#### Scenario: Product callback captures the dataset
+- GIVEN an owned registered research terminal and every required campaign window
+- WHEN professional capture completes
+- THEN dataset JSON and digest have verified observed terminal provenance and the profile MAY be `READY`
+
+#### Scenario: Manual dataset declaration looks complete
+- GIVEN canonical-looking dataset JSON supplied only by an operator declaration
+- WHEN Doctor or campaign selection evaluates it
+- THEN it is refused as non-professional before campaign creation
+
+#### Scenario: Campaign scope exceeds profile coverage
+- GIVEN a profile whose manifest omits or substitutes one exact required window
+- WHEN campaign creation or the driver evaluates it
+- THEN it is refused before campaign mutation or MT5 dispatch
