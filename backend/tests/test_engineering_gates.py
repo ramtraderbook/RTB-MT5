@@ -3,6 +3,8 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
+import yaml
+
 ROOT = Path(__file__).parents[2]
 
 
@@ -26,7 +28,10 @@ def test_python_lock_and_scoped_type_gate_are_explicit() -> None:
 
 
 def test_windows_ci_runs_every_declared_gate_and_isolates_real_mt5() -> None:
-    workflow = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    workflow_path = ROOT / ".github" / "workflows" / "ci.yml"
+    workflow = workflow_path.read_text(encoding="utf-8")
+    parsed = yaml.safe_load(workflow)
+    triggers = parsed.get("on", parsed.get(True))
 
     for command in (
         "uv lock --check",
@@ -45,7 +50,16 @@ def test_windows_ci_runs_every_declared_gate_and_isolates_real_mt5() -> None:
     assert "windows-latest" in workflow
     assert 'python-version: "3.14"' in workflow
     assert 'node-version: "24"' in workflow
-    assert "workflow_dispatch" in workflow
+    assert set(triggers) == {"workflow_dispatch"}
+    assert "pull_request" not in triggers
+    assert "push" not in triggers
+    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
+    assert dispatch_inputs["run_real_mt5"] == {
+        "description": "Run the isolated demo-terminal test lane",
+        "required": False,
+        "default": False,
+        "type": "boolean",
+    }
     assert "runs-on: [self-hosted, Windows, rtb-mt5-demo]" in workflow
     assert '-m "mt5live or real_terminal"' in workflow
     assert "ruff format" not in workflow

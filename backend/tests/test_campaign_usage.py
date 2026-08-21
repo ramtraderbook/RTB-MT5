@@ -1,14 +1,14 @@
 """Tests for `rtb.campaign.usage` -- the real, database-derived
 `usage_fn` implementation (change `campaign-usage-computation`).
 
-Covers spec `campaign-usage-computation`'s 8 requirements: the derived/
-echoed split (U1), `candidate_count` including the pending candidate and
+Covers the authoritative usage computation: persisted design lineage and
+structural complexity (U1), `candidate_count` including the pending candidate and
 its boundary agreement with the DB trigger `candidates_respect_max_
 candidates` (U2), `optimization_passes` always `0` at mint time (U3),
 `elapsed_runtime_seconds` derived from the injected clock alone (U4), a
 negative elapsed runtime raising rather than clamping (U5), every
 failure mode raising a typed `CampaignError` (U6), read-only/no-open-
-transaction (U7), and no `complexity_score` formula (U8).
+transaction (U7), and a deterministic structural `complexity_score` formula (U8).
 
 In-memory `sqlite3` connection fixtures, mirroring
 `test_storage_campaigns.py`'s own `_make_campaign`/`_make_candidate`
@@ -166,27 +166,10 @@ def _compute_usage(conn, campaign, design, inputs):
     return compute_campaign_usage(conn, campaign, design, inputs)
 
 
-class _ParametersOnlyDesign:
-    """A `design` stand-in whose only readable attribute is `.parameters`
-    -- any other attribute access raises `AttributeError` via
-    `__getattr__` (only invoked for names Python could not otherwise
-    resolve, so `.parameters` itself, set in `__init__`, is unaffected).
-    Used to PIN, not merely assert, that `compute_campaign_usage` never
-    reads any `StrategyDesign` field other than `.parameters`."""
-
-    def __init__(self, parameters: tuple[object, ...]) -> None:
-        self.parameters = parameters
-
-    def __getattr__(self, name: str) -> object:
-        raise AttributeError(
-            f"compute_campaign_usage must never access design.{name}"
-        )
-
-
 class TestAuthoritativeFields:
     """Caller declarations never control generation or complexity."""
 
-    def test_generation_and_complexity_score_pass_through_unchanged(
+    def test_generation_and_complexity_ignore_legacy_caller_declarations(
         self, conn: sqlite3.Connection
     ) -> None:
         campaign = _make_campaign(conn)

@@ -281,7 +281,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **43**). The executable migration authority is the
+currently at `user_version` **44**). The executable migration authority is the
 append-only `schema.MIGRATIONS` tuple in `backend/src/rtb/storage/schema.py`;
 `docs/ROADMAP.md` is its human-readable summary, not an execution ledger. Deal
 analytics remain deterministic in

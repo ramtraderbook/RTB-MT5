@@ -959,8 +959,9 @@ before.
 > **Historical doc-vs-code reconciliation (snapshot 2026-08-07).** The phase
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). At that snapshot `backend/src/rtb/storage/schema.py` was at
-> `user_version` **30**; the current schema is 43 as recorded in the live
-> status section above. That historical v30 snapshot comprised:
+> `user_version` **30**; a later reconciliation recorded version **43**. Both are
+> historical snapshots. The current live status and executable authority above
+> are at version **44**. That historical v30 snapshot comprised:
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**

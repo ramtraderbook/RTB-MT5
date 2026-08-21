@@ -93,10 +93,11 @@ themselves. The programmatic `run_autonomous_design_pipeline()` accepts an
 already-typed design and deterministic generation dependencies; it is not an
 LLM or natural-language authoring surface. Only the generic MCP tools named
 `compile`/`backtest`/`optimize` are declaration-only; the specific authoring
-verification tools execute real gated work. The API has exactly five sanctioned
-POST actions: campaign creation, next-start binding, drive-job creation,
-confined approved-bundle export, and audit execution. It exposes no
-PUT/PATCH/DELETE route and never installs a bundle or operates MT5.
+verification tools execute real gated work. The API has five sanctioned mutating
+POST actions: campaign creation, next-start binding, drive-job creation, confined
+approved-bundle export, and audit execution. One additional POST evaluates
+profile compatibility without mutation. It exposes no PUT/PATCH/DELETE route and
+never installs a bundle or operates MT5.
 
 For terminal registration, candidate execution, UI interpretation, resume
 semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md).
@@ -115,7 +116,7 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
   search-cost/Deflated-Sharpe evidence, comparisons, persisted Monte Carlo fan
   charts, guided campaign creation, readiness, durable drive progress,
   next-start binding, and confined approved-bundle export.
-- SQLite schema version 43 with attested, forward-only migrations, immutable
+- SQLite schema version 44 with attested, forward-only migrations, immutable
   Monte Carlo visualization artifacts, and durable exclusive operator jobs.
   Windows payloads start suspended, enter kill-on-close Job Objects before
   execution, inherit only their output handles, and are reconciled without PID
@@ -144,6 +145,10 @@ outcome without inventing proof or repairing it from the UI. The mandatory
 mutation or process spawn as described above.
 
 ## Verification
+
+The commands below are the ordinary verification authority. GitHub Actions keeps
+the same gates as a manually dispatched, reproducible backup; pushes and pull
+requests do not start it automatically.
 
 ```powershell
 uv lock --check
