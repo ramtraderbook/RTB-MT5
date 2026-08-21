@@ -62,18 +62,23 @@ as untrusted; substituting a new key does not re-authorize old records.
 
 ## Operator path
 
-1. Create a campaign in React from the backend-derived schema and confirm the
-   immutable limits, robustness axes, historical OOS window, and canonical
-   tester execution profile. The profile is write-once and must describe the
-   real terminal, symbol contract, costs, sessions, and exact dataset snapshot.
-2. Reopen the MCP client session. The binding written by campaign creation (or
-   **Work on this campaign**) applies only to the next MCP start.
-3. Use the MCP session for authorship: check prior attempts, author, compile,
+1. Prepare the professional campaign and profile declarations described in the
+   [operator guide](docs/GUIA_DE_USO.md), then run Doctor with
+   `--capture-professional ... --json`. Doctor captures the canonical tester
+   execution profile, creates the campaign, binds them, and reports the created
+   `campaign_id`; the profile is write-once and must describe the real terminal,
+   symbol contract, costs, sessions, and exact dataset snapshot.
+2. Open **Campaigns** in React, find that `campaign_id`, review its immutable
+   limits, robustness axes, historical OOS window, and profile, then select
+   **Work on this campaign**. Do not create the campaign again in React.
+3. Reopen the MCP client session. The binding written by **Work on this
+   campaign** applies only to the next MCP start.
+4. Use the MCP session for authorship: check prior attempts, author, compile,
    run static/smoke/semantic verification, then mint one `GENERATED` candidate.
-4. In the candidate dossier, select the research terminal/profile, check
+5. In the candidate dossier, select the research terminal/profile, check
    readiness, close any terminal identified as foreign, and drive the durable
    job. A pre-OOS drive requires explicit confirmation of the one-time look.
-5. If complete professional evidence has been produced and the candidate reaches
+6. If complete professional evidence has been produced and the candidate reaches
    `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it manually
    to a demo terminal, and run on-demand read-only audits from React.
 
