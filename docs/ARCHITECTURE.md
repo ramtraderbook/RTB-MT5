@@ -20,10 +20,9 @@ single-candidate orchestrator driver + in-sample optimization engine +
 compile/smoke front (Phase 9). The driver
 (`rtb.orchestrator.driver.run_candidate_pipeline()`) re-reads a
 candidate's persisted `state` each iteration and drives it through the
-  existing gate chain, so persisted state *is* the resume marker. The current
-  standard driver can reach honest rejection or inconclusive stops, but it is
-  not yet wired to produce every profile-bound professional receipt required by
-  the final approval gate; see "Professional evidence composition gap" below.
+  existing gate chain, so persisted state *is* the resume marker. The standard
+  driver composes every profile-bound professional producer through the final
+  approval gate; see "Professional evidence composition" below.
 
 The **generation front (`IDEA -> GENERATED`)** is now BUILT too — the
 **RTB-Flow** generation front (SDD change `rtb-flow-generation-front`,
@@ -208,20 +207,19 @@ arguments and launch existing composition roots; `rtb.api` still cannot import
 `rtb.tester`, does not run pipeline logic inside a request, and never installs a
 bundle or operates a terminal.
 
-#### Professional evidence composition gap
+#### Professional evidence composition
 
-Migrations 033-035 and their domain services implement canonical tester
-profiles, attested execution receipts, trial/search-cost accounting, causal
-validation, true walk-forward evidence, and profile-bound fail-closed approval.
-Those primitives are authoritative, but the standard
-`rtb.orchestrator.driver.run_candidate_pipeline()` composition does not yet
-write the complete evidence set. New campaigns created by the API always bind a
-canonical profile, so the production UI/driver path cannot truthfully claim
-`APPROVED_FOR_DEMO` until that integration lands or a separate trusted
-composition has persisted all required evidence. Missing evidence produces a
-refusal with no state mutation. This is an orchestration gap, not a relaxation
-of the approval gate. Historical campaigns created before migration 033 retain
-only the explicitly implemented legacy compatibility behavior.
+The standard `rtb.orchestrator.driver.run_candidate_pipeline()` composition
+writes the complete profile-bound evidence set: canonical tester receipts,
+staged trial/search-cost accounting, causal validation, true walk-forward
+evidence, final OOS binding, approval-summary lineage, and package freezing. The
+API and CLI require a valid `RTB_PROFESSIONAL_EVIDENCE_KEY` before professional
+mutation or process spawn. A new profile-bound campaign can therefore reach
+`APPROVED_FOR_DEMO` through the normal production path when every gate passes.
+Missing, malformed, or substituted evidence remains a fail-closed refusal or
+`INCONCLUSIVE` projection with no invented proof. Historical campaigns created
+before migration 033 retain only the explicitly implemented legacy
+compatibility behavior.
 
 There are exactly five backend `__main__.py` composition roots: `rtb.api`,
 `rtb.mcp`, `rtb.orchestrator`, `rtb.reporting`, and `rtb.approved`. The dev
@@ -276,7 +274,7 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **36**; see `docs/ROADMAP.md`
+currently at `user_version` **43**; see `docs/ROADMAP.md`
 for the per-migration ledger), with deterministic deal analytics in
 `rtb.analytics`. It persists research artifacts (strategies, candidates,
 backtests, robustness evidence, approved packages, audit results), never

@@ -110,7 +110,7 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
   search-cost/Deflated-Sharpe evidence, comparisons, persisted Monte Carlo fan
   charts, guided campaign creation, readiness, durable drive progress,
   next-start binding, and confined approved-bundle export.
-- SQLite schema version 36 with attested, forward-only migrations, immutable
+- SQLite schema version 43 with attested, forward-only migrations, immutable
   Monte Carlo visualization artifacts, and durable exclusive operator jobs.
   Windows payloads start suspended, enter kill-on-close Job Objects before
   execution, inherit only their output handles, and are reconciled without PID
@@ -122,22 +122,21 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
 - API reads are projections except `GET /operator-jobs/{job_id}`: its
   reconcile-on-read step may persist `lost` or append an active-job diagnostic
   before returning the current job.
-- Nine gated real-terminal tests, excluded from the default suite; the full
+- Ten gated real-terminal tests, excluded from the default suite; the full
   autonomous path has been exercised against a real research terminal and
   accepts either honest business verdict, not profitability as a prerequisite.
 
-## Current limitation
+## Professional production path
 
-The professional fidelity building blocks are implemented: canonical execution
-profiles, attested tester receipts, trial accounting, causal validation, true
-walk-forward evidence, and a fail-closed approval gate. The standard production
-candidate driver does **not yet compose all of those writers end to end**.
-Consequently, a new profile-bound campaign created through the API can be driven
-to an honest rejection or inconclusive stop, but the normal UI/driver path will
-not reach `APPROVED_FOR_DEMO` unless a separate trusted composition has already
-persisted the complete required evidence. The approval gate refuses without
-mutating state; it does not invent missing proof. Wiring this evidence production
-into the standard driver is the current priority, not a finished capability.
+The standard production candidate driver composes canonical execution profiles,
+attested tester receipts, staged trial accounting, causal validation, true
+walk-forward evidence, final OOS evidence, and the fail-closed approval gate end
+to end. A profile-bound campaign can therefore reach `APPROVED_FOR_DEMO` through
+the normal UI/driver path when every gate passes. Missing, malformed, or
+substituted evidence still produces an honest rejection or `INCONCLUSIVE`
+outcome without inventing proof or repairing it from the UI. The mandatory
+`RTB_PROFESSIONAL_EVIDENCE_KEY` authority is validated before professional
+mutation or process spawn as described above.
 
 ## Verification
 
@@ -157,14 +156,17 @@ npm audit
 Pop-Location
 ```
 
-Release evidence for this revision (2026-08-15): **5,726 backend tests passed,
-9 gated tests deselected; 392 frontend tests passed across 38 files; Ruff,
-scoped Pyright, Oxlint, TypeScript, Vite, and 2 Playwright journeys passed;
-`npm audit` found 0 vulnerabilities.** A separate explicit run against the
-installed Darwinex demo environment passed all **9/9
-`mt5live`/`real_terminal` tests**. A user-shaped TUI/MCP/real-MT5 flow also ran
-through an honest OOS terminal verdict. These are measured revision facts, not a
-substitute for rerunning the commands after a change.
+Release evidence for this revision (2026-08-20): **6,099 backend tests passed,
+10 gated tests deselected; 398 frontend tests passed; Ruff, scoped Pyright,
+Oxlint, TypeScript, Vite, and 3 Playwright journeys passed; one controlled
+professional proof remained explicitly skipped; `npm audit` found 0
+vulnerabilities.** The controlled same-candidate proof reached
+`APPROVED_FOR_DEMO`; the separate Research-01 proof exercised the real owned
+profile/pin boundary and ended in an honest `CANDIDATE_REJECTED` verdict without
+claiming trading edge. See [Professional approval proof](docs/PROFESSIONAL_PROOF.md)
+for the exact production, fixture, and external-boundary distinctions. These are
+measured revision facts, not a substitute for rerunning the commands after a
+change.
 
 ## Repository map
 
