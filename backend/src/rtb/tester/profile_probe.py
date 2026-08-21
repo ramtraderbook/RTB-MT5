@@ -293,9 +293,15 @@ def capture_profile(
         profile = TesterExecutionProfile(**values)
         canonical_values = json.loads(profile.canonical_json())
         provenance = {
-            field: ("declared", actor, "operator-corrected" if field in corrections else "verified")
-            if field in (_DECLARED - {"symbol", "base_symbol"}) or field in corrections
-            else ("observed", terminal.id, "verified")
+            field: (
+                ("observed", terminal.id, "verified")
+                if post_observation_dataset_snapshot is not None
+                and field in {"dataset_snapshot_json", "dataset_sha256"}
+                else ("declared", actor,
+                      "operator-corrected" if field in corrections else "verified")
+                if field in (_DECLARED - {"symbol", "base_symbol"}) or field in corrections
+                else ("observed", terminal.id, "verified")
+            )
             for field in canonical_values
         }
         identity_json = _canonical_v2_identity(canonical_values, provenance, captured_at)

@@ -386,6 +386,7 @@ _V2_DECLARED_FIELDS = frozenset(
         "dataset_snapshot_json dataset_sha256"
     ).split()
 )
+_V2_DATASET_FIELDS = frozenset({"dataset_snapshot_json", "dataset_sha256"})
 _V2_CORRECTABLE_OBSERVED_FIELDS = frozenset(
     (
         "currency leverage terminal_build broker data_server account_mode symbol symbol_suffix "
@@ -413,8 +414,10 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
         raise ValueError("profile_json v2 authority requires MT5 Model 4")
     if not isinstance(payload, dict) or set(payload) != _V2_PROFILE_FIELDS:
         raise ValueError("profile_json v2 must contain the exact canonical profile fields")
-    if any(not isinstance(field, dict) or set(field) != _V2_PROVENANCE_KEYS
-           for field in payload.values()):
+    if any(
+        not isinstance(field, dict) or set(field) != _V2_PROVENANCE_KEYS
+        for field in payload.values()
+    ):
         raise ValueError("profile_json v2 must contain canonical provenance fields")
 
     terminal_id = payload["terminal_id"]["value"]
@@ -439,9 +442,7 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
             )
         )
     except (TypeError, ValueError) as exc:
-        raise ValueError(
-            "profile_json v2 has invalid TesterExecutionProfile values"
-        ) from exc
+        raise ValueError("profile_json v2 has invalid TesterExecutionProfile values") from exc
 
     for name, field in payload.items():
         source_kind = field["source_kind"]
@@ -454,7 +455,9 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
             or not _is_utc_timestamp(field["captured_at"])
         ):
             raise ValueError(f"profile_json v2 field {name!r} has invalid provenance")
-        if name in _V2_DECLARED_FIELDS:
+        if name in _V2_DATASET_FIELDS and source_kind == "observed":
+            valid = source_identity == terminal_id and verification == "verified"
+        elif name in _V2_DECLARED_FIELDS:
             valid = source_kind == "declared" and verification == "verified"
         elif source_kind == "observed":
             valid = source_identity == terminal_id and verification == "verified"
@@ -484,6 +487,19 @@ def _valid_v2_profile_record(record: ExecutionProfileRecord) -> bool:
     except (TypeError, ValueError, json.JSONDecodeError):
         return False
     return True
+
+
+def _has_observed_dataset_provenance(record: ExecutionProfileRecord) -> bool:
+    try:
+        payload = json.loads(record.profile_json)
+        return all(
+            payload[name]["source_kind"] == "observed"
+            and payload[name]["source_identity"] == payload["terminal_id"]["value"]
+            and payload[name]["verification"] == "verified"
+            for name in _V2_DATASET_FIELDS
+        )
+    except (KeyError, TypeError, json.JSONDecodeError):
+        return False
 
 
 @dataclass(frozen=True, slots=True)
