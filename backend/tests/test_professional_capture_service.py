@@ -134,6 +134,8 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
 
     assert callback_seen
     assert result.profile_id == profile_id
+    assert result.campaign_id == 1
+    assert result.public_campaign_id == "20260821-professional-bootstrap"
     assert conn.execute(
         "SELECT profile_id FROM campaign_execution_profiles WHERE campaign_id=?",
         (result.campaign_id,),

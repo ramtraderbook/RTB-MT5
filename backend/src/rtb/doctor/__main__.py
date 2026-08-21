@@ -32,6 +32,7 @@ def main() -> int:
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     profile_id = None
+    professional_capture = None
     if args.capture_professional:
         if not args.capture or not args.terminal_id:
             parser.error("--capture-professional requires --capture and --terminal-id")
@@ -50,6 +51,7 @@ def main() -> int:
                 launcher=OwnedProcessLauncher(),
             )
             profile_id = captured.profile_id
+            professional_capture = captured
         finally:
             conn.close()
     elif args.capture:
@@ -66,6 +68,9 @@ def main() -> int:
             conn.close()
     result = diagnose(registry_path=args.registry, database=args.database, pipeline=args.pipeline)
     result["profile_id"] = profile_id
+    if professional_capture is not None:
+        result["campaign_id"] = professional_capture.public_campaign_id
+        result["campaign_row_id"] = professional_capture.campaign_id
     blockers = cast(list[str], result["blockers"])
     print(
         json.dumps(result, sort_keys=True)

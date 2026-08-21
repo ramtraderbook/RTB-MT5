@@ -16,8 +16,8 @@ allí se escribe, compila, verifica y acuña la estrategia.
 
 1. Cargue `RTB_PROFESSIONAL_EVIDENCE_KEY` desde el gestor de secretos.
 2. Ejecute `.\.venv\Scripts\python.exe scripts\dev.py` y abra `http://localhost:5183`.
-3. Describa la idea y cree la campaña desde **Campaigns -> Create campaign**.
-4. Pulse **Work on this campaign** y abra una sesión nueva; el vínculo cambia al reiniciar MCP.
+3. Declare la idea y ejecute `doctor --capture-professional`; Doctor crea la campaña y muestra su `campaign_id`.
+4. Abra esa campaña en React, pulse **Work on this campaign** y abra una sesión nueva; el vínculo cambia al reiniciar MCP.
 5. Pida un candidato `GENERATED` sin consumir todavía el período OOS.
 6. En **Candidate detail**, seleccione el pipeline, compruebe readiness y resuelva bloqueos.
 7. Pulse **Drive pipeline** y confirme el gasto OOS solo tras revisar la evidencia previa.
@@ -378,7 +378,7 @@ swaps, deslizamiento, sesiones, zona horaria y snapshot exacto del dataset. El
 un perfil incorrecto exige una campaña nueva y una desviación posterior se
 rechaza antes de confiar en el resultado.
 
-### Crear y confirmar desde React
+### Crear con Doctor y seleccionar desde React
 
 Primero cree `declaraciones-perfil.json` con `symbol`, `base_symbol`, `model`,
 `deposit`, `tester_agent`, `commission_per_lot`, `slippage_points`, `sessions`,
@@ -409,6 +409,11 @@ secretos antes de iniciar el comando. La captura manual sin
 `--capture-professional` sigue disponible para diagnóstico, pero sus declaraciones
 de dataset no convierten un perfil en profesional ni en `READY`.
 
+La salida JSON incluye el `profile_id`, el `campaign_id` público que debe buscar
+en React y el `campaign_row_id` interno. Doctor ya creó y vinculó esa campaña:
+no vuelva a crearla desde React ni reutilice el mismo identificador en el
+formulario de creación.
+
 Después ejecute doctor **sin** `--capture` para comprobar el estado final:
 
 ```powershell
@@ -422,16 +427,14 @@ manifiesto v2 observado por la terminal, contrato, período, ventanas exactas y
 cobertura no vacía. Sigue sin demostrar rentabilidad: solo confirma que la
 infraestructura profesional está preparada.
 
-Abra **Campaigns -> Create campaign**. El formulario proviene de
-`GET /campaigns/creation-schema`: React no copia defaults ni reglas del motor.
-Revise el preview final de fechas, límites, ejes y robustez. La interfaz permite
-elegir un perfil inmutable ya almacenado y muestra su procedencia y bloqueos; no
-permite escribir ni capturar perfiles. Confirme el preview; la creación **no la activa**: pulse
-**Work on this campaign** en su detalle y reinicie la sesión MCP/TUI; una sesión
-abierta conserva el vínculo anterior.
+Abra **Campaigns**, busque el `campaign_id` mostrado por Doctor y entre en su
+detalle. Revise las fechas, límites, ejes, robustez y perfil inmutable ya
+almacenados. React no escribe ni captura perfiles. Pulse **Work on this
+campaign** y reinicie la sesión MCP/TUI; una sesión abierta conserva el vínculo
+anterior.
 
 ```text
-Aprobado. Crea la campaña con esa configuración y perfil. No la actives hasta que revise su id.
+Aprobado. Abre en React la campaña <campaign-id> creada por Doctor. No crees otra. Actívala solo cuando revise su id.
 ```
 
 ## 7. Abrir una sesión nueva por campaña
@@ -442,7 +445,7 @@ haya creado otra.
 
 El orden correcto es:
 
-1. crear la campaña y pulsar **Work on this campaign**, o pulsarlo en una campaña anterior;
+1. abrir la campaña que Doctor acaba de crear y pulsar **Work on this campaign**, o pulsarlo en una campaña anterior;
 2. cerrar la sesión actual del cliente LLM;
 3. abrir una sesión nueva desde el directorio del proyecto;
 4. indicar el identificador de la campaña;
@@ -1027,11 +1030,11 @@ Quiero investigar esta estrategia: [descripción]. Revisa intentos anteriores y
 propón una campaña. No ejecutes nada irreversible todavía.
 ```
 
-### Crear la campaña
+### Seleccionar la campaña creada por Doctor
 
 ```text
-Aprobado. Crea la campaña con esa configuración. Después muéstrame su id; yo
-prepararé el vínculo para la próxima sesión por separado.
+Aprobado. Abre en React la campaña <campaign-id> creada por Doctor. No crees
+otra. Pulsa Work on this campaign; después reiniciaré la sesión.
 ```
 
 ### Construir el candidato
@@ -1112,7 +1115,8 @@ El uso normal del programa es:
 
 ```text
 Idea en lenguaje natural
-  -> React: crear y revisar el pin write-once de la campaña
+  -> Doctor: capturar el perfil, crear la campaña y mostrar su campaign_id
+  -> React: abrir esa campaña y revisar su pin write-once
   -> reabrir la sesión MCP con el binding de esa campaña
   -> TUI + MCP: registrar la solicitud y resolver sus checkpoints
   -> MCP: revisar intentos, diseñar, verificar y acuñar el candidato GENERATED

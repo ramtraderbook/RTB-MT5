@@ -1,9 +1,13 @@
 import json
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
+from rtb.doctor import __main__ as doctor_main
+from rtb.doctor.professional_capture import ProfessionalCaptureResult
 from rtb.doctor.service import _has_complete_profile, _has_driver_ready_campaign, diagnose
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.storage import db
@@ -102,6 +106,77 @@ def test_doctor_reports_actionable_blockers_without_creating_database(tmp_path: 
     assert "database does not exist" in result["blockers"]
     assert "pipeline configuration does not exist" in result["blockers"]
     assert not missing_db.exists()
+
+
+def test_professional_capture_json_reports_the_created_campaign(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The CLI must hand the already-created campaign to the React operator."""
+    declarations = tmp_path / "profile.json"
+    declarations.write_text('{"model": 4}', encoding="utf-8")
+    campaign = tmp_path / "campaign.json"
+    campaign.write_text(
+        json.dumps(
+            {
+                "campaign_id": "20260821-doctor-handoff",
+                "spec": {},
+                "limits": {},
+                "train_start_utc": "2020-01-01T00:00:00Z",
+                "train_end_utc": "2021-01-01T00:00:00Z",
+                "validation_start_utc": "2021-01-01T00:00:00Z",
+                "validation_end_utc": "2021-06-01T00:00:00Z",
+                "oos_start_utc": "2021-06-01T00:00:00Z",
+                "oos_end_utc": "2022-01-01T00:00:00Z",
+                "symbol": "EURUSD",
+                "period": "H1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    connection = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(doctor_main.db, "connect", lambda _path: connection)
+    monkeypatch.setattr(
+        doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: object())
+    )
+    monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: object())
+    monkeypatch.setattr(
+        doctor_main,
+        "capture_professional_campaign",
+        lambda *_args, **_kwargs: ProfessionalCaptureResult(
+            profile_id=7,
+            campaign_id=41,
+            public_campaign_id="20260821-doctor-handoff",
+        ),
+    )
+    monkeypatch.setattr(
+        doctor_main,
+        "diagnose",
+        lambda **_kwargs: {"ready": True, "blockers": []},
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rtb.doctor",
+            "--capture",
+            str(declarations),
+            "--capture-professional",
+            str(campaign),
+            "--terminal-id",
+            "research_01",
+            "--json",
+        ],
+    )
+
+    assert doctor_main.main() == 0
+
+    assert json.loads(capsys.readouterr().out) == {
+        "blockers": [],
+        "campaign_id": "20260821-doctor-handoff",
+        "campaign_row_id": 41,
+        "profile_id": 7,
+        "ready": True,
+    }
 
 
 def test_doctor_rejects_partial_or_malformed_profile() -> None:
