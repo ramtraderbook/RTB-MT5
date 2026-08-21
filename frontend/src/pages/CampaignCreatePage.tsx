@@ -1,8 +1,16 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { createCampaign, getExecutionProfiles } from "../api/campaigns";
+import {
+  createCampaign,
+  getExecutionProfileCompatibility,
+  getExecutionProfiles,
+} from "../api/campaigns";
 import type { ApiResult } from "../api/client";
-import type { CampaignResponse, StoredExecutionProfileResponse } from "../api/types";
+import type {
+  CampaignResponse,
+  ExecutionProfileCompatibilityResponse,
+  StoredExecutionProfileResponse,
+} from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { KeyValueTable } from "../components/KeyValueTable";
 import { CampaignGuidedConfig } from "../components/CampaignGuidedConfig";
@@ -75,6 +83,13 @@ export function CampaignCreatePage() {
   );
   const [inspectedProfileId, setInspectedProfileId] = useState("");
   const [profileId, setProfileId] = useState("");
+  const [compatibility, setCompatibility] = useState<
+    Record<number, ExecutionProfileCompatibilityResponse>
+  >({});
+  const [compatibilityError, setCompatibilityError] = useState<string | null>(null);
+  const [compatibilityState, setCompatibilityState] =
+    useState<"idle" | "loading" | "loaded" | "failed">("idle");
+  const compatibilityRequest = useRef(0);
   const [submitting, setSubmitting] = useState(false);
   const [result, setResult] = useState<ApiResult<CampaignResponse> | null>(null);
   const [lastSubmission, setLastSubmission] = useState<{
@@ -93,8 +108,8 @@ export function CampaignCreatePage() {
     (profile) => String(profile.id) === inspectedProfileId,
   );
   const readyProfiles = profiles.filter((profile) => profile.readiness === "READY");
-  const compatibleReadyProfiles = readyProfiles.filter((profile) =>
-    !symbol.trim() || profile.fields.symbol?.value === symbol.trim()
+  const compatibleReadyProfiles = readyProfiles.filter(
+    (profile) => compatibility[profile.id]?.compatible,
   );
   const allProfilesInconclusive = profiles.length > 0 && readyProfiles.length === 0;
 
@@ -113,16 +128,61 @@ export function CampaignCreatePage() {
   }, []);
 
   useEffect(() => {
-    const compatible = profiles.filter((profile) =>
-      profile.readiness === "READY" &&
-      (!symbol.trim() || profile.fields.symbol?.value === symbol.trim())
+    const requestId = ++compatibilityRequest.current;
+    setCompatibility({});
+    setCompatibilityError(null);
+    setCompatibilityState("idle");
+    if (!symbol || !timeframe || !trainStart || !trainEnd || !validationStart ||
+        !validationEnd || !oosStart || !oosEnd || !limits || !robustnessConfig) return;
+    let parsedLimits: unknown;
+    let parsedRobustness: unknown;
+    try {
+      parsedLimits = JSON.parse(limits);
+      parsedRobustness = JSON.parse(robustnessConfig);
+    } catch {
+      return;
+    }
+    if (!parsedLimits || typeof parsedLimits !== "object" || Array.isArray(parsedLimits) ||
+        !parsedRobustness || typeof parsedRobustness !== "object" ||
+        Array.isArray(parsedRobustness)) return;
+    setCompatibilityState("loading");
+    void getExecutionProfileCompatibility({
+      symbol,
+      timeframe,
+      limits: parsedLimits as Record<string, unknown>,
+      train_start_utc: trainStart,
+      train_end_utc: trainEnd,
+      validation_start_utc: validationStart,
+      validation_end_utc: validationEnd,
+      oos_start_utc: oosStart,
+      oos_end_utc: oosEnd,
+      robustness_config: parsedRobustness as Record<string, unknown>,
+    }).then((response) => {
+      if (requestId !== compatibilityRequest.current) return;
+      if (response.kind !== "ok") {
+        const detail = response.kind === "validationError"
+          ? response.fieldErrors.map((item) => item.message).join("; ")
+          : "The backend could not evaluate this draft.";
+        setCompatibilityError(detail);
+        setCompatibilityState("failed");
+        return;
+      }
+      setCompatibility(Object.fromEntries(response.data.map((item) => [item.profile_id, item])));
+      setCompatibilityState("loaded");
+    });
+  }, [symbol, timeframe, trainStart, trainEnd, validationStart, validationEnd,
+    oosStart, oosEnd, limits, robustnessConfig]);
+
+  useEffect(() => {
+    const compatible = profiles.filter(
+      (profile) => profile.readiness === "READY" && compatibility[profile.id]?.compatible,
     );
     if (!compatible.some((profile) => String(profile.id) === profileId)) {
       setProfileId(
         compatible.length > 0 ? String(compatible[0].id) : "",
       );
     }
-  }, [profiles, profileId, symbol]);
+  }, [profiles, profileId, compatibility]);
 
   async function submitCampaign(
     payload: Parameters<typeof createCampaign>[0],
@@ -166,13 +226,6 @@ export function CampaignCreatePage() {
       );
       return;
     }
-    if (selectedProfile?.readiness !== "READY") {
-      setClientValidationError(
-        "Select a READY execution profile compatible with the campaign symbol.",
-      );
-      return;
-    }
-
     // Parsed here rather than sent as raw text because the endpoint takes
     // three JSON OBJECTS, not three strings. The object check on top of
     // the parse is the same class of guard as the audit form's numeric
@@ -197,6 +250,12 @@ export function CampaignCreatePage() {
         return;
       }
       parsedFields[field] = parsed;
+    }
+    if (selectedProfile?.readiness !== "READY" || !compatibility[selectedProfile.id]?.compatible) {
+      setClientValidationError(
+        "Select a READY execution profile compatible with the complete campaign scope.",
+      );
+      return;
     }
 
     const payload = {
@@ -329,10 +388,13 @@ export function CampaignCreatePage() {
             <ul>{profiles.flatMap((profile) => profile.blockers.map((blocker) =>
               <li key={`${profile.id}-${blocker}`}>Profile #{profile.id}: {blocker}</li>))}</ul>
           </div>}
+          {compatibilityError && <p role="alert">Profile compatibility: {compatibilityError}</p>}
+          {compatibilityState === "loading" && <p role="status">Checking profile compatibility...</p>}
           {!allProfilesInconclusive && symbol.trim() && profiles.length > 0 &&
+            compatibilityState === "loaded" &&
             compatibleReadyProfiles.length === 0 && <p role="alert">
-              No READY stored profile matches symbol {symbol.trim()}. Inspect the stored symbol
-              evidence below, then select a compatible profile or run doctor for this symbol.
+              No READY stored profile matches this campaign scope. Inspect the reasons below,
+              then change the draft or run doctor for this exact scope.
             </p>}
           {profiles.length > 0 && <>
             <label>Inspect stored profile
@@ -345,8 +407,11 @@ export function CampaignCreatePage() {
             </label>
             <label>Execution profile
               <select value={profileId} onChange={(event) => setProfileId(event.target.value)}>
-                {compatibleReadyProfiles.length === 0 &&
-                  <option value="">No compatible READY profile</option>}
+                {compatibleReadyProfiles.length === 0 && <option value="">
+                  {compatibilityState === "loaded" ? "No compatible READY profile" :
+                    compatibilityState === "loading" ? "Checking compatibility..." :
+                      "Complete campaign scope to check compatibility"}
+                </option>}
                 {compatibleReadyProfiles.map((profile) => <option key={profile.id} value={profile.id}>
                   #{profile.id} | {String(profile.fields.symbol?.value)} |
                   {profile.profile_sha256.slice(0, 12)}
@@ -357,6 +422,8 @@ export function CampaignCreatePage() {
           {inspectedProfile && <>
             {inspectedProfile.blockers.map((blocker) =>
               <p role="alert" key={blocker}>{blocker}</p>)}
+            {compatibility[inspectedProfile.id]?.blockers.map((blocker) =>
+              <p role="alert" key={`scope-${blocker}`}>{blocker}</p>)}
             <dl>{Object.entries(inspectedProfile.fields).map(([name, provenance]) =>
               <div key={name}><dt>{name}</dt><dd>{provenanceSummary(provenance)}</dd></div>)}</dl>
           </>}

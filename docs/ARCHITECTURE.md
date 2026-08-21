@@ -200,9 +200,9 @@ design and is not an LLM authoring surface. Only the generic MCP tools named
 verification tools execute real gated work. React reads their evidence but does
 not reimplement them.
 
-The API has exactly five sanctioned POST actions: campaign creation,
+The API has five sanctioned mutating POST actions: campaign creation,
 next-start binding, drive-job creation, confined bundle export, and audit
-execution. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
+execution, plus one read-only profile-compatibility POST. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
 arguments and launch existing composition roots; `rtb.api` still cannot import
 `rtb.tester`, does not run pipeline logic inside a request, and never installs a
 bundle or operates a terminal.

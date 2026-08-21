@@ -51,12 +51,14 @@ from rtb.api.errors import not_found_from_key_error
 from rtb.api.models import (
     CampaignComparisonResponse,
     CampaignCreateRequest,
+    CampaignProfileCompatibilityRequest,
     CampaignResponse,
     CandidateDetailResponse,
     CandidateDossierResponse,
     CandidateResponse,
     ComparisonRow,
     DesignDossierResponse,
+    ExecutionProfileCompatibilityResponse,
     MetricProjection,
     MonteCarloResultResponse,
     MonteCarloVisualizationResponse,
@@ -88,6 +90,7 @@ from rtb.storage.campaigns import (
     CandidateBacktestRepository,
     CandidateRepository,
     ExecutionProfileRepository,
+    ExecutionProfileSelectionError,
     MonteCarloResultRepository,
     MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
@@ -219,7 +222,7 @@ def create_campaign(
             ),
             execution_profile_windows=profile_windows,
         )
-    except (KeyError, ValueError) as exc:
+    except ExecutionProfileSelectionError as exc:
         raise HTTPException(
             status_code=422,
             detail="execution_profile_id must name a stored READY profile",
@@ -301,6 +304,46 @@ def list_execution_profiles(
         StoredExecutionProfileResponse.from_projection(item)
         for item in ExecutionProfileRepository(conn).list_stored()
     ]
+
+
+@router.post(
+    "/execution-profiles/compatibility",
+    response_model=list[ExecutionProfileCompatibilityResponse],
+)
+def execution_profile_compatibility(
+    request: CampaignProfileCompatibilityRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> list[ExecutionProfileCompatibilityResponse]:
+    validate_campaign_declaration(**request.model_dump(exclude={
+        "symbol", "timeframe", "robustness_config",
+    }))
+    scope = Campaign(
+        0, "draft", "{}", "{}", request.train_start_utc, request.train_end_utc,
+        request.validation_start_utc, request.validation_end_utc,
+        request.oos_start_utc, request.oos_end_utc, "ACTIVE", "",
+    )
+    windows = required_evaluation_windows_for_configs(
+        scope,
+        walk_forward=request.robustness_config.walk_forward.to_config(),
+        true_walk_forward=request.robustness_config.true_walk_forward.to_config(),
+    )
+    profiles = ExecutionProfileRepository(conn)
+    result = []
+    for projection in profiles.list_stored():
+        try:
+            profiles.get_selectable(
+                projection.record.id,
+                symbol=request.symbol,
+                period=request.timeframe,
+                windows=windows,
+            )
+            blockers: tuple[str, ...] = ()
+        except ExecutionProfileSelectionError as exc:
+            blockers = (str(exc),)
+        result.append(ExecutionProfileCompatibilityResponse(
+            profile_id=projection.record.id, compatible=not blockers, blockers=blockers,
+        ))
+    return result
 
 
 @router.get("/execution-profiles/{profile_id}", response_model=StoredExecutionProfileResponse)

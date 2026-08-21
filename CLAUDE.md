@@ -117,9 +117,10 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    phantom EMPTY database. Read that docstring before relying on the claim.
 ./.venv/Scripts/python.exe -m rtb.api --db research.db --init-db
 
-# 1. Web API (Phase 8a) -- the React operator surface. Exactly five POST
+# 1. Web API (Phase 8a) -- the React operator surface. Five mutating POST
 #    actions are sanctioned: campaign creation, next-start binding, durable
 #    drive creation, confined approved-bundle export, and audit execution.
+#    One additional POST evaluates contextual profile compatibility read-only.
 #    GETs are projections except GET /operator-jobs/{job_id}, whose documented
 #    reconcile-on-read may persist `lost` or append an active-job diagnostic
 #    before returning the projection. PUT/PATCH/DELETE are forbidden. It also

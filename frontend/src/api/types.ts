@@ -451,6 +451,17 @@ export interface StoredExecutionProfileResponse {
   blockers: string[]; fields: Record<string, Record<string, unknown>>;
 }
 
+export type CampaignProfileCompatibilityRequest = Omit<
+  CampaignCreateRequest,
+  "campaign_id" | "spec" | "execution_profile_id"
+>;
+
+export interface ExecutionProfileCompatibilityResponse {
+  profile_id: number;
+  compatible: boolean;
+  blockers: string[];
+}
+
 export interface CampaignCreationField {
   path: string;
   kind: "string" | "integer" | "number" | "boolean" | "collection";

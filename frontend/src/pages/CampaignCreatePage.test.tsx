@@ -1,7 +1,7 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CampaignCreatePage } from "./CampaignCreatePage";
 import { mockFetchByPath } from "../test/mockFetch";
 import { campaignResponse } from "../test/fixtures";
@@ -20,13 +20,17 @@ function mockCampaignFetch(status: number, body: unknown): void {
           verification: "verified" },
       },
     }] },
+    "/execution-profiles/compatibility": { status: 200, body: [{
+      profile_id: 7, compatible: true, blockers: [],
+    }] },
     "/campaigns": { status, body },
   });
 }
 
 function campaignPostCalls(): unknown[][] {
   return (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
-    .filter((call) => (call[1] as RequestInit | undefined)?.method === "POST");
+    .filter((call) => (call[1] as RequestInit | undefined)?.method === "POST" &&
+      String(call[0]).endsWith("/campaigns"));
 }
 
 function renderPage() {
@@ -87,7 +91,7 @@ function todayPrefix(): string {
   return `${now.getFullYear()}${month}${day}-`;
 }
 
-async function fillForm(user: ReturnType<typeof userEvent.setup>) {
+async function fillForm(user: ReturnType<typeof userEvent.setup>, waitForProfile = true) {
   // TYPED ONTO THE PREFILL, not into an empty box: the field opens
   // carrying today's `YYYYMMDD-` so the operator supplies only the name
   // part. Asserting the SUBMITTED id below therefore asserts the prefix
@@ -103,7 +107,9 @@ async function fillForm(user: ReturnType<typeof userEvent.setup>) {
   await user.type(screen.getByLabelText("OOS end (UTC)"), "2026-04-01");
   await pasteInto(user, "Limits (JSON)", LIMITS_JSON);
   await pasteInto(user, "Robustness config (JSON)", ROBUSTNESS_JSON);
-  await screen.findByRole("option", { name: /#7 \| READY/ });
+  if (waitForProfile) {
+    await waitFor(() => expect(screen.getByLabelText("Execution profile")).toHaveValue("7"));
+  }
   await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
 }
 
@@ -114,10 +120,10 @@ function submittedBody(): Record<string, unknown> {
 }
 
 describe("CampaignCreatePage", () => {
-  it("selects stored profile provenance and never offers raw profile JSON", async () => {
+  it("shows stored profile provenance without selecting before scope is complete", async () => {
     mockCampaignFetch(201, campaignResponse());
     renderPage();
-    expect(await screen.findByLabelText("Execution profile")).toHaveValue("7");
+    expect(await screen.findByLabelText("Execution profile")).toHaveValue("");
     expect(screen.getByText("deposit")).toBeInTheDocument();
     expect(screen.getByText(/10000 \| declared \| verified \| operator/)).toBeInTheDocument();
     expect(screen.queryByLabelText("Execution profile (JSON)")).not.toBeInTheDocument();
@@ -141,8 +147,7 @@ describe("CampaignCreatePage", () => {
     expect(screen.getByLabelText("Inspect stored profile")).toHaveValue("9");
     expect(screen.getAllByText(/Profile is legacy/).length).toBeGreaterThan(0);
     expect(screen.getByLabelText("Execution profile")).toHaveValue("");
-    expect(screen.getByRole("option", { name: "No compatible READY profile" }))
-      .toBeInTheDocument();
+    expect(screen.getByRole("option", { name: "Complete campaign scope to check compatibility" })).toBeInTheDocument();
     expect(screen.getByText(/EURUSD \| observed \| unverified \| research_01/))
       .toBeInTheDocument();
   });
@@ -160,20 +165,60 @@ describe("CampaignCreatePage", () => {
     expect(alert).toHaveTextContent("run doctor");
   });
 
-  it("explains when no READY profile matches the campaign symbol", async () => {
-    mockCampaignFetch(201, campaignResponse());
+  it("shows backend-owned incompatibility reasons and offers no invalid profile", async () => {
+    mockFetchByPath({
+      "/campaigns/creation-schema": { status: 200, body: { schema_version: 1, fields: [] } },
+      "/execution-profiles": { status: 200, body: [{
+        id: 7, schema_version: 2, model: 4, profile_sha256: "a".repeat(64),
+        recorded_at_utc: "2026-08-16T00:00:00Z", readiness: "READY", blockers: [],
+        fields: { symbol: { value: "EURUSD" } },
+      }] },
+      "/execution-profiles/compatibility": { status: 200, body: [{
+        profile_id: 7, compatible: false,
+        blockers: ["evaluation dataset period differs from required campaign scope"],
+      }] },
+    });
     const user = userEvent.setup();
     renderPage();
-    await screen.findByLabelText("Execution profile");
-    await user.type(screen.getByLabelText("Symbol"), "XAUUSD");
+    await fillForm(user, false);
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "No READY stored profile matches symbol XAUUSD",
-    );
+    expect(screen.getAllByRole("alert").some((item) =>
+      item.textContent?.includes("No READY stored profile matches this campaign scope"))).toBe(true);
+    expect(screen.getAllByRole("alert").some((item) =>
+      item.textContent?.includes("period differs"))).toBe(true);
     expect(screen.getByLabelText("Execution profile")).toHaveValue("");
     expect(screen.getByLabelText("Inspect stored profile")).toHaveValue("7");
-    expect(screen.getByText(/EURUSD \| observed \| verified \| research_01/))
-      .toBeInTheDocument();
+  });
+
+  it("ignores a stale compatibility response after the scope changes", async () => {
+    const pending: Array<(response: Response) => void> = [];
+    const response = (body: unknown) => new Response(JSON.stringify(body));
+    const profiles = [7, 8].map((id) => ({
+      id, schema_version: 2, model: 4, profile_sha256: String(id).repeat(64),
+      recorded_at_utc: "2026-08-16T00:00:00Z", readiness: "READY", blockers: [],
+      fields: { symbol: { value: "EURUSD" } },
+    }));
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/campaigns/creation-schema"))
+        return Promise.resolve(response({ schema_version: 1, fields: [] }));
+      if (url.endsWith("/execution-profiles")) return Promise.resolve(response(profiles));
+      return new Promise<Response>((resolve) => pending.push(resolve));
+    }));
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user, false);
+    await waitFor(() => expect(pending.length).toBeGreaterThan(0));
+    expect(screen.getByRole("status")).toHaveTextContent("Checking profile compatibility");
+    expect(screen.queryByRole("option", { name: "No compatible READY profile" })).toBeNull();
+    const prior = pending.length;
+    await user.type(screen.getByLabelText("Timeframe"), "x");
+    await waitFor(() => expect(pending).toHaveLength(prior + 1));
+    pending[prior](response([{ profile_id: 8, compatible: true, blockers: [] }]));
+    await waitFor(() => expect(screen.getByLabelText("Execution profile")).toHaveValue("8"));
+    pending.slice(0, prior).forEach((resolve) =>
+      resolve(response([{ profile_id: 7, compatible: true, blockers: [] }])));
+    await waitFor(() => expect(screen.getByLabelText("Execution profile")).toHaveValue("8"));
   });
 
   it("submits the parsed request body to the creation endpoint", async () => {
