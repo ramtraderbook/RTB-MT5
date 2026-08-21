@@ -23,7 +23,7 @@ file is updated as each phase's PRs land.
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 | Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Done** (standard driver and controlled vertical proof integrated) |
 
-### Current migration authority (schema 43)
+### Current migration authority (schema 44)
 
 `backend/src/rtb/storage/schema.py::MIGRATIONS` is the executable, append-only
 authority. This ROADMAP is only a human summary; do not derive or apply database
@@ -44,6 +44,7 @@ changes from this table.
 | 041 | Generation attempt, seed, and compiled-code authority. |
 | 042 | Final-OOS owner, recovery, and binding authority. |
 | 043 | Staged-optimization plan, dispatch, outcome, and promotion authority. |
+| 044 | Immutable campaign true walk-forward configuration. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -116,10 +117,15 @@ external API key, or application LLM composition. A profile-bound drive does
 require the local evidence authority documented below. `AUTOMATIC` means the
 external agent continues
 until a durable stop; `STAGED` means it pauses after a committed checkpoint.
-Migrations through 043 bring the current database schema to version 43 while
+Migrations through 044 bring the current database schema to version 44 while
 preserving prior request and evidence rows.
 
 ## Professional evidence composition — complete
+
+The sanctioned Doctor bootstrap now derives exact campaign windows, captures real
+MT5 ticks through the owned terminal boundary, builds the canonical v2 manifest, and
+atomically binds the accepted profile to the campaign. Manual dataset declarations
+remain non-professional and cannot make Doctor report `READY`.
 
 Canonical tester profiles, attested run receipts, trial/search-cost accounting,
 causal checks, true walk-forward evidence, and fail-closed professional approval

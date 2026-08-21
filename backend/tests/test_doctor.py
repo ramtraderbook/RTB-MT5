@@ -2,9 +2,17 @@ import json
 from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
-from rtb.doctor.service import _has_complete_profile, diagnose
+from rtb.doctor.service import _has_complete_profile, _has_driver_ready_campaign, diagnose
+from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.storage import db
+from tests.test_api_campaign_create import (
+    _ROBUSTNESS_CONFIG,
+    _body,
+)
+
+pytest_plugins = ("tests.test_api_campaign_create",)
 
 _VALID_PIPELINE_CONFIG = {
     "walk_forward": {},
@@ -13,6 +21,76 @@ _VALID_PIPELINE_CONFIG = {
     "optimization": {"axes": [{"name": "period", "step": 1.0}]},
     "smoke": {"window_days": 5},
 }
+
+
+def _professional_configs():
+    return load_pipeline_configs(
+        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 5}}
+    )
+
+
+def _create_bound_campaign(client: TestClient) -> None:
+    response = client.post(
+        "/campaigns",
+        json=_body(campaign_id="20260821-doctor", symbol="EURUSD", timeframe="H1"),
+    )
+    assert response.status_code == 201
+
+
+def test_doctor_refuses_global_ready_profile_without_campaign_binding(db_path: Path) -> None:
+    with db.connect(db_path) as conn:
+        assert not _has_driver_ready_campaign(
+            conn, terminal_ids={"research_01"}, configs=_professional_configs()
+        )
+
+
+@pytest.mark.parametrize(
+    ("terminal_ids", "spec_patch"),
+    (
+        ({"research_02"}, {}),
+        ({"research_01"}, {"symbol": "XAUUSD"}),
+        ({"research_01"}, {"timeframe": "H4"}),
+    ),
+    ids=("terminal", "symbol", "period"),
+)
+def test_doctor_refuses_campaign_scope_the_driver_would_reject(
+    client: TestClient,
+    db_path: Path,
+    terminal_ids: set[str],
+    spec_patch: dict[str, str],
+) -> None:
+    _create_bound_campaign(client)
+    with db.connect(db_path) as conn:
+        if spec_patch:
+            spec = json.loads(conn.execute("SELECT spec_json FROM campaigns").fetchone()[0])
+            conn.execute(
+                "UPDATE campaigns SET spec_json=?",
+                (json.dumps({**spec, **spec_patch}, sort_keys=True),),
+            )
+        assert not _has_driver_ready_campaign(
+            conn, terminal_ids=terminal_ids, configs=_professional_configs()
+        )
+
+
+def test_doctor_accepts_campaign_bound_profile_with_exact_driver_scope(
+    client: TestClient, db_path: Path
+) -> None:
+    _create_bound_campaign(client)
+    with db.connect(db_path) as conn:
+        assert _has_driver_ready_campaign(
+            conn, terminal_ids={"research_01"}, configs=_professional_configs()
+        )
+
+
+def test_doctor_refuses_campaign_with_different_required_windows(
+    client: TestClient, db_path: Path
+) -> None:
+    _create_bound_campaign(client)
+    with db.connect(db_path) as conn:
+        conn.execute("UPDATE campaigns SET oos_end_utc='2022-02-01T00:00:00Z'")
+        assert not _has_driver_ready_campaign(
+            conn, terminal_ids={"research_01"}, configs=_professional_configs()
+        )
 
 
 def test_doctor_reports_actionable_blockers_without_creating_database(tmp_path: Path) -> None:
