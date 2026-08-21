@@ -244,6 +244,7 @@ class TestMigration021Additivity:
             "strategy_designs",
             "schema_migrations",
             "campaign_tick_datasets",
+            "campaign_true_walk_forward_configs",
             # Migration 025 added `candidate_backtests`: the in-sample
             # backtest of a candidate was UNATTRIBUTABLE, so this set
             # grows by one. An exact-set assertion is the right shape

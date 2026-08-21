@@ -118,6 +118,7 @@ from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
 )
+from rtb.campaign_scope import required_evaluation_windows
 from rtb.causality import CausalityPreconditionError, require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.optimization.errors import AllPointsUnprofitableError
@@ -157,6 +158,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     CampaignTickDatasetRepository,
+    CampaignTrueWalkForwardConfigRepository,
     Candidate,
     CandidateBacktestRepository,
     CandidateCausalAuthorityRepository,
@@ -181,11 +183,11 @@ from rtb.storage.repositories import BacktestRepository, DealRepository, Strateg
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.professional_profile import require_professional_profile
 from rtb.tester.receipt import TesterExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.tickdata import (
     canonical_tick_dataset_json,
-    parse_evaluation_dataset_manifest,
     snapshot_tick_dataset,
     tick_dataset_sha256,
 )
@@ -195,51 +197,12 @@ from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.professional import (
     TrueWalkForwardEvidenceRepository,
     TrueWalkForwardResult,
-    build_forward_windows,
     require_authenticated_true_walk_forward_result,
 )
 from rtb.walkforward.runner import run_walk_forward
 
 __all__ = ["run_candidate_pipeline", "verify_robustness_config_usable"]
 
-
-def required_evaluation_windows(
-    campaign: Campaign, configs: PipelineConfigs
-) -> tuple[tuple[str, str], ...]:
-    """Return the exact immutable window union for a professional campaign."""
-    if configs.true_walk_forward is None:
-        raise InputBindingError("profile-bound campaign requires true walk-forward config")
-    planned = {
-        (campaign.train_start_utc, campaign.train_end_utc),
-        (
-            campaign.train_start_utc,
-            (
-                date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1)
-            ).isoformat()
-            + "T00:00:00Z",
-        ),
-        (campaign.train_start_utc, campaign.validation_end_utc),
-        (campaign.oos_start_utc, campaign.oos_end_utc),
-    }
-    for window in generate_fold_windows(
-        campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
-    ):
-        planned.add(
-            (f"{window.from_date}T00:00:00Z", f"{window.to_date}T00:00:00Z")
-        )
-    for window in build_forward_windows(
-        campaign.train_start_utc, campaign.oos_start_utc, configs.true_walk_forward
-    ):
-        planned.update(
-            {
-                (f"{window.train_from}T00:00:00Z", f"{window.train_to}T00:00:00Z"),
-                (
-                    f"{window.validation_from}T00:00:00Z",
-                    f"{window.validation_to}T00:00:00Z",
-                ),
-            }
-        )
-    return tuple(sorted(planned))
 
 _ENTRY_STATES: frozenset[CandidateState] = frozenset(
     {
@@ -1485,9 +1448,12 @@ def _step_backtested(
     # unreported run pay nothing: `run_optimization` skips the callback
     # entirely rather than calling a collector whose result is discarded.
     on_point_report = point_summaries.observe if point_summaries is not None else None
-    profile_bound = conn.execute(
+    profile_bound = (
+        conn.execute(
         "SELECT 1 FROM campaign_execution_profiles WHERE campaign_id=?", (campaign.id,)
-    ).fetchone() is not None
+        ).fetchone()
+        is not None
+    )
     trial_receipts = ()
     try:
         if profile_bound:
@@ -1496,8 +1462,13 @@ def _step_backtested(
                     "profile-bound optimization producer is unavailable"
                 )
             produced = deps.optimization_fn(
-                conn=conn, approved=approved, campaign=campaign, candidate=candidate,
-                artifacts=artifacts, parameters=params, config=configs.optimization,
+                conn=conn,
+                approved=approved,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                parameters=params,
+                config=configs.optimization,
                 now_fn=now_fn,
             )
             if not isinstance(produced, StagedOptimizationResult):
@@ -1557,8 +1528,12 @@ def _step_backtested(
         return
     if isinstance(result, StagedOptimizationResult):
         evaluate_staged_optimization_gate(
-            conn, campaign=campaign, candidate=candidate, result=result,
-            usage=usage, now_utc=now_fn(),
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=result,
+            usage=usage,
+            now_utc=now_fn(),
         )
         return
     _emit_optimization_grid(
@@ -1887,10 +1862,14 @@ def _require_profiled_final_oos_binding(
         "report_sha256": receipt.report_sha256,
         "run_hash": expected_run_hash,
     }
-    if bound != expected or stored.run_hash != expected_run_hash or (
+    if (
+        bound != expected
+        or stored.run_hash != expected_run_hash
+        or (
         oos.candidate_id != candidate.id
         or oos.backtest_id != stage_id
         or oos.metrics_json != _metrics_json(report.metrics)
+        )
     ):
         raise ValueError("profile-bound OOS persisted evidence differs from attempt binding")
 
@@ -1913,9 +1892,7 @@ def _persist_profiled_final_oos_projection(
     binding projection, allowing replay to reconstruct it without another spawn.
     """
     limits_checked_at = now_fn()
-    enforce_campaign_limits(
-        conn, campaign=campaign, usage=usage, now_utc=limits_checked_at
-    )
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=limits_checked_at)
     with transaction(conn):
         recorded_at_utc = now_fn()
         ingest = ingest_report(
@@ -1957,9 +1934,7 @@ def _persist_profiled_final_oos_projection(
             attempt_id=attempt.attempt_id,
             receipt_sha256=authenticated.receipt_sha256 or "",
             report_sha256=receipt.report_sha256,
-            outcome_sha256=hashlib.sha256(
-                (authenticated.outcome_json or "").encode()
-            ).hexdigest(),
+            outcome_sha256=hashlib.sha256((authenticated.outcome_json or "").encode()).hexdigest(),
             backtest_id=ingest.backtest_id,
             run_hash=stored.run_hash,
             oos_result_id=oos_result.id,
@@ -2594,9 +2569,7 @@ def _persist_professional_approval_evidence(
     final_attempt = FinalOosRepository(conn).active_attempt(
         campaign_id=campaign.id, candidate_id=candidate.id
     )
-    attempt_rows.append(
-        (final_attempt.attempt_id, final_attempt.stage, final_attempt.ordinal)
-    )
+    attempt_rows.append((final_attempt.attempt_id, final_attempt.stage, final_attempt.ordinal))
     if not attempt_rows:
         raise ValueError("professional approval attempts are absent")
     authenticated_attempts = []
@@ -2911,25 +2884,27 @@ def run_candidate_pipeline(
         (campaign.id,),
     ).fetchone()
     if profile_row is not None:
-        runtime_profile = ExecutionProfileRepository(conn).runtime_projection(
-            int(profile_row[0])
-        ).runtime_profile
-        runtime_profile.require_professional_decisive()
-        manifest = parse_evaluation_dataset_manifest(
-            runtime_profile.dataset_snapshot_json, decisive=True
+        if configs.true_walk_forward is None:
+            raise InputBindingError("profile-bound campaign requires true walk-forward config")
+        CampaignTrueWalkForwardConfigRepository(conn).put_once(
+            campaign.id,
+            config_json=configs.true_walk_forward.canonical_json(),
+            recorded_at_utc=now_fn(),
         )
-
-        # A legacy caller may still reach the driver without the newly-required
-        # true-WFO config.  Preserve that route long enough for the dispatch
-        # loop to return its established fail-closed INCONCLUSIVE outcome; do
-        # not turn a compatibility omission into an uncaught preflight error.
-        # Once true-WFO is configured, the exact evaluation scope remains a
-        # mandatory immutable binding before any external dispatch.
-        if configs.true_walk_forward is not None:
-            planned = set(required_evaluation_windows(campaign, configs))
-            actual = {(item.start_utc, item.end_utc) for item in manifest.windows}
-            if actual != planned:
-                raise InputBindingError("professional dataset manifest scope differs from campaign")
+        runtime_profile = (
+            ExecutionProfileRepository(conn).runtime_projection(int(profile_row[0])).runtime_profile
+        )
+        planned = set(required_evaluation_windows(campaign, configs))
+        try:
+            manifest = require_professional_profile(
+                runtime_profile,
+                terminal_id=approved.terminal_id,
+                symbol=binding.symbol,
+                period=binding.timeframe,
+                windows=planned,
+            )
+        except ValueError as exc:
+            raise InputBindingError(str(exc)) from exc
         snapshot_json = runtime_profile.dataset_snapshot_json
         snapshot_symbol = manifest.symbol
     else:

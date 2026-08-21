@@ -195,6 +195,7 @@ class TestMigration018Additivity:
             # change `campaign-tick-data-pinning` (migration 020): same
             # reasoning as the migration-019 note above.
             "campaign_tick_datasets",
+            "campaign_true_walk_forward_configs",
             # Migration 025 added `candidate_backtests`: the in-sample
             # backtest of a candidate was UNATTRIBUTABLE, so this set
             # grows by one. An exact-set assertion is the right shape

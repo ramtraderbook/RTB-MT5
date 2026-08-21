@@ -18,7 +18,13 @@ from rtb.storage.campaigns import (
     server_time_to_utc,
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.profile_probe import CaptureBlocked, _symbol_suffix, capture_profile
+from rtb.tester.tickdata import (
+    DatasetWindow,
+    EvaluationDatasetManifestV2,
+    canonical_evaluation_manifest_json,
+)
 
 
 def _payload() -> tuple[dict[str, object], dict[str, object]]:
@@ -68,11 +74,28 @@ class Launcher:
         return self.owned
     def owner_exists(self, _): return False
 def _observer(*_): return _payload()[0]
+def _observed_manifest() -> str:
+    observed, _ = _payload()
+    return canonical_evaluation_manifest_json(EvaluationDatasetManifestV2(
+        2, "research_01", 5370, 4, "eurusd",
+        symbol_contract_sha256(
+            name="EURUSD", digits=observed["symbol_digits"], point=observed["point"],
+            trade_contract_size=observed["contract_size"], volume_min=observed["volume_min"],
+            volume_max=observed["volume_max"], volume_step=observed["volume_step"],
+            trade_stops_level=observed["stops_level_points"],
+            trade_freeze_level=observed["freeze_level_points"],
+        ),
+        "H1",
+        (DatasetWindow("2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z", 1, "a" * 64),),
+    ))
+
+
 def _terminal() -> TerminalConfig:
     return TerminalConfig(id="research_01", path="C:/MT5/Research-01/terminal64.exe",
                           mode=Mode.RESEARCH, installed=True)
 def _capture(conn: sqlite3.Connection, launcher: Launcher, **kwargs):
     _, declarations = _payload()
+    kwargs.setdefault("post_observation_dataset_snapshot", _observed_manifest)
     return capture_profile(conn, _terminal(), declarations, launcher=launcher,
                            inventory=lambda: (), observer=_observer, **kwargs)
 
@@ -104,6 +127,29 @@ def test_profile_can_pin_dataset_after_owned_observation_settles() -> None:
         settled.encode()
     ).hexdigest()
 
+
+
+def test_manual_dataset_declaration_cannot_become_professional_ready() -> None:
+    """Regression: operator-declared JSON is history, not observed tick evidence."""
+    conn = db.connect(":memory:")
+    _, declarations = _payload()
+    capture_profile(conn, _terminal(), declarations, launcher=Launcher(),
+                    inventory=lambda: (), observer=_observer)
+
+    assert not _has_complete_profile(conn)
+    assert ExecutionProfileRepository(conn).list_stored()[0].readiness == "INCONCLUSIVE"
+
+
+def test_product_callback_dataset_is_observed_and_professional_ready() -> None:
+    """Controlled product-owned MT5 seam; no live terminal is used."""
+    conn = db.connect(":memory:")
+    profile_id = _capture(conn, Launcher())
+    rows = dict(conn.execute(
+        "SELECT field_name,source_kind FROM execution_profile_fields WHERE profile_id=?",
+        (profile_id,),
+    ).fetchall())
+    assert rows["dataset_snapshot_json"] == rows["dataset_sha256"] == "observed"
+    assert _has_complete_profile(conn)
 
 def test_causal_authority_is_immutable_exact_and_timezone_safe() -> None:
     conn = db.connect(":memory:")
