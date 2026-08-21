@@ -5,18 +5,30 @@ import json
 import sqlite3
 import sys
 from datetime import UTC, datetime
-from hashlib import sha256
 from pathlib import Path
 
+from rtb.campaign.robustness_config_store import (
+    canonical_config_json,
+    canonical_monte_carlo_json,
+)
+from rtb.campaign_scope import required_evaluation_windows
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
+from rtb.orchestrator.models import PipelineConfigs
 from rtb.process_inventory import list_terminal_processes, same_executable
 from rtb.registry import Mode, load_registry
+from rtb.storage.campaigns import (
+    CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    CampaignTrueWalkForwardConfigRepository,
+    ExecutionProfileRepository,
+)
 from rtb.storage.schema import latest_version
-from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.professional_profile import require_professional_profile
 
 _DECLARED_PROFILE_FIELDS = frozenset(
     (
-        "model deposit tester_agent commission_per_lot slippage_points sessions timezone"
+        "model deposit tester_agent commission_per_lot slippage_points sessions timezone "
+        "dataset_snapshot_json dataset_sha256"
     ).split()
 )
 _CORRECTABLE_OBSERVED_FIELDS = frozenset(
@@ -69,76 +81,77 @@ def _valid_provenance(
 
 
 def _has_complete_profile(conn: sqlite3.Connection) -> bool:
-    for profile_id, schema_version, model, profile_json, profile_sha256 in conn.execute(
-        "SELECT id,schema_version,model,profile_json,profile_sha256 FROM tester_execution_profiles"
-    ):
+    return any(item.readiness == "READY" for item in ExecutionProfileRepository(conn).list_stored())
+
+
+def _has_driver_ready_campaign(
+    conn: sqlite3.Connection, *, terminal_ids: set[str], configs: PipelineConfigs
+) -> bool:
+    """Return whether one stored campaign passes the driver's profile preflight."""
+    if configs.true_walk_forward is None:
+        return False
+    expected_configs = (
+        canonical_config_json(configs.walk_forward),
+        canonical_config_json(configs.sensitivity),
+        canonical_monte_carlo_json(configs.monte_carlo),
+        canonical_config_json(configs.optimization),
+    )
+    profile_repo = ExecutionProfileRepository(conn)
+    robustness_repo = CampaignRobustnessConfigRepository(conn)
+    professional_repo = CampaignTrueWalkForwardConfigRepository(conn)
+    for campaign in CampaignRepository(conn).list_campaigns():
+        projection = profile_repo.project_for_campaign(campaign.id)
+        if projection.profile_id is None or projection.decisive_status != "PROFILE_ELIGIBLE":
+            continue
+        persisted = robustness_repo.get(campaign.id)
+        professional = professional_repo.get(campaign.id)
+        if (
+            persisted is None
+            or professional is None
+            or (
+                persisted.walk_forward_json,
+                persisted.sensitivity_json,
+                persisted.monte_carlo_json,
+                persisted.optimization_json,
+            )
+            != expected_configs
+            or professional.config_json != configs.true_walk_forward.canonical_json()
+        ):
+            continue
         try:
-            raw_json = str(profile_json)
-            if sha256(raw_json.encode("utf-8")).hexdigest() != profile_sha256:
-                continue
-            identity = json.loads(raw_json)
-            if not isinstance(identity, dict):
-                continue
-            if schema_version == 2:
-                identity_fields = identity
-                expected = {
-                    field: provenance["value"]
-                    for field, provenance in identity_fields.items()
-                    if isinstance(provenance, dict) and "value" in provenance
-                }
-                if len(expected) != len(identity_fields):
-                    continue
-                profile = TesterExecutionProfile.from_json(
-                    json.dumps(expected, sort_keys=True, separators=(",", ":"))
-                )
-            else:
-                # Schema-v1 value-only identities remain readable and bindable,
-                # but they carry no provenance-bound authority for readiness.
-                continue
-            if profile.model != model or profile.model != 4:
-                continue
-        except KeyError, TypeError, ValueError:
-            continue
-        rows = conn.execute(
-            "SELECT field_name,value_json,source_kind,source_identity,captured_at_utc,"
-            "verification FROM execution_profile_fields WHERE profile_id=?",
-            (profile_id,),
-        ).fetchall()
-        try:
-            actual = {str(row[0]): json.loads(str(row[1])) for row in rows}
-        except TypeError, ValueError:
-            continue
-        if len(rows) != len(expected) or actual != expected:
-            continue
-        valid = True
-        for field, _value, source_kind, source_identity, captured_at, verification in rows:
-            field = str(field)
-            if not _valid_provenance(
-                field,
-                source_kind=source_kind,
-                source_identity=source_identity,
-                captured_at=captured_at,
-                verification=verification,
-                terminal_id=expected.get("terminal_id"),
+            spec = json.loads(campaign.spec_json)
+            symbol = spec["symbol"]
+            period = spec["timeframe"]
+            if (
+                not isinstance(symbol, str)
+                or not symbol
+                or not isinstance(period, str)
+                or not period
             ):
-                valid = False
-                break
-            if identity_fields is not None and identity_fields.get(field) != {
-                "value": expected[field],
-                "source_kind": source_kind,
-                "source_identity": source_identity,
-                "captured_at": captured_at,
-                "verification": verification,
-            }:
-                valid = False
-                break
-        if valid:
-            return True
+                continue
+            runtime_profile = profile_repo.runtime_projection(projection.profile_id).runtime_profile
+            windows = required_evaluation_windows(campaign, configs)
+            for terminal_id in terminal_ids:
+                try:
+                    require_professional_profile(
+                        runtime_profile,
+                        terminal_id=terminal_id,
+                        symbol=symbol,
+                        period=period,
+                        windows=windows,
+                    )
+                except ValueError:
+                    continue
+                return True
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
     return False
 
 
 def diagnose(*, registry_path: Path, database: Path, pipeline: Path) -> dict[str, object]:
     blockers: list[str] = []
+    research_terminal_ids: set[str] | None = None
+    configs: PipelineConfigs | None = None
     if sys.version_info[:2] != (3, 14):
         blockers.append("locked Python 3.14 environment is not active")
     try:
@@ -147,12 +160,20 @@ def diagnose(*, registry_path: Path, database: Path, pipeline: Path) -> dict[str
         if not research:
             blockers.append("no installed research terminal is registered")
         else:
+            research_terminal_ids = {item.id for item in research}
             running = list_terminal_processes()
             for terminal in research:
                 if any(same_executable(item.executable_path, terminal.path) for item in running):
                     blockers.append(f"{terminal.id} has a foreign running terminal")
     except Exception as error:  # noqa: BLE001 - doctor reports every setup blocker
         blockers.append(f"terminal registry is unusable: {error}")
+    if not pipeline.is_file():
+        blockers.append("pipeline configuration does not exist")
+    else:
+        try:
+            configs = load_pipeline_config_file(pipeline)
+        except Exception as error:  # noqa: BLE001 - doctor reports every setup blocker
+            blockers.append(f"pipeline configuration is unusable: {type(error).__name__}: {error}")
     if not database.is_file():
         blockers.append("database does not exist")
     else:
@@ -162,19 +183,19 @@ def diagnose(*, registry_path: Path, database: Path, pipeline: Path) -> dict[str
                 version = int(conn.execute("PRAGMA user_version").fetchone()[0])
                 if version != latest_version():
                     blockers.append(f"database schema is {version}, expected {latest_version()}")
-                if not _has_complete_profile(conn):
-                    blockers.append("no complete captured execution profile exists")
+                elif (
+                    research_terminal_ids is not None
+                    and configs is not None
+                    and not _has_driver_ready_campaign(
+                        conn, terminal_ids=research_terminal_ids, configs=configs
+                    )
+                ):
+                    blockers.append(
+                        "no campaign is bound to a READY execution profile accepted by the "
+                        "professional driver"
+                    )
         except sqlite3.Error as error:
             blockers.append(f"database is unusable: {error}")
-    if not pipeline.is_file():
-        blockers.append("pipeline configuration does not exist")
-    else:
-        try:
-            load_pipeline_config_file(pipeline)
-        except Exception as error:  # noqa: BLE001 - doctor reports every setup blocker
-            blockers.append(
-                f"pipeline configuration is unusable: {type(error).__name__}: {error}"
-            )
     if importlib.util.find_spec("rtb.mcp") is None:
         blockers.append("research MCP binding is unavailable")
     return {"ready": not blockers, "blockers": blockers, "schema_version": latest_version()}

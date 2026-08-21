@@ -566,6 +566,7 @@ class StoredExecutionProfileProjection:
     readiness: Literal["READY", "INCONCLUSIVE"]
     blockers: tuple[str, ...]
 
+
 @dataclass(frozen=True, slots=True)
 class CampaignExecutionProfileProjection:
     """Truthful compatibility view; absent legacy evidence stays absent."""
@@ -616,10 +617,15 @@ class CandidateCausalAuthority:
     recorded_at_utc: str
 
     def __post_init__(self) -> None:
-        digests = (self.design_sha256, self.code_sha256, self.campaign_profile_sha256,
-                   self.runtime_profile_sha256)
-        if any(len(item) != 64 or any(ch not in "0123456789abcdef" for ch in item)
-               for item in digests):
+        digests = (
+            self.design_sha256,
+            self.code_sha256,
+            self.campaign_profile_sha256,
+            self.runtime_profile_sha256,
+        )
+        if any(
+            len(item) != 64 or any(ch not in "0123456789abcdef" for ch in item) for item in digests
+        ):
             raise ValueError("causal authority digest is malformed")
         try:
             ZoneInfo(self.server_timezone)
@@ -628,22 +634,39 @@ class CandidateCausalAuthority:
         keys = [(indicator, timeframe) for indicator, timeframe, _ in self.manifest]
         if not self.manifest or len(keys) != len(set(keys)):
             raise ValueError("causal authority manifest is empty or contains a duplicate")
-        if any(type(indicator) is not str or not indicator or indicator.strip() != indicator
-               or type(timeframe) is not str or not timeframe or timeframe.strip() != timeframe
-               or type(warmup) is not int or warmup <= 0
-               for indicator, timeframe, warmup in self.manifest):
+        if any(
+            type(indicator) is not str
+            or not indicator
+            or indicator.strip() != indicator
+            or type(timeframe) is not str
+            or not timeframe
+            or timeframe.strip() != timeframe
+            or type(warmup) is not int
+            or warmup <= 0
+            for indicator, timeframe, warmup in self.manifest
+        ):
             raise ValueError("causal authority manifest is malformed")
 
     def canonical_json(self) -> str:
-        return json.dumps({"domain": "rtb.candidate-causal-authority", "schema_version": 1,
-            "campaign_id": self.campaign_id, "candidate_id": self.candidate_id,
-            "candidate_key": self.candidate_key, "design_sha256": self.design_sha256,
+        return json.dumps(
+            {
+                "domain": "rtb.candidate-causal-authority",
+                "schema_version": 1,
+                "campaign_id": self.campaign_id,
+                "candidate_id": self.candidate_id,
+                "candidate_key": self.candidate_key,
+                "design_sha256": self.design_sha256,
             "code_sha256": self.code_sha256,
             "campaign_profile_sha256": self.campaign_profile_sha256,
             "runtime_profile_sha256": self.runtime_profile_sha256,
-            "server_timezone": self.server_timezone, "manifest": self.manifest,
-            "recorded_at_utc": self.recorded_at_utc}, sort_keys=True, separators=(",", ":"),
-            allow_nan=False)
+                "server_timezone": self.server_timezone,
+                "manifest": self.manifest,
+                "recorded_at_utc": self.recorded_at_utc,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
 
     @property
     def authority_sha256(self) -> str:
@@ -2244,15 +2267,12 @@ class CandidateBacktestRepository:
         page does when it cannot draw the in-sample half of its curve.
         """
         row = self._conn.execute(
-            "SELECT backtest_id FROM candidate_backtests "
-            "WHERE candidate_id = ? AND stage = ?",
+            "SELECT backtest_id FROM candidate_backtests WHERE candidate_id = ? AND stage = ?",
             (candidate_id, stage),
         ).fetchone()
         return int(row[0]) if row is not None else None
 
-    def get_evidence(
-        self, candidate_id: int, stage: str
-    ) -> CandidateBacktestEvidence | None:
+    def get_evidence(self, candidate_id: int, stage: str) -> CandidateBacktestEvidence | None:
         row = self._conn.execute(
             "SELECT backtest_id, inputs_json, evaluation_from_utc, evaluation_to_utc "
             "FROM candidate_backtests WHERE candidate_id = ? AND stage = ?",
@@ -2929,13 +2949,22 @@ class CandidateCausalAuthorityRepository:
             raise ValueError("causal authority candidate/campaign identity mismatch")
         self._conn.execute(
             "INSERT INTO candidate_causal_authorities VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-            (value.candidate_id, value.campaign_id, value.candidate_key, value.design_sha256,
-             value.code_sha256, value.campaign_profile_sha256,
-             value.runtime_profile_sha256, value.server_timezone,
-             json.dumps(value.manifest, separators=(",", ":")), value.authority_sha256,
-             value.recorded_at_utc),
+            (
+                value.candidate_id,
+                value.campaign_id,
+                value.candidate_key,
+                value.design_sha256,
+                value.code_sha256,
+                value.campaign_profile_sha256,
+                value.runtime_profile_sha256,
+                value.server_timezone,
+                json.dumps(value.manifest, separators=(",", ":")),
+                value.authority_sha256,
+                value.recorded_at_utc,
+            ),
         )
         return self.require(value.candidate_id)
+
     def get(self, candidate_id: int) -> CandidateCausalAuthority | None:
         row = self._conn.execute(
             f"SELECT {self._COLUMNS} FROM candidate_causal_authorities WHERE candidate_id=?",
@@ -2949,6 +2978,7 @@ class CandidateCausalAuthorityRepository:
         if value.authority_sha256 != digest:
             raise ValueError("stored causal authority digest mismatch")
         return value
+
     def require(self, candidate_id: int) -> CandidateCausalAuthority:
         value = self.get(candidate_id)
         if value is None:

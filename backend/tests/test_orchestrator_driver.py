@@ -100,6 +100,7 @@ from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_re
 from rtb.storage.repositories import DealRepository, Strategy, StrategyRepository
 from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
+from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.profile import TesterExecutionProfile as _TesterExecutionProfile
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
@@ -701,15 +702,56 @@ def _bind_professional_profile(
         else ((campaign.train_start_utc, campaign.train_end_utc),)
     )
     manifest = EvaluationDatasetManifestV2(
-        2, "research-01", 5370, 4, "eurusd", "b" * 64, "M15",
+        2,
+        "research_01",
+        5370,
+        4,
+        "eurusd",
+        symbol_contract_sha256(
+            name="EURUSD",
+            digits=5,
+            point=0.00001,
+            trade_contract_size=100_000.0,
+            volume_min=0.01,
+            volume_max=100.0,
+            volume_step=0.01,
+            trade_stops_level=0,
+            trade_freeze_level=0,
+        ),
+        "M15",
         tuple(DatasetWindow(start, end, 1, "a" * 64) for start, end in windows),
     )
     snapshot = canonical_evaluation_manifest_json(manifest)
     profile = _TesterExecutionProfile(
-        1, 4, 10_000.0, "USD", 100, "research-01", 5370, "local",
-        "Broker", "Demo", "hedging", "EURUSD", "", 5, 0.00001,
-        100_000.0, 0.01, 100.0, 0.01, 0, 0, 10.0, 0.0, 0.0, 0.0,
-        0.0, ("mon-fri:00:00-23:59",), "UTC", snapshot,
+        1,
+        4,
+        10_000.0,
+        "USD",
+        100,
+        "research_01",
+        5370,
+        "local",
+        "Broker",
+        "Demo",
+        "hedging",
+        "EURUSD",
+        "",
+        5,
+        0.00001,
+        100_000.0,
+        0.01,
+        100.0,
+        0.01,
+        0,
+        0,
+        10.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        ("mon-fri:00:00-23:59",),
+        "UTC",
+        snapshot,
         hashlib.sha256(snapshot.encode("utf-8")).hexdigest(),
     )
     canonical = profile.canonical_json()
@@ -822,7 +864,8 @@ def test_profiled_driver_requires_true_wfo_before_causal_or_oos_spawn(
     monkeypatch.setattr("rtb.orchestrator.driver.require_oos_causality_precondition", authenticate)
     monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition", authenticate)
     deps = dataclasses.replace(tester.deps(), causal_producer_fn=produce)
-    _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
+    with pytest.raises(InputBindingError, match="requires true walk-forward"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
 
     assert events == []
     assert tester.calls == []
@@ -913,10 +956,8 @@ def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
         ),
     )
 
-    outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
-
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert "requires configured true walk-forward" in (outcome.failure or "")
+    with pytest.raises(InputBindingError, match="requires true walk-forward"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
     assert tester.calls == []
     assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
 
@@ -970,16 +1011,14 @@ def test_profiled_resume_refuses_legacy_unbound_oos_without_redispatch(
     )
     tester = FakeTester([report])
 
-    outcome = _run(
-        conn,
-        campaign=campaign,
-        candidate=candidate,
-        strategy=strategy,
-        deps=tester.deps(),
-    )
-
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert "authenticated binding" in (outcome.failure or "")
+    with pytest.raises(InputBindingError, match="requires true walk-forward"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=tester.deps(),
+        )
     assert tester.calls == []
 
 
