@@ -32,33 +32,40 @@ belong in any terminal/TUI LLM client that supports MCP.
 
 ## Professional evidence authority
 
-Before starting the API or running `python -m rtb.orchestrator` for a
-profile-bound campaign, inject `RTB_PROFESSIONAL_EVIDENCE_KEY` into that parent
-process. The value must use lowercase hexadecimal (`0-9a-f`) and contain at
-least 256 bits (64 hex characters). Prefer the protected secret manager's cryptographically secure
-generator: create 32 random bytes encoded as 64 lowercase hexadecimal characters and keep
-the value inside that manager. If the manager cannot generate hexadecimal
-secrets, generate the value once with the locked Python environment and save the
-output immediately:
+Personal/local use needs no manual key setup. On the first professional
+operation, RTB creates a random 256-bit HMAC authority and protects it with
+Windows DPAPI for the current Windows user at:
 
-```powershell
-.\.venv\Scripts\python.exe -c "import secrets; print(secrets.token_hex(32))"
+```text
+%LOCALAPPDATA%\RTB-MT5\professional-evidence-authority-v1.json
 ```
 
-Immediately store the output in a protected password/secret manager, keep a
-separately protected backup, and inject it through that manager's process or
-service integration. Do not commit it, write it to `.env`, put it in command
-arguments, or persist it as a Windows User/Machine environment variable; those
-registry-backed scopes are not encrypted secret storage. Restart RTB processes
-after injection so the API can pass the same authority explicitly to an
-orchestrator job. RTB removes it at every MT5/tester child-process boundary.
+The file contains only DPAPI-protected material, never the plaintext key. RTB
+reloads the same authority on later sessions, refuses a corrupt or unreadable
+store, and never silently replaces it. Back up this file together with
+`research.db`; normal recovery requires the same Windows user and machine
+context. Losing it makes locally signed professional evidence unverifiable.
 
-Treat the value as persistent authority, not a routinely rotated password.
-Changing or losing it makes existing professional evidence unverifiable. Until
-evidence records carry key versions and RTB supports a keyring, restore the same
-backed-up key with its database rather than rotating it. A suspected compromise
-requires preserving the old database and key offline and treating prior evidence
-as untrusted; substituting a new key does not re-authorize old records.
+### Advanced: external authority
+
+`RTB_PROFESSIONAL_EVIDENCE_KEY` is optional. Configure it only when you need
+external custody or automation across a deliberately managed authority domain.
+It must contain at least 64 lowercase hexadecimal characters (`0-9a-f`). When
+present, it signs new evidence; RTB also accepts the existing local authority
+when verifying history, so opting in later does not invalidate earlier local
+records.
+
+RTB reads the process environment only and does not load `.env` files. Do not
+commit an external key, place it in command arguments, or persist it as a
+Windows User/Machine environment variable. A password manager such as KeePassXC
+is optional for this advanced mode. RTB removes the external key at every
+MT5/tester child-process boundary.
+
+Current evidence has no key identifier. If an external authority has signed
+records, preserve that original key with the database: losing or replacing it
+does not authorize the old records. A suspected compromise requires
+quarantining the affected database and authority rather than pretending a new
+key repairs historical evidence.
 
 ## Operator path
 
@@ -140,9 +147,9 @@ walk-forward evidence, final OOS evidence, and the fail-closed approval gate end
 to end. A profile-bound campaign can therefore reach `APPROVED_FOR_DEMO` through
 the normal UI/driver path when every gate passes. Missing, malformed, or
 substituted evidence still produces an honest rejection or `INCONCLUSIVE`
-outcome without inventing proof or repairing it from the UI. The mandatory
-`RTB_PROFESSIONAL_EVIDENCE_KEY` authority is validated before professional
-mutation or process spawn as described above.
+outcome without inventing proof or repairing it from the UI. The local or
+optional external evidence authority is validated before professional mutation
+or process spawn as described above.
 
 ## Verification
 

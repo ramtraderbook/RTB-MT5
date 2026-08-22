@@ -29,29 +29,33 @@ profitable strategy is required.
 
 ## Evidence authority lifecycle
 
-`RTB_PROFESSIONAL_EVIDENCE_KEY` is a persistent local signing authority, not an
-external API credential. A profile-bound CLI or API drive validates its canonical
-lowercase hexadecimal (`0-9a-f`) form and minimum 256-bit size before staging files, allocating an
-identity, creating an operator job, reserving an attempt, or spawning a process.
-The API passes a captured environment explicitly to the Python orchestrator job;
-all direct and Job-Object-owned MT5/tester boundaries remove the authority while
-preserving unrelated runtime variables.
+Personal/local execution uses a persistent 256-bit HMAC authority without
+manual setup. The first required professional operation creates it at
+`%LOCALAPPDATA%\RTB-MT5\professional-evidence-authority-v1.json`; Windows DPAPI
+protects the key for the current user. Creation uses exclusive file ownership,
+a complete flushed write, and bounded loser reloads. Existing corrupt,
+unreadable, or undecryptable state fails closed and is never silently
+regenerated. Optional probes do not create the store.
 
-Generate 32 random bytes with the protected secret manager's cryptographically
-secure generator and retain their 64-character lowercase hexadecimal encoding inside the
-vault. Use the locked Python `secrets.token_hex(32)` command documented in the
-operator guide only when the manager cannot generate hexadecimal values, then
-store its output immediately. Keep the primary and backup in protected vaults
-and inject the authority only into the parent RTB process. Repository files,
-`.env`, command arguments, and Windows User/Machine environment scopes are not
-approved secret-at-rest storage. Backup and restore exercises must keep the
-database and its original authority paired.
+`RTB_PROFESSIONAL_EVIDENCE_KEY` remains an opt-in advanced authority. Its
+canonical lowercase hexadecimal form and minimum 256-bit size are validated
+before use. When configured, it is the primary signer. Verification accepts
+both that external authority and an existing local authority, preserving local
+history after later opt-in. The API passes a configured external authority to
+the Python orchestrator job; every direct and Job-Object-owned MT5/tester
+boundary removes it while preserving unrelated runtime variables.
 
-Current evidence has no key identifier. Therefore routine rotation is forbidden:
-replacement makes historical signatures unverifiable. A future rotation design
-must version evidence and retain a verification keyring. Until then, suspected
-compromise requires quarantining the previous database/key pair and treating its
-evidence as untrusted; a replacement key applies only to newly produced evidence.
+The local authority file and `research.db` form one recovery set. DPAPI recovery
+normally requires the same Windows user and machine. KeePassXC or another
+secret manager is optional for externally managed authority mode only.
+Repository files, `.env`, command arguments, and Windows User/Machine
+environment scopes remain inappropriate for an external plaintext key.
+
+Current evidence has no key identifier. Therefore loss or replacement of an
+authority that signed records makes those records unverifiable. A future
+rotation design must version evidence and retain a verification keyring. Until
+then, suspected compromise requires quarantining the affected database and
+authority; a replacement applies only to newly produced evidence.
 
 ## Current proof evidence
 
