@@ -102,7 +102,7 @@ def test_migration_045_upgrades_populated_v44_without_weakening_invariants() -> 
     existing_sensitivity = conn.execute(
         "SELECT * FROM sensitivity_results WHERE candidate_id = ?", (existing_candidate,)
     ).fetchone()
-    assert schema.apply_migrations(conn) == 45
+    assert schema.apply_migrations(conn, target_version=45) == 45
     assert conn.execute(
         "SELECT * FROM oos_results WHERE campaign_id = ?", (existing_campaign,)
     ).fetchone() == existing_oos
@@ -134,6 +134,11 @@ def test_migration_045_upgrades_populated_v44_without_weakening_invariants() -> 
     assert any(row[2:5] == ("candidates", "candidate_id", "id") for row in foreign_keys)
     with pytest.raises(sqlite3.IntegrityError):
         _insert_sensitivity(conn, 999999)
+    conn.rollback()
+    assert schema.apply_migrations(conn) == 46
+    assert conn.execute(
+        "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?", (existing_campaign,)
+    ).fetchone() == (existing_candidate,)
 def test_sensitivity_repository_returns_existing_identical_row_and_rejects_conflict() -> None:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys=ON")

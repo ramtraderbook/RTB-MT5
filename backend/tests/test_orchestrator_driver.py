@@ -20,8 +20,10 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
@@ -52,6 +54,7 @@ from rtb.optimization.models import OptimizationPointResult, build_optimization_
 from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import (
     _in_sample_upper_bound,
+    _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
     required_evaluation_windows,
     run_candidate_pipeline,
@@ -1797,6 +1800,63 @@ def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
     assert fake.calls == []
     reloaded_b = CandidateRepository(conn).get(candidate_b.candidate_id)
     assert reloaded_b.state == CandidateState.OPTIMIZED.value
+
+
+def test_legacy_oos_reservation_allows_only_one_concurrent_dispatch(tmp_path: Path) -> None:
+    database = tmp_path / "oos-reservation.db"
+    seed = db.connect(database)
+    campaign = _make_campaign(seed, campaign_id="camp_oos_reservation")
+    strategy = _register_strategy(seed, strategy_id="strat_oos_reservation", magic=930011)
+    candidates = [
+        _make_candidate(
+            seed,
+            campaign=campaign,
+            candidate_id=f"cand_oos_reservation_{suffix}",
+            strategy=strategy,
+        )
+        for suffix in ("a", "b")
+    ]
+    candidates = [
+        _advance_candidate(
+            seed,
+            campaign=campaign,
+            candidate=item,
+            strategy=strategy,
+            target=CandidateState.OPTIMIZED,
+        )[0]
+        for item in candidates
+    ]
+    seed.close()
+
+    connections = [db.connect(database, check_same_thread=False) for _ in candidates]
+    barrier = Barrier(2)
+
+    def _reach_dispatch(connection: sqlite3.Connection, item: Candidate) -> int | None:
+        barrier.wait()
+        try:
+            _reserve_legacy_oos_dispatch(
+                connection,
+                campaign=campaign,
+                candidate=item,
+                recorded_at_utc="2020-05-01T00:00:00Z",
+            )
+        except OOSWriteOnceViolationError:
+            return None
+        return item.id
+
+    try:
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            reached = list(pool.map(_reach_dispatch, connections, candidates))
+        winners = [candidate_id for candidate_id in reached if candidate_id is not None]
+        assert len(winners) == 1
+        owner = connections[0].execute(
+            "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?",
+            (campaign.id,),
+        ).fetchone()
+        assert owner == (winners[0],)
+    finally:
+        for connection in connections:
+            connection.close()
 
 
 def test_legacy_oos_refresh_uses_persisted_usage_before_dispatch(

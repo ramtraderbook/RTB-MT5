@@ -1423,6 +1423,35 @@ def _refresh_oos_usage(
     return fresh_campaign, fresh_candidate, fresh_usage, checked_at
 
 
+def _reserve_legacy_oos_dispatch(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    recorded_at_utc: str,
+) -> None:
+    """Durably claim a legacy campaign's OOS boundary before MT5 runs."""
+    if conn.in_transaction:
+        raise RuntimeError("durable OOS dispatch reservation requires no active transaction")
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?",
+            (campaign.id,),
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO oos_dispatch_owners "
+                "(campaign_id,candidate_id,recorded_at_utc) VALUES (?,?,?)",
+                (campaign.id, candidate.id, recorded_at_utc),
+            )
+            return
+        if int(row[0]) != candidate.id:
+            raise OOSWriteOnceViolationError(
+                f"campaign {campaign.campaign_id!r} already reserved its locked "
+                "out-of-sample dispatch for a different candidate"
+            )
+
+
 def _step_backtested(
     conn: sqlite3.Connection,
     *,
@@ -2342,7 +2371,7 @@ def _step_optimized(
             candidate_key=candidate.candidate_id,
             expected_code_sha256=artifacts.code_sha256,
         )
-        oos_campaign, oos_candidate, oos_usage, _ = _refresh_oos_usage(
+        oos_campaign, oos_candidate, oos_usage, checked_at = _refresh_oos_usage(
             conn,
             campaign=campaign,
             candidate=candidate,
@@ -2353,6 +2382,14 @@ def _step_optimized(
         # Guard/invariant refusals retain their original type and message; only
         # the outer retry classifier decides retryable and inconclusive errors.
         raise
+
+    if not profile_bound:
+        _reserve_legacy_oos_dispatch(
+            conn,
+            campaign=oos_campaign,
+            candidate=oos_candidate,
+            recorded_at_utc=checked_at,
+        )
 
     persisted_backtest_id = CandidateBacktestRepository(conn).get(
         oos_candidate.id, "out-of-sample"

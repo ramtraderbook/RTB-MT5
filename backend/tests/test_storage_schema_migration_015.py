@@ -232,6 +232,7 @@ class TestMigration015Additivity:
             "candidates",
             "candidate_causal_authorities",
             "oos_results",
+            "oos_dispatch_owners",
             "transition_log",
             "monte_carlo_results",
             "walk_forward_results",
