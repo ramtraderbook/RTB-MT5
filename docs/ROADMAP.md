@@ -134,9 +134,12 @@ staged optimization, causal validation, true walk-forward validation, final OOS,
 approval-summary lineage, and package freezing over one candidate identity. The
 normal UI/driver path can reach `APPROVED_FOR_DEMO` when every gate passes; it
 still rejects or returns `INCONCLUSIVE` when proof is missing, malformed, or
-substituted. Profile-bound execution requires the persistent
-`RTB_PROFESSIONAL_EVIDENCE_KEY`, which the API and CLI validate before
-professional mutation or process spawn.
+substituted. Profile-bound execution requires a persistent HMAC authority, but
+personal/local operation has no key setup: RTB creates and reuses a
+per-Windows-user DPAPI-protected local authority automatically. The API and CLI
+validate that authority before professional mutation or process spawn.
+`RTB_PROFESSIONAL_EVIDENCE_KEY` remains an optional externally managed signer
+for advanced custody or automation.
 
 ## Professional operator flow and ownership
 
