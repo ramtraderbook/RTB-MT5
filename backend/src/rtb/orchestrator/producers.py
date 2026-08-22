@@ -582,9 +582,9 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             from_date=date.fromisoformat(campaign.train_start_utc[:10]),
             to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
         )
-        attempts = ProfessionalAttemptRepository(conn)
         evidence_authority = load_professional_evidence_authority(required=True)
         assert evidence_authority is not None
+        attempts = ProfessionalAttemptRepository(conn, evidence_authority)
         coordinator = ProfessionalEvidenceCoordinator(
             CausalityEvidenceRepository(conn, evidence_authority), evidence_authority
         )
