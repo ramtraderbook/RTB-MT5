@@ -1457,14 +1457,14 @@ class TestTheWholeProductionPath:
     """The joined walk. Stage 2 consumes what stage 1 produced -- same
     database file, same workspace, same candidate id."""
 
-    def test_professional_drive_without_authority_refuses_before_mutation_or_spawn(
+    def test_professional_drive_with_corrupt_local_authority_refuses_before_mutation_or_spawn(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_missing_authority")
+        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_corrupt_authority")
         _bind_professional_profile(rtb_db_path, campaign)
-        design = _design(strategy_id="missing-authority-strategy")
+        design = _design(strategy_id="corrupt-authority-strategy")
         workspace_root = tmp_path / "generation"
-        candidate_id = "20260820-cand-missing-authority"
+        candidate_id = "20260820-cand-corrupt-authority"
         server, connection = _bootstrap_research_server(
             monkeypatch,
             db_path=rtb_db_path,
@@ -1476,7 +1476,7 @@ class TestTheWholeProductionPath:
             mint = _walk_authoring_to_mint(
                 server,
                 design=design,
-                design_id="20260820-design-missing-authority",
+                design_id="20260820-design-corrupt-authority",
                 campaign=campaign,
                 candidate_id=candidate_id,
                 source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
@@ -1494,6 +1494,12 @@ class TestTheWholeProductionPath:
             professional_tmp_path=tmp_path,
         )
         monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        authority_path = (
+            tmp_path / "RTB-MT5" / "professional-evidence-authority-v1.json"
+        )
+        authority_path.parent.mkdir()
+        authority_path.write_text("{}", encoding="utf-8")
         observed_queries = {
             "strategies": "SELECT COUNT(*) FROM strategies",
             "transition_log": "SELECT COUNT(*) FROM transition_log",
@@ -1517,7 +1523,7 @@ class TestTheWholeProductionPath:
         )
 
         assert document["kind"] == "REFUSED"
-        assert "RTB_PROFESSIONAL_EVIDENCE_KEY" in str(document["failure"])
+        assert "corrupt or unreadable" in str(document["failure"])
         assert exit_code == 5
         assert tester.calls == []
         assert professional_calls == []
@@ -1533,7 +1539,8 @@ class TestTheWholeProductionPath:
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         """Controlled non-edge proof of one identity through all nine transitions."""
-        monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+        monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
         campaign = _seed_campaign(rtb_db_path, campaign_id="camp_whole_path")
         _bind_professional_profile(rtb_db_path, campaign)
         design = _design(strategy_id="whole-path-strategy")
@@ -1590,6 +1597,9 @@ class TestTheWholeProductionPath:
 
         assert document["kind"] == "APPROVED", json.dumps(document, sort_keys=True)
         assert exit_code == 0
+        assert (
+            tmp_path / "RTB-MT5" / "professional-evidence-authority-v1.json"
+        ).is_file()
         assert document["final_state"] == CandidateState.APPROVED_FOR_DEMO.value
         assert document["candidate_id"] == candidate_id
         assert document["campaign_id"] == campaign.campaign_id

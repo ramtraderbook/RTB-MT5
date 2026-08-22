@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import base64
 import dataclasses
 import hashlib
 import hmac
 import json
 import os
+import secrets
 import sqlite3
+import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import Protocol
 
 from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
@@ -28,6 +32,9 @@ __all__ = [
 ]
 
 PROFESSIONAL_EVIDENCE_KEY_ENV = "RTB_PROFESSIONAL_EVIDENCE_KEY"
+_LOCAL_AUTHORITY_FILENAME = "professional-evidence-authority-v1.json"
+_LOCAL_AUTHORITY_FORMAT = "rtb-professional-evidence-authority"
+_LOCAL_AUTHORITY_VERSION = 1
 
 
 class ProfessionalEvidenceAuthorityConfigurationError(ValueError):
@@ -71,16 +78,131 @@ class HmacEvidenceAuthority:
         return hmac.compare_digest(self.sign(payload), signature)
 
 
-def load_professional_evidence_authority(
-    *, required: bool = False,
-) -> HmacEvidenceAuthority | None:
-    """Load one canonical hexadecimal HMAC key from the process environment."""
+class _CompositeEvidenceAuthority:
+    """Sign with the primary authority while accepting preserved authorities."""
+
+    def __init__(
+        self, signer: HmacEvidenceAuthority, verifiers: tuple[HmacEvidenceAuthority, ...]
+    ) -> None:
+        self._signer = signer
+        self._verifiers = verifiers
+
+    def sign(self, payload: bytes) -> str:
+        return self._signer.sign(payload)
+
+    def verify(self, payload: bytes, signature: str) -> bool:
+        return any(authority.verify(payload, signature) for authority in self._verifiers)
+
+
+def _local_authority_path() -> Path | None:
+    local_app_data = os.environ.get("LOCALAPPDATA")
+    if not local_app_data:
+        return None
+    return Path(local_app_data) / "RTB-MT5" / _LOCAL_AUTHORITY_FILENAME
+
+
+def _protect_local_authority(key: bytes) -> bytes:
+    try:
+        import win32crypt
+
+        return win32crypt.CryptProtectData(
+            key,
+            "RTB-MT5 professional evidence authority",
+            None,
+            None,
+            None,
+            1,  # CRYPTPROTECT_UI_FORBIDDEN
+        )
+    except Exception as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            "Windows could not protect the local professional evidence authority"
+        ) from exc
+
+
+def _unprotect_local_authority(protected: bytes) -> bytes:
+    try:
+        import win32crypt
+
+        key = win32crypt.CryptUnprotectData(protected, None, None, None, 1)[1]
+    except Exception as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            "the local professional evidence authority cannot be decrypted by this Windows user"
+        ) from exc
+    if len(key) != 32:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            "the local professional evidence authority contains an invalid key"
+        )
+    return key
+
+
+def _load_local_authority(path: Path, *, retry_incomplete: bool = False) -> bytes:
+    attempts = 6 if retry_incomplete else 1
+    last_error: Exception | None = None
+    for attempt in range(attempts):
+        try:
+            document = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(document, dict) or document != {
+                "format": _LOCAL_AUTHORITY_FORMAT,
+                "protected_key": document.get("protected_key"),
+                "version": _LOCAL_AUTHORITY_VERSION,
+            }:
+                raise ValueError("unexpected authority document fields")
+            protected_text = document["protected_key"]
+            if not isinstance(protected_text, str) or not protected_text:
+                raise ValueError("protected authority is absent")
+            protected = base64.b64decode(protected_text, validate=True)
+            return _unprotect_local_authority(protected)
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            last_error = exc
+            if attempt + 1 < attempts:
+                time.sleep(0.01 * (attempt + 1))
+    raise ProfessionalEvidenceAuthorityConfigurationError(
+        f"local professional evidence authority is corrupt or unreadable: {path}"
+    ) from last_error
+
+
+def _create_or_load_local_authority(path: Path) -> bytes:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"local professional evidence authority directory is unavailable: {path.parent}"
+        ) from exc
+
+    key = secrets.token_bytes(32)
+    protected = _protect_local_authority(key)
+    encoded = json.dumps(
+        {
+            "format": _LOCAL_AUTHORITY_FORMAT,
+            "protected_key": base64.b64encode(protected).decode("ascii"),
+            "version": _LOCAL_AUTHORITY_VERSION,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8") + b"\n"
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        return _load_local_authority(path, retry_incomplete=True)
+    except OSError as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"local professional evidence authority cannot be created: {path}"
+        ) from exc
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(encoded)
+            stream.flush()
+            os.fsync(stream.fileno())
+    except OSError as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"local professional evidence authority could not be stored completely: {path}"
+        ) from exc
+    return key
+
+
+def _external_authority() -> HmacEvidenceAuthority | None:
     raw = os.environ.get(PROFESSIONAL_EVIDENCE_KEY_ENV)
     if raw is None:
-        if required:
-            raise ProfessionalEvidenceAuthorityConfigurationError(
-                f"{PROFESSIONAL_EVIDENCE_KEY_ENV} is not configured; professional drive refused"
-            )
         return None
     if not raw or any(character not in "0123456789abcdef" for character in raw):
         raise ProfessionalEvidenceAuthorityConfigurationError(
@@ -97,6 +219,36 @@ def load_professional_evidence_authority(
             "(64 hexadecimal characters)"
         )
     return HmacEvidenceAuthority(bytes.fromhex(raw))
+
+
+def load_professional_evidence_authority(
+    *, required: bool = False,
+) -> EvidenceAuthority | None:
+    """Load the opt-in external signer or the protected per-user local signer.
+
+    Optional probes never create local state. A required load creates the local
+    authority only when neither an external authority nor a local authority exists.
+    Existing local state is always loaded so evidence signed before external opt-in
+    remains verifiable.
+    """
+    external = _external_authority()
+    local_path = _local_authority_path()
+    local_key: bytes | None = None
+    if local_path is not None and local_path.exists():
+        local_key = _load_local_authority(local_path)
+    elif external is None and required:
+        if local_path is None:
+            raise ProfessionalEvidenceAuthorityConfigurationError(
+                "LOCALAPPDATA is unavailable; local professional evidence authority "
+                "cannot be stored"
+            )
+        local_key = _create_or_load_local_authority(local_path)
+
+    local = HmacEvidenceAuthority(local_key) if local_key is not None else None
+    if external is not None:
+        verifiers = (external,) if local is None else (external, local)
+        return _CompositeEvidenceAuthority(external, verifiers)
+    return local
 
 
 @dataclass(frozen=True, slots=True)
@@ -319,7 +471,7 @@ class ProfessionalAttemptRepository:
             )
             if verdict == "PASS":
                 if self._authority is None or receipt is None:
-                    raise ValueError("passing attempt requires an external evidence authority")
+                    raise ValueError("passing attempt requires an evidence authority")
                 if "_pass_authority" in outcome:
                     raise ValueError("passing outcome contains reserved authority data")
                 outcome["_pass_authority"] = self._authority.sign(

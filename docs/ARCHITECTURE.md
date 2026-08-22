@@ -213,9 +213,12 @@ The standard `rtb.orchestrator.driver.run_candidate_pipeline()` composition
 writes the complete profile-bound evidence set: canonical tester receipts,
 staged trial/search-cost accounting, causal validation, true walk-forward
 evidence, final OOS binding, approval-summary lineage, and package freezing. The
-API and CLI require a valid `RTB_PROFESSIONAL_EVIDENCE_KEY` before professional
-mutation or process spawn. A new profile-bound campaign can therefore reach
-`APPROVED_FOR_DEMO` through the normal production path when every gate passes.
+API and CLI require a valid evidence authority before professional mutation or
+process spawn. Personal mode creates and reloads a per-Windows-user
+DPAPI-protected authority automatically; `RTB_PROFESSIONAL_EVIDENCE_KEY` is an
+optional externally managed signer. A new profile-bound campaign can therefore
+reach `APPROVED_FOR_DEMO` through the normal production path when every gate
+passes.
 Missing, malformed, or substituted evidence remains a fail-closed refusal or
 `INCONCLUSIVE` projection with no invented proof. Historical campaigns created
 before migration 033 retain only the explicitly implemented legacy

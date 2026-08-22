@@ -334,11 +334,12 @@ def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
     launch.assert_not_called()
 
 
-def test_profile_bound_drive_refuses_missing_authority_before_job_mutation_or_launch(
+def test_profile_bound_drive_creates_local_authority_and_launches(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     client, database, _settings = _setup(tmp_path)
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     launch = Mock()
     monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
 
@@ -351,11 +352,13 @@ def test_profile_bound_drive_refuses_missing_authority_before_job_mutation_or_la
         },
     )
 
-    assert response.status_code == 503
-    assert "RTB_PROFESSIONAL_EVIDENCE_KEY" in response.json()["detail"]
-    launch.assert_not_called()
+    assert response.status_code == 202
+    launch.assert_called_once()
+    assert (
+        tmp_path / "RTB-MT5" / "professional-evidence-authority-v1.json"
+    ).is_file()
     with db.connect(database) as conn:
-        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
 
 
 def test_get_does_not_reconcile_a_locally_launching_job_as_lost(

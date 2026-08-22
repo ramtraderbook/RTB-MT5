@@ -828,7 +828,7 @@ class TestDriveFullRefusalOrdering:
         assert "darwinex_demo" in document["failure"]
         assert exit_code == 5
 
-    def test_profile_bound_missing_authority_refuses_before_mutating_db_connect(
+    def test_profile_bound_corrupt_local_authority_refuses_before_mutating_db_connect(
         self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         campaign, candidate, workspace_root = _seeded_generated_candidate(
@@ -849,6 +849,12 @@ class TestDriveFullRefusalOrdering:
         )
         conn.close()
         monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+        monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+        authority_path = (
+            tmp_path / "RTB-MT5" / "professional-evidence-authority-v1.json"
+        )
+        authority_path.parent.mkdir()
+        authority_path.write_text("{}", encoding="utf-8")
         _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
         connect_calls: list[Path] = []
 
@@ -869,7 +875,7 @@ class TestDriveFullRefusalOrdering:
 
         assert connect_calls == []
         assert document["kind"] == "REFUSED"
-        assert "RTB_PROFESSIONAL_EVIDENCE_KEY" in document["failure"]
+        assert "corrupt or unreadable" in document["failure"]
         assert exit_code == 5
 
     def test_unsupported_entry_state_refuses_no_strategies_row_no_dispatch(
