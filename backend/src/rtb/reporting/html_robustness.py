@@ -95,6 +95,8 @@ def build_walk_forward_payload(view: WalkForwardView, generated_at: datetime) ->
         "copy": COPY,
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "identity": _identity(view.identity),
+        "title_key": "twf_title" if view.identity.stage == "true-walk-forward" else "wf_title",
+        "verdict": view.verdict,
         "criteria": _criteria(view.criteria),
         "total_net_profit": view.total_net_profit,
         "profitable_count": view.profitable_count,
@@ -122,9 +124,10 @@ def build_walk_forward_payload(view: WalkForwardView, generated_at: datetime) ->
 
 def render_walk_forward_page(view: WalkForwardView, *, generated_at: datetime) -> str:
     assets = load_page_assets("walkforward")
+    title_key = "twf_title" if view.identity.stage == "true-walk-forward" else "wf_title"
     document = _WALK_FORWARD.format(
         title=escape_html(" · ".join(
-            part for part in (_label("wf_title"), view.identity.symbol,
+            part for part in (_label(title_key), view.identity.symbol,
                               view.identity.candidate_id) if part
         )),
         sec_timeline=escape_html(_label("sec_wf_timeline")),

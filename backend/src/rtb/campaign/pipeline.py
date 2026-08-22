@@ -68,14 +68,18 @@ from pathlib import Path
 
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.machine import transition
+from rtb.campaign.sensitivity_gate import require_persisted_sensitivity_failure
 from rtb.campaign.service import guard_candidate_generation_allowed
 from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult, whole_grid_unprofitable
+from rtb.sensitivity.config import SensitivityConfig
+from rtb.sensitivity.models import SensitivityResult
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.tester.report import BacktestReport
 from rtb.walkforward.config import ProfessionalWalkForwardConfig
 from rtb.walkforward.professional import (
     require_authenticated_true_walk_forward_failure,
+    true_walk_forward_measurements,
 )
 
 __all__ = [
@@ -84,6 +88,7 @@ __all__ = [
     "record_compile_result",
     "record_optimization_rejection",
     "record_smoke_result",
+    "record_sensitivity_rejection",
     "record_true_walk_forward_rejection",
 ]
 
@@ -378,11 +383,60 @@ def record_true_walk_forward_rejection(
     reason: str = "",
 ) -> Candidate:
     """Reject an optimized candidate only from persisted, re-derived true-WFO FAIL evidence."""
-    require_authenticated_true_walk_forward_failure(
+    result = require_authenticated_true_walk_forward_failure(
         conn,
         campaign_id=campaign.id,
         candidate_id=candidate.id,
         config=config,
+    )
+    measured = true_walk_forward_measurements(result)
+    failures = []
+    if measured.total_forward_net_profit <= 0:
+        failures.append(
+            f"quantity=total_forward_net_profit:value={measured.total_forward_net_profit}:"
+            "threshold=0.0"
+        )
+    if measured.profitable_forward_fraction < config.min_profitable_fold_fraction:
+        failures.append(
+            f"quantity=profitable_forward_fraction:value={measured.profitable_forward_fraction}:"
+            f"threshold={config.min_profitable_fold_fraction}"
+        )
+    if measured.max_forward_profit_share > config.max_fold_profit_share:
+        failures.append(
+            f"quantity=max_forward_profit_share:value={measured.max_forward_profit_share}:"
+            f"threshold={config.max_fold_profit_share}"
+        )
+    return transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=now_utc,
+        usage=usage,
+        reason="true_walk_forward:rejected:" + ";".join(failures),
+    )
+
+
+def record_sensitivity_rejection(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    result: SensitivityResult,
+    config: SensitivityConfig,
+    evaluation_from_utc: str,
+    evaluation_to_utc: str,
+    now_utc: str,
+) -> Candidate:
+    require_persisted_sensitivity_failure(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=result,
+        config=config,
+        evaluation_from_utc=evaluation_from_utc,
+        evaluation_to_utc=evaluation_to_utc,
     )
     return transition(
         conn,
@@ -391,7 +445,11 @@ def record_true_walk_forward_rejection(
         target_state=CandidateState.CANDIDATE_REJECTED,
         now_utc=now_utc,
         usage=usage,
-        reason=reason or "true_walk_forward:rejected:promotion_criterion_failed",
+        reason=(
+            "sensitivity:rejected:quantity=robust_point_fraction:"
+            f"value={result.robust_point_fraction}:"
+            f"threshold={config.min_robust_point_fraction}"
+        ),
     )
 
 

@@ -70,6 +70,7 @@ from rtb.orchestrator.models import (
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.reporting.sink import ReportWriter
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import extract_pnl_series
@@ -848,7 +849,7 @@ def test_profiled_driver_requires_true_wfo_before_causal_or_oos_spawn(
         entry_state=CandidateState.OPTIMIZED,
     )
     _bind_professional_profile(conn, campaign)
-    tester = FakeTester([_make_losing_report()])
+    tester = FakeTester([_make_profitable_report()])
     events: list[str] = []
 
     def produce(**kwargs: object) -> None:
@@ -885,7 +886,7 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
     )
     configs = dataclasses.replace(_configs(), true_walk_forward=config)
     _bind_professional_profile(conn, campaign, configs=configs)
-    tester = FakeTester([_make_losing_report()])
+    tester = FakeTester([_make_profitable_report()])
     events: list[str] = []
 
     def produce_wfo(**kwargs: object) -> None:
@@ -908,11 +909,11 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
         )
 
     def produce_causal(**_kwargs: object) -> None:
-        assert events == ["wfo"] and tester.calls == []
+        assert events == ["wfo"] and len(tester.calls) == 5
         events.append("causal")
 
     def produce_final_oos(**_kwargs: object) -> BacktestReport:
-        assert events == ["wfo", "causal"] and tester.calls == []
+        assert events == ["wfo", "causal"] and len(tester.calls) == 5
         events.append("final-oos")
         return _make_losing_report()
 
@@ -938,7 +939,7 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
     )
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert events == ["wfo", "causal", "final-oos"]
-    assert tester.calls == []
+    assert len(tester.calls) == 5
 
 
 def test_profiled_true_wfo_fail_rejects_before_final_oos(
@@ -999,6 +1000,57 @@ def test_profiled_true_wfo_fail_rejects_before_final_oos(
         CandidateState.CANDIDATE_REJECTED.value
     )
     assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone() == (0,)
+    reason = TransitionLogRepository(conn).list_for_candidate(candidate.id)[-1].reason
+    quantity = reason.index("quantity=max_forward_profit_share")
+    value = reason.index("value=", quantity)
+    threshold = reason.index("threshold=", value)
+    assert quantity < value < threshold
+
+
+def test_profiled_sensitivity_fail_rejects_before_causality_and_final_oos(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="profiled_sensitivity_rejects", entry_state=CandidateState.OPTIMIZED
+    )
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+    )
+    configs = dataclasses.replace(_configs(), true_walk_forward=config)
+    _bind_professional_profile(conn, campaign, configs=configs)
+
+    def produce_wfo(**_kwargs: object) -> None:
+        result = run_true_walk_forward(
+            build_forward_windows("2020-01-01", "2021-06-01", config),
+            select_fn=lambda w: FrozenSelection({}, w.train_from, w.train_to, "a" * 64),
+            evaluate_fn=lambda *_: ForwardMetrics(1.0, 10),
+        )
+        TrueWalkForwardEvidenceRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            config=config,
+            result=result,
+            verdict="PASS",
+            recorded_at_utc="2026-08-22T00:00:00Z",
+        )
+
+    tester = FakeTester([_make_losing_report()])
+    deps = dataclasses.replace(
+        tester.deps(),
+        report_sink=ReportWriter(tmp_path),
+        true_walk_forward_fn=produce_wfo,
+        causal_producer_fn=lambda **_kwargs: pytest.fail("causality ran after sensitivity FAIL"),
+        final_oos_fn=lambda **_kwargs: pytest.fail("final OOS ran after sensitivity FAIL"),
+    )
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps, configs=configs
+    )
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert len(tester.calls) == 5
+    assert len(list(tmp_path.rglob("sensitivity-*.html"))) == 1
+    assert OOSResultRepository(conn).get(campaign.id) is None
 
 
 def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
@@ -1025,7 +1077,7 @@ def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
 
 
 def test_legacy_driver_does_not_route_through_professional_producer(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, tmp_path: Path,
 ) -> None:
     campaign, candidate, strategy, _ = _setup(
         conn,
@@ -1035,13 +1087,16 @@ def test_legacy_driver_does_not_route_through_professional_producer(
     tester = FakeTester([_make_losing_report()])
     deps = dataclasses.replace(
         tester.deps(),
+        report_sink=ReportWriter(tmp_path),
         causal_producer_fn=lambda **_kwargs: pytest.fail("legacy route used producer"),
     )
 
     outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
 
     assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
-    assert len(tester.calls) == 1
+    assert len(tester.calls) == 5
+    assert len(list(tmp_path.rglob("sensitivity-*.html"))) == 1
+    assert OOSResultRepository(conn).get(campaign.id) is None
 
 
 def test_profiled_resume_refuses_legacy_unbound_oos_without_redispatch(
@@ -1198,8 +1253,10 @@ def test_backtested_through_optimized_downstream_dispatches_use_optimized_params
     # `inputs` for every call (no per-fold parameter variation) -- these
     # must equal the OPTIMIZED best_params, never the stale original.
     n_folds = WalkForwardConfig().n_folds
-    oos_call = fake.calls[_OPTIMIZATION_GRID_SIZE]
-    wf_calls = fake.calls[_OPTIMIZATION_GRID_SIZE + 1 : _OPTIMIZATION_GRID_SIZE + 1 + n_folds]
+    sensitivity_count = len(generate_perturbation_grid(best_params, _configs().sensitivity))
+    oos_index = _OPTIMIZATION_GRID_SIZE + sensitivity_count
+    oos_call = fake.calls[oos_index]
+    wf_calls = fake.calls[oos_index + 1 : oos_index + 1 + n_folds]
     assert len(wf_calls) == n_folds
     assert oos_call.inputs == best_params
     assert oos_call.inputs != _PARAMS
@@ -1213,7 +1270,7 @@ def test_backtested_through_optimized_downstream_dispatches_use_optimized_params
     # original (the OTHER sensitivity points deliberately PERTURB away
     # from that base, so only the baseline point is an exact-equality
     # check here).
-    sensitivity_baseline_call = fake.calls[_OPTIMIZATION_GRID_SIZE + 1 + n_folds]
+    sensitivity_baseline_call = fake.calls[_OPTIMIZATION_GRID_SIZE]
     assert sensitivity_baseline_call.inputs == best_params
     assert sensitivity_baseline_call.inputs != _PARAMS
 
@@ -1434,8 +1491,10 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     oos = OOSResultRepository(conn).get(campaign.id)
     assert oos.backtest_id == outcome.oos_backtest_id
     assert oos.passed is True
-    assert fake.calls[0].from_date == date(2021, 6, 1)
-    assert fake.calls[0].to_date == date(2022, 1, 1)
+    grid = generate_perturbation_grid(json.loads(candidate.params_json), _configs().sensitivity)
+    oos_call = fake.calls[len(grid)]
+    assert oos_call.from_date == date(2021, 6, 1)
+    assert oos_call.to_date == date(2022, 1, 1)
     # Stale-params regression (change `phase-9b-candidate-optimization`,
     # task 2.23): `_advance_candidate()`'s OPTIMIZED-staging step records
     # a real `optimization_results` row whose `best_params_json` differs
@@ -1445,8 +1504,12 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     # bug used to reuse.
     latest = OptimizationResultRepository(conn).latest_passed(candidate.id)
     assert latest is not None
-    assert fake.calls[0].inputs == json.loads(latest.best_params_json)
-    assert fake.calls[0].inputs != _PARAMS
+    assert oos_call.inputs == json.loads(latest.best_params_json)
+    assert oos_call.inputs != _PARAMS
+    assert sum(
+        call.from_date == date(2020, 1, 1) and call.to_date == date(2021, 1, 1)
+        for call in fake.calls
+    ) == len(grid)
 
 
 def test_oos_step_crash_after_ingest_resumes_from_durable_provenance_without_redispatch(
@@ -1485,8 +1548,8 @@ def test_oos_step_crash_after_ingest_resumes_from_durable_provenance_without_red
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.OPTIMIZED.value
     assert OOSResultRepository(conn).get(campaign.id) is None
-    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 1
-    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") == 1
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 6
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") == 6
 
     # Resume: no second OOS dispatch. The later calls belong to
     # walk-forward and sensitivity after the stored OOS verdict lands.
@@ -1513,8 +1576,12 @@ def test_oos_ingest_and_candidate_stage_provenance_are_atomic(
         conn, name="oos_provenance_atomic", entry_state=CandidateState.OPTIMIZED
     )
 
-    def _fail_record(*args, **kwargs):
-        raise RuntimeError("candidate-stage write failed")
+    real_record = CandidateBacktestRepository.record
+
+    def _fail_record(self, **kwargs):
+        if kwargs["stage"] == "out-of-sample":
+            raise RuntimeError("candidate-stage write failed")
+        return real_record(self, **kwargs)
 
     monkeypatch.setattr(CandidateBacktestRepository, "record", _fail_record)
     fake = FakeTester([_make_profitable_report()])
@@ -1522,9 +1589,8 @@ def test_oos_ingest_and_candidate_stage_provenance_are_atomic(
     with pytest.raises(RuntimeError, match="candidate-stage write failed"):
         _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
 
-    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM deals").fetchone()[0] == 0
-    assert conn.execute("SELECT COUNT(*) FROM candidate_backtests").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] == 5
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
 
 
 def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
@@ -1678,6 +1744,32 @@ def test_sensitivity_retry_dispatches_only_missing_persisted_grid_points(
     )
 
 
+def test_optimized_sensitivity_precheck_resumes_only_missing_points(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="optimized_sens_resume", entry_state=CandidateState.OPTIMIZED
+    )
+    grid = generate_perturbation_grid(json.loads(candidate.params_json), _configs().sensitivity)
+    report = _make_profitable_report()
+    first = FakeTester([report, report, BacktestError("simulated point crash")])
+
+    assert _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=first.deps()
+    ).kind is OutcomeKind.INCONCLUSIVE
+    assert len(first.calls) == 4
+
+    retry = FakeTester([report])
+    assert _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=retry.deps()
+    ).kind is OutcomeKind.APPROVED
+    assert [call.inputs for call in retry.calls[:3]] == [dict(point.params) for point in grid[2:]]
+    assert sum(
+        call.from_date == date(2020, 1, 1) and call.to_date == date(2021, 1, 1)
+        for call in first.calls + retry.calls
+    ) == len(grid) + 2
+
+
 def test_sensitivity_passed_step_binds_monte_carlo_to_real_oos_deals(
     conn: sqlite3.Connection,
 ) -> None:
@@ -1776,7 +1868,7 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
         ),
         deals=(),
     )
-    fake = FakeTester([unprofitable])
+    fake = FakeTester([_make_profitable_report()] * 5 + [unprofitable])
 
     outcome = _run(
         conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
@@ -1796,7 +1888,7 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
     # case).
     assert outcome.oos_backtest_id is not None
     assert outcome.oos_backtest_id == oos.backtest_id
-    assert len(fake.calls) == 1
+    assert len(fake.calls) == 6
 
 
 def test_gate_fail_returns_rejected_by_gate_no_override(conn: sqlite3.Connection) -> None:

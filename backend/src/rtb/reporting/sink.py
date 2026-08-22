@@ -181,6 +181,8 @@ class ReportSink(Protocol):
 
     def emit_walk_forward(self, view: WalkForwardView) -> ReportOutcome: ...
 
+    def emit_true_walk_forward(self, view: WalkForwardView) -> ReportOutcome: ...
+
     def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome: ...
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome: ...
@@ -459,6 +461,12 @@ class ReportWriter:
     def emit_walk_forward(self, view: WalkForwardView) -> ReportOutcome:
         """Write the walk-forward page."""
         return self._emit_robustness(view, "walk-forward", render_walk_forward_page)
+
+    def emit_true_walk_forward(self, view: WalkForwardView) -> ReportOutcome:
+        """Write professional forward-window evidence as a distinct page."""
+        return self._emit_robustness(
+            view, "true-walk-forward", render_walk_forward_page
+        )
 
     def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome:
         """Write the sensitivity page."""

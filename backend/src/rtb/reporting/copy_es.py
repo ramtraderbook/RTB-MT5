@@ -1079,6 +1079,7 @@ COPY: dict[str, object] = {
     "crit_no_threshold": "el gate no lo evalúa",
     "crit_passed": "cumple",
     "crit_failed": "no cumple",
+    "crit_inconclusive": "evidencia insuficiente",
     # NOT "no medible". The tag is about the VERDICT, not the
     # measurement, and after the demotions it sits on rows that show a
     # real number -- the worst point's caída at 60,0 %, the risk of ruin
@@ -1113,6 +1114,7 @@ COPY: dict[str, object] = {
     ),
     # ---- walk-forward -------------------------------------------------------------
     "wf_title": "Walk-forward",
+    "twf_title": "True walk-forward",
     "wf_deck": (
         "La pregunta de esta etapa es si el resultado se sostiene A LO LARGO DEL "
         "TIEMPO. Sus folds son ventanas consecutivas, así que la lectura es una línea "
@@ -1141,6 +1143,10 @@ COPY: dict[str, object] = {
     "wf_c_profit_share": "Concentración: mayor aporte de un fold",
     "wf_c_min_trades": "Operaciones en el fold más flaco",
     "wf_c_worst_fold": "Peor fold",
+    "twf_c_total_net": "Neto total de ventanas forward",
+    "twf_c_profitable_fraction": "FracciÃ³n de ventanas forward en positivo",
+    "twf_c_profit_share": "ConcentraciÃ³n: mayor aporte de una ventana forward",
+    "twf_c_min_trades": "Operaciones en la ventana forward mÃ¡s flaca",
     "wf_m_folds": "Folds medidos",
     "wf_m_folds_sub": "ventanas consecutivas",
     "wf_m_profitable": "En positivo",

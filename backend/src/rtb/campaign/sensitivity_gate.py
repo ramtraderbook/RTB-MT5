@@ -234,6 +234,7 @@ __all__ = [
     "SensitivityCriterion",
     "default_sensitivity_criterion",
     "evaluate_sensitivity_gate",
+    "require_persisted_sensitivity_failure",
     "sensitivity_criterion",
     "sensitivity_criterion_from_config",
 ]
@@ -620,6 +621,35 @@ def _validate_sensitivity_aggregates(
         ) from exc
 
     _raise_if_aggregate_mismatch("sensitivity", candidate.candidate_id, fresh, result)
+
+
+def require_persisted_sensitivity_failure(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    result: SensitivityResult,
+    config: SensitivityConfig,
+    evaluation_from_utc: str,
+    evaluation_to_utc: str,
+) -> None:
+    _validate_sensitivity_evidence(
+        conn,
+        campaign,
+        candidate,
+        result,
+        config,
+        evaluation_from_utc=evaluation_from_utc,
+        evaluation_to_utc=evaluation_to_utc,
+    )
+    _validate_sensitivity_aggregates(
+        candidate, result, config.max_neighbor_profit_degradation
+    )
+    if sensitivity_criterion_from_config(config)(result):
+        raise SensitivityEvidenceError(
+            "persisted sensitivity evidence passes the configured criterion; "
+            "refusing to reject the candidate"
+        )
 
 
 def evaluate_sensitivity_gate(

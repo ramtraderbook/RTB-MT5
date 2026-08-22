@@ -104,6 +104,7 @@ from rtb.campaign.pipeline import (
     record_backtest_result,
     record_compile_result,
     record_optimization_rejection,
+    record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
 )
@@ -144,11 +145,16 @@ from rtb.orchestrator.models import (
 )
 from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.input import derive_seed, extract_pnl_series
-from rtb.sensitivity.errors import GridSpecError
+from rtb.sensitivity.errors import (
+    GridPointExecutionError,
+    GridSpecError,
+    InsufficientPointTradesError,
+)
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import (
     GridPoint,
     GridPointResult,
+    SensitivityResult,
     canonical_point_inputs_json,
     sensitivity_stage,
 )
@@ -1743,6 +1749,7 @@ def _emit_robustness_page(
         from rtb.reporting.robustness import (
             monte_carlo_view,
             sensitivity_view,
+            true_walk_forward_view,
             walk_forward_view,
         )
 
@@ -1752,6 +1759,10 @@ def _emit_robustness_page(
         if stage == "walk-forward":
             outcome = sink.emit_walk_forward(
                 walk_forward_view(result, config, identity)  # type: ignore[arg-type]
+            )
+        elif stage == "true-walk-forward":
+            outcome = sink.emit_true_walk_forward(
+                true_walk_forward_view(result, config, identity)  # type: ignore[arg-type]
             )
         elif stage == "sensitivity":
             outcome = sink.emit_sensitivity(
@@ -1949,6 +1960,89 @@ def _persist_profiled_final_oos_projection(
         return ingest.backtest_id
 
 
+def _measure_sensitivity(
+    conn: sqlite3.Connection,
+    *,
+    approved: ApprovedTarget,
+    campaign: Campaign,
+    candidate: Candidate,
+    binding: StrategyBinding,
+    params: dict[str, object],
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    now_fn: Callable[[], str],
+    deps: TesterDeps,
+) -> tuple[SensitivityResult, date, date]:
+    grid = generate_perturbation_grid(params, configs.sensitivity)
+    cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
+    train_start = _parse_date(campaign.train_start_utc)
+    is_upper = _in_sample_upper_bound(campaign)
+
+    def _load_point(point: GridPoint) -> GridPointResult | None:
+        evidence = CandidateBacktestRepository(conn).get_evidence(
+            candidate.id, sensitivity_stage(point.index)
+        )
+        if evidence is None:
+            return None
+        if (
+            evidence.inputs_json != canonical_point_inputs_json(point)
+            or evidence.evaluation_from_utc != train_start.isoformat()
+            or evidence.evaluation_to_utc != is_upper.isoformat()
+        ):
+            raise GridSpecError(
+                f"persisted sensitivity evidence for point {point.index!r} is bound "
+                "to different inputs or evaluation window"
+            )
+        stored = BacktestRepository(conn).get(evidence.backtest_id)
+        return GridPointResult(
+            index=point.index,
+            param_name=point.param_name,
+            offset=point.offset,
+            net_profit=stored.total_net_profit,
+            profit_factor=stored.profit_factor,
+            expected_payoff=stored.expected_payoff,
+            total_trades=stored.total_trades,
+            max_drawdown=stored.max_drawdown,
+            max_drawdown_percent=stored.max_drawdown_percent,
+            backtest_id=stored.id,
+        )
+
+    def _persist_point(point: GridPoint, report: BacktestReport) -> int:
+        recorded_at_utc = now_fn()
+        return ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc=recorded_at_utc,
+            candidate_stage=CandidateStageBinding(
+                candidate_id=candidate.id,
+                stage=sensitivity_stage(point.index),
+                recorded_at_utc=recorded_at_utc,
+                inputs_json=canonical_point_inputs_json(point),
+                evaluation_from_utc=train_start.isoformat(),
+                evaluation_to_utc=is_upper.isoformat(),
+            ),
+        ).backtest_id
+
+    result = run_sensitivity(
+        approved,
+        artifacts.ex5_path,
+        grid,
+        configs.sensitivity,
+        symbol=artifacts.symbol,
+        period=artifacts.period,
+        from_date=train_start,
+        to_date=is_upper,
+        run_backtest_fn=deps.run_backtest_fn,
+        parse_report_fn=deps.parse_report_fn,
+        load_point_result_fn=_load_point,
+        persist_point_report_fn=_persist_point,
+        cwd=cwd,
+        **artifacts.backtest_kwargs,
+    )
+    return result, train_start, is_upper
+
+
 def _step_optimized(
     conn: sqlite3.Connection,
     *,
@@ -2043,6 +2137,16 @@ def _step_optimized(
                 raise FoldExecutionError(
                     "profile-bound campaign lacks complete true walk-forward evidence"
                 )
+            result = TrueWalkForwardResult.from_json(true_wfo.result_json)
+            _emit_robustness_page(
+                deps,
+                result,
+                config=configs.true_walk_forward,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage="true-walk-forward",
+            )
             if true_wfo.verdict == "FAIL":
                 record_true_walk_forward_rejection(
                     conn,
@@ -2061,7 +2165,6 @@ def _step_optimized(
                 raise FoldExecutionError(
                     "profile-bound campaign true walk-forward verdict is unsupported"
                 )
-            result = TrueWalkForwardResult.from_json(true_wfo.result_json)
             if result.evidence_kind != "true_walk_forward" or not result.folds:
                 raise FoldExecutionError(
                     "profile-bound campaign true walk-forward summary is incomplete"
@@ -2070,6 +2173,43 @@ def _step_optimized(
                 raise FoldExecutionError(
                     "profile-bound campaign true walk-forward PASS disagrees with its evidence"
                 )
+
+        sensitivity, sensitivity_from, sensitivity_to = _measure_sensitivity(
+            conn,
+            approved=approved,
+            campaign=campaign,
+            candidate=candidate,
+            binding=binding,
+            params=params,
+            artifacts=artifacts,
+            configs=configs,
+            now_fn=now_fn,
+            deps=deps,
+        )
+        if not sensitivity_criterion_from_config(configs.sensitivity)(sensitivity):
+            _emit_robustness_page(
+                deps,
+                sensitivity,
+                config=configs.sensitivity,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage="sensitivity",
+            )
+            record_sensitivity_rejection(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=usage,
+                result=sensitivity,
+                config=configs.sensitivity,
+                evaluation_from_utc=sensitivity_from.isoformat(),
+                evaluation_to_utc=sensitivity_to.isoformat(),
+                now_utc=now_fn(),
+            )
+            return 0
+
+        if profile_bound:
             if deps.causal_producer_fn is None:
                 raise CausalityPreconditionError(
                     "profile-bound campaign has no authenticated causal producer"
@@ -2091,6 +2231,8 @@ def _step_optimized(
             expected_code_sha256=artifacts.code_sha256,
         )
     except Exception as exc:
+        if isinstance(exc, (GridPointExecutionError, GridSpecError, InsufficientPointTradesError)):
+            raise
         raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
 
     persisted_backtest_id = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
