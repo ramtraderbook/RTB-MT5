@@ -2487,7 +2487,7 @@ def _step_walk_forward_passed(
     deps: TesterDeps,
 ) -> None:
     """Reuse the canonical pre-OOS sensitivity aggregate and transition once."""
-    result, evaluation_from_utc, evaluation_to_utc, recorded_at_utc = (
+    result, evaluation_from_utc, evaluation_to_utc, evidence_recorded_at_utc = (
         _load_persisted_sensitivity_result(conn, candidate=candidate, configs=configs)
     )
     _emit_robustness_page(
@@ -2509,7 +2509,8 @@ def _step_walk_forward_passed(
         evaluation_to_utc=evaluation_to_utc,
         max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
         usage=usage,
-        now_utc=recorded_at_utc,
+        now_utc=now_fn(),
+        evidence_recorded_at_utc=evidence_recorded_at_utc,
         criterion=sensitivity_criterion_from_config(configs.sensitivity),
     )
 

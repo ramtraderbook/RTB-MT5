@@ -740,6 +740,7 @@ def evaluate_sensitivity_gate(
     max_neighbor_profit_degradation: float,
     usage: CampaignUsage,
     now_utc: str,
+    evidence_recorded_at_utc: str | None = None,
     criterion: SensitivityCriterion = default_sensitivity_criterion,
     reason: str = "",
 ) -> Candidate:
@@ -788,6 +789,12 @@ def evaluate_sensitivity_gate(
     per-fold windows) -- validated against `campaign`'s own persisted
     `[train_start_utc, oos_start_utc)` bounds by
     `_validate_sensitivity_evidence()`.
+
+    `evidence_recorded_at_utc`, when supplied by a caller resuming a
+    pre-persisted aggregate, remains part of that aggregate's immutable
+    identity. `now_utc` always records when this gate transition occurred;
+    direct callers without pre-persisted evidence retain the prior behavior
+    because the evidence timestamp defaults to `now_utc`.
 
     `usage` is checked against `campaign`'s six limits via
     `rtb.campaign.limits.enforce_campaign_limits()`, called as a
@@ -911,7 +918,9 @@ def evaluate_sensitivity_gate(
             evaluation_from_utc=evaluation_from_utc,
             evaluation_to_utc=evaluation_to_utc,
             passed=passed,
-            recorded_at_utc=now_utc,
+            recorded_at_utc=(
+                now_utc if evidence_recorded_at_utc is None else evidence_recorded_at_utc
+            ),
         )
 
         update_cursor = conn.execute(

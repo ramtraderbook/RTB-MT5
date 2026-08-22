@@ -711,6 +711,7 @@ def _run(
     configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
     artifacts: CandidateArtifacts | None = None,
+    now_fn=None,
 ):
     return run_candidate_pipeline(
         conn,
@@ -721,7 +722,7 @@ def _run(
         artifacts=artifacts or _artifacts(),
         configs=configs or _configs(),
         usage=_SAFE_USAGE,
-        now_fn=_now_fn_factory(),
+        now_fn=now_fn or _now_fn_factory(),
         tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
@@ -1765,6 +1766,44 @@ def test_walk_forward_passed_reuses_unchanged_aggregate_without_redispatch(
     assert SensitivityResultRepository(conn).get(candidate.id) == before
     entries = TransitionLogRepository(conn).list_for_candidate(candidate.id)
     assert sum(entry.to_state == CandidateState.SENSITIVITY_PASSED.value for entry in entries) == 1
+
+
+def test_walk_forward_resume_keeps_evidence_time_but_logs_transition_time(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="sens_timestamp_resume", entry_state=CandidateState.WALK_FORWARD_PASSED
+    )
+    evidence_before = SensitivityResultRepository(conn).get(candidate.id)
+    assert evidence_before is not None
+    evidence_time = evidence_before.recorded_at_utc
+    transition_time = "2030-01-01T00:00:00Z"
+    fake = FakeTester([_make_profitable_report()])
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
+        now_fn=lambda: transition_time,
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert fake.calls == []
+    evidence_after = SensitivityResultRepository(conn).get(candidate.id)
+    assert evidence_after is not None
+    assert evidence_after.recorded_at_utc == evidence_time
+    assert conn.execute(
+        "SELECT COUNT(*) FROM sensitivity_results WHERE candidate_id = ?", (candidate.id,)
+    ).fetchone()[0] == 1
+    sensitivity_entries = [
+        entry
+        for entry in TransitionLogRepository(conn).list_for_candidate(candidate.id)
+        if entry.to_state == CandidateState.SENSITIVITY_PASSED.value
+    ]
+    assert len(sensitivity_entries) == 1
+    assert sensitivity_entries[0].occurred_at_utc == transition_time
 
 
 def test_optimized_sensitivity_precheck_resumes_only_missing_points(
