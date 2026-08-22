@@ -134,10 +134,11 @@ Si se configura, debe ser hexadecimal minúscula y tener al menos 64 caracteres.
 Esa autoridad firma la evidencia nueva, mientras RTB conserva la capacidad de
 verificar el historial firmado con la autoridad local existente.
 
-KeePassXC es opcional y solo resulta necesario si usted decide administrar esa
-clave externa. RTB no carga archivos `.env`. No guarde la clave externa en el
-repositorio, argumentos de comandos ni variables persistentes User/Machine de
-Windows. RTB la elimina antes de iniciar cualquier proceso hijo de MT5/tester.
+KeePassXC no es una dependencia de RTB-MT5. En este modo avanzado es solo una
+opción para custodiar la clave externa; puede utilizar otro mecanismo administrado.
+RTB no carga archivos `.env`. No guarde la clave externa en el repositorio,
+argumentos de comandos ni variables persistentes User/Machine de Windows. RTB la
+elimina antes de iniciar cualquier proceso hijo de MT5/tester.
 
 La evidencia no guarda todavía un identificador de clave. Si activa el modo
 externo y produce evidencia, debe conservar la clave original junto con la base:

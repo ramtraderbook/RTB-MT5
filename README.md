@@ -26,9 +26,10 @@ index are available at <http://127.0.0.1:8010/> and
 development launcher because it replaces only processes whose command line is
 anchored to this checkout; it never kills an unrelated process merely because
 it owns one of the ports. Normal startup requires no model, provider, external
-API key, or application-side LLM composition. A professional candidate drive
-does require the local evidence authority described below. Strategy instructions
-belong in any terminal/TUI LLM client that supports MCP.
+API key, application-side LLM composition, or evidence-key setup. A professional
+candidate drive creates or reuses the protected local evidence authority
+described below. Strategy instructions belong in any terminal/TUI LLM client
+that supports MCP.
 
 ## Professional evidence authority
 

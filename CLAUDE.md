@@ -604,8 +604,17 @@ legacy backfill; candidate reads never reconstruct missing visualization evidenc
 
 ### Professional evidence HMAC authority
 
-`RTB_PROFESSIONAL_EVIDENCE_KEY` is a secret-manager-injected lowercase hex key of at least 32 bytes.
-The API passes it only to the orchestrator and strips it before MT5/tester spawns; never commit it or pass it in argv, and back it up with the database.
+Personal/local operation requires no manually supplied key. On the first required
+professional operation, RTB creates a random 256-bit HMAC authority, protects it
+with Windows DPAPI for the current user, and reuses it from
+`%LOCALAPPDATA%\RTB-MT5\professional-evidence-authority-v1.json`. Corrupt,
+unreadable, or undecryptable local state fails closed instead of being replaced.
+
+`RTB_PROFESSIONAL_EVIDENCE_KEY` is only an advanced external-custody override.
+When configured, it must be lowercase hexadecimal with at least 32 bytes. The
+API passes it only to the orchestrator and strips it before MT5/tester spawns;
+never commit it or pass it in argv. Existing local authority remains available
+to verify evidence created before the override was enabled.
 
 ### Professional operator flow and process ownership
 
