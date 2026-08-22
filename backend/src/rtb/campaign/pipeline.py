@@ -73,6 +73,10 @@ from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult, whole_grid_unprofitable
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.tester.report import BacktestReport
+from rtb.walkforward.config import ProfessionalWalkForwardConfig
+from rtb.walkforward.professional import (
+    require_authenticated_true_walk_forward_failure,
+)
 
 __all__ = [
     "generate_candidate",
@@ -80,6 +84,7 @@ __all__ = [
     "record_compile_result",
     "record_optimization_rejection",
     "record_smoke_result",
+    "record_true_walk_forward_rejection",
 ]
 
 
@@ -359,6 +364,34 @@ def record_optimization_rejection(
             f"optimization:rejected:all_points_unprofitable:points={len(point_results)}:"
             f"min_trades={min_trades_per_point}"
         ),
+    )
+
+
+def record_true_walk_forward_rejection(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    config: ProfessionalWalkForwardConfig,
+    now_utc: str,
+    reason: str = "",
+) -> Candidate:
+    """Reject an optimized candidate only from persisted, re-derived true-WFO FAIL evidence."""
+    require_authenticated_true_walk_forward_failure(
+        conn,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        config=config,
+    )
+    return transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=now_utc,
+        usage=usage,
+        reason=reason or "true_walk_forward:rejected:promotion_criterion_failed",
     )
 
 

@@ -105,6 +105,7 @@ from rtb.campaign.pipeline import (
     record_compile_result,
     record_optimization_rejection,
     record_smoke_result,
+    record_true_walk_forward_rejection,
 )
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
@@ -198,6 +199,7 @@ from rtb.walkforward.professional import (
     TrueWalkForwardEvidenceRepository,
     TrueWalkForwardResult,
     require_authenticated_true_walk_forward_result,
+    true_walk_forward_verdict,
 )
 from rtb.walkforward.runner import run_walk_forward
 
@@ -2035,17 +2037,38 @@ def _step_optimized(
                 true_wfo is None
                 or true_wfo.campaign_id != campaign.id
                 or true_wfo.config_json != configs.true_walk_forward.canonical_json()
-                or true_wfo.verdict != "PASS"
                 or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
                 != true_wfo.result_sha256
             ):
                 raise FoldExecutionError(
-                    "profile-bound campaign lacks complete true walk-forward PASS evidence"
+                    "profile-bound campaign lacks complete true walk-forward evidence"
+                )
+            if true_wfo.verdict == "FAIL":
+                record_true_walk_forward_rejection(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    usage=usage,
+                    config=configs.true_walk_forward,
+                    now_utc=now_fn(),
+                )
+                return 0
+            if true_wfo.verdict == "INCONCLUSIVE":
+                raise FoldExecutionError(
+                    "profile-bound campaign true walk-forward evidence is INCONCLUSIVE"
+                )
+            if true_wfo.verdict != "PASS":
+                raise FoldExecutionError(
+                    "profile-bound campaign true walk-forward verdict is unsupported"
                 )
             result = TrueWalkForwardResult.from_json(true_wfo.result_json)
             if result.evidence_kind != "true_walk_forward" or not result.folds:
                 raise FoldExecutionError(
                     "profile-bound campaign true walk-forward summary is incomplete"
+                )
+            if true_walk_forward_verdict(result, configs.true_walk_forward) != "PASS":
+                raise FoldExecutionError(
+                    "profile-bound campaign true walk-forward PASS disagrees with its evidence"
                 )
             if deps.causal_producer_fn is None:
                 raise CausalityPreconditionError(

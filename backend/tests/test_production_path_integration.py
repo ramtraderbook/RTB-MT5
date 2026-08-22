@@ -1340,6 +1340,7 @@ def _write_config_file(
             "train_days": 20,
             "validation_days": 5,
             "step_days": 5,
+            "max_fold_profit_share": 1.0,
         }
     if live_minimal:
         body["optimization"]["min_trades_per_point"] = 1

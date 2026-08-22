@@ -29,6 +29,7 @@ from rtb.walkforward.errors import FoldWindowError, WalkForwardError
 
 __all__ = [
     "DEFAULT_MAX_FOLD_PROFIT_SHARE",
+    "DEFAULT_MIN_TRADES_PER_FOLD",
     "DEFAULT_MIN_PROFITABLE_FOLD_FRACTION",
     "MAX_N_FOLDS",
     "ProfessionalWalkForwardConfig",
@@ -42,6 +43,16 @@ class WalkForwardMode(StrEnum):
     ANCHORED = "ANCHORED"
 
 
+DEFAULT_MIN_PROFITABLE_FOLD_FRACTION = 0.6
+"""Single source of truth for the default profitable-window fraction."""
+
+DEFAULT_MAX_FOLD_PROFIT_SHARE = 0.65
+"""Single source of truth for the default maximum window profit share."""
+
+DEFAULT_MIN_TRADES_PER_FOLD = 10
+"""Single source of truth for the minimum per-window trade evidence floor."""
+
+
 @dataclass(frozen=True, slots=True)
 class ProfessionalWalkForwardConfig:
     mode: WalkForwardMode
@@ -49,6 +60,9 @@ class ProfessionalWalkForwardConfig:
     train_days: int
     validation_days: int
     step_days: int
+    min_trades_per_forward_window: int = DEFAULT_MIN_TRADES_PER_FOLD
+    min_profitable_fold_fraction: float = DEFAULT_MIN_PROFITABLE_FOLD_FRACTION
+    max_fold_profit_share: float = DEFAULT_MAX_FOLD_PROFIT_SHARE
 
     def __post_init__(self) -> None:
         if not isinstance(self.mode, WalkForwardMode):
@@ -57,21 +71,23 @@ class ProfessionalWalkForwardConfig:
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                 raise FoldWindowError(f"{name} must be a positive integer")
+        if (
+            isinstance(self.min_trades_per_forward_window, bool)
+            or not isinstance(self.min_trades_per_forward_window, int)
+            or self.min_trades_per_forward_window < 1
+        ):
+            raise FoldWindowError("min_trades_per_forward_window must be a positive integer")
+        for name in ("min_profitable_fold_fraction", "max_fold_profit_share"):
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not (0.0 < value <= 1.0)
+            ):
+                raise FoldWindowError(f"{name} must be a non-bool number within (0, 1]")
 
     def canonical_json(self) -> str:
         return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
-
-DEFAULT_MIN_PROFITABLE_FOLD_FRACTION = 0.6
-"""Single source of truth for the default `min_profitable_fold_fraction`
--- used as BOTH this config's own field default AND (via
-`rtb.campaign.walk_forward_gate.default_walk_forward_criterion()`) the
-default criterion's threshold, so the two never drift apart into
-duplicated bare literals (design decision 2, "Default stability
-criterion")."""
-
-DEFAULT_MAX_FOLD_PROFIT_SHARE = 0.65
-"""Single source of truth for the default `max_fold_profit_share` --
-same reasoning as `DEFAULT_MIN_PROFITABLE_FOLD_FRACTION` above."""
 
 MAX_N_FOLDS = 20
 """Fail-closed wall-clock ceiling for `n_folds` (mirrors
@@ -195,7 +211,7 @@ def _validate(config: WalkForwardConfig) -> None:
 class WalkForwardConfig:
     n_folds: int = 5
     min_fold_days: int = 30
-    min_trades_per_fold: int = 10
+    min_trades_per_fold: int = DEFAULT_MIN_TRADES_PER_FOLD
     min_profitable_fold_fraction: float = DEFAULT_MIN_PROFITABLE_FOLD_FRACTION
     max_fold_profit_share: float = DEFAULT_MAX_FOLD_PROFIT_SHARE
     # NO seed field -- no randomness exists anywhere in walk-forward

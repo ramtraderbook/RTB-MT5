@@ -28,13 +28,30 @@ from rtb.campaign.pipeline import (
     record_compile_result,
     record_optimization_rejection,
     record_smoke_result,
+    record_true_walk_forward_rejection,
 )
 from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult
 from rtb.storage import db
-from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate, TransitionLogRepository
+from rtb.storage.campaigns import (
+    Campaign,
+    CampaignRepository,
+    Candidate,
+    CandidateRepository,
+    TransitionLogRepository,
+)
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from rtb.walkforward.errors import FoldExecutionError
+from rtb.walkforward.professional import (
+    ForwardMetrics,
+    FrozenSelection,
+    ProfessionalWalkForwardConfig,
+    TrueWalkForwardEvidenceRepository,
+    WalkForwardMode,
+    build_forward_windows,
+    run_true_walk_forward,
+)
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -486,7 +503,6 @@ class TestRecordOptimizationRejection:
                 min_trades_per_point=floor,
                 now_utc="2020-01-07T00:00:00Z",
             )
-
         assert candidate.state == CandidateState.BACKTESTED.value
         assert len(TransitionLogRepository(conn).list_for_campaign(campaign.id)) == before
 
@@ -539,3 +555,40 @@ class TestRecordOptimizationRejection:
                 min_trades_per_point=10,
                 now_utc="2020-01-07T00:00:00Z",
             )
+
+
+def test_true_wfo_rejection_refuses_a_forged_fail_before_transition(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign = _make_campaign(conn, campaign_id="camp_true_wfo_forged_fail")
+    candidate = _make_candidate_at_backtested(
+        conn, campaign=campaign, candidate_id="cand_true_wfo_forged_fail"
+    )
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 2, 20, 5, 5)
+    result = run_true_walk_forward(
+        build_forward_windows(campaign.train_start_utc, campaign.oos_start_utc, config),
+        select_fn=lambda window: FrozenSelection({}, window.train_from, window.train_to, "a" * 64),
+        evaluate_fn=lambda _window, _parameters: ForwardMetrics(-1.0, 10),
+    )
+    TrueWalkForwardEvidenceRepository(conn).append(
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        config=config,
+        result=result,
+        verdict="FAIL",
+        recorded_at_utc="2020-01-07T00:00:00Z",
+    )
+    before = len(TransitionLogRepository(conn).list_for_campaign(campaign.id))
+
+    with pytest.raises(FoldExecutionError, match="plan is absent"):
+        record_true_walk_forward_rejection(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=_SAFE_USAGE,
+            config=config,
+            now_utc="2020-01-08T00:00:00Z",
+        )
+
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "BACKTESTED"
+    assert len(TransitionLogRepository(conn).list_for_campaign(campaign.id)) == before

@@ -132,7 +132,9 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         conn, name="production_wfo", entry_state=CandidateState.GENERATED
     )
     profile = _profile()
-    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+    )
     pipeline_configs = dataclasses.replace(driver._configs(), true_walk_forward=config)
     manifest_json = canonical_evaluation_manifest_json(
         EvaluationDatasetManifestV2(

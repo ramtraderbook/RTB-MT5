@@ -1137,15 +1137,14 @@ class ProfessionalWalkForwardConfigRequest(BaseModel):
     train_days: StrictInt
     validation_days: StrictInt
     step_days: StrictInt
+    min_trades_per_forward_window: StrictInt | None = None
+    min_profitable_fold_fraction: _JsonNumber | None = None
+    max_fold_profit_share: _JsonNumber | None = None
 
     def to_config(self) -> ProfessionalWalkForwardConfig:
-        return ProfessionalWalkForwardConfig(
-            mode=WalkForwardMode(self.mode),
-            n_windows=self.n_windows,
-            train_days=self.train_days,
-            validation_days=self.validation_days,
-            step_days=self.step_days,
-        )
+        values = self.model_dump(exclude_none=True)
+        values["mode"] = WalkForwardMode(self.mode)
+        return ProfessionalWalkForwardConfig(**values)
 
 
 class RobustnessConfigRequest(BaseModel):
