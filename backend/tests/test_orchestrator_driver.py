@@ -29,6 +29,7 @@ import pytest
 from rtb.campaign import machine
 from rtb.campaign.errors import (
     CampaignClosedError,
+    CampaignLimitExceededError,
     OOSWriteOnceViolationError,
     TickDatasetMismatchError,
 )
@@ -116,7 +117,7 @@ from rtb.tester.tickdata import (
     canonical_evaluation_manifest_json,
 )
 from rtb.walkforward.config import WalkForwardConfig
-from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.models import FoldResult, build_walk_forward_result
 from rtb.walkforward.professional import (
@@ -133,7 +134,7 @@ _GENEROUS_LIMITS = {
     "max_candidates": 1000,
     "max_generations": 1000,
     "max_optimization_passes": 1000,
-    "max_campaign_runtime_seconds": 1_000_000,
+    "max_campaign_runtime_seconds": 10_000_000,
     "max_parameter_count": 1000,
     "max_strategy_complexity_score": 1000.0,
 }
@@ -168,11 +169,13 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+def _make_campaign(
+    conn: sqlite3.Connection, *, campaign_id: str, limits: dict[str, float | int] | None = None
+) -> Campaign:
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
-        limits=_GENEROUS_LIMITS,
+        limits=limits or _GENEROUS_LIMITS,
         train_start_utc="2020-01-01T00:00:00Z",
         train_end_utc="2021-01-01T00:00:00Z",
         validation_start_utc="2021-01-01T00:00:00Z",
@@ -736,8 +739,9 @@ def _setup(
     entry_state: CandidateState,
     oos_report: BacktestReport | None = None,
     configs: PipelineConfigs | None = None,
+    limits: dict[str, float | int] | None = None,
 ) -> tuple[Campaign, Candidate, Strategy, int | None]:
-    campaign = _make_campaign(conn, campaign_id=f"camp_{name}")
+    campaign = _make_campaign(conn, campaign_id=f"camp_{name}", limits=limits)
     strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=_stable_magic(name))
     candidate = _make_candidate(
         conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
@@ -936,7 +940,7 @@ def test_profiled_driver_requires_true_wfo_before_causal_or_oos_spawn(
     assert tester.calls == []
 
 
-def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
+def test_profiled_oos_limit_crossed_during_sensitivity_blocks_final_producer(
     conn: sqlite3.Connection,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -944,6 +948,7 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
         conn,
         name="true_wfo_before_oos",
         entry_state=CandidateState.OPTIMIZED,
+        limits={**_GENEROUS_LIMITS, "max_optimization_passes": 1},
     )
     config = ProfessionalWalkForwardConfig(
         WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
@@ -951,7 +956,14 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
     configs = dataclasses.replace(_configs(), true_walk_forward=config)
     _bind_professional_profile(conn, campaign, configs=configs)
     tester = FakeTester([_make_profitable_report()])
+    original_run = tester.run_backtest_fn
     events: list[str] = []
+
+    def run_sensitivity_then_exhaust(*args: object, **kwargs: object) -> Path:
+        path = original_run(*args, **kwargs)
+        if len(tester.calls) == len(generate_perturbation_grid(_PARAMS, configs.sensitivity)):
+            conn.execute("UPDATE candidates SET optimization_passes=2 WHERE id=?", (candidate.id,))
+        return path
 
     def produce_wfo(**kwargs: object) -> None:
         events.append("wfo")
@@ -977,9 +989,7 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
         events.append("causal")
 
     def produce_final_oos(**_kwargs: object) -> BacktestReport:
-        assert events == ["wfo", "causal"] and len(tester.calls) == 5
-        events.append("final-oos")
-        return _make_losing_report()
+        pytest.fail("final OOS ran after exhausted limit")
 
     monkeypatch.setattr(
         "rtb.orchestrator.driver.require_oos_causality_precondition", lambda *_a, **_k: None
@@ -989,21 +999,24 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
     )
     deps = dataclasses.replace(
         tester.deps(),
+        run_backtest_fn=run_sensitivity_then_exhaust,
         true_walk_forward_fn=produce_wfo,
         causal_producer_fn=produce_causal,
         final_oos_fn=produce_final_oos,
     )
-    outcome = _run(
-        conn,
-        campaign=campaign,
-        candidate=candidate,
-        strategy=strategy,
-        deps=deps,
-        configs=configs,
-    )
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert events == ["wfo", "causal", "final-oos"]
+    with pytest.raises(CampaignLimitExceededError):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=deps,
+            configs=configs,
+        )
+    assert events == ["wfo", "causal"]
     assert len(tester.calls) == 5
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+    assert OOSResultRepository(conn).get(campaign.id) is None
 
 
 def test_profiled_true_wfo_fail_rejects_before_final_oos(
@@ -1118,6 +1131,62 @@ def test_profiled_sensitivity_fail_rejects_before_causality_and_final_oos(
     stored = SensitivityResultRepository(conn).get(candidate.id)
     assert stored is not None
     assert stored.passed is False
+
+
+def test_profiled_true_wfo_inconclusive_is_not_redispatched_and_names_recovery(
+    conn: sqlite3.Connection,
+) -> None:
+    """A persisted inconclusive true-WFO row is a write-once stop, not retry work."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="profiled_true_wfo_inconclusive", entry_state=CandidateState.OPTIMIZED
+    )
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+    )
+    configs = dataclasses.replace(_configs(), true_walk_forward=config)
+    _bind_professional_profile(conn, campaign, configs=configs)
+    result = run_true_walk_forward(
+        build_forward_windows("2020-01-01", "2021-06-01", config),
+        select_fn=lambda window: FrozenSelection(
+            {"period": 10}, window.train_from, window.train_to, "a" * 64
+        ),
+        evaluate_fn=lambda *_: ForwardMetrics(1.0, 1),
+    )
+    TrueWalkForwardEvidenceRepository(conn).append(
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        config=config,
+        result=result,
+        verdict="INCONCLUSIVE",
+        recorded_at_utc="2026-08-22T00:00:00Z",
+    )
+    deps = dataclasses.replace(
+        FakeTester([_make_profitable_report()]).deps(),
+        true_walk_forward_fn=lambda **_kwargs: pytest.fail("re-dispatched true WFO"),
+        causal_producer_fn=lambda **_kwargs: pytest.fail("causality ran after INCONCLUSIVE"),
+        final_oos_fn=lambda **_kwargs: pytest.fail("final OOS ran after INCONCLUSIVE"),
+    )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=deps,
+        configs=configs,
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.attempts == 1
+    assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert outcome.failure == (
+        "TrueWalkForwardInconclusiveError("
+        "'profile-bound campaign true walk-forward evidence is INCONCLUSIVE and write-once; "
+        "re-driving the same candidate cannot produce new evidence. Recovery: author and "
+        "verify a new strategy design, then run freeze_and_mint to mint a new candidate; "
+        "create a new campaign first if this campaign budget is exhausted.'"
+        ")"
+    )
 
 
 def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
@@ -1730,6 +1799,28 @@ def test_oos_pre_check_refuses_second_candidate_before_any_dispatch(
     assert reloaded_b.state == CandidateState.OPTIMIZED.value
 
 
+def test_legacy_oos_refresh_uses_persisted_usage_before_dispatch(
+    conn: sqlite3.Connection,
+) -> None:
+    """An exhausted candidate must not spend, ingest, or write the legacy OOS look."""
+    campaign, candidate, strategy, _ = _setup(
+        conn,
+        name="legacy_oos_fresh_usage",
+        entry_state=CandidateState.OPTIMIZED,
+        limits={**_GENEROUS_LIMITS, "max_optimization_passes": 1},
+    )
+    conn.execute("UPDATE candidates SET optimization_passes=2 WHERE id=?", (candidate.id,))
+    tester = FakeTester([_make_profitable_report()])
+
+    with pytest.raises(CampaignLimitExceededError):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=tester.deps())
+
+    assert len(tester.calls) == len(generate_perturbation_grid(_PARAMS, _configs().sensitivity))
+    assert all(call.from_date != date(2021, 6, 1) for call in tester.calls)
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+    assert OOSResultRepository(conn).get(campaign.id) is None
+
+
 def test_out_of_sample_passed_step_runs_real_walk_forward(conn: sqlite3.Connection) -> None:
     campaign, candidate, strategy, oos_backtest_id = _setup(
         conn, name="oos", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
@@ -2009,6 +2100,40 @@ def test_retryable_error_retries_same_step_and_succeeds(conn: sqlite3.Connection
     # First attempt's fold-0 call failed; the whole step was re-run from
     # fold 0 -- proven by more than one call total.
     assert len(fake.calls) > 1
+
+
+def test_fold_execution_error_retries_same_step_and_succeeds(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fold execution is retryable through the central taxonomy, not a local catch."""
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="fold_retry_ok", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+    )
+    import rtb.orchestrator.driver as driver_module
+
+    real_run_walk_forward = driver_module.run_walk_forward
+    calls = {"count": 0}
+
+    def fail_once(*args: object, **kwargs: object):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise FoldExecutionError("transient fold execution failure")
+        return real_run_walk_forward(*args, **kwargs)
+
+    monkeypatch.setattr(driver_module, "run_walk_forward", fail_once)
+    fake = FakeTester([_make_profitable_report()])
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
+        retry_policy=RetryPolicy(max_attempts=2),
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert calls["count"] == 2
 
 
 def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
