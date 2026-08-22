@@ -45,6 +45,10 @@ from dataclasses import dataclass
 
 from rtb.reporting.criteria import AT_LEAST, AT_MOST, Criterion, criterion
 from rtb.reporting.models import RunIdentity
+from rtb.walkforward.professional import (
+    true_walk_forward_measurements,
+    true_walk_forward_verdict,
+)
 
 __all__ = [
     "DegradationCurve",
@@ -56,6 +60,7 @@ __all__ = [
     "WalkForwardView",
     "monte_carlo_view",
     "sensitivity_view",
+    "true_walk_forward_view",
     "walk_forward_view",
 ]
 
@@ -97,11 +102,11 @@ class Fold:
     from_date: str
     to_date: str
     net_profit: float
-    profit_factor: float
-    expected_payoff: float
+    profit_factor: float | None
+    expected_payoff: float | None
     total_trades: int
-    max_drawdown: float
-    max_drawdown_percent: float
+    max_drawdown: float | None
+    max_drawdown_percent: float | None
     share_of_total: float | None
 
     @property
@@ -122,6 +127,7 @@ class WalkForwardView:
     folds: tuple[Fold, ...]
     total_net_profit: float
     criteria: tuple[Criterion, ...]
+    verdict: str | None = None
 
     @property
     def profitable_count(self) -> int:
@@ -270,6 +276,74 @@ def walk_forward_view(result: object, config: object, identity: RunIdentity) -> 
     return WalkForwardView(
         identity=identity, folds=folds, total_net_profit=total, criteria=criteria
     )
+
+
+def true_walk_forward_view(
+    result: object, config: object, identity: RunIdentity
+) -> WalkForwardView:
+    measured = true_walk_forward_measurements(result)  # type: ignore[arg-type]
+    largest_profit = max(
+        (
+            fold.forward_metrics.net_profit  # type: ignore[attr-defined]
+            for fold in getattr(result, "folds", ())
+            if fold.forward_metrics.net_profit > 0  # type: ignore[attr-defined]
+        ),
+        default=0.0,
+    )
+    folds = tuple(
+        Fold(
+            index=fold.window.index,
+            from_date=fold.window.validation_from,
+            to_date=fold.window.validation_to,
+            net_profit=fold.forward_metrics.net_profit,
+            profit_factor=None,
+            expected_payoff=None,
+            total_trades=fold.forward_metrics.total_trades,
+            max_drawdown=None,
+            max_drawdown_percent=None,
+            share_of_total=(
+                (fold.forward_metrics.net_profit / largest_profit)
+                * measured.max_forward_profit_share
+                if fold.forward_metrics.net_profit > 0 and largest_profit > 0
+                else None
+            ),
+        )
+        for fold in getattr(result, "folds", ())
+    )
+    criteria = (
+        criterion(
+            "twf_c_total_net",
+            measured=measured.total_forward_net_profit,
+            threshold=0.0,
+            direction=AT_LEAST,
+            unit="currency",
+            strict=True,
+        ),
+        criterion(
+            "twf_c_profitable_fraction",
+            measured=measured.profitable_forward_fraction,
+            threshold=getattr(config, "min_profitable_fold_fraction", None),
+            direction=AT_LEAST,
+            unit="fraction",
+        ),
+        criterion(
+            "twf_c_profit_share",
+            measured=measured.max_forward_profit_share,
+            threshold=getattr(config, "max_fold_profit_share", None),
+            direction=AT_MOST,
+            unit="fraction",
+        ),
+        criterion(
+            "twf_c_min_trades",
+            measured=float(measured.minimum_forward_trades),
+            threshold=float(getattr(config, "min_trades_per_forward_window", 0)),
+            direction=AT_LEAST,
+            unit="count",
+            digits=0,
+        ),
+    )
+    verdict = true_walk_forward_verdict(result, config)  # type: ignore[arg-type]
+    return WalkForwardView(identity, folds, measured.total_forward_net_profit, criteria, verdict)
 
 
 # --------------------------------------------------------------------------

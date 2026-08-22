@@ -35,6 +35,7 @@ the_page` pins the JS source against it.
 from __future__ import annotations
 
 import dataclasses
+from datetime import datetime
 
 import pytest
 
@@ -45,8 +46,10 @@ from rtb.reporting.models import RunIdentity
 from rtb.reporting.robustness import (
     monte_carlo_view,
     sensitivity_view,
+    true_walk_forward_view,
     walk_forward_view,
 )
+from rtb.reporting.sink import ReportWriter
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.models import MonteCarloResult
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
@@ -57,6 +60,15 @@ from rtb.sensitivity.models import (
 )
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.models import FoldResult, FoldWindow, build_walk_forward_result
+from rtb.walkforward.professional import (
+    ForwardMetrics,
+    FrozenSelection,
+    ProfessionalWalkForwardConfig,
+    WalkForwardMode,
+    build_forward_windows,
+    run_true_walk_forward,
+    true_walk_forward_verdict,
+)
 
 IDENTITY = RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001")
 
@@ -153,6 +165,49 @@ class TestWalkForwardAgrees:
         view = walk_forward_view(result, WalkForwardConfig(), IDENTITY)
         assert view.concentration_fold is None
         assert all(fold.share_of_total is None for fold in view.folds)
+
+
+def _true_walk_forward(nets: list[float], *, trades: int = 10):
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, len(nets), 20, 5, 5)
+    windows = build_forward_windows("2020-01-01", "2021-06-01", config)
+    return config, run_true_walk_forward(
+        windows,
+        select_fn=lambda window: FrozenSelection(
+            {}, window.train_from, window.train_to, "a" * 64
+        ),
+        evaluate_fn=lambda window, _params: ForwardMetrics(nets[window.index], trades),
+    )
+
+
+@pytest.mark.parametrize(
+    "nets,trades",
+    [
+        ([0.0, 0.0, 0.0], 10),
+        ([65.0, 20.0, 15.0], 10),
+        ([66.0, 20.0, 14.0], 10),
+        ([40.0, 35.0, 25.0], 9),
+    ],
+)
+def test_true_walk_forward_panel_agrees_with_promotion_verdict(nets, trades):
+    config, result = _true_walk_forward(nets, trades=trades)
+    view = true_walk_forward_view(result, config, IDENTITY)
+    assert _panel_verdict(view) is (true_walk_forward_verdict(result, config) == "PASS")
+    concentration = next(item for item in view.criteria if item.key == "twf_c_profit_share")
+    assert concentration.margin == pytest.approx(
+        config.max_fold_profit_share - concentration.measured
+    )
+
+
+def test_true_walk_forward_sink_keeps_forward_measurement_distinct(tmp_path):
+    config, result = _true_walk_forward([40.0, -5.0, 25.0], trades=9)
+    identity = dataclasses.replace(IDENTITY, stage="true-walk-forward")
+    writer = ReportWriter(root=tmp_path, clock=lambda: datetime(2026, 8, 22, 12, 0, 0))
+    outcome = writer.emit_true_walk_forward(true_walk_forward_view(result, config, identity))
+    page = outcome.page_path.read_text(encoding="utf-8")
+    assert "<title>True walk-forward · EURUSD · cand-001</title>" in page
+    assert '"title_key": "twf_title"' in page
+    assert '"verdict": "INCONCLUSIVE"' in page
+    assert 'verdict === "INCONCLUSIVE"' in page
 
 
 # --------------------------------------------------------------------------

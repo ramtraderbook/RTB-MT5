@@ -122,6 +122,14 @@ class TrueWalkForwardResult:
         return result
 
 
+@dataclass(frozen=True, slots=True)
+class TrueWalkForwardMeasurements:
+    total_forward_net_profit: float
+    profitable_forward_fraction: float
+    max_forward_profit_share: float
+    minimum_forward_trades: int
+
+
 def _finite_sum(values: tuple[float, ...]) -> float:
     scale = max((abs(value) for value in values), default=0.0)
     if scale == 0.0:
@@ -132,26 +140,39 @@ def _finite_sum(values: tuple[float, ...]) -> float:
     return total
 
 
+def true_walk_forward_measurements(
+    result: TrueWalkForwardResult,
+) -> TrueWalkForwardMeasurements:
+    """Project complete fold evidence without duplicating unstable arithmetic."""
+    profits = tuple(float(fold.forward_metrics.net_profit) for fold in result.folds)
+    total_profit = _finite_sum(profits)
+    profitable = tuple(profit for profit in profits if profit > 0)
+    largest_profit = max(profitable) if profitable else 0.0
+    return TrueWalkForwardMeasurements(
+        total_forward_net_profit=total_profit,
+        profitable_forward_fraction=len(profitable) / len(profits) if profits else 0.0,
+        max_forward_profit_share=(
+            1.0 / math.fsum(profit / largest_profit for profit in profitable)
+            if profitable
+            else 0.0
+        ),
+        minimum_forward_trades=min(
+            (fold.forward_metrics.total_trades for fold in result.folds), default=0
+        ),
+    )
+
+
 def true_walk_forward_criterion(
     result: TrueWalkForwardResult, config: ProfessionalWalkForwardConfig
 ) -> bool:
     """Return whether complete forward evidence clears the promotion bar."""
     if not result.folds:
         return False
-    profits = tuple(float(fold.forward_metrics.net_profit) for fold in result.folds)
-    total_profit = _finite_sum(profits)
-    profitable = tuple(profit for profit in profits if profit > 0)
-    profitable_fraction = len(profitable) / len(profits)
-    largest_profit = max(profitable) if profitable else 0.0
-    max_profit_share = (
-        1.0 / math.fsum(profit / largest_profit for profit in profitable)
-        if profitable
-        else 0.0
-    )
+    measured = true_walk_forward_measurements(result)
     return (
-        total_profit > 0
-        and profitable_fraction >= config.min_profitable_fold_fraction
-        and max_profit_share <= config.max_fold_profit_share
+        measured.total_forward_net_profit > 0
+        and measured.profitable_forward_fraction >= config.min_profitable_fold_fraction
+        and measured.max_forward_profit_share <= config.max_fold_profit_share
     )
 
 

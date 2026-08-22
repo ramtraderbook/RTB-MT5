@@ -32,7 +32,7 @@
   /* ---------------- identity ---------------- */
 
   (function () {
-    text("page-title", F.label("wf_title"));
+    text("page-title", F.label(D.title_key || "wf_title"));
     text("page-eyebrow", F.label("rb_eyebrow"));
     text("page-deck", F.label("wf_deck"));
 
@@ -64,14 +64,17 @@
       return fold.index === D.concentration_fold;
     })[0] || null;
 
-    var clean = tally.judged > 0 && tally.passed === tally.judged;
+    var verdict = D.verdict || (tally.judged > 0 && tally.passed === tally.judged
+      ? "PASS" : "FAIL");
+    var clean = verdict === "PASS";
     document.getElementById("outcome").className =
       "panel verdict " + (clean ? "good" : "warn");
     document.getElementById("outcome-dot").className = "dot " + (clean ? "g" : "w");
-    text("outcome-flag", F.label("wf_title"));
+    text("outcome-flag", F.label(D.title_key || "wf_title"));
     text(
       "outcome-headline",
-      F.label(clean ? "crit_passed" : "crit_failed") + " · " +
+      F.label(verdict === "INCONCLUSIVE" ? "crit_inconclusive" :
+        (clean ? "crit_passed" : "crit_failed")) + " · " +
         tally.passed + "/" + tally.judged
     );
     /* NOT THE DECK AGAIN. It is three centimetres above this line. */

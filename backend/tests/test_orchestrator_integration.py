@@ -664,6 +664,7 @@ class TestGateFailRejectsWithoutOverride:
             [
                 _make_profitable_report(),
                 *([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE),
+                *([_make_profitable_report()] * 5),
                 _make_profitable_report(),
                 loss_report, loss_report, loss_report,
                 _make_profitable_report(), _make_profitable_report(),
@@ -682,9 +683,8 @@ class TestGateFailRejectsWithoutOverride:
         assert oos is not None and oos.passed is True
         # Exactly one walk-forward attempt's worth of calls -- the gate's
         # own FAIL was never retried or re-run (IS + optimization grid +
-        # OOS + one attempt's worth of WF folds; sensitivity is never
-        # reached).
-        assert len(fake.calls) == 2 + _OPTIMIZATION_GRID_SIZE + WalkForwardConfig().n_folds
+        # sensitivity precheck + OOS + one non-retried WF attempt).
+        assert len(fake.calls) == 7 + _OPTIMIZATION_GRID_SIZE + WalkForwardConfig().n_folds
 
 
 class TestRetryClassificationEndToEnd:
@@ -707,6 +707,7 @@ class TestRetryClassificationEndToEnd:
             [
                 _make_profitable_report(),
                 *([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE),
+                *([_make_profitable_report()] * 5),
                 _make_profitable_report(),
                 BacktestError("transient tester failure"), _make_profitable_report(),
             ]
@@ -733,6 +734,7 @@ class TestRetryClassificationEndToEnd:
             [
                 _make_profitable_report(),
                 *([_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE),
+                *([_make_profitable_report()] * 5),
                 _make_profitable_report(),
                 BacktestError("persistent tester failure"),
             ]
