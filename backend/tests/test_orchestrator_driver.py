@@ -880,7 +880,9 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
         name="true_wfo_before_oos",
         entry_state=CandidateState.OPTIMIZED,
     )
-    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5)
+    config = ProfessionalWalkForwardConfig(
+        WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+    )
     configs = dataclasses.replace(_configs(), true_walk_forward=config)
     _bind_professional_profile(conn, campaign, configs=configs)
     tester = FakeTester([_make_losing_report()])
@@ -894,7 +896,7 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
             select_fn=lambda window: FrozenSelection(
                 {"period": 10}, window.train_from, window.train_to, "a" * 64
             ),
-            evaluate_fn=lambda *_: ForwardMetrics(1.0, 3),
+            evaluate_fn=lambda *_: ForwardMetrics(1.0, 10),
         )
         TrueWalkForwardEvidenceRepository(conn).append(
             campaign_id=campaign.id,
@@ -937,6 +939,66 @@ def test_profiled_driver_completes_true_wfo_before_causality_and_oos(
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert events == ["wfo", "causal", "final-oos"]
     assert tester.calls == []
+
+
+def test_profiled_true_wfo_fail_rejects_before_final_oos(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn,
+        name="true_wfo_rejects_before_oos",
+        entry_state=CandidateState.OPTIMIZED,
+    )
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 2, 20, 5, 5)
+    configs = dataclasses.replace(_configs(), true_walk_forward=config)
+    _bind_professional_profile(conn, campaign, configs=configs)
+    tester = FakeTester([_make_profitable_report()])
+
+    def produce_wfo(**_kwargs: object) -> None:
+        windows = build_forward_windows("2020-01-01", "2021-06-01", config)
+        result = run_true_walk_forward(
+            windows,
+            select_fn=lambda window: FrozenSelection(
+                {"period": 10}, window.train_from, window.train_to, "a" * 64
+            ),
+            evaluate_fn=lambda window, _parameters: ForwardMetrics(
+                100.0 if window.index == 0 else 1.0, 10
+            ),
+        )
+        monkeypatch.setattr(
+            "rtb.campaign.pipeline.require_authenticated_true_walk_forward_failure",
+            lambda *_args, **_kwargs: result,
+        )
+        TrueWalkForwardEvidenceRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            config=config,
+            result=result,
+            verdict="FAIL",
+            recorded_at_utc="2026-08-22T00:00:00Z",
+        )
+
+    deps = dataclasses.replace(
+        tester.deps(),
+        true_walk_forward_fn=produce_wfo,
+        causal_producer_fn=lambda **_kwargs: pytest.fail("causality ran after WFO FAIL"),
+        final_oos_fn=lambda **_kwargs: pytest.fail("final OOS ran after WFO FAIL"),
+    )
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=deps,
+        configs=configs,
+    )
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.CANDIDATE_REJECTED.value
+    )
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone() == (0,)
 
 
 def test_profiled_driver_refuses_missing_wfo_before_causal_producer(

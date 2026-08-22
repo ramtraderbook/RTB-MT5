@@ -20,6 +20,8 @@ from rtb.walkforward.professional import (
     WalkForwardMode,
     build_forward_windows,
     run_resumable_true_walk_forward,
+    true_walk_forward_criterion,
+    true_walk_forward_verdict,
 )
 
 
@@ -56,7 +58,7 @@ def _run(conn, *, config=None, train=None, select=None, validate=None):
     )
     validate = validate or (
         lambda window, parameters: ForwardValidationOutcome(
-            ForwardMetrics(float(parameters["period"]), 4),
+            ForwardMetrics(float(parameters["period"]), 10),
             ("e" if window.index == 0 else "f") * 64,
         )
     )
@@ -96,10 +98,87 @@ def test_plan_trials_freeze_validation_and_stitch_are_persisted() -> None:
         "VALIDATION",
     ]
     assert result.total_forward_net_profit == 40.0
-    assert result.total_forward_trades == 8
+    assert result.total_forward_trades == 20
     assert conn.execute(
         "SELECT verdict FROM true_walk_forward_results WHERE candidate_id=11"
     ).fetchone() == ("PASS",)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("min_trades_per_forward_window", 0),
+        ("min_trades_per_forward_window", True),
+        ("min_trades_per_forward_window", 10.0),
+        ("min_profitable_fold_fraction", 0.0),
+        ("min_profitable_fold_fraction", 1.5),
+        ("min_profitable_fold_fraction", True),
+        ("max_fold_profit_share", 0.0),
+        ("max_fold_profit_share", 1.5),
+        ("max_fold_profit_share", float("nan")),
+    ],
+)
+def test_professional_promotion_thresholds_fail_closed(field: str, value: object) -> None:
+    values = {
+        "mode": WalkForwardMode.ANCHORED,
+        "n_windows": 2,
+        "train_days": 20,
+        "validation_days": 5,
+        "step_days": 5,
+        field: value,
+    }
+    with pytest.raises(FoldWindowError):
+        ProfessionalWalkForwardConfig(**values)
+
+
+def test_true_walk_forward_criterion_and_evidence_floor_are_distinct() -> None:
+    conn = _connection()
+    config = _config()
+    passing = _run(conn, config=config)
+    assert true_walk_forward_criterion(passing, config) is True
+    assert true_walk_forward_verdict(passing, config) == "PASS"
+
+    conn = _connection()
+    dominated = _run(
+        conn,
+        config=config,
+        validate=lambda window, _parameters: ForwardValidationOutcome(
+            ForwardMetrics(100.0 if window.index == 0 else 1.0, 10), "e" * 64
+        ),
+    )
+    assert true_walk_forward_criterion(dominated, config) is False
+    assert true_walk_forward_verdict(dominated, config) == "FAIL"
+    assert conn.execute(
+        "SELECT verdict FROM true_walk_forward_results WHERE candidate_id=11"
+    ).fetchone() == ("FAIL",)
+
+    conn = _connection()
+    thin = _run(
+        conn,
+        config=config,
+        validate=lambda _window, _parameters: ForwardValidationOutcome(
+            ForwardMetrics(10.0, 9), "e" * 64
+        ),
+    )
+    assert true_walk_forward_criterion(thin, config) is True
+    assert true_walk_forward_verdict(thin, config) == "INCONCLUSIVE"
+    assert conn.execute(
+        "SELECT verdict FROM true_walk_forward_results WHERE candidate_id=11"
+    ).fetchone() == ("INCONCLUSIVE",)
+
+    conn = _connection()
+    overflow = (1.5e308, 3e307, 1e307)
+    with pytest.raises(FoldExecutionError, match="aggregate is not finite"):
+        _run(
+            conn,
+            config=ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 3, 20, 5, 5),
+            validate=lambda window, _parameters: ForwardValidationOutcome(
+                ForwardMetrics(overflow[window.index], 10), "e" * 64
+            ),
+        )
+    assert conn.execute(
+        "SELECT verdict,result_json FROM true_walk_forward_results WHERE candidate_id=11"
+    ).fetchall() == []
 
 
 def test_checkpoint_schema_is_append_only_and_migration_41_is_current() -> None:

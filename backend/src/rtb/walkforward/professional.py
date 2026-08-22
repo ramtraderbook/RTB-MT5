@@ -122,6 +122,51 @@ class TrueWalkForwardResult:
         return result
 
 
+def _finite_sum(values: tuple[float, ...]) -> float:
+    scale = max((abs(value) for value in values), default=0.0)
+    if scale == 0.0:
+        return 0.0
+    total = math.fsum(value / scale for value in values) * scale
+    if not math.isfinite(total):
+        raise FoldExecutionError("true walk-forward aggregate is not finite")
+    return total
+
+
+def true_walk_forward_criterion(
+    result: TrueWalkForwardResult, config: ProfessionalWalkForwardConfig
+) -> bool:
+    """Return whether complete forward evidence clears the promotion bar."""
+    if not result.folds:
+        return False
+    profits = tuple(float(fold.forward_metrics.net_profit) for fold in result.folds)
+    total_profit = _finite_sum(profits)
+    profitable = tuple(profit for profit in profits if profit > 0)
+    profitable_fraction = len(profitable) / len(profits)
+    largest_profit = max(profitable) if profitable else 0.0
+    max_profit_share = (
+        1.0 / math.fsum(profit / largest_profit for profit in profitable)
+        if profitable
+        else 0.0
+    )
+    return (
+        total_profit > 0
+        and profitable_fraction >= config.min_profitable_fold_fraction
+        and max_profit_share <= config.max_fold_profit_share
+    )
+
+
+def true_walk_forward_verdict(
+    result: TrueWalkForwardResult, config: ProfessionalWalkForwardConfig
+) -> str:
+    """Classify insufficient evidence separately from measured failure."""
+    if not result.folds or any(
+        fold.forward_metrics.total_trades < config.min_trades_per_forward_window
+        for fold in result.folds
+    ):
+        return "INCONCLUSIVE"
+    return "PASS" if true_walk_forward_criterion(result, config) else "FAIL"
+
+
 def _require_sha256(value: str, label: str) -> None:
     if len(value) != 64 or any(char not in "0123456789abcdef" for char in value):
         raise FoldExecutionError(f"{label} must carry a lowercase SHA-256 digest")
@@ -562,7 +607,7 @@ def run_resumable_true_walk_forward(
         candidate_id=candidate_id,
         config=config,
         result=result,
-        verdict="PASS",
+        verdict=true_walk_forward_verdict(result, config),
         recorded_at_utc=now_fn(),
     )
     return result
@@ -727,17 +772,20 @@ def require_authenticated_true_walk_forward_result(
     try:
         payload = json.loads(saved.config_json)
         config = ProfessionalWalkForwardConfig(
-            WalkForwardMode(payload["mode"]),
-            payload["n_windows"],
-            payload["train_days"],
-            payload["validation_days"],
-            payload["step_days"],
+            mode=WalkForwardMode(payload["mode"]),
+            n_windows=payload["n_windows"],
+            train_days=payload["train_days"],
+            validation_days=payload["validation_days"],
+            step_days=payload["step_days"],
+            min_trades_per_forward_window=payload["min_trades_per_forward_window"],
+            min_profitable_fold_fraction=payload["min_profitable_fold_fraction"],
+            max_fold_profit_share=payload["max_fold_profit_share"],
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise FoldExecutionError("completed true walk-forward config is invalid") from exc
     if config.canonical_json() != saved.config_json:
         raise FoldExecutionError("completed true walk-forward config is not canonical")
-    return _rehash_completed_result(
+    result = _rehash_completed_result(
         TrueWalkForwardCheckpointRepository(conn),
         campaign_id=campaign_id,
         candidate_id=candidate_id,
@@ -746,6 +794,39 @@ def require_authenticated_true_walk_forward_result(
         saved_sha256=saved.result_sha256,
         attempt_repository=attempt_repository,
     )
+    if true_walk_forward_verdict(result, config) != "PASS":
+        raise FoldExecutionError("completed true walk-forward PASS disagrees with its evidence")
+    return result
+
+
+def require_authenticated_true_walk_forward_failure(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    candidate_id: int,
+    config: ProfessionalWalkForwardConfig,
+) -> TrueWalkForwardResult:
+    """Rebuild an authenticated checkpoint chain before accepting a persisted FAIL."""
+    saved = TrueWalkForwardEvidenceRepository(conn).get(candidate_id)
+    if (
+        saved is None
+        or saved.campaign_id != campaign_id
+        or saved.config_json != config.canonical_json()
+        or saved.verdict != "FAIL"
+    ):
+        raise FoldExecutionError("completed true walk-forward FAIL evidence is absent")
+    result = _rehash_completed_result(
+        TrueWalkForwardCheckpointRepository(conn),
+        campaign_id=campaign_id,
+        candidate_id=candidate_id,
+        config=config,
+        saved_json=saved.result_json,
+        saved_sha256=saved.result_sha256,
+        attempt_repository=ProfessionalAttemptRepository(conn),
+    )
+    if true_walk_forward_verdict(result, config) != "FAIL":
+        raise FoldExecutionError("completed true walk-forward FAIL disagrees with its evidence")
+    return result
 
 
 def _build_authenticated_checkpoint_result(
@@ -882,7 +963,7 @@ def _build_authenticated_checkpoint_result(
     return TrueWalkForwardResult(
         "true_walk_forward",
         tuple(result_folds),
-        sum(fold.forward_metrics.net_profit for fold in result_folds),
+        _finite_sum(tuple(fold.forward_metrics.net_profit for fold in result_folds)),
         sum(fold.forward_metrics.total_trades for fold in result_folds),
     )
 
@@ -974,7 +1055,7 @@ def run_true_walk_forward(
     return TrueWalkForwardResult(
         "true_walk_forward",
         tuple(folds),
-        sum(fold.forward_metrics.net_profit for fold in folds),
+        _finite_sum(tuple(fold.forward_metrics.net_profit for fold in folds)),
         sum(fold.forward_metrics.total_trades for fold in folds),
     )
 
