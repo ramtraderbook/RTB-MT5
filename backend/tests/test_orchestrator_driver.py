@@ -37,7 +37,11 @@ from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
-from rtb.campaign.sensitivity_gate import evaluate_sensitivity_gate
+from rtb.campaign.sensitivity_gate import (
+    evaluate_sensitivity_gate,
+    persist_sensitivity_aggregate,
+    sensitivity_criterion_from_config,
+)
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
@@ -79,6 +83,7 @@ from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import (
     GridPointResult,
     build_sensitivity_result,
+    canonical_point_inputs_json,
     sensitivity_stage,
 )
 from rtb.storage import db
@@ -409,6 +414,7 @@ def _advance_candidate(
     strategy: Strategy,
     target: CandidateState,
     oos_report: BacktestReport | None = None,
+    configs: PipelineConfigs | None = None,
 ) -> tuple[Candidate, int | None]:
     """Hand-sequence `candidate` through the SAME sanctioned writers/
     gates `test_campaign_integration.py` uses -- never the driver
@@ -419,6 +425,7 @@ def _advance_candidate(
     test advance through a degenerate/empty-deal OOS look without
     duplicating this whole helper)."""
     oos_backtest_id: int | None = None
+    configs = configs or _configs()
     now = _now_fn_factory()
     binding = StrategyBinding(
         strategy_id=strategy.strategy_id,
@@ -456,9 +463,7 @@ def _advance_candidate(
                 now_utc=now(),
             )
         elif state is CandidateState.OPTIMIZED:
-            opt_config = OptimizationConfig(
-                axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
-            )
+            opt_config = configs.optimization
             grid = generate_optimization_grid(_PARAMS, opt_config)
             point_results = tuple(
                 OptimizationPointResult(
@@ -488,6 +493,66 @@ def _advance_candidate(
                 usage=_SAFE_USAGE,
                 now_utc=now(),
             )
+            if target_index > index:
+                sens_config = configs.sensitivity
+                CampaignRobustnessConfigRepository(conn).put_once(
+                    campaign.id,
+                    walk_forward_json=canonical_config_json(configs.walk_forward),
+                    sensitivity_json=canonical_config_json(sens_config),
+                    monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig(n_simulations=100)),
+                    optimization_json=canonical_config_json(opt_config),
+                    recorded_at_utc=now(),
+                )
+                grid = generate_perturbation_grid(json.loads(candidate.params_json), sens_config)
+                point_results = []
+                for point in grid:
+                    recorded_at_utc = now()
+                    report = _make_profitable_report()
+                    ingest = ingest_report(
+                        conn,
+                        report,
+                        binding,
+                        ingested_at_utc=recorded_at_utc,
+                        candidate_stage=CandidateStageBinding(
+                            candidate_id=candidate.id,
+                            stage=sensitivity_stage(point.index),
+                            recorded_at_utc=recorded_at_utc,
+                            inputs_json=canonical_point_inputs_json(point),
+                            evaluation_from_utc=campaign.train_start_utc[:10],
+                            evaluation_to_utc=campaign.train_end_utc[:10],
+                        ),
+                    )
+                    point_results.append(
+                        GridPointResult(
+                            index=point.index,
+                            param_name=point.param_name,
+                            offset=point.offset,
+                            net_profit=report.metrics.total_net_profit,
+                            profit_factor=report.metrics.profit_factor,
+                            expected_payoff=report.metrics.expected_payoff,
+                            total_trades=report.metrics.total_trades,
+                            max_drawdown=report.metrics.max_drawdown,
+                            max_drawdown_percent=report.metrics.max_drawdown_percent,
+                            backtest_id=ingest.backtest_id,
+                        )
+                    )
+                persist_sensitivity_aggregate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=build_sensitivity_result(
+                        json.loads(candidate.params_json),
+                        grid,
+                        tuple(point_results),
+                        max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
+                    ),
+                    config=sens_config,
+                    evaluation_from_utc=campaign.train_start_utc[:10],
+                    evaluation_to_utc=campaign.train_end_utc[:10],
+                    max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
+                    now_utc=now(),
+                    criterion=sensitivity_criterion_from_config(sens_config),
+                )
         elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
             report = oos_report if oos_report is not None else _make_profitable_report()
             ingest = ingest_report(conn, report, binding, ingested_at_utc=now())
@@ -503,10 +568,8 @@ def _advance_candidate(
             )
             oos_backtest_id = ingest.backtest_id
         elif state is CandidateState.WALK_FORWARD_PASSED:
-            wf_config = WalkForwardConfig()
-            sens_config_for_seed = SensitivityConfig(
-                perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
-            )
+            wf_config = configs.walk_forward
+            sens_config_for_seed = configs.sensitivity
             # Judgment Day round-1 "Residual A" closure: seed this
             # campaign's canonical robustness config row ONCE, right
             # before the first of the three robustness-gate branches
@@ -563,9 +626,7 @@ def _advance_candidate(
             # so it may no longer equal the original `_PARAMS` by the
             # time a candidate reaches WALK_FORWARD_PASSED.
             current_params = json.loads(candidate.params_json)
-            sens_config = SensitivityConfig(
-                perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
-            )
+            sens_config = configs.sensitivity
             grid = generate_perturbation_grid(current_params, sens_config)
             point_results = []
             for p in grid:
@@ -617,7 +678,7 @@ def _advance_candidate(
                 evaluation_to_utc=campaign.train_end_utc[:10],
                 max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
                 usage=_SAFE_USAGE,
-                now_utc=now(),
+                now_utc=SensitivityResultRepository(conn).get(candidate.id).recorded_at_utc,
             )
         elif state is CandidateState.MONTE_CARLO_PASSED:
             assert oos_backtest_id is not None
@@ -673,6 +734,7 @@ def _setup(
     name: str,
     entry_state: CandidateState,
     oos_report: BacktestReport | None = None,
+    configs: PipelineConfigs | None = None,
 ) -> tuple[Campaign, Candidate, Strategy, int | None]:
     campaign = _make_campaign(conn, campaign_id=f"camp_{name}")
     strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=_stable_magic(name))
@@ -686,6 +748,7 @@ def _setup(
         strategy=strategy,
         target=entry_state,
         oos_report=oos_report,
+        configs=configs,
     )
     assert candidate.state == entry_state.value
     return campaign, candidate, strategy, oos_backtest_id
@@ -1051,6 +1114,9 @@ def test_profiled_sensitivity_fail_rejects_before_causality_and_final_oos(
     assert len(tester.calls) == 5
     assert len(list(tmp_path.rglob("sensitivity-*.html"))) == 1
     assert OOSResultRepository(conn).get(campaign.id) is None
+    stored = SensitivityResultRepository(conn).get(candidate.id)
+    assert stored is not None
+    assert stored.passed is False
 
 
 def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
@@ -1680,10 +1746,14 @@ def test_out_of_sample_passed_step_runs_real_walk_forward(conn: sqlite3.Connecti
     assert len(fake.calls) >= WalkForwardConfig().n_folds
 
 
-def test_walk_forward_passed_step_runs_real_sensitivity(conn: sqlite3.Connection) -> None:
+def test_walk_forward_passed_reuses_unchanged_aggregate_without_redispatch(
+    conn: sqlite3.Connection,
+) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="wf", entry_state=CandidateState.WALK_FORWARD_PASSED
+        conn, name="sens_partial_resume", entry_state=CandidateState.WALK_FORWARD_PASSED
     )
+    before = SensitivityResultRepository(conn).get(candidate.id)
+    assert before is not None
     fake = FakeTester([_make_profitable_report()])
 
     outcome = _run(
@@ -1691,57 +1761,10 @@ def test_walk_forward_passed_step_runs_real_sensitivity(conn: sqlite3.Connection
     )
 
     assert outcome.kind is OutcomeKind.APPROVED
-    sensitivity = SensitivityResultRepository(conn).get(candidate.id)
-    assert sensitivity is not None
-    assert sensitivity.passed is True
-
-
-def test_sensitivity_retry_dispatches_only_missing_persisted_grid_points(
-    conn: sqlite3.Connection,
-) -> None:
-    campaign, candidate, strategy, _ = _setup(
-        conn, name="sens_partial_resume", entry_state=CandidateState.WALK_FORWARD_PASSED
-    )
-    grid = generate_perturbation_grid(json.loads(candidate.params_json), _configs().sensitivity)
-    report = _make_profitable_report()
-    first = FakeTester([report, report, BacktestError("simulated point crash")])
-
-    interrupted = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=first.deps()
-    )
-
-    assert interrupted.kind is OutcomeKind.INCONCLUSIVE
-    # The retry policy spends one retry on the failing third point, but
-    # the first two completed points are loaded instead of redispatched.
-    assert len(first.calls) == 4
-    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
-        CandidateState.WALK_FORWARD_PASSED.value
-    )
-    assert (
-        conn.execute(
-            "SELECT COUNT(*) FROM candidate_backtests "
-            "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
-            (candidate.id,),
-        ).fetchone()[0]
-        == 2
-    )
-
-    retry = FakeTester([report])
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=retry.deps()
-    )
-
-    assert outcome.kind is OutcomeKind.APPROVED
-    assert len(retry.calls) == 3
-    assert [call.inputs for call in retry.calls] == [dict(point.params) for point in grid[2:]]
-    assert (
-        conn.execute(
-            "SELECT COUNT(*) FROM candidate_backtests "
-            "WHERE candidate_id = ? AND stage LIKE 'sensitivity:%'",
-            (candidate.id,),
-        ).fetchone()[0]
-        == 5
-    )
+    assert fake.calls == []
+    assert SensitivityResultRepository(conn).get(candidate.id) == before
+    entries = TransitionLogRepository(conn).list_for_candidate(candidate.id)
+    assert sum(entry.to_state == CandidateState.SENSITIVITY_PASSED.value for entry in entries) == 1
 
 
 def test_optimized_sensitivity_precheck_resumes_only_missing_points(
@@ -1974,14 +1997,18 @@ def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
 
 
 def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connection) -> None:
+    strict_wf = WalkForwardConfig(min_trades_per_fold=999)
+    configs = _configs(walk_forward=strict_wf)
     campaign, candidate, strategy, _ = _setup(
-        conn, name="nonretryable", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        conn,
+        name="nonretryable",
+        entry_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+        configs=configs,
     )
     # min_trades_per_fold set impossibly high so the FIRST (profitable,
     # 40-trade) fold report deterministically triggers
     # InsufficientFoldTradesError -- a degenerate-data condition, not a
     # tester execution failure.
-    strict_wf = WalkForwardConfig(min_trades_per_fold=999)
     fake = FakeTester([_make_profitable_report()])
 
     outcome = _run(
@@ -1990,7 +2017,7 @@ def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connectio
         candidate=candidate,
         strategy=strategy,
         deps=fake.deps(),
-        configs=_configs(walk_forward=strict_wf),
+        configs=configs,
         retry_policy=RetryPolicy(max_attempts=2),
     )
 
@@ -2008,10 +2035,14 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
     a NONRETRYABLE_INCONCLUSIVE failure on the retry (attempt 2) must
     report `attempts == 2` -- previously hardcoded to `1` regardless of
     how many attempts preceded the deterministic failure."""
-    campaign, candidate, strategy, _ = _setup(
-        conn, name="mixed_attempts", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
-    )
     strict_wf = WalkForwardConfig(min_trades_per_fold=999)
+    configs = _configs(walk_forward=strict_wf)
+    campaign, candidate, strategy, _ = _setup(
+        conn,
+        name="mixed_attempts",
+        entry_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+        configs=configs,
+    )
     fake = FakeTester([BacktestError("transient tester failure"), _make_profitable_report()])
 
     outcome = _run(
@@ -2020,7 +2051,7 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
         candidate=candidate,
         strategy=strategy,
         deps=fake.deps(),
-        configs=_configs(walk_forward=strict_wf),
+        configs=configs,
         retry_policy=RetryPolicy(max_attempts=2),
     )
 
@@ -2244,7 +2275,7 @@ def _make_campaign_adjacent_is_oos(conn: sqlite3.Connection, *, campaign_id: str
 
 
 def test_backtested_step_with_adjacent_is_oos_window_does_not_wedge(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, tmp_path: Path
 ) -> None:
     """Judgment Day Phase-9 consolidated audit, items 1 + 10 (HIGH): a
     campaign whose `train_end_utc` calendar day equals `oos_start_utc`'s
@@ -2279,17 +2310,17 @@ def test_backtested_step_with_adjacent_is_oos_window_does_not_wedge(
         target=CandidateState.BACKTESTED,
     )
     assert candidate.state == CandidateState.BACKTESTED.value
-    # calls 0..2: the real optimization grid; call 3: OOS; calls
-    # 4..(4+n_folds-1): the real walk-forward folds; everything after:
-    # the real sensitivity grid, then the normal zero-drawdown report,
-    # repeated forever (Monte Carlo / package freeze dispatch no
-    # further backtests).
     fake = FakeTester(
         [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE + [_make_profitable_report()]
     )
 
     outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
+        artifacts=dataclasses.replace(_artifacts(), jobs_cwd=tmp_path),
     )
 
     assert outcome.kind is OutcomeKind.APPROVED
@@ -2303,15 +2334,18 @@ def test_backtested_step_with_adjacent_is_oos_window_does_not_wedge(
     assert sensitivity is not None
     assert sensitivity.passed is True
 
-    oos_start = date(2020, 6, 30)
-    grid_calls = fake.calls[:_OPTIMIZATION_GRID_SIZE]
-    assert len(grid_calls) == _OPTIMIZATION_GRID_SIZE
-    assert all(call.to_date < oos_start for call in grid_calls)
-    n_folds = WalkForwardConfig().n_folds
-    sensitivity_grid_start = _OPTIMIZATION_GRID_SIZE + 1 + n_folds  # + 1 OOS call
-    sensitivity_calls = fake.calls[sensitivity_grid_start:]
-    assert sensitivity_calls  # the sensitivity grid genuinely dispatched
-    assert all(call.to_date < oos_start for call in sensitivity_calls)
+    sensitivity_calls = [
+        call for call in fake.calls if call.cwd is not None and call.cwd.parent == tmp_path / "sens"
+    ]
+    assert len(sensitivity_calls) == len(
+        generate_perturbation_grid(json.loads(candidate.params_json), _configs().sensitivity)
+    )
+    assert all(call.from_date == date(2020, 1, 1) for call in sensitivity_calls)
+    assert all(call.to_date == date(2020, 6, 29) for call in sensitivity_calls)
+    oos_calls = [call for call in fake.calls if call.cwd == tmp_path / "oos"]
+    assert len(oos_calls) == 1
+    last_sensitivity_call = max(fake.calls.index(call) for call in sensitivity_calls)
+    assert last_sensitivity_call < fake.calls.index(oos_calls[0])
 
 
 def _make_campaign_degenerate_single_day(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
@@ -3417,7 +3451,7 @@ class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
         _close_campaign(conn, campaign)
         fake = FakeTester([_make_profitable_report()])
 
-        with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
+        with pytest.raises(CampaignClosedError, match="not ACTIVE"):
             _run(
                 conn,
                 campaign=campaign,

@@ -438,6 +438,7 @@ def record_sensitivity_rejection(
         evaluation_from_utc=evaluation_from_utc,
         evaluation_to_utc=evaluation_to_utc,
     )
+    reason = _sensitivity_rejection_reason(result, config)
     return transition(
         conn,
         campaign=campaign,
@@ -445,12 +446,26 @@ def record_sensitivity_rejection(
         target_state=CandidateState.CANDIDATE_REJECTED,
         now_utc=now_utc,
         usage=usage,
-        reason=(
-            "sensitivity:rejected:quantity=robust_point_fraction:"
+        reason=reason,
+    )
+
+
+def _sensitivity_rejection_reason(result: SensitivityResult, config: SensitivityConfig) -> str:
+    """Describe exactly the failed configured sensitivity terms."""
+    failures: list[str] = []
+    if result.baseline_net_profit <= 0:
+        failures.append(f"baseline_net_profit:value={result.baseline_net_profit}:threshold=0")
+    if result.robust_point_fraction < config.min_robust_point_fraction:
+        failures.append(
+            "robust_point_fraction:"
             f"value={result.robust_point_fraction}:"
             f"threshold={config.min_robust_point_fraction}"
-        ),
-    )
+        )
+    if not failures:
+        raise ValueError(
+            "persisted sensitivity failure did not identify a failed configured criterion"
+        )
+    return "sensitivity:rejected:" + ";".join(failures)
 
 
 def generate_candidate(

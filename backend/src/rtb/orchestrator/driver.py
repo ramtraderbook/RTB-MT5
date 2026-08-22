@@ -111,6 +111,7 @@ from rtb.campaign.pipeline import (
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
     evaluate_sensitivity_gate,
+    persist_sensitivity_aggregate,
     sensitivity_criterion_from_config,
 )
 from rtb.campaign.service import record_oos_result
@@ -155,6 +156,7 @@ from rtb.sensitivity.models import (
     GridPoint,
     GridPointResult,
     SensitivityResult,
+    build_sensitivity_result,
     canonical_point_inputs_json,
     sensitivity_stage,
 )
@@ -2043,6 +2045,62 @@ def _measure_sensitivity(
     return result, train_start, is_upper
 
 
+def _load_persisted_sensitivity_result(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    configs: PipelineConfigs,
+) -> tuple[SensitivityResult, str, str, str]:
+    """Rebuild the immutable pre-OOS aggregate without dispatching points."""
+    stored = SensitivityResultRepository(conn).get(candidate.id)
+    if stored is None:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} reached WALK_FORWARD_PASSED without "
+            "the required canonical pre-OOS sensitivity aggregate"
+        )
+    try:
+        grid_points = tuple(
+            GridPoint(
+                index=point["index"],
+                param_name=point["param_name"],
+                offset=point["offset"],
+                params=point["params"],
+            )
+            for point in json.loads(stored.grid_points_json)
+        )
+        point_results = tuple(
+            GridPointResult(
+                index=point["index"],
+                param_name=point["param_name"],
+                offset=point["offset"],
+                net_profit=point["net_profit"],
+                profit_factor=point["profit_factor"],
+                expected_payoff=point["expected_payoff"],
+                total_trades=point["total_trades"],
+                max_drawdown=point["max_drawdown"],
+                max_drawdown_percent=point["max_drawdown_percent"],
+                backtest_id=point["backtest_id"],
+            )
+            for point in json.loads(stored.grid_metrics_json)
+        )
+        result = build_sensitivity_result(
+            json.loads(stored.base_params_json),
+            grid_points,
+            point_results,
+            max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
+        )
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} has malformed canonical sensitivity evidence"
+        ) from exc
+    return (
+        result,
+        stored.evaluation_from_utc,
+        stored.evaluation_to_utc,
+        stored.recorded_at_utc,
+    )
+
+
 def _step_optimized(
     conn: sqlite3.Connection,
     *,
@@ -2186,7 +2244,19 @@ def _step_optimized(
             now_fn=now_fn,
             deps=deps,
         )
-        if not sensitivity_criterion_from_config(configs.sensitivity)(sensitivity):
+        persisted_sensitivity = persist_sensitivity_aggregate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=sensitivity,
+            config=configs.sensitivity,
+            evaluation_from_utc=sensitivity_from.isoformat(),
+            evaluation_to_utc=sensitivity_to.isoformat(),
+            max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
+            now_utc=now_fn(),
+            criterion=sensitivity_criterion_from_config(configs.sensitivity),
+        )
+        if not persisted_sensitivity.passed:
             _emit_robustness_page(
                 deps,
                 sensitivity,
@@ -2416,91 +2486,9 @@ def _step_walk_forward_passed(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> None:
-    """Drive `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED`: dispatch the
-    OAT sensitivity grid bound to the campaign's IN-SAMPLE training
-    window (`train_start_utc` .. `_in_sample_upper_bound()`, Judgment
-    Day Phase-9 consolidated audit, item 10 -- the SAME sibling fix as
-    item 1's `_step_backtested()`: this dispatch used `train_end_utc`
-    directly as `to_date`/`evaluation_to_utc`, which -- for the standard
-    adjacent-window campaign shape (`train_end_utc`'s calendar day ==
-    `oos_start_utc`'s own calendar day) -- both bled one day into OOS
-    territory on the backtest dispatch AND got that same evaluation
-    window rejected by `evaluate_sensitivity_gate`'s own `eval_to >=
-    oos_start` confinement guard with `SensitivityEvidenceError`,
-    identically wedging the candidate at `WALK_FORWARD_PASSED` the way
-    the un-clamped optimization dispatch wedged `BACKTESTED`), strictly
-    BEFORE `oos_start`, never merely `train_end`."""
-    _refuse_if_campaign_closed(
-        conn, campaign=campaign, dispatch="an OAT sensitivity grid of real backtests"
-    )
-    grid = generate_perturbation_grid(params, configs.sensitivity)
-    cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
-    train_start = _parse_date(campaign.train_start_utc)
-    is_upper = _in_sample_upper_bound(campaign)
-
-    def _load_point(point: GridPoint) -> GridPointResult | None:
-        evidence = CandidateBacktestRepository(conn).get_evidence(
-            candidate.id, sensitivity_stage(point.index)
-        )
-        if evidence is None:
-            return None
-        expected_inputs_json = canonical_point_inputs_json(point)
-        if (
-            evidence.inputs_json != expected_inputs_json
-            or evidence.evaluation_from_utc != train_start.isoformat()
-            or evidence.evaluation_to_utc != is_upper.isoformat()
-        ):
-            raise GridSpecError(
-                f"persisted sensitivity evidence for point {point.index!r} is bound "
-                "to different inputs or evaluation window"
-            )
-        stored = BacktestRepository(conn).get(evidence.backtest_id)
-        return GridPointResult(
-            index=point.index,
-            param_name=point.param_name,
-            offset=point.offset,
-            net_profit=stored.total_net_profit,
-            profit_factor=stored.profit_factor,
-            expected_payoff=stored.expected_payoff,
-            total_trades=stored.total_trades,
-            max_drawdown=stored.max_drawdown,
-            max_drawdown_percent=stored.max_drawdown_percent,
-            backtest_id=stored.id,
-        )
-
-    def _persist_point(point: GridPoint, report: BacktestReport) -> int:
-        recorded_at_utc = now_fn()
-        ingest = ingest_report(
-            conn,
-            report,
-            binding,
-            ingested_at_utc=recorded_at_utc,
-            candidate_stage=CandidateStageBinding(
-                candidate_id=candidate.id,
-                stage=sensitivity_stage(point.index),
-                recorded_at_utc=recorded_at_utc,
-                inputs_json=canonical_point_inputs_json(point),
-                evaluation_from_utc=train_start.isoformat(),
-                evaluation_to_utc=is_upper.isoformat(),
-            ),
-        )
-        return ingest.backtest_id
-
-    result = run_sensitivity(
-        approved,
-        artifacts.ex5_path,
-        grid,
-        configs.sensitivity,
-        symbol=artifacts.symbol,
-        period=artifacts.period,
-        from_date=train_start,
-        to_date=is_upper,
-        run_backtest_fn=deps.run_backtest_fn,
-        parse_report_fn=deps.parse_report_fn,
-        load_point_result_fn=_load_point,
-        persist_point_report_fn=_persist_point,
-        cwd=cwd,
-        **artifacts.backtest_kwargs,
+    """Reuse the canonical pre-OOS sensitivity aggregate and transition once."""
+    result, evaluation_from_utc, evaluation_to_utc, recorded_at_utc = (
+        _load_persisted_sensitivity_result(conn, candidate=candidate, configs=configs)
     )
     _emit_robustness_page(
         deps,
@@ -2517,11 +2505,11 @@ def _step_walk_forward_passed(
         candidate=candidate,
         result=result,
         config=configs.sensitivity,
-        evaluation_from_utc=train_start.isoformat(),
-        evaluation_to_utc=is_upper.isoformat(),
+        evaluation_from_utc=evaluation_from_utc,
+        evaluation_to_utc=evaluation_to_utc,
         max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
         usage=usage,
-        now_utc=now_fn(),
+        now_utc=recorded_at_utc,
         criterion=sensitivity_criterion_from_config(configs.sensitivity),
     )
 
