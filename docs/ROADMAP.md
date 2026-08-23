@@ -23,7 +23,7 @@ file is updated as each phase's PRs land.
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 | Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Done** (standard driver and controlled vertical proof integrated) |
 
-### Current migration authority (schema 44)
+### Current migration authority (schema 46)
 
 `backend/src/rtb/storage/schema.py::MIGRATIONS` is the executable, append-only
 authority. This ROADMAP is only a human summary; do not derive or apply database
@@ -45,6 +45,8 @@ changes from this table.
 | 042 | Final-OOS owner, recovery, and binding authority. |
 | 043 | Staged-optimization plan, dispatch, outcome, and promotion authority. |
 | 044 | Immutable campaign true walk-forward configuration. |
+| 045 | Sensitivity evidence admitted while the candidate is still `OPTIMIZED`, so the pre-OOS screen persists its aggregate before the out-of-sample look. |
+| 046 | `oos_dispatch_owners`: a campaign's single OOS dispatch is bound to one owning candidate, claimed on `oos_results`/`final_oos_owners` insert. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by

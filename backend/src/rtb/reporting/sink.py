@@ -611,15 +611,17 @@ class ReportWriter:
         reuse_existing: bool = False,
         payload_builder=None,
     ) -> ReportOutcome:
-        """One path for the three robustness pages.
+        """One path for every robustness page.
 
         NO METRIC SIDECAR, and for the same reason a grid that selected
         nothing writes none: a robustness stage does not produce a run
         with a profit factor and a drawdown of its own. Walk-forward has
-        five folds, sensitivity has a sweep, and Monte Carlo has a
-        distribution -- there is no single measured backtest for the five
-        headline numbers to be about, and picking one would be the
-        fabrication the sidecar contract exists to prevent.
+        five folds, sensitivity has a sweep, Monte Carlo has a
+        distribution, and the pre-OOS true walk-forward has one
+        train/select/freeze/forward cycle per window -- there is no
+        single measured backtest for the five headline numbers to be
+        about, and picking one would be the fabrication the sidecar
+        contract exists to prevent.
 
         The index therefore shows these rows with dashes in the metric
         columns, which is the honest reading: the report is there, and it

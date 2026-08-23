@@ -1,11 +1,19 @@
-"""The three robustness stages, turned into what a page can draw.
+"""The robustness measurements, turned into what a page can draw.
 
 `OUT_OF_SAMPLE_PASSED -> WALK_FORWARD -> SENSITIVITY -> MONTE_CARLO ->
 APPROVED_FOR_DEMO`. Each of those stages already had a gate that reduced
 it to PASS/FAIL; two of them had a generic aggregate page and the third
 had nothing at all. This module builds the view model each one deserves,
-because the three answer genuinely different questions and a shared
-scatter plot flattens all three into "here are some numbers".
+because they answer genuinely different questions and a shared
+scatter plot flattens them into "here are some numbers".
+
+A FOURTH view lives here now -- `true_walk_forward_view` -- and this
+docstring said "three" until it landed. It is deliberately not in the
+state chain above: the true walk-forward is a pre-OOS SCREEN inside
+`rtb.orchestrator.driver._step_optimized()`, not a `*_PASSED` state with
+a gate of its own, so counting these from the state list undercounts by
+exactly this one. `rtb.reports_root.PIPELINE_STAGES` is the enumeration
+that does not drift.
 
 - WALK-FORWARD asks whether the result holds up ACROSS TIME. Its folds
   are ordered windows, so the reading is a timeline -- which the generic
