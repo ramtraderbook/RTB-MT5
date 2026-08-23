@@ -59,7 +59,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -1912,6 +1912,57 @@ class SensitivityResultRepository:
                 ),
             )
         return self._get_by_row_id(cursor.lastrowid)
+
+    def insert_or_get_identical(
+        self,
+        *,
+        candidate_id: int,
+        base_params_json: str,
+        grid_points_json: str,
+        grid_metrics_json: str,
+        robust_point_fraction: float,
+        baseline_net_profit: float,
+        evaluation_from_utc: str,
+        evaluation_to_utc: str,
+        passed: bool,
+        recorded_at_utc: str,
+    ) -> SensitivityResultRecord:
+        """Persist one canonical row, or reuse a byte-identical prior row."""
+        expected = (
+            candidate_id, base_params_json, grid_points_json, grid_metrics_json,
+            robust_point_fraction, baseline_net_profit, evaluation_from_utc,
+            evaluation_to_utc, bool(passed), recorded_at_utc,
+        )
+
+        def reuse_if_identical(existing: SensitivityResultRecord) -> SensitivityResultRecord:
+            if astuple(existing)[1:] != expected:
+                raise ValueError(
+                    f"sensitivity result for candidate {candidate_id!r} is write-once and "
+                    "differs from the existing canonical row"
+                )
+            return existing
+
+        existing = self.get(candidate_id)
+        if existing is not None:
+            return reuse_if_identical(existing)
+        try:
+            return self.insert(
+                candidate_id=candidate_id,
+                base_params_json=base_params_json,
+                grid_points_json=grid_points_json,
+                grid_metrics_json=grid_metrics_json,
+                robust_point_fraction=robust_point_fraction,
+                baseline_net_profit=baseline_net_profit,
+                evaluation_from_utc=evaluation_from_utc,
+                evaluation_to_utc=evaluation_to_utc,
+                passed=passed,
+                recorded_at_utc=recorded_at_utc,
+            )
+        except sqlite3.IntegrityError:
+            raced = self.get(candidate_id)
+            if raced is None:
+                raise
+            return reuse_if_identical(raced)
 
     def get(self, candidate_id: int) -> SensitivityResultRecord | None:
         """The persisted sensitivity result for `candidate_id` (the

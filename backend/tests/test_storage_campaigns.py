@@ -150,10 +150,10 @@ def _insert_raw_sensitivity_result(
     conn: sqlite3.Connection, *, candidate_id: int, passed: int = 1
 ) -> None:
     """Same staircase discipline as `_insert_raw_walk_forward_result()`,
-    for migration 008's
-    `sensitivity_results_insert_requires_walk_forward_passed_candidate`
-    trigger -- the candidate must be `WALK_FORWARD_PASSED` at insert
-    time."""
+    for migration 045's
+    `sensitivity_results_insert_requires_optimized_or_walk_forward_passed_candidate`
+    trigger -- this legacy helper stages candidates at
+    `WALK_FORWARD_PASSED`, which remains an allowed insert state."""
     conn.execute(
         "INSERT INTO sensitivity_results (candidate_id, base_params_json, "
         "grid_points_json, grid_metrics_json, robust_point_fraction, "

@@ -304,7 +304,9 @@ class TestMigration008Additivity:
 
 
 class TestTriggerSetPresent:
-    def test_all_six_migration_008_triggers_exist(self, conn: sqlite3.Connection) -> None:
+    def test_robustness_trigger_set_reflects_migration_045_replacement(
+        self, conn: sqlite3.Connection
+    ) -> None:
         triggers = {
             row[0]
             for row in conn.execute(
@@ -313,7 +315,7 @@ class TestTriggerSetPresent:
         }
         assert {
             "walk_forward_results_insert_requires_oos_passed_candidate",
-            "sensitivity_results_insert_requires_walk_forward_passed_candidate",
+            "sensitivity_results_insert_requires_optimized_or_walk_forward_passed_candidate",
             "monte_carlo_results_insert_requires_sensitivity_passed_candidate",
             "candidates_walk_forward_passed_requires_passed_result",
             "candidates_sensitivity_passed_requires_passed_result",

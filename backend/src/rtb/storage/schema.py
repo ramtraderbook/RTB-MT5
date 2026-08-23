@@ -3542,6 +3542,23 @@ WHEN NEW.campaign_id > 0 AND EXISTS (
 )
 BEGIN SELECT RAISE(ABORT,'campaign true walk-forward config is write-once'); END;
 """
+
+_MIGRATION_045_SENSITIVITY_PRE_OOS_PERSISTENCE = """
+-- Replace only the sensitivity state-binding trigger. The table's UNIQUE/FK
+-- constraints and write-once triggers remain the already-attested v44 definitions.
+DROP TRIGGER sensitivity_results_insert_requires_walk_forward_passed_candidate;
+
+CREATE TRIGGER sensitivity_results_insert_requires_optimized_or_walk_forward_passed_candidate
+BEFORE INSERT ON sensitivity_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates
+    WHERE id = NEW.candidate_id
+      AND state IN ('OPTIMIZED', 'WALK_FORWARD_PASSED')
+)
+BEGIN SELECT RAISE(ABORT,
+    'sensitivity_results insert requires candidate in OPTIMIZED or WALK_FORWARD_PASSED state'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3587,6 +3604,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (42, _MIGRATION_042_FINAL_OOS_AUTHORITY),
     (43, _MIGRATION_043_STAGED_OPTIMIZATION_AUTHORITY),
     (44, _MIGRATION_044_CAMPAIGN_TRUE_WALK_FORWARD_CONFIG),
+    (45, _MIGRATION_045_SENSITIVITY_PRE_OOS_PERSISTENCE),
 )
 
 
