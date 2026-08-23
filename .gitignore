@@ -82,6 +82,17 @@ backend/var/
 *.db
 *.db-shm
 *.db-wal
+# Rollback backups produced by the operator-job recovery path. They do NOT end
+# in `.db` -- the timestamp suffix comes last (`research.db.backup-<stamp>`) --
+# so every pattern above misses them, and they sat untracked-but-unignored for
+# days. That is the exact state the paragraph above warns about: `gentle-ai
+# review start` collects an unignored untracked path as `intended_untracked`
+# and freezes it into the receipt, which is how a live database ends up inside
+# an immutable review target and how a later commit of that path staled three
+# lineages. Their `.sha256` siblings are the integrity record and are ignored
+# with them; the backups themselves are the documented recovery path and must
+# never be deleted as clutter.
+*.db.backup-*
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
