@@ -35,15 +35,22 @@ module never mints one itself and never calls `guard.approve()`.
   atomically persists `CANDIDATE_REJECTED`/`CAMPAIGN_REJECTED`; this
   driver observes the new state on its next fresh re-read and returns
   `REJECTED_BY_GATE`. It never retries or overrides a gate's own
-  rejection. Two steps persist that same rejection themselves, for
+  rejection. THREE steps persist that same rejection themselves, for
   outcomes their gate/writer cannot see: `_step_generated()` on a
-  genuine `CompileError`, and `_step_backtested()` on
+  genuine `CompileError`; `_step_backtested()` on
   `AllPointsUnprofitableError` (every measured optimization grid point
   failed to make money (`net_profit <= 0`, loss or exact breakeven) --
   a verdict on the candidate, deliberately NOT the
   `INCONCLUSIVE` its `NoSelectablePointError` base class still carries
   for the causes that really are "not enough evidence": a degenerate
-  drawdown, too few trades, a non-finite score).
+  drawdown, too few trades, a non-finite score); and `_step_optimized()`
+  on either of its two pre-OOS screens, through
+  `record_true_walk_forward_rejection()` and
+  `record_sensitivity_rejection()`. This count is maintained by hand and
+  has already been stale once -- it read "Two steps" after
+  `_step_optimized()` grew its screens. Re-derive it by grepping this
+  module for the `rtb.campaign.pipeline` `record_*_rejection` imports
+  rather than trusting the number.
 - A `RETRYABLE` execution error (`FoldExecutionError`,
   `GridPointExecutionError`, `BacktestError`, `ReportParseError`) is
   retried, re-running the SAME whole step, up to
@@ -2207,7 +2214,31 @@ def _step_optimized(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> int:
-    """Drive `OPTIMIZED -> OUT_OF_SAMPLE_PASSED`: dispatch the ONE
+    """Drive `OPTIMIZED -> OUT_OF_SAMPLE_PASSED | CANDIDATE_REJECTED`.
+
+    TWO SCREENS RUN BEFORE ANYTHING IS DISPATCHED, and this docstring
+    described only the dispatch until migrations 045-046 landed. Either
+    screen rejects to `CANDIDATE_REJECTED` with the campaign's one
+    write-once look UNTOUCHED, which is the whole reason they were moved
+    ahead of it: the holdout is per-CAMPAIGN (`oos_results.campaign_id`
+    is `UNIQUE`), so a candidate rejected later used to take every
+    sibling candidate's only chance with it.
+
+      1. The true walk-forward promotion criterion -- profile-bound
+         campaigns only, since that block sits inside `if profile_bound:`.
+         `FAIL` rejects through `record_true_walk_forward_rejection()`;
+         `INCONCLUSIVE` raises `TrueWalkForwardInconclusiveError`, which
+         is terminal for this candidate in practice because the evidence
+         row is write-once and a re-drive can never obtain different
+         evidence.
+      2. The sensitivity criterion -- BOTH campaign shapes, so this
+         pre-check sits OUTSIDE `if profile_bound:`. Its grid points and
+         its aggregate are persisted here (migration 045 admits the
+         aggregate while the candidate is still `OPTIMIZED`), so
+         `_step_walk_forward_passed()` later loads them and re-dispatches
+         nothing.
+
+    Only a candidate clearing both reaches the dispatch below: the ONE
     locked-OOS backtest, then `record_oos_result()` -- the sole
     sanctioned writer of that write-once look (`rtb.campaign.service`).
 

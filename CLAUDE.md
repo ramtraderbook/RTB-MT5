@@ -1573,25 +1573,38 @@ a checkpoint inside it.** `run_candidate_pipeline()` walks the candidate
 state machine in ONE loop, and the real order is `BACKTESTED` →
 `OPTIMIZED` → **`OUT_OF_SAMPLE_PASSED`** → `WALK_FORWARD_PASSED` →
 `SENSITIVITY_PASSED` → `MONTE_CARLO_PASSED` → `APPROVED_FOR_DEMO`
-(`rtb.campaign.states.CandidateState`). The out-of-sample look sits
-THIRD, before every robustness stage — `_step_optimized()` dispatches the
-one locked-OOS backtest and calls `record_oos_result()`, the sole
-sanctioned writer of that write-once row, with no pause and no opt-in.
-The entry state does NOT protect you, and getting this backwards is how
-the look gets spent by accident. `run_candidate_pipeline()` returns only
-on `CANDIDATE_REJECTED`, on `APPROVED_FOR_DEMO`, or on an inconclusive
-stop — every other state falls through to the next iteration. So an
-invocation entering at `GENERATED`, `COMPILED`, `SMOKE_TEST_PASSED` or
-`BACKTESTED` (all of them `_ENTRY_STATES`) walks straight through
-`_step_optimized()` in that same call and spends the look. The rule is
-therefore about the candidate's state, not the entry point: **any
-invocation on a candidate not yet past `OUT_OF_SAMPLE_PASSED` will spend
-it.** Past that state it will not, because a completed write-once step is
-never re-executed.
+(`rtb.campaign.states.CandidateState`). That STATE order is unchanged,
+but the look is no longer the first thing `_step_optimized()` does, and
+this paragraph said it was until migrations 045-046 landed.
 
-Ask BEFORE any such invocation. There is no way to ask during one, and
-"run the robustness stages but not the OOS" is not a reachable request —
-the OOS runs first.
+`_step_optimized()` now runs TWO screens before it dispatches anything,
+and either one can drive `OPTIMIZED -> CANDIDATE_REJECTED` with the
+holdout untouched: the true walk-forward promotion criterion
+(profile-bound campaigns only, since the whole block sits inside
+`if profile_bound:`) and the sensitivity criterion (BOTH campaign
+shapes — that pre-check sits outside the conditional, beside
+`require_oos_causality_precondition()`). Only a candidate that clears
+both reaches `deps.run_backtest_fn()`/`final_oos_fn()` and
+`record_oos_result()`, still the sole sanctioned writer of that
+write-once row, and still with no operator pause and no opt-in.
+
+So the rule survives, and its justification changed. `run_candidate_
+pipeline()` returns only on `CANDIDATE_REJECTED`, on
+`APPROVED_FOR_DEMO`, or on an inconclusive stop — every other state
+falls through to the next iteration. An invocation entering at
+`GENERATED`, `COMPILED`, `SMOKE_TEST_PASSED` or `BACKTESTED` (all of them
+`_ENTRY_STATES`) still walks straight into `_step_optimized()` in that
+same call. What it does there now depends on measurements nobody has
+taken yet, so: **any invocation on a candidate not yet past
+`OUT_OF_SAMPLE_PASSED` MAY spend the look** — never "will", which is
+what this line used to claim. Past that state it cannot, because a
+completed write-once step is never re-executed.
+
+Ask BEFORE any such invocation. There is no way to ask during one: the
+screens and the dispatch are one uninterrupted call, so "run the
+pre-OOS screens but not the OOS" is still not a reachable request — not
+because the OOS runs first (it does not any more), but because nothing
+stops between them.
 
 #### The OOS window is PAST data. Never propose a future one.
 
@@ -1764,15 +1777,25 @@ decision-vs-trade cross-check and the rejected-order appendix — the two
 analyses that found the `[Market closed]` / disarmed-exit defect. Absent,
 both sections say so explicitly rather than being omitted.
 
-### The three robustness stages have their own pages
+### The robustness stages have their own pages
 
 `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED` and `MONTE_CARLO_PASSED` each
 emit a dedicated page (`emit_walk_forward` / `emit_sensitivity` /
 `emit_monte_carlo` on the sink, built by `rtb.reporting.robustness`'s
-three `*_view()` functions, rendered by `html_robustness`). The driver
+`*_view()` functions, rendered by `html_robustness`). The driver
 calls them through `_emit_robustness_page()`, BEFORE the gate, like every
 other emission point — so a gate that raises still leaves the operator
 the measurement behind its verdict.
+
+**The pre-OOS true walk-forward is a FOURTH such page** (`emit_true_
+walk_forward`, `true_walk_forward_view`, stage `true-walk-forward`), and
+this heading said "three" until migrations 045-046 landed. It is not
+keyed to a `*_PASSED` state at all — it emits from inside
+`_step_optimized()`, before that screen's own verdict is read, which is
+the same "measurement before verdict" discipline one step earlier in the
+chain. Do not count these from the state list; count them from
+`rtb.reports_root.PIPELINE_STAGES`, which is the enumeration the
+directory scanners actually use.
 
 They REPLACED the generic aggregate grid page for the first two rather
 than joining it. That page draws a structure of backtests as an
