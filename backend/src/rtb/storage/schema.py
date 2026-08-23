@@ -3566,18 +3566,21 @@ CREATE TABLE oos_dispatch_owners (
     recorded_at_utc TEXT NOT NULL
 ) STRICT;
 INSERT INTO oos_dispatch_owners (campaign_id,candidate_id,recorded_at_utc)
-SELECT campaign_id,
-       CASE WHEN COUNT(DISTINCT candidate_id)=1 THEN MIN(candidate_id) END,
-       MIN(recorded_at_utc)
+SELECT campaign_id,candidate_id,recorded_at_utc
 FROM (
-    SELECT campaign_id,candidate_id,recorded_at_utc FROM oos_results
+    SELECT campaign_id,candidate_id,recorded_at_utc,
+           ROW_NUMBER() OVER (PARTITION BY campaign_id
+               ORDER BY authority,recorded_at_utc,candidate_id) AS owner_rank
+    FROM (
+    SELECT campaign_id,candidate_id,recorded_at_utc,1 AS authority FROM oos_results
     UNION ALL
-    SELECT campaign_id,candidate_id,recorded_at_utc FROM final_oos_owners
+    SELECT campaign_id,candidate_id,recorded_at_utc,2 FROM final_oos_owners
     UNION ALL
-    SELECT c.campaign_id,c.id,cb.recorded_at_utc FROM candidate_backtests AS cb
+    SELECT c.campaign_id,c.id,cb.recorded_at_utc,3 FROM candidate_backtests AS cb
     JOIN candidates AS c ON c.id=cb.candidate_id WHERE cb.stage='out-of-sample'
+    )
 )
-GROUP BY campaign_id;
+WHERE owner_rank=1;
 CREATE TRIGGER oos_dispatch_owners_candidate_scope BEFORE INSERT ON oos_dispatch_owners
 WHEN NOT EXISTS(SELECT 1 FROM candidates WHERE id=NEW.candidate_id
     AND campaign_id=NEW.campaign_id)

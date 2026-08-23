@@ -87,7 +87,8 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -131,10 +132,12 @@ from rtb.optimization.models import StagedOptimizationResult
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.bootstrap import compose_campaign_usage
 from rtb.orchestrator.errors import (
+    HandoffConflictError,
     InputBindingError,
     UnsupportedEntryStateError,
     UnusableRobustnessConfigError,
 )
+from rtb.orchestrator.handoff import claim_handoff
 from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
     RETRYABLE,
@@ -1450,6 +1453,32 @@ def _reserve_legacy_oos_dispatch(
                 f"campaign {campaign.campaign_id!r} already reserved its locked "
                 "out-of-sample dispatch for a different candidate"
             )
+
+
+@contextmanager
+def _claim_legacy_oos_step(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
+) -> Iterator[None]:
+    """Serialize one file-backed campaign's legacy OOS-producing step."""
+    filename = next(
+        (filename for _, name, filename in conn.execute("PRAGMA database_list") if name == "main"),
+        "",
+    )
+    if not filename:
+        yield
+        return
+    try:
+        with claim_handoff(
+            conn,
+            design_id=f"campaign-oos-dispatch:{campaign.id}",
+            owner=f"candidate:{candidate.id}",
+        ):
+            yield
+    except HandoffConflictError as exc:
+        raise OOSWriteOnceViolationError(
+            f"campaign {campaign.campaign_id!r} has an active legacy out-of-sample drive; "
+            "wait for it to finish, then re-drive this candidate"
+        ) from exc
 
 
 def _step_backtested(
@@ -3305,23 +3334,31 @@ def run_candidate_pipeline(
                     retry_policy,
                 )
             elif state is CandidateState.OPTIMIZED:
-                _run_with_retry(
-                    functools.partial(
-                        _step_optimized,
-                        conn,
-                        approved=approved,
-                        campaign=fresh_campaign,
-                        candidate=current,
-                        binding=binding,
-                        params=effective_params,
-                        artifacts=artifacts,
-                        configs=configs,
-                        usage=fresh_usage,
-                        now_fn=now_fn,
-                        deps=deps,
-                    ),
-                    retry_policy,
+                claim = (
+                    nullcontext()
+                    if profile_bound
+                    else _claim_legacy_oos_step(
+                        conn, campaign=fresh_campaign, candidate=current
+                    )
                 )
+                with claim:
+                    _run_with_retry(
+                        functools.partial(
+                            _step_optimized,
+                            conn,
+                            approved=approved,
+                            campaign=fresh_campaign,
+                            candidate=current,
+                            binding=binding,
+                            params=effective_params,
+                            artifacts=artifacts,
+                            configs=configs,
+                            usage=fresh_usage,
+                            now_fn=now_fn,
+                            deps=deps,
+                        ),
+                        retry_policy,
+                    )
             elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
                 _run_with_retry(
                     functools.partial(

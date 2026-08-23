@@ -53,6 +53,7 @@ from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import (
+    _claim_legacy_oos_step,
     _in_sample_upper_bound,
     _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
@@ -1857,6 +1858,32 @@ def test_legacy_oos_reservation_allows_only_one_concurrent_dispatch(tmp_path: Pa
     finally:
         for connection in connections:
             connection.close()
+
+
+def test_legacy_oos_claim_serializes_same_candidate_and_releases(tmp_path: Path) -> None:
+    database = tmp_path / "same-candidate-oos-claim.db"
+    first = db.connect(database)
+    campaign = _make_campaign(first, campaign_id="camp_same_candidate_claim")
+    strategy = _register_strategy(first, strategy_id="strat_same_candidate_claim", magic=930012)
+    candidate = _make_candidate(
+        first,
+        campaign=campaign,
+        candidate_id="cand_same_candidate_claim",
+        strategy=strategy,
+    )
+    second = db.connect(database)
+    try:
+        with _claim_legacy_oos_step(first, campaign=campaign, candidate=candidate):
+            with pytest.raises(
+                OOSWriteOnceViolationError, match="wait for it to finish, then re-drive"
+            ):
+                with _claim_legacy_oos_step(second, campaign=campaign, candidate=candidate):
+                    pytest.fail("second legacy drive entered the active OOS step")
+        with _claim_legacy_oos_step(second, campaign=campaign, candidate=candidate):
+            pass
+    finally:
+        first.close()
+        second.close()
 
 
 def test_legacy_oos_refresh_uses_persisted_usage_before_dispatch(
