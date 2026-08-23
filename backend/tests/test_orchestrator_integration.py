@@ -43,6 +43,11 @@ import pytest
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
+from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
+from rtb.campaign.sensitivity_gate import (
+    persist_sensitivity_aggregate,
+    sensitivity_criterion_from_config,
+)
 from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
@@ -70,11 +75,19 @@ from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.engine import run_monte_carlo
 from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.grid import generate_perturbation_grid
+from rtb.sensitivity.models import (
+    GridPointResult,
+    build_sensitivity_result,
+    canonical_point_inputs_json,
+    sensitivity_stage,
+)
 from rtb.storage import db
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
     Campaign,
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     Candidate,
     CandidateRepository,
     MonteCarloResultRepository,
@@ -83,7 +96,7 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
     WalkForwardResultRepository,
 )
-from rtb.storage.ingest import StrategyBinding, ingest_report, run_hash
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import (
     BacktestRepository,
     DealRepository,
@@ -102,7 +115,7 @@ _GENEROUS_LIMITS = {
     "max_candidates": 1000,
     "max_generations": 1000,
     "max_optimization_passes": 1000,
-    "max_campaign_runtime_seconds": 1_000_000,
+    "max_campaign_runtime_seconds": 10_000_000,
     "max_parameter_count": 1000,
     "max_strategy_complexity_score": 1000.0,
 }
@@ -810,6 +823,72 @@ class TestResumeOnRestartIdempotency:
             evaluation_to_utc=campaign.train_end_utc[:10],
             usage=_SAFE_USAGE, now_utc="2020-04-02T00:00:00Z", reason="optimize pass 1",
         )
+        configs = _configs()
+        sens_config = configs.sensitivity
+        base_params = json.loads(candidate.params_json)
+        sensitivity_to_utc = (
+            datetime.fromisoformat(campaign.oos_start_utc.replace("Z", "+00:00"))
+            - timedelta(days=1)
+        ).strftime("%Y-%m-%d")
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(configs.walk_forward),
+            sensitivity_json=canonical_config_json(sens_config),
+            monte_carlo_json=canonical_monte_carlo_json(configs.monte_carlo),
+            optimization_json=canonical_config_json(configs.optimization),
+            recorded_at_utc="2020-04-02T00:00:01Z",
+        )
+        sensitivity_grid = generate_perturbation_grid(base_params, sens_config)
+        sensitivity_points = []
+        for point in sensitivity_grid:
+            recorded_at_utc = f"2020-04-02T00:00:{point.index + 2:02d}Z"
+            report = _make_profitable_report()
+            ingest = ingest_report(
+                conn,
+                report,
+                binding,
+                ingested_at_utc=recorded_at_utc,
+                candidate_stage=CandidateStageBinding(
+                    candidate_id=candidate.id,
+                    stage=sensitivity_stage(point.index),
+                    recorded_at_utc=recorded_at_utc,
+                    inputs_json=canonical_point_inputs_json(point),
+                    evaluation_from_utc=campaign.train_start_utc[:10],
+                    evaluation_to_utc=sensitivity_to_utc,
+                ),
+            )
+            sensitivity_points.append(
+                GridPointResult(
+                    index=point.index,
+                    param_name=point.param_name,
+                    offset=point.offset,
+                    net_profit=report.metrics.total_net_profit,
+                    profit_factor=report.metrics.profit_factor,
+                    expected_payoff=report.metrics.expected_payoff,
+                    total_trades=report.metrics.total_trades,
+                    max_drawdown=report.metrics.max_drawdown,
+                    max_drawdown_percent=report.metrics.max_drawdown_percent,
+                    backtest_id=ingest.backtest_id,
+                )
+            )
+        persist_sensitivity_aggregate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=build_sensitivity_result(
+                base_params,
+                sensitivity_grid,
+                tuple(sensitivity_points),
+                max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
+            ),
+            config=sens_config,
+            evaluation_from_utc=campaign.train_start_utc[:10],
+            evaluation_to_utc=sensitivity_to_utc,
+            max_neighbor_profit_degradation=sens_config.max_neighbor_profit_degradation,
+            now_utc="2020-04-02T00:00:07Z",
+            criterion=sensitivity_criterion_from_config(sens_config),
+        )
+        assert SensitivityResultRepository(conn).get(candidate.id) is not None
         first_ingest = ingest_report(
             conn, oos_report, binding, ingested_at_utc="2020-04-03T00:00:00Z"
         )
@@ -840,12 +919,10 @@ class TestResumeOnRestartIdempotency:
         )
 
         assert outcome.kind is OutcomeKind.APPROVED
-        # Only walk-forward + sensitivity calls happened in THIS
-        # invocation -- the OOS backtest was never re-run (no IS/OOS
-        # call at all appears in this fake's own call log, since the
-        # driver dispatched straight into OUT_OF_SAMPLE_PASSED's
-        # walk-forward step, never OPTIMIZED's OOS step).
-        assert len(fake.calls) == WalkForwardConfig().n_folds + 5
+        # Only walk-forward calls happened in THIS invocation: the
+        # canonical pre-OOS sensitivity aggregate was reused, and the
+        # OOS backtest was never re-run.
+        assert len(fake.calls) == WalkForwardConfig().n_folds
 
         oos = OOSResultRepository(conn).get(campaign.id)
         assert oos.backtest_id == first_ingest.backtest_id
