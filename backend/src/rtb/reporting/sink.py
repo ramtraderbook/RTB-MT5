@@ -463,14 +463,16 @@ class ReportWriter:
         return self._emit_robustness(view, "walk-forward", render_walk_forward_page)
 
     def emit_true_walk_forward(self, view: WalkForwardView) -> ReportOutcome:
-        """Write professional forward-window evidence as a distinct page."""
+        """Write or reuse the professional forward-window evidence page."""
         return self._emit_robustness(
-            view, "true-walk-forward", render_walk_forward_page
+            view, "true-walk-forward", render_walk_forward_page, reuse_existing=True
         )
 
     def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome:
-        """Write the sensitivity page."""
-        return self._emit_robustness(view, "sensitivity", render_sensitivity_page)
+        """Write or reuse the durable sensitivity evidence page."""
+        return self._emit_robustness(
+            view, "sensitivity", render_sensitivity_page, reuse_existing=True
+        )
 
     def emit_approval(self, view: object) -> ReportOutcome:
         """The approved-for-demo summary.
@@ -547,7 +549,29 @@ class ReportWriter:
         """Write the Monte Carlo page."""
         return self._emit_robustness(view, "monte-carlo", render_monte_carlo_page)
 
-    def _emit_robustness(self, view: object, stage: str, render) -> ReportOutcome:
+    def _existing_durable_report(self, identity: RunIdentity, stage: str) -> Path | None:
+        """The newest readable page for immutable evidence, if one exists.
+
+        A candidate has one write-once true-WFO result and one canonical
+        sensitivity aggregate. The first historical page therefore identifies
+        the same evidence as a re-drive. Keeping its timestamped filename
+        preserves the shared API/index filename contract.
+        """
+        directory = self.root / identity.slug
+        if not directory.is_dir():
+            return None
+        reports = [
+            path
+            for path in directory.glob(f"{stage}-*.html")
+            if parse_report_stem(path.stem)[0] == stage
+        ]
+        if not reports:
+            return None
+        return max(reports, key=lambda path: (parse_report_stem(path.stem)[1] or "", path.name))
+
+    def _emit_robustness(
+        self, view: object, stage: str, render, *, reuse_existing: bool = False
+    ) -> ReportOutcome:
         """One path for the three robustness pages.
 
         NO METRIC SIDECAR, and for the same reason a grid that selected
@@ -562,13 +586,19 @@ class ReportWriter:
         columns, which is the honest reading: the report is there, and it
         is not the kind of report those columns describe.
         """
-        generated_at = self._stamp()
         identity = getattr(view, "identity", RunIdentity())
-        path = self._write(
-            self._target(identity, generated_at, stage),
-            render(view, generated_at=generated_at),
-        )
-        self._refresh_index(generated_at)
+        path = self._existing_durable_report(identity, stage) if reuse_existing else None
+        if path is None:
+            generated_at = self._stamp()
+            path = self._write(
+                self._target(identity, generated_at, stage),
+                render(view, generated_at=generated_at),
+            )
+            self._refresh_index(generated_at)
+        elif reuse_existing:
+            # A page from before keyed reuse may predate the current index.
+            # Rebuild the listing without changing the immutable page bytes.
+            self._refresh_index(self._stamp())
         return ReportOutcome(
             page_path=path,
             cli_text=format_robustness_measurement(

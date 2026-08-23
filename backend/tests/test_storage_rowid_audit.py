@@ -266,6 +266,6 @@ class TestTheAudit:
         try:
             report = audit_non_positive_rowids(ro)
             assert report.verdict == "clean"
-            assert report.checked == ()
+            assert report.checked == ("final_oos_owners", "oos_dispatch_owners")
         finally:
             ro.close()

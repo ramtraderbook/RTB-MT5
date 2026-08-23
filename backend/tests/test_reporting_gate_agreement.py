@@ -49,7 +49,8 @@ from rtb.reporting.robustness import (
     true_walk_forward_view,
     walk_forward_view,
 )
-from rtb.reporting.sink import ReportWriter
+from rtb.reporting.sink import ReportWriter, scan_reports
+from rtb.reports_root import parse_report_stem
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.models import MonteCarloResult
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
@@ -493,3 +494,70 @@ class TestTheTallyRuleMatchesThePage:
         # The two halves of the rule `_panel_verdict` mirrors.
         assert "item.passed !== null" in source
         assert "judged" in source and "passed" in source
+
+
+def test_durable_reports_reuse_timestamped_pages_and_remain_parseable(tmp_path):
+    """Durable evidence re-drives reuse one readable report page."""
+    writer = ReportWriter(root=tmp_path, clock=lambda: datetime(2026, 8, 22, 12, 0, 0))
+    true_config, true_result = _true_walk_forward([40.0, -5.0, 25.0], trades=9)
+    true_view = true_walk_forward_view(
+        true_result, true_config, dataclasses.replace(IDENTITY, stage="true-walk-forward")
+    )
+    sensitivity_view_value = sensitivity_view(
+        _sensitivity(155.3, [140.0, 150.0, 160.0, 145.0]),
+        SENSITIVITY_CONFIG,
+        dataclasses.replace(IDENTITY, stage="sensitivity"),
+    )
+
+    true_first = writer.emit_true_walk_forward(true_view)
+    true_second = writer.emit_true_walk_forward(true_view)
+    sensitivity_first = writer.emit_sensitivity(sensitivity_view_value)
+    sensitivity_second = writer.emit_sensitivity(sensitivity_view_value)
+
+    assert true_first.page_path == true_second.page_path
+    assert sensitivity_first.page_path == sensitivity_second.page_path
+    assert parse_report_stem(true_first.page_path.stem) == (
+        "true-walk-forward", "2026-08-22 12:00:00"
+    )
+    assert parse_report_stem(sensitivity_first.page_path.stem) == (
+        "sensitivity", "2026-08-22 12:00:00"
+    )
+    entries = {entry.name: entry for entry in scan_reports(tmp_path)}
+    assert entries[true_first.page_path.name].stage == "true-walk-forward"
+    assert entries[sensitivity_first.page_path.name].stage == "sensitivity"
+
+    ordinary = writer.emit_walk_forward(
+        walk_forward_view(_walk_forward([40.0, 50.0, 60.0]), WalkForwardConfig(), IDENTITY)
+    )
+    ordinary_retry = writer.emit_walk_forward(
+        walk_forward_view(_walk_forward([40.0, 50.0, 60.0]), WalkForwardConfig(), IDENTITY)
+    )
+    assert ordinary.page_path != ordinary_retry.page_path
+
+
+def test_durable_report_adopts_legacy_timestamped_page(tmp_path):
+    writer = ReportWriter(root=tmp_path, clock=lambda: datetime(2026, 8, 22, 12, 0, 0))
+    config, result = _true_walk_forward([40.0, -5.0, 25.0], trades=9)
+    view = true_walk_forward_view(
+        result, config, dataclasses.replace(IDENTITY, stage="true-walk-forward")
+    )
+    legacy = tmp_path / IDENTITY.slug / "true-walk-forward-20260821-113000.html"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_text("legacy", encoding="utf-8")
+
+    outcome = writer.emit_true_walk_forward(view)
+    sensitivity = sensitivity_view(
+        _sensitivity(155.3, [140.0, 150.0, 160.0, 145.0]),
+        SENSITIVITY_CONFIG,
+        dataclasses.replace(IDENTITY, stage="sensitivity"),
+    )
+    legacy_sensitivity = legacy.with_name("sensitivity-20260821-113001.html")
+    legacy_sensitivity.write_text("legacy sensitivity", encoding="utf-8")
+    sensitivity_outcome = writer.emit_sensitivity(sensitivity)
+
+    assert outcome.page_path == legacy
+    assert sensitivity_outcome.page_path == legacy_sensitivity
+    assert legacy.read_text(encoding="utf-8") == "legacy"
+    assert legacy_sensitivity.read_text(encoding="utf-8") == "legacy sensitivity"
+    assert len(list(legacy.parent.glob("true-walk-forward-*.html"))) == 1
+    assert len(list(legacy.parent.glob("sensitivity-*.html"))) == 1
