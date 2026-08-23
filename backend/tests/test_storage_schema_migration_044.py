@@ -19,7 +19,7 @@ def test_migration_044_adds_write_once_campaign_true_walk_forward_binding() -> N
     )
     conn.commit()
 
-    assert schema.apply_migrations(conn) == 44
+    assert schema.apply_migrations(conn, target_version=44) == 44
     conn.execute(
         "INSERT INTO campaign_true_walk_forward_configs VALUES (1,'{}','now')"
     )

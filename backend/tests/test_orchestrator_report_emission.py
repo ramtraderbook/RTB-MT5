@@ -75,7 +75,7 @@ _GENEROUS_LIMITS = {
     "max_candidates": 1000,
     "max_generations": 1000,
     "max_optimization_passes": 1000,
-    "max_campaign_runtime_seconds": 1_000_000,
+    "max_campaign_runtime_seconds": 10_000_000,
     "max_parameter_count": 1000,
     "max_strategy_complexity_score": 1000.0,
 }

@@ -432,9 +432,8 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         return real_append_sealed(self, dispatch_id, *args, **kwargs)
 
     monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", crash_after_wfo_attempt)
-    preseal = driver._run(conn, **run_args)
-    assert preseal.kind is OutcomeKind.INCONCLUSIVE
-    assert "crash after WFO attempt before staged seal" in (preseal.failure or "")
+    with pytest.raises(RuntimeError, match="crash after WFO attempt before staged seal"):
+        driver._run(conn, **run_args)
     assert crashed_wfo_dispatch is not None
     assert conn.execute(
         "SELECT count(*) FROM professional_stage_attempts WHERE candidate_id=? "

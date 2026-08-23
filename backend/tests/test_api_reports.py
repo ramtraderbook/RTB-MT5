@@ -223,6 +223,21 @@ class TestFilenameContract:
         assert row["stage"] == "in-sample"
         assert row["generated_at"] == "2026-08-03 12:00:00"
 
+    def test_durable_evidence_pages_keep_the_shared_timestamp_contract(
+        self, tmp_path: Path
+    ) -> None:
+        _write_report(tmp_path, "cand-a", "true-walk-forward-20260822-120000.html")
+        _write_report(tmp_path, "cand-a", "sensitivity-20260822-120001.html")
+
+        rows = {row["name"]: row for row in _client(tmp_path).get("/reports").json()}
+
+        assert rows["true-walk-forward-20260822-120000.html"]["stage"] == "true-walk-forward"
+        assert rows["sensitivity-20260822-120001.html"]["stage"] == "sensitivity"
+        assert (
+            rows["true-walk-forward-20260822-120000.html"]["generated_at"]
+            == "2026-08-22 12:00:00"
+        )
+
 
 class TestListingAgreesWithServing:
     def test_an_uppercase_extension_is_both_listed_and_servable(
