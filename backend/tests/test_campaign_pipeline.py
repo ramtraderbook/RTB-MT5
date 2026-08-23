@@ -24,6 +24,7 @@ import pytest
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import (
+    _sensitivity_rejection_reason,
     generate_candidate,
     record_compile_result,
     record_optimization_rejection,
@@ -32,6 +33,8 @@ from rtb.campaign.pipeline import (
 )
 from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult
+from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.models import SensitivityResult
 from rtb.storage import db
 from rtb.storage.campaigns import (
     Campaign,
@@ -70,6 +73,27 @@ _SAFE_USAGE = CampaignUsage(
     parameter_count=1,
     complexity_score=1.0,
 )
+
+
+def test_sensitivity_rejection_reason_names_only_baseline_failure() -> None:
+    result = SensitivityResult(
+        n_points=0,
+        base_params={},
+        grid_points=(),
+        point_results=(),
+        baseline_net_profit=0.0,
+        robust_point_fraction=1.0,
+        neighbor_degradation_threshold=0.5,
+        worst_point_net_profit=0.0,
+    )
+
+    reason = _sensitivity_rejection_reason(
+        result,
+        SensitivityConfig(perturbations=(ParameterPerturbation(name="period", step=1, n_steps=1),)),
+    )
+
+    assert "baseline_net_profit:value=0.0:threshold=0" in reason
+    assert "robust_point_fraction" not in reason
 
 
 @pytest.fixture

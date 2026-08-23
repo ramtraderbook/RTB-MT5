@@ -222,6 +222,8 @@ from rtb.storage.campaigns import (
     CampaignRobustnessConfigRepository,
     Candidate,
     CandidateBacktestRepository,
+    CandidateRepository,
+    SensitivityResultRecord,
     SensitivityResultRepository,
     TransitionLogRepository,
 )
@@ -234,6 +236,7 @@ __all__ = [
     "SensitivityCriterion",
     "default_sensitivity_criterion",
     "evaluate_sensitivity_gate",
+    "persist_sensitivity_aggregate",
     "require_persisted_sensitivity_failure",
     "sensitivity_criterion",
     "sensitivity_criterion_from_config",
@@ -652,6 +655,79 @@ def require_persisted_sensitivity_failure(
         )
 
 
+def persist_sensitivity_aggregate(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    result: SensitivityResult,
+    config: SensitivityConfig,
+    evaluation_from_utc: str,
+    evaluation_to_utc: str,
+    max_neighbor_profit_degradation: float,
+    now_utc: str,
+    criterion: SensitivityCriterion = default_sensitivity_criterion,
+) -> SensitivityResultRecord:
+    """Persist the canonical pre-OOS aggregate without transitioning the candidate."""
+    if candidate.campaign_id != campaign.id:
+        raise CandidateOwnershipError(
+            f"candidate {candidate.candidate_id!r} belongs to campaign row id "
+            f"{candidate.campaign_id!r}, not campaign {campaign.campaign_id!r} "
+            f"(row id {campaign.id!r}): sensitivity aggregate refused"
+        )
+    if conn.in_transaction:
+        raise RuntimeError(
+            "persist_sensitivity_aggregate() must be called OUTSIDE an open transaction"
+        )
+
+    _validate_sensitivity_evidence(
+        conn,
+        campaign,
+        candidate,
+        result,
+        config,
+        evaluation_from_utc=evaluation_from_utc,
+        evaluation_to_utc=evaluation_to_utc,
+    )
+    _validate_sensitivity_aggregates(candidate, result, max_neighbor_profit_degradation)
+
+    fresh_candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    if CandidateState(fresh_candidate.state) is not CandidateState.OPTIMIZED:
+        raise IllegalTransitionError(
+            f"candidate {candidate.candidate_id!r} is {fresh_candidate.state!r}, not "
+            "OPTIMIZED: pre-OOS sensitivity evidence may only be recorded before OOS"
+        )
+    campaign_row = conn.execute(
+        "SELECT state FROM campaigns WHERE id = ?", (campaign.id,)
+    ).fetchone()
+    fresh_campaign_state = campaign_row[0] if campaign_row is not None else None
+    if (
+        fresh_campaign_state is None
+        or CampaignState(fresh_campaign_state) is not CampaignState.ACTIVE
+    ):
+        raise CampaignClosedError(
+            f"campaign {campaign.campaign_id!r} is {fresh_campaign_state!r}, not ACTIVE: "
+            "no sensitivity aggregate accepted"
+        )
+
+    passed = bool(criterion(result))
+    repository = SensitivityResultRepository(conn)
+    existing = repository.get(candidate.id)
+    recorded_at_utc = existing.recorded_at_utc if existing is not None else now_utc
+    return repository.insert_or_get_identical(
+        candidate_id=candidate.id,
+        base_params_json=_base_params_json(result),
+        grid_points_json=_grid_points_json(result),
+        grid_metrics_json=_grid_metrics_json(result),
+        robust_point_fraction=result.robust_point_fraction,
+        baseline_net_profit=result.baseline_net_profit,
+        evaluation_from_utc=evaluation_from_utc,
+        evaluation_to_utc=evaluation_to_utc,
+        passed=passed,
+        recorded_at_utc=recorded_at_utc,
+    )
+
+
 def evaluate_sensitivity_gate(
     conn: sqlite3.Connection,
     *,
@@ -664,6 +740,7 @@ def evaluate_sensitivity_gate(
     max_neighbor_profit_degradation: float,
     usage: CampaignUsage,
     now_utc: str,
+    evidence_recorded_at_utc: str | None = None,
     criterion: SensitivityCriterion = default_sensitivity_criterion,
     reason: str = "",
 ) -> Candidate:
@@ -712,6 +789,12 @@ def evaluate_sensitivity_gate(
     per-fold windows) -- validated against `campaign`'s own persisted
     `[train_start_utc, oos_start_utc)` bounds by
     `_validate_sensitivity_evidence()`.
+
+    `evidence_recorded_at_utc`, when supplied by a caller resuming a
+    pre-persisted aggregate, remains part of that aggregate's immutable
+    identity. `now_utc` always records when this gate transition occurred;
+    direct callers without pre-persisted evidence retain the prior behavior
+    because the evidence timestamp defaults to `now_utc`.
 
     `usage` is checked against `campaign`'s six limits via
     `rtb.campaign.limits.enforce_campaign_limits()`, called as a
@@ -825,7 +908,7 @@ def evaluate_sensitivity_gate(
                 f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
             )
 
-        SensitivityResultRepository(conn).insert(
+        SensitivityResultRepository(conn).insert_or_get_identical(
             candidate_id=candidate.id,
             base_params_json=_base_params_json(result),
             grid_points_json=_grid_points_json(result),
@@ -835,7 +918,9 @@ def evaluate_sensitivity_gate(
             evaluation_from_utc=evaluation_from_utc,
             evaluation_to_utc=evaluation_to_utc,
             passed=passed,
-            recorded_at_utc=now_utc,
+            recorded_at_utc=(
+                now_utc if evidence_recorded_at_utc is None else evidence_recorded_at_utc
+            ),
         )
 
         update_cursor = conn.execute(
