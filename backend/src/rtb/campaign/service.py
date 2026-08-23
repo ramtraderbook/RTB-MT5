@@ -248,6 +248,14 @@ def record_oos_result(
                     f"campaign {campaign.campaign_id!r} already has a recorded oos_results row "
                     f"(write-once race): {exc}"
                 ) from exc
+            dispatch_owner = conn.execute(
+                "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?",
+                (campaign.id,),
+            ).fetchone()
+            if dispatch_owner is not None and int(dispatch_owner[0]) != candidate.id:
+                raise OOSWriteOnceViolationError(
+                    f"campaign {campaign.campaign_id!r} already reserved its OOS dispatch"
+                ) from exc
             live_candidate = conn.execute(
                 "SELECT state FROM candidates WHERE id = ? AND campaign_id = ?",
                 (candidate.id, campaign.id),

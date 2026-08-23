@@ -87,13 +87,15 @@ import json
 import logging
 import os
 import sqlite3
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.errors import (
     CampaignClosedError,
+    CampaignError,
     OOSWriteOnceViolationError,
     OptimizationEvidenceError,
 )
@@ -128,11 +130,14 @@ from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
 from rtb.optimization.models import StagedOptimizationResult
 from rtb.optimization.runner import run_optimization
+from rtb.orchestrator.bootstrap import compose_campaign_usage
 from rtb.orchestrator.errors import (
+    HandoffConflictError,
     InputBindingError,
     UnsupportedEntryStateError,
     UnusableRobustnessConfigError,
 )
+from rtb.orchestrator.handoff import claim_handoff
 from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
     RETRYABLE,
@@ -143,14 +148,11 @@ from rtb.orchestrator.models import (
     RetryPolicy,
     TesterDeps,
     TrackingConfig,
+    TrueWalkForwardInconclusiveError,
 )
 from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.input import derive_seed, extract_pnl_series
-from rtb.sensitivity.errors import (
-    GridPointExecutionError,
-    GridSpecError,
-    InsufficientPointTradesError,
-)
+from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import (
     GridPoint,
@@ -1389,6 +1391,96 @@ def _refuse_if_campaign_closed(
         )
 
 
+def _refresh_oos_usage(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    now_fn: Callable[[], str],
+    dispatch: str,
+) -> tuple[Campaign, Candidate, CampaignUsage, str]:
+    """Return the authoritative, just-checked OOS boundary snapshot.
+
+    OOS producers are the irreversible boundary.  Re-read both persisted rows
+    and derive every `CampaignUsage` field from them at one injected instant,
+    then enforce before either producer, ingest, professional attempt, or OOS
+    writer can run.  The returned usage is intentionally reused by the writer;
+    it must not fall back to the drive-entry snapshot.
+    """
+    _refuse_if_campaign_closed(conn, campaign=campaign, dispatch=dispatch)
+    fresh_campaign = CampaignRepository(conn).get(campaign.campaign_id)
+    fresh_candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    checked_at = now_fn()
+    fresh_usage = compose_campaign_usage(
+        conn,
+        campaign=fresh_campaign,
+        candidate=fresh_candidate,
+        now_fn=lambda: checked_at,
+    )
+    enforce_campaign_limits(
+        conn,
+        campaign=fresh_campaign,
+        usage=fresh_usage,
+        now_utc=checked_at,
+    )
+    return fresh_campaign, fresh_candidate, fresh_usage, checked_at
+
+
+def _reserve_legacy_oos_dispatch(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    recorded_at_utc: str,
+) -> None:
+    """Durably claim a legacy campaign's OOS boundary before MT5 runs."""
+    if conn.in_transaction:
+        raise RuntimeError("durable OOS dispatch reservation requires no active transaction")
+    with transaction(conn):
+        row = conn.execute(
+            "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?",
+            (campaign.id,),
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                "INSERT INTO oos_dispatch_owners "
+                "(campaign_id,candidate_id,recorded_at_utc) VALUES (?,?,?)",
+                (campaign.id, candidate.id, recorded_at_utc),
+            )
+            return
+        if int(row[0]) != candidate.id:
+            raise OOSWriteOnceViolationError(
+                f"campaign {campaign.campaign_id!r} already reserved its locked "
+                "out-of-sample dispatch for a different candidate"
+            )
+
+
+@contextmanager
+def _claim_legacy_oos_step(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
+) -> Iterator[None]:
+    """Serialize one file-backed campaign's legacy OOS-producing step."""
+    filename = next(
+        (filename for _, name, filename in conn.execute("PRAGMA database_list") if name == "main"),
+        "",
+    )
+    if not filename:
+        yield
+        return
+    try:
+        with claim_handoff(
+            conn,
+            design_id=f"campaign-oos-dispatch:{campaign.id}",
+            owner=f"candidate:{candidate.id}",
+        ):
+            yield
+    except HandoffConflictError as exc:
+        raise OOSWriteOnceViolationError(
+            f"campaign {campaign.campaign_id!r} has an active legacy out-of-sample drive; "
+            "wait for it to finish, then re-drive this candidate"
+        ) from exc
+
+
 def _step_backtested(
     conn: sqlite3.Connection,
     *,
@@ -1905,9 +1997,9 @@ def _persist_profiled_final_oos_projection(
     The authenticated professional attempt is deliberately committed before this
     helper is entered.  A crash here rolls back only the derived backtest/result/
     binding projection, allowing replay to reconstruct it without another spawn.
+    `usage` was authoritatively recomputed and enforced immediately before the
+    final-OOS producer; this writer reuses that exact snapshot.
     """
-    limits_checked_at = now_fn()
-    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=limits_checked_at)
     with transaction(conn):
         recorded_at_utc = now_fn()
         ingest = ingest_report(
@@ -2171,20 +2263,24 @@ def _step_optimized(
                 raise FoldExecutionError(
                     "profile-bound campaign requires configured true walk-forward"
                 )
-            if deps.true_walk_forward_fn is None:
-                raise FoldExecutionError("profile-bound campaign has no true walk-forward producer")
-            deps.true_walk_forward_fn(
-                conn=conn,
-                approved=approved,
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                parameters=params,
-                config=configs.true_walk_forward,
-                optimization_config=configs.optimization,
-                now_fn=now_fn,
-            )
             true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+            if true_wfo is None:
+                if deps.true_walk_forward_fn is None:
+                    raise InputBindingError(
+                        "profile-bound campaign has no true walk-forward producer"
+                    )
+                deps.true_walk_forward_fn(
+                    conn=conn,
+                    approved=approved,
+                    campaign=campaign,
+                    candidate=candidate,
+                    artifacts=artifacts,
+                    parameters=params,
+                    config=configs.true_walk_forward,
+                    optimization_config=configs.optimization,
+                    now_fn=now_fn,
+                )
+                true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
             if (
                 true_wfo is None
                 or true_wfo.campaign_id != campaign.id
@@ -2216,8 +2312,12 @@ def _step_optimized(
                 )
                 return 0
             if true_wfo.verdict == "INCONCLUSIVE":
-                raise FoldExecutionError(
-                    "profile-bound campaign true walk-forward evidence is INCONCLUSIVE"
+                raise TrueWalkForwardInconclusiveError(
+                    "profile-bound campaign true walk-forward evidence is "
+                    "INCONCLUSIVE and write-once; re-driving the same candidate "
+                    "cannot produce new evidence. Recovery: author and verify a new "
+                    "strategy design, then run freeze_and_mint to mint a new candidate; "
+                    "create a new campaign first if this campaign budget is exhausted."
                 )
             if true_wfo.verdict != "PASS":
                 raise FoldExecutionError(
@@ -2300,46 +2400,56 @@ def _step_optimized(
             candidate_key=candidate.candidate_id,
             expected_code_sha256=artifacts.code_sha256,
         )
-    except Exception as exc:
-        if isinstance(exc, (GridPointExecutionError, GridSpecError, InsufficientPointTradesError)):
-            raise
-        raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
+        oos_campaign, oos_candidate, oos_usage, checked_at = _refresh_oos_usage(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            now_fn=now_fn,
+            dispatch="the campaign's locked out-of-sample backtest",
+        )
+    except CampaignError:
+        # Guard/invariant refusals retain their original type and message; only
+        # the outer retry classifier decides retryable and inconclusive errors.
+        raise
 
-    persisted_backtest_id = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
+    if not profile_bound:
+        _reserve_legacy_oos_dispatch(
+            conn,
+            campaign=oos_campaign,
+            candidate=oos_candidate,
+            recorded_at_utc=checked_at,
+        )
+
+    persisted_backtest_id = CandidateBacktestRepository(conn).get(
+        oos_candidate.id, "out-of-sample"
+    )
     if profile_bound and persisted_backtest_id is not None:
-        try:
-            _require_profiled_final_oos_binding(
-                conn, campaign=campaign, candidate=candidate, binding=binding
-            )
-        except Exception as exc:
-            raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
+        _require_profiled_final_oos_binding(
+            conn, campaign=oos_campaign, candidate=oos_candidate, binding=binding
+        )
     if persisted_backtest_id is None:
         if profile_bound:
             if deps.final_oos_fn is None:
-                raise _InconclusiveStop(
-                    failure="profile-bound campaign has no owned final OOS producer",
-                    attempts=1,
+                raise InputBindingError(
+                    "profile-bound campaign has no owned final OOS producer"
                 )
-            try:
-                report = deps.final_oos_fn(
-                    conn=conn,
-                    approved=approved,
-                    campaign=campaign,
-                    candidate=candidate,
-                    artifacts=artifacts,
-                    parameters=params,
-                    now_fn=now_fn,
-                )
-                active_final_oos = FinalOosRepository(conn).active_attempt(
-                    campaign_id=campaign.id, candidate_id=candidate.id
-                )
-                ProfessionalAttemptRepository(conn).require_passing_attempt(
-                    attempt_id=active_final_oos.attempt_id,
-                    candidate_id=candidate.id,
-                    stage="final-oos",
-                )
-            except Exception as exc:
-                raise _InconclusiveStop(failure=str(exc), attempts=1) from exc
+            report = deps.final_oos_fn(
+                conn=conn,
+                approved=approved,
+                campaign=oos_campaign,
+                candidate=oos_candidate,
+                artifacts=artifacts,
+                parameters=params,
+                now_fn=now_fn,
+            )
+            active_final_oos = FinalOosRepository(conn).active_attempt(
+                campaign_id=oos_campaign.id, candidate_id=oos_candidate.id
+            )
+            ProfessionalAttemptRepository(conn).require_passing_attempt(
+                attempt_id=active_final_oos.attempt_id,
+                candidate_id=oos_candidate.id,
+                stage="final-oos",
+            )
         else:
             cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
             report_path = deps.run_backtest_fn(
@@ -2347,8 +2457,8 @@ def _step_optimized(
                 artifacts.ex5_path,
                 symbol=artifacts.symbol,
                 period=artifacts.period,
-                from_date=_parse_date(campaign.oos_start_utc),
-                to_date=_parse_date(campaign.oos_end_utc),
+                from_date=_parse_date(oos_campaign.oos_start_utc),
+                to_date=_parse_date(oos_campaign.oos_end_utc),
                 inputs=params,
                 cwd=cwd,
                 **artifacts.backtest_kwargs,
@@ -2358,21 +2468,21 @@ def _step_optimized(
             deps,
             report,
             conn=conn,
-            campaign=campaign,
-            candidate=candidate,
+            campaign=oos_campaign,
+            candidate=oos_candidate,
             artifacts=artifacts,
             stage="out-of-sample",
-            window_from=_parse_date(campaign.oos_start_utc),
-            window_to=_parse_date(campaign.oos_end_utc),
+            window_from=_parse_date(oos_campaign.oos_start_utc),
+            window_to=_parse_date(oos_campaign.oos_end_utc),
         )
         if profile_bound:
             return _persist_profiled_final_oos_projection(
                 conn,
                 report=report,
                 binding=binding,
-                campaign=campaign,
-                candidate=candidate,
-                usage=usage,
+                campaign=oos_campaign,
+                candidate=oos_candidate,
+                usage=oos_usage,
                 passed=bool(configs.oos_criterion(report.metrics)),
                 now_fn=now_fn,
             )
@@ -2403,13 +2513,13 @@ def _step_optimized(
             total_trades=stored.total_trades,
             max_drawdown=stored.max_drawdown,
             max_drawdown_percent=stored.max_drawdown_percent,
-        )
+    )
     passed = bool(configs.oos_criterion(metrics))
     record_oos_result(
         conn,
-        campaign=campaign,
-        candidate=candidate,
-        usage=usage,
+        campaign=oos_campaign,
+        candidate=oos_candidate,
+        usage=oos_usage,
         passed=passed,
         backtest_id=persisted_backtest_id,
         metrics_json=_metrics_json(metrics),
@@ -3224,23 +3334,31 @@ def run_candidate_pipeline(
                     retry_policy,
                 )
             elif state is CandidateState.OPTIMIZED:
-                _run_with_retry(
-                    functools.partial(
-                        _step_optimized,
-                        conn,
-                        approved=approved,
-                        campaign=fresh_campaign,
-                        candidate=current,
-                        binding=binding,
-                        params=effective_params,
-                        artifacts=artifacts,
-                        configs=configs,
-                        usage=fresh_usage,
-                        now_fn=now_fn,
-                        deps=deps,
-                    ),
-                    retry_policy,
+                claim = (
+                    nullcontext()
+                    if profile_bound
+                    else _claim_legacy_oos_step(
+                        conn, campaign=fresh_campaign, candidate=current
+                    )
                 )
+                with claim:
+                    _run_with_retry(
+                        functools.partial(
+                            _step_optimized,
+                            conn,
+                            approved=approved,
+                            campaign=fresh_campaign,
+                            candidate=current,
+                            binding=binding,
+                            params=effective_params,
+                            artifacts=artifacts,
+                            configs=configs,
+                            usage=fresh_usage,
+                            now_fn=now_fn,
+                            deps=deps,
+                        ),
+                        retry_policy,
+                    )
             elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
                 _run_with_retry(
                     functools.partial(

@@ -191,6 +191,7 @@ class TestLedgerAdditivity:
             "deals",
             "monte_carlo_results",
             "oos_results",
+            "oos_dispatch_owners",
             "optimization_results",
             # change `rtb-storage-migration-attestation` (migration 019):
             # this fixture connection always migrates to

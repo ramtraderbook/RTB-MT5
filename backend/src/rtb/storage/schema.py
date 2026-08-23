@@ -3559,6 +3559,52 @@ BEGIN SELECT RAISE(ABORT,
     'sensitivity_results insert requires candidate in OPTIMIZED or WALK_FORWARD_PASSED state'); END;
 """
 
+_MIGRATION_046_OOS_DISPATCH_OWNERS = """
+CREATE TABLE oos_dispatch_owners (
+    campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
+    candidate_id INTEGER UNIQUE NOT NULL REFERENCES candidates(id),
+    recorded_at_utc TEXT NOT NULL
+) STRICT;
+INSERT INTO oos_dispatch_owners (campaign_id,candidate_id,recorded_at_utc)
+SELECT campaign_id,candidate_id,recorded_at_utc
+FROM (
+    SELECT campaign_id,candidate_id,recorded_at_utc,
+           ROW_NUMBER() OVER (PARTITION BY campaign_id
+               ORDER BY authority,recorded_at_utc,candidate_id) AS owner_rank
+    FROM (
+    SELECT campaign_id,candidate_id,recorded_at_utc,1 AS authority FROM oos_results
+    UNION ALL
+    SELECT campaign_id,candidate_id,recorded_at_utc,2 FROM final_oos_owners
+    UNION ALL
+    SELECT c.campaign_id,c.id,cb.recorded_at_utc,3 FROM candidate_backtests AS cb
+    JOIN candidates AS c ON c.id=cb.candidate_id WHERE cb.stage='out-of-sample'
+    )
+)
+WHERE owner_rank=1;
+CREATE TRIGGER oos_dispatch_owners_candidate_scope BEFORE INSERT ON oos_dispatch_owners
+WHEN NOT EXISTS(SELECT 1 FROM candidates WHERE id=NEW.candidate_id
+    AND campaign_id=NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT,'OOS dispatch owner requires its campaign candidate'); END;
+CREATE TRIGGER oos_dispatch_owners_no_update BEFORE UPDATE ON oos_dispatch_owners
+BEGIN SELECT RAISE(ABORT,'OOS dispatch ownership is append-only'); END;
+CREATE TRIGGER oos_dispatch_owners_no_delete BEFORE DELETE ON oos_dispatch_owners
+BEGIN SELECT RAISE(ABORT,'OOS dispatch ownership is append-only'); END;
+CREATE TRIGGER oos_results_claim_dispatch_owner BEFORE INSERT ON oos_results BEGIN
+    INSERT INTO oos_dispatch_owners SELECT NEW.campaign_id,NEW.candidate_id,NEW.recorded_at_utc
+    WHERE NOT EXISTS(SELECT 1 FROM oos_dispatch_owners WHERE campaign_id=NEW.campaign_id);
+    SELECT RAISE(ABORT,'OOS result differs from dispatch owner') WHERE NOT EXISTS(
+        SELECT 1 FROM oos_dispatch_owners
+        WHERE campaign_id=NEW.campaign_id AND candidate_id=NEW.candidate_id);
+END;
+CREATE TRIGGER final_oos_owner_claims_dispatch BEFORE INSERT ON final_oos_owners BEGIN
+    INSERT INTO oos_dispatch_owners SELECT NEW.campaign_id,NEW.candidate_id,NEW.recorded_at_utc
+    WHERE NOT EXISTS(SELECT 1 FROM oos_dispatch_owners WHERE campaign_id=NEW.campaign_id);
+    SELECT RAISE(ABORT,'final OOS owner differs from dispatch owner') WHERE NOT EXISTS(
+        SELECT 1 FROM oos_dispatch_owners
+        WHERE campaign_id=NEW.campaign_id AND candidate_id=NEW.candidate_id);
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3605,6 +3651,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (43, _MIGRATION_043_STAGED_OPTIMIZATION_AUTHORITY),
     (44, _MIGRATION_044_CAMPAIGN_TRUE_WALK_FORWARD_CONFIG),
     (45, _MIGRATION_045_SENSITIVITY_PRE_OOS_PERSISTENCE),
+    (46, _MIGRATION_046_OOS_DISPATCH_OWNERS),
 )
 
 

@@ -97,6 +97,7 @@ __all__ = [
     "SmokeConfig",
     "TesterDeps",
     "TrackingConfig",
+    "TrueWalkForwardInconclusiveError",
     "default_oos_criterion",
 ]
 
@@ -217,6 +218,15 @@ class PipelineOutcome:
     stopped_at: str | None = None
     failure: str | None = None
     attempts: int = 1
+
+
+class TrueWalkForwardInconclusiveError(Exception):
+    """Persisted true-WFO evidence cannot be re-run for the same candidate.
+
+    The row is write-once, so retrying or re-driving this candidate can never
+    obtain different evidence.  This typed outcome belongs to the central
+    non-retryable taxonomy rather than a driver-local catch.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -507,6 +517,7 @@ RETRYABLE: tuple[type[Exception], ...] = (
 `RetryPolicy.max_attempts` times before becoming `INCONCLUSIVE`."""
 
 NONRETRYABLE_INCONCLUSIVE: tuple[type[Exception], ...] = (
+    TrueWalkForwardInconclusiveError,
     InsufficientFoldTradesError,
     InsufficientPointTradesError,
     FoldWindowError,

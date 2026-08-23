@@ -102,7 +102,7 @@ def test_migration_045_upgrades_populated_v44_without_weakening_invariants() -> 
     existing_sensitivity = conn.execute(
         "SELECT * FROM sensitivity_results WHERE candidate_id = ?", (existing_candidate,)
     ).fetchone()
-    assert schema.apply_migrations(conn) == 45
+    assert schema.apply_migrations(conn, target_version=45) == 45
     assert conn.execute(
         "SELECT * FROM oos_results WHERE campaign_id = ?", (existing_campaign,)
     ).fetchone() == existing_oos
@@ -134,6 +134,11 @@ def test_migration_045_upgrades_populated_v44_without_weakening_invariants() -> 
     assert any(row[2:5] == ("candidates", "candidate_id", "id") for row in foreign_keys)
     with pytest.raises(sqlite3.IntegrityError):
         _insert_sensitivity(conn, 999999)
+    conn.rollback()
+    assert schema.apply_migrations(conn) == 46
+    assert conn.execute(
+        "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?", (existing_campaign,)
+    ).fetchone() == (existing_candidate,)
 def test_sensitivity_repository_returns_existing_identical_row_and_rejects_conflict() -> None:
     conn = sqlite3.connect(":memory:")
     conn.execute("PRAGMA foreign_keys=ON")
@@ -158,3 +163,44 @@ def test_sensitivity_repository_returns_existing_identical_row_and_rejects_confl
     with pytest.raises(ValueError, match="write-once"):
         repository.insert_or_get_identical(**(kwargs | {"baseline_net_profit": 11.0}))
     assert repository.get(candidate_id) == inserted
+
+
+def test_migration_046_prefers_canonical_oos_winner_over_orphan_backtest() -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.execute("PRAGMA foreign_keys=ON")
+    schema.apply_migrations(conn, target_version=45)
+    campaign_id, winner_id = _insert_campaign(conn, "historical-race")
+    loser_id = conn.execute(
+        "INSERT INTO candidates (campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (?,'loser','IDEA','{}',1,0,1,1.0,'now') RETURNING id",
+        (campaign_id,),
+    ).fetchone()[0]
+    _stage_to_optimized(conn, winner_id)
+    _stage_to_optimized(conn, loser_id)
+    conn.execute(
+        "INSERT INTO oos_results (campaign_id,candidate_id,backtest_id,passed,metrics_json,"
+        "recorded_at_utc) VALUES (?,?,NULL,1,'{}','winner-time')",
+        (campaign_id, winner_id),
+    )
+    conn.execute(
+        "INSERT INTO strategies (strategy_id,version,magic_number,symbol,timeframe,created_at_utc) "
+        "VALUES ('orphan',1,44,'EURUSD','H1','now')"
+    )
+    backtest_id = conn.execute(
+        "INSERT INTO backtests (run_hash,strategy_id,strategy_version,magic_number,symbol,"
+        "timeframe,ingested_at_utc,total_net_profit,gross_profit,gross_loss,total_trades) "
+        "VALUES ('orphan','orphan',1,44,'EURUSD','H1','now',1,1,0,1) RETURNING id"
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO candidate_backtests (candidate_id,stage,backtest_id,recorded_at_utc) "
+        "VALUES (?,'out-of-sample',?,'earlier-orphan-time')",
+        (loser_id, backtest_id),
+    )
+    conn.commit()
+
+    assert schema.apply_migrations(conn, target_version=46) == 46
+    assert conn.execute(
+        "SELECT candidate_id,recorded_at_utc FROM oos_dispatch_owners WHERE campaign_id=?",
+        (campaign_id,),
+    ).fetchone() == (winner_id, "winner-time")
