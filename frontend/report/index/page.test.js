@@ -662,6 +662,17 @@ describe("pipeline stages and exploration are different claims", () => {
     ]);
   });
 
+  it("files true walk-forward evidence in the gated block without a kind", () => {
+    renderPage([
+      report({ name: "a.html", stage: "true-walk-forward", kind: undefined }),
+      report({ name: "b.html", stage: "sig-long-only", kind: undefined }),
+    ]);
+    expect(blocksOf().map((b) => [b[0], b[1]])).toEqual([
+      ["Del pipeline", 1],
+      ["Exploración", 1],
+    ]);
+  });
+
   it("classifies on `kind`, never on the stage name", () => {
     /* A loose run stamped `in-sample` carries a name the reserved set
      * accepts and a provenance that contradicts it. The server already

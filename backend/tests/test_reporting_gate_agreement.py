@@ -208,6 +208,9 @@ def test_true_walk_forward_sink_keeps_forward_measurement_distinct(tmp_path):
     assert "<title>True walk-forward · EURUSD · cand-001</title>" in page
     assert '"title_key": "twf_title"' in page
     assert '"verdict": "INCONCLUSIVE"' in page
+    assert '"twf_c_profitable_fraction": "Fracción de ventanas forward en positivo"' in page
+    assert '"twf_c_profit_share": "Concentración: mayor aporte de una ventana forward"' in page
+    assert '"twf_c_min_trades": "Operaciones en la ventana forward más flaca"' in page
     assert 'verdict === "INCONCLUSIVE"' in page
 
 
@@ -535,7 +538,7 @@ def test_durable_reports_reuse_timestamped_pages_and_remain_parseable(tmp_path):
     assert ordinary.page_path != ordinary_retry.page_path
 
 
-def test_durable_report_adopts_legacy_timestamped_page(tmp_path):
+def test_durable_report_rerenders_legacy_or_different_verdict_pages(tmp_path):
     writer = ReportWriter(root=tmp_path, clock=lambda: datetime(2026, 8, 22, 12, 0, 0))
     config, result = _true_walk_forward([40.0, -5.0, 25.0], trades=9)
     view = true_walk_forward_view(
@@ -555,9 +558,20 @@ def test_durable_report_adopts_legacy_timestamped_page(tmp_path):
     legacy_sensitivity.write_text("legacy sensitivity", encoding="utf-8")
     sensitivity_outcome = writer.emit_sensitivity(sensitivity)
 
-    assert outcome.page_path == legacy
-    assert sensitivity_outcome.page_path == legacy_sensitivity
+    assert outcome.page_path != legacy
+    assert sensitivity_outcome.page_path != legacy_sensitivity
     assert legacy.read_text(encoding="utf-8") == "legacy"
     assert legacy_sensitivity.read_text(encoding="utf-8") == "legacy sensitivity"
-    assert len(list(legacy.parent.glob("true-walk-forward-*.html"))) == 1
-    assert len(list(legacy.parent.glob("sensitivity-*.html"))) == 1
+    assert len(list(legacy.parent.glob("true-walk-forward-*.html"))) == 2
+    assert len(list(legacy.parent.glob("sensitivity-*.html"))) == 2
+
+    passing_config, passing_result = _true_walk_forward([40.0, -5.0, 25.0], trades=10)
+    rerendered = writer.emit_true_walk_forward(
+        true_walk_forward_view(
+            passing_result,
+            passing_config,
+            dataclasses.replace(IDENTITY, stage="true-walk-forward"),
+        )
+    )
+    assert rerendered.page_path != outcome.page_path
+    assert '"verdict": "PASS"' in rerendered.page_path.read_text(encoding="utf-8")

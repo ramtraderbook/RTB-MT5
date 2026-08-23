@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
@@ -25,8 +26,27 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
     WalkForwardResultRecord,
 )
+from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
 from rtb.storage.repositories import Backtest
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
+from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.receipt import (
+    DatasetAttestation,
+    EffectiveTesterConfiguration,
+    PostRunEvidence,
+    ReservationIdentity,
+    TesterExecutionReceipt,
+)
+from rtb.walkforward.professional import (
+    ForwardMetrics,
+    ForwardValidationOutcome,
+    FrozenSelection,
+    ProfessionalWalkForwardConfig,
+    TrainingTrialOutcome,
+    WalkForwardMode,
+    build_forward_windows,
+    run_resumable_true_walk_forward,
+)
 
 _LIMITS = {
     "max_candidates": 20,
@@ -194,6 +214,135 @@ def test_professional_dossier_is_select_only_and_never_infers_pass_from_incomple
         "summary_lineage_sha256": hashlib.sha256(lineage_json.encode()).hexdigest(),
     }
     assert path.read_bytes() == before
+
+
+def test_professional_dossier_projects_an_authenticated_persisted_true_wfo_fail(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, path = _client(tmp_path)
+    conn = db.connect(path)
+    campaign = CampaignRepository(conn).get("camp-one")
+    candidate = CandidateRepository(conn).get("cand-one")
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    dataset_json = '{"entries":[],"snapshot_version":1,"symbol":"eurusd"}'
+    profile = TesterExecutionProfile(
+        1, 4, 10_000.0, "USD", 100, "research_01", 6000, "local", "Broker",
+        "Broker-Demo", "hedging", "EURUSD", "", 5, 0.00001, 100_000.0, 0.01,
+        100.0, 0.01, 0, 0, 10.0, 7.0, -1.0, 0.5, 2.0, ("00:00-23:59",), "UTC",
+        dataset_json, hashlib.sha256(dataset_json.encode()).hexdigest(),
+    )
+    attempts = ProfessionalAttemptRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    )
+
+    def authenticated_attempt(
+        stage: str, parameters: dict[str, object], metrics: ForwardMetrics,
+    ) -> tuple[str, str]:
+        identity = ReservationIdentity(
+            candidate_id=candidate.candidate_id,
+            campaign_id=campaign.campaign_id,
+            design_sha256="c" * 64,
+            code_sha256="b" * 64,
+            campaign_profile_sha256="d" * 64,
+            requested_profile_sha256=profile.canonical_sha256(),
+            causal_authority_sha256="e" * 64,
+            terminal_id="research_01",
+            terminal_build=6000,
+            dataset_sha256=profile.dataset_sha256,
+            model=4,
+            requested_period="H1",
+            requested_parameters_json=json.dumps(parameters, sort_keys=True, separators=(",", ":")),
+            requested_window_from_utc="2020-01-01T00:00:00Z",
+            requested_window_to_utc="2020-02-01T00:00:00Z",
+            attempt_nonce=hashlib.sha256(stage.encode()).hexdigest()[:32],
+        )
+        attempt = attempts.reserve(
+            candidate_id=candidate.id, stage=stage, ordinal=1, identity=identity,
+            dispatched_at_utc="2020-01-01T00:00:00Z",
+        )
+        claim_token = hashlib.sha256(f"claim:{stage}".encode()).hexdigest()
+        attempts.claim_execution_durable(
+            attempt.attempt_id, claim_token=claim_token, claimed_at_utc="2020-01-01T00:00:01Z",
+        )
+        receipt = TesterExecutionReceipt.create(
+            requested_profile=profile,
+            effective=EffectiveTesterConfiguration.from_profile(profile),
+            dataset=DatasetAttestation(*([profile.dataset_sha256] * 4)),
+            report_sha256="a" * 64,
+            recorded_at_utc="2020-01-01T00:00:02Z",
+            reservation_identity=identity,
+            post_run_evidence=PostRunEvidence(
+                reservation_sha256=identity.canonical_sha256(),
+                causal_authority_sha256=identity.causal_authority_sha256,
+                terminal_id="research_01", terminal_build=6000,
+                dataset_sha256=profile.dataset_sha256, model=4, actual_period="H1",
+                effective_parameters_json=identity.requested_parameters_json,
+                actual_window_from_utc=identity.requested_window_from_utc,
+                actual_window_to_utc=identity.requested_window_to_utc,
+                report_sha256="a" * 64, delivered_stream_count=1,
+                delivered_stream_sha256="b" * 64, frame_sha256="c" * 64,
+            ),
+        )
+        committed = attempts.commit(
+            attempt.attempt_id,
+            outcome_json=json.dumps(
+                {"status": "completed", **metrics.to_dict()},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            verdict="PASS", receipt=receipt, committed_at_utc="2020-01-01T00:00:03Z",
+            execution_claim_token=claim_token,
+        )
+        assert committed.receipt_sha256 is not None
+        return committed.attempt_id, committed.receipt_sha256
+
+    def training_outcome(window, parameters: dict[str, object]) -> TrainingTrialOutcome:
+        metrics = ForwardMetrics(-1.0, 10)
+        attempt_id, receipt_sha256 = authenticated_attempt(
+            f"wfo-train-{window.index}", parameters, metrics
+        )
+        return TrainingTrialOutcome(metrics, receipt_sha256, attempt_id)
+
+    def validation_outcome(window, parameters: dict[str, object]) -> ForwardValidationOutcome:
+        metrics = ForwardMetrics(-1.0, 10)
+        attempt_id, receipt_sha256 = authenticated_attempt(
+            f"wfo-validate-{window.index}", parameters, metrics
+        )
+        return ForwardValidationOutcome(metrics, receipt_sha256, attempt_id)
+
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 2, 20, 5, 5)
+    run_resumable_true_walk_forward(
+        conn,
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        config=config,
+        windows=build_forward_windows("2020-01-01", "2021-06-02", config),
+        trial_plan_fn=lambda _window: ({},),
+        train_trial_fn=training_outcome,
+        select_fn=lambda window, trials: FrozenSelection(
+            trials[0].parameters, window.train_from, window.train_to, "a" * 64
+        ),
+        evaluate_fn=validation_outcome,
+        now_fn=lambda: "2020-01-03T00:00:00Z",
+        attempt_repository=attempts,
+    )
+    stored = conn.execute(
+        "SELECT id,result_sha256 FROM true_walk_forward_results WHERE candidate_id=?",
+        (candidate.id,),
+    ).fetchone()
+    assert stored is not None
+    conn.close()
+
+    response = client.get("/candidates/cand-one/dossier")
+
+    assert response.status_code == 200
+    reference = response.json()["professional_evidence"]["true_walk_forward"]
+    assert reference == {
+        "record_id": stored[0],
+        "status": "FAIL",
+        "sha256": stored[1],
+        "recorded_at_utc": "2020-01-03T00:00:00Z",
+    }
 
 
 def test_unknown_and_encoded_identifiers_do_not_cross_campaigns(tmp_path: Path) -> None:

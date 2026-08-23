@@ -158,7 +158,7 @@ class TestEveryCharacterSurvivesTheWindowsConsole:
         """`print()` raises `UnicodeEncodeError` outside cp1252 on the
         Windows hosts this runs on, which would turn a completed pipeline
         run into a traceback at the moment it reported its results."""
-        for stage in ("walk-forward", "sensitivity", "monte-carlo"):
+        for stage in ("walk-forward", "true-walk-forward", "sensitivity", "monte-carlo"):
             block = format_robustness_measurement(
                 _view(
                     criterion("wf_c_total_net", measured=5.0, threshold=0.0,
@@ -169,6 +169,10 @@ class TestEveryCharacterSurvivesTheWindowsConsole:
                 stage=stage,
             )
             block.encode("cp1252")
+
+    def test_true_walk_forward_uses_its_operator_title(self):
+        block = _block(stage="true-walk-forward")
+        assert COPY["twf_title"] in block
 
     def test_an_unknown_stage_does_not_print_a_missing_copy_key(self):
         block = format_robustness_measurement(_view(), stage="who-knows")

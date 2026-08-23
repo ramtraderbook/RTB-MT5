@@ -22,7 +22,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, fields
 from enum import StrEnum
 
 from rtb.walkforward.errors import FoldWindowError, WalkForwardError
@@ -87,7 +88,62 @@ class ProfessionalWalkForwardConfig:
                 raise FoldWindowError(f"{name} must be a non-bool number within (0, 1]")
 
     def canonical_json(self) -> str:
-        return json.dumps(dataclasses.asdict(self), sort_keys=True, separators=(",", ":"))
+        return json.dumps(
+            dataclasses.asdict(self), sort_keys=True, separators=(",", ":"), allow_nan=False
+        )
+
+    @classmethod
+    def from_persisted_json(
+        cls, value: str | Mapping[str, object]
+    ) -> ProfessionalWalkForwardConfig:
+        """Decode a historical immutable pin with dataclass defaults.
+
+        The first five fields predate the three promotion thresholds.  A
+        persisted configuration that omitted those thresholds must therefore
+        reconstruct with the defaults in force at the time, while any stored
+        explicit value still reaches the dataclass unchanged.  Field discovery
+        is deliberately dataclass-driven so adding a future defaulted field
+        does not require another hand-maintained decoder.
+        """
+        raw = cls._persisted_mapping(value)
+        known = {field.name for field in fields(cls)}
+        unknown = set(raw) - known
+        if unknown:
+            raise FoldWindowError(
+                "persisted true walk-forward configuration has unknown key(s) "
+                f"{sorted(unknown)!r}"
+            )
+        try:
+            return cls(**{**raw, "mode": WalkForwardMode(raw.get("mode"))})
+        except (TypeError, ValueError) as exc:
+            raise FoldWindowError(
+                "persisted true walk-forward configuration is malformed"
+            ) from exc
+
+    def matches_persisted_json(self, value: str | Mapping[str, object]) -> bool:
+        """Match a current pin exactly, or a legacy pin after default expansion."""
+        try:
+            raw = self._persisted_mapping(value)
+            decoded = type(self).from_persisted_json(raw)
+        except FoldWindowError:
+            return False
+        current_fields = {field.name for field in fields(type(self))}
+        if set(raw) == current_fields:
+            return value == self.canonical_json() if isinstance(value, str) else decoded == self
+        legacy_fields = {
+            field.name for field in fields(type(self)) if field.default is dataclasses.MISSING
+        }
+        return set(raw) == legacy_fields and decoded == self
+
+    @staticmethod
+    def _persisted_mapping(value: str | Mapping[str, object]) -> dict[str, object]:
+        try:
+            raw = json.loads(value) if isinstance(value, str) else dict(value)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise FoldWindowError("persisted true walk-forward configuration is malformed") from exc
+        if not isinstance(raw, dict):
+            raise FoldWindowError("persisted true walk-forward configuration must be an object")
+        return raw
 
 MAX_N_FOLDS = 20
 """Fail-closed wall-clock ceiling for `n_folds` (mirrors

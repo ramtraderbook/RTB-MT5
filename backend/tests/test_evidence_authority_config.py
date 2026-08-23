@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 
@@ -127,6 +128,59 @@ def test_concurrent_first_creation_converges_on_one_authority(
     payload = b"one durable authority"
     signatures = {authority.sign(payload) for authority in authorities if authority is not None}
     assert len(signatures) == 1
+    assert local_authority_store.is_file()
+
+
+def test_concurrent_first_creation_never_exposes_incomplete_authority(
+    local_authority_store: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_fdopen = evidence.os.fdopen
+    writer_opened = Event()
+    allow_writer_to_finish = Event()
+
+    class BlockingWriter:
+        def __init__(self, stream: object) -> None:
+            self._stream = stream
+
+        def __enter__(self) -> BlockingWriter:
+            self._stream.__enter__()
+            return self
+
+        def __exit__(self, *args: object) -> object:
+            return self._stream.__exit__(*args)
+
+        def write(self, data: bytes) -> int:
+            writer_opened.set()
+            assert allow_writer_to_finish.wait(timeout=2)
+            return self._stream.write(data)
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self._stream, name)
+
+    first_open = True
+
+    def block_first_writer(*args: object, **kwargs: object) -> object:
+        nonlocal first_open
+        stream = original_fdopen(*args, **kwargs)
+        if first_open:
+            first_open = False
+            return BlockingWriter(stream)
+        return stream
+
+    monkeypatch.setattr(evidence.os, "fdopen", block_first_writer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        creator = pool.submit(load_professional_evidence_authority, required=True)
+        assert writer_opened.wait(timeout=2)
+        try:
+            observer = load_professional_evidence_authority(required=True)
+        finally:
+            allow_writer_to_finish.set()
+        created = creator.result()
+
+    assert created is not None
+    assert observer is not None
+    payload = b"complete authority only"
+    assert created.sign(payload) == observer.sign(payload)
     assert local_authority_store.is_file()
 
 

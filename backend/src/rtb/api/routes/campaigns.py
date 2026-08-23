@@ -495,10 +495,12 @@ def _professional_evidence_projection(
         ProfessionalAttemptRepository,
         StagedOptimizationRepository,
     )
-    from rtb.walkforward.errors import FoldExecutionError
+    from rtb.walkforward.config import ProfessionalWalkForwardConfig
+    from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
     from rtb.walkforward.professional import (
         TrueWalkForwardCheckpointRepository,
         TrueWalkForwardEvidenceRepository,
+        require_authenticated_true_walk_forward_failure,
         require_authenticated_true_walk_forward_result,
     )
 
@@ -551,19 +553,29 @@ def _professional_evidence_projection(
     true_wfo_valid = False
     if true_wfo is not None:
         try:
-            require_authenticated_true_walk_forward_result(
-                conn,
-                campaign_id=campaign.id,
-                candidate_id=candidate.id,
-                attempt_repository=ProfessionalAttemptRepository(conn),
-            )
+            if true_wfo.verdict == "PASS":
+                require_authenticated_true_walk_forward_result(
+                    conn,
+                    campaign_id=campaign.id,
+                    candidate_id=candidate.id,
+                    attempt_repository=ProfessionalAttemptRepository(conn),
+                )
+            elif true_wfo.verdict == "FAIL":
+                require_authenticated_true_walk_forward_failure(
+                    conn,
+                    campaign_id=campaign.id,
+                    candidate_id=candidate.id,
+                    config=ProfessionalWalkForwardConfig.from_persisted_json(true_wfo.config_json),
+                )
+            else:
+                raise FoldExecutionError("stored true walk-forward verdict is unsupported")
             true_wfo_valid = True
-        except (FoldExecutionError, TypeError, ValueError):
+        except (FoldExecutionError, FoldWindowError, TypeError, ValueError):
             true_wfo_valid = False
     true_wfo_reference = (
         PersistedEvidenceReference(
             record_id=true_wfo.id,
-            status=("PASS" if true_wfo_valid else "INCONCLUSIVE"),
+            status=(true_wfo.verdict if true_wfo_valid else "INCONCLUSIVE"),
             sha256=true_wfo.result_sha256,
             recorded_at_utc=true_wfo.recorded_at_utc,
         )

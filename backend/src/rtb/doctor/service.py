@@ -115,7 +115,7 @@ def _has_driver_ready_campaign(
                 persisted.optimization_json,
             )
             != expected_configs
-            or professional.config_json != configs.true_walk_forward.canonical_json()
+            or not configs.true_walk_forward.matches_persisted_json(professional.config_json)
         ):
             continue
         try:
