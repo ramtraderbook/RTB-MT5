@@ -9,13 +9,17 @@ style.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from rtb.walkforward.config import (
     DEFAULT_MAX_FOLD_PROFIT_SHARE,
     DEFAULT_MIN_PROFITABLE_FOLD_FRACTION,
     MAX_N_FOLDS,
+    ProfessionalWalkForwardConfig,
     WalkForwardConfig,
+    WalkForwardMode,
 )
 from rtb.walkforward.errors import WalkForwardError
 
@@ -110,6 +114,13 @@ class TestMaxFoldProfitShare:
 
 
 class TestDefaults:
+    def test_complete_professional_config_json_requires_canonical_bytes(self) -> None:
+        config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 2, 20, 5, 5)
+        noncanonical = json.dumps(json.loads(config.canonical_json()))
+
+        assert noncanonical != config.canonical_json()
+        assert not config.matches_persisted_json(noncanonical)
+
     def test_default_construction_matches_design_defaults(self) -> None:
         config = WalkForwardConfig()
         assert config.n_folds == 5

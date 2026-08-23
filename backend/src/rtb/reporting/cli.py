@@ -1254,6 +1254,7 @@ they did not when it was a bare `[:36]` beside a `.ljust(37)`.
 
 _STAGE_TITLES = {
     "walk-forward": "wf_title",
+    "true-walk-forward": "twf_title",
     "sensitivity": "sn_title",
     "monte-carlo": "mc_title",
 }

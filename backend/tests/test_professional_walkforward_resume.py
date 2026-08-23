@@ -20,7 +20,9 @@ from rtb.walkforward.professional import (
     WalkForwardMode,
     build_forward_windows,
     run_resumable_true_walk_forward,
+    run_true_walk_forward,
     true_walk_forward_criterion,
+    true_walk_forward_measurements,
     true_walk_forward_verdict,
 )
 
@@ -179,6 +181,105 @@ def test_true_walk_forward_criterion_and_evidence_floor_are_distinct() -> None:
     assert conn.execute(
         "SELECT verdict,result_json FROM true_walk_forward_results WHERE candidate_id=11"
     ).fetchall() == []
+
+
+def test_exactly_cancelling_forward_profit_is_a_fail_not_a_scaled_epsilon() -> None:
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 5, 20, 5, 5)
+    nets = (1.0, 1.0, 1.0, -0.5, -2.5)
+    result = run_true_walk_forward(
+        build_forward_windows("2025-01-01", "2026-06-01", config),
+        select_fn=lambda window: FrozenSelection(
+            {}, window.train_from, window.train_to, "a" * 64
+        ),
+        evaluate_fn=lambda window, _parameters: ForwardMetrics(nets[window.index], 10),
+    )
+
+    measured = true_walk_forward_measurements(result)
+
+    assert measured.total_forward_net_profit == 0.0
+    assert measured.profitable_forward_fraction == pytest.approx(0.6)
+    assert measured.max_forward_profit_share == pytest.approx(1 / 3)
+    assert true_walk_forward_verdict(result, config) == "FAIL"
+
+
+@pytest.mark.parametrize(
+    ("nets", "expected_total"),
+    [
+        ((0.0, 0.0, 0.0), 0.0),
+        ((2.0, -5.0, 1.0), -2.0),
+    ],
+    ids=("all-zero", "negative-dominant"),
+)
+def test_finite_forward_totals_are_stable_for_zero_and_negative_inputs(
+    nets: tuple[float, ...], expected_total: float
+) -> None:
+    config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, len(nets), 20, 5, 5)
+
+    def run_once():
+        return run_true_walk_forward(
+            build_forward_windows("2025-01-01", "2026-06-01", config),
+            select_fn=lambda window: FrozenSelection(
+                {}, window.train_from, window.train_to, "a" * 64
+            ),
+            evaluate_fn=lambda window, _parameters: ForwardMetrics(nets[window.index], 10),
+        )
+
+    first = run_once()
+    second = run_once()
+    assert first.total_forward_net_profit == expected_total
+    assert first.canonical_json() == second.canonical_json()
+    assert true_walk_forward_verdict(first, config) == "FAIL"
+
+
+def test_legacy_five_key_plan_and_result_replay_with_current_defaults(
+) -> None:
+    conn = _connection()
+    config = _config()
+    expected = _run(conn, config=config)
+    legacy = {
+        "mode": "ANCHORED",
+        "n_windows": 2,
+        "train_days": 20,
+        "validation_days": 5,
+        "step_days": 5,
+    }
+    plan = json.loads(
+        conn.execute(
+            "SELECT payload_json FROM true_walk_forward_checkpoints "
+            "WHERE candidate_id=11 AND kind='PLAN' AND fold_index=-1 AND ordinal=0"
+        ).fetchone()[0]
+    )
+    plan["config"] = legacy
+    plan_json = json.dumps(plan, sort_keys=True, separators=(",", ":"))
+    plan_digest = json.dumps(
+        {
+            "candidate_id": 11,
+            "fold_index": -1,
+            "kind": "PLAN",
+            "ordinal": 0,
+            "payload": json.loads(plan_json),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    conn.execute("DROP TRIGGER true_walk_forward_checkpoints_no_update")
+    conn.execute(
+        "UPDATE true_walk_forward_checkpoints SET payload_json=?,payload_sha256=? "
+        "WHERE candidate_id=11 AND kind='PLAN' AND fold_index=-1 AND ordinal=0",
+        (plan_json, hashlib.sha256(plan_digest.encode()).hexdigest()),
+    )
+    conn.execute("DROP TRIGGER true_walk_forward_results_no_update")
+    conn.execute(
+        "UPDATE true_walk_forward_results SET config_json=? WHERE candidate_id=11",
+        (json.dumps(legacy, sort_keys=True, separators=(",", ":")),),
+    )
+
+    assert ProfessionalWalkForwardConfig.from_persisted_json(legacy) == config
+    assert config.matches_persisted_json(legacy)
+    assert not config.matches_persisted_json(
+        {**json.loads(config.canonical_json()), "max_fold_profit_share": 0.7}
+    )
+    assert _run(conn, config=config) == expected
 
 
 def test_checkpoint_schema_is_append_only_and_migration_41_is_current() -> None:

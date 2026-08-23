@@ -56,3 +56,7 @@ def test_the_terminal_stage_is_among_them() -> None:
     """Named on its own, because it is the one the drift would have
     silently mislaid and the one an operator most needs to find."""
     assert "approved-for-demo" in _stages_named_by_the_page()
+
+
+def test_true_walk_forward_is_a_pipeline_stage() -> None:
+    assert "true-walk-forward" in _stages_named_by_the_page()

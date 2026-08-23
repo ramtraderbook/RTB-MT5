@@ -43,6 +43,7 @@ import json
 import logging
 import math
 import os
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -65,6 +66,8 @@ from rtb.reporting.html import render_backtest_page
 from rtb.reporting.html_comparison import render_comparison_page
 from rtb.reporting.html_grid import render_grid_page
 from rtb.reporting.html_robustness import (
+    build_sensitivity_payload,
+    build_walk_forward_payload,
     render_monte_carlo_page,
     render_sensitivity_page,
     render_walk_forward_page,
@@ -118,6 +121,9 @@ __all__ = [
 
 
 DEFAULT_REPORTS_ROOT = default_reports_root()
+_REPORT_DATA = re.compile(
+    r'<script id="report-data" type="application/json">(.*?)</script>', re.DOTALL
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -465,13 +471,21 @@ class ReportWriter:
     def emit_true_walk_forward(self, view: WalkForwardView) -> ReportOutcome:
         """Write or reuse the professional forward-window evidence page."""
         return self._emit_robustness(
-            view, "true-walk-forward", render_walk_forward_page, reuse_existing=True
+            view,
+            "true-walk-forward",
+            render_walk_forward_page,
+            reuse_existing=True,
+            payload_builder=build_walk_forward_payload,
         )
 
     def emit_sensitivity(self, view: SensitivityView) -> ReportOutcome:
         """Write or reuse the durable sensitivity evidence page."""
         return self._emit_robustness(
-            view, "sensitivity", render_sensitivity_page, reuse_existing=True
+            view,
+            "sensitivity",
+            render_sensitivity_page,
+            reuse_existing=True,
+            payload_builder=build_sensitivity_payload,
         )
 
     def emit_approval(self, view: object) -> ReportOutcome:
@@ -549,13 +563,16 @@ class ReportWriter:
         """Write the Monte Carlo page."""
         return self._emit_robustness(view, "monte-carlo", render_monte_carlo_page)
 
-    def _existing_durable_report(self, identity: RunIdentity, stage: str) -> Path | None:
-        """The newest readable page for immutable evidence, if one exists.
+    def _existing_durable_report(
+        self, identity: RunIdentity, stage: str, *, expected_payload: dict[str, object]
+    ) -> Path | None:
+        """Return a page only when its own recorded payload proves the binding.
 
-        A candidate has one write-once true-WFO result and one canonical
-        sensitivity aggregate. The first historical page therefore identifies
-        the same evidence as a re-drive. Keeping its timestamped filename
-        preserves the shared API/index filename contract.
+        The report's `report-data` payload is the established metadata record:
+        it already contains the identity, measurements, criteria/configuration,
+        and true-WFO verdict.  Reusing that record avoids inventing a second
+        filename-based identity rule.  Legacy or damaged pages lack a complete
+        bound payload and are historical files, not current authority.
         """
         directory = self.root / identity.slug
         if not directory.is_dir():
@@ -565,12 +582,34 @@ class ReportWriter:
             for path in directory.glob(f"{stage}-*.html")
             if parse_report_stem(path.stem)[0] == stage
         ]
-        if not reports:
-            return None
-        return max(reports, key=lambda path: (parse_report_stem(path.stem)[1] or "", path.name))
+        for path in sorted(
+            reports,
+            key=lambda path: (parse_report_stem(path.stem)[1] or "", path.name),
+            reverse=True,
+        ):
+            try:
+                match = _REPORT_DATA.search(path.read_text(encoding="utf-8"))
+                if match is None:
+                    continue
+                payload = json.loads(match.group(1))
+                if not isinstance(payload, dict):
+                    continue
+                payload.pop("copy", None)
+                payload.pop("generated_at", None)
+                if payload == expected_payload:
+                    return path
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                continue
+        return None
 
     def _emit_robustness(
-        self, view: object, stage: str, render, *, reuse_existing: bool = False
+        self,
+        view: object,
+        stage: str,
+        render,
+        *,
+        reuse_existing: bool = False,
+        payload_builder=None,
     ) -> ReportOutcome:
         """One path for the three robustness pages.
 
@@ -587,7 +626,16 @@ class ReportWriter:
         is not the kind of report those columns describe.
         """
         identity = getattr(view, "identity", RunIdentity())
-        path = self._existing_durable_report(identity, stage) if reuse_existing else None
+        expected_payload = None
+        if reuse_existing and payload_builder is not None:
+            expected_payload = payload_builder(view, self._stamp())
+            expected_payload.pop("copy", None)
+            expected_payload.pop("generated_at", None)
+        path = (
+            self._existing_durable_report(identity, stage, expected_payload=expected_payload)
+            if expected_payload is not None
+            else None
+        )
         if path is None:
             generated_at = self._stamp()
             path = self._write(

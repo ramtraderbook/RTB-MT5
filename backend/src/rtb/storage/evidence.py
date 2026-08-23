@@ -10,7 +10,6 @@ import json
 import os
 import secrets
 import sqlite3
-import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -135,30 +134,24 @@ def _unprotect_local_authority(protected: bytes) -> bytes:
     return key
 
 
-def _load_local_authority(path: Path, *, retry_incomplete: bool = False) -> bytes:
-    attempts = 6 if retry_incomplete else 1
-    last_error: Exception | None = None
-    for attempt in range(attempts):
-        try:
-            document = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(document, dict) or document != {
-                "format": _LOCAL_AUTHORITY_FORMAT,
-                "protected_key": document.get("protected_key"),
-                "version": _LOCAL_AUTHORITY_VERSION,
-            }:
-                raise ValueError("unexpected authority document fields")
-            protected_text = document["protected_key"]
-            if not isinstance(protected_text, str) or not protected_text:
-                raise ValueError("protected authority is absent")
-            protected = base64.b64decode(protected_text, validate=True)
-            return _unprotect_local_authority(protected)
-        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-            last_error = exc
-            if attempt + 1 < attempts:
-                time.sleep(0.01 * (attempt + 1))
-    raise ProfessionalEvidenceAuthorityConfigurationError(
-        f"local professional evidence authority is corrupt or unreadable: {path}"
-    ) from last_error
+def _load_local_authority(path: Path) -> bytes:
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(document, dict) or document != {
+            "format": _LOCAL_AUTHORITY_FORMAT,
+            "protected_key": document.get("protected_key"),
+            "version": _LOCAL_AUTHORITY_VERSION,
+        }:
+            raise ValueError("unexpected authority document fields")
+        protected_text = document["protected_key"]
+        if not isinstance(protected_text, str) or not protected_text:
+            raise ValueError("protected authority is absent")
+        protected = base64.b64decode(protected_text, validate=True)
+        return _unprotect_local_authority(protected)
+    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"local professional evidence authority is corrupt or unreadable: {path}"
+        ) from exc
 
 
 def _create_or_load_local_authority(path: Path) -> bytes:
@@ -180,10 +173,11 @@ def _create_or_load_local_authority(path: Path) -> bytes:
         sort_keys=True,
         separators=(",", ":"),
     ).encode("utf-8") + b"\n"
+    temporary_path = path.with_name(f".{path.name}.{secrets.token_hex(16)}.tmp")
     try:
-        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError:
-        return _load_local_authority(path, retry_incomplete=True)
+        descriptor = os.open(
+            temporary_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600
+        )
     except OSError as exc:
         raise ProfessionalEvidenceAuthorityConfigurationError(
             f"local professional evidence authority cannot be created: {path}"
@@ -194,9 +188,28 @@ def _create_or_load_local_authority(path: Path) -> bytes:
             stream.flush()
             os.fsync(stream.fileno())
     except OSError as exc:
+        try:
+            temporary_path.unlink(missing_ok=True)
+        except OSError:
+            pass
         raise ProfessionalEvidenceAuthorityConfigurationError(
             f"local professional evidence authority could not be stored completely: {path}"
         ) from exc
+    try:
+        os.link(temporary_path, path)
+    except FileExistsError:
+        return _load_local_authority(path)
+    except OSError as exc:
+        raise ProfessionalEvidenceAuthorityConfigurationError(
+            f"local professional evidence authority cannot be published: {path}"
+        ) from exc
+    finally:
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            pass
+        except OSError:
+            pass
     return key
 
 

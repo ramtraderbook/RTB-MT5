@@ -13,7 +13,7 @@ from datetime import date, timedelta
 
 from rtb.storage.db import transaction
 from rtb.storage.evidence import ProfessionalAttemptRepository
-from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode
+from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode  # noqa: F401
 from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import parse_utc_date
 from rtb.walkforward.windows import ForwardWindow
@@ -131,13 +131,15 @@ class TrueWalkForwardMeasurements:
 
 
 def _finite_sum(values: tuple[float, ...]) -> float:
-    scale = max((abs(value) for value in values), default=0.0)
-    if scale == 0.0:
-        return 0.0
-    total = math.fsum(value / scale for value in values) * scale
+    try:
+        total = math.fsum(values)
+    except OverflowError as exc:
+        raise FoldExecutionError("true walk-forward aggregate is not finite") from exc
     if not math.isfinite(total):
         raise FoldExecutionError("true walk-forward aggregate is not finite")
-    return total
+    # Canonicalise negative zero so a replay cannot differ only in its JSON
+    # spelling after an exact cancellation.
+    return 0.0 if total == 0.0 else total
 
 
 def true_walk_forward_measurements(
@@ -369,7 +371,7 @@ def run_resumable_true_walk_forward(
     persisted_plan = checkpoint_repo.get(candidate_id, "PLAN", -1, 0)
     saved = result_repo.get(candidate_id)
     if saved is not None:
-        if saved.campaign_id != campaign_id or saved.config_json != config.canonical_json():
+        if saved.campaign_id != campaign_id or not config.matches_persisted_json(saved.config_json):
             raise FoldWindowError("completed true walk-forward identity is write-once")
         if persisted_plan is None or (
             persisted_plan.payload.get("staged_shortlist_binding") != staged_binding
@@ -422,7 +424,7 @@ def run_resumable_true_walk_forward(
     expected_windows = [dataclasses.asdict(window) for window in windows]
     if (
         plan_payload.get("campaign_id") != campaign_id
-        or plan_payload.get("config") != json.loads(config.canonical_json())
+        or not config.matches_persisted_json(plan_payload.get("config", {}))
         or not isinstance(plan_payload.get("folds"), list)
         or [item.get("window") for item in plan_payload["folds"]] != expected_windows
         or plan_payload.get("staged_shortlist_binding") != staged_binding
@@ -791,20 +793,10 @@ def require_authenticated_true_walk_forward_result(
     if saved is None or saved.campaign_id != campaign_id or saved.verdict != "PASS":
         raise FoldExecutionError("completed true walk-forward PASS is absent")
     try:
-        payload = json.loads(saved.config_json)
-        config = ProfessionalWalkForwardConfig(
-            mode=WalkForwardMode(payload["mode"]),
-            n_windows=payload["n_windows"],
-            train_days=payload["train_days"],
-            validation_days=payload["validation_days"],
-            step_days=payload["step_days"],
-            min_trades_per_forward_window=payload["min_trades_per_forward_window"],
-            min_profitable_fold_fraction=payload["min_profitable_fold_fraction"],
-            max_fold_profit_share=payload["max_fold_profit_share"],
-        )
-    except (KeyError, TypeError, ValueError) as exc:
+        config = ProfessionalWalkForwardConfig.from_persisted_json(saved.config_json)
+    except (TypeError, ValueError, FoldWindowError) as exc:
         raise FoldExecutionError("completed true walk-forward config is invalid") from exc
-    if config.canonical_json() != saved.config_json:
+    if not config.matches_persisted_json(saved.config_json):
         raise FoldExecutionError("completed true walk-forward config is not canonical")
     result = _rehash_completed_result(
         TrueWalkForwardCheckpointRepository(conn),
@@ -832,7 +824,7 @@ def require_authenticated_true_walk_forward_failure(
     if (
         saved is None
         or saved.campaign_id != campaign_id
-        or saved.config_json != config.canonical_json()
+        or not config.matches_persisted_json(saved.config_json)
         or saved.verdict != "FAIL"
     ):
         raise FoldExecutionError("completed true walk-forward FAIL evidence is absent")
@@ -877,7 +869,7 @@ def _build_authenticated_checkpoint_result(
     if (
         len(plans) != 1
         or plans[0].payload.get("campaign_id") != campaign_id
-        or plans[0].payload.get("config") != json.loads(config.canonical_json())
+        or not config.matches_persisted_json(plans[0].payload.get("config", {}))
     ):
         raise FoldExecutionError("completed true walk-forward plan is absent or substituted")
     plan_folds = plans[0].payload.get("folds")

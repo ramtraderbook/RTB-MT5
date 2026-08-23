@@ -2284,7 +2284,7 @@ def _step_optimized(
             if (
                 true_wfo is None
                 or true_wfo.campaign_id != campaign.id
-                or true_wfo.config_json != configs.true_walk_forward.canonical_json()
+                or not configs.true_walk_forward.matches_persisted_json(true_wfo.config_json)
                 or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
                 != true_wfo.result_sha256
             ):
@@ -3150,11 +3150,18 @@ def run_candidate_pipeline(
     if profile_row is not None:
         if configs.true_walk_forward is None:
             raise InputBindingError("profile-bound campaign requires true walk-forward config")
-        CampaignTrueWalkForwardConfigRepository(conn).put_once(
-            campaign.id,
-            config_json=configs.true_walk_forward.canonical_json(),
-            recorded_at_utc=now_fn(),
-        )
+        true_wfo_configs = CampaignTrueWalkForwardConfigRepository(conn)
+        existing_true_wfo_config = true_wfo_configs.get(campaign.id)
+        if existing_true_wfo_config is None:
+            true_wfo_configs.put_once(
+                campaign.id,
+                config_json=configs.true_walk_forward.canonical_json(),
+                recorded_at_utc=now_fn(),
+            )
+        elif not configs.true_walk_forward.matches_persisted_json(
+            existing_true_wfo_config.config_json
+        ):
+            raise InputBindingError("campaign true walk-forward configuration differs")
         runtime_profile = (
             ExecutionProfileRepository(conn).runtime_projection(int(profile_row[0])).runtime_profile
         )

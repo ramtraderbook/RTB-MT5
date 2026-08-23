@@ -49,6 +49,7 @@
     "optimization",
     "out-of-sample",
     "walk-forward",
+    "true-walk-forward",
     "sensitivity",
     "monte-carlo",
     "approved-for-demo"
