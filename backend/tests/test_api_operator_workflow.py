@@ -408,6 +408,36 @@ def test_profile_bound_drive_creates_local_authority_and_launches(
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
 
 
+def test_staged_execution_submission_is_durable_idempotent_and_queryable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "dispatch_id": "d" * 64, "terminal_id": "research_01",
+        "profile": "config/pipeline.json", "wall_clock_seconds": 600,
+        "idempotency_key": "exact-staged-once",
+    }
+    first = client.post("/candidates/cand-one/staged-executions", json=body)
+    replay = client.post("/candidates/cand-one/staged-executions", json=body)
+    assert first.status_code == replay.status_code == 202
+    assert replay.json()["job_id"] == first.json()["job_id"]
+    assert first.json()["kind"] == "staged_execution"
+    assert first.json()["deadline_at_utc"] is not None
+    assert first.json()["heartbeat_at_utc"] is None
+    launch.assert_called_once()
+    observed = client.get(f"/operator-jobs/{first.json()['job_id']}")
+    assert (observed.status_code, observed.json()["idempotency_key"]) == (200, "exact-staged-once")
+    conn = db.connect(database)
+    try:
+        job = OperatorJobRepository(conn).get(first.json()["job_id"])
+        assert (job.request_public_id, job.action) == ("d" * 64, "staged_execution")
+        assert "--owned-worker" in job.arguments
+    finally:
+        conn.close()
+
+
 def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
     tmp_path: Path, monkeypatch
 ) -> None:

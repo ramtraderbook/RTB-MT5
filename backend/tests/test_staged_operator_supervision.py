@@ -34,6 +34,8 @@ def _args(symbol: str = "EURUSD") -> SimpleNamespace:
 def test_supervisor_accepts_only_closed_staged_worker_grammar(symbol: str) -> None:
     arguments = staged_execution._worker_arguments(_args(symbol))
     supervisor._validate(arguments)
+    with pytest.raises(ValueError, match="closed grammar"):
+        supervisor._validate((*arguments[:-1], "--foreign"))
 
 
 def test_supervised_worker_requires_exact_persisted_process_identity(monkeypatch) -> None:
@@ -56,6 +58,9 @@ def test_supervised_worker_requires_exact_persisted_process_identity(monkeypatch
         lambda _conn: SimpleNamespace(get=lambda _job_id: job),
     )
     assert staged_execution._require_supervised_binding(object(), args) == "job"
+    job.pid += 1
+    with pytest.raises(staged_execution.StagedExecutionRefusal, match="foreign"):
+        staged_execution._require_supervised_binding(object(), args)
 
 
 def test_deadline_watch_heartbeats_then_terminates_only_owned_tree(tmp_path) -> None:
@@ -113,18 +118,67 @@ def test_deadline_watch_heartbeats_then_terminates_only_owned_tree(tmp_path) -> 
 def test_launch_persists_binding_before_resume_and_deadline_finishes_failed(
     tmp_path, monkeypatch,
 ) -> None:
+    path = tmp_path / "supervised.db"
+    conn = sqlite3.connect(path)
+    schema.apply_migrations(conn)
     args = _args()
+    args.db = str(path.resolve())
     arguments = staged_execution._worker_arguments(args)
     deadline = (datetime.now(UTC) + timedelta(seconds=0.1)).isoformat()
     deadline = deadline.replace("+00:00", "Z")
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="staged_execution", candidate_public_id="candidate",
+        campaign_public_id="campaign", terminal_id="research_01", arguments=arguments,
+        deadline_at_utc=deadline,
+    )
+    conn.close()
     terminated = threading.Event()
+    closed = threading.Event()
+
     class Owned:
         metadata = OwnedProcessMetadata(77, "2026-08-24T00:00:00Z", sys.executable,
                                         subprocess.list2cmdline(arguments))
+
+        def resume(self):
+            check = sqlite3.connect(path)
+            persisted = OperatorJobRepository(check).get(job.id)
+            check.close()
+            assert persisted.state == "running" and persisted.pid == 77
+            assert persisted.heartbeat_at_utc is not None
+
         def request_termination(self):
             terminated.set()
+
+        def communicate_tree(self, **_kwargs):
+            assert terminated.wait(2)
+            return 0x525442, "", ""
+
         def close(self):
-            pass
+            closed.set()
+
+    class Launcher:
+        def start(self, owner, argv, *, environment):
+            assert owner == job.owner_name and argv == arguments
+            assert environment[supervisor.JOB_ID_ENV] == job.id
+            assert environment[supervisor.JOB_OWNER_ENV] == job.owner_name
+            return Owned()
+
+    original_watch = supervisor._deadline_watch
+    monkeypatch.setattr(supervisor, "OwnedProcessLauncher", Launcher)
+    monkeypatch.setattr(
+        supervisor, "_deadline_watch",
+        lambda *values, **kwargs: original_watch(*values, **kwargs, interval=0.01),
+    )
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+
+    supervisor.launch_job(Path(path), job.id, arguments)
+    assert closed.wait(3)
+    check = sqlite3.connect(path)
+    finished = OperatorJobRepository(check).get(job.id)
+    check.close()
+    assert finished.state == "failed"
+    assert finished.error == "durable operator-job wall-clock deadline expired"
 
 
 @pytest.mark.parametrize(("mode", "expected_state"), [

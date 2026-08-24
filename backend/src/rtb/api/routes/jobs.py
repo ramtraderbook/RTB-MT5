@@ -6,12 +6,14 @@ import hashlib
 import json
 import sqlite3
 import sys
+from argparse import Namespace
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.operator_jobs.staged import enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.registry.loader import TerminalRegistry
@@ -31,7 +33,7 @@ from rtb.tester.m1_capacity import M1CapacityError, validate_m1_capacity
 
 router = APIRouter()
 
-_JOB_KINDS = {"drive", "export"}
+_JOB_KINDS = {"drive", "export", "staged_execution"}
 _JOB_STATES = {"queued", "running", "succeeded", "refused", "failed", "lost"}
 
 
@@ -41,6 +43,15 @@ class DriveRequest(BaseModel):
     profile: StrictStr
     oos_spend_confirmed: StrictBool = False
     idempotency_key: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+
+
+class StagedExecutionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    dispatch_id: StrictStr = Field(min_length=64, max_length=64)
+    terminal_id: StrictStr
+    profile: StrictStr
+    wall_clock_seconds: float = Field(gt=0, le=604800)
+    idempotency_key: StrictStr = Field(min_length=1, max_length=200)
 
 
 def _intent_sha256(action: str, arguments: tuple[str, ...]) -> str:
@@ -73,6 +84,8 @@ def _job(job: OperatorJob) -> dict[str, object]:
         "action": job.action or job.kind,
         "request_id": job.request_public_id,
         "idempotency_key": job.idempotency_key,
+        "deadline_at_utc": job.deadline_at_utc,
+        "heartbeat_at_utc": job.heartbeat_at_utc,
     }
 
 
@@ -89,6 +102,46 @@ def get_operator_job(
         return _job(found)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=f"job {job_id!r} not found") from error
+
+
+@router.post("/candidates/{candidate_id}/staged-executions", status_code=202)
+def submit_staged_execution(
+    candidate_id: str, request: StagedExecutionRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+    registry: TerminalRegistry = Depends(get_registry),
+    settings: object = Depends(get_settings),
+) -> dict[str, object]:
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+        terminal = registry.get(request.terminal_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="candidate or terminal not found") from error
+    if terminal.mode is not Mode.RESEARCH:
+        raise HTTPException(status_code=403, detail="staged execution requires research mode")
+    root = Path(str(settings.pipeline_profile_root)).resolve()  # type: ignore[attr-defined]
+    profile = (root / request.profile).resolve()
+    if root not in profile.parents or not profile.is_file():
+        raise HTTPException(status_code=422, detail="profile is missing or outside repository")
+    spec = json.loads(campaign.spec_json)
+    symbol = str(spec.get("symbol") or "")
+    period = str(spec.get("timeframe") or spec.get("period") or "")
+    args = Namespace(
+        candidate_id=candidate_id, dispatch_id=request.dispatch_id,
+        db=str(Path(str(settings.db_path)).resolve()),
+        registry=str(Path(str(settings.registry_path)).resolve()),  # type: ignore[attr-defined]
+        terminal_id=terminal.id, config=str(profile), symbol=symbol, period=period,
+        tick_pin_terminal_dir=str(Path(terminal.path).resolve().parent),
+        strategy_version=1, wall_clock_seconds=request.wall_clock_seconds,
+        workspace_root=None, idempotency_key=request.idempotency_key,
+    )
+    try:
+        job = enqueue_staged_execution(
+            conn, args, database=Path(args.db), workspace_root=root, launch=launch_job,
+        )
+    except (ValueError, sqlite3.IntegrityError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return _job(OperatorJobRepository(conn).get(job.id))
 
 
 @router.post("/candidates/{candidate_id}/drive", status_code=202)
