@@ -1497,9 +1497,11 @@ class TestTraceabilityReusesStaticReport:
         call_count = {"n": 0}
         original_run_static_checks = generation_module.run_static_checks
 
-        def _counting_run_static_checks(source: str, design: StrategyDesign) -> object:
+        def _counting_run_static_checks(
+            source: str, design: StrategyDesign, **kwargs: object
+        ) -> object:
             call_count["n"] += 1
-            return original_run_static_checks(source, design)
+            return original_run_static_checks(source, design, **kwargs)
 
         monkeypatch.setattr(generation_module, "run_static_checks", _counting_run_static_checks)
 
@@ -2546,9 +2548,35 @@ def test_professional_dependency_plan_is_source_derived_and_canonical() -> None:
     assert manifest == (("EMA", "M15", 50), ("RSI", "H1", 14))
 
 
-@pytest.mark.parametrize("source", ["", "// RTB_DEPENDENCY RSI PERIOD_H1 bad-handle 0 1 14"])
-def test_professional_dependency_plan_refuses_absent_or_malformed(source: str) -> None:
+def test_professional_dependency_plan_accepts_canonical_empty_plan() -> None:
+    from rtb.tester.attestation import parse_mql_dependency_plan
+
+    assert parse_mql_dependency_plan("void OnTick() {}") == ((), ())
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "// RTB_DEPENDENCY RSI PERIOD_H1 bad-handle 0 1 14",
+        (
+            "// RTB_DEPENDENCY RSI PERIOD_H1 rsi_handle 0 1 14\n"
+            "// RTB_DEPENDENCY malformed"
+        ),
+    ],
+)
+def test_professional_dependency_plan_refuses_malformed_declaration(source: str) -> None:
     from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
 
     with pytest.raises(TickAttestationError):
+        parse_mql_dependency_plan(source)
+
+
+def test_professional_dependency_plan_still_refuses_duplicates() -> None:
+    from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
+
+    source = (
+        "// RTB_DEPENDENCY RSI PERIOD_H1 first_handle 0 1 14\n"
+        "// RTB_DEPENDENCY RSI PERIOD_H1 second_handle 0 1 14"
+    )
+    with pytest.raises(TickAttestationError, match="contains duplicates"):
         parse_mql_dependency_plan(source)

@@ -123,6 +123,7 @@ from enum import StrEnum
 
 from rtb.flow.models import EvaluationTiming, ParameterType, StrategyDesign
 from rtb.flow.validator import RESERVED_INPUT_NAMES
+from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
 
 __all__ = [
     "StaticCheckCode",
@@ -151,6 +152,7 @@ class StaticCheckCode(StrEnum):
     NEWBAR_GATE_MISSING = "NEWBAR_GATE_MISSING"
     HANDLE_NOT_RELEASED = "HANDLE_NOT_RELEASED"
     HANDLE_RELEASE_UNMATCHED = "HANDLE_RELEASE_UNMATCHED"
+    DEPENDENCY_DECLARATION_MISSING = "DEPENDENCY_DECLARATION_MISSING"
     COPYBUFFER_UNCHECKED = "COPYBUFFER_UNCHECKED"
     SECRET_LITERAL = "SECRET_LITERAL"
     BLOCKED_CAPABILITY = "BLOCKED_CAPABILITY"
@@ -1389,6 +1391,11 @@ _INDICATOR_HANDLE_FUNCTIONS: tuple[str, ...] = (
 )
 _INDICATOR_HANDLE_CREATE_PATTERN = re.compile(
     r"\b(?:" + "|".join(_INDICATOR_HANDLE_FUNCTIONS) + r")\s*\("
+)
+_INDICATOR_HANDLE_ASSIGNMENT_PATTERN = re.compile(
+    r"\b([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(?:"
+    + "|".join(_INDICATOR_HANDLE_FUNCTIONS)
+    + r")\s*\("
 )
 _INDICATOR_RELEASE_PATTERN = re.compile(r"\bIndicatorRelease\s*\(")
 
@@ -2695,6 +2702,44 @@ def _check_handle_release(code_view: str) -> list[StaticFinding]:
     return findings
 
 
+def _check_dependency_declarations(source: str, code_view: str) -> list[StaticFinding]:
+    """Require every statically visible indicator handle to be attested.
+
+    Price/time-series natives such as ``iClose`` are deliberately absent
+    from the handle-constructor allowlist and therefore need no declaration.
+    """
+    try:
+        probes, _manifest = parse_mql_dependency_plan(source)
+    except TickAttestationError:
+        return [
+            StaticFinding(
+                code=StaticCheckCode.DEPENDENCY_DECLARATION_MISSING,
+                severity=StaticSeverity.FAIL,
+                message="RTB_DEPENDENCY declarations are not canonical",
+                line=1,
+            )
+        ]
+    creations = list(_INDICATOR_HANDLE_CREATE_PATTERN.finditer(code_view))
+    if not creations:
+        return []
+    assignments = list(_INDICATOR_HANDLE_ASSIGNMENT_PATTERN.finditer(code_view))
+    declared_handles = {probe.handle for probe in probes}
+    assigned_handles = {match.group(1) for match in assignments}
+    if len(assignments) == len(creations) and assigned_handles <= declared_handles:
+        return []
+    return [
+        StaticFinding(
+            code=StaticCheckCode.DEPENDENCY_DECLARATION_MISSING,
+            severity=StaticSeverity.FAIL,
+            message=(
+                "indicator handle creation is not fully covered by canonical "
+                "RTB_DEPENDENCY declarations"
+            ),
+            line=_line_of(code_view, creations[0].start()),
+        )
+    ]
+
+
 def _check_copybuffer(code_view: str) -> list[StaticFinding]:
     """A2 (design.md § A2): every `CopyBuffer(` call site is classified
     by `_call_is_in_statement_position` -- the SAME shared predicate A1
@@ -3273,7 +3318,12 @@ def _check_exit_expectation_unreferenced(
     ]
 
 
-def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
+def run_static_checks(
+    source: str,
+    design: StrategyDesign,
+    *,
+    require_dependency_declarations: bool = False,
+) -> StaticCheckReport:
     """Pure, no-IO analysis of one generated `.mq5` `source` against
     `design` — every check row in this module's docstring / design §
     "Static Validator". Deterministic finding order: source line
@@ -3315,6 +3365,8 @@ def run_static_checks(source: str, design: StrategyDesign) -> StaticCheckReport:
     findings.extend(_check_history_bypass(code_view))
     findings.extend(_check_newbar_gate(code_view, design))
     findings.extend(_check_handle_release(code_view))
+    if require_dependency_declarations:
+        findings.extend(_check_dependency_declarations(source, code_view))
     findings.extend(_check_copybuffer(code_view))
     findings.extend(_check_trade_result_unchecked(code_view))
     findings.extend(_check_secret_literal(comment_free_view))

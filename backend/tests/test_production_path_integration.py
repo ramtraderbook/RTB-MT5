@@ -1049,6 +1049,43 @@ def _payload(result: list) -> dict[str, object]:
     return json.loads(" ".join(item.text for item in result))
 
 
+def _bind_profile_to_campaign(db_path: Path, campaign: Campaign) -> None:
+    profile = _profile()
+    values = json.loads(profile.canonical_json())
+    declared = set(
+        "model deposit tester_agent commission_per_lot slippage_points sessions "
+        "timezone dataset_snapshot_json dataset_sha256".split()
+    )
+    envelope = {
+        name: {
+            "value": value,
+            "source_kind": "declared" if name in declared else "observed",
+            "source_identity": "operator" if name in declared else "research_01",
+            "captured_at": "2020-02-01T00:00:00Z",
+            "verification": "verified",
+        }
+        for name, value in values.items()
+    }
+    profile_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
+    conn = db.connect(db_path)
+    try:
+        conn.execute(
+            "INSERT INTO tester_execution_profiles"
+            "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+            "VALUES (2,4,?,?,?)",
+            (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), _MCP_NOW),
+        )
+        profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        conn.execute(
+            "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
+            "VALUES (?,?,?)",
+            (campaign.id, profile_id, _MCP_NOW),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
 def _assert_no_error(name: str, payload: dict[str, object]) -> None:
     assert payload.get("status") != "error", f"tool {name!r} dispatched to an error: {payload}"
 
@@ -1066,6 +1103,7 @@ def _walk_authoring_to_mint(
     campaign: Campaign,
     candidate_id: str,
     source: str = _GOOD_SOURCE,
+    expected_error_tools: frozenset[str] = frozenset(),
 ) -> dict[str, dict[str, object]]:
     """Drive the production authoring -> verify -> mint sequence through
     `RtbMcpServer.dispatch()` ONLY. Nothing here calls `rtb.flow.*`
@@ -1180,7 +1218,8 @@ def _walk_authoring_to_mint(
         )
     )
     for name, payload in results.items():
-        _assert_no_error(name, payload)
+        if name not in expected_error_tools:
+            _assert_no_error(name, payload)
     return results
 
 
@@ -1237,40 +1276,7 @@ class TestStageOneAuthoringThroughMint:
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         campaign = _seed_campaign(rtb_db_path, campaign_id="camp_professional_mcp")
-        profile = _profile()
-        values = json.loads(profile.canonical_json())
-        declared = set(
-            "model deposit tester_agent commission_per_lot slippage_points sessions "
-            "timezone dataset_snapshot_json dataset_sha256".split()
-        )
-        envelope = {
-            name: {
-                "value": value,
-                "source_kind": "declared" if name in declared else "observed",
-                "source_identity": "operator" if name in declared else "research_01",
-                "captured_at": "2020-02-01T00:00:00Z",
-                "verification": "verified",
-            }
-            for name, value in values.items()
-        }
-        profile_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
-        conn = db.connect(rtb_db_path)
-        try:
-            conn.execute(
-                "INSERT INTO tester_execution_profiles"
-                "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
-                "VALUES (2,4,?,?,?)",
-                (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), _MCP_NOW),
-            )
-            profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-            conn.execute(
-                "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
-                "VALUES (?,?,?)",
-                (campaign.id, profile_id, _MCP_NOW),
-            )
-            conn.commit()
-        finally:
-            conn.close()
+        _bind_profile_to_campaign(rtb_db_path, campaign)
         design = _design(strategy_id="professional-mcp-strategy")
         workspace_root = tmp_path / "generation"
         design_id = "20260804-design-professional-mcp"
@@ -1306,6 +1312,82 @@ class TestStageOneAuthoringThroughMint:
             )
         finally:
             conn.close()
+
+    def test_profile_bound_mcp_mints_price_series_source_with_empty_dependency_plan(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_price_series_mcp")
+        _bind_profile_to_campaign(rtb_db_path, campaign)
+        design = _design(strategy_id="price-series-mcp-strategy")
+        server, connection = _bootstrap_research_server(
+            monkeypatch,
+            db_path=rtb_db_path,
+            workspace_root=tmp_path / "generation",
+            fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
+        )
+        try:
+            result = _walk_authoring_to_mint(
+                server,
+                design=design,
+                design_id="20260824-design-price-series-mcp",
+                campaign=campaign,
+                candidate_id="20260824-cand-price-series-mcp",
+                source=(
+                    Path(__file__).resolve().parent
+                    / "fixtures"
+                    / "mql5"
+                    / "price_series_only.mq5"
+                ).read_text(encoding="utf-8"),
+            )
+        finally:
+            connection.disconnect()
+
+        assert result["run_static_checks"]["passed"] is True
+        assert result["freeze_and_mint"]["status"] == "minted"
+        conn = db.connect(rtb_db_path)
+        try:
+            selected = GenerationAttemptRepository(conn).selected(
+                "20260824-cand-price-series-mcp"
+            )
+            assert selected.seed is not None
+            assert json.loads(selected.seed.plan_json)["dependencies"] == []
+            assert CandidateRepository(conn).get(
+                "20260824-cand-price-series-mcp"
+            ).state == CandidateState.GENERATED.value
+        finally:
+            conn.close()
+
+    def test_profile_bound_mcp_refuses_undeclared_indicator_handle(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_undeclared_indicator_mcp")
+        _bind_profile_to_campaign(rtb_db_path, campaign)
+        design = _design(strategy_id="undeclared-indicator-mcp-strategy")
+        server, connection = _bootstrap_research_server(
+            monkeypatch,
+            db_path=rtb_db_path,
+            workspace_root=tmp_path / "generation",
+            fake_mt5=fake_mt5,
+            campaign_id=campaign.campaign_id,
+        )
+        try:
+            result = _walk_authoring_to_mint(
+                server,
+                design=design,
+                design_id="20260824-design-undeclared-indicator-mcp",
+                campaign=campaign,
+                candidate_id="20260824-cand-undeclared-indicator-mcp",
+                expected_error_tools=frozenset({"freeze_and_mint"}),
+            )
+        finally:
+            connection.disconnect()
+
+        mint = result["freeze_and_mint"]
+        assert result["run_static_checks"]["passed"] is False
+        assert mint["status"] == "rejected"
+        assert mint["stage"] == "static"
+        assert mint["findings"][0]["code"] == "DEPENDENCY_DECLARATION_MISSING"
 
 
 # ---------------------------------------------------------------------------

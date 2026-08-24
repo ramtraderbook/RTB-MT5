@@ -1089,7 +1089,11 @@ def _run_generation_loop_owned(
                 _repair(GenerationStage.COMPILE, (str(exc),))
                 continue
 
-            static_report = run_static_checks(authored_source, design)
+            static_report = run_static_checks(
+                authored_source,
+                design,
+                require_dependency_declarations=deps.authority_repository is not None,
+            )
             if not static_report.passed:
                 # `line` is included so repair feedback can LOCATE the
                 # defect. Some findings name the offending text in their
