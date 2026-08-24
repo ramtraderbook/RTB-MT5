@@ -17,14 +17,14 @@ import secrets
 import subprocess
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from rtb.process_inventory import ProcessInfo, process_fingerprint
+from rtb.process_inventory import ProcessInfo, process_fingerprint, process_info, same_executable
 
 _CREATE_PROCESS_LOCK = threading.Lock()
 _POLL_SECONDS = 0.05
@@ -214,6 +214,7 @@ class Win32Adapter(Protocol):
     def terminate_process(self, process: Any, exit_code: int) -> None: ...
     def close_handle(self, handle: Any) -> None: ...
     def owner_exists(self, name: str) -> bool: ...
+    def terminate_named_job(self, name: str, pid: int, exit_code: int) -> bool: ...
 
 
 class _PyWin32Adapter:
@@ -431,6 +432,26 @@ class _PyWin32Adapter:
             raise RuntimeError(f"owned Job presence could not be verified: {error}") from error
         self.api.CloseHandle(handle)
         return True
+
+    def terminate_named_job(self, name: str, pid: int, exit_code: int) -> bool:
+        access = self.job.JOB_OBJECT_QUERY | self.job.JOB_OBJECT_TERMINATE
+        try:
+            job = self.job.OpenJobObject(access, False, name)
+        except Exception as error:
+            if getattr(error, "winerror", None) == 2:
+                return False
+            raise RuntimeError(f"owned Job could not be reopened: {error}") from error
+        process = None
+        try:
+            process = self.open_observation_process(pid, job)
+            if process is None:
+                raise RuntimeError("persisted root PID is not in the named owned Job")
+            self.terminate_job(job, exit_code)
+            return True
+        finally:
+            if process is not None:
+                self.close_handle(process)
+            self.close_handle(job)
 
 
 @dataclass(slots=True)
@@ -805,8 +826,14 @@ class _PipeCapture:
 
 
 class OwnedProcessLauncher:
-    def __init__(self, adapter: Win32Adapter | None = None) -> None:
+    def __init__(
+        self,
+        adapter: Win32Adapter | None = None,
+        *,
+        identity_lookup: Callable[[int], ProcessInfo | None] = process_info,
+    ) -> None:
         self.adapter = adapter or _PyWin32Adapter()
+        self.identity_lookup = identity_lookup
 
     def start(
         self,
@@ -892,6 +919,31 @@ class OwnedProcessLauncher:
 
     def owner_exists(self, owner_name: str) -> bool:
         return self.adapter.owner_exists(owner_name)
+
+    def terminate_authenticated_owner(
+        self,
+        owner_name: str,
+        *,
+        expected: ProcessInfo,
+        expected_fingerprint: str,
+        exit_code: int,
+    ) -> bool:
+        """Terminate only when the persisted root still owns the named Job."""
+        actual = self.identity_lookup(expected.pid)
+        if actual is None:
+            raise RuntimeError("persisted root PID identity is unavailable")
+        rebound = ProcessInfo(
+            actual.pid, actual.executable_path, actual.command_line,
+            expected.started_at_utc, actual.parent_pid,
+        )
+        if (
+            actual.pid != expected.pid
+            or not same_executable(actual.executable_path, expected.executable_path)
+            or actual.command_line != expected.command_line
+            or process_fingerprint(rebound) != expected_fingerprint
+        ):
+            raise RuntimeError("persisted root PID identity is foreign")
+        return self.adapter.terminate_named_job(owner_name, expected.pid, exit_code)
 
 
 __all__ = [

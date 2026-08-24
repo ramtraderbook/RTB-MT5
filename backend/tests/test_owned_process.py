@@ -20,6 +20,7 @@ from rtb.owned_process import (
     _PyWin32Adapter,
     snapshot_spawn_origin,
 )
+from rtb.process_inventory import ProcessInfo, process_fingerprint
 
 
 class Adapter:
@@ -111,6 +112,10 @@ class Adapter:
 
     def owner_exists(self, _name):
         return False
+
+    def terminate_named_job(self, name, pid, exit_code):
+        self.events.append(f"terminate-named:{name}:{pid}:{exit_code}")
+        return True
 
 
 def _owned(adapter: Adapter) -> OwnedProcess:
@@ -706,6 +711,59 @@ def test_windows_adapter_queries_real_owner_presence_with_job_access_constant() 
     finally:
         adapter.close_handle(handle)
     assert adapter.owner_exists(name) is False
+
+
+def test_launcher_reopens_and_terminates_only_authenticated_named_owner() -> None:
+    adapter = Adapter()
+    expected = ProcessInfo(41, sys.executable, "python -m worker", "started")
+    launcher = OwnedProcessLauncher(adapter, identity_lookup=lambda _pid: expected)
+
+    assert launcher.terminate_authenticated_owner(
+        "Global\\owned", expected=expected,
+        expected_fingerprint=process_fingerprint(expected), exit_code=7,
+    ) is True
+
+    assert adapter.events == ["terminate-named:Global\\owned:41:7"]
+
+
+@pytest.mark.parametrize("foreign", ["pid", "executable", "command", "fingerprint"])
+def test_launcher_refuses_foreign_root_before_named_job_termination(foreign: str) -> None:
+    adapter = Adapter()
+    expected = ProcessInfo(41, sys.executable, "python -m worker", "started")
+    actual = {
+        "pid": ProcessInfo(42, sys.executable, expected.command_line, "other"),
+        "executable": ProcessInfo(41, "C:/foreign/python.exe", expected.command_line, "other"),
+        "command": ProcessInfo(41, sys.executable, "python -m foreign", "other"),
+        "fingerprint": ProcessInfo(41, sys.executable, expected.command_line, "other"),
+    }[foreign]
+    fingerprint = process_fingerprint(expected)
+    if foreign == "fingerprint":
+        fingerprint = "0" * 64
+    launcher = OwnedProcessLauncher(adapter, identity_lookup=lambda _pid: actual)
+
+    with pytest.raises(RuntimeError, match="foreign"):
+        launcher.terminate_authenticated_owner(
+            "Global\\owned", expected=expected,
+            expected_fingerprint=fingerprint, exit_code=7,
+        )
+
+    assert not any(event.startswith("terminate-named") for event in adapter.events)
+
+
+def test_launcher_reports_named_owner_disappearing_without_touching_another_pid() -> None:
+    adapter = Adapter()
+    adapter.terminate_named_job = lambda _name, _pid, _code: False
+    expected = ProcessInfo(41, sys.executable, "python -m worker", "started")
+    unrelated = ProcessInfo(9656, "C:/Darwinex/terminal64.exe", "terminal", "other")
+    launcher = OwnedProcessLauncher(
+        adapter, identity_lookup=lambda pid: expected if pid == 41 else unrelated,
+    )
+
+    assert launcher.terminate_authenticated_owner(
+        "Global\\owned", expected=expected,
+        expected_fingerprint=process_fingerprint(expected), exit_code=7,
+    ) is False
+    assert unrelated.pid == 9656
 
 
 def test_inheritable_pipe_creation_window_is_serialized_between_launches(
