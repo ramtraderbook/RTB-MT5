@@ -1,8 +1,10 @@
+import dataclasses
+import json
 import sys
 from pathlib import Path
 
 import pytest
-from backend.tests.test_staged_optimization_resume import _db, _run
+from backend.tests.test_staged_optimization_resume import _db, _receipt, _run
 
 from rtb.orchestrator.staged_recovery import (
     StagedRecoveryRefusal,
@@ -10,7 +12,10 @@ from rtb.orchestrator.staged_recovery import (
     recover_staged_dispatch,
 )
 from rtb.process_inventory import ProcessInfo
-from rtb.storage.evidence import StagedOptimizationRepository
+from rtb.storage.evidence import (
+    ProfessionalAttemptRepository,
+    StagedOptimizationRepository,
+)
 from rtb.storage.operator_jobs import OperatorJobRepository
 
 
@@ -73,6 +78,45 @@ def test_exact_offline_recovery_is_idempotent_and_does_not_touch_oos(tmp_path: P
         "target_final_owners": 0, "target_final_bindings": 0,
     }
     assert conn.execute("SELECT COUNT(*) FROM staged_attempt_recoveries").fetchone()[0] == 1
+
+
+def test_offline_recovery_atomically_replaces_linked_professional_attempt(
+    tmp_path: Path,
+) -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("DECISIVE_MODEL4", 0))
+    dispatch = next(
+        row for row in StagedOptimizationRepository(conn).list_dispatches(1)
+        if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == 0
+    )
+    reservation = dataclasses.replace(
+        _receipt().reservation_identity,
+        candidate_id="cand-1", campaign_id="c-1",
+        requested_parameters_json='{"p":0}',
+        requested_window_from_utc="2025-01-01T00:00:00Z",
+        requested_window_to_utc="2025-02-01T00:00:00Z",
+    )
+    attempts = ProfessionalAttemptRepository(conn)
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=reservation, dispatched_at_utc="now",
+    )
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token="e" * 64, claimed_at_utc="now",
+    )
+    database = tmp_path / "research.db"
+    job = _failed_job(conn, database)
+
+    result = _recover(conn, database, dispatch.dispatch_id, job.id, now="later")
+
+    replacement = StagedOptimizationRepository(conn).get_dispatch(
+        result["replacement_dispatch_id"]
+    )
+    assert result["original_professional_attempt_id"] == attempt.attempt_id
+    assert result["replacement_professional_ordinal"] == 4
+    assert json.loads(replacement.identity_json)["professional_ordinal"] == 4
+    assert attempts.get(attempt.attempt_id).state == "DISPATCHED"
 
 
 @pytest.mark.parametrize("blocker", ["process", "report", "job", "candidate", "dispatch"])

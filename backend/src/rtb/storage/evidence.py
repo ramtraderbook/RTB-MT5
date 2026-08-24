@@ -1206,6 +1206,29 @@ class StagedOptimizationRepository:
             authority if authority is not None else load_professional_evidence_authority()
         )
 
+    def _professional_ordinal_for_attempt(
+        self, *, candidate_id: int, stage: str, point_ordinal: int,
+        attempt_ordinal: int, current_ordinal: int,
+    ) -> int:
+        """Derive collision-free retry identity from the stage's frozen search width."""
+        if stage == "DECISIVE_MODEL4":
+            plan = self.get_plan(candidate_id)
+            assert plan is not None
+            width = len(json.loads(plan.plan_json)["points"])
+            base = point_ordinal + 1
+        elif stage == "WFO_SELECTION_MODEL4":
+            row = self._conn.execute(
+                "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=?",
+                (candidate_id,),
+            ).fetchone()
+            if row is None:
+                raise ValueError("WFO frozen promotion authority is unavailable")
+            width = len(json.loads(row[0])["shortlist"])
+            base = (current_ordinal - 1) % width + 1
+        else:
+            raise ValueError("staged dispatch has no professional attempt binding")
+        return base + (attempt_ordinal - 1) * width
+
     def append_plan(
         self, candidate_id: int, plan_json: str, recorded_at_utc: str
     ) -> StagedPlanRecord:
@@ -1267,7 +1290,11 @@ class StagedOptimizationRepository:
                 raise ValueError("staged dispatch identity authority differs")
             identity[name] = value
         if stage == "DECISIVE_MODEL4":
-            expected_ordinal = point_ordinal + 1
+            expected_ordinal = self._professional_ordinal_for_attempt(
+                candidate_id=candidate_id, stage=stage, point_ordinal=point_ordinal,
+                attempt_ordinal=attempt_ordinal,
+                current_ordinal=int(identity.get("professional_ordinal", point_ordinal + 1)),
+            )
             if identity.get("professional_ordinal", expected_ordinal) != expected_ordinal:
                 raise ValueError("staged professional ordinal differs")
             identity["professional_ordinal"] = expected_ordinal
@@ -1330,7 +1357,10 @@ class StagedOptimizationRepository:
                 sort_keys=True, separators=(",", ":"),
             )
             shortlist = promotion["shortlist"]
-            promoted = shortlist[professional_ordinal - 1]
+            base_ordinal = (professional_ordinal - 1) % len(shortlist) + 1
+            if professional_ordinal != base_ordinal + (attempt_ordinal - 1) * len(shortlist):
+                raise ValueError("WFO professional recovery ordinal differs")
+            promoted = shortlist[base_ordinal - 1]
             frozen_ordinal = promoted["ordinal"]
             parameters_json = promoted["parameters_json"]
             parameters = json.loads(parameters_json)
@@ -1362,7 +1392,7 @@ class StagedOptimizationRepository:
             or document["points"][frozen_ordinal] != parameters_json
         ):
             raise ValueError("WFO promotion plan or digest differs")
-        search_ordinal = fold_index * len(shortlist) + professional_ordinal - 1
+        search_ordinal = fold_index * len(shortlist) + base_ordinal - 1
         identity = {
             "attempt_ordinal": attempt_ordinal, "campaign_id": candidate[0],
             "candidate_id": candidate_id, "fold_index": fold_index,
@@ -1840,12 +1870,43 @@ class StagedOptimizationRepository:
         ).fetchone()
         if claim is None:
             raise ValueError("staged abandonment requires a durable claim")
-        return {
+        material = {
             "claim_token": claim[0], "dispatch_id": original.dispatch_id,
             "dispatch_identity_json": original.identity_json, "owner_json": claim[1],
             "proof": proof, "replacement_dispatch_id": replacement.dispatch_id,
             "replacement_identity_json": replacement.identity_json,
         }
+        identity = json.loads(original.identity_json)
+        stage, ordinal = identity.get("professional_stage"), identity.get(
+            "professional_ordinal"
+        )
+        if stage is not None:
+            attempt = ProfessionalAttemptRepository(self._conn, self._authority).ledger(
+                candidate_id=original.candidate_id, stage=stage
+            ).attempts
+            linked = [row for row in attempt if row.ordinal == ordinal]
+            if len(linked) != 1 or not linked[0].evidence_valid:
+                raise ValueError("linked professional attempt is missing or invalid")
+            row = linked[0]
+            if (
+                row.state != "DISPATCHED"
+                or row.execution_claim_token is None
+                or any(value is not None for value in (
+                    row.outcome_json, row.receipt_json, row.receipt_sha256,
+                    row.verdict, row.committed_at_utc,
+                ))
+            ):
+                raise ValueError("linked professional attempt has authenticated evidence")
+            replacement_identity = json.loads(replacement.identity_json)
+            material["professional_attempt"] = {
+                "attempt_id": row.attempt_id,
+                "execution_claim_token": row.execution_claim_token,
+                "identity_json": row.identity_json,
+                "ordinal": row.ordinal,
+                "replacement_ordinal": replacement_identity["professional_ordinal"],
+                "stage": row.stage,
+            }
+        return material
 
     def abandon_and_replace(
         self, dispatch_id: str, proof_json: str, recorded_at_utc: str,
@@ -1901,15 +1962,32 @@ class StagedOptimizationRepository:
             professional_ordinal = identity.get("professional_ordinal")
             if (professional_stage is None) != (professional_ordinal is None):
                 raise ValueError("staged professional attempt binding is malformed")
-            if professional_stage is not None and self._conn.execute(
-                "SELECT 1 FROM professional_stage_attempts "
-                "WHERE candidate_id=? AND stage=? AND ordinal=?",
-                (original.candidate_id, professional_stage, professional_ordinal),
-            ).fetchone() is not None:
-                raise ValueError("staged abandonment refuses an existing professional attempt")
+            if professional_stage is not None:
+                rows = ProfessionalAttemptRepository(
+                    self._conn, self._authority
+                ).ledger(candidate_id=original.candidate_id, stage=professional_stage).attempts
+                linked = [row for row in rows if row.ordinal == professional_ordinal]
+                if len(linked) != 1 or not linked[0].evidence_valid:
+                    raise ValueError("linked professional attempt is missing or invalid")
+                row = linked[0]
+                if (
+                    row.state != "DISPATCHED"
+                    or row.execution_claim_token is None
+                    or any(value is not None for value in (
+                        row.outcome_json, row.receipt_json, row.receipt_sha256,
+                        row.verdict, row.committed_at_utc,
+                    ))
+                ):
+                    raise ValueError("linked professional attempt has authenticated evidence")
 
             next_ordinal = original.attempt_ordinal + 1
             identity["attempt_ordinal"] = next_ordinal
+            if professional_stage is not None:
+                identity["professional_ordinal"] = self._professional_ordinal_for_attempt(
+                    candidate_id=original.candidate_id, stage=original.stage,
+                    point_ordinal=original.point_ordinal, attempt_ordinal=next_ordinal,
+                    current_ordinal=professional_ordinal,
+                )
             replacement = self._dispatch_record(
                 original.candidate_id, original.plan_sha256, original.stage,
                 original.point_ordinal, next_ordinal,

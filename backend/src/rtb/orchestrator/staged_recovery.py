@@ -144,8 +144,32 @@ def recover_staged_dispatch(
     original = repository.get_dispatch(dispatch_id)
     if original is None or original.candidate_id != candidate.id:
         raise StagedRecoveryRefusal("dispatch does not match the public candidate")
-    if original.stage != "SCREENING_MODEL1_M1_OHLC":
-        raise StagedRecoveryRefusal("this command is limited to Model-1 screening recovery")
+    identity = json.loads(original.identity_json)
+    professional = None
+    professional_stage = identity.get("professional_stage")
+    professional_ordinal = identity.get("professional_ordinal")
+    if (professional_stage is None) != (professional_ordinal is None):
+        raise StagedRecoveryRefusal("dispatch professional binding is malformed")
+    if professional_stage is not None:
+        professional = conn.execute(
+            "SELECT attempt_id,state,outcome_json,receipt_json,verdict,committed_at_utc,"
+            "execution_claim_token FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND stage=? AND ordinal=?",
+            (candidate.id, professional_stage, professional_ordinal),
+        ).fetchone()
+        if (
+            professional is None or professional[1] != "DISPATCHED"
+            or professional[6] is None or any(value is not None for value in professional[2:6])
+        ):
+            raise StagedRecoveryRefusal(
+                "linked professional attempt is absent, unclaimed, or has evidence"
+            )
+        work_dir = Path("backend/var/tester_jobs/professional") / professional[0]
+        if work_dir.exists() and any(
+            path.is_file() and path.suffix.lower() in {".htm", ".html", ".xml"}
+            for path in work_dir.rglob("*")
+        ):
+            raise StagedRecoveryRefusal("linked professional attempt has a report")
     existing = repository.replacement_for(dispatch_id)
     if existing is None:
         latest = max(
@@ -183,6 +207,10 @@ def recover_staged_dispatch(
         "original_attempt_ordinal": original.attempt_ordinal,
         "replacement_dispatch_id": replacement.dispatch_id,
         "replacement_attempt_ordinal": replacement.attempt_ordinal,
+        "original_professional_attempt_id": professional[0] if professional else None,
+        "replacement_professional_ordinal": json.loads(
+            replacement.identity_json
+        ).get("professional_ordinal"),
         "oos_before": before, "oos_after": after,
     }
 
