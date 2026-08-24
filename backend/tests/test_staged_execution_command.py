@@ -1,3 +1,4 @@
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +7,7 @@ from rtb.orchestrator import staged_execution
 from rtb.orchestrator.staged_execution import (
     StagedExecutionRefusal,
     _parser,
+    _run_owned,
     execute_exact_dispatch,
 )
 from rtb.storage.evidence import StagedAttemptAdmissionKind
@@ -119,8 +121,91 @@ def test_command_requires_explicit_authorization_and_json() -> None:
         "--candidate-id", "c", "--dispatch-id", "d", "--db", "db",
         "--registry", "registry", "--terminal-id", "t", "--config", "config",
         "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir", "terminal",
+        "--wall-clock-seconds", "60",
     ]
     with pytest.raises(SystemExit):
         _parser().parse_args([*base, "--json"])
     parsed = _parser().parse_args([*base, "--authorize-execution", "--json"])
     assert parsed.authorize_execution is parsed.json is True
+
+
+def _owned_args(symbol: str, *, budget: float = 1.0) -> SimpleNamespace:
+    return SimpleNamespace(
+        candidate_id="candidate", dispatch_id="d" * 64, db="research.db",
+        registry="terminals.yaml", terminal_id="research_01", config="pipeline.json",
+        symbol=symbol, period="H1", tick_pin_terminal_dir="terminal",
+        strategy_version=1, wall_clock_seconds=budget, workspace_root=None,
+    )
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "USDJPY"])
+def test_owned_execution_timeout_terminates_blocked_native_reader_tree(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], symbol: str,
+) -> None:
+    termination = Event()
+    closed: list[bool] = []
+    foreign_process = {"alive": True}
+
+    class Owned:
+        def resume(self):
+            return None
+
+        def request_termination(self):
+            termination.set()
+
+        def communicate_tree(self, *, tree_timeout):
+            assert tree_timeout == 30.0
+            assert termination.wait(1), "deadline did not terminate blocked worker"
+            return 0x525442, "", "provider login=123456 secret=value C:/private/path"
+
+        def close(self):
+            closed.append(True)
+
+    class Launcher:
+        def start(self, owner, arguments, *, environment):
+            assert owner.startswith("Global\\rtb-staged-execution-")
+            assert arguments[-1] == "--owned-worker"
+            assert environment
+            return Owned()
+
+    monkeypatch.setattr(staged_execution, "OwnedProcessLauncher", Launcher)
+    monkeypatch.setattr(
+        staged_execution, "_timeout_context",
+        lambda _args: ("DECISIVE_MODEL4", symbol, "2020-01-01Z..2025-01-01Z"),
+    )
+
+    assert _run_owned(_owned_args(symbol, budget=0.01)) == 5
+    payload = capsys.readouterr().out
+    assert '"reason": "owned_execution_timeout"' in payload
+    assert symbol in payload and "DECISIVE_MODEL4" in payload
+    assert "123456" not in payload and "C:/private/path" not in payload
+    assert closed == [True]
+    assert foreign_process == {"alive": True}
+
+
+def test_owned_execution_near_deadline_success_preserves_worker_result(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    requested: list[bool] = []
+
+    class Owned:
+        def resume(self):
+            return None
+
+        def request_termination(self):
+            requested.append(True)
+
+        def communicate_tree(self, *, tree_timeout):
+            return 0, '{"status":"executed"}', ""
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(
+        staged_execution, "OwnedProcessLauncher",
+        lambda: SimpleNamespace(start=lambda *_args, **_kwargs: Owned()),
+    )
+
+    assert _run_owned(_owned_args("EURUSD", budget=0.2)) == 0
+    assert capsys.readouterr().out.strip() == '{"status":"executed"}'
+    assert requested == []

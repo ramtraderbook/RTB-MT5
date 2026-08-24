@@ -4,8 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
+import os
 import sqlite3
 import sys
+import threading
+import time
+import uuid
 from contextlib import ExitStack
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
@@ -19,6 +24,7 @@ from rtb.orchestrator.producers import (
 )
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.orchestrator.staged_recovery import _oos_counts, _require_zero_target_oos
+from rtb.owned_process import OwnedProcessLauncher
 from rtb.process_inventory import list_terminal_processes, same_executable
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
@@ -30,10 +36,14 @@ from rtb.storage.evidence import (
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.storage.schema import current_version, latest_version
 from rtb.tester.m1_capacity import validate_m1_capacity
+from rtb.tester.provider_diagnostics import sanitized_provider_text
 
 
 class StagedExecutionRefusal(RuntimeError):
     """The exact staged execution was not safely admissible."""
+
+
+_OWNED_WORKER_FLAG = "--owned-worker"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -43,9 +53,107 @@ def _parser() -> argparse.ArgumentParser:
         parser.add_argument(f"--{flag}", required=True)
     parser.add_argument("--workspace-root", default=None)
     parser.add_argument("--strategy-version", type=int, default=1)
+    parser.add_argument("--wall-clock-seconds", type=float, required=True)
+    parser.add_argument(_OWNED_WORKER_FLAG, action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--authorize-execution", action="store_true", required=True)
     parser.add_argument("--json", action="store_true", required=True)
     return parser
+
+
+def _validate_wall_clock(value: object) -> float:
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value <= 0
+    ):
+        raise StagedExecutionRefusal("wall-clock seconds must be finite and positive")
+    return float(value)
+
+
+def _worker_arguments(args: argparse.Namespace) -> tuple[str, ...]:
+    values = (
+        ("candidate-id", args.candidate_id), ("dispatch-id", args.dispatch_id),
+        ("db", str(Path(args.db).resolve())),
+        ("registry", str(Path(args.registry).resolve())),
+        ("terminal-id", args.terminal_id),
+        ("config", str(Path(args.config).resolve())), ("symbol", args.symbol),
+        ("period", args.period),
+        ("tick-pin-terminal-dir", str(Path(args.tick_pin_terminal_dir).resolve())),
+        ("strategy-version", str(args.strategy_version)),
+        ("wall-clock-seconds", str(args.wall_clock_seconds)),
+    )
+    arguments = [sys.executable, "-m", "rtb.orchestrator.staged_execution"]
+    for flag, value in values:
+        arguments.extend((f"--{flag}", value))
+    if args.workspace_root is not None:
+        arguments.extend(("--workspace-root", str(Path(args.workspace_root).resolve())))
+    arguments.extend(("--authorize-execution", "--json", _OWNED_WORKER_FLAG))
+    return tuple(arguments)
+
+
+def _timeout_context(args: argparse.Namespace) -> tuple[str, str, str]:
+    stage = "unknown"
+    window = "unknown"
+    try:
+        database = Path(args.db).resolve().as_posix()
+        conn = sqlite3.connect(f"file:{database}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT d.stage, c.train_start_utc, c.oos_start_utc "
+                "FROM staged_attempt_dispatches d JOIN candidates x ON x.id=d.candidate_id "
+                "JOIN campaigns c ON c.id=x.campaign_id WHERE d.dispatch_id=?",
+                (args.dispatch_id,),
+            ).fetchone()
+        finally:
+            conn.close()
+        if row is not None:
+            stage = sanitized_provider_text(row[0], limit=64)
+            window = f"{row[1]}..{row[2]}"
+    except sqlite3.Error:
+        pass
+    return stage, sanitized_provider_text(args.symbol, limit=64), window
+
+
+def _run_owned(args: argparse.Namespace) -> int:
+    budget = _validate_wall_clock(args.wall_clock_seconds)
+    arguments = _worker_arguments(args)
+    owner = f"Global\\rtb-staged-execution-{uuid.uuid4().hex}"
+    owned = OwnedProcessLauncher().start(owner, arguments, environment=dict(os.environ))
+    finished = threading.Event()
+    expired = threading.Event()
+
+    def expire() -> None:
+        if not finished.wait(budget):
+            expired.set()
+            owned.request_termination()
+
+    watchdog = threading.Thread(target=expire, name="staged-execution-deadline")
+    started = time.monotonic()
+    try:
+        owned.resume()
+        watchdog.start()
+        exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=30.0)
+    finally:
+        finished.set()
+        if watchdog.ident is not None:
+            watchdog.join()
+        owned.close()
+    if expired.is_set():
+        stage, symbol, window = _timeout_context(args)
+        evidence = sanitized_provider_text(stderr or "unavailable", limit=240)
+        print(json.dumps({
+            "status": "refused", "reason": "owned_execution_timeout",
+            "stage": stage, "symbol": symbol, "window": window,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "budget_seconds": budget, "provider_evidence": evidence,
+        }, sort_keys=True))
+        return 5
+    if stdout:
+        print(stdout.rstrip())
+    if stderr:
+        print(stderr.rstrip(), file=sys.stderr)
+    return int(exit_code)
 
 
 def _drive_args(args: argparse.Namespace) -> argparse.Namespace:
@@ -136,6 +244,18 @@ def execute_exact_dispatch(
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    try:
+        _validate_wall_clock(args.wall_clock_seconds)
+    except StagedExecutionRefusal as error:
+        print(json.dumps({"status": "refused", "error": str(error)}, sort_keys=True))
+        return 5
+    if not args.owned_worker:
+        try:
+            return _run_owned(args)
+        except Exception as error:
+            detail = sanitized_provider_text(error, limit=240)
+            print(json.dumps({"status": "refused", "error": detail}, sort_keys=True))
+            return 5
     database = Path(args.db).resolve()
     workspace = composition.DEFAULT_WORKSPACE_ROOT if args.workspace_root is None else Path(
         args.workspace_root
