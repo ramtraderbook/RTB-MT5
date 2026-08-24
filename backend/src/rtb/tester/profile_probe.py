@@ -5,7 +5,6 @@ import importlib
 import json
 import math
 import os
-import re
 import sqlite3
 import sys
 import threading
@@ -27,6 +26,12 @@ from rtb.tester.process import (
     request_main_window_close,
 )
 from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.provider_diagnostics import (
+    sanitized_mt5_last_error as _sanitized_mt5_last_error,
+)
+from rtb.tester.provider_diagnostics import (
+    sanitized_provider_text as _sanitized_provider_text,
+)
 
 _DECLARED_COMMON = frozenset(("symbol base_symbol model deposit tester_agent commission_per_lot "
                               "slippage_points sessions dataset_snapshot_json "
@@ -37,12 +42,6 @@ _OBSERVED = frozenset(("currency leverage terminal_build broker data_server acco
                        "symbol_suffix symbol_digits point contract_size volume_min volume_max "
                        "volume_step stops_level_points freeze_level_points spread_points swap_long "
                        "swap_short").split())
-_PRIVATE_PATH = re.compile(r"(?i)\b[a-z]:[\\/][^\s,;]+")
-_SECRET_ASSIGNMENT = re.compile(
-    r"(?i)\b(password|passwd|token|secret|login|account)\b\s*[:=]\s*[^\s,;]+"
-)
-_LONG_NUMBER = re.compile(r"\b\d{6,}\b")
-_IP_ADDRESS = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,28 +62,6 @@ class TickCopyRetryPolicy:
 
 
 _DEFAULT_TICK_COPY_RETRY_POLICY = TickCopyRetryPolicy()
-
-
-def _sanitized_provider_text(value: object, *, limit: int = 160) -> str:
-    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
-    text = _PRIVATE_PATH.sub("[path]", text)
-    text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=[redacted]", text)
-    text = _IP_ADDRESS.sub("[ip]", text)
-    text = _LONG_NUMBER.sub("[number]", text)
-    text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 3] + "..."
-
-
-def _sanitized_mt5_last_error(last_error: Callable[[], object]) -> str:
-    try:
-        error = last_error()
-    except Exception:  # noqa: BLE001 - diagnostics must not hide the primary failure
-        return "code=unknown, message='unavailable'"
-    if not isinstance(error, tuple) or len(error) < 2:
-        return "code=unknown, message='unavailable'"
-    code = _sanitized_provider_text(error[0], limit=24)
-    message = _sanitized_provider_text(error[1])
-    return f"code={code}, message={message!r}"
 
 
 def copy_ticks_range_with_retry(

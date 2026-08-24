@@ -9,6 +9,7 @@ import pytest
 from rtb.tester.exploratory import (
     ExploratoryExecutionError,
     ExploratoryReservation,
+    M1OhlcIdentityAccumulator,
     canonical_m1_ohlc_identity,
     execute_exploratory_backtest,
 )
@@ -122,7 +123,7 @@ def test_exploratory_receipt_refuses_partial_owner_and_invalid_bars(tmp_path: Pa
         )
 
 
-@pytest.mark.parametrize("timestamp", [1_704_067_199, 1_706_745_601])
+@pytest.mark.parametrize("timestamp", [1_704_067_199, 1_706_745_600, 1_706_745_601])
 def test_m1_identity_refuses_bars_outside_declared_window(timestamp: int) -> None:
     with pytest.raises(ExploratoryExecutionError, match="outside declared window"):
         canonical_m1_ohlc_identity(
@@ -130,6 +131,23 @@ def test_m1_identity_refuses_bars_outside_declared_window(timestamp: int) -> Non
             window_from_utc="2024-01-01T00:00:00Z",
             window_to_utc="2024-02-01T00:00:00Z",
         )
+
+
+def test_incremental_m1_identity_preserves_digest_and_chunk_order() -> None:
+    kwargs = dict(
+        symbol="EURUSD", period="M1", window_from_utc="2024-01-01T00:00:00Z",
+        window_to_utc="2024-02-01T00:00:00Z",
+    )
+    expected = canonical_m1_ohlc_identity(_BARS, **kwargs)
+    accumulator = M1OhlcIdentityAccumulator(**kwargs)
+    accumulator.update(_BARS[:1])
+    accumulator.update(_BARS[1:])
+    assert accumulator.evidence() == expected
+
+    duplicate = M1OhlcIdentityAccumulator(**kwargs)
+    duplicate.update(_BARS[:1])
+    with pytest.raises(ExploratoryExecutionError, match="strictly ordered"):
+        duplicate.update(_BARS[:1])
 
 
 def test_exploratory_receipt_refuses_window_or_owned_report_substitution(

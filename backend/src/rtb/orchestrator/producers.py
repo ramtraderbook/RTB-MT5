@@ -42,7 +42,6 @@ from rtb.tester.backtest import (
 from rtb.tester.exploratory import (
     ExploratoryExecutionReceipt,
     ExploratoryReservation,
-    canonical_m1_ohlc_identity,
     execute_exploratory_backtest,
 )
 from rtb.tester.receipt import (
@@ -287,20 +286,15 @@ class OwnedMt5ProfessionalBoundary:
         professional_profile, from_date, to_date, recorded_at_utc, **_kwargs,
     ) -> ExploratoryBoundaryExecution:
         from rtb.tester import backtest as tester_backtest
-        from rtb.tester import read_owned_m1_bars
+        from rtb.tester import read_owned_m1_identity
 
         start = datetime.combine(from_date, datetime.min.time(), tzinfo=UTC)
         end = datetime.combine(to_date + timedelta(days=1), datetime.min.time(), tzinfo=UTC)
 
         def identity(_stage):
-            bars = read_owned_m1_bars(
+            return read_owned_m1_identity(
                 self.terminal_data_dir / "terminal64.exe",
                 professional_profile.symbol, start, end,
-            )
-            return canonical_m1_ohlc_identity(
-                bars, symbol=professional_profile.symbol, period="M1",
-                window_from_utc=start.isoformat().replace("+00:00", "Z"),
-                window_to_utc=end.isoformat().replace("+00:00", "Z"),
             )
 
         pinned = identity("pin")

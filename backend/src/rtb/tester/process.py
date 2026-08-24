@@ -203,7 +203,12 @@ from rtb.tester.errors import (
     ProcessLaunchError,
     ProcessTimeoutError,
 )
+from rtb.tester.exploratory import M1OhlcDatasetIdentity, M1OhlcIdentityAccumulator
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, resolve_research_prefix
+from rtb.tester.provider_diagnostics import (
+    sanitized_mt5_last_error,
+    sanitized_provider_text,
+)
 
 __all__ = [
     "DEFAULT_JOBS_ROOT",
@@ -1876,7 +1881,7 @@ def read_owned_m1_bars(
             )
             if candidate is not None and len(candidate) > 0:
                 timestamps = tuple(int(row["time"]) for row in candidate)
-                if all(start_seconds <= value <= end_seconds for value in timestamps):
+                if all(start_seconds <= value < end_seconds for value in timestamps):
                     rows = candidate
                     break
                 substituted = True
@@ -1897,6 +1902,98 @@ def read_owned_m1_bars(
 
     return _read_owned_market_data(
         terminal_path, read, owner_prefix="m1-bars", timeout=timeout,
+    )
+
+
+_M1_FIELDS = ("time", "open", "high", "low", "close", "tick_volume", "spread",
+              "real_volume")
+
+
+def _m1_mapping(row: object) -> dict[str, object]:
+    return {
+        name: (row[name].item() if hasattr(row[name], "item") else row[name])
+        for name in _M1_FIELDS
+    }
+
+
+def copy_m1_identity_chunked(
+    copy_rates_range, last_error, symbol: str, timeframe: int,
+    start_utc: datetime, end_utc: datetime, *, attempts: int = 20,
+    sleep=time.sleep,
+) -> M1OhlcDatasetIdentity:
+    """Acquire 31-day M1 chunks and stream one strict end-exclusive identity."""
+    if (not isinstance(symbol, str) or not symbol or symbol != symbol.strip()
+            or not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime)
+            or start_utc.tzinfo is None or end_utc.tzinfo is None
+            or start_utc >= end_utc or type(attempts) is not int
+            or not 1 <= attempts <= 20):
+        raise ProcessLaunchError("owned M1 reader arguments are invalid")
+    start_utc, end_utc = start_utc.astimezone(UTC), end_utc.astimezone(UTC)
+    start_text = start_utc.isoformat().replace("+00:00", "Z")
+    end_text = end_utc.isoformat().replace("+00:00", "Z")
+    accumulator = M1OhlcIdentityAccumulator(
+        symbol=symbol, period="M1", window_from_utc=start_text,
+        window_to_utc=end_text,
+    )
+    cursor = start_utc
+    while cursor < end_utc:
+        chunk_end = min(cursor + timedelta(days=31), end_utc)
+        provider_end = chunk_end - timedelta(seconds=1)
+        rows = None
+        used_attempts = 0
+        for used_attempts in range(1, attempts + 1):
+            rows = copy_rates_range(symbol, timeframe, cursor, provider_end)
+            if rows is not None and len(rows) > 0:
+                break
+            if used_attempts < attempts:
+                sleep(0.25)
+        chunk_start_text = cursor.isoformat().replace("+00:00", "Z")
+        chunk_end_text = chunk_end.isoformat().replace("+00:00", "Z")
+        detail = sanitized_mt5_last_error(last_error)
+        context = (
+            f"symbol={sanitized_provider_text(symbol, limit=64)!r}, "
+            f"chunk_start={chunk_start_text}, chunk_end_exclusive={chunk_end_text}, "
+            f"window_start={start_text}, window_end_exclusive={end_text}, "
+            f"attempts={used_attempts}, {detail}"
+        )
+        if rows is None or len(rows) == 0:
+            raise ProcessLaunchError(f"owned M1 reader returned no bars ({context})")
+        try:
+            mapped = tuple(_m1_mapping(row) for row in rows)
+            if any(not int(cursor.timestamp()) <= int(row["time"])
+                   < int(chunk_end.timestamp()) for row in mapped):
+                raise ProcessLaunchError("owned M1 reader returned an out-of-chunk bar")
+            accumulator.update(mapped)
+        except (KeyError, TypeError, ValueError) as exc:
+            reason = sanitized_provider_text(exc, limit=80)
+            raise ProcessLaunchError(
+                f"owned M1 reader rejected bars: {reason} ({context})"
+            ) from exc
+        except ProcessLaunchError as exc:
+            raise ProcessLaunchError(f"{exc} ({context})") from exc
+        cursor = chunk_end
+    return accumulator.evidence()
+
+
+def read_owned_m1_identity(
+    terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
+    *, timeout: float = 120.0,
+) -> M1OhlcDatasetIdentity:
+    """Read a bounded schema-v1 M1 identity through the owned terminal choke point."""
+    def read(mt5):
+        if not mt5.symbol_select(symbol, True):
+            detail = sanitized_mt5_last_error(mt5.last_error)
+            raise ProcessLaunchError(
+                "owned M1 reader could not select the symbol "
+                f"(symbol={sanitized_provider_text(symbol, limit=64)!r}, {detail})"
+            )
+        return copy_m1_identity_chunked(
+            mt5.copy_rates_range, mt5.last_error, symbol, mt5.TIMEFRAME_M1,
+            start_utc, end_utc,
+        )
+
+    return _read_owned_market_data(
+        terminal_path, read, owner_prefix="m1-identity", timeout=timeout,
     )
 
 
