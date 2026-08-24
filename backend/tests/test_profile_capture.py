@@ -332,6 +332,7 @@ def test_causal_authority_canonical_payload_is_domain_versioned() -> None:
 @pytest.mark.parametrize("dependency", [
     ("", "H4", 50), (" trend", "H4", 50), (7, "H4", 50),
     ("trend", "", 50), ("trend", "H4 ", 50), ("trend", 4, 50),
+    ("trend", "M2", 50), ("trend", "H4", 0),
     ("trend", "H4", 1.5), ("trend", "H4", float("nan")), ("trend", "H4", True),
 ])
 def test_causal_authority_refuses_noncanonical_manifest_values(dependency: tuple) -> None:

@@ -15,6 +15,7 @@ from datetime import datetime
 from typing import Any
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
+from rtb.causal_manifest import require_valid_causal_manifest
 
 _HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
 _DOMAIN = "rtb.tester.attestation"
@@ -600,9 +601,6 @@ def parse_mql_dependency_plan(
         )
         for match in matches
     )
-    keys = [(item[0], item[1]) for item in parsed]
-    if len(keys) != len(set(keys)):
-        raise TickAttestationError("professional dependency plan contains duplicates")
     probes = tuple(
         MqlDependencyProbe(indicator, timeframe, handle, buffer, shift)
         for indicator, timeframe, handle, buffer, shift, _warmup in parsed
@@ -611,6 +609,10 @@ def parse_mql_dependency_plan(
         (indicator, timeframe.removeprefix("PERIOD_"), warmup)
         for indicator, timeframe, _handle, _buffer, _shift, warmup in parsed
     )
+    try:
+        require_valid_causal_manifest(manifest)
+    except ValueError as exc:
+        raise TickAttestationError(f"professional dependency plan is invalid: {exc}") from exc
     return probes, manifest
 
 
