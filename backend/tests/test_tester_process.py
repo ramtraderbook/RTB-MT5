@@ -373,6 +373,97 @@ def test_owned_m1_and_tick_chunks_share_parameterized_session_recovery() -> None
     assert recoveries == ["tick", "m1"]
 
 
+@pytest.mark.parametrize("symbol", ["EURUSD", "XAUUSD"])
+def test_tick_transient_exhaustion_subdivides_without_boundary_drift(symbol: str) -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(milliseconds=4)
+    calls: list[tuple[datetime, datetime]] = []
+
+    def complete_rows(left: datetime, right: datetime):
+        return tuple({
+            "time": value // 1000, "time_msc": value,
+            "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 1,
+            "volume_real": 1.0, "flags": 2,
+        } for value in range(
+            int(left.timestamp() * 1000), int(right.timestamp() * 1000) + 1,
+        ))
+
+    def rows_for(left: datetime, right: datetime):
+        calls.append((left, right))
+        if right - left > timedelta(milliseconds=2):
+            return None
+        return complete_rows(left, right)
+
+    policy = process.MarketDataRetryPolicy(
+        attempts=2, reconnect_attempts=1, delay_seconds=0,
+        subdivision_max_depth=3, subdivision_min_seconds=0.001,
+    )
+    split = process.copy_ticks_range_chunked(
+        lambda _symbol, left, right, _flags: rows_for(left, right),
+        symbol, start, end, -1, symbol_select=lambda *_args: True,
+        last_error=lambda: (-10002, "IPC recv failed"), retry_policy=policy,
+        recover_session=lambda: True, sleep=lambda _delay: None,
+    )
+    unsplit = process.copy_ticks_range_chunked(
+        lambda _symbol, left, right, _flags: complete_rows(left, right),
+        symbol, start, end, -1,
+    )
+    successful = calls[2:]
+    assert successful == [
+        (start, start + timedelta(milliseconds=1)),
+        (start + timedelta(milliseconds=2), end),
+    ]
+    assert split.count == 5
+    assert (split.count, split.digest) == (unsplit.count, unsplit.digest)
+
+
+def test_m1_transient_exhaustion_subdivides_with_stable_identity() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(minutes=8)
+
+    def bars(_symbol: str, _timeframe: int, left: datetime, provider_end: datetime):
+        logical_end = provider_end + timedelta(seconds=1)
+        if logical_end - left > timedelta(minutes=4):
+            return None
+        return tuple(_m1_bar(left + timedelta(minutes=index)) for index in range(
+            int((logical_end - left).total_seconds() // 60)
+        ))
+
+    split = process.copy_m1_identity_chunked(
+        bars, lambda: (-10002, "IPC recv failed"), "GBPJPY", 1, start, end,
+        attempts=2, symbol_select=lambda *_args: True,
+        recover_session=lambda: True, sleep=lambda _delay: None,
+    )
+    expected = canonical_m1_ohlc_identity(
+        tuple(_m1_bar(start + timedelta(minutes=index)) for index in range(8)),
+        symbol="GBPJPY", period="M1",
+        window_from_utc="2024-01-01T00:00:00Z",
+        window_to_utc="2024-01-01T00:08:00Z",
+    )
+    assert split == expected
+
+
+def test_tick_subdivision_lower_bound_reports_original_and_leaf_context() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(milliseconds=1)
+    with pytest.raises(TickAttestationError) as raised:
+        process.copy_ticks_range_chunked(
+            lambda *_args: None, "USDJPY", start, end, -1,
+            symbol_select=lambda *_args: True,
+            last_error=lambda: (-10002, "password=secret C:/private/account"),
+            retry_policy=process.MarketDataRetryPolicy(
+                attempts=1, subdivision_max_depth=3,
+                subdivision_min_seconds=0.001,
+            ), sleep=lambda _delay: None,
+        )
+    message = str(raised.value)
+    assert "adaptive subdivision exhausted" in message
+    assert "original_start=2024-01-01T00:00:00Z" in message
+    assert "leaf_end=2024-01-01T00:00:00.001000Z" in message
+    assert "password=[redacted]" in message
+    assert "secret" not in message and "C:/private" not in message
+
+
 def test_market_data_reconnect_exhaustion_is_sanitized_and_bounded() -> None:
     start = datetime(2024, 1, 1, tzinfo=UTC)
     end = start + timedelta(days=1)
@@ -402,13 +493,21 @@ def test_market_data_reconnect_exhaustion_is_sanitized_and_bounded() -> None:
 
 def test_nontransient_market_data_failure_never_reconnects() -> None:
     start = datetime(2024, 1, 1, tzinfo=UTC)
+    calls = 0
+
+    def fail(*_args):
+        nonlocal calls
+        calls += 1
+        return None
+
     with pytest.raises(TickAttestationError, match="provider failure"):
         process.copy_ticks_range_chunked(
-            lambda *_args: None, "USDJPY", start, start + timedelta(days=1), -1,
+            fail, "USDJPY", start, start + timedelta(days=1), -1,
             symbol_select=lambda *_args: True, last_error=lambda: (4401, "no history"),
             recover_session=lambda: pytest.fail("nontransient failure reconnected"),
             sleep=lambda _delay: pytest.fail("nontransient failure retried"),
         )
+    assert calls == 1
 
 
 @pytest.mark.parametrize("attempts", [0, 21, True, 1.5, "2"])

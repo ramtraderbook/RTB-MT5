@@ -5,9 +5,9 @@ from __future__ import annotations
 import math
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 _PRIVATE_PATH = re.compile(r"(?i)\b[a-z]:[\\/][^\s,;]+")
 _SECRET_ASSIGNMENT = re.compile(
@@ -44,6 +44,8 @@ class MarketDataRetryPolicy:
     attempts: int = 3
     reconnect_attempts: int = 1
     delay_seconds: float = 0.25
+    subdivision_max_depth: int = 6
+    subdivision_min_seconds: float = 60.0
 
     def __post_init__(self) -> None:
         if isinstance(self.attempts, bool) or not 1 <= self.attempts <= 20:
@@ -60,10 +62,26 @@ class MarketDataRetryPolicy:
             or not 0 <= self.delay_seconds <= 5
         ):
             raise ValueError("market-data delay must be finite and between 0 and 5 seconds")
+        if (
+            type(self.subdivision_max_depth) is not int
+            or not 0 <= self.subdivision_max_depth <= 20
+        ):
+            raise ValueError("market-data subdivision depth must be between 0 and 20")
+        if (
+            isinstance(self.subdivision_min_seconds, bool)
+            or not isinstance(self.subdivision_min_seconds, (int, float))
+            or not math.isfinite(self.subdivision_min_seconds)
+            or self.subdivision_min_seconds <= 0
+        ):
+            raise ValueError("market-data minimum subdivision span must be finite and positive")
 
 
 class MarketDataAcquisitionError(RuntimeError):
     """A sanitized fail-closed owned MT5 acquisition failure."""
+
+    def __init__(self, message: str, *, transient_exhausted: bool = False) -> None:
+        super().__init__(message)
+        self.transient_exhausted = transient_exhausted
 
 
 _TRANSIENT_MT5_CODES = {-10001, -10002, -10004, -10005}
@@ -121,6 +139,7 @@ def acquire_market_data_chunk(
             f"owned market-data symbol is unavailable ({context}, "
             f"{_error_detail(error)})"
         )
+    reconnect_evidence = "not_requested"
     for attempt in range(1, policy.attempts + 1):
         rows = fetch()
         if rows is not None:
@@ -144,7 +163,8 @@ def acquire_market_data_chunk(
             )
             raise MarketDataAcquisitionError(
                 f"owned market-data {category} ({context}, attempts={attempt}, "
-                f"{_error_detail(error)})"
+                f"{_error_detail(error)}, reconnect={reconnect_evidence})",
+                transient_exhausted=code in _TRANSIENT_MT5_CODES,
             )
         if recover_session is not None:
             reconnect_error: object = None
@@ -164,6 +184,10 @@ def acquire_market_data_chunk(
                             f"reconnect_attempts={reconnect_attempt}, "
                             f"reconnect_error={_error_detail(_read_last_error(last_error))})"
                         )
+                    reconnect_evidence = (
+                        f"attempts={reconnect_attempt}, "
+                        f"{_error_detail(_read_last_error(last_error))}"
+                    )
                     break
                 if reconnect_attempt < policy.reconnect_attempts:
                     sleep(policy.delay_seconds)
@@ -181,3 +205,78 @@ def acquire_market_data_chunk(
                 )
         sleep(policy.delay_seconds)
     raise AssertionError("market-data retry loop is exhaustive")
+
+
+def acquire_market_data_range(
+    *,
+    symbol_select: Callable[[str, bool], object],
+    fetch: Callable[[datetime, datetime], object],
+    last_error: Callable[[], object],
+    symbol: str,
+    start_utc: datetime,
+    end_utc: datetime,
+    selection_name: str,
+    selection_value: int,
+    boundary_step: timedelta,
+    end_inclusive: bool,
+    policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
+    sleep: Callable[[float], None] = time.sleep,
+    recover_session: Callable[[], object] | None = None,
+) -> Iterator[tuple[datetime, datetime, object]]:
+    """Acquire an interval, subdividing only exhausted transient provider failures."""
+    if (
+        not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime)
+        or start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc
+        or not isinstance(boundary_step, timedelta)
+        or boundary_step <= timedelta(0)
+        or (end_utc - start_utc) % boundary_step != timedelta(0)
+        or type(end_inclusive) is not bool
+        or not isinstance(policy, MarketDataRetryPolicy)
+    ):
+        raise ValueError("market-data subdivision arguments are invalid")
+    original_start, original_end = start_utc, end_utc
+
+    def read(
+        start: datetime, end: datetime, depth: int,
+    ) -> Iterator[tuple[datetime, datetime, object]]:
+        try:
+            rows = acquire_market_data_chunk(
+                symbol_select=symbol_select, fetch=lambda: fetch(start, end),
+                last_error=last_error, symbol=symbol, start_utc=start, end_utc=end,
+                selection_name=selection_name, selection_value=selection_value,
+                policy=policy, sleep=sleep, recover_session=recover_session,
+            )
+        except MarketDataAcquisitionError as exc:
+            if not exc.transient_exhausted:
+                raise
+            units = int((end - start) / boundary_step) + int(end_inclusive)
+            span_seconds = units * boundary_step.total_seconds()
+            if (
+                depth >= policy.subdivision_max_depth
+                or units < (4 if end_inclusive else 2)
+                or span_seconds <= policy.subdivision_min_seconds
+            ):
+                def utc(value: datetime) -> str:
+                    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+                detail = sanitized_provider_text(exc, limit=320)
+                raise MarketDataAcquisitionError(
+                    "owned market-data adaptive subdivision exhausted "
+                    f"(original_start={utc(original_start)}, original_end={utc(original_end)}, "
+                    f"leaf_start={utc(start)}, leaf_end={utc(end)}, depth={depth}, "
+                    f"provider_error={detail!r})",
+                    transient_exhausted=True,
+                ) from exc
+            left_units = units // 2
+            if end_inclusive:
+                left_end = start + boundary_step * (left_units - 1)
+                right_start = left_end + boundary_step
+            else:
+                left_end = start + boundary_step * left_units
+                right_start = left_end
+            yield from read(start, left_end, depth + 1)
+            yield from read(right_start, end, depth + 1)
+        else:
+            yield start, end, rows
+
+    return read(start_utc, end_utc, 0)
