@@ -979,7 +979,8 @@ def _close_quietly(conn: sqlite3.Connection) -> None:
 
 
 def _dry_compose(
-    args: argparse.Namespace, *, workspace_root: Path
+    args: argparse.Namespace, *, workspace_root: Path,
+    expected_dispatch_id: str | None = None,
 ) -> tuple[dict[str, object], int]:
     """Aggregate real pre-dispatch composition against a read-only database."""
     from rtb.campaign_scope import required_evaluation_windows
@@ -1187,6 +1188,24 @@ def _dry_compose(
         if plan is None:
             raise ValueError("staged plan is absent")
         dispatches = repository.list_dispatches(candidate.id)
+        if expected_dispatch_id is not None:
+            from rtb.orchestrator.staged_optimization import resolve_staged_attempt
+            from rtb.storage.evidence import StagedAttemptAdmissionKind
+
+            expected = repository.get_dispatch(expected_dispatch_id)
+            if expected is None or expected.candidate_id != candidate.id:
+                raise ValueError("exact staged dispatch does not match candidate")
+            selection = resolve_staged_attempt(
+                repository, candidate_id=candidate.id, stage=expected.stage,
+                ordinal=expected.point_ordinal,
+            )
+            if (
+                selection.dispatch != expected or selection.outcome is not None
+                or selection.claimed_uncommitted
+                or selection.admission != StagedAttemptAdmissionKind.CURRENT_LIVE
+            ):
+                raise ValueError("exact staged dispatch is not latest and eligible")
+            return f"selected exact eligible dispatch {expected.dispatch_id}"
         selections = tuple(
             resolve_staged_attempt(
                 repository, candidate_id=candidate.id, stage=stage, ordinal=ordinal,
