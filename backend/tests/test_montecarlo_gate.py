@@ -66,7 +66,6 @@ from rtb.campaign.errors import (
     AggregateMismatchError,
     CampaignLimitExceededError,
     CandidateOwnershipError,
-    IllegalTransitionError,
     MonteCarloEvidenceError,
 )
 from rtb.campaign.limits import CampaignUsage
@@ -88,6 +87,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
     SensitivityResultRepository,
@@ -327,6 +327,15 @@ def _make_candidate_at_sensitivity_passed(
         complexity_score=1.0,
         created_at_utc="2020-01-01T00:00:00Z",
     )
+    CandidateBacktestRepository(conn).record(
+        candidate_id=candidate.id,
+        stage="sensitivity:0",
+        backtest_id=backtest.id,
+        recorded_at_utc="2020-01-01T00:00:00Z",
+        inputs_json="{}",
+        evaluation_from_utc="2020-01-01",
+        evaluation_to_utc="2021-01-01",
+    )
     conn.execute("UPDATE candidates SET state = 'BACKTESTED' WHERE id = ?", (candidate.id,))
     conn.execute(
         "INSERT INTO optimization_results (candidate_id, pass_number, base_params_json, "
@@ -361,12 +370,24 @@ def _make_candidate_at_sensitivity_passed(
     SensitivityResultRepository(conn).insert(
         candidate_id=candidate.id,
         base_params_json="{}",
-        grid_points_json="[]",
-        grid_metrics_json="[]",
+        grid_points_json='[{"index":0,"param_name":null,"offset":0,"params":{}}]',
+        grid_metrics_json=json.dumps(
+            [{
+                "index": 0, "param_name": None, "offset": 0,
+                "net_profit": backtest.total_net_profit,
+                "profit_factor": backtest.profit_factor,
+                "expected_payoff": backtest.expected_payoff,
+                "total_trades": backtest.total_trades,
+                "max_drawdown": backtest.max_drawdown,
+                "max_drawdown_percent": backtest.max_drawdown_percent,
+                "backtest_id": backtest.id,
+            }],
+            separators=(",", ":"),
+        ),
         robust_point_fraction=1.0,
-        baseline_net_profit=10.0,
+        baseline_net_profit=backtest.total_net_profit,
         evaluation_from_utc="2020-01-01",
-        evaluation_to_utc="2020-05-31",
+        evaluation_to_utc="2021-01-01",
         passed=True,
         recorded_at_utc="2020-01-01T00:00:00Z",
     )
@@ -825,7 +846,7 @@ class TestOOSLockAndStateBindingPreserved:
         (clears the evidence-binding guard cleanly) but still only
         `OUT_OF_SAMPLE_PASSED` (never advanced through walk-forward/
         sensitivity) is refused by the state guard INSIDE the atomic
-        transaction block -- `IllegalTransitionError`, no mutation."""
+        transaction block -- `MonteCarloEvidenceError`, no mutation."""
         campaign = _make_campaign(conn, campaign_id="camp_mc_wrong_state_bound")
         result = _make_result()
         real_dd = result.dd_p90 - 1.0
@@ -883,7 +904,7 @@ class TestOOSLockAndStateBindingPreserved:
         conn.commit()
         candidate = CandidateRepository(conn).get("cand_wrong_state_bound")
 
-        with pytest.raises(IllegalTransitionError):
+        with pytest.raises(MonteCarloEvidenceError, match="sensitivity result"):
             evaluate_monte_carlo_gate(
                 conn,
                 campaign=campaign,
@@ -1503,7 +1524,9 @@ class TestEvidenceBindingGuard:
         assert MonteCarloResultRepository(conn).get(candidate_a.id) is None
         assert conn.in_transaction is False
 
-    def test_honest_bound_path_still_passes(self, conn: sqlite3.Connection) -> None:
+    def test_monte_carlo_uses_frozen_sensitivity_baseline_not_oos(
+        self, conn: sqlite3.Connection
+    ) -> None:
         """(d) The honest, fully-bound path -- real persisted backtest,
         matching `real_max_drawdown`, `series` re-derivable from the
         candidate's own deals, correct `backtest_id` -- still passes
@@ -1532,6 +1555,30 @@ class TestEvidenceBindingGuard:
         mc_row = MonteCarloResultRepository(conn).get(candidate.id)
         assert mc_row is not None
         assert mc_row.backtest_id == backtest_id
+
+    def test_monte_carlo_rejects_same_candidate_oos_backtest(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_mc_reject_oos")
+        real_dd = _make_result().dd_p90 - 1.0
+        candidate, baseline_id = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id="cand_mc_reject_oos", real_max_drawdown=real_dd
+        )
+        conn.execute(
+            "INSERT INTO candidate_backtests "
+            "(candidate_id,stage,backtest_id,recorded_at_utc) VALUES "
+            "(?,'out-of-sample',?,'2020-01-01T00:00:00Z')",
+            (candidate.id, baseline_id),
+        )
+        conn.commit()
+
+        with pytest.raises(MonteCarloEvidenceError, match="out-of-sample"):
+            evaluate_monte_carlo_gate(
+                conn, campaign=campaign, candidate=candidate, result=_make_result(),
+                real_max_drawdown=real_dd, series=_series(), config=_config(),
+                usage=_SAFE_USAGE, now_utc="2020-06-01T00:00:00Z",
+                backtest_id=baseline_id,
+            )
 
     def test_no_oos_results_row_at_all_is_rejected(self, conn: sqlite3.Connection) -> None:
         """A candidate whose `oos_results.backtest_id` is `NULL` (the

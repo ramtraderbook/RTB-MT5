@@ -265,7 +265,7 @@ def _persist_sensitivity_evidence(
                 max_drawdown=point_result.max_drawdown,
                 max_drawdown_percent=point_result.max_drawdown_percent,
             ),
-            deals=(),
+            deals=_oos_report_for_mc_series().deals if point.index == 0 else (),
         )
         ingest = ingest_report(
             conn,
@@ -672,7 +672,7 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             binding,
             sensitivity_result,
             evaluation_from_utc="2020-01-01",
-            evaluation_to_utc="2020-05-31",
+            evaluation_to_utc="2021-01-01",
         )
         candidate = evaluate_sensitivity_gate(
             conn,
@@ -681,7 +681,7 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             result=sensitivity_result,
             config=sensitivity_config,
             evaluation_from_utc="2020-01-01",
-            evaluation_to_utc="2020-05-31",
+            evaluation_to_utc="2021-01-01",
             max_neighbor_profit_degradation=max_neighbor_profit_degradation,
             usage=_SAFE_USAGE,
             now_utc="2020-02-07T00:00:02Z",
@@ -692,11 +692,10 @@ class TestFullHappyPathIdeaToApprovedForDemo:
         # persisted OOS backtest deals (never the standalone fixture
         # constant directly) -- the gate's evidence-binding guard
         # requires exact equality against that re-derivation.
-        _fixture_series, mc_config = _monte_carlo_series_and_config()
-        oos_deals = DealRepository(conn).list_for_backtest(oos_ingest.backtest_id)
-        series = extract_pnl_series(oos_deals, mc_config)
-        assert series == _fixture_series
-        real_backtest = BacktestRepository(conn).get(oos_ingest.backtest_id)
+        _, mc_config = _monte_carlo_series_and_config()
+        baseline_id = sensitivity_result.point_results[0].backtest_id
+        series = extract_pnl_series(DealRepository(conn).list_for_backtest(baseline_id), mc_config)
+        real_backtest = BacktestRepository(conn).get(baseline_id)
         monte_carlo_result = run_monte_carlo(series, mc_config)
         candidate = evaluate_monte_carlo_gate(
             conn,
@@ -708,7 +707,7 @@ class TestFullHappyPathIdeaToApprovedForDemo:
             config=mc_config,
             usage=_SAFE_USAGE,
             now_utc="2020-02-07T00:00:03Z",
-            backtest_id=oos_ingest.backtest_id,
+            backtest_id=baseline_id,
         )
         assert candidate.state == CandidateState.MONTE_CARLO_PASSED.value
 

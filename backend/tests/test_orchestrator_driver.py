@@ -688,8 +688,11 @@ def _advance_candidate(
                 now_utc=SensitivityResultRepository(conn).get(candidate.id).recorded_at_utc,
             )
         elif state is CandidateState.MONTE_CARLO_PASSED:
-            assert oos_backtest_id is not None
-            deals = DealRepository(conn).list_for_backtest(oos_backtest_id)
+            baseline_id = CandidateBacktestRepository(conn).get(
+                candidate.id, sensitivity_stage(0)
+            )
+            assert baseline_id is not None
+            deals = DealRepository(conn).list_for_backtest(baseline_id)
             mc_config = MonteCarloConfig(n_simulations=100, seed=12345)
             series = extract_pnl_series(deals, mc_config)
             result = run_monte_carlo(series, mc_config)
@@ -703,7 +706,7 @@ def _advance_candidate(
                 config=mc_config,
                 usage=_SAFE_USAGE,
                 now_utc=now(),
-                backtest_id=oos_backtest_id,
+                backtest_id=baseline_id,
             )
     return candidate, oos_backtest_id
 
@@ -2010,7 +2013,7 @@ def test_optimized_sensitivity_precheck_resumes_only_missing_points(
     ) == len(grid) + 2
 
 
-def test_sensitivity_passed_step_binds_monte_carlo_to_real_oos_deals(
+def test_sensitivity_passed_step_binds_monte_carlo_to_sensitivity_baseline(
     conn: sqlite3.Connection,
 ) -> None:
     campaign, candidate, strategy, oos_backtest_id = _setup(
@@ -2025,7 +2028,8 @@ def test_sensitivity_passed_step_binds_monte_carlo_to_real_oos_deals(
     assert outcome.kind is OutcomeKind.APPROVED
     mc = MonteCarloResultRepository(conn).get(candidate.id)
     assert mc is not None
-    assert mc.backtest_id == oos_backtest_id
+    assert mc.backtest_id != oos_backtest_id
+    assert mc.backtest_id == CandidateBacktestRepository(conn).get(candidate.id, "sensitivity:0")
     assert mc.passed is True
 
 
@@ -2313,13 +2317,10 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
     assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
 
 
-def test_empty_oos_deals_reaching_monte_carlo_step_is_nonretryable_inconclusive(
+def test_empty_oos_deals_do_not_feed_monte_carlo(
     conn: sqlite3.Connection,
 ) -> None:
-    """Judgment Day FIX-8: a genuinely empty-deal (degenerate) OOS look
-    reaching the Monte-Carlo step raises `EmptyInputError` --
-    `NONRETRYABLE_INCONCLUSIVE` -- immediately, with no tester call and
-    no mutation."""
+    """An empty final-OOS deal set is never used as Monte Carlo input."""
     degenerate_oos_report = BacktestReport(
         metrics=BacktestMetrics(
             total_net_profit=100.0,
@@ -2345,11 +2346,11 @@ def test_empty_oos_deals_reaching_monte_carlo_step_is_nonretryable_inconclusive(
         conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
     )
 
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.kind is OutcomeKind.APPROVED
     assert outcome.attempts == 1
     assert len(fake.calls) == 0
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
+    assert reloaded.state == CandidateState.APPROVED_FOR_DEMO.value
 
 
 def test_unclassified_exception_propagates_unchanged_no_retry(conn: sqlite3.Connection) -> None:

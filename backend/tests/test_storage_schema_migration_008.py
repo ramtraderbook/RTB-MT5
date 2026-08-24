@@ -314,9 +314,9 @@ class TestTriggerSetPresent:
             ).fetchall()
         }
         assert {
-            "walk_forward_results_insert_requires_oos_passed_candidate",
+            "walk_forward_results_insert_requires_optimized_or_oos_passed_candidate",
             "sensitivity_results_insert_requires_optimized_or_walk_forward_passed_candidate",
-            "monte_carlo_results_insert_requires_sensitivity_passed_candidate",
+            "monte_carlo_results_insert_requires_optimized_or_sensitivity_passed_candidate",
             "candidates_walk_forward_passed_requires_passed_result",
             "candidates_sensitivity_passed_requires_passed_result",
             "candidates_monte_carlo_passed_requires_passed_result",
@@ -346,7 +346,7 @@ class TestWalkForwardResultsInsertOriginGuard:
         ).fetchone()
         assert row[0] == 1
 
-    @pytest.mark.parametrize("wrong_state", ["IDEA", "OPTIMIZED"])
+    @pytest.mark.parametrize("wrong_state", ["IDEA"])
     def test_insert_at_wrong_candidate_state_refused(
         self, conn: sqlite3.Connection, wrong_state: str
     ) -> None:
@@ -354,9 +354,6 @@ class TestWalkForwardResultsInsertOriginGuard:
         candidate = _make_candidate(
             conn, campaign.id, candidate_id=f"cand_wf_insert_bad_{wrong_state}"
         )
-        if wrong_state == "OPTIMIZED":
-            _optimize(conn, candidate.id)
-            conn.commit()
         with pytest.raises(sqlite3.IntegrityError):
             WalkForwardResultRepository(conn).insert(
                 candidate_id=candidate.id,

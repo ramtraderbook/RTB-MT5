@@ -57,13 +57,13 @@ transactions -- see step 3 below for exactly why.
   0.7. Evidence-binding guard (JD round-1 FIX 1,
      `_validate_monte_carlo_evidence()`; extended by the JD round-1
      "Residual A" config-binding closure): binds the caller-supplied
-     `series`/`real_max_drawdown`/`backtest_id` to the candidate's own
-     persisted `oos_results` row and its real backtest -- requires a
-     same-candidate `oos_results` row with a non-null `backtest_id`
+     `series`/`real_max_drawdown`/`backtest_id` to the candidate's frozen
+     `sensitivity:0` baseline -- requires the exact point-0 parameters,
+     backtest identity, canonical inputs, training window, metrics, and deals
      (matching the caller-supplied `backtest_id` when one is given),
      requires `real_max_drawdown` to exactly equal the persisted
      backtest's own `max_drawdown`, and requires `series` to exactly
-     equal `extract_pnl_series()` re-derived from that backtest's own
+     equal `extract_pnl_series()` re-derived from that pre-OOS backtest's own
      deals -- else `MonteCarloEvidenceError`, no mutation. ALSO binds
      `config` to the campaign's own persisted canonical robustness
      config (`rtb.storage.campaigns.
@@ -200,8 +200,10 @@ guarantee, including the retry-succeeds assertion.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Callable
+from datetime import timedelta
 
 from rtb.campaign.errors import (
     AggregateMismatchError,
@@ -219,17 +221,21 @@ from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError, EmptyInputError, InsufficientTradesError
 from rtb.robustness.input import PnLSeries, extract_pnl_series
 from rtb.robustness.models import MonteCarloResult, MonteCarloVisualizationV1
+from rtb.sensitivity.models import sensitivity_stage
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     MonteCarloResultRepository,
     MonteCarloVisualizationArtifactRepository,
-    OOSResultRepository,
+    SensitivityResultRepository,
     TransitionLogRepository,
 )
 from rtb.storage.db import transaction
 from rtb.storage.repositories import BacktestRepository, DealRepository
+from rtb.walkforward.errors import WalkForwardError
+from rtb.walkforward.folds import parse_utc_date
 
 __all__ = [
     "MonteCarloCriterion",
@@ -278,11 +284,13 @@ def _validate_monte_carlo_evidence(
     config: MonteCarloConfig,
     backtest_id: int | None,
 ) -> int:
-    """Evidence-binding guard (JD round-1 FIX 1): binds the caller-
-    supplied `series`/`real_max_drawdown`/`backtest_id` to the
-    candidate's OWN persisted `oos_results` row and its real backtest --
-    the ONLY numeric evidence this gate previously trusted the caller
-    for unconditionally. Without this guard, a caller could pass
+    """Bind Monte Carlo exclusively to sensitivity grid point 0.
+
+    The frozen `sensitivity_results` row, `candidate_backtests` stage
+    `sensitivity:0`, exact candidate parameters, canonical inputs, full
+    training window, stored metrics, deals, and optional caller cross-check
+    must all identify the same pre-OOS backtest. A backtest also classified
+    as `out-of-sample` is rejected. Without this guard, a caller could pass
     `real_max_drawdown=0.0` (trivially `<=` any non-negative `dd_p90`,
     since `default_monte_carlo_criterion()` is `real_max_drawdown <=
     result.dd_p90`) alongside a fabricated, self-consistent `series` and
@@ -294,10 +302,9 @@ def _validate_monte_carlo_evidence(
     that). Read-only, no mutation, OUTSIDE the transaction.
 
     Raises `MonteCarloEvidenceError` if:
-      - no same-candidate `oos_results` row exists, or it has no
-        non-null `backtest_id`;
+      - no complete same-candidate sensitivity baseline exists;
       - the caller-supplied `backtest_id` (when not `None`) disagrees
-        with the persisted OOS `backtest_id`;
+        with the persisted sensitivity baseline `backtest_id`;
       - the persisted backtest's own `max_drawdown` is `None`, or does
         not EXACTLY equal the caller-supplied `real_max_drawdown` (the
         honest driver always passes the exact stored float -- this is
@@ -305,7 +312,7 @@ def _validate_monte_carlo_evidence(
       - re-deriving `extract_pnl_series()` from the persisted backtest's
         own deals does not EXACTLY equal the caller-supplied `series`
         (`PnLSeries` is a frozen dataclass -- value equality binds
-        `series` to the candidate's real OOS deals; the existing
+        `series` to the candidate's real pre-OOS deals; the existing
         aggregate guard then still validates `result` matches
         `run_monte_carlo(series, config)`);
       - no persisted canonical robustness config row exists for
@@ -331,7 +338,7 @@ def _validate_monte_carlo_evidence(
         for the same campaign that differ only in `seed` still match.
 
     The `starting_balance` fallback in `extract_pnl_series()` (used only
-    when the OOS deals carry no leading `type='balance'` row) is now also
+    when the baseline deals carry no leading `type='balance'` row) is also
     bound by the config-binding check above (it is one of `config`'s own
     fields) -- it only ever affects the opt-in ruin-ceiling criterion; the
     default drawdown criterion is `starting_balance`-shift invariant.
@@ -343,54 +350,99 @@ def _validate_monte_carlo_evidence(
     `MonteCarloEvidenceError` (repository/engine internals never leak
     out of this gate).
 
-    Returns the VERIFIED `oos.backtest_id` -- callers must persist the
+    Returns the VERIFIED sensitivity baseline `backtest_id` -- callers persist the
     evidence row with THIS value, never the raw `backtest_id` parameter,
     which is only ever used here as an optional cross-check."""
-    oos = OOSResultRepository(conn).get(campaign.id)
-    if oos is None or oos.candidate_id != candidate.id or oos.backtest_id is None:
-        raise MonteCarloEvidenceError(
-            f"candidate {candidate.candidate_id!r} has no same-candidate oos_results "
-            "row with a non-null backtest_id -- refusing to evaluate Monte-Carlo "
-            "evidence that is not bound to this candidate's own locked OOS look"
-        )
-    if backtest_id is not None and oos.backtest_id != backtest_id:
-        raise MonteCarloEvidenceError(
-            f"candidate {candidate.candidate_id!r}'s caller-supplied backtest_id "
-            f"{backtest_id!r} does not match its persisted oos_results.backtest_id "
-            f"{oos.backtest_id!r} -- refusing to persist evidence bound to a "
-            "DIFFERENT backtest"
-        )
-
+    sensitivity = SensitivityResultRepository(conn).get(candidate.id)
+    if sensitivity is None:
+        raise MonteCarloEvidenceError("frozen sensitivity result is missing")
     try:
-        real_backtest = BacktestRepository(conn).get(oos.backtest_id)
+        candidate_params = json.loads(candidate.params_json)
+        points = json.loads(sensitivity.grid_points_json)
+        metrics = json.loads(sensitivity.grid_metrics_json)
+        expected_from = parse_utc_date(campaign.train_start_utc).isoformat()
+        expected_to = min(
+            parse_utc_date(campaign.train_end_utc),
+            parse_utc_date(campaign.oos_start_utc) - timedelta(days=1),
+        ).isoformat()
+    except (json.JSONDecodeError, TypeError, WalkForwardError) as exc:
+        raise MonteCarloEvidenceError("sensitivity context is malformed") from exc
+    if not isinstance(candidate_params, dict) or not points or not metrics:
+        raise MonteCarloEvidenceError("frozen sensitivity baseline is incomplete")
+    expected_point = {
+        "index": 0,
+        "param_name": None,
+        "offset": 0,
+        "params": candidate_params,
+    }
+    if points[0] != expected_point:
+        raise MonteCarloEvidenceError("sensitivity grid point 0 is not the exact baseline")
+    baseline_metric = metrics[0]
+    if not isinstance(baseline_metric, dict):
+        raise MonteCarloEvidenceError("sensitivity baseline metric is malformed")
+    baseline_backtest_id = baseline_metric.get("backtest_id")
+    if isinstance(baseline_backtest_id, bool) or not isinstance(baseline_backtest_id, int):
+        raise MonteCarloEvidenceError("sensitivity baseline has no backtest")
+    evidence = CandidateBacktestRepository(conn).get_evidence(candidate.id, sensitivity_stage(0))
+    canonical_inputs = json.dumps(candidate_params, sort_keys=True, separators=(",", ":"))
+    if (
+        evidence is None
+        or evidence.backtest_id != baseline_backtest_id
+        or evidence.inputs_json != canonical_inputs
+        or evidence.evaluation_from_utc != sensitivity.evaluation_from_utc
+        or evidence.evaluation_to_utc != sensitivity.evaluation_to_utc
+        or sensitivity.evaluation_from_utc != expected_from
+        or sensitivity.evaluation_to_utc != expected_to
+    ):
+        raise MonteCarloEvidenceError("sensitivity baseline context is not canonical")
+    if CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") == baseline_backtest_id:
+        raise MonteCarloEvidenceError("sensitivity baseline is also classified as out-of-sample")
+    if backtest_id is not None and baseline_backtest_id != backtest_id:
+        raise MonteCarloEvidenceError("backtest_id does not match the sensitivity baseline")
+    try:
+        real_backtest = BacktestRepository(conn).get(baseline_backtest_id)
     except KeyError as exc:
-        raise MonteCarloEvidenceError(
-            f"candidate {candidate.candidate_id!r}'s oos_results.backtest_id "
-            f"{oos.backtest_id!r} does not resolve to a persisted backtest row"
-        ) from exc
+        raise MonteCarloEvidenceError("sensitivity baseline backtest is missing") from exc
+    expected_metric = {
+        "index": 0,
+        "param_name": None,
+        "offset": 0,
+        "net_profit": real_backtest.total_net_profit,
+        "profit_factor": real_backtest.profit_factor,
+        "expected_payoff": real_backtest.expected_payoff,
+        "total_trades": real_backtest.total_trades,
+        "max_drawdown": real_backtest.max_drawdown,
+        "max_drawdown_percent": real_backtest.max_drawdown_percent,
+        "backtest_id": real_backtest.id,
+    }
+    if (
+        baseline_metric != expected_metric
+        or sensitivity.baseline_net_profit != real_backtest.total_net_profit
+    ):
+        raise MonteCarloEvidenceError("sensitivity baseline metrics do not match its backtest")
 
     if real_backtest.max_drawdown is None or real_max_drawdown != real_backtest.max_drawdown:
         raise MonteCarloEvidenceError(
             f"candidate {candidate.candidate_id!r}'s caller-supplied real_max_drawdown "
             f"{real_max_drawdown!r} does not exactly equal the persisted backtest "
-            f"{oos.backtest_id!r}'s own max_drawdown {real_backtest.max_drawdown!r} -- "
+            f"{baseline_backtest_id!r}'s own max_drawdown {real_backtest.max_drawdown!r} -- "
             "refusing to evaluate against a fabricated real-max-drawdown figure"
         )
 
     try:
-        deals = DealRepository(conn).list_for_backtest(oos.backtest_id)
+        deals = DealRepository(conn).list_for_backtest(baseline_backtest_id)
         derived_series = extract_pnl_series(deals, config)
     except (DegradedInputError, EmptyInputError, InsufficientTradesError) as exc:
         raise MonteCarloEvidenceError(
             f"candidate {candidate.candidate_id!r}'s persisted backtest "
-            f"{oos.backtest_id!r} deals could not be re-derived into a PnLSeries: {exc}"
+            f"{baseline_backtest_id!r} deals could not be re-derived into a PnLSeries: {exc}"
         ) from exc
 
     if derived_series != series:
         raise MonteCarloEvidenceError(
             f"candidate {candidate.candidate_id!r}'s caller-supplied series does not "
             f"equal the PnLSeries re-derived from its own persisted backtest "
-            f"{oos.backtest_id!r}'s deals -- refusing to evaluate a fabricated or "
+            f"{baseline_backtest_id!r}'s deals -- refusing to evaluate a fabricated or "
             "unbound P&L series"
         )
 
@@ -413,7 +465,7 @@ def _validate_monte_carlo_evidence(
             "unbound or altered config"
         )
 
-    return oos.backtest_id
+    return baseline_backtest_id
 
 
 def _validate_monte_carlo_aggregates(
@@ -494,16 +546,14 @@ def evaluate_monte_carlo_gate(
     a `MonteCarloResult` carries only REDUCED statistics -- it has no
     fields from which the same result could be recomputed on its own.
 
-    `series`/`real_max_drawdown` are ALSO bound to the candidate's own
-    persisted `oos_results` row and its real backtest (JD round-1 FIX 1,
-    `_validate_monte_carlo_evidence()`, module docstring step 0.7),
+    `series`/`real_max_drawdown` are ALSO bound to the candidate's frozen
+    pre-OOS sensitivity baseline (`_validate_monte_carlo_evidence()`),
     BEFORE `_validate_monte_carlo_aggregates()` runs -- a caller can no
     longer buy a pass by supplying a fabricated, merely self-consistent
     `(series, real_max_drawdown, result)` triple. `backtest_id` is
     OPTIONAL (an informational cross-check only): when supplied, it must
-    match the persisted `oos_results.backtest_id`; the evidence row
-    persisted by this call always uses the VERIFIED `oos_results.
-    backtest_id`, never this raw parameter.
+    match the persisted `sensitivity:0` backtest; the evidence row always
+    uses that VERIFIED baseline identity, never this raw parameter.
 
     `usage` is checked against `campaign`'s six limits via
     `rtb.campaign.limits.enforce_campaign_limits()`, called as a
@@ -534,8 +584,8 @@ def evaluate_monte_carlo_gate(
         )
 
     # Evidence-binding guard (JD round-1 FIX 1): binds series/
-    # real_max_drawdown/backtest_id to the candidate's own persisted
-    # oos_results row and real backtest -- cheap-before-expensive,
+    # real_max_drawdown/backtest_id to the candidate's frozen sensitivity
+    # baseline backtest -- cheap-before-expensive,
     # BEFORE the full Monte-Carlo re-run below (module docstring step
     # 0.7). Returns the VERIFIED backtest_id -- used below for the
     # persisted evidence row, never the raw `backtest_id` parameter.
