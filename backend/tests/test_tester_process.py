@@ -287,13 +287,19 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
             calls.append("start")
             return Owned()
 
-    inventories = iter(((), (SimpleNamespace(
+    leased = SimpleNamespace(
         pid=11, parent_pid=10, executable_path=executable,
-    ),), ()))
+        started_at_utc="2025-01-01T00:00:00Z",
+    )
+    inventories = iter(((), (leased,), (leased,), (leased,), (leased,), ()))
     monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
     monkeypatch.setattr(process, "list_terminal_processes", lambda: tuple(next(inventories)))
     monkeypatch.setattr(process, "main_window_exists", lambda pid: pid == 11)
-    monkeypatch.setattr(process, "request_main_window_close", lambda pid: pid == 11)
+    closed: list[int] = []
+    monkeypatch.setattr(
+        process, "request_main_window_close",
+        lambda pid: closed.append(pid) or pid == 11,
+    )
     tick = {
         "time": 1_735_689_600, "time_msc": 1_735_689_600_000,
         "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 2,
@@ -328,6 +334,61 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         "start", "resume", "initialize", "shutdown", "initialize", "shutdown",
         "terminate", "communicate",
     ]
+    assert closed == [11]
+
+
+@pytest.mark.parametrize(
+    "observed",
+    [
+        (),
+        (process.ProcessInfo(
+            12, "C:/MT5/Research-01/terminal64.exe", "terminal", "later", 10,
+        ),),
+    ],
+)
+def test_owned_market_data_reconnect_refuses_dead_or_replaced_lease(
+    monkeypatch: pytest.MonkeyPatch, observed: tuple[object, ...],
+) -> None:
+    leased = process.ProcessInfo(
+        11, "C:/MT5/Research-01/terminal64.exe", "terminal", "original", 10,
+    )
+    polls: list[bool] = []
+    monkeypatch.setattr(process, "list_terminal_processes", lambda: observed)
+    with pytest.raises(ProcessLaunchError, match="lost authenticated terminal lease"):
+        process._require_owned_market_data_lease(
+            leased.executable_path, leased,
+            SimpleNamespace(poll_tree=lambda: polls.append(True)),
+        )
+    assert polls == [True]
+
+
+def test_owned_market_data_reconnect_ignores_unrelated_terminal(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    leased = process.ProcessInfo(
+        11, "C:/MT5/Research-01/terminal64.exe", "terminal", "original", 10,
+    )
+    unrelated = process.ProcessInfo(
+        9656, "C:/Program Files/Darwinex MetaTrader 5/terminal64.exe",
+        "unrelated", "other", 1,
+    )
+    monkeypatch.setattr(
+        process, "list_terminal_processes", lambda: (leased, unrelated),
+    )
+    process._require_owned_market_data_lease(
+        leased.executable_path, leased, SimpleNamespace(poll_tree=lambda: None),
+    )
+
+
+def test_owned_market_data_reconnect_refuses_unverifiable_lease() -> None:
+    leased = process.ProcessInfo(
+        11, "C:/MT5/Research-01/terminal64.exe", "terminal", "", 10,
+    )
+    with pytest.raises(ProcessLaunchError, match="lease is unverifiable"):
+        process._require_owned_market_data_lease(
+            leased.executable_path, leased,
+            SimpleNamespace(poll_tree=lambda: pytest.fail("unverified lease was polled")),
+        )
 
 
 def test_owned_m1_and_tick_chunks_share_parameterized_session_recovery() -> None:
@@ -417,6 +478,94 @@ def test_tick_transient_exhaustion_subdivides_without_boundary_drift(symbol: str
     assert (split.count, split.digest) == (unsplit.count, unsplit.digest)
 
 
+@pytest.mark.parametrize("symbol", ["GBPJPY", "EURUSD"])
+def test_subdivided_leaf_reconnects_transient_symbol_selection(symbol: str) -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(milliseconds=4)
+    selection_calls = 0
+    recoveries = 0
+
+    def select(_symbol: str, _selected: bool) -> bool:
+        nonlocal selection_calls
+        selection_calls += 1
+        return selection_calls != 3
+
+    def fetch(_symbol: str, left: datetime, right: datetime, _flags: int):
+        if right - left > timedelta(milliseconds=2):
+            return None
+        value = int(left.timestamp() * 1000)
+        return ({
+            "time": value // 1000, "time_msc": value,
+            "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 1,
+            "volume_real": 1.0, "flags": 2,
+        },)
+
+    def recover() -> bool:
+        nonlocal recoveries
+        recoveries += 1
+        return True
+
+    evidence = process.copy_ticks_range_chunked(
+        fetch, symbol, start, end, -1, symbol_select=select,
+        last_error=lambda: (-10004, "No IPC connection"),
+        retry_policy=process.MarketDataRetryPolicy(
+            attempts=2, delay_seconds=0, subdivision_max_depth=3,
+            subdivision_min_seconds=0.001,
+        ), recover_session=recover, sleep=lambda _delay: None,
+    )
+    assert evidence.count == 2
+    assert selection_calls == 5 and recoveries == 2
+
+
+def test_nontransient_symbol_selection_is_unavailable_without_retry_or_split() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    selections = 0
+
+    def select(*_args) -> bool:
+        nonlocal selections
+        selections += 1
+        return False
+
+    with pytest.raises(TickAttestationError, match="symbol is unavailable"):
+        process.copy_ticks_range_chunked(
+            lambda *_args: pytest.fail("unavailable symbol was fetched"),
+            "USDJPY", start, start + timedelta(days=1), -1,
+            symbol_select=select, last_error=lambda: (4302, "not selected"),
+            recover_session=lambda: pytest.fail("nontransient selection reconnected"),
+            sleep=lambda _delay: pytest.fail("nontransient selection retried"),
+        )
+    assert selections == 1
+
+
+def test_transient_symbol_selection_exhaustion_is_subdivision_eligible() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(milliseconds=4)
+    selections = 0
+
+    def select(*_args) -> bool:
+        nonlocal selections
+        selections += 1
+        return selections > 2
+
+    def fetch(_symbol: str, left: datetime, _right: datetime, _flags: int):
+        value = int(left.timestamp() * 1000)
+        return ({
+            "time": value // 1000, "time_msc": value,
+            "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 1,
+            "volume_real": 1.0, "flags": 2,
+        },)
+
+    evidence = process.copy_ticks_range_chunked(
+        fetch, "GBPJPY", start, end, -1, symbol_select=select,
+        last_error=lambda: (-10004, "No IPC connection"),
+        retry_policy=process.MarketDataRetryPolicy(
+            attempts=2, delay_seconds=0, subdivision_max_depth=3,
+            subdivision_min_seconds=0.001,
+        ), recover_session=lambda: True, sleep=lambda _delay: None,
+    )
+    assert evidence.count == 2 and selections == 4
+
+
 def test_m1_transient_exhaustion_subdivides_with_stable_identity() -> None:
     start = datetime(2024, 1, 1, tzinfo=UTC)
     end = start + timedelta(minutes=8)
@@ -487,6 +636,31 @@ def test_market_data_reconnect_exhaustion_is_sanitized_and_bounded() -> None:
     assert "end=2024-01-02T00:00:00Z" in message
     assert "provider_error=code=-10004" in message
     assert "reconnect_attempts=2" in message
+    assert "[path]" in message and "password=[redacted]" in message
+    assert "secret" not in message and "private" not in message
+
+
+def test_owned_lease_reconnect_failure_preserves_sanitized_request_context() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+
+    def lost_lease() -> bool:
+        raise ProcessLaunchError(
+            "owned lease lost C:/Users/private password=secret"
+        )
+
+    with pytest.raises(TickAttestationError) as raised:
+        process.copy_ticks_range_chunked(
+            lambda *_args: None, "EURUSD", start, end, -1,
+            symbol_select=lambda *_args: True,
+            last_error=lambda: (-10002, "IPC recv failed"),
+            retry_policy=process.MarketDataRetryPolicy(attempts=2),
+            recover_session=lost_lease, sleep=lambda _delay: None,
+        )
+    message = str(raised.value)
+    assert "start=2024-01-01T00:00:00Z" in message
+    assert "end=2024-01-02T00:00:00Z" in message
+    assert "provider_error=code=-10002" in message
     assert "[path]" in message and "password=[redacted]" in message
     assert "secret" not in message and "private" not in message
 

@@ -133,38 +133,45 @@ def acquire_market_data_chunk(
         f"symbol={sanitized_provider_text(symbol, limit=64)!r}, start={start}, end={end}, "
         f"{selection_name}={selection_value}"
     )
-    if symbol_select(symbol, True) is not True:
-        error = _read_last_error(last_error)
-        raise MarketDataAcquisitionError(
-            f"owned market-data symbol is unavailable ({context}, "
-            f"{_error_detail(error)})"
-        )
     reconnect_evidence = "not_requested"
     for attempt in range(1, policy.attempts + 1):
-        rows = fetch()
-        if rows is not None:
-            try:
-                if len(rows) > 0:  # type: ignore[arg-type]
-                    return rows
-            except TypeError as exc:
+        if symbol_select(symbol, True) is not True:
+            error = _read_last_error(last_error)
+            code = _last_error_code(error)
+            if code not in _TRANSIENT_MT5_CODES:
                 raise MarketDataAcquisitionError(
-                    f"owned market-data provider returned malformed rows ({context})"
-                ) from exc
+                    f"owned market-data symbol is unavailable ({context}, attempts={attempt}, "
+                    f"{_error_detail(error)})"
+                )
+            operation = "symbol selection"
+        else:
+            rows = fetch()
+            if rows is not None:
+                try:
+                    if len(rows) > 0:  # type: ignore[arg-type]
+                        return rows
+                except TypeError as exc:
+                    raise MarketDataAcquisitionError(
+                        f"owned market-data provider returned malformed rows ({context})"
+                    ) from exc
+                raise MarketDataAcquisitionError(
+                    f"owned market-data window contains no rows ({context}, attempts={attempt}, "
+                    f"{_error_detail(_read_last_error(last_error))})"
+                )
+            error = _read_last_error(last_error)
+            code = _last_error_code(error)
+            if code not in _TRANSIENT_MT5_CODES:
+                raise MarketDataAcquisitionError(
+                    f"owned market-data provider failure ({context}, attempts={attempt}, "
+                    f"{_error_detail(error)})"
+                )
+            operation = "provider"
+        if attempt == policy.attempts:
             raise MarketDataAcquisitionError(
-                f"owned market-data window contains no rows ({context}, attempts={attempt}, "
-                f"{_error_detail(_read_last_error(last_error))})"
-            )
-        error = _read_last_error(last_error)
-        code = _last_error_code(error)
-        if code not in _TRANSIENT_MT5_CODES or attempt == policy.attempts:
-            category = (
-                "transient provider failure exhausted"
-                if code in _TRANSIENT_MT5_CODES else "provider failure"
-            )
-            raise MarketDataAcquisitionError(
-                f"owned market-data {category} ({context}, attempts={attempt}, "
+                f"owned market-data transient {operation} failure exhausted "
+                f"({context}, attempts={attempt}, "
                 f"{_error_detail(error)}, reconnect={reconnect_evidence})",
-                transient_exhausted=code in _TRANSIENT_MT5_CODES,
+                transient_exhausted=True,
             )
         if recover_session is not None:
             reconnect_error: object = None
@@ -177,13 +184,6 @@ def acquire_market_data_chunk(
                 else:
                     reconnect_error = _read_last_error(last_error)
                 if recovered is True:
-                    if symbol_select(symbol, True) is not True:
-                        raise MarketDataAcquisitionError(
-                            f"owned market-data symbol is unavailable after reconnect "
-                            f"({context}, provider_error={_error_detail(error)}, "
-                            f"reconnect_attempts={reconnect_attempt}, "
-                            f"reconnect_error={_error_detail(_read_last_error(last_error))})"
-                        )
                     reconnect_evidence = (
                         f"attempts={reconnect_attempt}, "
                         f"{_error_detail(_read_last_error(last_error))}"

@@ -191,6 +191,7 @@ from pathlib import Path
 from typing import Protocol
 
 from rtb.process_inventory import (
+    ProcessInfo,
     canonical_executable,
     list_terminal_processes,
     same_executable,
@@ -1694,6 +1695,31 @@ def request_main_window_close(pid: int) -> bool:
     return _request_main_window_close(pid)
 
 
+def _require_owned_market_data_lease(
+    executable: str, leased: ProcessInfo, owned: object,
+) -> None:
+    """Prove reconnect still targets the exact authenticated Job-owned terminal."""
+    poll = getattr(owned, "poll_tree", None)
+    if not callable(poll) or not leased.started_at_utc:
+        raise ProcessLaunchError("owned market-data reconnect lease is unverifiable")
+    poll()
+    matches = tuple(
+        item for item in list_terminal_processes()
+        if same_executable(item.executable_path, executable)
+    )
+    if len(matches) != 1 or any(
+        (
+            current.pid, current.started_at_utc, current.parent_pid,
+            canonical_executable(current.executable_path),
+        ) != (
+            leased.pid, leased.started_at_utc, leased.parent_pid,
+            canonical_executable(leased.executable_path),
+        )
+        for current in matches
+    ):
+        raise ProcessLaunchError("owned market-data reconnect lost authenticated terminal lease")
+
+
 def _read_owned_market_data(
     terminal_path: str | Path, reader, *, owner_prefix: str, timeout: float
 ):
@@ -1736,7 +1762,7 @@ def _read_owned_market_data(
         owned.resume()
         thread.start()
         deadline = time.monotonic() + timeout
-        leased_pid: int | None = None
+        leased: ProcessInfo | None = None
         while time.monotonic() < deadline:
             matches = tuple(
                 item
@@ -1747,10 +1773,10 @@ def _read_owned_market_data(
             if len(matches) == 1 and (
                 matches[0].pid == root_pid or matches[0].parent_pid == root_pid
             ) and main_window_exists(matches[0].pid):
-                leased_pid = matches[0].pid
+                leased = matches[0]
                 break
             time.sleep(0.1)
-        if leased_pid is None:
+        if leased is None:
             raise ProcessLaunchError("owned market-data terminal did not become ready")
         mt5 = importlib.import_module("MetaTrader5")
         def initialize() -> object:
@@ -1761,13 +1787,17 @@ def _read_owned_market_data(
         if not initialize():
             raise ProcessLaunchError("owned market-data API could not initialize")
         def recover_session() -> object:
+            _require_owned_market_data_lease(executable, leased, owned)
             mt5.shutdown()
-            return initialize()
+            _require_owned_market_data_lease(executable, leased, owned)
+            initialized = initialize()
+            _require_owned_market_data_lease(executable, leased, owned)
+            return initialized
         try:
             evidence = reader(mt5, recover_session)
         finally:
             mt5.shutdown()
-        if not request_main_window_close(leased_pid):
+        if not request_main_window_close(leased.pid):
             raise ProcessLaunchError("owned market-data reader refused graceful shutdown")
         while time.monotonic() < deadline:
             if not any(
