@@ -4,6 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
+from rtb.causal_manifest import (
+    CAUSAL_TIMEFRAME_SECONDS,
+    require_valid_causal_manifest,
+)
 from rtb.causality.models import (
     CausalDependency,
     CausalityIssue,
@@ -12,16 +16,6 @@ from rtb.causality.models import (
     CausalRunIdentity,
     StrategyCausalityMetadata,
 )
-
-_TIMEFRAME_SECONDS = {
-    "M1": 60,
-    "M5": 300,
-    "M15": 900,
-    "M30": 1800,
-    "H1": 3600,
-    "H4": 14400,
-    "D1": 86400,
-}
 
 
 def _utc(text: str) -> datetime:
@@ -39,9 +33,11 @@ def _canonical_utc(text: str) -> datetime:
     return value
 
 
-def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
+def _validate_causality(
+    metadata: StrategyCausalityMetadata, *, observations_required: bool
+) -> CausalityResult:
     issues: list[CausalityIssue] = []
-    if not metadata.observations:
+    if observations_required and not metadata.observations:
         issues.append(
             CausalityIssue(
                 "OBSERVATIONS_MISSING",
@@ -99,7 +95,7 @@ def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
             )
             continue
 
-        seconds = _TIMEFRAME_SECONDS.get(observation.timeframe)
+        seconds = CAUSAL_TIMEFRAME_SECONDS.get(observation.timeframe)
         if seconds is None:
             issues.append(
                 CausalityIssue(
@@ -139,6 +135,10 @@ def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
     return CausalityResult(verdict, tuple(issues))
 
 
+def validate_causality(metadata: StrategyCausalityMetadata) -> CausalityResult:
+    return _validate_causality(metadata, observations_required=True)
+
+
 def validate_professional_causality(
     metadata: StrategyCausalityMetadata,
     *,
@@ -148,7 +148,7 @@ def validate_professional_causality(
 ) -> CausalityResult:
     """Validate exact professional identity, coverage, order, and run window."""
 
-    base = validate_causality(metadata)
+    base = _validate_causality(metadata, observations_required=bool(manifest))
     issues = list(base.issues)
     window_from: datetime | None = None
     window_to: datetime | None = None
@@ -182,20 +182,29 @@ def validate_professional_causality(
 
     expected = tuple((item.indicator, item.timeframe) for item in manifest)
     observed = tuple((item.rule_id, item.timeframe) for item in metadata.observations)
-    manifest_valid = bool(expected) and all(
-        indicator.strip() and timeframe in _TIMEFRAME_SECONDS
-        for indicator, timeframe in expected
-    ) and len(set(expected)) == len(expected)
-    manifest_valid = manifest_valid and all(
-        type(item.required_warmup_bars) is int and item.required_warmup_bars > 0
-        for item in manifest
-    )
-    if not manifest_valid:
+    try:
+        require_valid_causal_manifest(
+            (item.indicator, item.timeframe, item.required_warmup_bars) for item in manifest
+        )
+    except (TypeError, ValueError):
         issues.append(CausalityIssue(
             "DEPENDENCY_MANIFEST_INVALID", "manifest", None,
             "manifest must contain unique supported indicator/timeframe entries", False,
         ))
-    elif observed != expected:
+    else:
+        if not manifest and (
+            metadata.required_warmup_bars != 0
+            or metadata.available_warmup_bars != 0
+            or metadata.observations
+        ):
+            issues.append(CausalityIssue(
+                "EMPTY_DEPENDENCY_METADATA_INVALID", "manifest", None,
+                "empty manifest requires exact zero warm-up metadata and no observations", False,
+            ))
+    if (
+        not any(issue.rule == "DEPENDENCY_MANIFEST_INVALID" for issue in issues)
+        and observed != expected
+    ):
         issues.append(CausalityIssue(
             "DEPENDENCY_COVERAGE_INVALID", "manifest", None,
             "observations must match every manifest entry exactly once and in order", False,

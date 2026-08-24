@@ -149,7 +149,9 @@ def bind_generated_authority(
     plan = json.loads(selected.seed.plan_json)
     manifest = tuple(tuple(item) for item in plan.get("dependencies", ()))
     profile = runtime.runtime_profile
-    CandidateCausalAuthorityRepository(conn).put_once(
+    authorities = CandidateCausalAuthorityRepository(conn)
+    existing = authorities.get(candidate.id)
+    authorities.put_once(
         CandidateCausalAuthority(
             campaign_id=record.campaign_id,
             candidate_id=candidate.id,
@@ -160,7 +162,7 @@ def bind_generated_authority(
             runtime_profile_sha256=runtime.runtime_profile_sha256,
             server_timezone=profile.clock.reference(),
             manifest=manifest,
-            recorded_at_utc=now_utc,
+            recorded_at_utc=existing.recorded_at_utc if existing is not None else now_utc,
         )
     )
 

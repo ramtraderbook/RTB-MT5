@@ -1374,10 +1374,17 @@ class TestStageOneAuthoringThroughMint:
                 candidate=candidate,
                 now_utc="2026-08-24T00:00:00Z",
             )
+            autonomous.bind_generated_authority(
+                conn,
+                record=record,
+                candidate=candidate,
+                now_utc="2026-08-25T00:00:00Z",
+            )
             authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
             projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
             runtime = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
             assert authority.manifest == ()
+            assert authority.recorded_at_utc == "2026-08-24T00:00:00Z"
             assert authority.design_sha256 == hashlib.sha256(
                 record.design_json.encode()
             ).hexdigest()

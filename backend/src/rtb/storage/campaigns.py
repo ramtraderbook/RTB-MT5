@@ -64,6 +64,7 @@ from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
+from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
     InvalidCampaignWindowError,
@@ -633,21 +634,12 @@ class CandidateCausalAuthority:
         ):
             raise ValueError("causal authority digest is malformed")
         BrokerClock.from_reference(self.server_timezone)
-        keys = [(indicator, timeframe) for indicator, timeframe, _ in self.manifest]
-        if len(keys) != len(set(keys)):
-            raise ValueError("causal authority manifest is empty or contains a duplicate")
-        if any(
-            type(indicator) is not str
-            or not indicator
-            or indicator.strip() != indicator
-            or type(timeframe) is not str
-            or not timeframe
-            or timeframe.strip() != timeframe
-            or type(warmup) is not int
-            or warmup <= 0
-            for indicator, timeframe, warmup in self.manifest
-        ):
-            raise ValueError("causal authority manifest is malformed")
+        try:
+            require_valid_causal_manifest(self.manifest)
+        except ValueError as exc:
+            if "duplicate" in str(exc):
+                raise ValueError("causal authority manifest contains a duplicate") from exc
+            raise ValueError("causal authority manifest is malformed") from exc
 
     def canonical_json(self) -> str:
         return json.dumps(

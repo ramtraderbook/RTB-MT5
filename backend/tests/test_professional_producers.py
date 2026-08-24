@@ -18,6 +18,7 @@ from rtb.orchestrator.producers import (
     ExploratoryBoundaryExecution,
     OwnedMt5ProfessionalBoundary,
     ProfessionalBoundaryExecution,
+    _causal_diagnostic_bundle,
     _professional_journal_date_stamp,
     _professional_journal_path,
 )
@@ -74,6 +75,37 @@ def test_production_orchestrator_clock_emits_canonical_evidence_time() -> None:
 
     assert value.endswith("Z")
     assert "." not in value
+
+
+def test_empty_manifest_diagnostic_bundle_is_canonical() -> None:
+    class Identity:
+        @staticmethod
+        def canonical_sha256() -> str:
+            return "a" * 64
+
+    payload = _causal_diagnostic_bundle(
+        attempt_id="b" * 64,
+        reservation=Identity(),  # type: ignore[arg-type]
+        receipt=Identity(),  # type: ignore[arg-type]
+        observations=(),
+        manifest=(),
+    )
+
+    document = json.loads(payload)
+    assert document["metadata"] == {
+        "available_warmup_bars": 0,
+        "observations": [],
+        "required_warmup_bars": 0,
+    }
+    assert payload.decode() == json.dumps(document, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(ValueError, match="observations are incomplete"):
+        _causal_diagnostic_bundle(
+            attempt_id="b" * 64,
+            reservation=Identity(),  # type: ignore[arg-type]
+            receipt=Identity(),  # type: ignore[arg-type]
+            observations=(object(),),
+            manifest=(),
+        )
 
 
 def test_production_root_constructs_owned_mt5_boundary(tmp_path) -> None:

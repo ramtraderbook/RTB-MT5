@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from rtb.campaign.staged_optimization_gate import require_staged_decisive_authority
+from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
@@ -101,7 +102,11 @@ def _causal_diagnostic_bundle(
     from rtb.tester.attestation import DependencyObservation
 
     typed = tuple(item for item in observations if isinstance(item, DependencyObservation))
-    if len(typed) != len(manifest) or not typed:
+    try:
+        require_valid_causal_manifest(manifest)
+    except ValueError as exc:
+        raise ValueError("causal dependency manifest is invalid") from exc
+    if len(typed) != len(observations) or len(typed) != len(manifest):
         raise ValueError("causal dependency observations are incomplete")
 
     def canonical_utc(value: str) -> str:
@@ -111,8 +116,8 @@ def _causal_diagnostic_bundle(
         return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
     metadata = StrategyCausalityMetadata(
-        max(item[2] for item in manifest),
-        min(item.available_warmup_bars for item in typed),
+        max((item[2] for item in manifest), default=0),
+        min((item.available_warmup_bars for item in typed), default=0),
         tuple(
             CausalObservation(
                 item.indicator,

@@ -2580,3 +2580,11 @@ def test_professional_dependency_plan_still_refuses_duplicates() -> None:
     )
     with pytest.raises(TickAttestationError, match="contains duplicates"):
         parse_mql_dependency_plan(source)
+
+
+def test_professional_dependency_plan_refuses_noncausal_timeframe() -> None:
+    from rtb.tester.attestation import TickAttestationError, parse_mql_dependency_plan
+
+    source = "// RTB_DEPENDENCY RSI PERIOD_M2 handle 0 1 14"
+    with pytest.raises(TickAttestationError, match="dependency plan is invalid"):
+        parse_mql_dependency_plan(source)

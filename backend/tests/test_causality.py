@@ -9,6 +9,7 @@ from rtb.campaign.approval_gate import _professional_evidence_if_required
 from rtb.campaign.errors import IncompleteApprovalEvidenceError
 from rtb.causality import (
     CausalDependency,
+    CausalityEvidenceRepository,
     CausalityPreconditionError,
     CausalityVerdict,
     CausalObservation,
@@ -18,7 +19,9 @@ from rtb.causality import (
     validate_causality,
     validate_professional_causality,
 )
+from rtb.orchestrator.professional import ProfessionalEvidenceCoordinator
 from rtb.storage.campaigns import Campaign, Candidate
+from rtb.storage.evidence import HmacEvidenceAuthority
 
 
 def _metadata(**overrides: object) -> StrategyCausalityMetadata:
@@ -172,6 +175,49 @@ def test_professional_complete_evidence_passes() -> None:
         expected_identity=_identity(),
     )
     assert result.verdict is CausalityVerdict.PASS
+
+
+def test_professional_empty_manifest_with_exact_zero_metadata_passes() -> None:
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    coordinator = ProfessionalEvidenceCoordinator(
+        CausalityEvidenceRepository(sqlite3.connect(":memory:"), authority), authority
+    )
+    envelope = coordinator.envelope(
+        metadata=StrategyCausalityMetadata(0, 0, ()),
+        identity=_identity(),
+        manifest=(),
+        expected_identity=_identity(),
+    )
+
+    assert envelope.result.verdict is CausalityVerdict.PASS
+    assert envelope.result.issues == ()
+    assert authority.verify(envelope.payload_json().encode(), envelope.signature)
+
+
+@pytest.mark.parametrize(
+    "metadata",
+    [
+        StrategyCausalityMetadata(1, 0, ()),
+        StrategyCausalityMetadata(0, 1, ()),
+        _metadata(required_warmup_bars=0, available_warmup_bars=0),
+    ],
+)
+def test_professional_empty_manifest_requires_exact_zero_metadata(
+    metadata: StrategyCausalityMetadata,
+) -> None:
+    result = validate_professional_causality(
+        metadata, identity=_identity(), manifest=(), expected_identity=_identity()
+    )
+
+    assert result.verdict is not CausalityVerdict.PASS
+    assert "EMPTY_DEPENDENCY_METADATA_INVALID" in {issue.rule for issue in result.issues}
+
+
+def test_standalone_causality_still_requires_observations() -> None:
+    result = validate_causality(StrategyCausalityMetadata(0, 0, ()))
+
+    assert result.verdict is CausalityVerdict.INCONCLUSIVE
+    assert {issue.rule for issue in result.issues} == {"OBSERVATIONS_MISSING"}
 
 
 def test_future_value_read_is_typed_rejection_with_timestamp() -> None:
