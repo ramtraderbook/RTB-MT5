@@ -380,14 +380,19 @@ def test_staged_abandonment_refuses_unclaimed_or_professionally_started_attempt(
         requested_window_from_utc="2025-01-01T00:00:00Z",
         requested_window_to_utc="2025-02-01T00:00:00Z",
     )
-    ProfessionalAttemptRepository(professional_conn).reserve_durable(
+    attempts = ProfessionalAttemptRepository(professional_conn)
+    attempt = attempts.reserve_durable(
         candidate_id=1, stage="optimization", ordinal=1,
         identity=reservation, dispatched_at_utc="now",
     )
-    with pytest.raises(ValueError, match="existing professional attempt"):
-        professional_repo.abandon_and_replace(
-            decisive.dispatch_id, _abandonment_proof(decisive.dispatch_id), "now",
-        )
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token="e" * 64, claimed_at_utc="now",
+    )
+    replacement = professional_repo.abandon_and_replace(
+        decisive.dispatch_id, _abandonment_proof(decisive.dispatch_id), "later",
+    )
+    assert json.loads(replacement.identity_json)["professional_ordinal"] == 4
+    assert attempts.get(attempt.attempt_id).state == "DISPATCHED"
 
 
 def test_claimed_decisive_without_exact_committed_attempt_refuses_redispatch() -> None:

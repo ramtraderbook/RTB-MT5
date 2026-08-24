@@ -208,7 +208,7 @@ def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[...,
                      "total_trades": metrics.total_trades},
                     json.loads(execution.receipt.canonical_json()),
                 )
-            ordinal = point.index + 1
+            ordinal = int(json.loads(dispatch.identity_json)["professional_ordinal"])
             reservation = _reservation(
                 conn, campaign, candidate, artifacts, point.params,
                 stage="optimization", ordinal=ordinal,
@@ -987,20 +987,23 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             ]
             search_ordinal = window.index * len(shortlist) + ordinal - 1
-            expected_ordinal, expected_identity = staged.expected_wfo_dispatch_identity(
-                candidate_id=candidate.id, plan_sha256=staged_plan.plan_sha256,
-                fold_index=window.index, professional_ordinal=ordinal,
-            )
-            if search_ordinal != expected_ordinal:
-                raise ValueError("WFO canonical search ordinal differs")
             existing = [row for row in staged.list_dispatches(candidate.id)
                         if row.stage == "WFO_SELECTION_MODEL4"
-                        and row.point_ordinal == search_ordinal
-                        and row.identity_json == expected_identity]
+                        and row.point_ordinal == search_ordinal]
+            search = existing[-1] if existing else None
             if existing:
-                search = existing[-1]
+                assert search is not None
+                search_identity = json.loads(search.identity_json)
+                expected_ordinal, expected_identity = staged.expected_wfo_dispatch_identity(
+                    candidate_id=candidate.id, plan_sha256=staged_plan.plan_sha256,
+                    fold_index=window.index,
+                    professional_ordinal=search_identity["professional_ordinal"],
+                    attempt_ordinal=search.attempt_ordinal,
+                )
+                if search_ordinal != expected_ordinal or search.identity_json != expected_identity:
+                    raise ValueError("WFO canonical search identity differs")
                 saved = staged.outcome(search.dispatch_id)
-                if saved is None:
+                if saved is None and staged.claimed_uncommitted(search.dispatch_id):
                     recovered = staged.recover_committed_ranking(
                         search.dispatch_id, now_fn()
                     )
@@ -1013,30 +1016,38 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                     saved = staged.outcome(search.dispatch_id)
                     if saved is None:
                         raise ValueError("recovered WFO staged outcome is absent")
-                payload = staged.require_authenticated_ranking(
-                    search, objective_name="net_profit", minimum_trades=0,
+                if saved is not None:
+                    payload = staged.require_authenticated_ranking(
+                        search, objective_name="net_profit", minimum_trades=0,
+                    )
+                    receipt = TesterExecutionReceipt.from_json(saved[2] or "")
+                    attempts.require_passing_attempt(
+                        attempt_id=payload["attempt_id"], candidate_id=candidate.id,
+                        stage=f"wfo-train-{window.index}",
+                    )
+                    return TrainingTrialOutcome(
+                        ForwardMetrics(
+                            payload["metrics"]["net_profit"],
+                            payload["metrics"]["total_trades"],
+                        ), receipt.canonical_sha256(), payload["attempt_id"],
+                    )
+            if search is None:
+                expected_ordinal, expected_identity = staged.expected_wfo_dispatch_identity(
+                    candidate_id=candidate.id, plan_sha256=staged_plan.plan_sha256,
+                    fold_index=window.index, professional_ordinal=ordinal,
                 )
-                receipt = TesterExecutionReceipt.from_json(saved[2] or "")
-                attempts.require_passing_attempt(
-                    attempt_id=payload["attempt_id"], candidate_id=candidate.id,
-                    stage=f"wfo-train-{window.index}",
+                if search_ordinal != expected_ordinal:
+                    raise ValueError("WFO canonical search ordinal differs")
+                search = staged.dispatch(
+                    candidate.id, staged_plan.plan_sha256, "WFO_SELECTION_MODEL4",
+                    search_ordinal, 1, expected_identity, now_fn(),
                 )
-                return TrainingTrialOutcome(
-                    ForwardMetrics(
-                        payload["metrics"]["net_profit"],
-                        payload["metrics"]["total_trades"],
-                    ), receipt.canonical_sha256(),
-                    payload["attempt_id"],
-                )
-            search = staged.dispatch(
-                candidate.id, staged_plan.plan_sha256, "WFO_SELECTION_MODEL4",
-                search_ordinal, 1, expected_identity, now_fn(),
-            )
             staged.claim(
                 search.dispatch_id, secrets.token_hex(32),
                 json.dumps({"candidate_id": candidate.id, "fold_index": window.index},
                            sort_keys=True, separators=(",", ":")), now_fn(),
             )
+            effective_ordinal = int(json.loads(search.identity_json)["professional_ordinal"])
             reservation = _reservation(
                 conn,
                 campaign,
@@ -1044,7 +1055,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 artifacts,
                 point,
                 stage=f"wfo-train-{window.index}",
-                ordinal=ordinal,
+                ordinal=effective_ordinal,
                 from_date=date.fromisoformat(window.train_from),
                 to_date=date.fromisoformat(window.train_to),
             )
@@ -1056,7 +1067,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 candidate=candidate,
                 reservation=reservation,
                 stage=f"wfo-train-{window.index}",
-                ordinal=ordinal,
+                ordinal=effective_ordinal,
                 professional_profile=profile,
                 now_fn=now_fn,
             )
