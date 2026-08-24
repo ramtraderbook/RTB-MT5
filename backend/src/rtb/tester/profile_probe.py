@@ -3,13 +3,16 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
+import math
 import os
+import re
 import sqlite3
 import sys
 import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from rtb.broker_clock import BrokerClock
@@ -34,6 +37,99 @@ _OBSERVED = frozenset(("currency leverage terminal_build broker data_server acco
                        "symbol_suffix symbol_digits point contract_size volume_min volume_max "
                        "volume_step stops_level_points freeze_level_points spread_points swap_long "
                        "swap_short").split())
+_PRIVATE_PATH = re.compile(r"(?i)\b[a-z]:[\\/][^\s,;]+")
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(password|passwd|token|secret|login|account)\b\s*[:=]\s*[^\s,;]+"
+)
+_LONG_NUMBER = re.compile(r"\b\d{6,}\b")
+_IP_ADDRESS = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+@dataclass(frozen=True, slots=True)
+class TickCopyRetryPolicy:
+    attempts: int = 3
+    delay_seconds: float = 0.25
+
+    def __post_init__(self) -> None:
+        if isinstance(self.attempts, bool) or not 1 <= self.attempts <= 10:
+            raise ValueError("tick copy attempts must be between 1 and 10")
+        if (
+            isinstance(self.delay_seconds, bool)
+            or not isinstance(self.delay_seconds, (int, float))
+            or not math.isfinite(self.delay_seconds)
+            or not 0 <= self.delay_seconds <= 5
+        ):
+            raise ValueError("tick copy delay must be finite and between 0 and 5 seconds")
+
+
+_DEFAULT_TICK_COPY_RETRY_POLICY = TickCopyRetryPolicy()
+
+
+def _sanitized_provider_text(value: object, *, limit: int = 160) -> str:
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
+    text = _PRIVATE_PATH.sub("[path]", text)
+    text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=[redacted]", text)
+    text = _IP_ADDRESS.sub("[ip]", text)
+    text = _LONG_NUMBER.sub("[number]", text)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def _sanitized_mt5_last_error(last_error: Callable[[], object]) -> str:
+    try:
+        error = last_error()
+    except Exception:  # noqa: BLE001 - diagnostics must not hide the primary failure
+        return "code=unknown, message='unavailable'"
+    if not isinstance(error, tuple) or len(error) < 2:
+        return "code=unknown, message='unavailable'"
+    code = _sanitized_provider_text(error[0], limit=24)
+    message = _sanitized_provider_text(error[1])
+    return f"code={code}, message={message!r}"
+
+
+def copy_ticks_range_with_retry(
+    copy_ticks_range: Callable[[str, datetime, datetime, int], object],
+    last_error: Callable[[], object],
+    symbol: str,
+    start_utc: datetime,
+    end_utc: datetime,
+    selection_flags: int,
+    *,
+    policy: TickCopyRetryPolicy = _DEFAULT_TICK_COPY_RETRY_POLICY,
+    sleep: Callable[[float], None] = time.sleep,
+) -> object:
+    """Read one exact chunk, retrying only MT5's transient ``None`` result."""
+    if not isinstance(symbol, str) or not symbol or symbol != symbol.strip():
+        raise ValueError("tick copy symbol must be non-empty canonical text")
+    if (
+        not isinstance(start_utc, datetime)
+        or not isinstance(end_utc, datetime)
+        or start_utc.tzinfo is None
+        or end_utc.tzinfo is None
+        or start_utc >= end_utc
+    ):
+        raise ValueError("tick copy bounds must be ordered aware instants")
+    if type(selection_flags) is not int or selection_flags not in {-1, 1, 2}:
+        raise ValueError("tick copy flags must be an official COPY_TICKS value")
+    if not isinstance(policy, TickCopyRetryPolicy):
+        raise ValueError("tick copy retry policy is invalid")
+
+    for attempt in range(policy.attempts):
+        rows = copy_ticks_range(symbol, start_utc, end_utc, selection_flags)
+        if rows is not None:
+            return rows
+        if attempt + 1 < policy.attempts:
+            sleep(policy.delay_seconds)
+
+    start = start_utc.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    end = end_utc.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    safe_symbol = _sanitized_provider_text(symbol, limit=64)
+    detail = _sanitized_mt5_last_error(last_error)
+    raise CaptureBlocked(
+        "owned CopyTicksRange failed "
+        f"(symbol={safe_symbol!r}, start={start}, end={end}, flags={selection_flags}, "
+        f"attempts={policy.attempts}, {detail})"
+    )
 
 
 def _canonical_v2_identity(
@@ -431,20 +527,31 @@ def capture_evaluation_manifest(
 
     mt5 = importlib.import_module("MetaTrader5")
     if not mt5.initialize(path=terminal.path, portable=True, timeout=120_000):
-        raise CaptureBlocked("owned scoped tick observation could not initialize")
+        raise CaptureBlocked(
+            "owned scoped tick observation could not initialize "
+            f"({_sanitized_mt5_last_error(mt5.last_error)})"
+        )
     try:
         terminal_info = mt5.terminal_info()
         contract = mt5.symbol_info(symbol)
         if terminal_info is None or contract is None:
             raise CaptureBlocked("owned scoped tick observation is incomplete")
         if not mt5.symbol_select(symbol, True):
-            raise CaptureBlocked("owned scoped symbol selection failed")
+            safe_symbol = _sanitized_provider_text(symbol, limit=64)
+            raise CaptureBlocked(
+                f"owned scoped symbol selection failed (symbol={safe_symbol!r}, "
+                f"{_sanitized_mt5_last_error(mt5.last_error)})"
+            )
 
         def raw_copy_ticks(requested_symbol, start, end, flags):
-            rows = copy_ticks_range_readonly(requested_symbol, start, end, flags)
-            if rows is None:
-                raise CaptureBlocked("owned CopyTicksRange failed")
-            return rows
+            return copy_ticks_range_with_retry(
+                copy_ticks_range_readonly,
+                mt5.last_error,
+                requested_symbol,
+                start,
+                end,
+                flags,
+            )
 
         reader = IndependentTickEvidenceReader(
             lambda requested_symbol, start, end, flags: copy_ticks_range_chunked(

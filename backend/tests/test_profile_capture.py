@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -19,7 +20,13 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.tester.professional_profile import symbol_contract_sha256
-from rtb.tester.profile_probe import CaptureBlocked, _symbol_suffix, capture_profile
+from rtb.tester.profile_probe import (
+    CaptureBlocked,
+    TickCopyRetryPolicy,
+    _symbol_suffix,
+    capture_profile,
+    copy_ticks_range_with_retry,
+)
 from rtb.tester.tickdata import (
     DatasetWindow,
     EvaluationDatasetManifestV2,
@@ -47,6 +54,111 @@ def _payload() -> tuple[dict[str, object], dict[str, object]]:
         "dataset_sha256": hashlib.sha256(snapshot.encode()).hexdigest(),
     }
     return observed, declared
+
+
+def test_tick_copy_retries_transient_none_then_returns_rows() -> None:
+    start = datetime(2018, 1, 1, tzinfo=UTC)
+    expected = ("tick",)
+    results = iter((None, expected))
+    calls: list[tuple[object, ...]] = []
+    sleeps: list[float] = []
+
+    def copy(*args):
+        calls.append(args)
+        return next(results)
+
+    actual = copy_ticks_range_with_retry(
+        copy,
+        lambda: (1, "unused"),
+        "GBPJPY",
+        start,
+        start + timedelta(days=31),
+        -1,
+        policy=TickCopyRetryPolicy(attempts=3, delay_seconds=0.01),
+        sleep=sleeps.append,
+    )
+
+    assert actual is expected
+    assert len(calls) == 2 and sleeps == [0.01]
+
+
+def test_tick_copy_exhaustion_preserves_bounded_sanitized_diagnostics() -> None:
+    start = datetime(2018, 1, 1, tzinfo=UTC)
+    calls = 0
+    sleeps: list[float] = []
+
+    def copy(*_args):
+        nonlocal calls
+        calls += 1
+        return None
+
+    provider_message = (
+        "account=3000105144 password=hunter2 path=C:\\Users\\private\\terminal64.exe "
+        "server=192.168.10.2 " + "x" * 500
+    )
+    with pytest.raises(CaptureBlocked) as raised:
+        copy_ticks_range_with_retry(
+            copy,
+            lambda: (-4, provider_message),
+            "GBPJPY",
+            start,
+            start + timedelta(days=31),
+            -1,
+            policy=TickCopyRetryPolicy(attempts=3, delay_seconds=0.01),
+            sleep=sleeps.append,
+        )
+
+    message = str(raised.value)
+    assert calls == 3 and sleeps == [0.01, 0.01]
+    assert "symbol='GBPJPY'" in message and "flags=-1" in message and "attempts=3" in message
+    assert "start=2018-01-01T00:00:00Z" in message
+    assert "end=2018-02-01T00:00:00Z" in message and "code=-4" in message
+    assert "3000105144" not in message and "hunter2" not in message
+    assert "C:\\Users" not in message and "192.168.10.2" not in message
+    assert "[redacted]" in message and "[path]" in message and "[ip]" in message
+    assert len(message) < 400
+
+
+def test_tick_copy_rejects_malformed_input_without_call_or_sleep() -> None:
+    called = False
+
+    def copy(*_args):
+        nonlocal called
+        called = True
+        return ()
+
+    with pytest.raises(ValueError, match="flags"):
+        copy_ticks_range_with_retry(
+            copy,
+            lambda: (0, "unused"),
+            "GBPJPY",
+            datetime(2018, 1, 1, tzinfo=UTC),
+            datetime(2018, 2, 1, tzinfo=UTC),
+            0,
+            sleep=lambda _seconds: pytest.fail("malformed input must not sleep"),
+        )
+    assert not called
+
+
+def test_tick_copy_legacy_success_returns_empty_rows_without_retry() -> None:
+    calls = 0
+    empty_rows: tuple[()] = ()
+
+    def copy(*_args):
+        nonlocal calls
+        calls += 1
+        return empty_rows
+
+    actual = copy_ticks_range_with_retry(
+        copy,
+        lambda: pytest.fail("success must not inspect last_error"),
+        "GBPJPY",
+        datetime(2018, 1, 1, tzinfo=UTC),
+        datetime(2018, 2, 1, tzinfo=UTC),
+        -1,
+        sleep=lambda _seconds: pytest.fail("success must not sleep"),
+    )
+    assert actual is empty_rows and calls == 1
 class Owned:
     def __init__(self, *, exit_code: int = 0, gap: bool = False, timeout: bool = False):
         self.exit_code, self.ownership_verified, self.timeout = exit_code, not gap, timeout
