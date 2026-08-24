@@ -1753,10 +1753,18 @@ def _read_owned_market_data(
         if leased_pid is None:
             raise ProcessLaunchError("owned market-data terminal did not become ready")
         mt5 = importlib.import_module("MetaTrader5")
-        if not mt5.initialize(path=executable, portable=True, timeout=int(timeout * 1000)):
+        def initialize() -> object:
+            return mt5.initialize(
+                path=executable, portable=True, timeout=int(timeout * 1000)
+            )
+
+        if not initialize():
             raise ProcessLaunchError("owned market-data API could not initialize")
+        def recover_session() -> object:
+            mt5.shutdown()
+            return initialize()
         try:
-            evidence = reader(mt5)
+            evidence = reader(mt5, recover_session)
         finally:
             mt5.shutdown()
         if not request_main_window_close(leased_pid):
@@ -1794,7 +1802,7 @@ def copy_ticks_range_chunked(
     selection_flags: int, *, chunk_days: int = 31, symbol_select=None,
     last_error=None,
     retry_policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
-    sleep=time.sleep,
+    sleep=time.sleep, recover_session=None,
 ):
     """Read and hash an inclusive MT5 tick range without retaining its union."""
     from rtb.tester.attestation import (
@@ -1825,6 +1833,7 @@ def copy_ticks_range_chunked(
                     selection_value=selection_flags,
                     policy=retry_policy,
                     sleep=sleep,
+                    recover_session=recover_session,
                 )
             except MarketDataAcquisitionError as exc:
                 raise TickAttestationError(str(exc)) from exc
@@ -1869,9 +1878,10 @@ def read_owned_tick_rows(
     """
     return _read_owned_market_data(
         terminal_path,
-        lambda mt5: copy_ticks_range_chunked(
+        lambda mt5, recover_session: copy_ticks_range_chunked(
             mt5.copy_ticks_range, symbol, start_utc, end_utc, selection_flags,
             symbol_select=mt5.symbol_select, last_error=mt5.last_error,
+            recover_session=recover_session,
         ), owner_prefix="tick-rows", timeout=timeout,
     )
 
@@ -1891,7 +1901,7 @@ def read_owned_m1_bars(
     *, timeout: float = 120.0,
 ) -> tuple[dict[str, object], ...]:
     """Read canonicalizable M1 bars through the same Job-owned choke point."""
-    def read(mt5):
+    def read(mt5, recover_session):
         if not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime):
             raise ProcessLaunchError("owned M1 reader requires datetime bounds")
         if start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc:
@@ -1911,6 +1921,7 @@ def read_owned_m1_bars(
                 selection_name="timeframe",
                 selection_value=mt5.TIMEFRAME_M1,
                 policy=MarketDataRetryPolicy(attempts=20),
+                recover_session=recover_session,
             )
         except MarketDataAcquisitionError as exc:
             raise ProcessLaunchError(str(exc)) from exc
@@ -1945,6 +1956,7 @@ def copy_m1_identity_chunked(
     copy_rates_range, last_error, symbol: str, timeframe: int,
     start_utc: datetime, end_utc: datetime, *, attempts: int = 20,
     sleep=time.sleep, symbol_select=lambda _symbol, _selected: True,
+    recover_session=None,
 ) -> M1OhlcDatasetIdentity:
     """Acquire 31-day M1 chunks and stream one strict end-exclusive identity."""
     if (not isinstance(symbol, str) or not symbol or symbol != symbol.strip()
@@ -1978,6 +1990,7 @@ def copy_m1_identity_chunked(
                 selection_value=timeframe,
                 policy=MarketDataRetryPolicy(attempts=attempts),
                 sleep=sleep,
+                recover_session=recover_session,
             )
         except MarketDataAcquisitionError as exc:
             raise ProcessLaunchError(str(exc)) from exc
@@ -2012,10 +2025,11 @@ def read_owned_m1_identity(
     *, timeout: float = 120.0,
 ) -> M1OhlcDatasetIdentity:
     """Read a bounded schema-v1 M1 identity through the owned terminal choke point."""
-    def read(mt5):
+    def read(mt5, recover_session):
         return copy_m1_identity_chunked(
             mt5.copy_rates_range, mt5.last_error, symbol, mt5.TIMEFRAME_M1,
             start_utc, end_utc, symbol_select=mt5.symbol_select,
+            recover_session=recover_session,
         )
 
     return _read_owned_market_data(
