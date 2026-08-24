@@ -625,6 +625,7 @@ def test_drive_normalizes_server_owned_relative_paths_before_launch(
     assert response.status_code == 202, response.text
     launch_db, _job_id, arguments = launch.call_args.args
     assert launch_db.is_absolute()
+    assert "--workspace-root" not in arguments
     for flag in ("--db", "--registry", "--config", "--tick-pin-terminal-dir"):
         assert Path(arguments[arguments.index(flag) + 1]).is_absolute()
 
