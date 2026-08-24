@@ -86,7 +86,7 @@ import pytest
 
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import process
-from rtb.tester.attestation import TickRecord, canonical_tick_stream
+from rtb.tester.attestation import TickAttestationError, TickRecord, canonical_tick_stream
 from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
@@ -179,6 +179,42 @@ def test_chunked_tick_reader_preserves_same_millisecond_duplicates() -> None:
     )
     expected = canonical_tick_stream(tuple(TickRecord(**tick) for tick in ticks))
     assert (evidence.count, evidence.digest) == (expected.count, expected.digest)
+
+
+def test_chunked_tick_reader_adds_bounded_sanitized_chunk_context() -> None:
+    import numpy as np
+
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    time_msc = int(start.timestamp() * 1000)
+    rows = np.array(
+        [(time_msc // 1000, time_msc, 123.456, float("inf"), 0.0, 0, 0.0, 2)],
+        dtype=[
+            ("time", "i8"), ("time_msc", "i8"), ("bid", "f8"), ("ask", "f8"),
+            ("last", "f8"), ("volume", "u8"), ("volume_real", "f8"), ("flags", "u4"),
+        ],
+    )
+    unsafe_symbol = "GBPJPY password=credential C:\\private\\account123456"
+
+    with pytest.raises(TickAttestationError) as captured:
+        process.copy_ticks_range_chunked(
+            lambda *_args: rows, unsafe_symbol, start, end, -1,
+        )
+
+    message = str(captured.value)
+    assert message == (
+        "CopyTicksRange contains invalid tick values "
+        "(row_index=0, field=ask:nonfinite) "
+        "(symbol='[redacted]', start=2020-01-01T00:00:00Z, "
+        "end=2020-01-02T00:00:00Z, flags=-1)"
+    )
+    assert isinstance(captured.value.__cause__, TickAttestationError)
+    assert message.count("symbol=") == 1 and len(message) < 300
+    for secret in ("123.456", "credential", "private", "account123456"):
+        assert secret not in message
+
+    with pytest.raises(TickAttestationError, match=r"symbol='GBPJPY'"):
+        process.copy_ticks_range_chunked(lambda *_args: rows, "GBPJPY", start, end, -1)
 
 
 @pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan")])

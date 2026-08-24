@@ -750,21 +750,20 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
     for offset in range(0, len(rows), 500_000):
         source = rows[offset : offset + 500_000]
         try:
-            if (
-                np.any(source["time_msc"] < 0)
-                or np.any(source["time"] != source["time_msc"] // 1000)
-                or np.any(np.bitwise_and(source["flags"], np.uint32(~0xFE & 0xFFFFFFFF)))
-                or any(
-                    not np.all(np.isfinite(source[name]))
-                    for name in ("bid", "ask", "last", "volume_real")
+            invalid = _first_invalid_numpy_tick(source, block_offset=offset)
+            if invalid is not None:
+                row_index, category = invalid
+                raise TickAttestationError(
+                    "CopyTicksRange contains invalid tick values "
+                    f"(row_index={row_index}, field={category})"
                 )
-            ):
-                raise TickAttestationError("CopyTicksRange contains invalid tick values")
             packed = np.empty(len(source), dtype=packed_dtype)
             packed["kind"] = 1
             for name in required:
                 packed[name] = source[name]
             raw = packed.tobytes()
+        except TickAttestationError:
+            raise
         except (TypeError, ValueError, OverflowError) as exc:
             raise TickAttestationError("CopyTicksRange row is incomplete") from exc
         digest.update(raw)
@@ -816,6 +815,18 @@ class CanonicalNumpyTickAccumulator:
         if not set(required) <= set(rows.dtype.names or ()) or rows.ndim != 1:
             raise TickAttestationError("CopyTicksRange row is incomplete")
         times = rows["time_msc"]
+        for offset in range(0, len(rows), 500_000):
+            source = rows[offset : offset + 500_000]
+            try:
+                invalid = _first_invalid_numpy_tick(source, block_offset=offset)
+            except (TypeError, ValueError, OverflowError) as exc:
+                raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+            if invalid is not None:
+                row_index, category = invalid
+                raise TickAttestationError(
+                    "CopyTicksRange contains invalid tick values "
+                    f"(row_index={row_index}, field={category})"
+                )
         if len(rows) and (
             np.any(times < start_msc)
             or np.any(times > end_msc)
@@ -834,16 +845,6 @@ class CanonicalNumpyTickAccumulator:
         for offset in range(0, len(rows), 500_000):
             source = rows[offset : offset + 500_000]
             try:
-                if (
-                    np.any(source["time_msc"] < 0)
-                    or np.any(source["time"] != source["time_msc"] // 1000)
-                    or np.any(np.bitwise_and(source["flags"], np.uint32(~0xFE & 0xFFFFFFFF)))
-                    or any(
-                        not np.all(np.isfinite(source[name]))
-                        for name in ("bid", "ask", "last", "volume_real")
-                    )
-                ):
-                    raise TickAttestationError("CopyTicksRange contains invalid tick values")
                 packed = np.empty(len(source), dtype=packed_dtype)
                 packed["kind"] = 1
                 for name in required:
@@ -859,6 +860,35 @@ class CanonicalNumpyTickAccumulator:
 
     def evidence(self) -> TickStreamEvidence:
         return TickStreamEvidence(None, self._count, self._digest.hexdigest())
+
+
+def _first_invalid_numpy_tick(
+    source: Any, *, block_offset: int
+) -> tuple[int, str] | None:
+    """Return the first invalid row and category without exposing market values."""
+    import numpy as np
+
+    checks = (
+        ("time_msc:negative", source["time_msc"] < 0),
+        ("time:incoherent", source["time"] != source["time_msc"] // 1000),
+        (
+            "flags:undefined_bits",
+            np.bitwise_and(source["flags"], np.uint32(~0xFE & 0xFFFFFFFF)) != 0,
+        ),
+        *((f"{name}:nonfinite", ~np.isfinite(source[name])) for name in (
+            "bid", "ask", "last", "volume_real",
+        )),
+    )
+    first: tuple[int, int, str] | None = None
+    for priority, (category, mask) in enumerate(checks):
+        indices = np.flatnonzero(mask)
+        if indices.size:
+            candidate = (int(indices[0]), priority, category)
+            if first is None or candidate < first:
+                first = candidate
+    if first is None:
+        return None
+    return block_offset + first[0], first[2]
 
 
 def copy_ticks_server_window_evidence(

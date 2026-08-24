@@ -8,7 +8,9 @@ from datetime import UTC, datetime
 import numpy as np
 import pytest
 
+from rtb.tester import attestation
 from rtb.tester.attestation import (
+    CanonicalNumpyTickAccumulator,
     DependencyObservation,
     IndependentRunObserver,
     MqlDependencyProbe,
@@ -33,6 +35,19 @@ _TICK = TickRecord(
     volume_real=-0.0,
     flags=2,
 )
+
+_NUMPY_TICK_DTYPE = [
+    ("time", "i8"), ("time_msc", "i8"), ("bid", "f8"), ("ask", "f8"),
+    ("last", "f8"), ("volume", "u8"), ("volume_real", "f8"), ("flags", "u4"),
+]
+
+
+def _numpy_tick_rows(count: int = 2) -> np.ndarray:
+    rows = np.zeros(count, dtype=_NUMPY_TICK_DTYPE)
+    rows["time"] = 1
+    rows["time_msc"] = 1000
+    rows["flags"] = 0x82
+    return rows
 
 
 def _tick_at(value: datetime, *, flags: int = 2) -> TickRecord:
@@ -335,6 +350,74 @@ def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
         selection_flags=-1,
     )
     assert evidence == canonical_tick_stream((scoped_tick,))
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "category"),
+    [
+        ("time_msc", -1, "time_msc:negative"),
+        ("time", 2, "time:incoherent"),
+        ("flags", 1, "flags:undefined_bits"),
+        ("bid", float("nan"), "bid:nonfinite"),
+        ("ask", float("inf"), "ask:nonfinite"),
+        ("last", float("-inf"), "last:nonfinite"),
+        ("volume_real", float("nan"), "volume_real:nonfinite"),
+    ],
+)
+def test_numpy_tick_paths_report_first_invalid_row_without_value(
+    field: str, value: object, category: str,
+) -> None:
+    rows = _numpy_tick_rows()
+    rows[field][1] = value
+    expected = rf"row_index=1, field={category}\)"
+
+    with pytest.raises(TickAttestationError, match=expected) as fast_error:
+        attestation._canonical_numpy_tick_stream(rows)
+    accumulator = CanonicalNumpyTickAccumulator()
+    with pytest.raises(TickAttestationError, match=expected) as chunk_error:
+        accumulator.update(rows, start_msc=-1, end_msc=2000)
+
+    for error in (fast_error.value, chunk_error.value):
+        assert "value=" not in str(error)
+        assert "row is incomplete" not in str(error)
+
+
+def test_numpy_tick_diagnostic_prefers_first_source_row_and_includes_block_offset() -> None:
+    rows = _numpy_tick_rows(500_002)
+    rows["ask"][500_001] = float("inf")
+
+    with pytest.raises(
+        TickAttestationError,
+        match=r"row_index=500001, field=ask:nonfinite\)",
+    ):
+        attestation._canonical_numpy_tick_stream(rows)
+    accumulator = CanonicalNumpyTickAccumulator()
+    with pytest.raises(
+        TickAttestationError,
+        match=r"row_index=500001, field=ask:nonfinite\)",
+    ):
+        accumulator.update(rows, start_msc=0, end_msc=2000)
+
+    earlier = _numpy_tick_rows()
+    earlier["bid"][0] = float("nan")
+    earlier["time_msc"][1] = -1
+    with pytest.raises(TickAttestationError, match=r"row_index=0, field=bid:nonfinite\)"):
+        attestation._canonical_numpy_tick_stream(earlier)
+
+
+def test_numpy_tick_paths_preserve_valid_zero_rows_flags_duplicates_and_digest() -> None:
+    rows = _numpy_tick_rows()
+    zero_tick = TickRecord(1, 1000, 0.0, 0.0, 0.0, 0, 0.0, 0x82)
+    expected = canonical_tick_stream((zero_tick, zero_tick))
+
+    fast = attestation._canonical_numpy_tick_stream(rows)
+    accumulator = CanonicalNumpyTickAccumulator()
+    accumulator.update(rows, start_msc=0, end_msc=2000)
+
+    assert (fast.count, fast.digest) == (expected.count, expected.digest)
+    assert (accumulator.evidence().count, accumulator.evidence().digest) == (
+        expected.count, expected.digest,
+    )
 
 
 def test_frames_bind_canonical_identity_count_and_digest() -> None:

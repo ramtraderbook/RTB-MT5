@@ -186,7 +186,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
@@ -1785,7 +1785,10 @@ def copy_ticks_range_chunked(
     selection_flags: int, *, chunk_days: int = 31,
 ):
     """Read and hash an inclusive MT5 tick range without retaining its union."""
-    from rtb.tester.attestation import CanonicalNumpyTickAccumulator
+    from rtb.tester.attestation import (
+        CanonicalNumpyTickAccumulator,
+        TickAttestationError,
+    )
 
     if chunk_days <= 0:
         raise ValueError("chunk_days must be positive")
@@ -1796,15 +1799,32 @@ def copy_ticks_range_chunked(
         rows = copy_ticks_range(symbol, cursor, chunk_end, selection_flags)
         if rows is None:
             return None
-        accumulator.update(
-            rows,
-            start_msc=int(cursor.timestamp() * 1000),
-            end_msc=int(chunk_end.timestamp() * 1000),
-        )
+        try:
+            accumulator.update(
+                rows,
+                start_msc=int(cursor.timestamp() * 1000),
+                end_msc=int(chunk_end.timestamp() * 1000),
+            )
+        except TickAttestationError as exc:
+            start = cursor.astimezone(UTC).isoformat().replace("+00:00", "Z")
+            end = chunk_end.astimezone(UTC).isoformat().replace("+00:00", "Z")
+            safe_symbol = _sanitized_tick_context_symbol(symbol)
+            raise TickAttestationError(
+                f"{exc} (symbol={safe_symbol!r}, start={start}, end={end}, "
+                f"flags={selection_flags})"
+            ) from exc
         if chunk_end == end_utc:
             break
         cursor = chunk_end + timedelta(milliseconds=1)
     return accumulator.evidence()
+
+
+def _sanitized_tick_context_symbol(value: object) -> str:
+    """Keep a bounded canonical symbol or redact the complete diagnostic value."""
+    text = str(value)
+    if re.fullmatch(r"[A-Za-z0-9._#&+-]{1,64}", text) and not re.search(r"\d{6,}", text):
+        return text
+    return "[redacted]"
 
 
 def read_owned_tick_rows(
