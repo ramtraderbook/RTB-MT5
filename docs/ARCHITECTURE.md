@@ -225,6 +225,11 @@ to authenticate. The append-only recovery is `ABANDONED`: exact process-death
 and no-report proof is signed, and the recovery plus its next-ordinal replacement
 dispatch are committed atomically. The original dispatch, claim, and search-cost
 charge remain immutable.
+Maintainers invoke that transaction only while the API is offline with
+`python -m rtb.orchestrator.staged_recovery --db <db> --candidate-id <public-id>
+--dispatch-id <dispatch-id> --failed-job-id <job-id> --authorize-abandon --json`.
+The command refuses unless the failed drive, dead owned process tree, absent
+report/outcome, zero target OOS authority, and exact dispatch scope all agree.
 Missing, malformed, or substituted evidence remains a fail-closed refusal or
 `INCONCLUSIVE` projection with no invented proof. Historical campaigns created
 before migration 033 retain only the explicitly implemented legacy
