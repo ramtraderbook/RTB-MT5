@@ -97,12 +97,12 @@ def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1) -> dict[s
         "campaign_id": campaign_id,
         "spec": {"symbol": "EURUSD", "timeframe": "H1"},
         "limits": _LIMITS,
-        "train_start_utc": "2020-01-01",
-        "train_end_utc": "2021-01-01",
-        "validation_start_utc": "2021-01-01",
-        "validation_end_utc": "2021-06-01",
-        "oos_start_utc": "2021-06-01",
-        "oos_end_utc": "2022-01-01",
+        "train_start_utc": "2020-01-01T00:00:00Z",
+        "train_end_utc": "2021-01-01T00:00:00Z",
+        "validation_start_utc": "2021-01-01T00:00:00Z",
+        "validation_end_utc": "2021-06-01T00:00:00Z",
+        "oos_start_utc": "2021-06-01T00:00:00Z",
+        "oos_end_utc": "2022-01-01T00:00:00Z",
         "robustness_config": {
             key: _PROFILE[key]
             for key in (

@@ -26,6 +26,37 @@ def test_m1_capacity_accepts_supported_encoding_and_estimates_campaign_window(
     assert evidence is not None
     assert evidence.declared_capacity == 5_000_000
     assert evidence.required_capacity == 2_630_880
+    timestamp_evidence = validate_m1_capacity(
+        profile_bound=True, candidate_state="BACKTESTED", terminal_path=terminal,
+        train_start_utc="2020-01-01T00:00:00Z",
+        oos_start_utc="2025-01-01T00:00:00Z",
+    )
+    assert timestamp_evidence == evidence
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        ("2020-01-01T00:01:00Z", "2025-01-01T00:00:00Z"),
+        ("2020-01-01T00:00:00+00:00", "2025-01-01T00:00:00Z"),
+        ("2020-01-01T00:00:00", "2025-01-01T00:00:00Z"),
+        ("2020-01-01", "2025-01-01T00:00:00z"),
+        ("2025-01-01", "2020-01-01"),
+        ("2020-01-01T00:00:00Z", "malformed"),
+    ],
+)
+def test_m1_capacity_rejects_noncanonical_or_reversed_bounds(
+    tmp_path: Path, start: str, end: str,
+) -> None:
+    config = tmp_path / "Config"
+    config.mkdir()
+    (config / "common.ini").write_text("[Charts]\nMaxBars=5000000\n")
+    with pytest.raises(M1CapacityError, match="bounds are invalid"):
+        validate_m1_capacity(
+            profile_bound=True, candidate_state="BACKTESTED",
+            terminal_path=tmp_path / "terminal64.exe",
+            train_start_utc=start, oos_start_utc=end,
+        )
 
 
 @pytest.mark.parametrize(

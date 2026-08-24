@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import configparser
 import math
+import re
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -11,6 +12,8 @@ from pathlib import Path
 _PRE_SCREENING_STATES = frozenset(
     {"IDEA", "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"}
 )
+_UTC_DATE = re.compile(r"(?P<day>\d{4}-\d{2}-\d{2})")
+_UTC_MIDNIGHT = re.compile(r"(?P<day>\d{4}-\d{2}-\d{2})T00:00:00Z")
 
 
 class M1CapacityError(ValueError):
@@ -29,12 +32,24 @@ class M1CapacityEvidence:
         }
 
 
-def _required_capacity(train_start_utc: str, oos_start_utc: str) -> int:
+def _utc_day(value: object) -> date:
+    if not isinstance(value, str):
+        raise M1CapacityError("campaign M1 capacity bounds are invalid")
+    match = _UTC_DATE.fullmatch(value) or _UTC_MIDNIGHT.fullmatch(value)
+    if match is None:
+        raise M1CapacityError("campaign M1 capacity bounds are invalid")
     try:
-        start = date.fromisoformat(train_start_utc)
-        end = date.fromisoformat(oos_start_utc)
-    except (TypeError, ValueError) as exc:
+        result = date.fromisoformat(match.group("day"))
+    except ValueError as exc:
         raise M1CapacityError("campaign M1 capacity bounds are invalid") from exc
+    if result.isoformat() != match.group("day"):
+        raise M1CapacityError("campaign M1 capacity bounds are invalid")
+    return result
+
+
+def _required_capacity(train_start_utc: str, oos_start_utc: str) -> int:
+    start = _utc_day(train_start_utc)
+    end = _utc_day(oos_start_utc)
     seconds = (end - start).total_seconds()
     if seconds <= 0:
         raise M1CapacityError("campaign M1 capacity bounds are invalid")
