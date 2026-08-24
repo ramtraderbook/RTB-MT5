@@ -2670,18 +2670,15 @@ def _step_sensitivity_passed(
     """Drive `SENSITIVITY_PASSED -> MONTE_CARLO_PASSED`.
 
     `artifacts` and `deps` are used ONLY to emit the operator report --
-    this step dispatches no backtest of its own, it resamples the deals
-    the locked out-of-sample look already produced.
+    this step dispatches no backtest and resamples the frozen sensitivity
+    baseline without reading final-OOS results.
     """
-    oos = OOSResultRepository(conn).get(campaign.id)
-    if oos is None or oos.candidate_id != candidate.id or oos.backtest_id is None:
+    baseline_id = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+    if baseline_id is None:
         raise InputBindingError(
-            f"candidate {candidate.candidate_id!r} has no same-candidate "
-            "oos_results row with a non-null backtest_id -- refusing to "
-            "fabricate Monte Carlo input for a candidate the locked OOS "
-            "look was never bound to"
+            f"candidate {candidate.candidate_id!r} has no frozen sensitivity baseline"
         )
-    deals = DealRepository(conn).list_for_backtest(oos.backtest_id)
+    deals = DealRepository(conn).list_for_backtest(baseline_id)
     mc_config = configs.monte_carlo
     if mc_config.seed is None:
         mc_config = dataclasses.replace(
@@ -2689,8 +2686,8 @@ def _step_sensitivity_passed(
         )
     series = extract_pnl_series(deals, mc_config)
     result, visualization = run_monte_carlo_with_visualization(series, mc_config)
-    oos_backtest = BacktestRepository(conn).get(oos.backtest_id)
-    real_max_drawdown = oos_backtest.max_drawdown
+    baseline = BacktestRepository(conn).get(baseline_id)
+    real_max_drawdown = baseline.max_drawdown
     # BEFORE the gate, like every other stage's emission, so a gate that
     # raises still leaves the operator the measurement behind it.
     _emit_robustness_page(
@@ -2702,7 +2699,7 @@ def _step_sensitivity_passed(
         artifacts=artifacts,
         stage="monte-carlo",
         real_max_drawdown=real_max_drawdown,
-        real_net_profit=oos_backtest.total_net_profit,
+        real_net_profit=baseline.total_net_profit,
     )
     evaluate_monte_carlo_gate(
         conn,
@@ -2715,7 +2712,7 @@ def _step_sensitivity_passed(
         config=mc_config,
         usage=usage,
         now_utc=now_fn(),
-        backtest_id=oos.backtest_id,
+        backtest_id=baseline_id,
     )
 
 

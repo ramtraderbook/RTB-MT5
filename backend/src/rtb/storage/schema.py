@@ -3605,6 +3605,32 @@ CREATE TRIGGER final_oos_owner_claims_dispatch BEFORE INSERT ON final_oos_owners
 END;
 """
 
+_MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS = """
+-- Admit independently frozen robustness evidence before the final OOS look.
+-- Existing write-once, ownership, and UPDATE-side evidence guards are unchanged.
+DROP TRIGGER walk_forward_results_insert_requires_oos_passed_candidate;
+CREATE TRIGGER walk_forward_results_insert_requires_optimized_or_oos_passed_candidate
+BEFORE INSERT ON walk_forward_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates WHERE id=NEW.candidate_id
+    AND state IN ('OPTIMIZED','OUT_OF_SAMPLE_PASSED')
+)
+BEGIN SELECT RAISE(ABORT,
+    'walk_forward_results insert requires candidate in OPTIMIZED or OUT_OF_SAMPLE_PASSED state');
+END;
+
+DROP TRIGGER monte_carlo_results_insert_requires_sensitivity_passed_candidate;
+CREATE TRIGGER monte_carlo_results_insert_requires_optimized_or_sensitivity_passed_candidate
+BEFORE INSERT ON monte_carlo_results
+WHEN NOT EXISTS (
+    SELECT 1 FROM candidates WHERE id=NEW.candidate_id
+    AND state IN ('OPTIMIZED','SENSITIVITY_PASSED')
+)
+BEGIN SELECT RAISE(ABORT,
+    'monte_carlo_results insert requires candidate in OPTIMIZED or SENSITIVITY_PASSED state');
+END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3652,6 +3678,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (44, _MIGRATION_044_CAMPAIGN_TRUE_WALK_FORWARD_CONFIG),
     (45, _MIGRATION_045_SENSITIVITY_PRE_OOS_PERSISTENCE),
     (46, _MIGRATION_046_OOS_DISPATCH_OWNERS),
+    (47, _MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS),
 )
 
 
