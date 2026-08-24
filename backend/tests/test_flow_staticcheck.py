@@ -1364,6 +1364,29 @@ class TestIndicatorCreateIsInTheHandleAllowlist:
         codes = {finding.code for finding in report.findings}
         assert StaticCheckCode.HANDLE_NOT_RELEASED in codes
 
+    def test_indicator_handle_without_dependency_declaration_fails(self) -> None:
+        source = _read_fixture("good.mq5")
+
+        report = run_static_checks(
+            source, _ONE_PARAM_DESIGN, require_dependency_declarations=True
+        )
+
+        codes = {finding.code for finding in report.findings}
+        assert StaticCheckCode.DEPENDENCY_DECLARATION_MISSING in codes
+        assert report.passed is False
+
+    def test_malformed_dependency_declaration_fails_without_indicator_use(self) -> None:
+        source = "// RTB_DEPENDENCY malformed\n" + _read_fixture(
+            "price_series_only.mq5"
+        )
+
+        report = run_static_checks(
+            source, _ONE_PARAM_DESIGN, require_dependency_declarations=True
+        )
+
+        assert report.findings[0].code == StaticCheckCode.DEPENDENCY_DECLARATION_MISSING
+        assert report.passed is False
+
 
 class TestTelemetryForgeryIsBanned:
     """Fix-contract G2.1: nothing stopped a generated EA from spelling

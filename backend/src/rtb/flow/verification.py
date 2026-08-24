@@ -801,7 +801,7 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
     returns the `StaticCheckReport` as data -- never raises for "the
     source failed", only for a missing design row/authored source, an
     unsafe symlinked source, or a kernel-integrity violation."""
-    _record, design = _load_design(workspace.conn, design_id)
+    record, design = _load_design(workspace.conn, design_id)
     mq5_path, _ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
@@ -819,7 +819,15 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
     source = mq5_path.read_text(encoding="utf-8")
-    report = run_static_checks(source, design)
+    professional = (
+        ExecutionProfileRepository(workspace.conn)
+        .project_for_campaign(record.campaign_id)
+        .profile_id
+        is not None
+    )
+    report = run_static_checks(
+        source, design, require_dependency_declarations=professional
+    )
     return {
         "status": "ok",
         "passed": report.passed,
@@ -1146,7 +1154,11 @@ def freeze_and_mint(
             "that are not the ones this receipt and binary attest to"
         )
     source = authority_authored_source or source_bytes.decode("utf-8")
-    static_report = run_static_checks(source, design)
+    static_report = run_static_checks(
+        source,
+        design,
+        require_dependency_declarations=authority_authored_source is not None,
+    )
     if not static_report.passed:
         return {
             "status": "rejected",

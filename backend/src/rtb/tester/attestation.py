@@ -585,7 +585,7 @@ def parse_mql_dependency_plan(
         line for line in source.splitlines() if line.startswith("// RTB_DEPENDENCY")
     )
     matches = tuple(_DEPENDENCY_DECLARATION.finditer(source))
-    if not matches or len(matches) != len(declaration_lines):
+    if len(matches) != len(declaration_lines):
         raise TickAttestationError(
             "professional source requires only canonical RTB_DEPENDENCY declarations"
         )
