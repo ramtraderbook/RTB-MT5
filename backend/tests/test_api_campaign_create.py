@@ -34,6 +34,7 @@ from rtb.api.models import (
     SensitivityConfigRequest,
     WalkForwardConfigRequest,
 )
+from rtb.api.models import TesterExecutionProfileRequest as ExecutionProfileRequest
 from rtb.campaign.robustness_config_store import (
     canonical_config_json,
     canonical_monte_carlo_json,
@@ -149,6 +150,27 @@ _BODY = {
     "robustness_config": _ROBUSTNESS_CONFIG,
     "execution_profile_id": 1,
 }
+
+
+def test_execution_profile_wire_accepts_typed_clock_and_preserves_legacy_shape() -> None:
+    legacy = ExecutionProfileRequest(**_EXECUTION_PROFILE)
+    assert "broker_clock" not in json.loads(legacy.to_storage_input().profile_json)
+    typed = ExecutionProfileRequest(
+        **{
+            **_EXECUTION_PROFILE,
+            "timezone": None,
+            "broker_clock": {
+                "kind": "dst_schedule",
+                "standard_utc_offset_minutes": 120,
+                "daylight_utc_offset_minutes": 180,
+                "daylight_schedule_timezone": "America/New_York",
+            },
+        }
+    )
+    payload = json.loads(typed.to_storage_input().profile_json)
+    assert "timezone" not in payload
+    assert payload["broker_clock"]["standard_utc_offset_minutes"] == 120
+
 
 # Read back OFF the body rather than re-typed at each assertion. The
 # id was spelled out in seven places, so the creation-gate change

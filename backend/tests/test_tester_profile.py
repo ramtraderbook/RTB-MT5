@@ -7,6 +7,7 @@ import sqlite3
 
 import pytest
 
+from rtb.broker_clock import BrokerClock
 from rtb.storage import db, schema
 from rtb.storage.campaigns import (
     CampaignExecutionProfileInput,
@@ -70,7 +71,7 @@ def _v2_payload(profile: ExecutionProfile) -> dict[str, dict[str, object]]:
     values = json.loads(profile.canonical_json())
     declared = {
         "model", "deposit", "tester_agent", "commission_per_lot", "slippage_points",
-        "sessions", "timezone", "dataset_snapshot_json", "dataset_sha256",
+        "sessions", "timezone", "broker_clock", "dataset_snapshot_json", "dataset_sha256",
     }
     return {
         field: {
@@ -129,6 +130,7 @@ def test_profile_has_stable_canonical_hash_and_is_frozen() -> None:
     assert profile.canonical_sha256() == hashlib.sha256(
         profile.canonical_json().encode()
     ).hexdigest()
+    assert "broker_clock" not in json.loads(profile.canonical_json())
     assert profile.canonical_json() != reordered
     assert ExecutionProfile.from_json(reordered) == profile
     assert ExecutionProfile.from_json(reordered).canonical_sha256() == (
@@ -136,6 +138,29 @@ def test_profile_has_stable_canonical_hash_and_is_frozen() -> None:
     )
     with pytest.raises(dataclasses.FrozenInstanceError):
         profile.model = 1  # type: ignore[misc]
+
+
+def test_schema_two_profile_binds_typed_clock_without_changing_legacy_shape() -> None:
+    profile = dataclasses.replace(
+        _profile(),
+        timezone=None,
+        broker_clock=BrokerClock(
+            "dst_schedule",
+            standard_utc_offset_minutes=120,
+            daylight_utc_offset_minutes=180,
+            daylight_schedule_timezone="America/New_York",
+        ),
+    )
+    payload = json.loads(profile.canonical_json())
+    assert "timezone" not in payload
+    assert payload["broker_clock"]["daylight_schedule_timezone"] == "America/New_York"
+    assert ExecutionProfile.from_json(profile.canonical_json()) == profile
+    conn = db.connect(":memory:")
+    saved = ExecutionProfileRepository(conn).put_once(
+        profile=_v2_binding(_v2_payload(profile)),
+        recorded_at_utc="2026-08-15T00:00:00Z",
+    )
+    assert saved.model == 4
 
 
 def test_profile_rejects_dataset_hash_drift() -> None:

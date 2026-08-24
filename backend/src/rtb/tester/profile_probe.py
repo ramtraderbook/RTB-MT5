@@ -12,6 +12,7 @@ import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 
+from rtb.broker_clock import BrokerClock
 from rtb.owned_process import OwnedProcessLauncher
 from rtb.process_inventory import ProcessInfo, list_terminal_processes, same_executable
 from rtb.registry import Mode, TerminalConfig
@@ -24,9 +25,11 @@ from rtb.tester.process import (
 )
 from rtb.tester.profile import TesterExecutionProfile
 
-_DECLARED = frozenset(("symbol base_symbol model deposit tester_agent commission_per_lot "
-                       "slippage_points "
-                       "sessions timezone dataset_snapshot_json dataset_sha256").split())
+_DECLARED_COMMON = frozenset(("symbol base_symbol model deposit tester_agent commission_per_lot "
+                              "slippage_points sessions dataset_snapshot_json "
+                              "dataset_sha256").split())
+_DECLARED = _DECLARED_COMMON | {"timezone"}
+_DECLARED_V2 = _DECLARED_COMMON | {"broker_clock"}
 _OBSERVED = frozenset(("currency leverage terminal_build broker data_server account_mode symbol "
                        "symbol_suffix symbol_digits point contract_size volume_min volume_max "
                        "volume_step stops_level_points freeze_level_points spread_points swap_long "
@@ -125,9 +128,13 @@ def capture_profile(
         raise CaptureBlocked("observed_corrections must contain only observed profile fields")
     if corrections and (supersedes is None or not reason or not actor):
         raise CaptureBlocked("observed corrections require supersedes, reason, and actor")
-    missing = sorted(_DECLARED - declarations.keys())
+    declared_fields = _DECLARED_V2 if "broker_clock" in declarations else _DECLARED
+    missing = sorted(declared_fields - declarations.keys())
     if missing:
         raise CaptureBlocked(f"missing required declarations: {', '.join(missing)}")
+    incompatible = {"timezone"} if "broker_clock" in declarations else {"broker_clock"}
+    if declarations.keys() & incompatible:
+        raise CaptureBlocked("declare exactly one of timezone or broker_clock")
     require_profile_capture_available(
         conn, terminal, launcher=launcher, inventory=inventory, timeout=timeout
     )
@@ -311,6 +318,9 @@ def capture_profile(
         values.update(observed, schema_version=1, terminal_id=terminal.id)
         values.update(corrections)
         values["sessions"] = tuple(values["sessions"])
+        if "broker_clock" in values:
+            values["broker_clock"] = BrokerClock.from_mapping(values["broker_clock"])
+            values["timezone"] = None
         profile = TesterExecutionProfile(**values)
         canonical_values = json.loads(profile.canonical_json())
         provenance = {
@@ -320,7 +330,8 @@ def capture_profile(
                 and field in {"dataset_snapshot_json", "dataset_sha256"}
                 else ("declared", actor,
                       "operator-corrected" if field in corrections else "verified")
-                if field in (_DECLARED - {"symbol", "base_symbol"}) or field in corrections
+                if field in ((_DECLARED | _DECLARED_V2) - {"symbol", "base_symbol"})
+                or field in corrections
                 else ("observed", terminal.id, "verified")
             )
             for field in canonical_values
