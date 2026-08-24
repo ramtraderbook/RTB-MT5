@@ -219,6 +219,12 @@ DPAPI-protected authority automatically; `RTB_PROFESSIONAL_EVIDENCE_KEY` is an
 optional externally managed signer. A new profile-bound campaign can therefore
 reach `APPROVED_FOR_DEMO` through the normal production path when every gate
 passes.
+For a claimed staged dispatch with no authenticated outcome, receipt, or matching
+professional attempt, `SEALED` recovery is impossible because there is nothing
+to authenticate. The append-only recovery is `ABANDONED`: exact process-death
+and no-report proof is signed, and the recovery plus its next-ordinal replacement
+dispatch are committed atomically. The original dispatch, claim, and search-cost
+charge remain immutable.
 Missing, malformed, or substituted evidence remains a fail-closed refusal or
 `INCONCLUSIVE` projection with no invented proof. Historical campaigns created
 before migration 033 retain only the explicitly implemented legacy

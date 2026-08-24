@@ -209,7 +209,14 @@ def test_staged_resume_is_zero_spawn_and_model1_never_selects_winner() -> None:
     assert _run(conn, []).canonical_json() == result.canonical_json()
 
 
-def test_claimed_uncommitted_refuses_arbitrary_abandonment_and_redispatch() -> None:
+def _abandonment_proof(dispatch_id: str) -> str:
+    return json.dumps(
+        {"dispatch_id": dispatch_id, "no_report": True, "process_tree_dead": True},
+        sort_keys=True, separators=(",", ":"),
+    )
+
+
+def test_claimed_uncommitted_abandonment_mints_and_resumes_replacement() -> None:
     conn, calls = _db(), []
     with pytest.raises(RuntimeError, match="injected crash"):
         _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 1))
@@ -219,11 +226,168 @@ def test_claimed_uncommitted_refuses_arbitrary_abandonment_and_redispatch() -> N
                      ("SCREENING_MODEL1_M1_OHLC", 1, 1)]
     repo = StagedOptimizationRepository(conn)
     stuck = repo.list_dispatches(1)[1]
-    with pytest.raises(ValueError, match="authenticated sealed recovery"):
+    with pytest.raises(ValueError, match="bare staged abandonment"):
         repo.abandon(stuck.dispatch_id, '{"process_tree_dead":true}', "now")
-    with pytest.raises(StagedOptimizationBlocked, match="claimed-uncommitted"):
-        _run(conn, calls)
-    assert len(repo.list_dispatches(1)) == 2
+    replacement = repo.abandon_and_replace(
+        stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id), "later",
+    )
+    assert replacement.attempt_ordinal == 2
+    assert replacement.dispatch_id != stuck.dispatch_id
+    assert repo.replacement_for(stuck.dispatch_id) == replacement.dispatch_id
+    assert repo.abandon_and_replace(
+        stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id), "much-later",
+    ) == replacement
+    assert conn.execute(
+        "SELECT COUNT(*) FROM staged_attempt_recoveries WHERE dispatch_id=?",
+        (stuck.dispatch_id,),
+    ).fetchone()[0] == 1
+    result = _run(conn, calls)
+    assert result.winner_ordinal == 2
+    assert ("SCREENING_MODEL1_M1_OHLC", 1, 2) in calls
+    assert conn.execute(
+        "SELECT COUNT(*) FROM staged_attempt_claims WHERE dispatch_id=?",
+        (stuck.dispatch_id,),
+    ).fetchone()[0] == 1
+    assert sum(row.search_cost_charge for row in repo.list_dispatches(1)) == 6
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize(
+    "proof",
+    [
+        "{}",
+        '{"dispatch_id":"wrong","no_report":true,"process_tree_dead":true}',
+        '{"dispatch_id":"PLACEHOLDER","no_report":1,"process_tree_dead":true}',
+        '{"dispatch_id":"PLACEHOLDER","no_report":true,"process_tree_dead":false}',
+        '{"dispatch_id":"PLACEHOLDER","extra":true,"no_report":true,'
+        '"process_tree_dead":true}',
+    ],
+)
+def test_staged_abandonment_requires_exact_canonical_proof(proof: str) -> None:
+    conn, calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    stuck = StagedOptimizationRepository(conn).list_dispatches(1)[0]
+    proof = proof.replace("PLACEHOLDER", stuck.dispatch_id)
+    with pytest.raises(ValueError, match="death and no-report proof"):
+        StagedOptimizationRepository(conn).abandon_and_replace(stuck.dispatch_id, proof, "now")
+
+
+def test_staged_abandonment_rolls_back_replacement_when_recovery_insert_fails() -> None:
+    conn, calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    conn.execute(
+        "CREATE TRIGGER reject_abandonment BEFORE INSERT ON staged_attempt_recoveries "
+        "BEGIN SELECT RAISE(ABORT,'injected recovery failure'); END"
+    )
+    with pytest.raises(sqlite3.IntegrityError, match="injected recovery failure"):
+        repo.abandon_and_replace(
+            stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id), "now",
+        )
+    assert repo.list_dispatches(1) == (stuck,)
+    assert repo.replacement_for(stuck.dispatch_id) is None
+
+
+def test_staged_abandonment_refuses_existing_outcome_or_later_attempt() -> None:
+    conn, calls = _db(), []
+    _run(conn, calls)
+    repo = StagedOptimizationRepository(conn)
+    completed = repo.list_dispatches(1)[0]
+    with pytest.raises(ValueError, match="already recovered"):
+        repo.abandon_and_replace(
+            completed.dispatch_id, _abandonment_proof(completed.dispatch_id), "now",
+        )
+
+    outcome_conn, outcome_calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(outcome_conn, outcome_calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    outcome_repo = StagedOptimizationRepository(outcome_conn)
+    with_outcome = outcome_repo.list_dispatches(1)[0]
+    outcome_repo.commit_outcome(
+        with_outcome.dispatch_id, "INCONCLUSIVE", '{"reason":"no-result"}', "later",
+    )
+    with pytest.raises(ValueError, match="claimed-uncommitted"):
+        outcome_repo.abandon_and_replace(
+            with_outcome.dispatch_id, _abandonment_proof(with_outcome.dispatch_id), "now",
+        )
+
+    latest_conn, latest_calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(latest_conn, latest_calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    latest_repo = StagedOptimizationRepository(latest_conn)
+    first = latest_repo.list_dispatches(1)[0]
+    identity = json.loads(first.identity_json)
+    identity["attempt_ordinal"] = 2
+    later = latest_repo.dispatch(
+        1, first.plan_sha256, first.stage, first.point_ordinal, 2,
+        json.dumps(identity, sort_keys=True, separators=(",", ":")), "later",
+    )
+    latest_repo.claim(later.dispatch_id, "f" * 64, '{"owner":"later"}', "later")
+    with pytest.raises(ValueError, match="latest attempt"):
+        latest_repo.abandon_and_replace(
+            first.dispatch_id, _abandonment_proof(first.dispatch_id), "now",
+        )
+
+
+def test_staged_abandonment_recovery_authentication_fails_closed() -> None:
+    conn, calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    repo.abandon_and_replace(stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id), "now")
+    conn.execute("DROP TRIGGER staged_recoveries_no_update")
+    conn.execute(
+        "UPDATE staged_attempt_recoveries SET payload_json='{}' WHERE dispatch_id=?",
+        (stuck.dispatch_id,),
+    )
+    with pytest.raises(ValueError, match="not authentic|malformed"):
+        repo.replacement_for(stuck.dispatch_id)
+
+
+def test_staged_abandonment_refuses_unclaimed_or_professionally_started_attempt() -> None:
+    conn, calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    first = repo.list_dispatches(1)[0]
+    identity = json.loads(first.identity_json)
+    identity["attempt_ordinal"] = 2
+    unclaimed = repo.dispatch(
+        1, first.plan_sha256, first.stage, first.point_ordinal, 2,
+        json.dumps(identity, sort_keys=True, separators=(",", ":")), "later",
+    )
+    with pytest.raises(ValueError, match="claimed-uncommitted"):
+        repo.abandon_and_replace(
+            unclaimed.dispatch_id, _abandonment_proof(unclaimed.dispatch_id), "now",
+        )
+
+    professional_conn, professional_calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(professional_conn, professional_calls, crash=("DECISIVE_MODEL4", 0))
+    professional_repo = StagedOptimizationRepository(professional_conn)
+    decisive = next(
+        row for row in professional_repo.list_dispatches(1)
+        if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == 0
+    )
+    reservation = dataclasses.replace(
+        _receipt().reservation_identity,
+        candidate_id="cand-1", campaign_id="c-1",
+        requested_parameters_json='{"p":0}',
+        requested_window_from_utc="2025-01-01T00:00:00Z",
+        requested_window_to_utc="2025-02-01T00:00:00Z",
+    )
+    ProfessionalAttemptRepository(professional_conn).reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=reservation, dispatched_at_utc="now",
+    )
+    with pytest.raises(ValueError, match="existing professional attempt"):
+        professional_repo.abandon_and_replace(
+            decisive.dispatch_id, _abandonment_proof(decisive.dispatch_id), "now",
+        )
 
 
 def test_claimed_decisive_without_exact_committed_attempt_refuses_redispatch() -> None:

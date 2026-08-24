@@ -1432,6 +1432,21 @@ class StagedOptimizationRepository:
         self, candidate_id: int, plan_sha256: str, stage: str, point_ordinal: int,
         attempt_ordinal: int, identity_json: str, dispatched_at_utc: str,
     ) -> StagedDispatchRecord:
+        record = self._dispatch_record(
+            candidate_id, plan_sha256, stage, point_ordinal, attempt_ordinal,
+            identity_json, dispatched_at_utc,
+        )
+        with transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO staged_attempt_dispatches VALUES (?,?,?,?,?,?,?,?,?,?)",
+                dataclasses.astuple(record),
+            )
+        return self._validated_dispatch(record)
+
+    def _dispatch_record(
+        self, candidate_id: int, plan_sha256: str, stage: str, point_ordinal: int,
+        attempt_ordinal: int, identity_json: str, dispatched_at_utc: str,
+    ) -> StagedDispatchRecord:
         if stage not in self._STAGES or point_ordinal < 0 or attempt_ordinal < 1:
             raise ValueError("invalid staged dispatch coordinates")
         identity_json = self._dispatch_identity(
@@ -1451,11 +1466,6 @@ class StagedOptimizationRepository:
             dispatch_id, candidate_id, plan_sha256, stage, point_ordinal,
             attempt_ordinal, identity_json, identity_sha256, 1, dispatched_at_utc,
         )
-        with transaction(self._conn):
-            self._conn.execute(
-                "INSERT INTO staged_attempt_dispatches VALUES (?,?,?,?,?,?,?,?,?,?)",
-                dataclasses.astuple(record),
-            )
         return self._validated_dispatch(record)
 
     def list_dispatches(self, candidate_id: int) -> tuple[StagedDispatchRecord, ...]:
@@ -1802,22 +1812,172 @@ class StagedOptimizationRepository:
             raise ValueError("staged ranking objective differs from authenticated metrics")
         return payload
 
+    @staticmethod
+    def _abandonment_proof(dispatch_id: str, proof_json: str) -> dict[str, object]:
+        try:
+            proof = json.loads(proof_json)
+            canonical = json.dumps(proof, sort_keys=True, separators=(",", ":"))
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("staged abandonment proof is malformed") from exc
+        if (
+            canonical != proof_json
+            or not isinstance(proof, dict)
+            or set(proof) != {"dispatch_id", "no_report", "process_tree_dead"}
+            or proof.get("dispatch_id") != dispatch_id
+            or proof.get("no_report") is not True
+            or proof.get("process_tree_dead") is not True
+        ):
+            raise ValueError("staged abandonment requires exact death and no-report proof")
+        return proof
+
+    def _abandonment_material(
+        self, original: StagedDispatchRecord, replacement: StagedDispatchRecord,
+        proof: dict[str, object],
+    ) -> dict[str, object]:
+        claim = self._conn.execute(
+            "SELECT claim_token,owner_json FROM staged_attempt_claims WHERE dispatch_id=?",
+            (original.dispatch_id,),
+        ).fetchone()
+        if claim is None:
+            raise ValueError("staged abandonment requires a durable claim")
+        return {
+            "claim_token": claim[0], "dispatch_id": original.dispatch_id,
+            "dispatch_identity_json": original.identity_json, "owner_json": claim[1],
+            "proof": proof, "replacement_dispatch_id": replacement.dispatch_id,
+            "replacement_identity_json": replacement.identity_json,
+        }
+
+    def abandon_and_replace(
+        self, dispatch_id: str, proof_json: str, recorded_at_utc: str,
+    ) -> StagedDispatchRecord:
+        """Sign a proven no-effect abandonment and atomically mint its successor.
+
+        SEALED is intentionally unavailable here: without an authenticated
+        outcome and receipt there is no external response that can be sealed.
+        """
+        if self._conn.in_transaction:
+            raise RuntimeError("durable staged recovery requires no active transaction")
+        if self._authority is None:
+            raise ValueError("staged recovery authority is unavailable")
+        proof = self._abandonment_proof(dispatch_id, proof_json)
+        original = self.get_dispatch(dispatch_id)
+        if original is None:
+            raise ValueError("staged dispatch is absent")
+        existing = self.replacement_for(dispatch_id)
+        if existing is not None:
+            row = self._conn.execute(
+                "SELECT payload_json FROM staged_attempt_recoveries "
+                "WHERE dispatch_id=? AND kind='ABANDONED'", (dispatch_id,),
+            ).fetchone()
+            if row is None or json.loads(row[0]).get("proof") != proof:
+                raise ValueError("staged dispatch was already recovered with different proof")
+            replacement = self.get_dispatch(existing)
+            assert replacement is not None
+            return replacement
+
+        with transaction(self._conn):
+            original = self.get_dispatch(dispatch_id)
+            assert original is not None
+            recovery = self._conn.execute(
+                "SELECT 1 FROM staged_attempt_recoveries WHERE dispatch_id=?",
+                (dispatch_id,),
+            ).fetchone()
+            if recovery is not None:
+                raise ValueError("staged dispatch was already recovered")
+            latest = self._conn.execute(
+                "SELECT dispatch_id FROM staged_attempt_dispatches "
+                "WHERE candidate_id=? AND stage=? AND point_ordinal=? "
+                "ORDER BY attempt_ordinal DESC LIMIT 1",
+                (original.candidate_id, original.stage, original.point_ordinal),
+            ).fetchone()
+            if latest != (dispatch_id,):
+                raise ValueError("staged abandonment requires the latest attempt")
+            if not self.claimed_uncommitted(dispatch_id):
+                raise ValueError("staged abandonment requires a claimed-uncommitted dispatch")
+            if self.sealed_outcome(dispatch_id) is not None:
+                raise ValueError("authenticated staged outcome must be sealed, not abandoned")
+            identity = json.loads(original.identity_json)
+            professional_stage = identity.get("professional_stage")
+            professional_ordinal = identity.get("professional_ordinal")
+            if (professional_stage is None) != (professional_ordinal is None):
+                raise ValueError("staged professional attempt binding is malformed")
+            if professional_stage is not None and self._conn.execute(
+                "SELECT 1 FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage=? AND ordinal=?",
+                (original.candidate_id, professional_stage, professional_ordinal),
+            ).fetchone() is not None:
+                raise ValueError("staged abandonment refuses an existing professional attempt")
+
+            next_ordinal = original.attempt_ordinal + 1
+            identity["attempt_ordinal"] = next_ordinal
+            replacement = self._dispatch_record(
+                original.candidate_id, original.plan_sha256, original.stage,
+                original.point_ordinal, next_ordinal,
+                json.dumps(identity, sort_keys=True, separators=(",", ":"), allow_nan=False),
+                recorded_at_utc,
+            )
+            material = self._abandonment_material(original, replacement, proof)
+            payload_json = json.dumps(
+                {**material, "authority_sha256": self._authority.sign(_json_bytes(material))},
+                sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            self._conn.execute(
+                "INSERT INTO staged_attempt_dispatches VALUES (?,?,?,?,?,?,?,?,?,?)",
+                dataclasses.astuple(replacement),
+            )
+            self._conn.execute(
+                "INSERT INTO staged_attempt_recoveries VALUES (?,?,?,?,?,?,?)",
+                (dispatch_id, 1, "ABANDONED", payload_json,
+                 hashlib.sha256(payload_json.encode()).hexdigest(),
+                 replacement.dispatch_id, recorded_at_utc),
+            )
+        return self._validated_dispatch(replacement)
+
     def abandon(
         self, dispatch_id: str, proof_json: str, recorded_at_utc: str
     ) -> StagedDispatchRecord:
         del dispatch_id, proof_json, recorded_at_utc
-        raise ValueError(
-            "staged abandonment is unsupported; authenticated sealed recovery is required"
-        )
+        raise ValueError("bare staged abandonment is unsupported; use abandon_and_replace")
 
     def replacement_for(self, dispatch_id: str) -> str | None:
-        if self.get_dispatch(dispatch_id) is None:
+        original = self.get_dispatch(dispatch_id)
+        if original is None:
             raise ValueError("staged dispatch is absent")
-        row = self._conn.execute(
-            "SELECT replacement_dispatch_id FROM staged_attempt_recoveries "
-            "WHERE dispatch_id=? AND kind='ABANDONED'", (dispatch_id,),
-        ).fetchone()
-        return row[0] if row is not None else None
+        rows = self._conn.execute(
+            "SELECT ordinal,kind,payload_json,payload_sha256,replacement_dispatch_id "
+            "FROM staged_attempt_recoveries WHERE dispatch_id=? ORDER BY ordinal",
+            (dispatch_id,),
+        ).fetchall()
+        if not rows or rows[0][1] != "ABANDONED":
+            return None
+        if len(rows) != 1 or rows[0][0] != 1 or self._authority is None:
+            raise ValueError("staged abandonment recovery is not authentic")
+        _ordinal, _kind, payload_json, payload_sha, replacement_id = rows[0]
+        replacement = self.get_dispatch(replacement_id)
+        if replacement is None:
+            raise ValueError("staged abandonment recovery is not authentic")
+        try:
+            payload = json.loads(payload_json)
+            signature = payload.pop("authority_sha256")
+            proof = payload["proof"]
+            self._abandonment_proof(dispatch_id, json.dumps(
+                proof, sort_keys=True, separators=(",", ":"), allow_nan=False,
+            ))
+            expected = self._abandonment_material(original, replacement, proof)
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("staged abandonment recovery is malformed") from exc
+        if (
+            replacement.attempt_ordinal != original.attempt_ordinal + 1
+            or replacement.candidate_id != original.candidate_id
+            or replacement.stage != original.stage
+            or replacement.point_ordinal != original.point_ordinal
+            or hashlib.sha256(payload_json.encode()).hexdigest() != payload_sha
+            or payload != expected
+            or not isinstance(signature, str)
+            or not self._authority.verify(_json_bytes(payload), signature)
+        ):
+            raise ValueError("staged abandonment recovery is not authentic")
+        return replacement.dispatch_id
 
     def append_promotion(
         self, candidate_id: int, plan_sha256: str, screening_root_sha256: str,
