@@ -18,7 +18,11 @@ from rtb.orchestrator.staged_optimization import (
 )
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.db import connect
-from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
+from rtb.storage.evidence import (
+    ProfessionalAttemptRepository,
+    StagedAttemptAdmissionKind,
+    StagedOptimizationRepository,
+)
 from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
 
 
@@ -60,6 +64,7 @@ def _run(conn, calls, *, crash=None, receipt_model=4):
             return ({"objective": score, "selectable": True},
                     json.loads(receipt.canonical_json()))
         parameters_json = json.dumps(point, sort_keys=True, separators=(",", ":"))
+        professional_ordinal = int(json.loads(dispatch.identity_json)["professional_ordinal"])
         reservation = dataclasses.replace(
             receipt.reservation_identity,
             candidate_id="cand-1", campaign_id="c-1",
@@ -67,7 +72,7 @@ def _run(conn, calls, *, crash=None, receipt_model=4):
             requested_window_from_utc="2025-01-01T00:00:00Z",
             requested_window_to_utc="2025-02-01T00:00:00Z",
             attempt_nonce=hashlib.sha256(
-                f"cand-1:optimization:{point['p'] + 1}".encode()
+                f"cand-1:optimization:{professional_ordinal}".encode()
             ).hexdigest()[:32],
         )
         receipt = dataclasses.replace(
@@ -82,7 +87,7 @@ def _run(conn, calls, *, crash=None, receipt_model=4):
         )
         attempts = ProfessionalAttemptRepository(conn)
         attempt = attempts.reserve_durable(
-            candidate_id=1, stage="optimization", ordinal=point["p"] + 1,
+            candidate_id=1, stage="optimization", ordinal=professional_ordinal,
             identity=reservation, dispatched_at_utc="2026-08-14T00:00:00Z",
         )
         claim = hashlib.sha256(f"claim:{attempt.attempt_id}".encode()).hexdigest()
@@ -221,7 +226,7 @@ def test_claimed_uncommitted_abandonment_mints_and_resumes_replacement() -> None
     conn, calls = _db(), []
     with pytest.raises(RuntimeError, match="injected crash"):
         _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 1))
-    with pytest.raises(StagedOptimizationBlocked, match="claimed-uncommitted"):
+    with pytest.raises(StagedOptimizationBlocked, match="audited recovery"):
         _run(conn, calls)
     assert calls == [("SCREENING_MODEL1_M1_OHLC", 0, 1),
                      ("SCREENING_MODEL1_M1_OHLC", 1, 1)]
@@ -268,7 +273,7 @@ def test_shared_attempt_selection_rejects_broken_or_claimed_replacement() -> Non
     )
     assert selection.dispatch == replacement
     assert selection.claimed_uncommitted is True
-    with pytest.raises(StagedOptimizationBlocked, match="explicit recovery"):
+    with pytest.raises(StagedOptimizationBlocked, match="audited recovery"):
         _run(conn, calls)
 
     broken_conn, broken_calls = _db(), []
@@ -451,9 +456,151 @@ def test_claimed_decisive_without_exact_committed_attempt_refuses_redispatch() -
     with pytest.raises(RuntimeError, match="injected crash"):
         _run(conn, calls, crash=("DECISIVE_MODEL4", 0))
     before = list(calls)
-    with pytest.raises(ValueError, match="missing or ambiguous"):
+    with pytest.raises(StagedOptimizationBlocked, match="absent or ambiguous"):
         _run(conn, calls)
     assert calls == before
+
+
+def _claimed_decisive(conn):
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("DECISIVE_MODEL4", 0))
+    return next(
+        row for row in StagedOptimizationRepository(conn).list_dispatches(1)
+        if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == 0
+    )
+
+
+def _reserve_ranking_attempt(conn, dispatch, *, parameters='{"p":0}', claim=False,
+                             commit=False):
+    identity = json.loads(dispatch.identity_json)
+    ordinal = int(identity["professional_ordinal"])
+    base = _receipt()
+    reservation = dataclasses.replace(
+        base.reservation_identity, candidate_id="cand-1", campaign_id="c-1",
+        requested_parameters_json=parameters,
+        requested_window_from_utc=identity["window_from_utc"],
+        requested_window_to_utc=identity["window_to_utc"],
+        requested_profile_sha256=identity["profile_sha256"],
+        attempt_nonce=hashlib.sha256(
+            f"cand-1:optimization:{ordinal}".encode()
+        ).hexdigest()[:32],
+    )
+    receipt = dataclasses.replace(
+        base, reservation_identity=reservation,
+        post_run_evidence=dataclasses.replace(
+            base.post_run_evidence,
+            reservation_sha256=reservation.canonical_sha256(),
+            effective_parameters_json=parameters,
+            actual_window_from_utc=reservation.requested_window_from_utc,
+            actual_window_to_utc=reservation.requested_window_to_utc,
+        ),
+    )
+    attempts = ProfessionalAttemptRepository(conn)
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=ordinal,
+        identity=reservation, dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    if claim or commit:
+        token = hashlib.sha256(f"claim:{attempt.attempt_id}".encode()).hexdigest()
+        attempts.claim_execution_durable(
+            attempt.attempt_id, claim_token=token,
+            claimed_at_utc="2026-08-14T00:00:01Z",
+        )
+    if commit:
+        attempts.commit(
+            attempt.attempt_id,
+            outcome_json='{"max_drawdown":1,"net_profit":5,"status":"completed",'
+                         '"total_trades":10}',
+            verdict="PASS", receipt=receipt,
+            committed_at_utc="2026-08-14T00:00:03Z",
+            execution_claim_token=token,
+        )
+    return attempt
+
+
+def test_shared_admission_classifies_all_professional_attempt_states() -> None:
+    absent_conn = _db()
+    absent = _claimed_decisive(absent_conn)
+    assert StagedOptimizationRepository(absent_conn).classify_attempt_admission(
+        absent.dispatch_id
+    ).kind == StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS
+
+    incomplete_conn = _db()
+    incomplete = _claimed_decisive(incomplete_conn)
+    _reserve_ranking_attempt(incomplete_conn, incomplete, claim=True)
+    admission = StagedOptimizationRepository(incomplete_conn).classify_attempt_admission(
+        incomplete.dispatch_id
+    )
+    assert admission.kind == StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED
+    with pytest.raises(ValueError, match="audited recovery"):
+        StagedOptimizationRepository(incomplete_conn).recover_committed_ranking(
+            incomplete.dispatch_id, "now",
+        )
+
+    live_conn = _db()
+    live = _claimed_decisive(live_conn)
+    _reserve_ranking_attempt(live_conn, live)
+    assert StagedOptimizationRepository(live_conn).classify_attempt_admission(
+        live.dispatch_id
+    ).kind == StagedAttemptAdmissionKind.CURRENT_LIVE
+
+    committed_conn = _db()
+    committed = _claimed_decisive(committed_conn)
+    _reserve_ranking_attempt(committed_conn, committed, commit=True)
+    assert StagedOptimizationRepository(committed_conn).classify_attempt_admission(
+        committed.dispatch_id
+    ).kind == StagedAttemptAdmissionKind.COMMITTED_PASS
+
+    foreign_conn = _db()
+    foreign = _claimed_decisive(foreign_conn)
+    _reserve_ranking_attempt(foreign_conn, foreign, parameters='{"p":99}', claim=True)
+    assert StagedOptimizationRepository(foreign_conn).classify_attempt_admission(
+        foreign.dispatch_id
+    ).kind == StagedAttemptAdmissionKind.FOREIGN_IDENTITY
+
+
+def test_current_unclaimed_professional_attempt_resumes_without_recovery() -> None:
+    conn, calls = _db(), []
+    original = _claimed_decisive(conn)
+    repo = StagedOptimizationRepository(conn)
+    _reserve_ranking_attempt(conn, original, claim=True)
+    replacement = repo.abandon_and_replace(
+        original.dispatch_id, _abandonment_proof(original.dispatch_id), "later",
+    )
+    repo.claim(replacement.dispatch_id, "f" * 64, '{"owner":"resume"}', "later")
+    _reserve_ranking_attempt(conn, replacement)
+
+    result = _run(conn, calls)
+
+    assert result.winner_ordinal == 2
+    assert repo.outcome(replacement.dispatch_id)[0] == "PASS"
+    assert ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="optimization",
+    ).attempts[-1].state == "COMMITTED"
+
+
+def test_multiple_recoveries_derive_latest_ordinal_from_authenticated_lineage() -> None:
+    conn = _db()
+    repo = StagedOptimizationRepository(conn)
+    first = _claimed_decisive(conn)
+    _reserve_ranking_attempt(conn, first, claim=True)
+    second = repo.abandon_and_replace(
+        first.dispatch_id, _abandonment_proof(first.dispatch_id), "later-1",
+    )
+    repo.claim(second.dispatch_id, "a" * 64, '{"owner":"second"}', "later-2")
+    _reserve_ranking_attempt(conn, second, claim=True)
+    third = repo.abandon_and_replace(
+        second.dispatch_id, _abandonment_proof(second.dispatch_id), "later-3",
+    )
+
+    selection = resolve_staged_attempt(
+        repo, candidate_id=1, stage=third.stage, ordinal=third.point_ordinal,
+    )
+
+    assert len(selection.recovered_predecessors) == 2
+    assert third.attempt_ordinal == 3
+    assert json.loads(third.identity_json)["professional_ordinal"] == 7
+    assert selection.admission == StagedAttemptAdmissionKind.CURRENT_LIVE
 
 
 def test_response_before_outcome_crash_recovers_seal_without_redispatch(

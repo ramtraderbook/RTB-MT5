@@ -12,6 +12,7 @@ import secrets
 import sqlite3
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
@@ -25,6 +26,7 @@ __all__ = [
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
     "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
     "ProfessionalApprovalEvidenceRecord", "ProfessionalApprovalEvidenceRepository",
+    "StagedAttemptAdmission", "StagedAttemptAdmissionKind",
     "StagedDispatchRecord", "StagedOptimizationRepository", "StagedPlanRecord",
     "TesterReceiptRecord", "TesterReceiptRepository",
     "load_professional_evidence_authority",
@@ -1191,6 +1193,22 @@ class StagedDispatchRecord:
     dispatched_at_utc: str
 
 
+class StagedAttemptAdmissionKind(StrEnum):
+    """Authenticated admission state for one staged/professional execution pair."""
+
+    ABSENT_OR_AMBIGUOUS = "ABSENT_OR_AMBIGUOUS"
+    INCOMPLETE_CLAIMED = "INCOMPLETE_CLAIMED"
+    CURRENT_LIVE = "CURRENT_LIVE"
+    COMMITTED_PASS = "COMMITTED_PASS"
+    FOREIGN_IDENTITY = "FOREIGN_IDENTITY"
+
+
+@dataclass(frozen=True, slots=True)
+class StagedAttemptAdmission:
+    kind: StagedAttemptAdmissionKind
+    attempt_id: str | None = None
+
+
 class StagedOptimizationRepository:
     """Typed append-only authority for one staged professional search."""
 
@@ -1539,6 +1557,98 @@ class StagedOptimizationRepository:
             "WHERE c.dispatch_id=? AND o.dispatch_id IS NULL)", (dispatch_id,),
         ).fetchone()[0] == 1
 
+    def classify_attempt_admission(self, dispatch_id: str) -> StagedAttemptAdmission:
+        """Classify one staged/professional pair without inventing completion evidence."""
+        from rtb.tester.receipt import ReservationIdentity, TesterExecutionReceipt
+
+        dispatch = self.get_dispatch(dispatch_id)
+        if dispatch is None:
+            return StagedAttemptAdmission(StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS)
+        if self.outcome(dispatch_id) is not None:
+            return StagedAttemptAdmission(StagedAttemptAdmissionKind.COMMITTED_PASS)
+        staged_claimed = self.claimed_uncommitted(dispatch_id)
+        if dispatch.stage == "SCREENING_MODEL1_M1_OHLC":
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED
+                if staged_claimed else StagedAttemptAdmissionKind.CURRENT_LIVE
+            )
+        try:
+            identity = json.loads(dispatch.identity_json)
+            stage = identity["professional_stage"]
+            ordinal = identity["professional_ordinal"]
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return StagedAttemptAdmission(StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS)
+        attempts = ProfessionalAttemptRepository(self._conn)
+        candidates = tuple(
+            row for row in attempts.ledger(
+                candidate_id=dispatch.candidate_id, stage=stage,
+            ).attempts if row.ordinal == ordinal
+        )
+        if not candidates:
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS
+                if staged_claimed else StagedAttemptAdmissionKind.CURRENT_LIVE
+            )
+        if len(candidates) != 1 or not staged_claimed:
+            return StagedAttemptAdmission(StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS)
+        attempt = candidates[0]
+        try:
+            reservation = ReservationIdentity(**json.loads(attempt.identity_json))
+            candidate = self._conn.execute(
+                "SELECT k.candidate_id,c.campaign_id FROM candidates k JOIN campaigns c "
+                "ON c.id=k.campaign_id WHERE k.id=?", (dispatch.candidate_id,),
+            ).fetchone()
+            expected_nonce = hashlib.sha256(
+                f"{candidate[0]}:{stage}:{ordinal}".encode()
+            ).hexdigest()[:32]
+            expected_parameters = json.dumps(
+                identity["parameters"], sort_keys=True, separators=(",", ":"),
+                allow_nan=False,
+            )
+        except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            return StagedAttemptAdmission(StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS)
+        if (
+            candidate is None
+            or reservation.candidate_id != candidate[0]
+            or reservation.campaign_id != candidate[1]
+            or reservation.requested_parameters_json != expected_parameters
+            or reservation.requested_window_from_utc != identity.get("window_from_utc")
+            or reservation.requested_window_to_utc != identity.get("window_to_utc")
+            or reservation.requested_profile_sha256 != identity.get("profile_sha256")
+            or reservation.attempt_nonce != expected_nonce
+        ):
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.FOREIGN_IDENTITY, attempt.attempt_id,
+            )
+        if not attempt.evidence_valid:
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS, attempt.attempt_id,
+            )
+        if attempt.state == "DISPATCHED":
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED
+                if attempt.execution_claim_token is not None
+                else StagedAttemptAdmissionKind.CURRENT_LIVE,
+                attempt.attempt_id,
+            )
+        try:
+            passed = attempts.require_passing_attempt(
+                attempt_id=attempt.attempt_id, candidate_id=dispatch.candidate_id,
+                stage=stage,
+            )
+            receipt = TesterExecutionReceipt.from_json(passed.receipt_json or "")
+        except (TypeError, ValueError):
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.ABSENT_OR_AMBIGUOUS, attempt.attempt_id,
+            )
+        if receipt.reservation_identity != reservation:
+            return StagedAttemptAdmission(
+                StagedAttemptAdmissionKind.FOREIGN_IDENTITY, attempt.attempt_id,
+            )
+        return StagedAttemptAdmission(
+            StagedAttemptAdmissionKind.COMMITTED_PASS, attempt.attempt_id,
+        )
+
     def append_sealed(
         self, dispatch_id: str, outcome_json: str, receipt_json: str,
         recorded_at_utc: str,
@@ -1622,51 +1732,27 @@ class StagedOptimizationRepository:
         dispatch = self.get_dispatch(dispatch_id)
         if dispatch is None or dispatch.stage == "SCREENING_MODEL1_M1_OHLC":
             return None
+        admission = self.classify_attempt_admission(dispatch_id)
+        if admission.kind == StagedAttemptAdmissionKind.FOREIGN_IDENTITY:
+            raise ValueError("committed staged recovery attempt has foreign identity")
+        if admission.kind == StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED:
+            raise ValueError("claimed professional attempt requires audited recovery")
+        if admission.kind == StagedAttemptAdmissionKind.CURRENT_LIVE:
+            raise ValueError("current professional attempt is not committed")
+        if admission.kind != StagedAttemptAdmissionKind.COMMITTED_PASS:
+            raise ValueError("committed staged recovery attempt is missing or ambiguous")
         identity = json.loads(dispatch.identity_json)
         stage = identity["professional_stage"]
-        ordinal = identity["professional_ordinal"]
         attempts = ProfessionalAttemptRepository(self._conn)
-        candidates = [
-            row for row in attempts.ledger(candidate_id=dispatch.candidate_id, stage=stage).attempts
-            if row.ordinal == ordinal
-        ]
-        if len(candidates) != 1:
-            raise ValueError("committed staged recovery attempt is missing or ambiguous")
-        try:
-            attempt = attempts.require_passing_attempt(
-                attempt_id=candidates[0].attempt_id,
-                candidate_id=dispatch.candidate_id,
-                stage=stage,
-            )
-            receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
-            reservation = ReservationIdentity(**json.loads(attempt.identity_json))
-            outcome = json.loads(attempt.outcome_json or "")
-            outcome.pop("_pass_authority", None)
-            candidate = self._conn.execute(
-                "SELECT k.candidate_id,c.campaign_id FROM candidates k JOIN campaigns c "
-                "ON c.id=k.campaign_id WHERE k.id=?", (dispatch.candidate_id,),
-            ).fetchone()
-            expected_nonce = hashlib.sha256(
-                f"{candidate[0]}:{stage}:{ordinal}".encode()
-            ).hexdigest()[:32]
-            expected_parameters = json.dumps(
-                identity["parameters"], sort_keys=True, separators=(",", ":"),
-                allow_nan=False,
-            )
-        except (IndexError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
-            raise ValueError("committed staged recovery attempt is foreign") from exc
-        if (
-            candidate is None
-            or reservation.candidate_id != candidate[0]
-            or reservation.campaign_id != candidate[1]
-            or reservation.requested_parameters_json != expected_parameters
-            or reservation.requested_window_from_utc != identity.get("window_from_utc")
-            or reservation.requested_window_to_utc != identity.get("window_to_utc")
-            or reservation.requested_profile_sha256 != identity.get("profile_sha256")
-            or reservation.attempt_nonce != expected_nonce
-            or receipt.reservation_identity != reservation
-        ):
-            raise ValueError("committed staged recovery attempt is foreign")
+        assert admission.attempt_id is not None
+        attempt = attempts.require_passing_attempt(
+            attempt_id=admission.attempt_id, candidate_id=dispatch.candidate_id,
+            stage=stage,
+        )
+        receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
+        reservation = ReservationIdentity(**json.loads(attempt.identity_json))
+        outcome = json.loads(attempt.outcome_json or "")
+        outcome.pop("_pass_authority", None)
         metrics = {
             "max_drawdown": outcome["max_drawdown"],
             "net_profit": outcome["net_profit"],
