@@ -378,7 +378,7 @@ class CampaignTrueWalkForwardConfigRecord:
     recorded_at_utc: str
 
 
-_V2_PROFILE_FIELDS = frozenset(
+_V2_PROFILE_FIELDS_V1 = frozenset(
     (
         "schema_version model deposit currency leverage terminal_id terminal_build tester_agent "
         "broker data_server account_mode symbol symbol_suffix symbol_digits point contract_size "
@@ -387,9 +387,11 @@ _V2_PROFILE_FIELDS = frozenset(
         "dataset_snapshot_json dataset_sha256"
     ).split()
 )
+_V2_PROFILE_FIELDS_V2 = (_V2_PROFILE_FIELDS_V1 - {"timezone"}) | {"broker_clock"}
 _V2_DECLARED_FIELDS = frozenset(
     (
         "model deposit tester_agent commission_per_lot slippage_points sessions timezone "
+        "broker_clock "
         "dataset_snapshot_json dataset_sha256"
     ).split()
 )
@@ -419,7 +421,7 @@ def _is_utc_timestamp(value: object) -> bool:
 def _validate_v2_profile_identity(model: int, payload: object) -> None:
     if model != 4 or isinstance(model, bool):
         raise ValueError("profile_json v2 authority requires MT5 Model 4")
-    if not isinstance(payload, dict) or set(payload) != _V2_PROFILE_FIELDS:
+    if not isinstance(payload, dict) or "schema_version" not in payload:
         raise ValueError("profile_json v2 must contain the exact canonical profile fields")
     if any(
         not isinstance(field, dict) or set(field) != _V2_PROVENANCE_KEYS
@@ -427,6 +429,12 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
     ):
         raise ValueError("profile_json v2 must contain canonical provenance fields")
 
+    runtime_schema = payload["schema_version"].get("value")
+    expected_fields = _V2_PROFILE_FIELDS_V2 if "broker_clock" in payload else _V2_PROFILE_FIELDS_V1
+    if runtime_schema != 1:
+        expected_fields = frozenset()
+    if set(payload) != expected_fields:
+        raise ValueError("profile_json v2 must contain the exact canonical profile fields")
     terminal_id = payload["terminal_id"]["value"]
     if not isinstance(terminal_id, str) or not terminal_id or terminal_id.strip() != terminal_id:
         raise ValueError("profile_json v2 terminal_id must be non-blank canonical text")

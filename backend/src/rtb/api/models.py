@@ -53,6 +53,7 @@ from pydantic import (
 )
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
+from rtb.broker_clock import BrokerClock
 from rtb.identifiers import validate_identifier
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import OptimizationError
@@ -79,6 +80,18 @@ from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardCon
 from rtb.walkforward.errors import WalkForwardError
 
 _FORBID_EXTRA = ConfigDict(extra="forbid")
+
+
+class BrokerClockRequest(BaseModel):
+    model_config = _FORBID_EXTRA
+    kind: Literal["iana", "dst_schedule"]
+    timezone: StrictStr | None = None
+    standard_utc_offset_minutes: StrictInt | None = None
+    daylight_utc_offset_minutes: StrictInt | None = None
+    daylight_schedule_timezone: StrictStr | None = None
+
+    def to_clock(self) -> BrokerClock:
+        return BrokerClock.from_mapping(self.model_dump(exclude_none=True))
 
 
 class TesterExecutionProfileRequest(BaseModel):
@@ -113,14 +126,24 @@ class TesterExecutionProfileRequest(BaseModel):
     swap_short: float
     slippage_points: float
     sessions: tuple[StrictStr, ...]
-    timezone: StrictStr
+    timezone: StrictStr | None = None
     dataset_snapshot_json: StrictStr
     dataset_sha256: StrictStr
+    broker_clock: BrokerClockRequest | None = None
 
     @model_validator(mode="after")
     def _validate_profile(self) -> TesterExecutionProfileRequest:
         if self.schema_version != 1 or self.model not in {0, 1, 2, 4}:
-            raise ValueError("execution profile requires schema_version 1 and model 0, 1, 2, or 4")
+            raise ValueError("execution profile requires schema_version 1 and a valid model")
+        if self.broker_clock is None:
+            if self.timezone is None:
+                raise ValueError("profile requires timezone or broker_clock")
+            if not self.timezone or self.timezone != self.timezone.strip():
+                raise ValueError("timezone must be non-empty and trimmed")
+        else:
+            if self.timezone is not None:
+                raise ValueError("profile must declare exactly one of timezone or broker_clock")
+            self.broker_clock.to_clock()
         positive = (
             self.deposit,
             self.point,
@@ -149,7 +172,6 @@ class TesterExecutionProfileRequest(BaseModel):
             self.broker,
             self.data_server,
             self.symbol,
-            self.timezone,
             *self.sessions,
         )
         if any(not value or value != value.strip() for value in text_fields):
@@ -169,7 +191,7 @@ class TesterExecutionProfileRequest(BaseModel):
 
     def to_storage_input(self) -> CampaignExecutionProfileInput:
         profile_json = json.dumps(
-            self.model_dump(mode="json"),
+            self.model_dump(mode="json", exclude_none=True),
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,

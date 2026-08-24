@@ -13,6 +13,7 @@ import math
 from dataclasses import dataclass
 from typing import Literal, Self
 
+from rtb.broker_clock import BrokerClock
 from rtb.tester.errors import TickDataError
 
 __all__ = [
@@ -72,13 +73,18 @@ class TesterExecutionProfile:
     swap_short: float
     slippage_points: float
     sessions: tuple[str, ...]
-    timezone: str
+    timezone: str | None
     dataset_snapshot_json: str
     dataset_sha256: str
+    broker_clock: BrokerClock | None = None
 
     def __post_init__(self) -> None:
         if self.schema_version != 1:
             raise ValueError("schema_version must be 1")
+        if self.broker_clock is None:
+            _require_text("timezone", self.timezone)  # type: ignore[arg-type]
+        elif not isinstance(self.broker_clock, BrokerClock) or self.timezone is not None:
+            raise ValueError("profile must declare exactly one of timezone or broker_clock")
         if isinstance(self.model, bool) or self.model not in {0, 1, 2, 4}:
             raise ValueError("model must be one of MT5 models 0, 1, 2, or 4")
         _require_finite("deposit", self.deposit, minimum=0.01)
@@ -95,7 +101,6 @@ class TesterExecutionProfile:
             "broker",
             "data_server",
             "symbol",
-            "timezone",
             "dataset_snapshot_json",
         ):
             _require_text(name, getattr(self, name))
@@ -131,8 +136,10 @@ class TesterExecutionProfile:
 
     def canonical_json(self) -> str:
         """Stable JSON identity for persistence and cross-boundary comparison."""
+        payload = dataclasses.asdict(self)
+        payload.pop("broker_clock" if self.broker_clock is None else "timezone")
         return json.dumps(
-            dataclasses.asdict(self),
+            payload,
             sort_keys=True,
             separators=(",", ":"),
             ensure_ascii=False,
@@ -184,4 +191,14 @@ class TesterExecutionProfile:
             raise ValueError("tester execution profile JSON must contain an object")
         if isinstance(payload.get("sessions"), list):
             payload["sessions"] = tuple(payload["sessions"])
+        if payload.get("broker_clock") is not None:
+            payload["broker_clock"] = BrokerClock.from_mapping(payload["broker_clock"])
+        payload.setdefault("timezone", None)
         return cls(**payload)
+
+    @property
+    def clock(self) -> BrokerClock:
+        if self.broker_clock is None:
+            return BrokerClock("iana", timezone=self.timezone)
+        assert self.broker_clock is not None
+        return self.broker_clock

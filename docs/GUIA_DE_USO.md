@@ -239,6 +239,13 @@ Los valores proceden de mediciones y decisiones reales, no de fixtures. El modo
 profesional exige `model: 4` y `true_walk_forward` en modo `ROLLING` o
 `ANCHORED`.
 
+Declare the server clock without approximation. Historical profiles use
+`timezone` with an IANA zone. New profiles may use `broker_clock`: choose
+`kind: "iana"` for a real IANA zone, or `kind: "dst_schedule"` with standard
+and daylight offsets in minutes plus the IANA `daylight_schedule_timezone`
+that selects the active offset. Never substitute a geographic zone whose
+transition calendar differs from the broker rule.
+
 El LLM debe validar fechas, aislamiento OOS, ejes acotados, costos, identidad de
 terminal/símbolo, estructura del pipeline y coincidencia con el pin de campaña.
 

@@ -151,6 +151,31 @@ def test_product_callback_dataset_is_observed_and_professional_ready() -> None:
     assert rows["dataset_snapshot_json"] == rows["dataset_sha256"] == "observed"
     assert _has_complete_profile(conn)
 
+
+def test_product_capture_accepts_typed_broker_clock_without_legacy_timezone() -> None:
+    conn = db.connect(":memory:")
+    _, declarations = _payload()
+    declarations.pop("timezone")
+    declarations["broker_clock"] = {
+        "kind": "dst_schedule",
+        "standard_utc_offset_minutes": 120,
+        "daylight_utc_offset_minutes": 180,
+        "daylight_schedule_timezone": "America/New_York",
+    }
+    profile_id = capture_profile(
+        conn,
+        _terminal(),
+        declarations,
+        launcher=Launcher(),
+        inventory=lambda: (),
+        observer=_observer,
+        post_observation_dataset_snapshot=_observed_manifest,
+    )
+    runtime = ExecutionProfileRepository(conn).runtime_projection(profile_id).runtime_profile
+    assert runtime.schema_version == 1 and runtime.timezone is None
+    assert runtime.clock.reference().startswith('{"daylight_schedule_timezone"')
+
+
 def test_causal_authority_is_immutable_exact_and_timezone_safe() -> None:
     conn = db.connect(":memory:")
     limits = ('{"max_campaign_runtime_seconds":60,"max_candidates":2,"max_generations":2,'
