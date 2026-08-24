@@ -24,7 +24,10 @@ from rtb.orchestrator.professional import (
     ProfessionalEvidenceCoordinator,
     run_attested_diagnostic,
 )
-from rtb.orchestrator.staged_optimization import run_staged_optimization
+from rtb.orchestrator.staged_optimization import (
+    execute_existing_staged_dispatch,
+    run_staged_optimization,
+)
 from rtb.storage.campaigns import (
     CandidateCausalAuthorityRepository,
     ExecutionProfileRepository,
@@ -147,7 +150,9 @@ def _causal_diagnostic_bundle(
 ProfessionalBoundary = Callable[..., ProfessionalBoundaryExecution]
 
 
-def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
+def build_optimization_producer(
+    boundary: ProfessionalBoundary, *, dispatch_id: str | None = None,
+) -> Callable[..., object]:
     """Run the frozen Model1 screening and exact Model4 decisive shortlist."""
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, config, now_fn):
         attempts = ProfessionalAttemptRepository(conn)
@@ -254,6 +259,11 @@ def build_optimization_producer(boundary: ProfessionalBoundary) -> Callable[...,
             )
 
         decisive_end = date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1)
+        if dispatch_id is not None:
+            return execute_existing_staged_dispatch(
+                StagedOptimizationRepository(conn), candidate_id=candidate.id,
+                dispatch_id=dispatch_id, execute=execute, now_fn=now_fn,
+            )
         return run_staged_optimization(
             StagedOptimizationRepository(conn), candidate_id=candidate.id,
             points=tuple(dict(point.params) for point in grid), policy=policy,

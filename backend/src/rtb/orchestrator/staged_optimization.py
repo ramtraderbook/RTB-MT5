@@ -20,7 +20,7 @@ from rtb.storage.evidence import (
 
 __all__ = [
     "StagedAttemptSelection", "StagedOptimizationBlocked", "StagedOptimizationResult",
-    "resolve_staged_attempt", "run_staged_optimization",
+    "execute_existing_staged_dispatch", "resolve_staged_attempt", "run_staged_optimization",
 ]
 
 
@@ -149,6 +149,45 @@ def _execute_point(
         dispatch.dispatch_id, "PASS", outcome_json, now_fn(), receipt_json=receipt_json,
     )
     return json.loads(outcome_json)
+
+
+def execute_existing_staged_dispatch(
+    repository: StagedOptimizationRepository, *, candidate_id: int,
+    dispatch_id: str, execute: Execution, now_fn: Callable[[], str],
+) -> dict[str, object]:
+    """Execute exactly one already-allocated latest staged dispatch."""
+    dispatch = repository.get_dispatch(dispatch_id)
+    if dispatch is None or dispatch.candidate_id != candidate_id:
+        raise StagedOptimizationBlocked("dispatch does not match the candidate")
+    selection = resolve_staged_attempt(
+        repository, candidate_id=candidate_id, stage=dispatch.stage,
+        ordinal=dispatch.point_ordinal,
+    )
+    if selection.dispatch != dispatch:
+        raise StagedOptimizationBlocked("dispatch is not the latest eligible attempt")
+    if selection.outcome is not None or selection.claimed_uncommitted:
+        raise StagedOptimizationBlocked("dispatch is not unclaimed and outcomeless")
+    try:
+        identity = json.loads(dispatch.identity_json)
+        parameters = identity["parameters"]
+    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+        raise StagedOptimizationBlocked("dispatch identity is malformed") from exc
+    if dispatch.stage != "DECISIVE_MODEL4" or not isinstance(parameters, dict):
+        raise StagedOptimizationBlocked("dispatch is not a decisive optimization point")
+    try:
+        context = {
+            key: identity[key] for key in (
+                "minimum_trades", "objective_name", "professional_stage",
+                "profile_sha256", "window_from_utc", "window_to_utc",
+            )
+        }
+    except KeyError as exc:
+        raise StagedOptimizationBlocked("dispatch identity is malformed") from exc
+    return _execute_point(
+        repository, candidate_id=candidate_id, plan_sha256=dispatch.plan_sha256,
+        stage=dispatch.stage, ordinal=dispatch.point_ordinal, parameters=parameters,
+        execute=execute, now_fn=now_fn, identity_context=context,
+    )
 
 
 def _objective(outcome: Mapping[str, object]) -> str:

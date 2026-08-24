@@ -12,7 +12,9 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.staged_optimization_gate import evaluate_staged_optimization_gate
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.orchestrator.staged_optimization import (
+    StagedAttemptSelection,
     StagedOptimizationBlocked,
+    execute_existing_staged_dispatch,
     resolve_staged_attempt,
     run_staged_optimization,
 )
@@ -21,6 +23,7 @@ from rtb.storage.db import connect
 from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
     StagedAttemptAdmissionKind,
+    StagedDispatchRecord,
     StagedOptimizationRepository,
 )
 from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
@@ -156,6 +159,61 @@ def _db():
     ).fetchone()[0]
     assert candidate == 1
     return conn
+
+
+def test_exact_dispatch_executes_only_latest_existing_point(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    identity = {
+        "minimum_trades": 1, "objective_name": "objective", "parameters": {"p": 0},
+        "professional_stage": "optimization", "profile_sha256": "a" * 64,
+        "window_from_utc": "2025-01-01T00:00:00Z",
+        "window_to_utc": "2025-02-01T00:00:00Z",
+    }
+    dispatch = StagedDispatchRecord(
+        "d" * 64, 1, "p" * 64, "DECISIVE_MODEL4", 0, 1,
+        json.dumps(identity), "i" * 64, 1, "now",
+    )
+    repository = type("Repository", (), {"get_dispatch": lambda self, _: dispatch})()
+    exact_calls: list[tuple[str, int]] = []
+
+    def execute(stage, point, selected):
+        exact_calls.append((stage, point["p"]))
+        return {"objective": 42, "selectable": True}, json.loads(_receipt().canonical_json())
+
+    monkeypatch.setattr(
+        "rtb.orchestrator.staged_optimization.resolve_staged_attempt",
+        lambda *_args, **_kwargs: StagedAttemptSelection(
+            dispatch, None, (), False, StagedAttemptAdmissionKind.CURRENT_LIVE,
+        ),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.staged_optimization._execute_point",
+        lambda *_args, **kwargs: execute(
+            kwargs["stage"], kwargs["parameters"], dispatch,
+        )[0] | {"dispatch_id": dispatch.dispatch_id},
+    )
+    outcome = execute_existing_staged_dispatch(
+        repository, candidate_id=1, dispatch_id=dispatch.dispatch_id,
+        execute=execute, now_fn=lambda: "later",
+    )
+
+    assert outcome["dispatch_id"] == dispatch.dispatch_id
+    assert exact_calls == [("DECISIVE_MODEL4", 0)]
+
+
+def test_exact_dispatch_refuses_nonlatest_or_claimed_attempt() -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError):
+        _run(conn, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    dispatch = StagedOptimizationRepository(conn).list_dispatches(1)[0]
+
+    with pytest.raises(StagedOptimizationBlocked, match="decisive|unclaimed"):
+        execute_existing_staged_dispatch(
+            StagedOptimizationRepository(conn), candidate_id=1,
+            dispatch_id=dispatch.dispatch_id,
+            execute=lambda *_: ({}, {}), now_fn=lambda: "later",
+        )
 
 
 def _wfo_plan(conn, result) -> None:
