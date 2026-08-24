@@ -634,7 +634,7 @@ class CandidateCausalAuthority:
             raise ValueError("causal authority digest is malformed")
         BrokerClock.from_reference(self.server_timezone)
         keys = [(indicator, timeframe) for indicator, timeframe, _ in self.manifest]
-        if not self.manifest or len(keys) != len(set(keys)):
+        if len(keys) != len(set(keys)):
             raise ValueError("causal authority manifest is empty or contains a duplicate")
         if any(
             type(indicator) is not str

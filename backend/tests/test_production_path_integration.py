@@ -94,6 +94,7 @@ import pytest
 
 import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
+import rtb.orchestrator.autonomous as autonomous
 from rtb.campaign.states import CandidateState
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.flow.deps import SmokeReport
@@ -130,6 +131,7 @@ from rtb.storage.campaigns import (
     ApprovedPackageRepository,
     Campaign,
     CampaignRepository,
+    CandidateCausalAuthorityRepository,
     CandidateRepository,
     ExecutionProfileRepository,
 )
@@ -1326,6 +1328,9 @@ class TestStageOneAuthoringThroughMint:
             fake_mt5=fake_mt5,
             campaign_id=campaign.campaign_id,
         )
+        source_text = (
+            Path(__file__).resolve().parent / "fixtures" / "mql5" / "price_series_only.mq5"
+        ).read_text(encoding="utf-8")
         try:
             result = _walk_authoring_to_mint(
                 server,
@@ -1333,12 +1338,7 @@ class TestStageOneAuthoringThroughMint:
                 design_id="20260824-design-price-series-mcp",
                 campaign=campaign,
                 candidate_id="20260824-cand-price-series-mcp",
-                source=(
-                    Path(__file__).resolve().parent
-                    / "fixtures"
-                    / "mql5"
-                    / "price_series_only.mq5"
-                ).read_text(encoding="utf-8"),
+                source=source_text,
             )
         finally:
             connection.disconnect()
@@ -1352,9 +1352,38 @@ class TestStageOneAuthoringThroughMint:
             )
             assert selected.seed is not None
             assert json.loads(selected.seed.plan_json)["dependencies"] == []
+            source_path = (
+                tmp_path
+                / "generation"
+                / "20260824-design-price-series-mcp"
+                / "Experts"
+                / f"{design.strategy_id}.mq5"
+            )
+            assert selected.seed.source_sha256 == hashlib.sha256(
+                source_path.read_bytes()
+            ).hexdigest()
             assert CandidateRepository(conn).get(
                 "20260824-cand-price-series-mcp"
             ).state == CandidateState.GENERATED.value
+            candidate = CandidateRepository(conn).get("20260824-cand-price-series-mcp")
+            record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+            assert record is not None
+            autonomous.bind_generated_authority(
+                conn,
+                record=record,
+                candidate=candidate,
+                now_utc="2026-08-24T00:00:00Z",
+            )
+            authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+            projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+            runtime = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
+            assert authority.manifest == ()
+            assert authority.design_sha256 == hashlib.sha256(
+                record.design_json.encode()
+            ).hexdigest()
+            assert authority.code_sha256 == record.code_sha256
+            assert authority.campaign_profile_sha256 == projection.profile_sha256
+            assert authority.runtime_profile_sha256 == runtime.runtime_profile_sha256
         finally:
             conn.close()
 

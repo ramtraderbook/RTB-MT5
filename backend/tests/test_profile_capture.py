@@ -302,10 +302,12 @@ def test_causal_authority_is_immutable_exact_and_timezone_safe() -> None:
     )
     authority = CandidateCausalAuthority(
         1, 2, "candidate", "a" * 64, "b" * 64, "c" * 64, "d" * 64,
-        "America/New_York", (("trend", "H4", 50),), "now")
+        "America/New_York", (), "now")
     repository = CandidateCausalAuthorityRepository(conn)
     saved = repository.put_once(authority)
     assert repository.require(2) == saved
+    assert json.loads(saved.canonical_json())["manifest"] == []
+    assert saved.authority_sha256 == authority.authority_sha256
     with pytest.raises(sqlite3.IntegrityError, match="write-once"):
         conn.execute("UPDATE candidate_causal_authorities SET server_timezone='UTC'")
     with pytest.raises(ValueError, match="ambiguous"):
