@@ -1928,22 +1928,85 @@ class StagedOptimizationRepository:
             raise ValueError("staged ranking objective differs from authenticated metrics")
         return payload
 
-    @staticmethod
-    def _abandonment_proof(dispatch_id: str, proof_json: str) -> dict[str, object]:
+    def _abandonment_proof(self, dispatch_id: str, proof_json: str) -> dict[str, object]:
         try:
             proof = json.loads(proof_json)
             canonical = json.dumps(proof, sort_keys=True, separators=(",", ":"))
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ValueError("staged abandonment proof is malformed") from exc
+        base = {"dispatch_id", "no_report", "process_tree_dead"}
         if (
             canonical != proof_json
             or not isinstance(proof, dict)
-            or set(proof) != {"dispatch_id", "no_report", "process_tree_dead"}
+            or set(proof) not in (base, base | {"failure_authority"})
             or proof.get("dispatch_id") != dispatch_id
             or proof.get("no_report") is not True
             or proof.get("process_tree_dead") is not True
         ):
             raise ValueError("staged abandonment requires exact death and no-report proof")
+        authority = proof.get("failure_authority")
+        if authority is not None:
+            if not isinstance(authority, dict):
+                raise ValueError("staged abandonment failure authority is malformed")
+            if authority.get("kind") == "staged_execution_job":
+                digest = authority.get("intent_sha256")
+                valid = (
+                    set(authority) == {
+                        "intent_sha256", "job_id", "kind", "request_public_id",
+                    }
+                    and authority.get("request_public_id") == dispatch_id
+                    and isinstance(authority.get("job_id"), str)
+                    and bool(authority["job_id"])
+                    and isinstance(digest, str)
+                    and len(digest) == 64
+                    and all(character in "0123456789abcdef" for character in digest)
+                )
+            elif authority.get("kind") == "pre_schema_48_offline":
+                claim = self._conn.execute(
+                    "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?",
+                    (dispatch_id,),
+                ).fetchone()
+                migration = self._conn.execute(
+                    "SELECT applied_at_utc,source FROM schema_migrations WHERE version=48"
+                ).fetchone()
+                original = self.get_dispatch(dispatch_id)
+                professional_claim = None
+                if original is not None:
+                    identity = json.loads(original.identity_json)
+                    if identity.get("professional_stage") is not None:
+                        professional_claim = self._conn.execute(
+                            "SELECT execution_claimed_at_utc FROM professional_stage_attempts "
+                            "WHERE candidate_id=? AND stage=? AND ordinal=?",
+                            (original.candidate_id, identity["professional_stage"],
+                             identity["professional_ordinal"]),
+                        ).fetchone()
+                expected_authority = {
+                    "kind": "pre_schema_48_offline",
+                    "migration_applied_at_utc": migration[0] if migration else None,
+                    "reboot_at_utc": authority.get("reboot_at_utc"),
+                    "staged_claimed_at_utc": claim[0] if claim else None,
+                }
+                if professional_claim is not None:
+                    expected_authority["professional_claimed_at_utc"] = professional_claim[0]
+                try:
+                    instants = [
+                        parse_canonical_utc(str(value))
+                        for name, value in expected_authority.items()
+                        if name not in {"kind", "reboot_at_utc"}
+                    ]
+                    reboot = parse_canonical_utc(str(authority.get("reboot_at_utc")))
+                    timestamps_valid = True
+                except (TypeError, ValueError):
+                    timestamps_valid = False
+                valid = (
+                    migration is not None and migration[1] == "executed"
+                    and authority == expected_authority
+                    and timestamps_valid and bool(instants) and reboot > max(instants)
+                )
+            else:
+                valid = False
+            if not valid:
+                raise ValueError("staged abandonment failure authority is malformed")
         return proof
 
     def _abandonment_material(
