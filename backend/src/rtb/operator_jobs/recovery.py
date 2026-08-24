@@ -59,7 +59,7 @@ def _blocker(
     )
     if process_fingerprint(expected_identity) != job.command_fingerprint:
         return "stored fingerprint is inconsistent with argv/PID/start/executable evidence"
-    if _instant_epoch(booted_at_utc) <= _instant_epoch(job.process_started_at_utc):
+    if not reboot_proves_tree_dead(booted_at_utc, job.process_started_at_utc):
         return "no reboot boundary proves the complete legacy process tree dead"
     if job.arguments[job.arguments.index("--candidate-id") + 1] != job.candidate_public_id:
         return "stored command candidate does not match the operator-job row"
@@ -128,6 +128,13 @@ def _instant_epoch(value: str) -> float:
         raise OperatorJobRecoveryError(
             f"offline recovery cannot compare timestamp evidence {value!r}"
         ) from error
+
+
+def reboot_proves_tree_dead(booted_at_utc: str, *observed_at_utc: str) -> bool:
+    """Return whether one verified reboot occurred after every observation."""
+    return bool(observed_at_utc) and _instant_epoch(booted_at_utc) > max(
+        _instant_epoch(value) for value in observed_at_utc
+    )
 
 
 def system_boot_time_utc() -> str:
