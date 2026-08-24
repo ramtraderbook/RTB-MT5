@@ -62,8 +62,8 @@ from collections.abc import Mapping
 from dataclasses import astuple, dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
     InvalidCampaignWindowError,
@@ -602,18 +602,9 @@ class ExecutionProfileProjection:
 
 def server_time_to_utc(value: str, timezone: str) -> str:
     try:
-        local = datetime.fromisoformat(value)
-        zone = ZoneInfo(timezone)
-    except (ValueError, ZoneInfoNotFoundError) as exc:
-        raise ValueError("invalid IANA server timezone or local time") from exc
-    if local.tzinfo is not None:
-        raise ValueError("server time must be a naive local instant")
-    first, second = local.replace(tzinfo=zone, fold=0), local.replace(tzinfo=zone, fold=1)
-    if first.utcoffset() != second.utcoffset():
-        raise ValueError("server time is ambiguous in the declared IANA timezone")
-    utc = first.astimezone(UTC)
-    if utc.astimezone(zone).replace(tzinfo=None) != local:
-        raise ValueError("server time does not exist in the declared IANA timezone")
+        utc = broker_local_to_utc(value, BrokerClock.from_reference(timezone))
+    except ValueError as exc:
+        raise ValueError(f"invalid IANA or typed broker server clock/local time: {exc}") from exc
     return utc.isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
@@ -641,10 +632,7 @@ class CandidateCausalAuthority:
             len(item) != 64 or any(ch not in "0123456789abcdef" for ch in item) for item in digests
         ):
             raise ValueError("causal authority digest is malformed")
-        try:
-            ZoneInfo(self.server_timezone)
-        except ZoneInfoNotFoundError as exc:
-            raise ValueError("invalid IANA server timezone") from exc
+        BrokerClock.from_reference(self.server_timezone)
         keys = [(indicator, timeframe) for indicator, timeframe, _ in self.manifest]
         if not self.manifest or len(keys) != len(set(keys)):
             raise ValueError("causal authority manifest is empty or contains a duplicate")

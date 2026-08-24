@@ -20,6 +20,7 @@ from rtb.tester.profile import (
 from rtb.tester.profile import (
     TesterExecutionProfile as ExecutionProfile,
 )
+from rtb.tester.receipt import EffectiveTesterConfiguration
 
 
 def _profile(*, model: int = 4, spread_points: float = 12.0) -> ExecutionProfile:
@@ -155,6 +156,7 @@ def test_schema_two_profile_binds_typed_clock_without_changing_legacy_shape() ->
     assert "timezone" not in payload
     assert payload["broker_clock"]["daylight_schedule_timezone"] == "America/New_York"
     assert ExecutionProfile.from_json(profile.canonical_json()) == profile
+    assert EffectiveTesterConfiguration.from_profile(profile).timezone == profile.clock.reference()
     conn = db.connect(":memory:")
     saved = ExecutionProfileRepository(conn).put_once(
         profile=_v2_binding(_v2_payload(profile)),

@@ -272,6 +272,7 @@ class EffectiveTesterConfiguration:
         values: dict[str, object] = {
             field.name: getattr(profile, field.name) for field in dataclasses.fields(cls)
         }
+        values["timezone"] = profile.clock.reference()
         values.update(overrides)
         return cls(**cast(dict[str, Any], values))
 
@@ -409,7 +410,11 @@ class TesterExecutionReceipt:
             raise InconclusiveTesterReceiptError("requested tester profile digest mismatch")
         profile.require_decisive()
         for field in dataclasses.fields(EffectiveTesterConfiguration):
-            expected = getattr(profile, field.name)
+            expected = (
+                profile.clock.reference()
+                if field.name == "timezone"
+                else getattr(profile, field.name)
+            )
             actual = getattr(self.effective, field.name)
             if actual != expected:
                 raise InconclusiveTesterReceiptError(
