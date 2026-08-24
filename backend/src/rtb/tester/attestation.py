@@ -20,6 +20,10 @@ _HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
 _DOMAIN = "rtb.tester.attestation"
 _PREFIX = "RTB_ATTEST|"
 _DIGEST = frozenset("0123456789abcdef")
+# MT5 server data can carry opaque service bit 0x400. Its semantic is
+# undocumented, so preserve it verbatim while rejecting every other unknown bit.
+_ALLOWED_TICK_FLAG_MASK = 0x4FE
+_MQL_TICK_FLAG_MASK_TOKEN = "/*RTB_ALLOWED_TICK_FLAG_MASK*/"
 _MQL_TIMEFRAMES = frozenset(
     f"PERIOD_{value}"
     for value in "M1 M2 M3 M4 M5 M6 M10 M12 M15 M20 M30 H1 H2 H3 H4 H6 H8 H12 D1 W1 MN1".split()
@@ -41,7 +45,8 @@ _CAUSAL_FIXED_SECONDS = {
     "PERIOD_D1": 86400,
 }
 
-_MQL_SOURCE = r"""input string InpAttestationAttemptId = "";
+_MQL_SOURCE = r"""#define RTB_ALLOWED_TICK_FLAG_MASK /*RTB_ALLOWED_TICK_FLAG_MASK*/
+input string InpAttestationAttemptId = "";
 input string InpAttestationReservationSha256 = "";
 union RTBDoubleBits { double value; ulong bits; };
 uint g_rtb_sha[8];
@@ -159,7 +164,8 @@ bool RTBAttestationInit()
   }
 bool RTBAttestationTick(const MqlTick &tick)
   {
-   if(g_rtb_invalid || (tick.flags&~0xFE)!=0 || tick.time_msc<0 || tick.time!=tick.time_msc/1000 ||
+   if(g_rtb_invalid || (tick.flags&~RTB_ALLOWED_TICK_FLAG_MASK)!=0 ||
+      tick.time_msc<0 || tick.time!=tick.time_msc/1000 ||
       !MathIsValidNumber(tick.bid) || !MathIsValidNumber(tick.ask) ||
       !MathIsValidNumber(tick.last) || !MathIsValidNumber(tick.volume_real))
      { g_rtb_invalid=true; return false; }
@@ -674,8 +680,10 @@ def mql_tick_attestation_source(
         f" bool RTBObservationsReady(){{return {ready};}} "
         f'string RTBObservationJson(){{return "["+{joined}+"]";}}'
     )
-    return _MQL_SOURCE.replace("/*RTB_INPUT_SERIALIZER*/", serializer).replace(
-        "/*RTB_OBSERVATION_SERIALIZER*/", observation_serializer
+    return (
+        _MQL_SOURCE.replace(_MQL_TICK_FLAG_MASK_TOKEN, f"0x{_ALLOWED_TICK_FLAG_MASK:X}")
+        .replace("/*RTB_INPUT_SERIALIZER*/", serializer)
+        .replace("/*RTB_OBSERVATION_SERIALIZER*/", observation_serializer)
     )
 
 
@@ -873,7 +881,10 @@ def _first_invalid_numpy_tick(
         ("time:incoherent", source["time"] != source["time_msc"] // 1000),
         (
             "flags:undefined_bits",
-            np.bitwise_and(source["flags"], np.uint32(~0xFE & 0xFFFFFFFF)) != 0,
+            np.bitwise_and(
+                source["flags"], np.uint32(~_ALLOWED_TICK_FLAG_MASK & 0xFFFFFFFF)
+            )
+            != 0,
         ),
         *((f"{name}:nonfinite", ~np.isfinite(source[name])) for name in (
             "bid", "ask", "last", "volume_real",
@@ -951,7 +962,7 @@ def canonical_tick_stream(ticks: Iterable[TickRecord]) -> TickStreamEvidence:
             raise TickAttestationError("time and time_msc are incoherent")
         volume = _integer(tick.volume, low=0, high=(1 << 64) - 1, field="volume")
         flags = _integer(tick.flags, low=0, high=(1 << 32) - 1, field="flags")
-        if flags & ~0xFE:
+        if flags & ~_ALLOWED_TICK_FLAG_MASK:
             raise TickAttestationError("flags contain undefined ENUM_TICK_FLAGS bits")
         payload.extend(
             struct.pack(
