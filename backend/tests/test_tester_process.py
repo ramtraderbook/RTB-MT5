@@ -299,12 +299,19 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 2,
         "volume_real": 2.0, "flags": 2,
     }
+    copy_calls = 0
+
+    def copy_ticks(*_args):
+        nonlocal copy_calls
+        copy_calls += 1
+        return None if copy_calls == 1 else (tick,)
+
     mt5 = SimpleNamespace(
         initialize=lambda **_kwargs: calls.append("initialize") or True,
         shutdown=lambda: calls.append("shutdown"),
         symbol_select=lambda symbol, selected: symbol == "EURUSD" and selected,
-        last_error=lambda: (1, "Success"),
-        copy_ticks_range=lambda *_args: (tick,),
+        last_error=lambda: (-10004, "No IPC connection"),
+        copy_ticks_range=copy_ticks,
     )
     real_import = importlib.import_module
     monkeypatch.setattr(
@@ -318,8 +325,96 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
     )
     assert evidence.count == 1
     assert calls == [
-        "start", "resume", "initialize", "shutdown", "terminate", "communicate",
+        "start", "resume", "initialize", "shutdown", "initialize", "shutdown",
+        "terminate", "communicate",
     ]
+
+
+def test_owned_m1_and_tick_chunks_share_parameterized_session_recovery() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    recoveries: list[str] = []
+    tick_calls = 0
+    tick = {
+        "time": int(start.timestamp()), "time_msc": int(start.timestamp() * 1000),
+        "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 2,
+        "volume_real": 2.0, "flags": 2,
+    }
+
+    def ticks(*_args):
+        nonlocal tick_calls
+        tick_calls += 1
+        return None if tick_calls == 1 else (tick,)
+
+    tick_evidence = process.copy_ticks_range_chunked(
+        ticks, "XAUUSD", start, end, -1,
+        symbol_select=lambda symbol, selected: symbol == "XAUUSD" and selected,
+        last_error=lambda: (-10004, "No IPC connection"),
+        retry_policy=process.MarketDataRetryPolicy(
+            attempts=2, reconnect_attempts=1, delay_seconds=0,
+        ),
+        recover_session=lambda: recoveries.append("tick") or True,
+        sleep=lambda _delay: None,
+    )
+    m1_calls = 0
+
+    def rates(*_args):
+        nonlocal m1_calls
+        m1_calls += 1
+        return None if m1_calls == 1 else (_m1_bar(start),)
+
+    m1_evidence = process.copy_m1_identity_chunked(
+        rates, lambda: (-10002, "IPC recv failed"), "EURUSD", 1, start, end,
+        attempts=2, symbol_select=lambda *_args: True,
+        recover_session=lambda: recoveries.append("m1") or True,
+        sleep=lambda _delay: None,
+    )
+    assert tick_evidence.count == 1 and m1_evidence.bar_count == 1
+    assert recoveries == ["tick", "m1"]
+
+
+def test_market_data_reconnect_exhaustion_is_sanitized_and_bounded() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=1)
+    error = [(-10004, "No IPC connection")]
+
+    def reconnect():
+        error[0] = (-10002, "password=secret C:/Users/private 123456789")
+        return False
+
+    with pytest.raises(TickAttestationError) as raised:
+        process.copy_ticks_range_chunked(
+            lambda *_args: None, "GBPJPY", start, end, -1,
+            symbol_select=lambda *_args: True, last_error=lambda: error[0],
+            retry_policy=process.MarketDataRetryPolicy(
+                attempts=3, reconnect_attempts=2, delay_seconds=0,
+            ),
+            recover_session=reconnect, sleep=lambda _delay: None,
+        )
+    message = str(raised.value)
+    assert "start=2024-01-01T00:00:00Z" in message
+    assert "end=2024-01-02T00:00:00Z" in message
+    assert "provider_error=code=-10004" in message
+    assert "reconnect_attempts=2" in message
+    assert "[path]" in message and "password=[redacted]" in message
+    assert "secret" not in message and "private" not in message
+
+
+def test_nontransient_market_data_failure_never_reconnects() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    with pytest.raises(TickAttestationError, match="provider failure"):
+        process.copy_ticks_range_chunked(
+            lambda *_args: None, "USDJPY", start, start + timedelta(days=1), -1,
+            symbol_select=lambda *_args: True, last_error=lambda: (4401, "no history"),
+            recover_session=lambda: pytest.fail("nontransient failure reconnected"),
+            sleep=lambda _delay: pytest.fail("nontransient failure retried"),
+        )
+
+
+@pytest.mark.parametrize("attempts", [0, 21, True, 1.5, "2"])
+def test_market_data_policy_rejects_invalid_reconnect_limit(attempts: object) -> None:
+    with pytest.raises(ValueError, match="reconnect attempts"):
+        process.MarketDataRetryPolicy(reconnect_attempts=attempts)  # type: ignore[arg-type]
 
 
 def test_owned_m1_reader_refuses_substituted_out_of_window_bar(
@@ -340,7 +435,7 @@ def test_owned_m1_reader_refuses_substituted_out_of_window_bar(
     )
     monkeypatch.setattr(
         process, "_read_owned_market_data",
-        lambda _path, reader, **_kwargs: reader(mt5),
+        lambda _path, reader, **_kwargs: reader(mt5, lambda: True),
     )
 
     with pytest.raises(ProcessLaunchError, match="outside requested window"):

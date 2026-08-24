@@ -42,11 +42,17 @@ def sanitized_mt5_last_error(last_error: Callable[[], object]) -> str:
 @dataclass(frozen=True, slots=True)
 class MarketDataRetryPolicy:
     attempts: int = 3
+    reconnect_attempts: int = 1
     delay_seconds: float = 0.25
 
     def __post_init__(self) -> None:
         if isinstance(self.attempts, bool) or not 1 <= self.attempts <= 20:
             raise ValueError("market-data attempts must be between 1 and 20")
+        if (
+            type(self.reconnect_attempts) is not int
+            or not 1 <= self.reconnect_attempts <= 20
+        ):
+            raise ValueError("market-data reconnect attempts must be between 1 and 20")
         if (
             isinstance(self.delay_seconds, bool)
             or not isinstance(self.delay_seconds, (int, float))
@@ -91,6 +97,7 @@ def acquire_market_data_chunk(
     selection_value: int,
     policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
     sleep: Callable[[float], None] = time.sleep,
+    recover_session: Callable[[], object] | None = None,
 ) -> object:
     """Select a symbol and acquire one non-empty range, retrying transient IPC only."""
     if (
@@ -139,5 +146,38 @@ def acquire_market_data_chunk(
                 f"owned market-data {category} ({context}, attempts={attempt}, "
                 f"{_error_detail(error)})"
             )
+        if recover_session is not None:
+            reconnect_error: object = None
+            for reconnect_attempt in range(1, policy.reconnect_attempts + 1):
+                try:
+                    recovered = recover_session()
+                except Exception as exc:  # noqa: BLE001 - sanitize provider boundary
+                    recovered = False
+                    reconnect_error = exc
+                else:
+                    reconnect_error = _read_last_error(last_error)
+                if recovered is True:
+                    if symbol_select(symbol, True) is not True:
+                        raise MarketDataAcquisitionError(
+                            f"owned market-data symbol is unavailable after reconnect "
+                            f"({context}, provider_error={_error_detail(error)}, "
+                            f"reconnect_attempts={reconnect_attempt}, "
+                            f"reconnect_error={_error_detail(_read_last_error(last_error))})"
+                        )
+                    break
+                if reconnect_attempt < policy.reconnect_attempts:
+                    sleep(policy.delay_seconds)
+            else:
+                detail = (
+                    sanitized_provider_text(reconnect_error)
+                    if isinstance(reconnect_error, Exception)
+                    else _error_detail(reconnect_error)
+                )
+                raise MarketDataAcquisitionError(
+                    f"owned market-data transient session recovery exhausted ({context}, "
+                    f"attempts={attempt}, provider_error={_error_detail(error)}, "
+                    f"reconnect_attempts={policy.reconnect_attempts}, "
+                    f"reconnect_error={detail!r})"
+                )
         sleep(policy.delay_seconds)
     raise AssertionError("market-data retry loop is exhaustive")
