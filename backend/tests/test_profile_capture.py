@@ -56,7 +56,8 @@ def _payload() -> tuple[dict[str, object], dict[str, object]]:
     return observed, declared
 
 
-def test_tick_copy_retries_transient_none_then_returns_rows() -> None:
+@pytest.mark.parametrize("symbol", ["GBPJPY", "EURUSD"])
+def test_tick_copy_retries_transient_none_then_returns_rows(symbol: str) -> None:
     start = datetime(2018, 1, 1, tzinfo=UTC)
     expected = ("tick",)
     results = iter((None, expected))
@@ -69,8 +70,8 @@ def test_tick_copy_retries_transient_none_then_returns_rows() -> None:
 
     actual = copy_ticks_range_with_retry(
         copy,
-        lambda: (1, "unused"),
-        "GBPJPY",
+        lambda: (-10002, "IPC recv failed"),
+        symbol,
         start,
         start + timedelta(days=31),
         -1,
@@ -80,6 +81,33 @@ def test_tick_copy_retries_transient_none_then_returns_rows() -> None:
 
     assert actual is expected
     assert len(calls) == 2 and sleeps == [0.01]
+
+
+def test_tick_copy_does_not_retry_nontransient_provider_failure() -> None:
+    calls = 0
+
+    def copy(*_args):
+        nonlocal calls
+        calls += 1
+        return None
+
+    with pytest.raises(CaptureBlocked, match="provider failure"):
+        copy_ticks_range_with_retry(
+            copy, lambda: (-2, "invalid params"), "XAUUSD",
+            datetime(2018, 1, 1, tzinfo=UTC), datetime(2018, 2, 1, tzinfo=UTC), -1,
+            sleep=lambda _seconds: pytest.fail("nontransient failure must not retry"),
+        )
+    assert calls == 1
+
+
+def test_tick_copy_refuses_unselectable_symbol_before_provider_call() -> None:
+    with pytest.raises(CaptureBlocked, match="symbol is unavailable"):
+        copy_ticks_range_with_retry(
+            lambda *_args: pytest.fail("unselectable symbol must not call provider"),
+            lambda: (-4, "not found"), "US500.cash",
+            datetime(2018, 1, 1, tzinfo=UTC), datetime(2018, 2, 1, tzinfo=UTC), -1,
+            symbol_select=lambda _symbol, _selected: False,
+        )
 
 
 def test_tick_copy_exhaustion_preserves_bounded_sanitized_diagnostics() -> None:
@@ -99,7 +127,7 @@ def test_tick_copy_exhaustion_preserves_bounded_sanitized_diagnostics() -> None:
     with pytest.raises(CaptureBlocked) as raised:
         copy_ticks_range_with_retry(
             copy,
-            lambda: (-4, provider_message),
+            lambda: (-10005, provider_message),
             "GBPJPY",
             start,
             start + timedelta(days=31),
@@ -112,7 +140,7 @@ def test_tick_copy_exhaustion_preserves_bounded_sanitized_diagnostics() -> None:
     assert calls == 3 and sleeps == [0.01, 0.01]
     assert "symbol='GBPJPY'" in message and "flags=-1" in message and "attempts=3" in message
     assert "start=2018-01-01T00:00:00Z" in message
-    assert "end=2018-02-01T00:00:00Z" in message and "code=-4" in message
+    assert "end=2018-02-01T00:00:00Z" in message and "code=-10005" in message
     assert "3000105144" not in message and "hunter2" not in message
     assert "C:\\Users" not in message and "192.168.10.2" not in message
     assert "[redacted]" in message and "[path]" in message and "[ip]" in message
@@ -140,7 +168,7 @@ def test_tick_copy_rejects_malformed_input_without_call_or_sleep() -> None:
     assert not called
 
 
-def test_tick_copy_legacy_success_returns_empty_rows_without_retry() -> None:
+def test_tick_copy_empty_window_fails_without_retry() -> None:
     calls = 0
     empty_rows: tuple[()] = ()
 
@@ -149,16 +177,17 @@ def test_tick_copy_legacy_success_returns_empty_rows_without_retry() -> None:
         calls += 1
         return empty_rows
 
-    actual = copy_ticks_range_with_retry(
-        copy,
-        lambda: pytest.fail("success must not inspect last_error"),
-        "GBPJPY",
-        datetime(2018, 1, 1, tzinfo=UTC),
-        datetime(2018, 2, 1, tzinfo=UTC),
-        -1,
-        sleep=lambda _seconds: pytest.fail("success must not sleep"),
-    )
-    assert actual is empty_rows and calls == 1
+    with pytest.raises(CaptureBlocked, match="window contains no rows"):
+        copy_ticks_range_with_retry(
+            copy,
+            lambda: (1, "Success"),
+            "GBPJPY",
+            datetime(2018, 1, 1, tzinfo=UTC),
+            datetime(2018, 2, 1, tzinfo=UTC),
+            -1,
+            sleep=lambda _seconds: pytest.fail("no-data must not retry"),
+        )
+    assert calls == 1
 class Owned:
     def __init__(self, *, exit_code: int = 0, gap: bool = False, timeout: bool = False):
         self.exit_code, self.ownership_verified, self.timeout = exit_code, not gap, timeout

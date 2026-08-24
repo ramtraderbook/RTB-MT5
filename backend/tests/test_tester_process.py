@@ -302,6 +302,8 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
     mt5 = SimpleNamespace(
         initialize=lambda **_kwargs: calls.append("initialize") or True,
         shutdown=lambda: calls.append("shutdown"),
+        symbol_select=lambda symbol, selected: symbol == "EURUSD" and selected,
+        last_error=lambda: (1, "Success"),
         copy_ticks_range=lambda *_args: (tick,),
     )
     real_import = importlib.import_module
@@ -333,6 +335,7 @@ def test_owned_m1_reader_refuses_substituted_out_of_window_bar(
     mt5 = SimpleNamespace(
         TIMEFRAME_M1=1,
         symbol_select=lambda *_args: True,
+        last_error=lambda: (1, "Success"),
         copy_rates_range=lambda *_args: substituted,
     )
     monkeypatch.setattr(
@@ -393,7 +396,7 @@ def test_m1_identity_reader_retries_and_reports_sanitized_chunk_context() -> Non
         return None if attempts == 1 else (_m1_bar(start),)
 
     identity = process.copy_m1_identity_chunked(
-        transient, lambda: (0, "ok"), "GBPJPY", 1, start, end,
+        transient, lambda: (-10002, "IPC recv failed"), "GBPJPY", 1, start, end,
         attempts=2, sleep=lambda _delay: None,
     )
     assert identity.bar_count == 1 and attempts == 2

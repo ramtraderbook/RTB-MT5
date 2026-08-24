@@ -206,6 +206,10 @@ from rtb.tester.errors import (
 from rtb.tester.exploratory import M1OhlcDatasetIdentity, M1OhlcIdentityAccumulator
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, resolve_research_prefix
 from rtb.tester.provider_diagnostics import (
+    DEFAULT_MARKET_DATA_RETRY_POLICY,
+    MarketDataAcquisitionError,
+    MarketDataRetryPolicy,
+    acquire_market_data_chunk,
     sanitized_mt5_last_error,
     sanitized_provider_text,
 )
@@ -1787,7 +1791,10 @@ def _read_owned_market_data(
 
 def copy_ticks_range_chunked(
     copy_ticks_range, symbol: str, start_utc: datetime, end_utc: datetime,
-    selection_flags: int, *, chunk_days: int = 31,
+    selection_flags: int, *, chunk_days: int = 31, symbol_select=None,
+    last_error=None,
+    retry_policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
+    sleep=time.sleep,
 ):
     """Read and hash an inclusive MT5 tick range without retaining its union."""
     from rtb.tester.attestation import (
@@ -1801,7 +1808,26 @@ def copy_ticks_range_chunked(
     cursor = start_utc
     while cursor <= end_utc:
         chunk_end = min(cursor + timedelta(days=chunk_days), end_utc)
-        rows = copy_ticks_range(symbol, cursor, chunk_end, selection_flags)
+        if symbol_select is None:
+            rows = copy_ticks_range(symbol, cursor, chunk_end, selection_flags)
+        else:
+            try:
+                rows = acquire_market_data_chunk(
+                    symbol_select=symbol_select,
+                    fetch=lambda cursor=cursor, chunk_end=chunk_end: copy_ticks_range(
+                        symbol, cursor, chunk_end, selection_flags
+                    ),
+                    last_error=last_error,
+                    symbol=symbol,
+                    start_utc=cursor,
+                    end_utc=chunk_end,
+                    selection_name="flags",
+                    selection_value=selection_flags,
+                    policy=retry_policy,
+                    sleep=sleep,
+                )
+            except MarketDataAcquisitionError as exc:
+                raise TickAttestationError(str(exc)) from exc
         if rows is None:
             return None
         try:
@@ -1845,6 +1871,7 @@ def read_owned_tick_rows(
         terminal_path,
         lambda mt5: copy_ticks_range_chunked(
             mt5.copy_ticks_range, symbol, start_utc, end_utc, selection_flags,
+            symbol_select=mt5.symbol_select, last_error=mt5.last_error,
         ), owner_prefix="tick-rows", timeout=timeout,
     )
 
@@ -1865,33 +1892,31 @@ def read_owned_m1_bars(
 ) -> tuple[dict[str, object], ...]:
     """Read canonicalizable M1 bars through the same Job-owned choke point."""
     def read(mt5):
-        if not mt5.symbol_select(symbol, True):
-            raise ProcessLaunchError("owned M1 reader could not select the symbol")
         if not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime):
             raise ProcessLaunchError("owned M1 reader requires datetime bounds")
         if start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc:
             raise ProcessLaunchError("owned M1 reader requires ordered UTC bounds")
         start_seconds = int(start_utc.timestamp())
         end_seconds = int(end_utc.timestamp())
-        rows = None
-        substituted = False
-        for _ in range(20):
-            candidate = mt5.copy_rates_range(
-                symbol, mt5.TIMEFRAME_M1, start_utc, end_utc
+        try:
+            rows = acquire_market_data_chunk(
+                symbol_select=mt5.symbol_select,
+                fetch=lambda: mt5.copy_rates_range(
+                    symbol, mt5.TIMEFRAME_M1, start_utc, end_utc
+                ),
+                last_error=mt5.last_error,
+                symbol=symbol,
+                start_utc=start_utc,
+                end_utc=end_utc,
+                selection_name="timeframe",
+                selection_value=mt5.TIMEFRAME_M1,
+                policy=MarketDataRetryPolicy(attempts=20),
             )
-            if candidate is not None and len(candidate) > 0:
-                timestamps = tuple(int(row["time"]) for row in candidate)
-                if all(start_seconds <= value < end_seconds for value in timestamps):
-                    rows = candidate
-                    break
-                substituted = True
-            time.sleep(0.25)
-        if rows is None:
-            if substituted:
-                raise ProcessLaunchError(
-                    "owned M1 reader returned a bar outside requested window"
-                )
-            raise ProcessLaunchError("owned M1 reader returned no bars")
+        except MarketDataAcquisitionError as exc:
+            raise ProcessLaunchError(str(exc)) from exc
+        timestamps = tuple(int(row["time"]) for row in rows)
+        if not all(start_seconds <= value < end_seconds for value in timestamps):
+            raise ProcessLaunchError("owned M1 reader returned a bar outside requested window")
         names = ("time", "open", "high", "low", "close", "tick_volume", "spread",
                  "real_volume")
         return tuple(
@@ -1919,7 +1944,7 @@ def _m1_mapping(row: object) -> dict[str, object]:
 def copy_m1_identity_chunked(
     copy_rates_range, last_error, symbol: str, timeframe: int,
     start_utc: datetime, end_utc: datetime, *, attempts: int = 20,
-    sleep=time.sleep,
+    sleep=time.sleep, symbol_select=lambda _symbol, _selected: True,
 ) -> M1OhlcDatasetIdentity:
     """Acquire 31-day M1 chunks and stream one strict end-exclusive identity."""
     if (not isinstance(symbol, str) or not symbol or symbol != symbol.strip()
@@ -1939,14 +1964,23 @@ def copy_m1_identity_chunked(
     while cursor < end_utc:
         chunk_end = min(cursor + timedelta(days=31), end_utc)
         provider_end = chunk_end - timedelta(seconds=1)
-        rows = None
-        used_attempts = 0
-        for used_attempts in range(1, attempts + 1):
-            rows = copy_rates_range(symbol, timeframe, cursor, provider_end)
-            if rows is not None and len(rows) > 0:
-                break
-            if used_attempts < attempts:
-                sleep(0.25)
+        try:
+            rows = acquire_market_data_chunk(
+                symbol_select=symbol_select,
+                fetch=lambda cursor=cursor, provider_end=provider_end: copy_rates_range(
+                    symbol, timeframe, cursor, provider_end
+                ),
+                last_error=last_error,
+                symbol=symbol,
+                start_utc=cursor,
+                end_utc=chunk_end,
+                selection_name="timeframe",
+                selection_value=timeframe,
+                policy=MarketDataRetryPolicy(attempts=attempts),
+                sleep=sleep,
+            )
+        except MarketDataAcquisitionError as exc:
+            raise ProcessLaunchError(str(exc)) from exc
         chunk_start_text = cursor.isoformat().replace("+00:00", "Z")
         chunk_end_text = chunk_end.isoformat().replace("+00:00", "Z")
         detail = sanitized_mt5_last_error(last_error)
@@ -1954,10 +1988,8 @@ def copy_m1_identity_chunked(
             f"symbol={sanitized_provider_text(symbol, limit=64)!r}, "
             f"chunk_start={chunk_start_text}, chunk_end_exclusive={chunk_end_text}, "
             f"window_start={start_text}, window_end_exclusive={end_text}, "
-            f"attempts={used_attempts}, {detail}"
+            f"attempts={attempts}, {detail}"
         )
-        if rows is None or len(rows) == 0:
-            raise ProcessLaunchError(f"owned M1 reader returned no bars ({context})")
         try:
             mapped = tuple(_m1_mapping(row) for row in rows)
             if any(not int(cursor.timestamp()) <= int(row["time"])
@@ -1981,15 +2013,9 @@ def read_owned_m1_identity(
 ) -> M1OhlcDatasetIdentity:
     """Read a bounded schema-v1 M1 identity through the owned terminal choke point."""
     def read(mt5):
-        if not mt5.symbol_select(symbol, True):
-            detail = sanitized_mt5_last_error(mt5.last_error)
-            raise ProcessLaunchError(
-                "owned M1 reader could not select the symbol "
-                f"(symbol={sanitized_provider_text(symbol, limit=64)!r}, {detail})"
-            )
         return copy_m1_identity_chunked(
             mt5.copy_rates_range, mt5.last_error, symbol, mt5.TIMEFRAME_M1,
-            start_utc, end_utc,
+            start_utc, end_utc, symbol_select=mt5.symbol_select,
         )
 
     return _read_owned_market_data(
