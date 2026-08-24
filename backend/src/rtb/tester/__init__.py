@@ -113,6 +113,7 @@ from rtb.tester.process import (
     ProcessRunner,
     launch,
     read_owned_m1_bars,
+    read_owned_m1_identity,
     read_owned_tick_stream,
 )
 from rtb.tester.profile import InconclusiveExecutionProfileError, TesterExecutionProfile
@@ -154,6 +155,7 @@ __all__ = [
     "launch",
     "parse_report",
     "read_owned_m1_bars",
+    "read_owned_m1_identity",
     "read_owned_tick_stream",
     "run_backtest",
     "run_research_pipeline",

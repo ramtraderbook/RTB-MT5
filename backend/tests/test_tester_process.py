@@ -94,6 +94,7 @@ from rtb.tester.errors import (
     ProcessExitCodeError,
     ProcessLaunchError,
 )
+from rtb.tester.exploratory import canonical_m1_ohlc_identity
 from rtb.tester.guard import ApprovedTarget
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
@@ -344,6 +345,71 @@ def test_owned_m1_reader_refuses_substituted_out_of_window_bar(
             "C:/MT5/Research-01/terminal64.exe", "EURUSD",
             requested_from, requested_to,
         )
+
+
+def _m1_bar(instant: datetime) -> dict[str, object]:
+    return {
+        "time": int(instant.timestamp()), "open": 1.1, "high": 1.2,
+        "low": 1.0, "close": 1.15, "tick_volume": 1, "spread": 1,
+        "real_volume": 0,
+    }
+
+
+def test_m1_identity_reader_chunks_exclusively_and_preserves_stream_digest() -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = datetime(2024, 2, 2, tzinfo=UTC)
+    calls: list[tuple[datetime, datetime]] = []
+    returned = [_m1_bar(start), _m1_bar(datetime(2024, 2, 1, tzinfo=UTC))]
+
+    def copy(_symbol, _timeframe, chunk_start, provider_end):
+        calls.append((chunk_start, provider_end))
+        return (returned[len(calls) - 1],)
+
+    identity = process.copy_m1_identity_chunked(
+        copy, lambda: (1, "ok"), "EURUSD", 1, start, end,
+    )
+    expected = canonical_m1_ohlc_identity(
+        returned, symbol="EURUSD", period="M1",
+        window_from_utc="2024-01-01T00:00:00Z",
+        window_to_utc="2024-02-02T00:00:00Z",
+    )
+    assert identity == expected
+    assert calls == [
+        (start, datetime(2024, 1, 31, 23, 59, 59, tzinfo=UTC)),
+        (datetime(2024, 2, 1, tzinfo=UTC),
+         datetime(2024, 2, 1, 23, 59, 59, tzinfo=UTC)),
+    ]
+    assert all(provider_end < end for _, provider_end in calls)
+
+
+def test_m1_identity_reader_retries_and_reports_sanitized_chunk_context() -> None:
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    end = datetime(2020, 1, 2, tzinfo=UTC)
+    attempts = 0
+
+    def transient(*_args):
+        nonlocal attempts
+        attempts += 1
+        return None if attempts == 1 else (_m1_bar(start),)
+
+    identity = process.copy_m1_identity_chunked(
+        transient, lambda: (0, "ok"), "GBPJPY", 1, start, end,
+        attempts=2, sleep=lambda _delay: None,
+    )
+    assert identity.bar_count == 1 and attempts == 2
+
+    with pytest.raises(ProcessLaunchError) as raised:
+        process.copy_m1_identity_chunked(
+            lambda *_args: (_m1_bar(datetime(2026, 1, 1, tzinfo=UTC)),),
+            lambda: (4401, "password=secret C:/Users/private 123456789"),
+            "GBPJPY", 1, start, end, attempts=1, sleep=lambda _delay: None,
+        )
+    message = str(raised.value)
+    assert "out-of-chunk" in message and "attempts=1" in message
+    assert "2020-01-01T00:00:00Z" in message
+    assert "2020-01-02T00:00:00Z" in message
+    assert "secret" not in message and "C:/Users" not in message
+    assert "2026" not in message and "123456789" not in message
 
 
 def test_owned_runner_waits_for_required_journal_replacement_before_sealing(

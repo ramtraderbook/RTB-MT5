@@ -63,63 +63,83 @@ def canonical_m1_ohlc_identity(
     bars: Iterable[Mapping[str, object]], *, symbol: str, period: str,
     window_from_utc: str, window_to_utc: str,
 ) -> M1OhlcDatasetIdentity:
-    if not symbol or period != "M1" or not window_from_utc or not window_to_utc:
-        raise ExploratoryExecutionError("M1-OHLC identity bounds are incomplete")
-    try:
-        window_from = datetime.fromisoformat(window_from_utc.replace("Z", "+00:00"))
-        window_to = datetime.fromisoformat(window_to_utc.replace("Z", "+00:00"))
-    except ValueError as exc:
-        raise ExploratoryExecutionError("M1-OHLC identity bounds are invalid") from exc
-    canonical_bounds = tuple(
-        value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
-        for value in (window_from, window_to)
+    accumulator = M1OhlcIdentityAccumulator(
+        symbol=symbol, period=period, window_from_utc=window_from_utc,
+        window_to_utc=window_to_utc,
     )
-    if (
-        window_from.tzinfo is None
-        or window_to.tzinfo is None
-        or canonical_bounds != (window_from_utc, window_to_utc)
-        or window_from >= window_to
-    ):
-        raise ExploratoryExecutionError("M1-OHLC identity bounds are invalid")
-    start_seconds, end_seconds = int(window_from.timestamp()), int(window_to.timestamp())
-    stream = bytearray(b"RTBM1OHLC\x00\x01")
-    count, prior_time = 0, None
-    for bar in bars:
+    accumulator.update(bars)
+    return accumulator.evidence()
+
+
+class M1OhlcIdentityAccumulator:
+    """Incrementally build the unchanged schema-v1 M1 stream identity."""
+
+    def __init__(self, *, symbol: str, period: str, window_from_utc: str,
+                 window_to_utc: str) -> None:
+        if not symbol or period != "M1" or not window_from_utc or not window_to_utc:
+            raise ExploratoryExecutionError("M1-OHLC identity bounds are incomplete")
         try:
-            timestamp = bar["time"]
-            prices = tuple(bar[name] for name in ("open", "high", "low", "close"))
-            tick_volume, spread, real_volume = (
-                bar["tick_volume"], bar["spread"], bar["real_volume"]
-            )
-        except (KeyError, TypeError) as exc:
-            raise ExploratoryExecutionError("M1 bar is partial") from exc
-        timestamp = _integer(timestamp)
-        tick_volume = _integer(tick_volume)
-        spread = _integer(spread)
-        real_volume = _integer(real_volume)
-        if prior_time is not None and timestamp <= prior_time:
-            raise ExploratoryExecutionError("M1 bars must be strictly ordered")
-        if timestamp < start_seconds or timestamp > end_seconds:
-            raise ExploratoryExecutionError("M1 bar is outside declared window")
-        if tick_volume < 0 or spread < 0 or real_volume < 0:
-            raise ExploratoryExecutionError("M1 bar volume/spread is invalid")
-        floats = tuple(_price(value) for value in prices)
-        opened, high, low, closed = floats
-        if high < max(opened, closed, low) or low > min(opened, closed, high):
-            raise ExploratoryExecutionError("M1 bar OHLC bounds are inconsistent")
-        try:
-            stream.extend(
-                struct.pack(">qddddqiq", timestamp, *floats, tick_volume, spread, real_volume)
-            )
-        except struct.error as exc:
-            raise ExploratoryExecutionError("M1 bar exceeds canonical widths") from exc
-        count += 1
-        prior_time = timestamp
-    if count < 1:
-        raise ExploratoryExecutionError("M1 bar identity cannot be empty")
-    return M1OhlcDatasetIdentity(
-        1, symbol, period, window_from_utc, window_to_utc, count, _digest(bytes(stream))
-    )
+            window_from = datetime.fromisoformat(window_from_utc.replace("Z", "+00:00"))
+            window_to = datetime.fromisoformat(window_to_utc.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ExploratoryExecutionError("M1-OHLC identity bounds are invalid") from exc
+        canonical_bounds = tuple(
+            value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+            for value in (window_from, window_to)
+        )
+        if (window_from.tzinfo is None or window_to.tzinfo is None
+                or canonical_bounds != (window_from_utc, window_to_utc)
+                or window_from >= window_to):
+            raise ExploratoryExecutionError("M1-OHLC identity bounds are invalid")
+        self.symbol, self.period = symbol, period
+        self.window_from_utc, self.window_to_utc = window_from_utc, window_to_utc
+        self._start = int(window_from.timestamp())
+        self._end = int(window_to.timestamp())
+        self._stream = hashlib.sha256(b"RTBM1OHLC\x00\x01")
+        self._count = 0
+        self._prior_time: int | None = None
+
+    def update(self, bars: Iterable[Mapping[str, object]]) -> None:
+        for bar in bars:
+            try:
+                timestamp = bar["time"]
+                prices = tuple(bar[name] for name in ("open", "high", "low", "close"))
+                tick_volume, spread, real_volume = (
+                    bar["tick_volume"], bar["spread"], bar["real_volume"]
+                )
+            except (KeyError, TypeError) as exc:
+                raise ExploratoryExecutionError("M1 bar is partial") from exc
+            timestamp = _integer(timestamp)
+            tick_volume = _integer(tick_volume)
+            spread = _integer(spread)
+            real_volume = _integer(real_volume)
+            if self._prior_time is not None and timestamp <= self._prior_time:
+                raise ExploratoryExecutionError("M1 bars must be strictly ordered")
+            if timestamp < self._start or timestamp >= self._end:
+                raise ExploratoryExecutionError("M1 bar is outside declared window")
+            if tick_volume < 0 or spread < 0 or real_volume < 0:
+                raise ExploratoryExecutionError("M1 bar volume/spread is invalid")
+            floats = tuple(_price(value) for value in prices)
+            opened, high, low, closed = floats
+            if high < max(opened, closed, low) or low > min(opened, closed, high):
+                raise ExploratoryExecutionError("M1 bar OHLC bounds are inconsistent")
+            try:
+                self._stream.update(
+                    struct.pack(">qddddqiq", timestamp, *floats,
+                                tick_volume, spread, real_volume)
+                )
+            except struct.error as exc:
+                raise ExploratoryExecutionError("M1 bar exceeds canonical widths") from exc
+            self._count += 1
+            self._prior_time = timestamp
+
+    def evidence(self) -> M1OhlcDatasetIdentity:
+        if self._count < 1:
+            raise ExploratoryExecutionError("M1 bar identity cannot be empty")
+        return M1OhlcDatasetIdentity(
+            1, self.symbol, self.period, self.window_from_utc, self.window_to_utc,
+            self._count, self._stream.hexdigest(),
+        )
 
 
 @dataclass(frozen=True, slots=True)
