@@ -3631,6 +3631,108 @@ BEGIN SELECT RAISE(ABORT,
 END;
 """
 
+_MIGRATION_048_DURABLE_STAGED_EXECUTION_JOBS = """
+DROP TRIGGER terminal_profile_operations_drive_guard;
+DROP TRIGGER operator_jobs_capture_guard;
+DROP TRIGGER operator_jobs_capture_update_guard;
+DROP TRIGGER operator_jobs_active_owner_required_insert;
+DROP TRIGGER operator_jobs_active_owner_required_update;
+DROP TRIGGER operator_jobs_drive_scope_insert;
+DROP TRIGGER operator_jobs_drive_scope_update;
+DROP TRIGGER operator_jobs_idempotency_identity_insert;
+DROP TRIGGER operator_jobs_no_reinsert_rowid;
+DROP INDEX operator_jobs_one_active_drive_per_terminal;
+DROP INDEX operator_jobs_one_active_export_per_candidate;
+DROP INDEX operator_jobs_idempotency_key_unique;
+
+CREATE TABLE operator_jobs_v48 (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('drive', 'export', 'staged_execution')),
+    state TEXT NOT NULL CHECK (
+        state IN ('queued', 'running', 'succeeded', 'refused', 'failed', 'lost')
+    ),
+    candidate_public_id TEXT NOT NULL, campaign_public_id TEXT, terminal_id TEXT,
+    arguments_json TEXT NOT NULL, pid INTEGER, process_started_at_utc TEXT,
+    executable_path TEXT, command_fingerprint TEXT, created_at_utc TEXT NOT NULL,
+    started_at_utc TEXT, finished_at_utc TEXT, exit_code INTEGER, stdout TEXT,
+    stderr TEXT, error TEXT, result_path TEXT, owner_kind TEXT, owner_name TEXT,
+    action TEXT, request_public_id TEXT, intent_sha256 TEXT, idempotency_key TEXT,
+    deadline_at_utc TEXT, heartbeat_at_utc TEXT,
+    CHECK (kind != 'staged_execution' OR deadline_at_utc IS NOT NULL),
+    CHECK (state != 'running' OR heartbeat_at_utc IS NOT NULL)
+) STRICT;
+INSERT INTO operator_jobs_v48 (
+    id,kind,state,candidate_public_id,campaign_public_id,terminal_id,arguments_json,pid,
+    process_started_at_utc,executable_path,command_fingerprint,created_at_utc,started_at_utc,
+    finished_at_utc,exit_code,stdout,stderr,error,result_path,owner_kind,owner_name,action,
+    request_public_id,intent_sha256,idempotency_key,deadline_at_utc,heartbeat_at_utc
+)
+SELECT id,kind,state,candidate_public_id,campaign_public_id,terminal_id,arguments_json,pid,
+    process_started_at_utc,executable_path,command_fingerprint,created_at_utc,started_at_utc,
+    finished_at_utc,exit_code,stdout,stderr,error,result_path,owner_kind,owner_name,action,
+    request_public_id,intent_sha256,idempotency_key,NULL,
+    CASE WHEN state='running' THEN COALESCE(started_at_utc,created_at_utc) ELSE NULL END
+FROM operator_jobs;
+DROP TABLE operator_jobs;
+ALTER TABLE operator_jobs_v48 RENAME TO operator_jobs;
+
+CREATE UNIQUE INDEX operator_jobs_one_active_execution_per_terminal ON operator_jobs(terminal_id)
+WHERE kind IN ('drive','staged_execution') AND state IN ('queued','running');
+CREATE UNIQUE INDEX operator_jobs_one_active_export_per_candidate
+ON operator_jobs(candidate_public_id)
+WHERE kind='export' AND state IN ('queued','running');
+CREATE UNIQUE INDEX operator_jobs_idempotency_key_unique ON operator_jobs(idempotency_key)
+WHERE idempotency_key IS NOT NULL;
+CREATE TRIGGER operator_jobs_no_reinsert_rowid BEFORE INSERT ON operator_jobs
+WHEN NEW.rowid>=0 AND EXISTS(SELECT 1 FROM operator_jobs WHERE rowid=NEW.rowid)
+BEGIN SELECT RAISE(ABORT,'operator_jobs rowid is write-once'); END;
+CREATE TRIGGER operator_jobs_active_owner_required_insert BEFORE INSERT ON operator_jobs
+WHEN NEW.state IN ('queued','running') AND (NEW.owner_kind IS NULL OR NEW.owner_name IS NULL)
+BEGIN SELECT RAISE(ABORT,'active operator job requires persisted ownership'); END;
+CREATE TRIGGER operator_jobs_active_owner_required_update
+BEFORE UPDATE OF state,owner_kind,owner_name ON operator_jobs
+WHEN NEW.state IN ('queued','running') AND (NEW.owner_kind IS NULL OR
+ (NEW.owner_kind!='legacy-unowned' AND NEW.owner_name IS NULL))
+BEGIN SELECT RAISE(ABORT,'active operator job requires persisted ownership'); END;
+CREATE TRIGGER operator_jobs_execution_scope_insert BEFORE INSERT ON operator_jobs
+WHEN NEW.kind IN ('drive','staged_execution') AND NEW.state IN ('queued','running') AND EXISTS(
+ SELECT 1 FROM operator_jobs a WHERE a.kind IN ('drive','staged_execution')
+ AND a.state IN ('queued','running') AND (a.terminal_id=NEW.terminal_id OR
+ a.campaign_public_id=NEW.campaign_public_id OR a.candidate_public_id=NEW.candidate_public_id))
+BEGIN SELECT RAISE(ABORT,'active execution scope conflict'); END;
+CREATE TRIGGER operator_jobs_execution_scope_update
+BEFORE UPDATE OF kind,state,terminal_id,campaign_public_id,candidate_public_id ON operator_jobs
+WHEN NEW.kind IN ('drive','staged_execution') AND NEW.state IN ('queued','running') AND EXISTS(
+ SELECT 1 FROM operator_jobs a WHERE a.id!=OLD.id AND a.kind IN ('drive','staged_execution')
+ AND a.state IN ('queued','running') AND (a.terminal_id=NEW.terminal_id OR
+ a.campaign_public_id=NEW.campaign_public_id OR a.candidate_public_id=NEW.candidate_public_id))
+BEGIN SELECT RAISE(ABORT,'active execution scope conflict'); END;
+CREATE TRIGGER operator_jobs_idempotency_identity_insert BEFORE INSERT ON operator_jobs
+WHEN NEW.idempotency_key IS NOT NULL AND EXISTS(
+ SELECT 1 FROM operator_jobs WHERE idempotency_key=NEW.idempotency_key)
+BEGIN SELECT RAISE(ABORT,'operator job idempotency identity is write-once'); END;
+CREATE TRIGGER operator_jobs_deadline_immutable BEFORE UPDATE OF deadline_at_utc ON operator_jobs
+WHEN OLD.deadline_at_utc IS NOT NEW.deadline_at_utc
+BEGIN SELECT RAISE(ABORT,'operator job deadline is immutable'); END;
+CREATE TRIGGER operator_jobs_heartbeat_monotonic BEFORE UPDATE OF heartbeat_at_utc ON operator_jobs
+WHEN OLD.heartbeat_at_utc IS NOT NULL AND NEW.heartbeat_at_utc<=OLD.heartbeat_at_utc
+BEGIN SELECT RAISE(ABORT,'operator job heartbeat must advance'); END;
+CREATE TRIGGER operator_jobs_capture_guard BEFORE INSERT ON operator_jobs
+WHEN NEW.kind IN ('drive','staged_execution') AND NEW.state IN ('queued','running') AND EXISTS(
+ SELECT 1 FROM terminal_profile_operations WHERE state='active' AND terminal_id=NEW.terminal_id)
+BEGIN SELECT RAISE(ABORT,'terminal has an active profile capture'); END;
+CREATE TRIGGER operator_jobs_capture_update_guard
+BEFORE UPDATE OF kind,state,terminal_id ON operator_jobs
+WHEN NEW.kind IN ('drive','staged_execution') AND NEW.state IN ('queued','running') AND EXISTS(
+ SELECT 1 FROM terminal_profile_operations WHERE state='active' AND terminal_id=NEW.terminal_id)
+BEGIN SELECT RAISE(ABORT,'terminal has an active profile capture'); END;
+CREATE TRIGGER terminal_profile_operations_drive_guard BEFORE INSERT ON terminal_profile_operations
+WHEN NEW.state='active' AND EXISTS(SELECT 1 FROM operator_jobs WHERE
+ kind IN ('drive','staged_execution') AND state IN ('queued','running')
+ AND terminal_id=NEW.terminal_id)
+BEGIN SELECT RAISE(ABORT,'terminal has an active execution'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3679,6 +3781,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (45, _MIGRATION_045_SENSITIVITY_PRE_OOS_PERSISTENCE),
     (46, _MIGRATION_046_OOS_DISPATCH_OWNERS),
     (47, _MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS),
+    (48, _MIGRATION_048_DURABLE_STAGED_EXECUTION_JOBS),
 )
 
 

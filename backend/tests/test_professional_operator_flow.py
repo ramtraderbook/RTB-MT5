@@ -260,14 +260,14 @@ def test_v32_preserves_conflicted_v31_jobs_and_blocks_new_overlap(tmp_path: Path
     conn.commit()
     apply_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 47
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 48
     assert conn.execute(
         "SELECT id,state,owner_kind,owner_name FROM operator_jobs ORDER BY id"
     ).fetchall() == [
         ("job-a", "running", "legacy-unowned", None),
         ("job-b", "running", "legacy-unowned", None),
     ]
-    with pytest.raises(sqlite3.IntegrityError, match="active drive scope conflict"):
+    with pytest.raises(sqlite3.IntegrityError, match="active execution scope conflict"):
         OperatorJobRepository(conn).create(
             kind="drive",
             candidate_public_id="cand-c",
