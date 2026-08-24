@@ -8,6 +8,7 @@ import sqlite3
 import sys
 import time
 from contextlib import ExitStack, nullcontext
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -21,6 +22,7 @@ from rtb.operator_jobs.staged import (
 )
 from rtb.operator_jobs.supervisor import launch_job
 from rtb.orchestrator import __main__ as composition
+from rtb.orchestrator.bootstrap import resolve_pipeline_jobs_root
 from rtb.orchestrator.producers import (
     OwnedMt5ProfessionalBoundary,
     _reservation,
@@ -145,6 +147,8 @@ def execute_exact_dispatch(
         raise StagedExecutionRefusal("dispatch is not the latest eligible unclaimed attempt")
     before = _oos_counts(conn, campaign.id, candidate.id)
     _require_zero_target_oos(before)
+    if artifacts is not None:
+        artifacts = replace(artifacts, jobs_cwd=resolve_pipeline_jobs_root(args.config))
     _report_guard(conn, campaign, candidate, artifacts, dispatch)
     result = build_optimization_producer(
         boundary, dispatch_id=dispatch.dispatch_id,

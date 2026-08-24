@@ -99,6 +99,7 @@ from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
+from rtb.tester.process import DEFAULT_JOBS_ROOT
 from rtb.tester.report import BacktestMetrics
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
@@ -114,6 +115,7 @@ __all__ = [
     "load_pipeline_configs",
     "outcome_to_document",
     "resolve_strategy_identity",
+    "resolve_pipeline_jobs_root",
     "stage_candidate_artifacts",
 ]
 
@@ -385,6 +387,17 @@ def load_pipeline_config_file(path: str | Path) -> PipelineConfigs:
     """Read and validate the JSON pipeline file used by production drives."""
     data = json.loads(Path(path).read_text(encoding="utf-8"))
     return load_pipeline_configs(data)
+
+
+def resolve_pipeline_jobs_root(config_path: str | Path) -> Path:
+    supplied = Path(config_path)
+    if supplied.is_symlink():
+        raise ConfigLoadError("pipeline config location is missing or ambiguous")
+    path = supplied.resolve()
+    if not path.is_file() or path.parent.name != "config":
+        raise ConfigLoadError("pipeline config location is missing or ambiguous")
+    load_pipeline_config_file(path)
+    return (path.parent.parent / DEFAULT_JOBS_ROOT).resolve()
 
 
 # -- Identity resolution (design D3/D4, PR1b) -------------------------
