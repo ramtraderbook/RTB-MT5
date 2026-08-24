@@ -396,7 +396,7 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     deps = _build_tester_deps(Namespace(no_report=True), conn, professional_boundary=boundary)
     fake = driver.FakeTester(
         [driver._make_profitable_report(), driver._make_profitable_report()]
-        + [driver._optimization_probe_report()] * driver._OPTIMIZATION_GRID_SIZE
+            + [driver._make_profitable_report()] * driver._OPTIMIZATION_GRID_SIZE
         + [driver._make_profitable_report()]
     )
     fake_deps = fake.deps()

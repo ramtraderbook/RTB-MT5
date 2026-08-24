@@ -560,6 +560,40 @@ def _advance_candidate(
                     now_utc=now(),
                     criterion=sensitivity_criterion_from_config(sens_config),
                 )
+                windows = generate_fold_windows(
+                    campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
+                )
+                folds = tuple(
+                    FoldResult(
+                        w.index, w.from_date, w.to_date, 1000.0, 3.0, 25.0, 40, 0.0, 0.0,
+                    )
+                    for w in windows
+                )
+                evaluate_walk_forward_gate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=build_walk_forward_result(windows, folds),
+                    config=configs.walk_forward,
+                    usage=_SAFE_USAGE,
+                    now_utc=now(),
+                )
+                base_id = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+                assert base_id is not None
+                mc = dataclasses.replace(configs.monte_carlo, seed=12345)
+                series = extract_pnl_series(DealRepository(conn).list_for_backtest(base_id), mc)
+                evaluate_monte_carlo_gate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=run_monte_carlo(series, mc),
+                    real_max_drawdown=0.0,
+                    series=series,
+                    config=mc,
+                    usage=_SAFE_USAGE,
+                    now_utc=now(),
+                    backtest_id=base_id,
+                )
         elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
             report = oos_report if oos_report is not None else _make_profitable_report()
             ingest = ingest_report(conn, report, binding, ingested_at_utc=now())
@@ -1020,7 +1054,7 @@ def test_profiled_oos_limit_crossed_during_sensitivity_blocks_final_producer(
             deps=deps,
             configs=configs,
         )
-    assert events == ["wfo", "causal"]
+    assert events == ["wfo"]
     assert len(tester.calls) == 5
     assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
     assert OOSResultRepository(conn).get(campaign.id) is None
@@ -1635,7 +1669,7 @@ def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connec
     assert oos.backtest_id == outcome.oos_backtest_id
     assert oos.passed is True
     grid = generate_perturbation_grid(json.loads(candidate.params_json), _configs().sensitivity)
-    oos_call = fake.calls[len(grid)]
+    oos_call = fake.calls[len(grid) + WalkForwardConfig().n_folds]
     assert oos_call.from_date == date(2021, 6, 1)
     assert oos_call.to_date == date(2022, 1, 1)
     # Stale-params regression (change `phase-9b-candidate-optimization`,
@@ -1911,7 +1945,9 @@ def test_legacy_oos_refresh_uses_persisted_usage_before_dispatch(
     assert OOSResultRepository(conn).get(campaign.id) is None
 
 
-def test_out_of_sample_passed_step_runs_real_walk_forward(conn: sqlite3.Connection) -> None:
+def test_out_of_sample_passed_replays_walk_forward_without_tester_dispatch(
+    conn: sqlite3.Connection,
+) -> None:
     campaign, candidate, strategy, oos_backtest_id = _setup(
         conn, name="oos", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
     )
@@ -1925,7 +1961,7 @@ def test_out_of_sample_passed_step_runs_real_walk_forward(conn: sqlite3.Connecti
     wf = WalkForwardResultRepository(conn).get(candidate.id)
     assert wf is not None
     assert wf.passed is True
-    assert len(fake.calls) >= WalkForwardConfig().n_folds
+    assert fake.calls == []
 
 
 def test_walk_forward_passed_reuses_unchanged_aggregate_without_redispatch(
@@ -2112,7 +2148,7 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
         ),
         deals=(),
     )
-    fake = FakeTester([_make_profitable_report()] * 5 + [unprofitable])
+    fake = FakeTester([_make_profitable_report()] * 10 + [unprofitable])
 
     outcome = _run(
         conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
@@ -2132,12 +2168,14 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
     # case).
     assert outcome.oos_backtest_id is not None
     assert outcome.oos_backtest_id == oos.backtest_id
-    assert len(fake.calls) == 6
+    assert len(fake.calls) == 11
 
 
-def test_gate_fail_returns_rejected_by_gate_no_override(conn: sqlite3.Connection) -> None:
+def test_walk_forward_failure_rejects_before_oos_without_rejecting_campaign(
+    conn: sqlite3.Connection,
+) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="gatefail", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        conn, name="gatefail", entry_state=CandidateState.OPTIMIZED
     )
     unprofitable = BacktestReport(
         metrics=BacktestMetrics(
@@ -2162,11 +2200,8 @@ def test_gate_fail_returns_rejected_by_gate_no_override(conn: sqlite3.Connection
     assert outcome.final_state == CandidateState.CANDIDATE_REJECTED.value
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.CANDIDATE_REJECTED.value
-    reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
-    assert reloaded_campaign.state == "CAMPAIGN_REJECTED"
-    # Exactly one fold's worth of tester calls -- the gate FAIL was
-    # never retried or re-run.
-    assert len(fake.calls) == WalkForwardConfig().n_folds
+    assert CampaignRepository(conn).get(campaign.campaign_id).state == "ACTIVE"
+    assert OOSResultRepository(conn).get(campaign.id) is None
 
 
 # --- Phase 3: retry classification ---------------------------------------
@@ -2174,7 +2209,7 @@ def test_gate_fail_returns_rejected_by_gate_no_override(conn: sqlite3.Connection
 
 def test_retryable_error_retries_same_step_and_succeeds(conn: sqlite3.Connection) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="retry_ok", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        conn, name="retry_ok", entry_state=CandidateState.OPTIMIZED
     )
     fake = FakeTester([BacktestError("transient tester failure"), _make_profitable_report()])
 
@@ -2198,7 +2233,7 @@ def test_fold_execution_error_retries_same_step_and_succeeds(
 ) -> None:
     """Fold execution is retryable through the central taxonomy, not a local catch."""
     campaign, candidate, strategy, _ = _setup(
-        conn, name="fold_retry_ok", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        conn, name="fold_retry_ok", entry_state=CandidateState.OPTIMIZED
     )
     import rtb.orchestrator.driver as driver_module
 
@@ -2231,7 +2266,7 @@ def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
     conn: sqlite3.Connection,
 ) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="retry_exhausted", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        conn, name="retry_exhausted", entry_state=CandidateState.OPTIMIZED
     )
     fake = FakeTester([BacktestError("persistent tester failure")])
 
@@ -2246,9 +2281,9 @@ def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
 
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.attempts == 2
-    assert "FoldExecutionError" in outcome.failure or "BacktestError" in outcome.failure
+    assert "GridPointExecutionError" in outcome.failure
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+    assert reloaded.state == CandidateState.OPTIMIZED.value
 
 
 def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connection) -> None:
@@ -2257,7 +2292,7 @@ def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connectio
     campaign, candidate, strategy, _ = _setup(
         conn,
         name="nonretryable",
-        entry_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+        entry_state=CandidateState.OPTIMIZED,
         configs=configs,
     )
     # min_trades_per_fold set impossibly high so the FIRST (profitable,
@@ -2278,9 +2313,9 @@ def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connectio
 
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.attempts == 1
-    assert len(fake.calls) == 1
+    assert len(fake.calls) == 6
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+    assert reloaded.state == CandidateState.OPTIMIZED.value
 
 
 def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
@@ -2295,7 +2330,7 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
     campaign, candidate, strategy, _ = _setup(
         conn,
         name="mixed_attempts",
-        entry_state=CandidateState.OUT_OF_SAMPLE_PASSED,
+        entry_state=CandidateState.OPTIMIZED,
         configs=configs,
     )
     fake = FakeTester([BacktestError("transient tester failure"), _make_profitable_report()])
@@ -2314,7 +2349,7 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
     assert outcome.attempts == 2
     assert "InsufficientFoldTradesError" in outcome.failure
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+    assert reloaded.state == CandidateState.OPTIMIZED.value
 
 
 def test_empty_oos_deals_do_not_feed_monte_carlo(
@@ -2355,7 +2390,7 @@ def test_empty_oos_deals_do_not_feed_monte_carlo(
 
 def test_unclassified_exception_propagates_unchanged_no_retry(conn: sqlite3.Connection) -> None:
     campaign, candidate, strategy, _ = _setup(
-        conn, name="unclassified", entry_state=CandidateState.OUT_OF_SAMPLE_PASSED
+        conn, name="unclassified", entry_state=CandidateState.OPTIMIZED
     )
     fake = FakeTester([TypeError("an unclassified, non-tester-domain bug")])
 
@@ -2371,7 +2406,7 @@ def test_unclassified_exception_propagates_unchanged_no_retry(conn: sqlite3.Conn
 
     assert len(fake.calls) == 1
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+    assert reloaded.state == CandidateState.OPTIMIZED.value
 
 
 def test_deterministic_repeated_run_from_fresh_identical_state(tmp_path: Path) -> None:
@@ -3685,7 +3720,7 @@ class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
         _close_campaign(conn, campaign)
         fake = FakeTester([_make_profitable_report()])
 
-        with pytest.raises(CampaignClosedError, match="refusing to dispatch"):
+        with pytest.raises(CampaignClosedError, match="robustness replay refused"):
             _run(
                 conn,
                 campaign=campaign,

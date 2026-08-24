@@ -148,10 +148,10 @@ _CANDIDATE_STAGES = (
     ("smoke", "Smoke test", "COMPILED", "SMOKE_TEST_PASSED"),
     ("in_sample", "In-sample backtest", "SMOKE_TEST_PASSED", "BACKTESTED"),
     ("optimization", "Optimization", "BACKTESTED", "OPTIMIZED"),
-    ("oos", "Out-of-sample", "OPTIMIZED", "OUT_OF_SAMPLE_PASSED"),
     ("walk_forward", "Walk-forward", "OUT_OF_SAMPLE_PASSED", "WALK_FORWARD_PASSED"),
     ("sensitivity", "Parameter sensitivity", "WALK_FORWARD_PASSED", "SENSITIVITY_PASSED"),
     ("monte_carlo", "Monte Carlo", "SENSITIVITY_PASSED", "MONTE_CARLO_PASSED"),
+    ("oos", "Out-of-sample", "OPTIMIZED", "OUT_OF_SAMPLE_PASSED"),
     ("approval", "Demo approval", "MONTE_CARLO_PASSED", "APPROVED_FOR_DEMO"),
 )
 

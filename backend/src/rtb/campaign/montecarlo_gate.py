@@ -646,13 +646,14 @@ def evaluate_monte_carlo_gate(
         fresh_candidate_state, fresh_campaign_id = (
             candidate_row if candidate_row is not None else (None, None)
         )
-        if fresh_candidate_state is None or (
-            CandidateState(fresh_candidate_state) is not CandidateState.SENSITIVITY_PASSED
-        ):
+        if fresh_candidate_state is None or CandidateState(fresh_candidate_state) not in {
+            CandidateState.OPTIMIZED,
+            CandidateState.SENSITIVITY_PASSED,
+        }:
             raise IllegalTransitionError(
                 f"candidate {candidate.candidate_id!r} is {fresh_candidate_state!r}, not "
-                "SENSITIVITY_PASSED: the Monte-Carlo gate only evaluates candidates at "
-                "that state -- without this guard a candidate at almost any other "
+                "OPTIMIZED or SENSITIVITY_PASSED: Monte-Carlo gate requires that state "
+                "-- without this guard a candidate at almost any other "
                 "non-terminal state could reach CANDIDATE_REJECTED through this "
                 "function too, which is not this gate's job to decide"
             )
@@ -675,34 +676,49 @@ def evaluate_monte_carlo_gate(
                 "snapshot Monte-Carlo evaluation"
             )
 
-        current = CandidateState.SENSITIVITY_PASSED
+        current = CandidateState(fresh_candidate_state)
+        persist_only = current is CandidateState.OPTIMIZED and passed
         legal_targets = CANDIDATE_TRANSITIONS[current]
-        if target not in legal_targets:
+        if not persist_only and target not in legal_targets:
             raise IllegalTransitionError(
                 f"{current.value} -> {target.value} is not a legal candidate transition "
                 f"(legal targets from {current.value}: "
                 f"{sorted(s.value for s in legal_targets) or 'none (terminal state)'})"
             )
 
-        MonteCarloResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            # FIX 1: the VERIFIED backtest_id from the evidence-binding
-            # guard above -- never the raw `backtest_id` parameter,
-            # which is only ever used there as an optional cross-check.
-            backtest_id=verified_backtest_id,
-            passed=passed,
-            real_max_drawdown=real_max_drawdown,
-            result_json=result.to_json(),
-            recorded_at_utc=now_utc,
-        )
-        MonteCarloVisualizationArtifactRepository(conn).insert(
-            candidate_id=candidate.id,
-            schema_version=verified_visualization.schema_version,
-            artifact_json=verified_visualization.to_json(),
-            artifact_sha256=verified_visualization.sha256,
-            created_at_utc=now_utc,
-        )
+        repository = MonteCarloResultRepository(conn)
+        existing = repository.get(candidate.id)
+        identity = (verified_backtest_id, passed, real_max_drawdown, result.to_json())
+        if existing is None:
+            repository.insert(
+                candidate_id=candidate.id,
+                backtest_id=verified_backtest_id,
+                passed=passed,
+                real_max_drawdown=real_max_drawdown,
+                result_json=result.to_json(),
+                recorded_at_utc=now_utc,
+            )
+            MonteCarloVisualizationArtifactRepository(conn).insert(
+                candidate_id=candidate.id,
+                schema_version=verified_visualization.schema_version,
+                artifact_json=verified_visualization.to_json(),
+                artifact_sha256=verified_visualization.sha256,
+                created_at_utc=now_utc,
+            )
+        elif identity != (
+            existing.backtest_id,
+            existing.passed,
+            existing.real_max_drawdown,
+            existing.result_json,
+        ):
+            raise MonteCarloEvidenceError("persisted Monte Carlo evidence is not identical")
+        else:
+            artifact = MonteCarloVisualizationArtifactRepository(conn).get(candidate.id)
+            if getattr(artifact, "artifact_sha256", None) != verified_visualization.sha256:
+                raise MonteCarloEvidenceError("persisted Monte Carlo visualization differs")
 
+        if persist_only:
+            return candidate
         update_cursor = conn.execute(
             "UPDATE candidates SET state = ? WHERE id = ? AND campaign_id = ?",
             (target.value, candidate.id, campaign.id),
@@ -730,7 +746,7 @@ def evaluate_monte_carlo_gate(
             occurred_at_utc=now_utc,
         )
 
-        if not passed:
+        if not passed and current is CandidateState.SENSITIVITY_PASSED:
             # FAIL path: post-OOS-touch failure also rejects the campaign
             # (spec `campaign-state-machine` delta, scenario "MC gate
             # fails and rejects campaign") -- kept LAST, same transaction

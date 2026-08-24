@@ -307,8 +307,6 @@ Signal Vocabulary Stays Unchanged (Non-Goal)".
 
 ---
 
-## 8. Moving legacy walk-forward before final OOS
-Legacy `run_walk_forward()` remains after final OOS; reopen once durable candidate/window/metrics bindings can resume by dispatching only missing folds.
 ## Maintaining this register
 
 **Adding an entry.** A non-goal belongs here once it has been *decided* —

@@ -36,7 +36,7 @@ describe("dossier contracts", () => {
     expect(result.kind).toBe("ok");
     if (result.kind === "ok") {
       expect(result.data.timeline.map((stage) => stage.key)).toEqual([
-        "generation", "compilation", "smoke", "in_sample", "optimization", "oos", "walk_forward", "sensitivity", "monte_carlo", "approval",
+        "generation", "compilation", "smoke", "in_sample", "optimization", "walk_forward", "sensitivity", "monte_carlo", "oos", "approval",
       ]);
       expect(result.data.timeline[0].status).toBe("inconclusive");
       expect(result.data.timeline.at(-1)?.status).toBe("unavailable");

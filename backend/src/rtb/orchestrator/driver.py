@@ -186,6 +186,7 @@ from rtb.storage.campaigns import (
     OOSResultRepository,
     OptimizationResultRepository,
     SensitivityResultRepository,
+    TransitionLogRepository,
     WalkForwardResultRepository,
 )
 from rtb.storage.db import transaction
@@ -2410,6 +2411,45 @@ def _step_optimized(
             )
             return 0
 
+        robust_campaign, robust_candidate, robust_usage, _ = _refresh_oos_usage(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            now_fn=now_fn,
+            dispatch="pre-OOS walk-forward robustness",
+        )
+        if _measure_walk_forward(
+            conn,
+            approved=approved,
+            campaign=robust_campaign,
+            candidate=robust_candidate,
+            params=params,
+            artifacts=artifacts,
+            configs=configs,
+            usage=robust_usage,
+            now_fn=now_fn,
+            deps=deps,
+        ).state == CandidateState.CANDIDATE_REJECTED.value:
+            return 0
+        robust_campaign, robust_candidate, robust_usage, _ = _refresh_oos_usage(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            now_fn=now_fn,
+            dispatch="pre-OOS Monte Carlo robustness",
+        )
+        if _measure_monte_carlo(
+            conn,
+            campaign=robust_campaign,
+            candidate=robust_candidate,
+            artifacts=artifacts,
+            configs=configs,
+            usage=robust_usage,
+            now_fn=now_fn,
+            deps=deps,
+        ).state == CandidateState.CANDIDATE_REJECTED.value:
+            return 0
+
         if profile_bound:
             if deps.causal_producer_fn is None:
                 raise CausalityPreconditionError(
@@ -2559,7 +2599,7 @@ def _step_optimized(
     return persisted_backtest_id
 
 
-def _step_out_of_sample_passed(
+def _measure_walk_forward(
     conn: sqlite3.Connection,
     *,
     approved: ApprovedTarget,
@@ -2571,7 +2611,7 @@ def _step_out_of_sample_passed(
     usage: CampaignUsage,
     now_fn: Callable[[], str],
     deps: TesterDeps,
-) -> None:
+) -> Candidate:
     _refuse_if_campaign_closed(
         conn, campaign=campaign, dispatch="a walk-forward run of real backtests"
     )
@@ -2601,7 +2641,7 @@ def _step_out_of_sample_passed(
         artifacts=artifacts,
         stage="walk-forward",
     )
-    evaluate_walk_forward_gate(
+    return evaluate_walk_forward_gate(
         conn,
         campaign=campaign,
         candidate=candidate,
@@ -2610,6 +2650,57 @@ def _step_out_of_sample_passed(
         usage=usage,
         now_utc=now_fn(),
         criterion=walk_forward_criterion_from_config(configs.walk_forward),
+    )
+
+
+def _replay_robustness_transition(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate,
+    target: CandidateState, usage: CampaignUsage, now_utc: str, reason: str,
+) -> None:
+    enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
+    with transaction(conn):
+        campaign_state = conn.execute(
+            "SELECT state FROM campaigns WHERE id=?", (campaign.id,)
+        ).fetchone()
+        if campaign_state is None or campaign_state[0] != CampaignState.ACTIVE.value:
+            raise CampaignClosedError("campaign is not ACTIVE: robustness replay refused")
+        updated = conn.execute(
+            "UPDATE candidates SET state=? WHERE id=? AND campaign_id=? AND state=?",
+            (target.value, candidate.id, campaign.id, candidate.state),
+        )
+        if updated.rowcount != 1:
+            raise InputBindingError("candidate changed before robustness evidence replay")
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            from_state=candidate.state,
+            to_state=target.value,
+            reason=reason,
+            occurred_at_utc=now_utc,
+        )
+
+def _step_out_of_sample_passed(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+) -> None:
+    evidence = WalkForwardResultRepository(conn).get(candidate.id)
+    if evidence is None or not evidence.passed:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} reached OUT_OF_SAMPLE_PASSED without "
+            "compatible passed pre-OOS walk-forward evidence"
+        )
+    _replay_robustness_transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target=CandidateState.WALK_FORWARD_PASSED,
+        usage=usage,
+        now_utc=now_fn(),
+        reason="walkforward:replayed-pre-oos-evidence",
     )
 
 
@@ -2656,7 +2747,7 @@ def _step_walk_forward_passed(
     )
 
 
-def _step_sensitivity_passed(
+def _measure_monte_carlo(
     conn: sqlite3.Connection,
     *,
     campaign: Campaign,
@@ -2666,7 +2757,7 @@ def _step_sensitivity_passed(
     usage: CampaignUsage,
     now_fn: Callable[[], str],
     deps: TesterDeps,
-) -> None:
+) -> Candidate:
     """Drive `SENSITIVITY_PASSED -> MONTE_CARLO_PASSED`.
 
     `artifacts` and `deps` are used ONLY to emit the operator report --
@@ -2701,7 +2792,7 @@ def _step_sensitivity_passed(
         real_max_drawdown=real_max_drawdown,
         real_net_profit=baseline.total_net_profit,
     )
-    evaluate_monte_carlo_gate(
+    return evaluate_monte_carlo_gate(
         conn,
         campaign=campaign,
         candidate=candidate,
@@ -2713,6 +2804,42 @@ def _step_sensitivity_passed(
         usage=usage,
         now_utc=now_fn(),
         backtest_id=baseline_id,
+    )
+
+
+def _require_pre_oos_monte_carlo(conn: sqlite3.Connection, candidate: Candidate) -> None:
+    evidence = MonteCarloResultRepository(conn).get(candidate.id)
+    baseline_id = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+    if (
+        evidence is None
+        or not evidence.passed
+        or baseline_id is None
+        or evidence.backtest_id != baseline_id
+        or CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") == baseline_id
+    ):
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} reached SENSITIVITY_PASSED without "
+            "compatible passed pre-OOS Monte Carlo evidence"
+        )
+
+
+def _step_sensitivity_passed(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+) -> None:
+    _require_pre_oos_monte_carlo(conn, candidate)
+    _replay_robustness_transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target=CandidateState.MONTE_CARLO_PASSED,
+        usage=usage,
+        now_utc=now_fn(),
+        reason="montecarlo:replayed-pre-oos-evidence",
     )
 
 
@@ -2958,6 +3085,7 @@ def _step_monte_carlo_passed(
 
     `deps` is used ONLY to emit the approval summary -- this step
     dispatches no backtest, it freezes the package and reports it."""
+    _require_pre_oos_monte_carlo(conn, candidate)
     moment = now_fn()
     _persist_professional_approval_evidence(
         conn,
@@ -3399,15 +3527,10 @@ def run_candidate_pipeline(
                     functools.partial(
                         _step_out_of_sample_passed,
                         conn,
-                        approved=approved,
                         campaign=fresh_campaign,
                         candidate=current,
-                        params=effective_params,
-                        artifacts=artifacts,
-                        configs=configs,
                         usage=fresh_usage,
                         now_fn=now_fn,
-                        deps=deps,
                     ),
                     retry_policy,
                 )
@@ -3436,11 +3559,8 @@ def run_candidate_pipeline(
                         conn,
                         campaign=fresh_campaign,
                         candidate=current,
-                        artifacts=artifacts,
-                        configs=configs,
                         usage=fresh_usage,
                         now_fn=now_fn,
-                        deps=deps,
                     ),
                     retry_policy,
                 )

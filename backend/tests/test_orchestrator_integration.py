@@ -58,6 +58,7 @@ from rtb.orchestrator.driver import (
     _TrackingAnomaly,
     run_candidate_pipeline,
 )
+from rtb.orchestrator.errors import InputBindingError
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OutcomeKind,
@@ -89,6 +90,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
     OOSResultRepository,
@@ -600,7 +602,10 @@ class TestFullHappyPathRealEvidenceTraces:
         mc = MonteCarloResultRepository(conn).get(candidate.id)
         assert oos.backtest_id is not None
         assert mc.backtest_id is not None
-        assert oos.backtest_id == mc.backtest_id == outcome.oos_backtest_id
+        assert oos.backtest_id == outcome.oos_backtest_id
+        assert mc.backtest_id == CandidateBacktestRepository(conn).get(
+            candidate.id, sensitivity_stage(0)
+        )
 
         # The OOS backtest_id is DISTINCT from the IS backtest_id --
         # proves the OOS/Monte-Carlo gates bound to the OOS ingest, never
@@ -691,13 +696,13 @@ class TestGateFailRejectsWithoutOverride:
         assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
         assert outcome.final_state == CandidateState.CANDIDATE_REJECTED.value
         reloaded_campaign = CampaignRepository(conn).get(campaign.campaign_id)
-        assert reloaded_campaign.state == "CAMPAIGN_REJECTED"
+        assert reloaded_campaign.state == "ACTIVE"
         oos = OOSResultRepository(conn).get(campaign.id)
-        assert oos is not None and oos.passed is True
+        assert oos is None
         # Exactly one walk-forward attempt's worth of calls -- the gate's
         # own FAIL was never retried or re-run (IS + optimization grid +
         # sensitivity precheck + OOS + one non-retried WF attempt).
-        assert len(fake.calls) == 7 + _OPTIMIZATION_GRID_SIZE + WalkForwardConfig().n_folds
+        assert len(fake.calls) == 6 + _OPTIMIZATION_GRID_SIZE + WalkForwardConfig().n_folds
 
 
 class TestRetryClassificationEndToEnd:
@@ -761,7 +766,7 @@ class TestRetryClassificationEndToEnd:
         assert outcome.kind is OutcomeKind.INCONCLUSIVE
         assert outcome.attempts == 2
         reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-        assert reloaded.state == CandidateState.OUT_OF_SAMPLE_PASSED.value
+        assert reloaded.state == CandidateState.OPTIMIZED.value
         assert reloaded.state != CandidateState.CANDIDATE_REJECTED.value
 
 
@@ -914,15 +919,16 @@ class TestResumeOnRestartIdempotency:
         # persisted OUT_OF_SAMPLE_PASSED state -- the driver's real
         # entry-state mechanism, not a hidden flag.
         fake = FakeTester([_make_profitable_report()])
-        outcome = _run(
-            conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps()
-        )
+        with pytest.raises(InputBindingError, match="pre-OOS walk-forward evidence"):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=fake.deps())
 
-        assert outcome.kind is OutcomeKind.APPROVED
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+            CandidateState.OUT_OF_SAMPLE_PASSED.value
+        )
         # Only walk-forward calls happened in THIS invocation: the
         # canonical pre-OOS sensitivity aggregate was reused, and the
         # OOS backtest was never re-run.
-        assert len(fake.calls) == WalkForwardConfig().n_folds
+        assert fake.calls == []
 
         oos = OOSResultRepository(conn).get(campaign.id)
         assert oos.backtest_id == first_ingest.backtest_id
