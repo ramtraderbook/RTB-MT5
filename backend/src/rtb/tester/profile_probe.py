@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 import importlib
 import json
-import math
 import os
 import sqlite3
 import sys
@@ -11,7 +10,6 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from rtb.broker_clock import BrokerClock
@@ -26,6 +24,11 @@ from rtb.tester.process import (
     request_main_window_close,
 )
 from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.provider_diagnostics import (
+    MarketDataAcquisitionError,
+    MarketDataRetryPolicy,
+    acquire_market_data_chunk,
+)
 from rtb.tester.provider_diagnostics import (
     sanitized_mt5_last_error as _sanitized_mt5_last_error,
 )
@@ -44,24 +47,8 @@ _OBSERVED = frozenset(("currency leverage terminal_build broker data_server acco
                        "swap_short").split())
 
 
-@dataclass(frozen=True, slots=True)
-class TickCopyRetryPolicy:
-    attempts: int = 3
-    delay_seconds: float = 0.25
-
-    def __post_init__(self) -> None:
-        if isinstance(self.attempts, bool) or not 1 <= self.attempts <= 10:
-            raise ValueError("tick copy attempts must be between 1 and 10")
-        if (
-            isinstance(self.delay_seconds, bool)
-            or not isinstance(self.delay_seconds, (int, float))
-            or not math.isfinite(self.delay_seconds)
-            or not 0 <= self.delay_seconds <= 5
-        ):
-            raise ValueError("tick copy delay must be finite and between 0 and 5 seconds")
-
-
-_DEFAULT_TICK_COPY_RETRY_POLICY = TickCopyRetryPolicy()
+TickCopyRetryPolicy = MarketDataRetryPolicy
+_DEFAULT_TICK_COPY_RETRY_POLICY = MarketDataRetryPolicy()
 
 
 def copy_ticks_range_with_retry(
@@ -74,8 +61,9 @@ def copy_ticks_range_with_retry(
     *,
     policy: TickCopyRetryPolicy = _DEFAULT_TICK_COPY_RETRY_POLICY,
     sleep: Callable[[float], None] = time.sleep,
+    symbol_select: Callable[[str, bool], object] = lambda _symbol, _selected: True,
 ) -> object:
-    """Read one exact chunk, retrying only MT5's transient ``None`` result."""
+    """Read one exact chunk through the shared owned-market-data policy."""
     if not isinstance(symbol, str) or not symbol or symbol != symbol.strip():
         raise ValueError("tick copy symbol must be non-empty canonical text")
     if (
@@ -88,25 +76,23 @@ def copy_ticks_range_with_retry(
         raise ValueError("tick copy bounds must be ordered aware instants")
     if type(selection_flags) is not int or selection_flags not in {-1, 1, 2}:
         raise ValueError("tick copy flags must be an official COPY_TICKS value")
-    if not isinstance(policy, TickCopyRetryPolicy):
+    if not isinstance(policy, MarketDataRetryPolicy):
         raise ValueError("tick copy retry policy is invalid")
-
-    for attempt in range(policy.attempts):
-        rows = copy_ticks_range(symbol, start_utc, end_utc, selection_flags)
-        if rows is not None:
-            return rows
-        if attempt + 1 < policy.attempts:
-            sleep(policy.delay_seconds)
-
-    start = start_utc.astimezone(UTC).isoformat().replace("+00:00", "Z")
-    end = end_utc.astimezone(UTC).isoformat().replace("+00:00", "Z")
-    safe_symbol = _sanitized_provider_text(symbol, limit=64)
-    detail = _sanitized_mt5_last_error(last_error)
-    raise CaptureBlocked(
-        "owned CopyTicksRange failed "
-        f"(symbol={safe_symbol!r}, start={start}, end={end}, flags={selection_flags}, "
-        f"attempts={policy.attempts}, {detail})"
-    )
+    try:
+        return acquire_market_data_chunk(
+            symbol_select=symbol_select,
+            fetch=lambda: copy_ticks_range(symbol, start_utc, end_utc, selection_flags),
+            last_error=last_error,
+            symbol=symbol,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            selection_name="flags",
+            selection_value=selection_flags,
+            policy=policy,
+            sleep=sleep,
+        )
+    except MarketDataAcquisitionError as exc:
+        raise CaptureBlocked(str(exc)) from exc
 
 
 def _canonical_v2_identity(
