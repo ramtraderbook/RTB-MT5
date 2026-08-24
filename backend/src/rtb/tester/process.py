@@ -209,7 +209,7 @@ from rtb.tester.provider_diagnostics import (
     DEFAULT_MARKET_DATA_RETRY_POLICY,
     MarketDataAcquisitionError,
     MarketDataRetryPolicy,
-    acquire_market_data_chunk,
+    acquire_market_data_range,
     sanitized_mt5_last_error,
     sanitized_provider_text,
 )
@@ -1817,42 +1817,47 @@ def copy_ticks_range_chunked(
     while cursor <= end_utc:
         chunk_end = min(cursor + timedelta(days=chunk_days), end_utc)
         if symbol_select is None:
-            rows = copy_ticks_range(symbol, cursor, chunk_end, selection_flags)
+            leaves = ((cursor, chunk_end, copy_ticks_range(
+                symbol, cursor, chunk_end, selection_flags,
+            )),)
         else:
-            try:
-                rows = acquire_market_data_chunk(
-                    symbol_select=symbol_select,
-                    fetch=lambda cursor=cursor, chunk_end=chunk_end: copy_ticks_range(
-                        symbol, cursor, chunk_end, selection_flags
-                    ),
-                    last_error=last_error,
-                    symbol=symbol,
-                    start_utc=cursor,
-                    end_utc=chunk_end,
-                    selection_name="flags",
-                    selection_value=selection_flags,
-                    policy=retry_policy,
-                    sleep=sleep,
-                    recover_session=recover_session,
-                )
-            except MarketDataAcquisitionError as exc:
-                raise TickAttestationError(str(exc)) from exc
-        if rows is None:
-            return None
-        try:
-            accumulator.update(
-                rows,
-                start_msc=int(cursor.timestamp() * 1000),
-                end_msc=int(chunk_end.timestamp() * 1000),
+            leaves = acquire_market_data_range(
+                symbol_select=symbol_select,
+                fetch=lambda start, end: copy_ticks_range(
+                    symbol, start, end, selection_flags
+                ),
+                last_error=last_error,
+                symbol=symbol,
+                start_utc=cursor,
+                end_utc=chunk_end,
+                selection_name="flags",
+                selection_value=selection_flags,
+                boundary_step=timedelta(milliseconds=1),
+                end_inclusive=True,
+                policy=retry_policy,
+                sleep=sleep,
+                recover_session=recover_session,
             )
-        except TickAttestationError as exc:
-            start = cursor.astimezone(UTC).isoformat().replace("+00:00", "Z")
-            end = chunk_end.astimezone(UTC).isoformat().replace("+00:00", "Z")
-            safe_symbol = _sanitized_tick_context_symbol(symbol)
-            raise TickAttestationError(
-                f"{exc} (symbol={safe_symbol!r}, start={start}, end={end}, "
-                f"flags={selection_flags})"
-            ) from exc
+        try:
+            for leaf_start, leaf_end, rows in leaves:
+                if rows is None:
+                    return None
+                try:
+                    accumulator.update(
+                        rows,
+                        start_msc=int(leaf_start.timestamp() * 1000),
+                        end_msc=int(leaf_end.timestamp() * 1000),
+                    )
+                except TickAttestationError as exc:
+                    start = leaf_start.astimezone(UTC).isoformat().replace("+00:00", "Z")
+                    end = leaf_end.astimezone(UTC).isoformat().replace("+00:00", "Z")
+                    safe_symbol = _sanitized_tick_context_symbol(symbol)
+                    raise TickAttestationError(
+                        f"{exc} (symbol={safe_symbol!r}, start={start}, end={end}, "
+                        f"flags={selection_flags})"
+                    ) from exc
+        except MarketDataAcquisitionError as exc:
+            raise TickAttestationError(str(exc)) from exc
         if chunk_end == end_utc:
             break
         cursor = chunk_end + timedelta(milliseconds=1)
@@ -1906,35 +1911,31 @@ def read_owned_m1_bars(
             raise ProcessLaunchError("owned M1 reader requires datetime bounds")
         if start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc:
             raise ProcessLaunchError("owned M1 reader requires ordered UTC bounds")
-        start_seconds = int(start_utc.timestamp())
-        end_seconds = int(end_utc.timestamp())
+        leaves = acquire_market_data_range(
+            symbol_select=mt5.symbol_select,
+            fetch=lambda start, logical_end: mt5.copy_rates_range(
+                symbol, mt5.TIMEFRAME_M1, start, logical_end - timedelta(seconds=1)
+            ),
+            last_error=mt5.last_error, symbol=symbol,
+            start_utc=start_utc, end_utc=end_utc,
+            selection_name="timeframe", selection_value=mt5.TIMEFRAME_M1,
+            boundary_step=timedelta(seconds=1), end_inclusive=False,
+            policy=MarketDataRetryPolicy(attempts=20),
+            recover_session=recover_session,
+        )
+        mapped: list[dict[str, object]] = []
         try:
-            rows = acquire_market_data_chunk(
-                symbol_select=mt5.symbol_select,
-                fetch=lambda: mt5.copy_rates_range(
-                    symbol, mt5.TIMEFRAME_M1, start_utc, end_utc
-                ),
-                last_error=mt5.last_error,
-                symbol=symbol,
-                start_utc=start_utc,
-                end_utc=end_utc,
-                selection_name="timeframe",
-                selection_value=mt5.TIMEFRAME_M1,
-                policy=MarketDataRetryPolicy(attempts=20),
-                recover_session=recover_session,
-            )
+            for leaf_start, leaf_end, rows in leaves:
+                leaf = tuple(_m1_mapping(row) for row in rows)
+                if any(not int(leaf_start.timestamp()) <= int(row["time"])
+                       < int(leaf_end.timestamp()) for row in leaf):
+                    raise ProcessLaunchError(
+                        "owned M1 reader returned a bar outside requested window"
+                    )
+                mapped.extend(leaf)
         except MarketDataAcquisitionError as exc:
             raise ProcessLaunchError(str(exc)) from exc
-        timestamps = tuple(int(row["time"]) for row in rows)
-        if not all(start_seconds <= value < end_seconds for value in timestamps):
-            raise ProcessLaunchError("owned M1 reader returned a bar outside requested window")
-        names = ("time", "open", "high", "low", "close", "tick_volume", "spread",
-                 "real_volume")
-        return tuple(
-            {name: (row[name].item() if hasattr(row[name], "item") else row[name])
-             for name in names}
-            for row in rows
-        )
+        return tuple(mapped)
 
     return _read_owned_market_data(
         terminal_path, read, owner_prefix="m1-bars", timeout=timeout,
@@ -1975,25 +1976,23 @@ def copy_m1_identity_chunked(
     cursor = start_utc
     while cursor < end_utc:
         chunk_end = min(cursor + timedelta(days=31), end_utc)
-        provider_end = chunk_end - timedelta(seconds=1)
-        try:
-            rows = acquire_market_data_chunk(
-                symbol_select=symbol_select,
-                fetch=lambda cursor=cursor, provider_end=provider_end: copy_rates_range(
-                    symbol, timeframe, cursor, provider_end
-                ),
-                last_error=last_error,
-                symbol=symbol,
-                start_utc=cursor,
-                end_utc=chunk_end,
-                selection_name="timeframe",
-                selection_value=timeframe,
-                policy=MarketDataRetryPolicy(attempts=attempts),
-                sleep=sleep,
-                recover_session=recover_session,
-            )
-        except MarketDataAcquisitionError as exc:
-            raise ProcessLaunchError(str(exc)) from exc
+        leaves = acquire_market_data_range(
+            symbol_select=symbol_select,
+            fetch=lambda start, logical_end: copy_rates_range(
+                symbol, timeframe, start, logical_end - timedelta(seconds=1)
+            ),
+            last_error=last_error,
+            symbol=symbol,
+            start_utc=cursor,
+            end_utc=chunk_end,
+            selection_name="timeframe",
+            selection_value=timeframe,
+            boundary_step=timedelta(seconds=1),
+            end_inclusive=False,
+            policy=MarketDataRetryPolicy(attempts=attempts),
+            sleep=sleep,
+            recover_session=recover_session,
+        )
         chunk_start_text = cursor.isoformat().replace("+00:00", "Z")
         chunk_end_text = chunk_end.isoformat().replace("+00:00", "Z")
         detail = sanitized_mt5_last_error(last_error)
@@ -2004,18 +2003,24 @@ def copy_m1_identity_chunked(
             f"attempts={attempts}, {detail}"
         )
         try:
-            mapped = tuple(_m1_mapping(row) for row in rows)
-            if any(not int(cursor.timestamp()) <= int(row["time"])
-                   < int(chunk_end.timestamp()) for row in mapped):
-                raise ProcessLaunchError("owned M1 reader returned an out-of-chunk bar")
-            accumulator.update(mapped)
-        except (KeyError, TypeError, ValueError) as exc:
-            reason = sanitized_provider_text(exc, limit=80)
-            raise ProcessLaunchError(
-                f"owned M1 reader rejected bars: {reason} ({context})"
-            ) from exc
-        except ProcessLaunchError as exc:
-            raise ProcessLaunchError(f"{exc} ({context})") from exc
+            for leaf_start, leaf_end, rows in leaves:
+                try:
+                    mapped = tuple(_m1_mapping(row) for row in rows)
+                    if any(not int(leaf_start.timestamp()) <= int(row["time"])
+                           < int(leaf_end.timestamp()) for row in mapped):
+                        raise ProcessLaunchError(
+                            "owned M1 reader returned an out-of-chunk bar"
+                        )
+                    accumulator.update(mapped)
+                except (KeyError, TypeError, ValueError) as exc:
+                    reason = sanitized_provider_text(exc, limit=80)
+                    raise ProcessLaunchError(
+                        f"owned M1 reader rejected bars: {reason} ({context})"
+                    ) from exc
+                except ProcessLaunchError as exc:
+                    raise ProcessLaunchError(f"{exc} ({context})") from exc
+        except MarketDataAcquisitionError as exc:
+            raise ProcessLaunchError(str(exc)) from exc
         cursor = chunk_end
     return accumulator.evidence()
 
