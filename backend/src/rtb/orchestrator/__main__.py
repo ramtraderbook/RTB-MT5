@@ -1179,32 +1179,40 @@ def _dry_compose(
     def staged_check():
         if conn is None or candidate is None:
             raise ValueError("staged inputs unavailable")
+        from rtb.orchestrator.staged_optimization import resolve_staged_attempt
+
         repository = StagedOptimizationRepository(conn)
         plan = repository.get_plan(candidate.id)
         if plan is None:
             raise ValueError("staged plan is absent")
         dispatches = repository.list_dispatches(candidate.id)
-        recovered = [item for item in dispatches if repository.replacement_for(item.dispatch_id)]
-        if not recovered:
-            raise ValueError("authenticated ABANDONED predecessor is absent")
-        for original in recovered:
-            replacement_id = repository.replacement_for(original.dispatch_id)
-            replacement = repository.get_dispatch(replacement_id or "")
-            latest = max(
-                (item for item in dispatches if item.stage == original.stage
-                 and item.point_ordinal == original.point_ordinal),
-                key=lambda item: item.attempt_ordinal,
+        selections = tuple(
+            resolve_staged_attempt(
+                repository, candidate_id=candidate.id, stage=stage, ordinal=ordinal,
             )
-            if (
-                replacement is None or latest != replacement
-                or replacement.attempt_ordinal != original.attempt_ordinal + 1
-                or repository.claimed_uncommitted(replacement.dispatch_id)
-                or repository.outcome(replacement.dispatch_id) is not None
-            ):
-                raise ValueError("recovered replacement is not the latest eligible dispatch")
+            for stage, ordinal in sorted({
+                (item.stage, item.point_ordinal) for item in dispatches
+            })
+        )
+        recovered_count = sum(
+            len(selection.recovered_predecessors) for selection in selections
+        )
+        if recovered_count == 0:
+            raise ValueError("authenticated ABANDONED predecessor is absent")
+        pending = [
+            selection.dispatch for selection in selections
+            if selection.recovered_predecessors and selection.outcome is None
+        ]
+        if any(
+            selection.claimed_uncommitted
+            for selection in selections if selection.recovered_predecessors
+        ) or len(pending) != 1:
+            raise ValueError("recovered replacement is not the latest eligible dispatch")
+        replacement = pending[0]
+        assert replacement is not None
         return (
             f"selected latest eligible dispatch {replacement.dispatch_id}; "
-            f"preserved {len(recovered)} authenticated ABANDONED predecessor(s)"
+            f"preserved {recovered_count} authenticated ABANDONED predecessor(s)"
         )
 
     check("staged_recovered_replacement", staged_check)

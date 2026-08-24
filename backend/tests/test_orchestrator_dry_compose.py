@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 from pathlib import Path
 
@@ -12,6 +13,7 @@ from backend.tests.test_orchestrator_launcher import (
     _terminal_config,
     _write_config_file,
 )
+from backend.tests.test_professional_evidence import _receipt
 from backend.tests.test_staged_optimization_resume import (
     _abandonment_proof,
     _db,
@@ -22,7 +24,7 @@ import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.process_inventory as process_inventory
 from rtb.registry.models import Mode
 from rtb.storage import db
-from rtb.storage.evidence import StagedOptimizationRepository
+from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
 
 
 def _sha(path: Path) -> str:
@@ -131,6 +133,68 @@ def test_dry_compose_accepts_authenticated_recovered_latest_dispatch(
     assert persisted.replacement_for(original.dispatch_id) == replacement.dispatch_id
     assert len(persisted.list_dispatches(1)) == 2
     assert readonly.execute("SELECT COUNT(*) FROM staged_attempt_claims").fetchone()[0] == 1
+
+
+def test_dry_compose_ignores_completed_recovery_and_selects_later_pending_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    source = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(source, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repository = StagedOptimizationRepository(source)
+    screening = repository.list_dispatches(1)[0]
+    repository.abandon_and_replace(
+        screening.dispatch_id, _abandonment_proof(screening.dispatch_id), "later",
+    )
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(source, [], crash=("DECISIVE_MODEL4", 0))
+    decisive = next(
+        row for row in repository.list_dispatches(1)
+        if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == 0
+    )
+    reservation = dataclasses.replace(
+        _receipt().reservation_identity, candidate_id="cand-1", campaign_id="c-1",
+        requested_parameters_json='{"p":0}',
+        requested_window_from_utc="2025-01-01T00:00:00Z",
+        requested_window_to_utc="2025-02-01T00:00:00Z",
+    )
+    attempts = ProfessionalAttemptRepository(source)
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=reservation, dispatched_at_utc="now",
+    )
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token="e" * 64, claimed_at_utc="now",
+    )
+    pending = repository.abandon_and_replace(
+        decisive.dispatch_id, _abandonment_proof(decisive.dispatch_id), "later",
+    )
+    database = tmp_path / "recovered.db"
+    target = db.connect(database)
+    source.backup(target)
+    target.close()
+    source.close()
+    _patch_registry(
+        monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01"))
+    )
+    monkeypatch.setattr(process_inventory, "list_terminal_processes", lambda: ())
+
+    document, _exit = orchestrator_main._drive(
+        _argv(
+            candidate_id="cand-1", db_path=database,
+            config_path=_write_config_file(tmp_path),
+            extra=["--dry-compose", "--json"],
+        )
+    )
+
+    result = next(
+        item for item in document["checks"]
+        if item["check"] == "staged_recovered_replacement"
+    )
+    assert result["result"] == "PASS"
+    assert pending.dispatch_id in result["reason"]
+    assert "preserved 2 authenticated" in result["reason"]
 
 
 def test_dry_compose_check_order_is_stable() -> None:

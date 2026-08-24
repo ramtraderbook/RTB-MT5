@@ -13,6 +13,7 @@ from rtb.campaign.staged_optimization_gate import evaluate_staged_optimization_g
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.orchestrator.staged_optimization import (
     StagedOptimizationBlocked,
+    resolve_staged_attempt,
     run_staged_optimization,
 )
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
@@ -250,6 +251,56 @@ def test_claimed_uncommitted_abandonment_mints_and_resumes_replacement() -> None
     ).fetchone()[0] == 1
     assert sum(row.search_cost_charge for row in repo.list_dispatches(1)) == 6
     assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+
+
+def test_shared_attempt_selection_rejects_broken_or_claimed_replacement() -> None:
+    conn, calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    original = repo.list_dispatches(1)[0]
+    replacement = repo.abandon_and_replace(
+        original.dispatch_id, _abandonment_proof(original.dispatch_id), "later",
+    )
+    repo.claim(replacement.dispatch_id, "f" * 64, '{"owner":"replacement"}', "later")
+    selection = resolve_staged_attempt(
+        repo, candidate_id=1, stage=original.stage, ordinal=original.point_ordinal,
+    )
+    assert selection.dispatch == replacement
+    assert selection.claimed_uncommitted is True
+    with pytest.raises(StagedOptimizationBlocked, match="explicit recovery"):
+        _run(conn, calls)
+
+    broken_conn, broken_calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(broken_conn, broken_calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    broken_repo = StagedOptimizationRepository(broken_conn)
+    first = broken_repo.list_dispatches(1)[0]
+    identity = json.loads(first.identity_json)
+    identity["attempt_ordinal"] = 2
+    broken_repo.dispatch(
+        1, first.plan_sha256, first.stage, first.point_ordinal, 2,
+        json.dumps(identity, sort_keys=True, separators=(",", ":")), "later",
+    )
+    with pytest.raises(StagedOptimizationBlocked, match="lineage is incomplete"):
+        resolve_staged_attempt(
+            broken_repo, candidate_id=1, stage=first.stage,
+            ordinal=first.point_ordinal,
+        )
+
+    outcome_conn, outcome_calls = _db(), []
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(outcome_conn, outcome_calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    outcome_repo = StagedOptimizationRepository(outcome_conn)
+    failed = outcome_repo.list_dispatches(1)[0]
+    outcome_repo.commit_outcome(
+        failed.dispatch_id, "INCONCLUSIVE", '{"reason":"no-result"}', "later",
+    )
+    with pytest.raises(StagedOptimizationBlocked, match="did not produce PASS"):
+        resolve_staged_attempt(
+            outcome_repo, candidate_id=1, stage=failed.stage,
+            ordinal=failed.point_ordinal,
+        )
 
 
 @pytest.mark.parametrize(
