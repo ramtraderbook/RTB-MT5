@@ -158,7 +158,7 @@ def bind_generated_authority(
             code_sha256=code_sha256,
             campaign_profile_sha256=projection.profile_sha256 or "",
             runtime_profile_sha256=runtime.runtime_profile_sha256,
-            server_timezone=profile.timezone,
+            server_timezone=profile.clock.reference(),
             manifest=manifest,
             recorded_at_utc=now_utc,
         )

@@ -11,9 +11,10 @@ import struct
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from rtb.broker_clock import BrokerClock, broker_local_to_utc
 
 _HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
 _DOMAIN = "rtb.tester.attestation"
@@ -869,28 +870,20 @@ def copy_ticks_server_window_evidence(
     server_timezone: str,
     selection_flags: int,
 ) -> TickStreamEvidence:
-    """Convert a pinned server-local window without guessing DST folds or gaps."""
+    """Convert a pinned server-local window without guessing clock gaps or folds."""
 
-    def convert(value: str) -> datetime:
-        try:
-            local, zone = datetime.fromisoformat(value), ZoneInfo(server_timezone)
-        except (ValueError, ZoneInfoNotFoundError) as exc:
-            raise TickAttestationError("invalid IANA server window") from exc
-        if local.tzinfo is not None:
-            raise TickAttestationError("invalid IANA server window")
-        first, second = local.replace(tzinfo=zone, fold=0), local.replace(tzinfo=zone, fold=1)
-        if first.utcoffset() != second.utcoffset():
-            raise TickAttestationError("ambiguous IANA server window")
-        utc = first.astimezone(UTC)
-        if utc.astimezone(zone).replace(tzinfo=None) != local:
-            raise TickAttestationError("nonexistent IANA server window")
-        return utc
+    try:
+        clock = BrokerClock.from_reference(server_timezone)
+        start_utc = broker_local_to_utc(start_local, clock)
+        end_utc = broker_local_to_utc(end_local, clock)
+    except ValueError as exc:
+        raise TickAttestationError("invalid IANA or typed broker server window") from exc
 
     return copy_ticks_range_evidence(
         copy_ticks_range,
         symbol=symbol,
-        start_utc=convert(start_local),
-        end_utc=convert(end_local),
+        start_utc=start_utc,
+        end_utc=end_utc,
         selection_flags=selection_flags,
     )
 
