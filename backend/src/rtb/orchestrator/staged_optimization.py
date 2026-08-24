@@ -12,7 +12,11 @@ from decimal import Decimal, InvalidOperation
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.optimization.models import ScreeningPointV1, StagedOptimizationResult
 from rtb.optimization.promotion import promote_stable_diverse
-from rtb.storage.evidence import StagedDispatchRecord, StagedOptimizationRepository
+from rtb.storage.evidence import (
+    StagedAttemptAdmissionKind,
+    StagedDispatchRecord,
+    StagedOptimizationRepository,
+)
 
 __all__ = [
     "StagedAttemptSelection", "StagedOptimizationBlocked", "StagedOptimizationResult",
@@ -38,6 +42,7 @@ class StagedAttemptSelection:
     outcome: tuple[str, str, str | None] | None
     recovered_predecessors: tuple[StagedDispatchRecord, ...]
     claimed_uncommitted: bool
+    admission: StagedAttemptAdmissionKind
 
 
 def resolve_staged_attempt(
@@ -50,7 +55,9 @@ def resolve_staged_attempt(
         if row.stage == stage and row.point_ordinal == ordinal
     )
     if not rows:
-        return StagedAttemptSelection(None, None, (), False)
+        return StagedAttemptSelection(
+            None, None, (), False, StagedAttemptAdmissionKind.CURRENT_LIVE,
+        )
     recovered: list[StagedDispatchRecord] = []
     for current, successor in zip(rows, rows[1:], strict=False):
         if (
@@ -69,6 +76,7 @@ def resolve_staged_attempt(
     return StagedAttemptSelection(
         latest, outcome, tuple(recovered),
         repository.claimed_uncommitted(latest.dispatch_id),
+        repository.classify_attempt_admission(latest.dispatch_id).kind,
     )
 
 
@@ -102,20 +110,34 @@ def _execute_point(
         return json.loads(saved[1])
     if selection.claimed_uncommitted:
         sealed = repository.sealed_outcome(dispatch.dispatch_id)
-        if sealed is None and stage != "SCREENING_MODEL1_M1_OHLC":
+        if (
+            sealed is None
+            and selection.admission == StagedAttemptAdmissionKind.COMMITTED_PASS
+        ):
             sealed = repository.recover_committed_ranking(dispatch.dispatch_id, now_fn())
-        if sealed is None:
-            raise StagedOptimizationBlocked(
-                "claimed-uncommitted staged execution requires explicit recovery"
+        if sealed is not None:
+            repository.commit_outcome(
+                dispatch.dispatch_id, "PASS", sealed[0], now_fn(), receipt_json=sealed[1],
             )
-        repository.commit_outcome(
-            dispatch.dispatch_id, "PASS", sealed[0], now_fn(), receipt_json=sealed[1],
+            return json.loads(sealed[0])
+        if selection.admission == StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED:
+            raise StagedOptimizationBlocked(
+                "incomplete claimed attempt requires audited recovery"
+            )
+        if selection.admission == StagedAttemptAdmissionKind.FOREIGN_IDENTITY:
+            raise ValueError("staged professional attempt has foreign identity")
+        if selection.admission != StagedAttemptAdmissionKind.CURRENT_LIVE:
+            raise StagedOptimizationBlocked(
+                "staged professional attempt is absent or ambiguous"
+            )
+    elif selection.admission != StagedAttemptAdmissionKind.CURRENT_LIVE:
+        raise StagedOptimizationBlocked("staged execution is not admissible")
+    else:
+        repository.claim(
+            dispatch.dispatch_id, secrets.token_hex(32),
+            _json({"candidate_id": candidate_id, "dispatch_id": dispatch.dispatch_id}),
+            now_fn(),
         )
-        return json.loads(sealed[0])
-    repository.claim(
-        dispatch.dispatch_id, secrets.token_hex(32),
-        _json({"candidate_id": candidate_id, "dispatch_id": dispatch.dispatch_id}), now_fn(),
-    )
     outcome, receipt = execute(stage, parameters, dispatch)
     bound_outcome = dict(outcome)
     if "dispatch_id" in bound_outcome:

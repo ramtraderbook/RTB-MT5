@@ -1180,6 +1180,7 @@ def _dry_compose(
         if conn is None or candidate is None:
             raise ValueError("staged inputs unavailable")
         from rtb.orchestrator.staged_optimization import resolve_staged_attempt
+        from rtb.storage.evidence import StagedAttemptAdmissionKind
 
         repository = StagedOptimizationRepository(conn)
         plan = repository.get_plan(candidate.id)
@@ -1201,10 +1202,15 @@ def _dry_compose(
             raise ValueError("authenticated ABANDONED predecessor is absent")
         pending = [
             selection.dispatch for selection in selections
-            if selection.recovered_predecessors and selection.outcome is None
+            if (
+                selection.recovered_predecessors
+                and selection.outcome is None
+                and selection.admission == StagedAttemptAdmissionKind.CURRENT_LIVE
+            )
         ]
         if any(
-            selection.claimed_uncommitted
+            selection.outcome is None
+            and selection.admission != StagedAttemptAdmissionKind.CURRENT_LIVE
             for selection in selections if selection.recovered_predecessors
         ) or len(pending) != 1:
             raise ValueError("recovered replacement is not the latest eligible dispatch")
