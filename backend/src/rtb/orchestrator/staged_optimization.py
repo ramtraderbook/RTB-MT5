@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from rtb.optimization.config import PromotionPolicyV1
@@ -13,7 +14,10 @@ from rtb.optimization.models import ScreeningPointV1, StagedOptimizationResult
 from rtb.optimization.promotion import promote_stable_diverse
 from rtb.storage.evidence import StagedDispatchRecord, StagedOptimizationRepository
 
-__all__ = ["StagedOptimizationBlocked", "StagedOptimizationResult", "run_staged_optimization"]
+__all__ = [
+    "StagedAttemptSelection", "StagedOptimizationBlocked", "StagedOptimizationResult",
+    "resolve_staged_attempt", "run_staged_optimization",
+]
 
 
 class StagedOptimizationBlocked(RuntimeError):
@@ -26,6 +30,48 @@ Execution = Callable[
 ]
 
 
+@dataclass(frozen=True, slots=True)
+class StagedAttemptSelection:
+    """Authenticated latest attempt and the recovery chain that leads to it."""
+
+    dispatch: StagedDispatchRecord | None
+    outcome: tuple[str, str, str | None] | None
+    recovered_predecessors: tuple[StagedDispatchRecord, ...]
+    claimed_uncommitted: bool
+
+
+def resolve_staged_attempt(
+    repository: StagedOptimizationRepository, *, candidate_id: int,
+    stage: str, ordinal: int,
+) -> StagedAttemptSelection:
+    """Validate one stage/point lineage and select its latest eligible attempt."""
+    rows = tuple(
+        row for row in repository.list_dispatches(candidate_id)
+        if row.stage == stage and row.point_ordinal == ordinal
+    )
+    if not rows:
+        return StagedAttemptSelection(None, None, (), False)
+    recovered: list[StagedDispatchRecord] = []
+    for current, successor in zip(rows, rows[1:], strict=False):
+        if (
+            successor.attempt_ordinal != current.attempt_ordinal + 1
+            or repository.outcome(current.dispatch_id) is not None
+            or repository.replacement_for(current.dispatch_id) != successor.dispatch_id
+        ):
+            raise StagedOptimizationBlocked("staged retry lineage is incomplete")
+        recovered.append(current)
+    latest = rows[-1]
+    if repository.replacement_for(latest.dispatch_id) is not None:
+        raise StagedOptimizationBlocked("staged retry lineage has a stale latest attempt")
+    outcome = repository.outcome(latest.dispatch_id)
+    if outcome is not None and (outcome[0] != "PASS" or outcome[2] is None):
+        raise StagedOptimizationBlocked("staged execution did not produce PASS evidence")
+    return StagedAttemptSelection(
+        latest, outcome, tuple(recovered),
+        repository.claimed_uncommitted(latest.dispatch_id),
+    )
+
+
 def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
@@ -35,17 +81,18 @@ def _execute_point(
     stage: str, ordinal: int, parameters: Mapping[str, object], execute: Execution,
     now_fn: Callable[[], str], identity_context: Mapping[str, object],
 ) -> dict[str, object]:
-    rows = [row for row in repository.list_dispatches(candidate_id)
-            if row.stage == stage and row.point_ordinal == ordinal]
-    dispatch = rows[-1] if rows else repository.dispatch(
-        candidate_id, plan_sha256, stage, ordinal, 1,
-        _json({"attempt_ordinal": 1, "parameters": parameters, "stage": stage,
-               **identity_context}), now_fn(),
+    selection = resolve_staged_attempt(
+        repository, candidate_id=candidate_id, stage=stage, ordinal=ordinal,
     )
-    saved = repository.outcome(dispatch.dispatch_id)
+    dispatch = selection.dispatch
+    if dispatch is None:
+        dispatch = repository.dispatch(
+            candidate_id, plan_sha256, stage, ordinal, 1,
+            _json({"attempt_ordinal": 1, "parameters": parameters, "stage": stage,
+                   **identity_context}), now_fn(),
+        )
+    saved = selection.outcome
     if saved is not None:
-        if saved[0] != "PASS" or saved[2] is None:
-            raise StagedOptimizationBlocked("staged execution did not produce PASS evidence")
         if stage != "SCREENING_MODEL1_M1_OHLC":
             repository.require_authenticated_ranking(
                 dispatch,
@@ -53,7 +100,7 @@ def _execute_point(
                 minimum_trades=int(identity_context["minimum_trades"]),
             )
         return json.loads(saved[1])
-    if repository.claimed_uncommitted(dispatch.dispatch_id):
+    if selection.claimed_uncommitted:
         sealed = repository.sealed_outcome(dispatch.dispatch_id)
         if sealed is None and stage != "SCREENING_MODEL1_M1_OHLC":
             sealed = repository.recover_committed_ranking(dispatch.dispatch_id, now_fn())
