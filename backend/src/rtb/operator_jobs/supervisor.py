@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import os
+import sqlite3
+import subprocess
 import sys
 import threading
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rtb.operator_jobs.mutex import database_identity
 from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
+from rtb.process_inventory import ProcessInfo
 from rtb.storage.db import connect
 from rtb.storage.evidence import (
     PROFESSIONAL_EVIDENCE_KEY_ENV,
@@ -35,6 +39,14 @@ _DRIVE_FLAGS = (
     "--tick-pin-terminal-dir",
 )
 _EXPORT_FLAGS = ("--candidate-id", "--db", "--dest", "--generation-root")
+_STAGED_FLAGS = (
+    "--candidate-id", "--dispatch-id", "--db", "--registry", "--terminal-id",
+    "--config", "--symbol", "--period", "--tick-pin-terminal-dir",
+    "--workspace-root", "--strategy-version", "--wall-clock-seconds",
+)
+_STAGED_TAIL = ("--authorize-execution", "--json", "--owned-worker")
+JOB_ID_ENV = "RTB_OPERATOR_JOB_ID"
+JOB_OWNER_ENV = "RTB_OPERATOR_JOB_OWNER"
 _REGISTRY_LOCK = threading.RLock()
 _REGISTRY_CHANGED = threading.Condition(_REGISTRY_LOCK)
 _OWNED: dict[tuple[str, str], OwnedProcess] = {}
@@ -76,12 +88,11 @@ def _validate(arguments: tuple[str, ...]) -> None:
     if arguments[1] != "-m":
         raise ValueError("operator job must launch a sanctioned module")
     module = arguments[2]
-    flags = (
-        _DRIVE_FLAGS
-        if module == "rtb.orchestrator"
-        else (_EXPORT_FLAGS if module == "rtb.approved" else None)
-    )
-    if flags is None or len(arguments) != 3 + len(flags) * 2:
+    flags = (_DRIVE_FLAGS if module == "rtb.orchestrator" else
+             _EXPORT_FLAGS if module == "rtb.approved" else
+             _STAGED_FLAGS if module == "rtb.orchestrator.staged_execution" else None)
+    tail = _STAGED_TAIL if module == "rtb.orchestrator.staged_execution" else ()
+    if flags is None or len(arguments) != 3 + len(flags) * 2 + len(tail):
         raise ValueError("operator job arguments do not match a sanctioned root")
     for offset, flag in enumerate(flags, start=0):
         index = 3 + offset * 2
@@ -101,16 +112,21 @@ def _validate(arguments: tuple[str, ...]) -> None:
             "--registry",
             "--config",
             "--tick-pin-terminal-dir",
+            "--workspace-root",
             "--dest",
             "--generation-root",
         }
         if flag in path_flags and not Path(value).is_absolute():
             raise ValueError(f"{flag} requires an absolute path")
+    if tail and arguments[-len(tail):] != tail:
+        raise ValueError("operator job arguments do not match the closed grammar")
 
 
 def _terminal_outcome(arguments: tuple[str, ...], exit_code: int | None) -> tuple[str, str | None]:
     module = arguments[2]
-    refused_code = 5 if module == "rtb.orchestrator" else 3
+    refused_code = 5 if module in {
+        "rtb.orchestrator", "rtb.orchestrator.staged_execution",
+    } else 3
     state = "succeeded" if exit_code == 0 else "refused" if exit_code == refused_code else "failed"
     result_path = None
     if state == "succeeded" and module == "rtb.approved":
@@ -170,6 +186,32 @@ def _key(db_path: Path, job_id: str) -> tuple[str, str]:
     return database_identity(db_path), job_id
 
 
+def _deadline_watch(
+    db_path: Path, job_id: str, owned: OwnedProcess, stop: threading.Event,
+    expired: threading.Event, *, interval: float = 1.0,
+) -> None:
+    conn = connect(db_path)
+    try:
+        repository = OperatorJobRepository(conn)
+        while not stop.wait(interval):
+            job = repository.get(job_id)
+            if job.state != "running":
+                return
+            now = datetime.now(UTC)
+            if job.deadline_at_utc is not None and now >= datetime.fromisoformat(
+                job.deadline_at_utc[:-1] + "+00:00"
+            ):
+                expired.set()
+                owned.request_termination()
+                return
+            try:
+                repository.heartbeat(job_id)
+            except sqlite3.Error:
+                continue
+    finally:
+        conn.close()
+
+
 def start_accepting_jobs(db_path: Path) -> None:
     """Open one database lifecycle after its API mutex has been acquired."""
     prefix = database_identity(db_path)
@@ -186,7 +228,7 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
     """Launch asynchronously after validating the exact composition-root grammar."""
     _validate(arguments)
     if (
-        arguments[2] == "rtb.orchestrator"
+        arguments[2] in {"rtb.orchestrator", "rtb.orchestrator.staged_execution"}
         and os.environ.get(PROFESSIONAL_EVIDENCE_KEY_ENV) is not None
     ):
         load_professional_evidence_authority(required=True)
@@ -217,8 +259,13 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
             job = repository.get(job_id)
             if job.owner_kind != "windows-job" or not job.owner_name:
                 raise RuntimeError("queued operator job has no Windows ownership identity")
+            environment = child_environment
+            if job.kind == "staged_execution":
+                environment = dict(child_environment)
+                environment[JOB_ID_ENV] = job.id
+                environment[JOB_OWNER_ENV] = job.owner_name
             owned = OwnedProcessLauncher().start(
-                job.owner_name, arguments, environment=child_environment
+                job.owner_name, arguments, environment=environment
             )
             metadata = owned.metadata
             repository.mark_running(
@@ -228,6 +275,15 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                 executable=metadata.executable_path,
                 fingerprint=metadata.fingerprint,
             )
+            stop_watch = threading.Event()
+            expired = threading.Event()
+            watch = None
+            if job.deadline_at_utc is not None:
+                watch = threading.Thread(
+                    target=_deadline_watch,
+                    args=(db_path, job_id, owned, stop_watch, expired),
+                    name=f"operator-job-deadline-{job_id}",
+                )
             with _REGISTRY_CHANGED:
                 _OWNED[key] = owned
                 registered = True
@@ -237,6 +293,8 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                     # Resume and the closing transition share the lifecycle
                     # lock: shutdown can never overtake this admission point.
                     owned.resume()
+                    if watch is not None:
+                        watch.start()
             if closing:
                 owned.terminate_tree()
                 exit_code, stdout, stderr = owned.communicate_tree()
@@ -251,17 +309,23 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                     lost_default="API shutdown closed the owned Windows Job",
                 )
                 return
-            exit_code, stdout, stderr = owned.communicate_tree()
-            _finish_communicated(
-                repository,
-                job_id,
-                arguments,
-                owned,
-                exit_code=exit_code,
-                stdout=stdout,
-                stderr=stderr,
-                lost_default="API shutdown closed the owned Windows Job",
-            )
+            try:
+                exit_code, stdout, stderr = owned.communicate_tree()
+            finally:
+                stop_watch.set()
+                if watch is not None and watch.ident is not None:
+                    watch.join()
+            if expired.is_set():
+                repository.finish(
+                    job_id, state="failed", exit_code=exit_code, stdout=stdout,
+                    stderr=stderr, error="durable operator-job wall-clock deadline expired",
+                )
+            else:
+                _finish_communicated(
+                    repository, job_id, arguments, owned, exit_code=exit_code,
+                    stdout=stdout, stderr=stderr,
+                    lost_default="API shutdown closed the owned Windows Job",
+                )
         except Exception as error:
             if repository is None:
                 return
@@ -355,15 +419,12 @@ def reconcile_running_jobs(db_path: Path) -> None:
                 repository.record_active_error(job.id, error="active job has no owner name")
                 continue
             launcher = launcher or OwnedProcessLauncher()
-            if launcher.owner_exists(job.owner_name):
-                repository.record_active_error(
-                    job.id, error="persisted owner is still active; exclusivity remains locked"
-                )
-            else:
-                repository.mark_lost(
-                    job.id,
-                    error="persisted owner is absent after restart; kill-on-close ended its tree",
-                )
+            _reconcile_owned_job(
+                repository, job, launcher,
+                absent_error=(
+                    "persisted owner is absent after restart; kill-on-close ended its tree"
+                ),
+            )
     finally:
         conn.close()
 
@@ -381,10 +442,59 @@ def reconcile_job(repository: OperatorJobRepository, job_id: str) -> None:
     with _REGISTRY_CHANGED:
         if _key(database, job.id) in _LOCAL_ACTIVE:
             return
-    if not OwnedProcessLauncher().owner_exists(job.owner_name):
-        repository.mark_lost(
-            job.id, error="persisted owner is absent; kill-on-close ended its tree"
+    _reconcile_owned_job(
+        repository, job, OwnedProcessLauncher(),
+        absent_error="persisted owner is absent; kill-on-close ended its tree",
+    )
+
+
+def _reconcile_owned_job(
+    repository: OperatorJobRepository,
+    job: OperatorJob,
+    launcher: OwnedProcessLauncher,
+    *,
+    absent_error: str,
+) -> None:
+    if not job.owner_name or not launcher.owner_exists(job.owner_name):
+        repository.mark_lost(job.id, error=absent_error)
+        return
+    expired = job.deadline_at_utc is not None and datetime.now(UTC) >= datetime.fromisoformat(
+        job.deadline_at_utc[:-1] + "+00:00"
+    )
+    if not expired:
+        repository.record_active_error(
+            job.id, error="persisted owner is still active; exclusivity remains locked"
         )
+        return
+    if (
+        job.pid is None or not job.executable_path or not job.process_started_at_utc
+        or not job.command_fingerprint
+    ):
+        repository.record_active_error(
+            job.id, error="expired owner lacks authenticated root process identity"
+        )
+        return
+    expected = ProcessInfo(
+        job.pid, job.executable_path, subprocess.list2cmdline(job.arguments),
+        job.process_started_at_utc,
+    )
+    try:
+        terminated = launcher.terminate_authenticated_owner(
+            job.owner_name, expected=expected,
+            expected_fingerprint=job.command_fingerprint, exit_code=0x40000001,
+        )
+    except RuntimeError as error:
+        repository.record_active_error(
+            job.id, error=f"expired owner could not be authenticated: {error}"
+        )
+        return
+    if not terminated:
+        repository.mark_lost(job.id, error=absent_error)
+        return
+    repository.finish(
+        job.id, state="failed", exit_code=0x40000001, stdout="", stderr="",
+        error="durable operator-job wall-clock deadline expired after restart",
+    )
 
 
 def shutdown_owned_jobs(db_path: Path) -> None:
