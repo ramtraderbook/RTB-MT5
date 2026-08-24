@@ -40,6 +40,8 @@ class OperatorJob:
     request_public_id: str | None = None
     intent_sha256: str | None = None
     idempotency_key: str | None = None
+    deadline_at_utc: str | None = None
+    heartbeat_at_utc: str | None = None
 
 
 _COLUMNS = (
@@ -68,17 +70,33 @@ _COLUMNS = (
     "request_public_id",
     "intent_sha256",
     "idempotency_key",
+    "deadline_at_utc",
+    "heartbeat_at_utc",
 )
 _OPTIONAL_ATTRIBUTION_COLUMNS = (
     "action",
     "request_public_id",
     "intent_sha256",
     "idempotency_key",
+    "deadline_at_utc",
+    "heartbeat_at_utc",
 )
 
 
 def _now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _utc(value: str) -> datetime:
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError("operator job timestamp must be canonical UTC")
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError as error:
+        raise ValueError("operator job timestamp must be canonical UTC") from error
+    if parsed.tzinfo != UTC:
+        raise ValueError("operator job timestamp must be canonical UTC")
+    return parsed
 
 
 class OperatorJobRepository:
@@ -99,8 +117,15 @@ class OperatorJobRepository:
         request_public_id: str | None = None,
         intent_sha256: str | None = None,
         idempotency_key: str | None = None,
+        deadline_at_utc: str | None = None,
     ) -> OperatorJob:
         job_id = uuid4().hex
+        created_at = _now()
+        if kind == "staged_execution":
+            if deadline_at_utc is None or _utc(deadline_at_utc) <= _utc(created_at):
+                raise ValueError("staged execution requires a future durable deadline")
+        elif deadline_at_utc is not None:
+            _utc(deadline_at_utc)
         if owner_name is None:
             row = self.conn.execute("PRAGMA database_list").fetchone()
             database = Path(str(row[2])) if row and row[2] else Path(":memory:")
@@ -114,8 +139,8 @@ class OperatorJobRepository:
             "INSERT INTO operator_jobs "
             "(id, kind, state, candidate_public_id, campaign_public_id, terminal_id, "
             "arguments_json, created_at_utc, owner_kind, owner_name, action, "
-            "request_public_id, intent_sha256, idempotency_key) "
-            "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "request_public_id, intent_sha256, idempotency_key, deadline_at_utc) "
+            "VALUES (?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 job_id,
                 kind,
@@ -123,13 +148,14 @@ class OperatorJobRepository:
                 campaign_public_id,
                 terminal_id,
                 json.dumps(arguments),
-                _now(),
+                created_at,
                 owner_kind,
                 owner_name,
                 action or kind,
                 request_public_id,
                 intent_sha256,
                 idempotency_key,
+                deadline_at_utc,
             ),
         )
         self.conn.commit()
@@ -164,7 +190,7 @@ class OperatorJobRepository:
         self, *, terminal_id: str, campaign_public_id: str, candidate_public_id: str
     ) -> OperatorJob | None:
         row = self.conn.execute(
-            "SELECT id FROM operator_jobs WHERE kind = 'drive' "
+            "SELECT id FROM operator_jobs WHERE kind IN ('drive','staged_execution') "
             "AND state IN ('queued', 'running') "
             "AND (terminal_id = ? OR campaign_public_id = ? OR candidate_public_id = ?) "
             "ORDER BY created_at_utc LIMIT 1",
@@ -202,16 +228,29 @@ class OperatorJobRepository:
         executable: str,
         fingerprint: str,
     ) -> None:
+        now = _now()
         cursor = self.conn.execute(
             "UPDATE operator_jobs SET state='running', pid=?, process_started_at_utc=?, "
-            "executable_path=?, command_fingerprint=?, started_at_utc=? "
-            "WHERE id=? AND state='queued'",
-            (pid, process_started_at_utc, executable, fingerprint, _now(), job_id),
+            "executable_path=?, command_fingerprint=?, started_at_utc=?, heartbeat_at_utc=? "
+            "WHERE id=? AND state='queued' AND "
+            "(deadline_at_utc IS NULL OR deadline_at_utc>?)",
+            (pid, process_started_at_utc, executable, fingerprint, now, now, job_id, now),
         )
         if cursor.rowcount != 1:
             self.conn.rollback()
             raise RuntimeError(f"operator job {job_id!r} is no longer queued")
         self.conn.commit()
+
+    def heartbeat(self, job_id: str, *, at_utc: str | None = None) -> bool:
+        instant = at_utc or _now()
+        _utc(instant)
+        cursor = self.conn.execute(
+            "UPDATE operator_jobs SET heartbeat_at_utc=? WHERE id=? AND state='running' "
+            "AND heartbeat_at_utc<? AND (deadline_at_utc IS NULL OR deadline_at_utc>?)",
+            (instant, job_id, instant, instant),
+        )
+        self.conn.commit()
+        return cursor.rowcount == 1
 
     def finish(
         self,

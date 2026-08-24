@@ -166,8 +166,8 @@ def test_migration_043_reopens_and_concurrent_migrators_converge(tmp_path) -> No
     for thread in threads:
         thread.join()
     reopened = sqlite3.connect(path)
-    assert versions == [47, 47]
-    assert reopened.execute("PRAGMA user_version").fetchone()[0] == 47
+    assert versions == [48, 48]
+    assert reopened.execute("PRAGMA user_version").fetchone()[0] == 48
     assert reopened.execute(
         "SELECT count(*) FROM schema_migrations WHERE version=43"
     ).fetchone()[0] == 1
