@@ -506,6 +506,11 @@ def _build_parser() -> argparse.ArgumentParser:
         required=True,
         help="Declared tick-dataset source directory; required for every drive and resume.",
     )
+    parser.add_argument(
+        "--dry-compose", action="store_true",
+        help="Run every deterministic pre-dispatch composition check without writing.",
+    )
+    parser.add_argument("--json", action="store_true", help="Emit the dry-compose result as JSON.")
     return parser
 
 
@@ -516,7 +521,11 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     emits no stdout JSON (spec requirement "Machine-Legible Outcome
     Contract", scenario "An argument-shape error is the one documented
     stdout exception")."""
-    return _build_parser().parse_args(argv)
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    if args.dry_compose and not args.json:
+        parser.error("--dry-compose requires --json")
+    return args
 
 
 def _preflight_db_path(path: Path) -> None:
@@ -969,6 +978,252 @@ def _close_quietly(conn: sqlite3.Connection) -> None:
         )
 
 
+def _dry_compose(
+    args: argparse.Namespace, *, workspace_root: Path
+) -> tuple[dict[str, object], int]:
+    """Aggregate real pre-dispatch composition against a read-only database."""
+    from rtb.campaign_scope import required_evaluation_windows
+    from rtb.process_inventory import list_terminal_processes, same_executable
+    from rtb.storage.campaigns import (
+        CampaignTickDatasetRepository,
+        CampaignTrueWalkForwardConfigRepository,
+        CandidateCausalAuthorityRepository,
+        ExecutionProfileRepository,
+    )
+    from rtb.storage.evidence import StagedOptimizationRepository
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    from rtb.storage.repositories import StrategyRepository
+    from rtb.storage.schema import current_version, latest_version
+    from rtb.tester.m1_capacity import validate_m1_capacity
+    from rtb.tester.professional_profile import require_professional_profile
+    from rtb.tester.tickdata import tick_dataset_sha256
+
+    results: list[dict[str, str]] = []
+
+    def check(name: str, operation):
+        try:
+            value = operation()
+        except Exception as exc:  # noqa: BLE001 - aggregation is the contract
+            results.append({"check": name, "result": "BLOCKED", "reason": str(exc)})
+            return None
+        results.append({
+            "check": name, "result": "PASS",
+            "reason": value if isinstance(value, str) else "verified",
+        })
+        return value
+
+    def unavailable(reason: str):
+        raise ValueError(reason)
+
+    db_path = Path(args.db)
+    check("database_path", lambda: _preflight_db_path(db_path))
+    conn = check(
+        "database_read_only",
+        lambda: sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True),
+    )
+    registry = check("terminal_registry", lambda: _load_registry(args.registry))
+    approved = check(
+        "terminal_authority",
+        lambda: _approve(registry, args.terminal_id)
+        if registry is not None else unavailable("registry unavailable"),
+    )
+    candidate = campaign = design = configs = None
+    initial_changes = 0
+    if conn is not None:
+        conn.execute("PRAGMA query_only=ON")
+        initial_changes = conn.total_changes
+        check(
+            "schema_current",
+            lambda: None if current_version(conn) == latest_version()
+            else unavailable(f"schema {current_version(conn)} != {latest_version()}"),
+        )
+        candidate = check(
+            "candidate", lambda: _resolve_candidate(conn, args.candidate_id)
+        )
+        campaign = check(
+            "campaign",
+            lambda: _resolve_campaign(conn, candidate)
+            if candidate is not None
+            else unavailable("candidate unavailable"),
+        )
+        if campaign is not None:
+            check("campaign_active", lambda: _check_campaign_is_active(campaign))
+        else:
+            check("campaign_active", lambda: unavailable("campaign unavailable"))
+        if candidate is not None:
+            design = check("generated_design", lambda: _resolve_design(conn, candidate))
+            check("entry_state", lambda: _check_entry_state(candidate))
+        else:
+            check("generated_design", lambda: unavailable("candidate unavailable"))
+            check("entry_state", lambda: unavailable("candidate unavailable"))
+    else:
+        for name in ("schema_current", "candidate", "campaign", "campaign_active",
+                     "generated_design", "entry_state"):
+            check(name, lambda: unavailable("database unavailable"))
+    configs = check("pipeline_config", lambda: _load_configs(args.config))
+    if conn is not None and campaign is not None and candidate is not None and configs is not None:
+        check("campaign_config", lambda: _verify_campaign_config(conn, campaign, configs))
+        check("robustness_geometry", lambda: _verify_robustness_config(conn, candidate, configs))
+    else:
+        check("campaign_config", lambda: unavailable("inputs unavailable"))
+        check("robustness_geometry", lambda: unavailable("inputs unavailable"))
+
+    if design is not None and candidate is not None:
+        check(
+            "generated_artifacts",
+            lambda: _compose_artifacts(args, design, candidate, workspace_root=workspace_root),
+        )
+    else:
+        check("generated_artifacts", lambda: unavailable("design unavailable"))
+    if conn is not None and campaign is not None and candidate is not None:
+        check("campaign_usage", lambda: _compose_usage(conn, campaign, candidate))
+    else:
+        check("campaign_usage", lambda: unavailable("inputs unavailable"))
+
+    def identity_check():
+        if conn is None or design is None:
+            raise ValueError("identity inputs unavailable")
+        identity = StrategyRepository(conn).get(_design_strategy_id(design), args.strategy_version)
+        mismatches = [
+            name for name, actual, expected in (
+                ("symbol", identity.symbol, args.symbol),
+                ("timeframe", identity.timeframe, args.period),
+                ("magic_number", identity.magic_number, args.magic_number),
+            ) if expected is not None and actual != expected
+        ]
+        if mismatches:
+            raise ValueError(f"persisted strategy differs on {mismatches}")
+        return identity
+
+    check("strategy_identity_existing", identity_check)
+
+    def profile_check():
+        if any(item is None for item in (conn, campaign, candidate, configs, approved)):
+            raise ValueError("profile inputs unavailable")
+        projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+        if projection.profile_id is None or projection.provenance_status != "CURRENT":
+            raise ValueError("current campaign execution profile is unavailable")
+        runtime = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
+        manifest = require_professional_profile(
+            runtime.runtime_profile, terminal_id=approved.terminal_id,
+            symbol=args.symbol, period=args.period,
+            windows=set(required_evaluation_windows(campaign, configs)),
+        )
+        true_wfo = CampaignTrueWalkForwardConfigRepository(conn).get(campaign.id)
+        if (
+            configs.true_walk_forward is None or true_wfo is None
+            or not configs.true_walk_forward.matches_persisted_json(true_wfo.config_json)
+        ):
+            raise ValueError("true walk-forward configuration differs")
+        pin = CampaignTickDatasetRepository(conn).get(campaign.id, manifest.symbol)
+        snapshot_json = runtime.runtime_profile.dataset_snapshot_json
+        if pin is None or (pin.snapshot_json, pin.snapshot_sha256) != (
+            snapshot_json, tick_dataset_sha256(snapshot_json)
+        ):
+            raise ValueError("professional tick pin differs")
+        return projection
+
+    projection = check("profile_windows_tick_pin", profile_check)
+
+    def causal_check():
+        if conn is None or candidate is None or design is None:
+            raise ValueError("causal inputs unavailable")
+        before = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+        selected = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
+        if selected.seed is None or json.loads(selected.seed.plan_json).get("dependencies") != []:
+            raise ValueError("generated source is not the expected empty dependency plan")
+        _compose_tester_deps(conn, args=args, design=design, candidate=candidate)
+        after = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+        if before != after or before.manifest != ():
+            raise ValueError("empty causal authority differs")
+        load_professional_evidence_authority(required=True)
+
+    check("causal_authority", causal_check)
+
+    def producers_check():
+        try:
+            deps = _build_tester_deps(args, conn)
+        except SystemExit as exc:
+            raise ValueError(str(exc)) from exc
+        if any(getattr(deps, name) is None for name in (
+            "causal_producer_fn", "true_walk_forward_fn", "final_oos_fn", "optimization_fn"
+        )):
+            raise ValueError("professional producer composition is incomplete")
+        return deps
+
+    check("professional_producers_and_report_assets", producers_check)
+
+    def capacity_check():
+        if any(item is None for item in (candidate, campaign, approved, projection)):
+            raise ValueError("capacity inputs unavailable")
+        return validate_m1_capacity(
+            profile_bound=True, candidate_state=candidate.state,
+            terminal_path=approved.path,
+            train_start_utc=campaign.train_start_utc, oos_start_utc=campaign.oos_start_utc,
+        )
+
+    check("m1_capacity", capacity_check)
+
+    def processes_check():
+        if approved is None:
+            raise ValueError("terminal unavailable")
+        conflicts = [
+            item.pid for item in list_terminal_processes()
+            if same_executable(item.executable_path, approved.path)
+        ]
+        if conflicts:
+            raise ValueError(f"selected terminal is already running: PIDs {conflicts}")
+
+    check("terminal_process_conflicts", processes_check)
+
+    def staged_check():
+        if conn is None or candidate is None:
+            raise ValueError("staged inputs unavailable")
+        repository = StagedOptimizationRepository(conn)
+        plan = repository.get_plan(candidate.id)
+        if plan is None:
+            raise ValueError("staged plan is absent")
+        dispatches = repository.list_dispatches(candidate.id)
+        recovered = [item for item in dispatches if repository.replacement_for(item.dispatch_id)]
+        if not recovered:
+            raise ValueError("authenticated ABANDONED predecessor is absent")
+        for original in recovered:
+            replacement_id = repository.replacement_for(original.dispatch_id)
+            replacement = repository.get_dispatch(replacement_id or "")
+            latest = max(
+                (item for item in dispatches if item.stage == original.stage
+                 and item.point_ordinal == original.point_ordinal),
+                key=lambda item: item.attempt_ordinal,
+            )
+            if (
+                replacement is None or latest != replacement
+                or replacement.attempt_ordinal != original.attempt_ordinal + 1
+                or repository.claimed_uncommitted(replacement.dispatch_id)
+                or repository.outcome(replacement.dispatch_id) is not None
+            ):
+                raise ValueError("recovered replacement is not the latest eligible dispatch")
+        return (
+            f"selected latest eligible dispatch {replacement.dispatch_id}; "
+            f"preserved {len(recovered)} authenticated ABANDONED predecessor(s)"
+        )
+
+    check("staged_recovered_replacement", staged_check)
+    if conn is not None:
+        check(
+            "zero_mutation",
+            lambda: None if conn.total_changes == initial_changes
+            else unavailable("read-only composition changed the database"),
+        )
+        _close_quietly(conn)
+    else:
+        check("zero_mutation", lambda: unavailable("database unavailable"))
+    blocked = any(item["result"] == "BLOCKED" for item in results)
+    return {
+        "candidate_id": args.candidate_id, "checks": results,
+        "result": "BLOCKED" if blocked else "PASS", "would_dispatch": False,
+    }, 5 if blocked else 0
+
+
 def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
     """Everything after argument parsing: every refusal fires here,
     funneled through the two buckets the module docstring describes.
@@ -983,6 +1238,8 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
     )
     candidate_id: str = args.candidate_id
     campaign_id: str | None = None
+    if args.dry_compose:
+        return _dry_compose(args, workspace_root=workspace_root)
     try:
         db_path = Path(args.db)
         _preflight_db_path(db_path)
