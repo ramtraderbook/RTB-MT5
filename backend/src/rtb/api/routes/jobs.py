@@ -27,6 +27,7 @@ from rtb.storage.evidence import (
     load_professional_evidence_authority,
 )
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+from rtb.tester.m1_capacity import M1CapacityError, validate_m1_capacity
 
 router = APIRouter()
 
@@ -138,6 +139,14 @@ def drive_candidate(
             status_code=422,
             detail="profile-bound campaign requires true_walk_forward configuration",
         )
+    try:
+        validate_m1_capacity(
+            profile_bound=profile_bound, candidate_state=candidate.state,
+            terminal_path=terminal.path, train_start_utc=campaign.train_start_utc,
+            oos_start_utc=campaign.oos_start_utc,
+        )
+    except M1CapacityError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     if profile_bound:
         try:
             load_professional_evidence_authority(required=True)

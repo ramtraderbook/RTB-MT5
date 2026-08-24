@@ -86,6 +86,13 @@ key repairs historical evidence.
 5. In the candidate dossier, select the research terminal/profile, check
    readiness, close any terminal identified as foreign, and drive the durable
    job. A pre-OOS drive requires explicit confirmation of the one-time look.
+   Profile-bound candidates that still require staged Model-1 screening also
+   require exactly one positive `[Charts] MaxBars` in the selected owned
+   terminal's `Config/common.ini`. Set it through **Tools > Options > Charts >
+   Max bars in chart** before readiness; RTB reports the declared and campaign-derived
+   required M1 capacity and refuses insufficient or ambiguous declarations
+   before creating a job. The requirement is calculated from the frozen
+   training start through the exclusive OOS start, not from a hard-coded value.
 6. If complete professional evidence has been produced and the candidate reaches
    `APPROVED_FOR_DEMO`, prepare the confined bundle from the UI, copy it manually
    to a demo terminal, and run on-demand read-only audits from React.

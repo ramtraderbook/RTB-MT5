@@ -182,9 +182,17 @@ def _setup(
     terminal = tmp_path / "MT5" / "Research-01" / "terminal64.exe"
     terminal.parent.mkdir(parents=True)
     terminal.write_bytes(b"test executable")
+    (terminal.parent / "Config").mkdir()
+    (terminal.parent / "Config" / "common.ini").write_text(
+        "[Charts]\nMaxBars=5000000\n", encoding="utf-16"
+    )
     terminal_two = tmp_path / "MT5" / "Research-02" / "terminal64.exe"
     terminal_two.parent.mkdir(parents=True)
     terminal_two.write_bytes(b"test executable")
+    (terminal_two.parent / "Config").mkdir()
+    (terminal_two.parent / "Config" / "common.ini").write_text(
+        "[Charts]\nMaxBars=5000000\n", encoding="utf-16"
+    )
     registry = config / "terminals.yaml"
     registry.write_text(
         yaml.safe_dump(
@@ -259,11 +267,50 @@ def test_readiness_reports_foreign_process_and_server_composes_command(
     payload = response.json()
     assert payload["candidate_state"] == "IDEA"
     assert payload["next_stage"] == "GENERATED"
+    assert payload["m1_capacity"] == {
+        "declared_capacity": 5_000_000, "required_capacity": 744_480
+    }
     assert payload["processes"][0]["blocks_selected_terminal"] is True
     assert payload["processes"][0]["guard_classification"] == "FOREIGN"
     assert "close it yourself" in " ".join(payload["blockers"])
     assert "--tick-pin-terminal-dir" in payload["arguments"]
     assert payload["powershell_command"]
+
+
+def test_readiness_and_drive_refuse_insufficient_m1_capacity_before_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, settings = _setup(tmp_path)
+    terminal_path = Path(
+        yaml.safe_load(Path(settings.registry_path).read_text())["terminals"][0]["path"]
+    )
+    (terminal_path.parent / "Config" / "common.ini").write_text(
+        "[Charts]\nMaxBars=100000\n", encoding="utf-16"
+    )
+    monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    readiness = client.get(
+        "/candidates/cand-one/readiness",
+        params={"terminal_id": "research_01", "profile": "config/pipeline.json"},
+    )
+    drive = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert readiness.status_code == 200
+    assert readiness.json()["m1_capacity"] is None
+    expected = "owned terminal M1 capacity is insufficient: declared=100000, required=744480"
+    assert expected in readiness.json()["blockers"]
+    assert drive.status_code == 422 and drive.json()["detail"] == expected
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
 
 
 def test_rebind_is_truthful_and_changes_only_the_next_start_file(tmp_path: Path) -> None:

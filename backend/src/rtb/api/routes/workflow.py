@@ -21,6 +21,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
+from rtb.tester.m1_capacity import M1CapacityError, validate_m1_capacity
 
 router = APIRouter()
 
@@ -114,6 +115,7 @@ def candidate_readiness(
         ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None
     )
     compatible_profiles: list[str] = []
+    m1_capacity: dict[str, int] | None = None
     for profile_candidate in sorted((root / "config").glob("*.json")):
         try:
             loaded_candidate = load_profile(profile_candidate)
@@ -140,6 +142,16 @@ def candidate_readiness(
                     blockers.append(
                         "profile-bound campaign requires true_walk_forward configuration"
                     )
+                try:
+                    capacity = validate_m1_capacity(
+                        profile_bound=profile_bound, candidate_state=candidate.state,
+                        terminal_path=selected.path,
+                        train_start_utc=campaign.train_start_utc,
+                        oos_start_utc=campaign.oos_start_utc,
+                    )
+                    m1_capacity = capacity.as_dict() if capacity else None
+                except M1CapacityError as error:
+                    blockers.append(str(error))
                 symbol = str(spec.get("symbol") or "")
                 period = str(spec.get("timeframe") or spec.get("period") or "")
                 if not symbol or not period:
@@ -173,6 +185,7 @@ def candidate_readiness(
         "binding_matches": bound_campaign == campaign.campaign_id,
         "terminals": [item.model_dump() for item in terminals],
         "compatible_profiles": compatible_profiles,
+        "m1_capacity": m1_capacity,
         "processes": process_rows,
         "blockers": blockers,
         "ready": bool(args) and not blockers,
