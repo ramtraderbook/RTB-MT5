@@ -894,16 +894,17 @@ def _resolve_identity(
 
 
 def _compose_artifacts(
-    args: argparse.Namespace, design: StrategyDesignRecord, candidate: Candidate
+    args: argparse.Namespace,
+    design: StrategyDesignRecord,
+    candidate: Candidate,
+    *,
+    workspace_root: Path,
 ) -> CandidateArtifacts:
     """Wire `bootstrap.compose_candidate_artifacts()`. `workspace_root`
     defaults to `rtb.flow.generation.DEFAULT_WORKSPACE_ROOT` -- the SAME
     default `python -m rtb.mcp` already uses for the generation front
     this launcher's own candidates were minted through, deliberately
     reused rather than a second, possibly-diverging default."""
-    workspace_root = (
-        Path(args.workspace_root) if args.workspace_root is not None else DEFAULT_WORKSPACE_ROOT
-    )
     try:
         return compose_candidate_artifacts(
             workspace_root=workspace_root,
@@ -975,6 +976,11 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
     this function or by `main()` -- it is the one documented stdout
     exception (spec requirement "Machine-Legible Outcome Contract")."""
     args = _parse_args(argv)
+    workspace_root = (
+        DEFAULT_WORKSPACE_ROOT
+        if args.workspace_root is None
+        else Path(args.workspace_root)
+    )
     candidate_id: str = args.candidate_id
     campaign_id: str | None = None
     try:
@@ -1029,7 +1035,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                 candidate=candidate,
                 design_id=design.design_id,
                 strategy_id=_design_strategy_id(design),
-                workspace_root=Path(args.workspace_root),
+                workspace_root=workspace_root,
                 symbol=args.symbol,
                 period=args.period,
                 configs=configs,
@@ -1045,7 +1051,9 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             outcome, strategy = drive_candidate(
                 conn,
                 drive_input,
-                compose_artifacts_fn=lambda _drive: _compose_artifacts(args, design, candidate),
+                compose_artifacts_fn=lambda _drive: _compose_artifacts(
+                    args, design, candidate, workspace_root=workspace_root
+                ),
                 compose_usage_fn=lambda _drive: _compose_usage(conn, campaign, candidate),
                 stage_fn=lambda stack, _drive, artifacts: _stage_artifacts(
                     stack, approved, artifacts

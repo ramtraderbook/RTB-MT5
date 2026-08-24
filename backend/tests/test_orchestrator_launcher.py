@@ -735,6 +735,14 @@ class TestDriveFullRefusalOrdering:
 
         fake_outcome = PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
         dispatched: dict[str, object] = {}
+        drive_roots: list[Path] = []
+        original_drive_candidate = orchestrator_main.drive_candidate
+
+        def _capture_drive_root(conn, drive_input, **kwargs):
+            drive_roots.append(drive_input.workspace_root)
+            return original_drive_candidate(conn, drive_input, **kwargs)
+
+        monkeypatch.setattr(orchestrator_main, "drive_candidate", _capture_drive_root)
 
         def _fake_run_candidate_pipeline(conn, **kwargs):
             call_order.append("run_candidate_pipeline")
@@ -757,6 +765,46 @@ class TestDriveFullRefusalOrdering:
 
         assert call_order == [*_PREFLIGHT_STEPS, "run_candidate_pipeline"]
         assert dispatched["tick_pin_terminal_dir"] == _DECLARED_TICK_SOURCE
+        assert drive_roots == [workspace_root]
+        assert document["kind"] == "APPROVED"
+        assert exit_code == 0
+
+    def test_omitted_workspace_root_uses_generation_default_for_the_entire_drive(
+        self, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        _campaign, candidate, workspace_root = _seeded_generated_candidate(
+            rtb_db_path, tmp_path, candidate_id="cand_default_workspace"
+        )
+        monkeypatch.setattr(orchestrator_main, "DEFAULT_WORKSPACE_ROOT", workspace_root)
+        _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+        monkeypatch.setattr(
+            orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+        )
+        drive_roots: list[Path] = []
+        original_drive_candidate = orchestrator_main.drive_candidate
+
+        def _capture_drive_root(conn, drive_input, **kwargs):
+            drive_roots.append(drive_input.workspace_root)
+            return original_drive_candidate(conn, drive_input, **kwargs)
+
+        monkeypatch.setattr(orchestrator_main, "drive_candidate", _capture_drive_root)
+
+        def _fake_run_candidate_pipeline(conn, **kwargs):
+            return PipelineOutcome(kind=OutcomeKind.APPROVED, final_state="APPROVED_FOR_DEMO")
+
+        monkeypatch.setattr(
+            orchestrator_main, "run_candidate_pipeline", _fake_run_candidate_pipeline
+        )
+
+        document, exit_code = orchestrator_main._drive(
+            _argv(
+                candidate_id=candidate.candidate_id,
+                db_path=rtb_db_path,
+                config_path=_write_config_file(tmp_path),
+            )
+        )
+
+        assert drive_roots == [workspace_root]
         assert document["kind"] == "APPROVED"
         assert exit_code == 0
 
