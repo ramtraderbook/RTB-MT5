@@ -256,7 +256,9 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "AccountInfoInteger(ACCOUNT_MARGIN_MODE)" in source
     assert "TerminalInfoInteger(TERMINAL_BUILD)" in source
     assert "RTBJson(_Symbol)" in source and "(int)_Period" in source
-    assert "(tick.flags&~0xFE)!=0" in source
+    assert "#define RTB_ALLOWED_TICK_FLAG_MASK 0x4FE" in source
+    assert "(tick.flags&~RTB_ALLOWED_TICK_FLAG_MASK)!=0" in source
+    assert "/*RTB_ALLOWED_TICK_FLAG_MASK*/" not in source
     assert "ArrayCopy" not in source
     assert "RTBAttestationEnd()" in source and "observations_json" not in source
     assert "bool RTBReadDependency0(double &value)" in source
@@ -318,6 +320,8 @@ def test_tick_stream_preserves_duplicate_order_and_volume_real_bits() -> None:
         {"flags": -1},
         {"flags": 1},
         {"flags": 0x100},
+        {"flags": 0x200},
+        {"flags": 0x800},
         {"flags": 1 << 32},
         {"time": True},
     ],
@@ -329,6 +333,43 @@ def test_tick_stream_refuses_nonfinite_range_and_time_coherence(changes: dict[st
 
 def test_tick_stream_accepts_official_volume_real_flag() -> None:
     assert canonical_tick_stream((dataclasses.replace(_TICK, flags=0x82),)).count == 1
+
+
+@pytest.mark.parametrize("flags", [0x400, 0x486])
+def test_opaque_mt5_service_flag_is_preserved_across_numpy_paths(flags: int) -> None:
+    tick = TickRecord(1, 1000, 0.0, 0.0, 0.0, 0, 0.0, flags)
+    expected = canonical_tick_stream((tick,))
+    rows = _numpy_tick_rows(1)
+    rows["flags"] = flags
+
+    fast = attestation._canonical_numpy_tick_stream(rows)
+    accumulator = CanonicalNumpyTickAccumulator()
+    accumulator.update(rows, start_msc=0, end_msc=2000)
+
+    assert expected.payload is not None and expected.payload.hex().endswith(f"{flags:08x}")
+    assert (fast.count, fast.digest) == (expected.count, expected.digest)
+    assert (accumulator.evidence().count, accumulator.evidence().digest) == (
+        expected.count, expected.digest,
+    )
+
+
+def test_opaque_mt5_service_flag_remains_digest_significant() -> None:
+    base = canonical_tick_stream((dataclasses.replace(_TICK, flags=0x86),))
+    service = canonical_tick_stream((dataclasses.replace(_TICK, flags=0x486),))
+    assert base.digest != service.digest
+
+
+@pytest.mark.parametrize("flags", [0x100, 0x200, 0x800])
+def test_unapproved_tick_flag_bits_remain_fail_closed_across_numpy_paths(
+    flags: int,
+) -> None:
+    rows = _numpy_tick_rows(1)
+    rows["flags"] = flags
+    with pytest.raises(TickAttestationError, match="flags:undefined_bits"):
+        attestation._canonical_numpy_tick_stream(rows)
+    accumulator = CanonicalNumpyTickAccumulator()
+    with pytest.raises(TickAttestationError, match="flags:undefined_bits"):
+        accumulator.update(rows, start_msc=0, end_msc=2000)
 
 
 def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
