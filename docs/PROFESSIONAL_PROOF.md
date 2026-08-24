@@ -71,8 +71,8 @@ authority; a replacement applies only to newly produced evidence.
 
 ## Gate identity rule
 
-Compilation, smoke, in-sample, optimization, OOS, walk-forward, sensitivity,
-Monte Carlo, and package freeze must all reference one numeric candidate row and
+Compilation, smoke, in-sample, optimization, true/legacy walk-forward, sensitivity,
+Monte Carlo, final OOS, and package freeze must all reference one numeric candidate row and
 its immutable public candidate id. Evidence from another candidate is not a
 partial success: it is `INCONCLUSIVE`, and the locked OOS look is not replayed.
 

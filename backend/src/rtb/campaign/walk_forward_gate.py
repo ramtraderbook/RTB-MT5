@@ -590,13 +590,14 @@ def evaluate_walk_forward_gate(
         fresh_candidate_state, fresh_campaign_id = (
             candidate_row if candidate_row is not None else (None, None)
         )
-        if fresh_candidate_state is None or (
-            CandidateState(fresh_candidate_state) is not CandidateState.OUT_OF_SAMPLE_PASSED
-        ):
+        if fresh_candidate_state is None or CandidateState(fresh_candidate_state) not in {
+            CandidateState.OPTIMIZED,
+            CandidateState.OUT_OF_SAMPLE_PASSED,
+        }:
             raise IllegalTransitionError(
                 f"candidate {candidate.candidate_id!r} is {fresh_candidate_state!r}, not "
-                "OUT_OF_SAMPLE_PASSED: the walk-forward gate only evaluates candidates "
-                "at that state -- without this guard a candidate at almost any other "
+                "OPTIMIZED or OUT_OF_SAMPLE_PASSED: walk-forward gate requires that state "
+                "-- without this guard a candidate at almost any other "
                 "non-terminal state could reach CANDIDATE_REJECTED through this "
                 "function too, which is not this gate's job to decide"
             )
@@ -619,9 +620,10 @@ def evaluate_walk_forward_gate(
                 "snapshot walk-forward evaluation"
             )
 
-        current = CandidateState.OUT_OF_SAMPLE_PASSED
+        current = CandidateState(fresh_candidate_state)
+        persist_only = current is CandidateState.OPTIMIZED and passed
         legal_targets = CANDIDATE_TRANSITIONS[current]
-        if target not in legal_targets:
+        if not persist_only and target not in legal_targets:
             raise IllegalTransitionError(
                 f"{current.value} -> {target.value} is not a legal candidate transition "
                 f"(legal targets from {current.value}: "
@@ -640,16 +642,34 @@ def evaluate_walk_forward_gate(
         # trigger on `WALK_FORWARD_PASSED`.
         fold_windows_json = _fold_windows_json(result)
         fold_metrics_json = _fold_metrics_json(result)
-        WalkForwardResultRepository(conn).insert(
-            candidate_id=candidate.id,
-            fold_windows_json=fold_windows_json,
-            fold_metrics_json=fold_metrics_json,
-            profitable_fold_fraction=result.profitable_fold_fraction,
-            max_fold_profit_share=result.max_fold_profit_share,
-            passed=passed,
-            recorded_at_utc=now_utc,
+        repository = WalkForwardResultRepository(conn)
+        existing = repository.get(candidate.id)
+        identity = (
+            fold_windows_json, fold_metrics_json,
+            result.profitable_fold_fraction, result.max_fold_profit_share,
+            passed,
         )
+        if existing is None:
+            repository.insert(
+                candidate_id=candidate.id,
+                fold_windows_json=fold_windows_json,
+                fold_metrics_json=fold_metrics_json,
+                profitable_fold_fraction=result.profitable_fold_fraction,
+                max_fold_profit_share=result.max_fold_profit_share,
+                passed=passed,
+                recorded_at_utc=now_utc,
+            )
+        elif identity != (
+            existing.fold_windows_json,
+            existing.fold_metrics_json,
+            existing.profitable_fold_fraction,
+            existing.max_fold_profit_share,
+            existing.passed,
+        ):
+            raise WalkForwardEvidenceError("persisted walk-forward evidence is not identical")
 
+        if persist_only:
+            return candidate
         update_cursor = conn.execute(
             "UPDATE candidates SET state = ? WHERE id = ? AND campaign_id = ?",
             (target.value, candidate.id, campaign.id),
@@ -677,7 +697,7 @@ def evaluate_walk_forward_gate(
             occurred_at_utc=now_utc,
         )
 
-        if not passed:
+        if not passed and current is CandidateState.OUT_OF_SAMPLE_PASSED:
             # FAIL path: post-OOS-touch failure also rejects the campaign
             # (spec `campaign-state-machine` delta, scenario "Walk-forward
             # gate fails and rejects the campaign") -- kept LAST, same

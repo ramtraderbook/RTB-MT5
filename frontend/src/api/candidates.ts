@@ -36,10 +36,10 @@ const LEGACY_STAGES = [
   "smoke",
   "in_sample",
   "optimization",
-  "oos",
   "walk_forward",
   "sensitivity",
   "monte_carlo",
+  "oos",
   "approval",
 ];
 
