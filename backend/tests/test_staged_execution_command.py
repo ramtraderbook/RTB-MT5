@@ -1,0 +1,126 @@
+from types import SimpleNamespace
+
+import pytest
+
+from rtb.orchestrator import staged_execution
+from rtb.orchestrator.staged_execution import (
+    StagedExecutionRefusal,
+    _parser,
+    execute_exact_dispatch,
+)
+from rtb.storage.evidence import StagedAttemptAdmissionKind
+
+
+def _args(symbol: str = "EURUSD"):
+    return SimpleNamespace(
+        candidate_id="candidate", dispatch_id="d" * 64, terminal_id="research_01",
+        symbol=symbol,
+    )
+
+
+def _objects():
+    candidate = SimpleNamespace(
+        id=7, candidate_id="candidate", state="BACKTESTED", params_json='{"n":6}',
+    )
+    campaign = SimpleNamespace(id=3, campaign_id="campaign")
+    dispatch = SimpleNamespace(
+        dispatch_id="d" * 64, candidate_id=7, stage="DECISIVE_MODEL4",
+        point_ordinal=0, attempt_ordinal=2,
+        identity_json='{"professional_ordinal":9,"parameters":{"n":6}}',
+    )
+    return candidate, campaign, dispatch
+
+
+def _admit(monkeypatch: pytest.MonkeyPatch, dispatch, *, claimed=False, outcome=None):
+    repository = SimpleNamespace(get_dispatch=lambda _dispatch_id: dispatch)
+    monkeypatch.setattr(staged_execution, "current_version", lambda _conn: 47)
+    monkeypatch.setattr(staged_execution, "latest_version", lambda: 47)
+    monkeypatch.setattr(staged_execution, "verify_migration_attestation", lambda _conn: None)
+    monkeypatch.setattr(
+        staged_execution, "OperatorJobRepository",
+        lambda _conn: SimpleNamespace(active_drive=lambda **_kwargs: None),
+    )
+    monkeypatch.setattr(staged_execution, "StagedOptimizationRepository", lambda _conn: repository)
+    monkeypatch.setattr(
+        staged_execution, "resolve_staged_attempt",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            dispatch=dispatch, outcome=outcome, claimed_uncommitted=claimed,
+            admission=StagedAttemptAdmissionKind.CURRENT_LIVE,
+        ),
+    )
+    monkeypatch.setattr(
+        staged_execution, "_oos_counts",
+        lambda *_args: {"global_results": 3, "target_results": 0,
+                       "target_dispatch_owners": 0, "target_final_owners": 0,
+                       "target_final_bindings": 0},
+    )
+    monkeypatch.setattr(staged_execution, "_report_guard", lambda *_args: None)
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "USDJPY"])
+def test_exact_execution_uses_bound_dispatch_without_search_or_oos(
+    monkeypatch: pytest.MonkeyPatch, symbol: str,
+) -> None:
+    candidate, campaign, dispatch = _objects()
+    _admit(monkeypatch, dispatch)
+    calls = []
+
+    def builder(boundary, *, dispatch_id):
+        calls.append((boundary, dispatch_id))
+        return lambda **kwargs: {"dispatch_id": dispatch_id, "params": kwargs["parameters"]}
+
+    monkeypatch.setattr(staged_execution, "build_optimization_producer", builder)
+    result = execute_exact_dispatch(
+        object(), args=_args(symbol), approved="approved", campaign=campaign,
+        candidate=candidate, artifacts="artifacts",
+        configs=SimpleNamespace(optimization="optimization"), boundary="boundary",
+    )
+
+    assert calls == [("boundary", dispatch.dispatch_id)]
+    assert result["outcome"]["params"] == {"n": 6}
+    assert result["oos_before"] == result["oos_after"]
+
+
+@pytest.mark.parametrize("claimed,outcome", [(True, None), (False, ("PASS", "{}", None))])
+def test_exact_execution_refuses_claimed_or_completed_dispatch(
+    monkeypatch: pytest.MonkeyPatch, claimed: bool, outcome,
+) -> None:
+    candidate, campaign, dispatch = _objects()
+    _admit(monkeypatch, dispatch, claimed=claimed, outcome=outcome)
+
+    with pytest.raises(StagedExecutionRefusal, match="latest eligible"):
+        execute_exact_dispatch(
+            object(), args=_args(), approved=None, campaign=campaign,
+            candidate=candidate, artifacts=None,
+            configs=SimpleNamespace(optimization=None), boundary=None,
+        )
+
+
+def test_execution_failure_leaves_claimed_pair_for_recovery(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, dispatch = _objects()
+    _admit(monkeypatch, dispatch)
+    monkeypatch.setattr(
+        staged_execution, "build_optimization_producer",
+        lambda *_args, **_kwargs: lambda **_call: (_ for _ in ()).throw(RuntimeError("tester")),
+    )
+
+    with pytest.raises(RuntimeError, match="tester"):
+        execute_exact_dispatch(
+            object(), args=_args(), approved=None, campaign=campaign,
+            candidate=candidate, artifacts=None,
+            configs=SimpleNamespace(optimization=None), boundary=None,
+        )
+
+
+def test_command_requires_explicit_authorization_and_json() -> None:
+    base = [
+        "--candidate-id", "c", "--dispatch-id", "d", "--db", "db",
+        "--registry", "registry", "--terminal-id", "t", "--config", "config",
+        "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir", "terminal",
+    ]
+    with pytest.raises(SystemExit):
+        _parser().parse_args([*base, "--json"])
+    parsed = _parser().parse_args([*base, "--authorize-execution", "--json"])
+    assert parsed.authorize_execution is parsed.json is True
