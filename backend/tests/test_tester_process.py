@@ -271,10 +271,12 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
 
         def resume(self): calls.append("resume")
         def poll_tree(self): return None
+        def authenticates_pid(self, pid): return pid in {10, 11}
         def request_termination(self): calls.append("terminate")
         def communicate_tree(self, **_kwargs):
             calls.append("communicate")
             return 0, "", ""
+        def close(self): calls.append("close")
 
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
     monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
@@ -287,17 +289,23 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
             calls.append("start")
             return Owned()
 
-    leased = SimpleNamespace(
+    leased = process.ProcessInfo(
         pid=11, parent_pid=10, executable_path=executable,
+        command_line="terminal64.exe /portable",
         started_at_utc="2025-01-01T00:00:00Z",
     )
-    inventories = iter(((), (leased,), (leased,), (leased,), (leased,), ()))
+    inventories = iter(
+        (
+            (), (leased,), (leased,), (leased,), (leased,), (leased,), (leased,),
+            (), (),
+        )
+    )
     monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
     monkeypatch.setattr(process, "list_terminal_processes", lambda: tuple(next(inventories)))
     monkeypatch.setattr(process, "main_window_exists", lambda pid: pid == 11)
     closed: list[int] = []
     monkeypatch.setattr(
-        process, "request_main_window_close",
+        process, "_request_main_window_close",
         lambda pid: closed.append(pid) or pid == 11,
     )
     tick = {
@@ -332,7 +340,7 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
     assert evidence.count == 1
     assert calls == [
         "start", "resume", "initialize", "shutdown", "initialize", "shutdown",
-        "terminate", "communicate",
+        "terminate", "communicate", "close",
     ]
     assert closed == [11]
 
@@ -3138,49 +3146,182 @@ class TestOneResearchBoundaryPerToken:
         assert result.exit_code == 0
         assert len(runner.calls) == 1
 
+class _FakeOwnedTerminal:
+    def __init__(self, *, pid: int = 4242, verified: bool = True) -> None:
+        self.metadata = SimpleNamespace(pid=pid)
+        self.ownership_verified = verified
+        self.calls: list[str] = []
+        self.fail_communicate = False
+
+    def resume(self) -> None:
+        self.calls.append("resume")
+
+    def poll_tree(self) -> None:
+        self.calls.append("poll")
+
+    def authenticates_pid(self, pid: int) -> bool:
+        return pid in {self.metadata.pid, 4343}
+
+    def request_termination(self) -> None:
+        self.calls.append("terminate")
+
+    def communicate_tree(self, **_kwargs):
+        self.calls.append("communicate")
+        if self.fail_communicate:
+            raise RuntimeError("private provider detail")
+        return 0, "", ""
+
+    def close(self) -> None:
+        self.calls.append("close")
+
+
+def _owned_process_info(
+    *, pid: int = 4242, parent_pid: int | None = None,
+    executable: str | None = None, started: str = "2025-01-01T00:00:00Z",
+    command: str = "terminal64.exe /portable",
+) -> process.ProcessInfo:
+    return process.ProcessInfo(
+        pid=pid,
+        parent_pid=parent_pid,
+        executable_path=executable or _approved().path,
+        command_line=command,
+        started_at_utc=started,
+    )
+
+
 class TestOwnedTerminalProcess:
     def test_cleanup_retries_until_owned_replacement_has_a_window(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        owned = type("Owned", (), {
-            "pid": 4343,
-            "parent_pid": 4242,
-            "executable_path": _approved().path,
-        })()
-        inventories = iter(((owned,), (owned,), ()))
+        child = _owned_process_info(pid=4343, parent_pid=4242)
+        inventories = iter(((child,), (child,), (), ()))
         closes = iter((False, True))
         monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
         monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
         monkeypatch.setattr(process, "_request_main_window_close", lambda _pid: next(closes))
 
-        process._close_owned_terminal_session(_approved().path, root_pid=4242, timeout=1.0)
+        owned = _FakeOwnedTerminal()
+        process._close_owned_terminal_session(
+            _approved().path, root_pid=4242, timeout=1.0, owned=owned
+        )
+
+        assert owned.calls[-2:] == ["terminate", "communicate"]
 
     def test_cleanup_targets_only_the_spawned_pid(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        class FakePopen:
-            pid = 4242
+        owned = _FakeOwnedTerminal()
 
-            def __init__(self, *args, **kwargs):
-                self.done = False
+        class Launcher:
+            def start(self, *_args, **_kwargs):
+                return owned
 
-            def poll(self):
-                return 0 if self.done else None
-
-            def wait(self, *, timeout):
-                self.done = True
-                return 0
-
-        killed: list[int] = []
-        monkeypatch.setattr(process.subprocess, "Popen", FakePopen)
-        monkeypatch.setattr(process, "kill_tree", killed.append)
+        inventories = iter(((), (), ()))
+        monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
 
         with process.owned_terminal_process(
             _approved(), process_lister=_FakeProcessLister(processes=[])
         ) as pid:
             assert pid == 4242
 
-        assert killed == [4242]
+        assert owned.calls == ["resume", "poll", "terminate", "communicate", "close"]
+
+    def test_delayed_exit_uses_authenticated_tree_fallback(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        terminal = _owned_process_info()
+        owned = _FakeOwnedTerminal()
+        monkeypatch.setattr(
+            process, "list_terminal_processes",
+            lambda: () if "communicate" in owned.calls else (terminal,),
+        )
+        monkeypatch.setattr(process.time, "monotonic", iter((0.0, 0.0, 2.0)).__next__)
+        monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(process, "_request_main_window_close", lambda _pid: True)
+
+        process._close_owned_terminal_session(
+            _approved().path, root_pid=4242, timeout=1.0, owned=owned
+        )
+
+        assert owned.calls[-2:] == ["terminate", "communicate"]
+
+    def test_fallback_failure_is_sanitized_and_fail_closed(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owned = _FakeOwnedTerminal()
+        owned.fail_communicate = True
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: ())
+
+        with pytest.raises(
+            ProcessLaunchError, match="failed at authenticated tree fallback"
+        ) as caught:
+            process._close_owned_terminal_session(
+                _approved().path, root_pid=4242, timeout=0.0, owned=owned
+            )
+
+        assert "private provider detail" not in str(caught.value)
+
+    def test_foreign_replacement_is_refused_without_fallback_signal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owned = _FakeOwnedTerminal()
+        foreign = _owned_process_info(pid=9999, parent_pid=4242)
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: (foreign,))
+
+        with pytest.raises(ProcessLaunchError, match="foreign replacement identity"):
+            process._close_owned_terminal_session(
+                _approved().path, root_pid=4242, timeout=1.0, owned=owned
+            )
+
+        assert "terminate" not in owned.calls
+
+    def test_reused_pid_identity_is_refused_without_fallback_signal(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owned = _FakeOwnedTerminal()
+        inventories = iter((
+            (_owned_process_info(),),
+            (_owned_process_info(started="2025-01-02T00:00:00Z"),),
+        ))
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
+        monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+        monkeypatch.setattr(process, "_request_main_window_close", lambda _pid: False)
+
+        with pytest.raises(ProcessLaunchError, match="reused process identity"):
+            process._close_owned_terminal_session(
+                _approved().path, root_pid=4242, timeout=1.0, owned=owned
+            )
+
+        assert "terminate" not in owned.calls
+
+    def test_unrelated_executable_is_preserved(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        unrelated = _owned_process_info(
+            pid=7777, executable="C:/MT5/Live/terminal64.exe"
+        )
+        owned = _FakeOwnedTerminal()
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: (unrelated,))
+
+        process._close_owned_terminal_session(
+            _approved().path, root_pid=4242, timeout=1.0, owned=owned
+        )
+
+        assert owned.calls[-2:] == ["terminate", "communicate"]
+
+    def test_fails_if_exact_executable_absence_cannot_be_proven(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        terminal = _owned_process_info()
+        owned = _FakeOwnedTerminal()
+        inventories = iter(((), (terminal,)))
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
+
+        with pytest.raises(ProcessLaunchError, match="could not prove exact executable absence"):
+            process._close_owned_terminal_session(
+                _approved().path, root_pid=4242, timeout=1.0, owned=owned
+            )
 
     def test_exact_path_incumbent_is_refused_without_signal(self) -> None:
         approved = _approved()
@@ -3228,25 +3369,17 @@ class TestProfessionalEvidenceKeyIsolation:
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         captured: dict[str, object] = {}
+        owned = _FakeOwnedTerminal(pid=4444)
 
-        class FakePopen:
-            pid = 4444
-
-            def __init__(self, *args, **kwargs):
-                captured.update(kwargs)
-                self.done = False
-
-            def poll(self):
-                return 0 if self.done else None
-
-            def wait(self, *, timeout):
-                self.done = True
-                return 0
+        class Launcher:
+            def start(self, _owner, _argv, *, environment=None):
+                captured["env"] = environment
+                return owned
 
         monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
         monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
-        monkeypatch.setattr(process.subprocess, "Popen", FakePopen)
-        monkeypatch.setattr(process, "kill_tree", lambda _pid: None)
+        monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: ())
 
         with process.owned_terminal_process(
             _approved(), process_lister=_FakeProcessLister(processes=[])

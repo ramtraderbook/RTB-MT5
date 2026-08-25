@@ -535,6 +535,14 @@ class OwnedProcess:
         with self._state_lock:
             return self._completed and not self._observation_gaps
 
+    def authenticates_pid(self, pid: int) -> bool:
+        """Return whether the PID is rooted in this exact Job observation stream."""
+        with self._state_lock:
+            if pid == self.metadata.pid:
+                return True
+            observation = self._observations.get(pid)
+            return bool(observation and observation.owned and observation.saw_new)
+
     @property
     def termination_forces_lost(self) -> bool:
         return self.termination_evidence in {

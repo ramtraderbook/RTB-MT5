@@ -194,6 +194,7 @@ from rtb.process_inventory import (
     ProcessInfo,
     canonical_executable,
     list_terminal_processes,
+    process_fingerprint,
     same_executable,
 )
 from rtb.tester.errors import (
@@ -1589,7 +1590,7 @@ def owned_terminal_process(
     process_lister: ProcessLister | None = None,
     cleanup_timeout: float = 15.0,
 ):
-    """Run an approved terminal temporarily and clean only its owned PID.
+    """Run an approved terminal temporarily in one authenticated owned Job.
 
     The exact-path incumbent check is identical to ``launch``.  The PID is
     registered immediately after spawn and is the only PID ever passed to
@@ -1600,7 +1601,6 @@ def owned_terminal_process(
     real_executable = os.path.realpath(approved.path)
     if not _is_realpath_within_prefix(real_executable, approved.research_prefix):
         raise GuardRefusal("approved terminal escaped its research prefix")
-    production_inventory = process_lister is None
     lister = process_lister if process_lister is not None else PowerShellProcessLister()
     target_lock = _lock_for_target(real_executable)
     with target_lock:
@@ -1613,38 +1613,33 @@ def owned_terminal_process(
             raise ProcessLaunchError(
                 f"owned preflight requires no incumbent for {real_executable!r}"
             )
+        from rtb.owned_process import OwnedProcessLauncher
+
+        owner = f"Global\\rtb-terminal-session-{uuid.uuid4().hex}"
         try:
-            process = subprocess.Popen(  # noqa: S603 - guarded exact approved path
-                [real_executable, "/portable"],
-                cwd=str(Path(real_executable).parent),
-                env=_sanitized_child_environment(),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
+            owned = OwnedProcessLauncher().start(
+                owner,
+                (real_executable, "/portable"),
+                environment=_sanitized_child_environment(),
             )
-        except OSError as exc:
-            raise ProcessLaunchError(f"failed to spawn {real_executable!r}: {exc}") from exc
-        _register_spawned_pid(real_executable, process.pid)
+        except (OSError, RuntimeError) as exc:
+            raise ProcessLaunchError("owned terminal session spawn failed") from exc
+        root_pid = owned.metadata.pid
+        _register_spawned_pid(real_executable, root_pid)
     try:
-        yield process.pid
+        owned.resume()
+        yield root_pid
     finally:
         try:
-            if production_inventory:
-                _close_owned_terminal_session(
-                    real_executable,
-                    root_pid=process.pid,
-                    timeout=cleanup_timeout,
-                )
-            elif process.poll() is None:
-                _refuse_if_not_own_spawn(process.pid, spawned_pid=process.pid)
-                kill_tree(process.pid)
-                try:
-                    process.wait(timeout=cleanup_timeout)
-                except subprocess.TimeoutExpired as exc:
-                    raise ProcessLaunchError(
-                        f"owned terminal PID {process.pid} did not exit during cleanup"
-                    ) from exc
+            _close_owned_terminal_session(
+                real_executable,
+                root_pid=root_pid,
+                timeout=cleanup_timeout,
+                owned=owned,
+            )
         finally:
-            _unregister_spawned_pid(real_executable, process.pid)
+            owned.close()
+            _unregister_spawned_pid(real_executable, root_pid)
 
 
 def _request_main_window_close(pid: int) -> bool:
@@ -1748,6 +1743,7 @@ def _read_owned_market_data(
     stop = threading.Event()
     errors: list[Exception] = []
     completed = False
+    cleanup_attempted = False
 
     def monitor() -> None:
         while not stop.wait(0.01):
@@ -1797,34 +1793,27 @@ def _read_owned_market_data(
             evidence = reader(mt5, recover_session)
         finally:
             mt5.shutdown()
-        if not request_main_window_close(leased.pid):
-            raise ProcessLaunchError("owned market-data reader refused graceful shutdown")
-        while time.monotonic() < deadline:
-            if not any(
-                same_executable(item.executable_path, executable)
-                for item in list_terminal_processes()
-            ):
-                break
-            time.sleep(0.1)
-        else:
-            raise ProcessLaunchError("owned market-data reader did not shut down")
         stop.set()
         thread.join(2.0)
-        owned.request_termination()
-        owned.communicate_tree(tree_timeout=10.0)
-        completed = True
-        if thread.is_alive() or errors or not owned.ownership_verified:
+        if thread.is_alive() or errors:
             raise ProcessLaunchError("owned market-data ownership evidence is incomplete")
+        cleanup_attempted = True
+        _close_owned_terminal_session(
+            executable, root_pid=owned.metadata.pid, timeout=15.0, owned=owned
+        )
+        completed = True
         return evidence
     finally:
         stop.set()
         thread.join(2.0)
-        if not completed:
-            owned.request_termination()
+        if not completed and not cleanup_attempted:
             try:
-                owned.communicate_tree(tree_timeout=10.0)
+                _close_owned_terminal_session(
+                    executable, root_pid=owned.metadata.pid, timeout=15.0, owned=owned
+                )
             except Exception:
                 pass
+        owned.close()
 
 
 def copy_ticks_range_chunked(
@@ -2073,24 +2062,52 @@ def read_owned_m1_identity(
 
 
 def _close_owned_terminal_session(
-    executable: str, *, root_pid: int, timeout: float
+    executable: str, *, root_pid: int, timeout: float, owned: object
 ) -> None:
-    """Close only exact-path PIDs causally bound to this owned preflight."""
+    """Gracefully close, then authenticate and terminate only the owned Job tree."""
     deadline = time.monotonic() + timeout
     requested: set[int] = set()
+    identities: dict[int, tuple[ProcessInfo, str]] = {}
+
+    def exact_matches(stage: str) -> tuple[ProcessInfo, ...]:
+        try:
+            return tuple(
+                item
+                for item in list_terminal_processes()
+                if same_executable(item.executable_path, executable)
+            )
+        except Exception as exc:
+            raise ProcessLaunchError(
+                f"owned terminal cleanup failed at sanitized {stage} inventory"
+            ) from exc
+
     while time.monotonic() < deadline:
-        matches = tuple(
-            item
-            for item in list_terminal_processes()
-            if same_executable(item.executable_path, executable)
-        )
+        try:
+            owned.poll_tree()
+        except Exception as exc:
+            raise ProcessLaunchError(
+                "owned terminal cleanup failed at authenticated tree observation"
+            ) from exc
+        matches = exact_matches("graceful")
         if not matches:
-            return
+            break
         for item in matches:
-            if item.pid != root_pid and item.parent_pid not in {root_pid, os.getpid()}:
+            authenticates_pid = getattr(owned, "authenticates_pid", None)
+            if (
+                not item.started_at_utc
+                or not callable(authenticates_pid)
+                or not authenticates_pid(item.pid)
+                or item.pid != root_pid
+                and item.parent_pid not in {root_pid, os.getpid()}
+            ):
                 raise ProcessLaunchError(
-                    "owned terminal preflight observed an exact-path replacement "
-                    f"outside its spawn lineage (pid={item.pid}, parent={item.parent_pid})"
+                    "owned terminal cleanup refused a foreign replacement identity"
+                )
+            fingerprint = process_fingerprint(item)
+            prior = identities.setdefault(item.pid, (item, fingerprint))
+            if prior != (item, fingerprint):
+                raise ProcessLaunchError(
+                    "owned terminal cleanup refused a reused process identity"
                 )
             if item.pid not in requested:
                 # A freshly-created, ownership-proven replacement can be
@@ -2098,10 +2115,29 @@ def _close_owned_terminal_session(
                 # window. Keep the same fail-closed deadline and lineage checks,
                 # but retry until the window becomes available instead of
                 # treating that startup race as a permanent refusal.
-                if _request_main_window_close(item.pid):
-                    requested.add(item.pid)
+                try:
+                    if _request_main_window_close(item.pid):
+                        requested.add(item.pid)
+                except Exception as exc:
+                    raise ProcessLaunchError(
+                        "owned terminal cleanup failed at graceful close request"
+                    ) from exc
         time.sleep(0.1)
-    raise ProcessLaunchError("owned terminal session did not exit during graceful cleanup")
+    owned.request_termination()
+    try:
+        owned.communicate_tree(tree_timeout=10.0)
+    except Exception as exc:
+        raise ProcessLaunchError(
+            "owned terminal cleanup failed at authenticated tree fallback"
+        ) from exc
+    if not owned.ownership_verified:
+        raise ProcessLaunchError(
+            "owned terminal cleanup could not verify authenticated tree completion"
+        )
+    if exact_matches("final"):
+        raise ProcessLaunchError(
+            "owned terminal cleanup could not prove exact executable absence"
+        )
 
 
 def read_utf16le_log(path: str | Path) -> str:
