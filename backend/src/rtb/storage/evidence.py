@@ -2226,11 +2226,21 @@ class StagedOptimizationRepository:
             if tuple(existing) != values:
                 raise ValueError("staged promotion authority is immutable")
             return
-        with transaction(self._conn):
-            self._conn.execute(
-                "INSERT INTO staged_promotions VALUES (?,?,?,?,?,?,?)",
-                (candidate_id, *values, recorded_at_utc),
-            )
+        try:
+            with transaction(self._conn):
+                self._conn.execute(
+                    "INSERT INTO staged_promotions VALUES (?,?,?,?,?,?,?)",
+                    (candidate_id, *values, recorded_at_utc),
+                )
+        except sqlite3.IntegrityError as exc:
+            existing = self._conn.execute(
+                "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
+                "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
+                (candidate_id,),
+            ).fetchone()
+            if existing is not None and tuple(existing) == values:
+                return
+            raise ValueError("staged promotion authority conflicts with its lineage") from exc
 
     def lineage_snapshot(self, candidate_id: int) -> dict[str, object] | None:
         """Revalidate and project complete categorized v2 search evidence."""

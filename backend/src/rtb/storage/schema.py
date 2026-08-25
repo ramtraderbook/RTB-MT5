@@ -3739,6 +3739,51 @@ WHEN NEW.kind='drive' AND NEW.deadline_at_utc IS NULL
 BEGIN SELECT RAISE(ABORT,'drive execution requires a durable deadline'); END;
 """
 
+_MIGRATION_050_STAGED_PROMOTION_LINEAGE_IDENTITY = """
+CREATE TABLE staged_promotions_v50 (
+    candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id),
+    plan_sha256 TEXT UNIQUE NOT NULL REFERENCES staged_optimization_plans(plan_sha256),
+    screening_root_sha256 TEXT NOT NULL CHECK(length(screening_root_sha256)=64),
+    policy_json TEXT NOT NULL,
+    shortlist_json TEXT NOT NULL,
+    promotion_sha256 TEXT NOT NULL CHECK(length(promotion_sha256)=64),
+    recorded_at_utc TEXT NOT NULL,
+    UNIQUE(candidate_id,promotion_sha256)
+) STRICT;
+INSERT INTO staged_promotions_v50
+SELECT candidate_id,plan_sha256,screening_root_sha256,policy_json,shortlist_json,
+       promotion_sha256,recorded_at_utc
+FROM staged_promotions;
+
+CREATE TABLE staged_decisive_results_v50 (
+    candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id),
+    promotion_sha256 TEXT NOT NULL,
+    decisive_root_sha256 TEXT NOT NULL CHECK(length(decisive_root_sha256)=64),
+    result_json TEXT NOT NULL,
+    result_sha256 TEXT NOT NULL CHECK(length(result_sha256)=64),
+    recorded_at_utc TEXT NOT NULL,
+    FOREIGN KEY(candidate_id,promotion_sha256)
+        REFERENCES staged_promotions_v50(candidate_id,promotion_sha256)
+) STRICT;
+INSERT INTO staged_decisive_results_v50
+SELECT candidate_id,promotion_sha256,decisive_root_sha256,result_json,result_sha256,
+       recorded_at_utc
+FROM staged_decisive_results;
+
+DROP TABLE staged_decisive_results;
+DROP TABLE staged_promotions;
+ALTER TABLE staged_promotions_v50 RENAME TO staged_promotions;
+ALTER TABLE staged_decisive_results_v50 RENAME TO staged_decisive_results;
+CREATE TRIGGER staged_promotions_no_update BEFORE UPDATE ON staged_promotions
+BEGIN SELECT RAISE(ABORT,'staged promotions are append-only'); END;
+CREATE TRIGGER staged_promotions_no_delete BEFORE DELETE ON staged_promotions
+BEGIN SELECT RAISE(ABORT,'staged promotions are append-only'); END;
+CREATE TRIGGER staged_decisive_no_update BEFORE UPDATE ON staged_decisive_results
+BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END;
+CREATE TRIGGER staged_decisive_no_delete BEFORE DELETE ON staged_decisive_results
+BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3789,6 +3834,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (47, _MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS),
     (48, _MIGRATION_048_DURABLE_STAGED_EXECUTION_JOBS),
     (49, _MIGRATION_049_DURABLE_DRIVE_DEADLINES),
+    (50, _MIGRATION_050_STAGED_PROMOTION_LINEAGE_IDENTITY),
 )
 
 
