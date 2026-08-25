@@ -1,9 +1,9 @@
 """Local FastAPI operator API (`rtb.api`), bound to loopback only.
 
-It exposes read projections plus exactly five sanctioned mutations: campaign
+It exposes read projections plus exactly six sanctioned mutations: campaign
 creation, next-start campaign binding, candidate drive-job creation, confined
-approved-bundle export, and read-only audit execution. None edits write-once
-research evidence or adds a trade/order surface. It binds to `127.0.0.1` only
+approved-bundle export, failed-drive replacement, and read-only audit execution.
+None edits write-once research evidence or adds a trade/order surface. It binds to `127.0.0.1` only
 and has no authentication (spec `web-api`, requirement "Loopback Binding, No
 Authentication").
 

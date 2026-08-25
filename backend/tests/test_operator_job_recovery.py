@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -384,6 +385,118 @@ def test_api_database_mutex_refuses_same_database_peer(tmp_path: Path) -> None:
 
 def test_database_mutex_uses_machine_wide_namespace(tmp_path: Path) -> None:
     assert mutex_name(tmp_path / "same.db").startswith("Global\\RTB-MT5-API-")
+
+
+def _failed_drive(path: Path, *, candidate: str = "candidate") -> str:
+    conn = db.connect(path)
+    try:
+        job = OperatorJobRepository(conn).create(
+            kind="drive", candidate_public_id=candidate, campaign_public_id="campaign",
+            terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+            intent_sha256="i" * 64, deadline_at_utc="2099-01-01T00:00:00Z",
+        )
+        OperatorJobRepository(conn).finish(
+            job.id, state="failed", exit_code=1, stdout="kept", stderr="kept", error="kept",
+        )
+        return job.id
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("state", ["queued", "running", "succeeded", "lost"])
+def test_failed_drive_replacement_refuses_nonfailed_predecessors(
+    tmp_path: Path, state: str,
+) -> None:
+    path = tmp_path / f"{state}.db"
+    conn = db.connect(path)
+    try:
+        repository = OperatorJobRepository(conn)
+        job = repository.create(
+            kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+            terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+            deadline_at_utc="2099-01-01T00:00:00Z",
+        )
+        if state == "running":
+            repository.mark_running(
+                job.id, pid=7, process_started_at_utc="2026-01-01T00:00:00Z",
+                executable=sys.executable, fingerprint="f" * 64,
+            )
+        elif state != "queued":
+            repository.finish(job.id, state=state, exit_code=0, stdout="", stderr="")
+        with pytest.raises(ValueError, match="recoverable durable authority"):
+            repository.recover_failed_drive(job.id, owner_absent=True)
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone() == (1,)
+    finally:
+        conn.close()
+
+
+def test_failed_drive_replacement_is_atomic_deadline_bounded_and_concurrent(tmp_path: Path) -> None:
+    path = tmp_path / "replacements.db"
+    predecessor_id = _failed_drive(path)
+    conn = db.connect(path)
+    try:
+        conn.execute("DROP TRIGGER operator_jobs_deadline_immutable")
+        conn.execute(
+            "UPDATE operator_jobs SET deadline_at_utc='2000-01-01T00:00:00Z' WHERE id=?",
+            (predecessor_id,),
+        )
+        with pytest.raises(ValueError, match="deadline has elapsed"):
+            OperatorJobRepository(conn).recover_failed_drive(predecessor_id, owner_absent=True)
+        assert conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (0,)
+        conn.execute(
+            "UPDATE operator_jobs SET deadline_at_utc='2099-01-01T00:00:00Z' WHERE id=?",
+            (predecessor_id,),
+        )
+    finally:
+        conn.close()
+    barrier = threading.Barrier(2)
+    successors: list[str] = []
+
+    def recover() -> None:
+        with db.connect(path, check_same_thread=False) as local:
+            barrier.wait()
+            successor, _recovery, _created = OperatorJobRepository(local).recover_failed_drive(
+                predecessor_id, owner_absent=True
+            )
+            successors.append(successor.id)
+
+    threads = [threading.Thread(target=recover) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    with db.connect(path) as check:
+        predecessor = OperatorJobRepository(check).get(predecessor_id)
+        assert len(set(successors)) == 1
+        assert (predecessor.stdout, predecessor.stderr, predecessor.error) == (
+            "kept", "kept", "kept"
+        )
+        assert check.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (1,)
+        with pytest.raises(sqlite3.IntegrityError, match="append-only"):
+            check.execute("DELETE FROM drive_recoveries")
+
+
+def test_migration_051_preserves_populated_schema50_operator_evidence(tmp_path: Path) -> None:
+    path = tmp_path / "schema50.db"
+    conn = sqlite3.connect(path)
+    try:
+        apply_migrations(conn, target_version=50)
+        conn.execute(
+            "INSERT INTO operator_jobs (id,kind,state,candidate_public_id,campaign_public_id,"
+            "terminal_id,arguments_json,created_at_utc,stdout,stderr,error,owner_kind,owner_name,"
+            "deadline_at_utc) VALUES ('failed','drive','failed','candidate','campaign',"
+            "'research_01',"
+            "'[]','before','stdout','stderr','error','windows-job','Global\\\\failed',"
+            "'2099-01-01T00:00:00Z')"
+        )
+        conn.commit()
+        assert apply_migrations(conn) == 51
+        assert conn.execute(
+            "SELECT state,stdout,stderr,error FROM operator_jobs WHERE id='failed'"
+        ).fetchone() == ("failed", "stdout", "stderr", "error")
+        assert conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (0,)
+    finally:
+        conn.close()
 
 
 def test_database_mutex_collapses_hardlink_aliases(tmp_path: Path) -> None:

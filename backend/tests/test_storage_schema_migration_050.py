@@ -100,7 +100,7 @@ def test_v50_scopes_identical_promotion_content_and_preserves_authority() -> Non
     )
     conn.commit()
 
-    assert schema.apply_migrations(conn) == 50
+    assert schema.apply_migrations(conn) == 51
     assert conn.execute(
         "SELECT plan_sha256,screening_root_sha256,promotion_sha256 FROM staged_promotions"
     ).fetchone() == (first_plan.plan_sha256, shared_root, shared_promotion)

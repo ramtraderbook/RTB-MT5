@@ -3784,6 +3784,44 @@ CREATE TRIGGER staged_decisive_no_delete BEFORE DELETE ON staged_decisive_result
 BEGIN SELECT RAISE(ABORT,'staged decisive results are append-only'); END;
 """
 
+_MIGRATION_051_FAILED_DRIVE_RECOVERY = """
+CREATE TABLE drive_recoveries (
+    root_job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    predecessor_job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+    successor_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    ordinal INTEGER NOT NULL CHECK(ordinal>0),
+    replacement_idempotency_key TEXT NOT NULL UNIQUE,
+    created_at_utc TEXT NOT NULL,
+    UNIQUE(root_job_id,ordinal)
+) STRICT;
+CREATE TRIGGER drive_recoveries_no_update BEFORE UPDATE ON drive_recoveries
+BEGIN SELECT RAISE(ABORT,'drive recoveries are append-only'); END;
+CREATE TRIGGER drive_recoveries_no_delete BEFORE DELETE ON drive_recoveries
+BEGIN SELECT RAISE(ABORT,'drive recoveries are append-only'); END;
+CREATE TRIGGER drive_recoveries_no_reinsert BEFORE INSERT ON drive_recoveries
+WHEN EXISTS(SELECT 1 FROM drive_recoveries WHERE
+ (root_job_id=NEW.root_job_id AND ordinal=NEW.ordinal) OR successor_job_id=NEW.successor_job_id
+ OR replacement_idempotency_key=NEW.replacement_idempotency_key)
+BEGIN SELECT RAISE(ABORT,'drive recovery identity is write-once'); END;
+CREATE TRIGGER drive_recoveries_valid_predecessor BEFORE INSERT ON drive_recoveries
+WHEN NOT EXISTS(SELECT 1 FROM operator_jobs WHERE id=NEW.predecessor_job_id
+ AND kind='drive' AND state='failed' AND owner_kind='windows-job' AND owner_name IS NOT NULL)
+BEGIN SELECT RAISE(ABORT,'drive recovery requires a failed owned predecessor'); END;
+CREATE TRIGGER drive_recoveries_valid_chain BEFORE INSERT ON drive_recoveries
+WHEN NOT ((NEW.ordinal=1 AND NEW.root_job_id=NEW.predecessor_job_id) OR EXISTS(
+ SELECT 1 FROM drive_recoveries WHERE root_job_id=NEW.root_job_id
+ AND successor_job_id=NEW.predecessor_job_id AND ordinal=NEW.ordinal-1))
+BEGIN SELECT RAISE(ABORT,'drive recovery lineage is not contiguous'); END;
+CREATE TRIGGER drive_recoveries_valid_successor BEFORE INSERT ON drive_recoveries
+WHEN NOT EXISTS(SELECT 1 FROM operator_jobs p JOIN operator_jobs s
+ ON s.id=NEW.successor_job_id WHERE p.id=NEW.predecessor_job_id AND s.kind='drive'
+ AND s.state='queued' AND s.action='drive_recovery' AND s.candidate_public_id=p.candidate_public_id
+ AND s.campaign_public_id IS p.campaign_public_id AND s.terminal_id IS p.terminal_id
+ AND s.arguments_json=p.arguments_json AND s.intent_sha256 IS p.intent_sha256
+ AND s.deadline_at_utc IS p.deadline_at_utc AND s.idempotency_key=NEW.replacement_idempotency_key)
+BEGIN SELECT RAISE(ABORT,'drive recovery successor does not inherit predecessor authority'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3835,6 +3873,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (48, _MIGRATION_048_DURABLE_STAGED_EXECUTION_JOBS),
     (49, _MIGRATION_049_DURABLE_DRIVE_DEADLINES),
     (50, _MIGRATION_050_STAGED_PROMOTION_LINEAGE_IDENTITY),
+    (51, _MIGRATION_051_FAILED_DRIVE_RECOVERY),
 )
 
 
