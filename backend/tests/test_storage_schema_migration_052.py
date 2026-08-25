@@ -39,7 +39,7 @@ def test_v52_preserves_populated_history_as_explicit_legacy_and_stays_write_once
     )
     conn.commit()
 
-    assert schema.apply_migrations(conn) == 52
+    assert schema.apply_migrations(conn, target_version=52) == 52
     assert conn.execute(
         "SELECT real_tick_admission_policy FROM campaign_robustness_configs"
     ).fetchone() == ("legacy-unspecified",)

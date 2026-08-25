@@ -139,6 +139,7 @@ def test_professional_capture_json_reports_the_created_campaign(
                 "symbol": "EURUSD",
                 "period": "H1",
                 "real_tick_admission_policy": "real-ticks-only",
+                "capture_wall_clock_seconds": 3600.5,
             }
         ),
         encoding="utf-8",
@@ -149,16 +150,18 @@ def test_professional_capture_json_reports_the_created_campaign(
         doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: object())
     )
     monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: object())
-    monkeypatch.setattr(
-        doctor_main,
-        "capture_professional_campaign",
-        lambda *_args, **_kwargs: ProfessionalCaptureResult(
+    captured_requests: list[object] = []
+
+    def capture(*args, **_kwargs):
+        captured_requests.append(args[2])
+        return ProfessionalCaptureResult(
             profile_id=7,
             campaign_id=41,
             public_campaign_id="20260821-doctor-handoff",
             real_tick_admission_policy="real-ticks-only",
-        ),
-    )
+        )
+
+    monkeypatch.setattr(doctor_main, "capture_professional_campaign", capture)
     monkeypatch.setattr(
         doctor_main,
         "diagnose",
@@ -180,6 +183,7 @@ def test_professional_capture_json_reports_the_created_campaign(
     )
 
     assert doctor_main.main() == 0
+    assert captured_requests[0].capture_wall_clock_seconds == 3600.5
 
     assert json.loads(capsys.readouterr().out) == {
         "blockers": [],

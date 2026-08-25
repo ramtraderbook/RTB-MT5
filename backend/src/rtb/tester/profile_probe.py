@@ -11,6 +11,7 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 
 from rtb.broker_clock import BrokerClock
 from rtb.owned_process import OwnedProcessLauncher
@@ -118,6 +119,62 @@ class CaptureBlocked(RuntimeError):
         self.state = state
 def _utc_now() -> str:
     return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
+def capture_budget_microseconds(value: object) -> int:
+    """Return one exact finite positive capture budget, bounded to seven days."""
+    if isinstance(value, bool):
+        raise ValueError("capture wall-clock seconds must be finite and in (0, 604800]")
+    try:
+        seconds = Decimal(str(value))
+        micros = seconds * 1_000_000
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError("capture wall-clock seconds must be finite and in (0, 604800]") from exc
+    if not seconds.is_finite() or not 0 < seconds <= 604_800 or micros != micros.to_integral():
+        raise ValueError(
+            "capture wall-clock seconds must be finite microsecond precision in (0, 604800]"
+        )
+    return int(micros)
+
+
+def profile_capture_status(
+    conn: sqlite3.Connection, operation_id: str, *, now: datetime | None = None
+) -> dict[str, object]:
+    """Read sanitized durable deadline and bounded progress metadata."""
+    row = conn.execute(
+        "SELECT o.state,o.created_at_utc,o.finished_at_utc,o.error,a.budget_microseconds,"
+        "a.deadline_at_utc,(SELECT COUNT(*) FROM terminal_profile_capture_progress p "
+        "WHERE p.operation_id=o.id) FROM terminal_profile_operations o LEFT JOIN "
+        "terminal_profile_capture_authorities a ON a.operation_id=o.id WHERE o.id=?",
+        (operation_id,),
+    ).fetchone()
+    if row is None:
+        raise KeyError(operation_id)
+    state, started, finished, error, budget_us, deadline, progress_count = row
+    current = (now or datetime.now(UTC)).astimezone(UTC)
+    if finished is not None:
+        current = min(
+            current, datetime.fromisoformat(str(finished).replace("Z", "+00:00"))
+        )
+    started_at = datetime.fromisoformat(str(started).replace("Z", "+00:00"))
+    return {
+        "operation_id": operation_id, "state": state,
+        "budget_seconds": None if budget_us is None else budget_us / 1_000_000,
+        "started_at_utc": started, "deadline_at_utc": deadline,
+        "elapsed_seconds": max(0.0, (current - started_at).total_seconds()),
+        "progress_records": progress_count, "finished_at_utc": finished, "error": error,
+    }
+
+
+def _timeout_diagnostic(conn: sqlite3.Connection, operation_id: str) -> str:
+    status = profile_capture_status(conn, operation_id)
+    return (
+        "owned profile probe timed out "
+        f"(budget_seconds={status['budget_seconds']}, started_at_utc={status['started_at_utc']}, "
+        f"deadline_at_utc={status['deadline_at_utc']}, "
+        f"elapsed_seconds={status['elapsed_seconds']:.3f}, "
+        f"progress_records={status['progress_records']})"
+    )
 def _symbol_suffix(exact: str, base: str) -> str:
     if not exact.startswith(base):
         raise ValueError(f"broker symbol {exact!r} does not match base symbol {base!r}")
@@ -130,12 +187,17 @@ def _finish(conn: sqlite3.Connection, operation_id: str, state: str, error: str 
 def _reconcile_stale(conn: sqlite3.Connection, terminal_id: str,
                      launcher: OwnedProcessLauncher, timeout: float) -> None:
     cutoff = datetime.now(UTC) - timedelta(seconds=timeout + 30)
-    for operation_id, owner_name, created in conn.execute(
-        "SELECT id,owner_name,created_at_utc FROM terminal_profile_operations "
-        "WHERE terminal_id=? AND state='active'", (terminal_id,)
+    for operation_id, owner_name, created, deadline in conn.execute(
+        "SELECT o.id,o.owner_name,o.created_at_utc,a.deadline_at_utc FROM "
+        "terminal_profile_operations o LEFT JOIN terminal_profile_capture_authorities a "
+        "ON a.operation_id=o.id WHERE o.terminal_id=? AND o.state='active'", (terminal_id,)
     ):
         try:
-            stale = datetime.fromisoformat(str(created).replace("Z", "+00:00")) < cutoff
+            stale = (
+                datetime.now(UTC) > datetime.fromisoformat(str(deadline).replace("Z", "+00:00"))
+                if deadline is not None
+                else datetime.fromisoformat(str(created).replace("Z", "+00:00")) < cutoff
+            )
         except ValueError:
             stale = False
         if stale and not launcher.owner_exists(str(owner_name)):
@@ -180,6 +242,7 @@ def capture_profile(
     reason: str | None = None,
     actor: str = "operator",
 ) -> int:
+    budget_us = capture_budget_microseconds(timeout)
     if not actor or actor.strip() != actor:
         raise CaptureBlocked("actor must be non-empty and have no surrounding whitespace")
     corrections = declarations.get("observed_corrections", {})
@@ -199,11 +262,21 @@ def capture_profile(
     )
     operation_id = uuid.uuid4().hex
     owner_name = f"Global\\RTB-MT5-profile-{terminal.id}-{operation_id}"
+    started_at = datetime.now(UTC)
+    started_text = started_at.isoformat().replace("+00:00", "Z")
+    deadline_text = (started_at + timedelta(microseconds=budget_us)).isoformat().replace(
+        "+00:00", "Z"
+    )
     try:
-        conn.execute(
-            "INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
-            (operation_id, terminal.id, "active", owner_name, _utc_now(), None, None),
-        )
+        with transaction(conn):
+            conn.execute(
+                "INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
+                (operation_id, terminal.id, "active", owner_name, started_text, None, None),
+            )
+            conn.execute(
+                "INSERT INTO terminal_profile_capture_authorities VALUES (?,?,?)",
+                (operation_id, budget_us, deadline_text),
+            )
     except sqlite3.IntegrityError as error:
         raise CaptureBlocked(f"profile capture is already active for {terminal.id}") from error
     owned = None
@@ -229,7 +302,12 @@ def capture_profile(
             monitor = threading.Thread(target=monitor_job, daemon=True)
             monitor.start()
             timed_out = threading.Event()
-            timer = threading.Timer(timeout, lambda: (timed_out.set(), owned.request_termination()))
+            remaining = max(0.0, (
+                datetime.fromisoformat(deadline_text.replace("Z", "+00:00")) - datetime.now(UTC)
+            ).total_seconds())
+            timer = threading.Timer(
+                remaining, lambda: (timed_out.set(), owned.request_termination())
+            )
             timer.start()
             try:
                 leased: ProcessInfo | None = None
@@ -331,11 +409,11 @@ def capture_profile(
         except TimeoutError as error:
             if owned is not None:
                 owned.request_termination()
-            raise CaptureBlocked("owned profile probe timed out") from error
+            raise CaptureBlocked(_timeout_diagnostic(conn, operation_id)) from error
         except OSError as error:
             raise CaptureBlocked(f"profile probe spawn failed: {error}", state="failed") from error
         if timed_out.is_set():
-            raise CaptureBlocked("owned profile probe timed out")
+            raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
         if code != 0 and not getattr(owned, "termination_applied", False):
             raise CaptureBlocked(f"profile probe child exited {code}: {err.strip()}")
         if not owned.ownership_verified:

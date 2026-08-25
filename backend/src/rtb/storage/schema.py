@@ -3828,6 +3828,37 @@ DEFAULT 'legacy-unspecified'
 CHECK(real_tick_admission_policy IN ('legacy-unspecified','real-ticks-only'));
 """
 
+_MIGRATION_053_PROFILE_CAPTURE_DEADLINES = """
+CREATE TABLE terminal_profile_capture_authorities (
+ operation_id TEXT PRIMARY KEY REFERENCES terminal_profile_operations(id),
+ budget_microseconds INTEGER NOT NULL
+ CHECK(budget_microseconds>0 AND budget_microseconds<=604800000000),
+ deadline_at_utc TEXT NOT NULL
+) STRICT;
+CREATE TRIGGER terminal_profile_capture_authorities_no_update BEFORE UPDATE
+ON terminal_profile_capture_authorities
+BEGIN SELECT RAISE(ABORT,'profile capture deadline authority is write-once'); END;
+CREATE TRIGGER terminal_profile_capture_authorities_no_delete BEFORE DELETE
+ON terminal_profile_capture_authorities
+BEGIN SELECT RAISE(ABORT,'profile capture deadline authority is append-only'); END;
+CREATE TABLE terminal_profile_capture_progress (
+ operation_id TEXT NOT NULL REFERENCES terminal_profile_operations(id),
+ ordinal INTEGER NOT NULL CHECK(ordinal>=0),
+ window_start_utc TEXT NOT NULL,
+ window_end_utc TEXT NOT NULL,
+ chunk_index INTEGER NOT NULL CHECK(chunk_index>=0),
+ observed_count INTEGER NOT NULL CHECK(observed_count>=0),
+ recorded_at_utc TEXT NOT NULL,
+ PRIMARY KEY(operation_id,ordinal)
+) STRICT;
+CREATE TRIGGER terminal_profile_capture_progress_no_update BEFORE UPDATE
+ON terminal_profile_capture_progress
+BEGIN SELECT RAISE(ABORT,'profile capture progress is append-only'); END;
+CREATE TRIGGER terminal_profile_capture_progress_no_delete BEFORE DELETE
+ON terminal_profile_capture_progress
+BEGIN SELECT RAISE(ABORT,'profile capture progress is append-only'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3881,6 +3912,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (50, _MIGRATION_050_STAGED_PROMOTION_LINEAGE_IDENTITY),
     (51, _MIGRATION_051_FAILED_DRIVE_RECOVERY),
     (52, _MIGRATION_052_REAL_TICK_ADMISSION_POLICY),
+    (53, _MIGRATION_053_PROFILE_CAPTURE_DEADLINES),
 )
 
 
