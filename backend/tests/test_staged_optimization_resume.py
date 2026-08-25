@@ -273,11 +273,13 @@ def test_staged_resume_is_zero_spawn_and_model1_never_selects_winner() -> None:
     assert _run(conn, []).canonical_json() == result.canonical_json()
 
 
-def _abandonment_proof(dispatch_id: str) -> str:
-    return json.dumps(
-        {"dispatch_id": dispatch_id, "no_report": True, "process_tree_dead": True},
-        sort_keys=True, separators=(",", ":"),
-    )
+def _abandonment_proof(
+    dispatch_id: str, failure_authority: dict[str, str] | None = None,
+) -> str:
+    proof = {"dispatch_id": dispatch_id, "no_report": True, "process_tree_dead": True}
+    if failure_authority is not None:
+        proof["failure_authority"] = failure_authority
+    return json.dumps(proof, sort_keys=True, separators=(",", ":"))
 
 
 def test_claimed_uncommitted_abandonment_mints_and_resumes_replacement() -> None:
@@ -314,6 +316,74 @@ def test_claimed_uncommitted_abandonment_mints_and_resumes_replacement() -> None
     ).fetchone()[0] == 1
     assert sum(row.search_cost_charge for row in repo.list_dispatches(1)) == 6
     assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+
+
+def test_signed_v2_abandonment_binds_exact_failure_authority() -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    authority = {"kind": "staged_execution_job", "job_id": "job-1",
+                 "intent_sha256": "a" * 64, "request_public_id": stuck.dispatch_id}
+    replacement = repo.abandon_and_replace(
+        stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
+    )
+    assert repo.replacement_for(stuck.dispatch_id) == replacement.dispatch_id
+
+
+@pytest.mark.parametrize(
+    "authority",
+    [
+        {"kind": "staged_execution_job", "job_id": "job-1",
+         "intent_sha256": "a" * 64, "request_public_id": "wrong"},
+        {"kind": "staged_execution_job", "job_id": "job-1",
+         "intent_sha256": "not-a-hash", "request_public_id": "PLACEHOLDER"},
+    ],
+)
+def test_signed_v2_abandonment_rejects_dispatch_mismatch_or_malformed_hash(
+    authority: dict[str, str],
+) -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    authority["request_public_id"] = authority["request_public_id"].replace(
+        "PLACEHOLDER", stuck.dispatch_id
+    )
+    with pytest.raises(ValueError, match="failure authority"):
+        repo.abandon_and_replace(
+            stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
+        )
+
+
+def test_signed_v2_legacy_authority_binds_persisted_recovery_context() -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    claim = conn.execute(
+        "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?",
+        (stuck.dispatch_id,),
+    ).fetchone()[0]
+    migration = conn.execute(
+        "SELECT applied_at_utc FROM schema_migrations WHERE version=48"
+    ).fetchone()[0]
+    authority = {
+        "kind": "pre_schema_48_offline", "migration_applied_at_utc": migration,
+        "reboot_at_utc": "2099-01-01T00:00:00Z", "staged_claimed_at_utc": claim,
+    }
+    malformed = dict(authority, staged_claimed_at_utc="2000-01-01T00:00:00Z")
+    with pytest.raises(ValueError, match="failure authority"):
+        repo.abandon_and_replace(
+            stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, malformed), "later",
+        )
+    replacement = repo.abandon_and_replace(
+        stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
+    )
+    assert repo.replacement_for(stuck.dispatch_id) == replacement.dispatch_id
 
 
 def test_shared_attempt_selection_rejects_broken_or_claimed_replacement() -> None:
@@ -375,6 +445,8 @@ def test_shared_attempt_selection_rejects_broken_or_claimed_replacement() -> Non
         '{"dispatch_id":"PLACEHOLDER","no_report":true,"process_tree_dead":false}',
         '{"dispatch_id":"PLACEHOLDER","extra":true,"no_report":true,'
         '"process_tree_dead":true}',
+        '{"dispatch_id":"PLACEHOLDER","failure_authority":{},"no_report":true,'
+        '"process_tree_dead":true}',
     ],
 )
 def test_staged_abandonment_requires_exact_canonical_proof(proof: str) -> None:
@@ -383,7 +455,7 @@ def test_staged_abandonment_requires_exact_canonical_proof(proof: str) -> None:
         _run(conn, calls, crash=("SCREENING_MODEL1_M1_OHLC", 0))
     stuck = StagedOptimizationRepository(conn).list_dispatches(1)[0]
     proof = proof.replace("PLACEHOLDER", stuck.dispatch_id)
-    with pytest.raises(ValueError, match="death and no-report proof"):
+    with pytest.raises(ValueError, match="death and no-report proof|failure authority"):
         StagedOptimizationRepository(conn).abandon_and_replace(stuck.dispatch_id, proof, "now")
 
 
