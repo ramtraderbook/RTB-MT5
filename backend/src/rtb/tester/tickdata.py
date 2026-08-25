@@ -695,7 +695,12 @@ def require_real_tick_coverage(
 
 
 def build_real_tick_coverage(
-    copy_ticks_range: object, *, symbol: str, windows: object, chunk_days: int = 31
+    copy_ticks_range: object,
+    *,
+    symbol: str,
+    windows: object,
+    chunk_days: int = 31,
+    progress: object | None = None,
 ) -> RealTickCoverage:
     """Stream each supplied M1 window against bounded raw CopyTicksRange observations."""
     if type(chunk_days) is not int or chunk_days <= 0:
@@ -712,7 +717,13 @@ def build_real_tick_coverage(
             raise TickDataError("real-tick coverage windows are malformed") from exc
         coverage.append(
             _cover_real_tick_window(
-                copy_ticks_range, symbol, raw_start, raw_end, raw_minutes, chunk_days
+                copy_ticks_range,
+                symbol,
+                raw_start,
+                raw_end,
+                raw_minutes,
+                chunk_days,
+                progress,
             )
         )
     coverage.sort()
@@ -728,6 +739,7 @@ def _cover_real_tick_window(
     raw_end: object,
     raw_minutes: object,
     chunk_days: int,
+    progress: object | None,
 ) -> CoverageWindow:
     start_text, start = _canonical_utc(raw_start)
     end_text, end = _canonical_utc(raw_end)
@@ -781,16 +793,17 @@ def _cover_real_tick_window(
             else:
                 missing.append(MinuteRange(_utc_text(missing_start), _utc_text(missing_end)))
                 missing_start, missing_end = minute, minute + timedelta(minutes=1)
-        chunks.append(
-            CoverageChunk(
-                _utc_text(cursor),
-                _utc_text(chunk_end),
-                len(chunk_minutes),
-                covered,
-                evidence.count,
-                evidence.digest,
-            )
+        chunk = CoverageChunk(
+            _utc_text(cursor),
+            _utc_text(chunk_end),
+            len(chunk_minutes),
+            covered,
+            evidence.count,
+            evidence.digest,
         )
+        chunks.append(chunk)
+        if progress is not None:
+            progress(chunk.start_utc, chunk.end_utc, len(chunks) - 1, chunk.tick_count)
         tradable_total += len(chunk_minutes)
         covered_total += covered
         cursor = chunk_end

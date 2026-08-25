@@ -290,7 +290,7 @@ class Launcher:
         return self.owned
     def owner_exists(self, _): return False
 def _observer(*_): return _payload()[0]
-def _observed_manifest() -> str:
+def _observed_manifest(*_args) -> str:
     observed, _ = _payload()
     return canonical_evaluation_manifest_json(EvaluationDatasetManifestV2(
         2, "research_01", 5370, 4, "eurusd",
@@ -335,7 +335,7 @@ def test_profile_can_pin_dataset_after_owned_observation_settles() -> None:
     profile_id = _capture(
         conn,
         Launcher(),
-        post_observation_dataset_snapshot=lambda: settled,
+        post_observation_dataset_snapshot=lambda *_args: settled,
     )
     projected = ExecutionProfileRepository(conn).runtime_projection(profile_id)
     assert projected.runtime_profile.dataset_snapshot_json == settled

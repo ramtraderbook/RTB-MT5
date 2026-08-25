@@ -25,7 +25,7 @@ from rtb.storage.evidence import load_professional_evidence_authority
 from rtb.tester.professional_profile import require_professional_profile
 from rtb.tester.profile_probe import (
     capture_budget_microseconds,
-    capture_evaluation_manifest,
+    capture_evaluation_manifest_owned,
     capture_profile,
     require_profile_capture_available,
 )
@@ -122,11 +122,17 @@ def capture_professional_campaign(
         terminal,
         declarations,
         launcher=launcher,
-        post_observation_dataset_snapshot=lambda: capture_evaluation_manifest(
-            terminal,
-            symbol=request.symbol,
-            period=request.period,
-            windows=windows,
+        post_observation_dataset_snapshot=lambda operation_id, deadline: (
+            capture_evaluation_manifest_owned(
+                conn,
+                operation_id,
+                deadline,
+                terminal,
+                symbol=request.symbol,
+                period=request.period,
+                windows=windows,
+                launcher=launcher,
+            )
         ),
         timeout=timeout,
         actor="professional-capture",
