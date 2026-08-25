@@ -15,10 +15,12 @@ from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.operator_jobs.staged import enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
 from rtb.owned_process import OwnedProcessLauncher
 from rtb.pipeline_config import load_profile, profile_matches
+from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
 from rtb.storage.campaigns import (
@@ -326,6 +328,16 @@ def drive_candidate(
                 "wait for it to finish before starting a different drive"
             ),
         ) from None
+    try:
+        require_real_tick_admission(
+            conn, campaign.id, terminal_id=terminal.id, symbol=symbol, period=period,
+            windows=required_evaluation_windows_for_configs(
+                campaign, walk_forward=loaded.walk_forward,
+                true_walk_forward=loaded.true_walk_forward,
+            ),
+        )
+    except (RealTickAdmissionError, TypeError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
     deadline_at_utc = _campaign_drive_deadline(campaign)
     try:
         job = repository.create(

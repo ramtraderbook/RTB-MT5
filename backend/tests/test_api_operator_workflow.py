@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
@@ -26,6 +27,16 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.tester.professional_profile import symbol_contract_sha256
+from rtb.tester.tickdata import (
+    CoverageChunk,
+    CoverageWindow,
+    EvaluationDatasetManifestV3,
+    MinuteRange,
+    RealTickCoverage,
+    canonical_evaluation_manifest_json,
+    parse_evaluation_dataset_manifest,
+)
 from tests.test_api_campaign_create import _professional_profile_values
 from tests.test_storage_lists import _setup_approved_package
 
@@ -93,10 +104,11 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
 
-def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1) -> dict[str, object]:
+def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
+                   policy: str = "real-ticks-only", symbol: str = "EURUSD") -> dict[str, object]:
     return {
         "campaign_id": campaign_id,
-        "spec": {"symbol": "EURUSD", "timeframe": "H1"},
+        "spec": {"symbol": symbol, "timeframe": "H1"},
         "limits": _LIMITS,
         "train_start_utc": "2020-01-01T00:00:00Z",
         "train_end_utc": "2021-01-01T00:00:00Z",
@@ -115,10 +127,12 @@ def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1) -> dict[s
             )
         },
         "execution_profile_id": execution_profile_id,
+        "real_tick_admission_policy": policy,
     }
 
 
-def _seed_ready_execution_profile(database: Path) -> int:
+def _seed_ready_execution_profile(database: Path, *, coverage: str = "complete",
+                                  symbol: str = "EURUSD") -> int:
     declared = {
         "model",
         "deposit",
@@ -129,7 +143,36 @@ def _seed_ready_execution_profile(database: Path) -> int:
         "timezone",
     }
     captured_at = "2026-08-16T00:00:00Z"
-    body = _campaign_body("20260813-flow-one")
+    body = _campaign_body("20260813-flow-one", symbol=symbol)
+    values = _professional_profile_values(body=body, robustness_config=_PROFILE)
+    values["symbol"] = symbol
+    if coverage != "legacy":
+        manifest = parse_evaluation_dataset_manifest(str(values["dataset_snapshot_json"]))
+        items = []
+        for window in manifest.windows:
+            minute_end = (
+                datetime.fromisoformat(window.start_utc.replace("Z", "+00:00"))
+                + timedelta(minutes=1)
+            ).isoformat(timespec="seconds").replace("+00:00", "Z")
+            covered = 1 if coverage == "complete" else 0
+            items.append(CoverageWindow(
+                window.start_utc, window.end_utc, 1, covered,
+                () if covered else (MinuteRange(window.start_utc, minute_end),),
+                (CoverageChunk(window.start_utc, window.end_utc, 1, covered, 1, "b" * 64),),
+            ))
+        snapshot = canonical_evaluation_manifest_json(EvaluationDatasetManifestV3(
+            3, manifest.terminal_id, manifest.terminal_build, manifest.model,
+            symbol.casefold(), symbol_contract_sha256(
+                name=symbol, digits=int(values["symbol_digits"]), point=float(values["point"]),
+                trade_contract_size=float(values["contract_size"]),
+                volume_min=float(values["volume_min"]), volume_max=float(values["volume_max"]),
+                volume_step=float(values["volume_step"]),
+                trade_stops_level=int(values["stops_level_points"]),
+                trade_freeze_level=int(values["freeze_level_points"]),
+            ), manifest.period, manifest.windows, RealTickCoverage(1, tuple(items)),
+        ))
+        values["dataset_snapshot_json"] = snapshot
+        values["dataset_sha256"] = hashlib.sha256(snapshot.encode()).hexdigest()
     payload = {
         name: {
             "value": value,
@@ -138,10 +181,7 @@ def _seed_ready_execution_profile(database: Path) -> int:
             "captured_at": captured_at,
             "verification": "verified",
         }
-        for name, value in _professional_profile_values(
-            body=body,
-            robustness_config=_PROFILE,
-        ).items()
+        for name, value in values.items()
     }
     profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     with db.connect(database) as conn:
@@ -173,11 +213,12 @@ def _seed_ready_execution_profile(database: Path) -> int:
 
 
 def _setup(
-    tmp_path: Path, *, relative_settings: bool = False
+    tmp_path: Path, *, relative_settings: bool = False,
+    policy: str = "real-ticks-only", coverage: str = "complete", symbol: str = "EURUSD",
 ) -> tuple[TestClient, Path, ApiSettings]:
     database = tmp_path / "rtb.db"
     db.connect(database).close()
-    execution_profile_id = _seed_ready_execution_profile(database)
+    execution_profile_id = _seed_ready_execution_profile(database, coverage=coverage, symbol=symbol)
     config = tmp_path / "config"
     config.mkdir()
     terminal = tmp_path / "MT5" / "Research-01" / "terminal64.exe"
@@ -228,7 +269,8 @@ def _setup(
     client = TestClient(create_app(settings), base_url="http://127.0.0.1")
     response = client.post(
         "/campaigns",
-        json=_campaign_body("20260813-flow-one", execution_profile_id=execution_profile_id),
+        json=_campaign_body("20260813-flow-one", execution_profile_id=execution_profile_id,
+                            policy=policy, symbol=symbol),
     )
     assert response.status_code == 201, response.text
     conn = db.connect(database)
@@ -312,6 +354,68 @@ def test_readiness_and_drive_refuse_insufficient_m1_capacity_before_job(
     launch.assert_not_called()
     with db.connect(database) as conn:
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
+def test_real_tick_policy_round_trips_and_is_write_once(tmp_path: Path) -> None:
+    client, database, _settings = _setup(tmp_path)
+    assert client.get("/campaigns/20260813-flow-one").json()[
+        "real_tick_admission_policy"
+    ] == "real-ticks-only"
+    with db.connect(database) as conn, pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("UPDATE campaign_robustness_configs SET "
+                     "real_tick_admission_policy='legacy-unspecified'")
+
+
+@pytest.mark.parametrize(("policy", "coverage", "terminal", "expected"), [
+    ("legacy-unspecified", "complete", "research_01", "campaign policy is legacy"),
+    ("real-ticks-only", "legacy", "research_01", "bound v3 authority"),
+    ("real-ticks-only", "incomplete", "research_01", "bound v3 authority is incomplete"),
+    ("real-ticks-only", "complete", "research_02", "does not match campaign scope"),
+])
+def test_readiness_and_drive_share_real_tick_refusals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, policy: str,
+    coverage: str, terminal: str, expected: str,
+) -> None:
+    client, database, _settings = _setup(tmp_path, policy=policy, coverage=coverage)
+    monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    readiness = client.get("/candidates/cand-one/readiness",
+        params={"terminal_id": terminal, "profile": "config/pipeline.json"})
+    drive = client.post("/candidates/cand-one/drive", json={
+        "terminal_id": terminal, "profile": "config/pipeline.json", "oos_spend_confirmed": True})
+    blocker = next(item for item in readiness.json()["blockers"] if "real-tick" in item)
+    assert expected in blocker
+    assert drive.status_code == 422 and drive.json()["detail"] == blocker
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
+def test_superseded_coverage_authority_is_stale_for_both_admissions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        profile_json = '{"model":4,"schema_version":1}'
+        replacement = conn.execute(
+            "INSERT INTO tester_execution_profiles VALUES(NULL,1,4,?,?,?) RETURNING id",
+            (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), "now"),
+        ).fetchone()[0]
+        conn.execute("INSERT INTO execution_profile_supersessions VALUES(1,?,?,?,?)",
+            (replacement, "fresh capture", "operator", "now"))
+    monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    readiness = client.get("/candidates/cand-one/readiness",
+        params={"terminal_id": "research_01", "profile": "config/pipeline.json"})
+    drive = client.post("/candidates/cand-one/drive", json={
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True})
+    blocker = next(item for item in readiness.json()["blockers"] if "real-tick" in item)
+    assert "absent or stale" in blocker
+    assert drive.json()["detail"] == blocker
+    launch.assert_not_called()
 
 
 def test_rebind_is_truthful_and_changes_only_the_next_start_file(tmp_path: Path) -> None:
@@ -441,10 +545,11 @@ def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
     launch.assert_not_called()
 
 
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPJPY"])
 def test_profile_bound_drive_creates_local_authority_and_launches(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol: str
 ) -> None:
-    client, database, _settings = _setup(tmp_path)
+    client, database, _settings = _setup(tmp_path, symbol=symbol)
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
     monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     launch = Mock()
@@ -863,17 +968,12 @@ def test_drive_idempotency_survives_completion_and_refuses_subject_change(
 def test_failed_drive_recovery_replaces_once_without_rewriting_evidence(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol: str,
 ) -> None:
-    client, database, _settings = _setup(tmp_path)
+    client, database, _settings = _setup(tmp_path, symbol=symbol)
     launch = Mock()
     monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
     monkeypatch.setattr(
         "rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: False,
     )
-    with db.connect(database) as conn:
-        conn.execute(
-            "UPDATE campaigns SET spec_json=? WHERE campaign_id='20260813-flow-one'",
-            (json.dumps({"symbol": symbol, "timeframe": "H1"}),),
-        )
     first = client.post(
         "/candidates/cand-one/drive",
         json={

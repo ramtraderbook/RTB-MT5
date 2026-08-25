@@ -10,8 +10,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException, Query
 
 from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
+from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
 from rtb.research_binding import ActiveBindingError, load_active_binding
@@ -156,6 +158,17 @@ def candidate_readiness(
                 period = str(spec.get("timeframe") or spec.get("period") or "")
                 if not symbol or not period:
                     blockers.append("campaign spec does not declare symbol and timeframe")
+                elif loaded.true_walk_forward is not None:
+                    try:
+                        require_real_tick_admission(
+                            conn, campaign.id, terminal_id=selected.id, symbol=symbol,
+                            period=period, windows=required_evaluation_windows_for_configs(
+                                campaign, walk_forward=loaded.walk_forward,
+                                true_walk_forward=loaded.true_walk_forward,
+                            ),
+                        )
+                    except (RealTickAdmissionError, TypeError, ValueError) as error:
+                        blockers.append(str(error))
                 args = [
                     sys.executable,
                     "-m",

@@ -333,6 +333,7 @@ class CampaignRobustnessConfigRecord:
     monte_carlo_json: str
     optimization_json: str
     recorded_at_utc: str
+    real_tick_admission_policy: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -370,6 +371,11 @@ class CampaignRobustnessConfigInput:
     monte_carlo_json: str
     optimization_json: str
     true_walk_forward_json: str | None = None
+    real_tick_admission_policy: str = "legacy-unspecified"
+
+    def __post_init__(self) -> None:
+        if self.real_tick_admission_policy not in {"legacy-unspecified", "real-ticks-only"}:
+            raise ValueError("unsupported real-tick admission policy")
 
 
 @dataclass(frozen=True, slots=True)
@@ -873,6 +879,7 @@ _CAMPAIGN_ROBUSTNESS_CONFIG_COLUMNS = (
     "monte_carlo_json",
     "optimization_json",
     "recorded_at_utc",
+    "real_tick_admission_policy",
 )
 
 _APPROVED_PACKAGE_COLUMNS = (
@@ -1213,7 +1220,8 @@ class CampaignRepository:
                 self._conn.execute(
                     "INSERT INTO campaign_robustness_configs "
                     "(campaign_id, walk_forward_json, sensitivity_json, monte_carlo_json, "
-                    "optimization_json, recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?)",
+                    "optimization_json, recorded_at_utc, real_tick_admission_policy) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
                     (
                         campaign_row_id,
                         robustness_config.walk_forward_json,
@@ -1221,6 +1229,7 @@ class CampaignRepository:
                         robustness_config.monte_carlo_json,
                         robustness_config.optimization_json,
                         created_at_utc,
+                        robustness_config.real_tick_admission_policy,
                     ),
                 )
                 if robustness_config.true_walk_forward_json is not None:
@@ -2559,6 +2568,7 @@ class CampaignRobustnessConfigRepository:
             monte_carlo_json,
             optimization_json,
             recorded_at_utc,
+            real_tick_admission_policy,
         ) = row
         return CampaignRobustnessConfigRecord(
             id=id_,
@@ -2568,6 +2578,7 @@ class CampaignRobustnessConfigRepository:
             monte_carlo_json=monte_carlo_json,
             optimization_json=optimization_json,
             recorded_at_utc=recorded_at_utc,
+            real_tick_admission_policy=real_tick_admission_policy,
         )
 
 

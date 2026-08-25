@@ -135,7 +135,7 @@ def test_migration_045_upgrades_populated_v44_without_weakening_invariants() -> 
     with pytest.raises(sqlite3.IntegrityError):
         _insert_sensitivity(conn, 999999)
     conn.rollback()
-    assert schema.apply_migrations(conn) == 51
+    assert schema.apply_migrations(conn) == 52
     assert conn.execute(
         "SELECT candidate_id FROM oos_dispatch_owners WHERE campaign_id=?", (existing_campaign,)
     ).fetchone() == (existing_candidate,)
