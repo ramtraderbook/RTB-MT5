@@ -134,6 +134,18 @@ def _owned(adapter: Adapter) -> OwnedProcess:
     )
 
 
+def test_authenticated_pid_membership_comes_only_from_the_owned_job_stream() -> None:
+    owned = _owned(Adapter(messages=[JobMessage("new", 1), JobMessage("new", 2)]))
+
+    assert owned.authenticates_pid(1)
+    assert not owned.authenticates_pid(2)
+    owned.resume()
+    owned.poll_tree()
+
+    assert owned.authenticates_pid(2)
+    assert not owned.authenticates_pid(9999)
+
+
 def test_only_completed_process_owner_can_seal_its_spawn_artifacts(tmp_path) -> None:
     journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
     journal.write_bytes(b"before")
