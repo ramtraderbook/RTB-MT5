@@ -1,8 +1,13 @@
+import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from backend.tests.test_orchestrator_bootstrap import _valid_config
 
 from rtb.orchestrator import staged_execution
+from rtb.orchestrator.bootstrap import ConfigLoadError, resolve_pipeline_jobs_root
+from rtb.orchestrator.models import CandidateArtifacts
 from rtb.orchestrator.staged_execution import (
     StagedExecutionRefusal,
     _parser,
@@ -12,10 +17,10 @@ from rtb.orchestrator.staged_execution import (
 from rtb.storage.evidence import StagedAttemptAdmissionKind
 
 
-def _args(symbol: str = "EURUSD"):
+def _args(symbol: str = "EURUSD", config: str = "config/pipeline.json"):
     return SimpleNamespace(
         candidate_id="candidate", dispatch_id="d" * 64, terminal_id="research_01",
-        symbol=symbol,
+        symbol=symbol, config=config,
     )
 
 
@@ -60,7 +65,7 @@ def _admit(monkeypatch: pytest.MonkeyPatch, dispatch, *, claimed=False, outcome=
 
 @pytest.mark.parametrize("symbol", ["EURUSD", "USDJPY"])
 def test_exact_execution_uses_bound_dispatch_without_search_or_oos(
-    monkeypatch: pytest.MonkeyPatch, symbol: str,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, symbol: str,
 ) -> None:
     candidate, campaign, dispatch = _objects()
     _admit(monkeypatch, dispatch)
@@ -68,18 +73,42 @@ def test_exact_execution_uses_bound_dispatch_without_search_or_oos(
 
     def builder(boundary, *, dispatch_id):
         calls.append((boundary, dispatch_id))
-        return lambda **kwargs: {"dispatch_id": dispatch_id, "params": kwargs["parameters"]}
+        return lambda **kwargs: {
+            "dispatch_id": dispatch_id, "params": kwargs["parameters"],
+            "jobs_cwd": str(kwargs["artifacts"].jobs_cwd),
+        }
 
     monkeypatch.setattr(staged_execution, "build_optimization_producer", builder)
+    config = tmp_path / "configured-root" / "config" / "pipeline.json"
+    config.parent.mkdir(parents=True)
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
     result = execute_exact_dispatch(
-        object(), args=_args(symbol), approved="approved", campaign=campaign,
-        candidate=candidate, artifacts="artifacts",
+        object(), args=_args(symbol, str(config)), approved="approved", campaign=campaign,
+        candidate=candidate,
+        artifacts=CandidateArtifacts(Path("candidate.ex5"), symbol, "H1", "a" * 64),
         configs=SimpleNamespace(optimization="optimization"), boundary="boundary",
     )
 
     assert calls == [("boundary", dispatch.dispatch_id)]
     assert result["outcome"]["params"] == {"n": 6}
+    assert result["outcome"]["jobs_cwd"] == str(config.parent.parent / "backend/var/tester_jobs")
     assert result["oos_before"] == result["oos_after"]
+
+
+def test_pipeline_jobs_root_refuses_symlinked_config_identity(tmp_path: Path) -> None:
+    target = tmp_path / "real" / "config" / "pipeline.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    link = tmp_path / "alias" / "config" / "pipeline.json"
+    link.parent.mkdir(parents=True)
+    try:
+        link.symlink_to(target)
+    except OSError as error:
+        pytest.skip(f"platform cannot create a file symlink: {error}")
+
+    with pytest.raises(ConfigLoadError, match="missing or ambiguous"):
+        resolve_pipeline_jobs_root(link)
 
 
 @pytest.mark.parametrize("claimed,outcome", [(True, None), (False, ("PASS", "{}", None))])
