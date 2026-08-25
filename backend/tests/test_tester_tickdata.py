@@ -153,6 +153,52 @@ class TestEvaluationScopedManifestV2:
             tickdata.parse_evaluation_dataset_manifest(malformed, decisive=True)
 
 
+class TestEvaluationScopedManifestV3:
+    def _manifest(self) -> object:
+        return tickdata.EvaluationDatasetManifestV3(
+            3, "research_01", 6000, 4, "eurusd", "a" * 64, "M15",
+            (tickdata.DatasetWindow("2024-01-01T00:00:00Z", "2024-01-01T00:03:00Z", 3, "b" * 64),),
+            tickdata.RealTickCoverage(1, (tickdata.CoverageWindow(
+                "2024-01-01T00:00:00Z", "2024-01-01T00:03:00Z", 3, 2,
+                (tickdata.MinuteRange("2024-01-01T00:01:00Z", "2024-01-01T00:02:00Z"),),
+                (tickdata.CoverageChunk(
+                    "2024-01-01T00:00:00Z", "2024-01-01T00:03:00Z", 3, 2, 2, "c" * 64,
+                ),),
+            ),)),
+        )
+
+    def test_v3_round_trips_and_v2_has_an_explicit_insufficiency_marker(self) -> None:
+        manifest = self._manifest()
+        canonical = tickdata.canonical_evaluation_manifest_json(manifest)
+        assert tickdata.parse_evaluation_dataset_manifest(canonical, decisive=True) == manifest
+        assert tickdata.require_real_tick_coverage(manifest).windows[0].covered_minutes == 2
+        legacy = tickdata.EvaluationDatasetManifestV2(
+            2, "research_01", 6000, 4, "eurusd", "a" * 64, "M15", manifest.windows
+        )
+        parsed = tickdata.parse_evaluation_dataset_manifest(
+            tickdata.canonical_evaluation_manifest_json(legacy), decisive=True
+        )
+        assert parsed == legacy
+        with pytest.raises(TickDataError, match="lacks real-tick coverage"):
+            tickdata.require_real_tick_coverage(parsed)
+
+    @pytest.mark.parametrize("replacement", ["NaN", '3,"tradable_minutes":3'])
+    def test_v3_rejects_non_finite_and_duplicate_keys(self, replacement: str) -> None:
+        canonical = tickdata.canonical_evaluation_manifest_json(self._manifest())
+        malformed = canonical.replace(
+            '"tradable_minutes":3', f'"tradable_minutes":{replacement}', 1
+        )
+        with pytest.raises(TickDataError, match="coverage|manifest"):
+            tickdata.parse_evaluation_dataset_manifest(malformed)
+
+    def test_v3_rejects_coverage_window_that_does_not_match_dataset_binding(self) -> None:
+        canonical = tickdata.canonical_evaluation_manifest_json(self._manifest())
+        with pytest.raises(TickDataError, match="coverage"):
+            tickdata.parse_evaluation_dataset_manifest(
+                canonical.replace("2024-01-01T00:03:00Z", "2024-01-01T00:04:00Z", 1)
+            )
+
+
 class TestDeterminism:
     def test_same_tree_hashes_identically_twice(self, tmp_path: Path) -> None:
         terminal_dir = _make_terminal_dir(tmp_path, _STANDARD_TREE)
