@@ -358,6 +358,39 @@ def test_signed_v2_abandonment_rejects_dispatch_mismatch_or_malformed_hash(
         )
 
 
+def test_signed_v2_legacy_authority_refuses_post_migration_claim_without_mutation() -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    conn.execute("DROP TRIGGER staged_claims_no_update")
+    conn.execute(
+        "UPDATE staged_attempt_claims SET claimed_at_utc='2099-01-01T00:00:00Z' "
+        "WHERE dispatch_id=?",
+        (stuck.dispatch_id,),
+    )
+    claim = conn.execute(
+        "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?",
+        (stuck.dispatch_id,),
+    ).fetchone()[0]
+    migration = conn.execute(
+        "SELECT applied_at_utc FROM schema_migrations WHERE version=48"
+    ).fetchone()[0]
+    authority = {
+        "kind": "pre_schema_48_offline", "migration_applied_at_utc": migration,
+        "reboot_at_utc": "2100-01-01T00:00:00Z", "staged_claimed_at_utc": claim,
+    }
+
+    with pytest.raises(ValueError, match="failure authority"):
+        repo.abandon_and_replace(
+            stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
+        )
+
+    assert repo.list_dispatches(1) == (stuck,)
+    assert conn.execute("SELECT COUNT(*) FROM staged_attempt_recoveries").fetchone()[0] == 0
+
+
 def test_signed_v2_legacy_authority_binds_persisted_recovery_context() -> None:
     conn = _db()
     with pytest.raises(RuntimeError, match="injected crash"):
