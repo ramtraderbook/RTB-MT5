@@ -503,8 +503,22 @@ class IndependentRunObserver:
             end_utc=end_utc,
             selection_flags=self.selection_flags,
         )
-        if (end.get("count"), end.get("digest")) != (stream.count, stream.digest):
-            raise TickAttestationError("owned MQL stream differs from CopyTicksRange")
+        owned_count, owned_digest = end.get("count"), end.get("digest")
+        if (
+            type(owned_count) is not int
+            or not 0 <= owned_count <= (1 << 64) - 1
+            or not isinstance(owned_digest, str)
+            or len(owned_digest) != 64
+            or any(char not in _DIGEST for char in owned_digest)
+        ):
+            raise TickAttestationError("owned MQL stream identity is malformed")
+        if (owned_count, owned_digest) != (stream.count, stream.digest):
+            raise TickAttestationError(
+                "owned MQL stream differs from CopyTicksRange "
+                f"(owned_count={owned_count}, independent_count={stream.count}, "
+                f"count_delta={owned_count - stream.count:+d}, "
+                f"owned_digest={owned_digest}, independent_digest={stream.digest})"
+            )
         raw = end.get("observations")
         if not isinstance(raw, list):
             raise TickAttestationError("END dependency observations are absent")

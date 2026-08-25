@@ -145,6 +145,63 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     assert observations == (observation,)
 
 
+@pytest.mark.parametrize(
+    ("symbol", "owned_count", "owned_digest", "expected_delta"),
+    (
+        ("EURUSD", 2, None, "+1"),
+        ("EURUSD", 0, None, "-1"),
+        ("GBPJPY", 1, "0" * 64, "+0"),
+    ),
+)
+def test_attestation_mismatch_reports_safe_structured_evidence(
+    tmp_path, symbol: str, owned_count: int, owned_digest: str | None, expected_delta: str
+) -> None:
+    tick = _tick_at(datetime(2025, 1, 1, tzinfo=UTC))
+    independent = canonical_tick_stream((tick,))
+    reported_digest = independent.digest if owned_digest is None else owned_digest
+    start = _frame(
+        "START",
+        run_inputs={
+            "window_from_utc": "2025-01-01T00:00:00+00:00",
+            "window_to_utc": "2025-01-02T00:00:00+00:00",
+        },
+    )
+    journal = tmp_path / f"{symbol}.log"
+    journal.write_text(
+        start
+        + "\n"
+        + _frame("END", count=owned_count, digest=reported_digest, observations=[])
+        + "\n",
+        encoding="utf-8",
+    )
+    observer = IndependentRunObserver(
+        journal,
+        lambda *_args: (dataclasses.asdict(tick),),
+        symbol,
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
+        journal_mode="replace",
+    )
+    observer.begin()
+
+    with pytest.raises(TickAttestationError) as caught:
+        observer.verify()
+
+    assert str(caught.value) == (
+        "owned MQL stream differs from CopyTicksRange "
+        f"(owned_count={owned_count}, independent_count=1, "
+        f"count_delta={expected_delta}, owned_digest={reported_digest}, "
+        f"independent_digest={independent.digest})"
+    )
+    assert all(
+        field not in str(caught.value)
+        for field in ("bid=", "ask=", "last=", "volume=", "volume_real=", "price=")
+    )
+
+
 def test_independent_observer_waits_for_delayed_end_frame() -> None:
     start = _frame("START")
     end = _frame("END", count=0, digest=canonical_tick_stream(()).digest, observations=[])
