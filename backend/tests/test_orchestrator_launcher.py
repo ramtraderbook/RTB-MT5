@@ -514,6 +514,40 @@ class TestVerifyCampaignConfig:
 
         orchestrator_main._verify_campaign_config(conn, campaign, configs)  # must not raise
 
+    def test_api_string_pin_matches_profile_json_integer_policy_radius(
+        self, rtb_db_path: Path
+    ) -> None:
+        from rtb.orchestrator.bootstrap import load_pipeline_configs
+        from rtb.storage.campaigns import CampaignRobustnessConfigRepository
+
+        conn = db.connect(rtb_db_path)
+        campaign = _make_campaign(conn)
+        api_configs = load_pipeline_configs(_VALID_CONFIG)
+        pipeline_configs = load_pipeline_configs(
+            {
+                **_VALID_CONFIG,
+                "optimization": {
+                    **_VALID_CONFIG["optimization"],
+                    "promotion_plateau_radius": 1,
+                },
+            }
+        )
+        from rtb.campaign.robustness_config_store import (
+            canonical_config_json,
+            canonical_monte_carlo_json,
+        )
+
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(api_configs.walk_forward),
+            sensitivity_json=canonical_config_json(api_configs.sensitivity),
+            monte_carlo_json=canonical_monte_carlo_json(api_configs.monte_carlo),
+            optimization_json=canonical_config_json(api_configs.optimization),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+
+        orchestrator_main._verify_campaign_config(conn, campaign, pipeline_configs)
+
     def test_contradicting_config_refuses_before_any_write(self, rtb_db_path: Path) -> None:
         from rtb.campaign.robustness_config_store import (
             canonical_config_json,

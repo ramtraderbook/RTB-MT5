@@ -16,8 +16,10 @@ from rtb.optimization.config import (
     MAX_GRID_POINTS,
     OptimizationAxis,
     OptimizationConfig,
+    PromotionPolicyV1,
 )
 from rtb.optimization.errors import OptimizationError
+from rtb.serialization import canonical_config_json
 
 
 class TestOptimizationAxisValidation:
@@ -193,6 +195,111 @@ class TestOptimizationConfigValidation:
         anywhere in `rtb.optimization` orchestration."""
         config = OptimizationConfig(axes=(OptimizationAxis(name="period", step=1.0),))
         assert not hasattr(config, "seed")
+
+    def test_policy_decimals_share_canonical_string_bytes(self) -> None:
+        from_json_number = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1.0),),
+            promotion_quantum="1e-6",
+            promotion_plateau_radius=1,  # type: ignore[arg-type]
+            promotion_plateau_epsilon="-0",
+        )
+        from_api_string = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1.0),),
+            promotion_quantum="0.000001",
+            promotion_plateau_radius="1",
+            promotion_plateau_epsilon="0",
+        )
+
+        assert (
+            from_json_number.promotion_quantum,
+            from_json_number.promotion_plateau_radius,
+            from_json_number.promotion_plateau_epsilon,
+        ) == ("0.000001", "1", "0")
+        assert canonical_config_json(from_json_number) == canonical_config_json(from_api_string)
+        assert PromotionPolicyV1(
+            quantum=from_json_number.promotion_quantum,
+            normalization_bounds={"period": ("1", "10")},
+            plateau_radius=from_json_number.promotion_plateau_radius,
+            plateau_epsilon=from_json_number.promotion_plateau_epsilon,
+            minimum_neighbours=0,
+            shortlist_k=3,
+            minimum_k=1,
+            objective_name="objective",
+        ).canonical_sha256() == PromotionPolicyV1(
+            quantum=from_api_string.promotion_quantum,
+            normalization_bounds={"period": ("1", "10")},
+            plateau_radius=from_api_string.promotion_plateau_radius,
+            plateau_epsilon=from_api_string.promotion_plateau_epsilon,
+            minimum_neighbours=0,
+            shortlist_k=3,
+            minimum_k=1,
+            objective_name="objective",
+        ).canonical_sha256()
+
+    def test_policy_decimal_canonicalization_never_rounds_large_values(self) -> None:
+        """Canonical text must not depend on Decimal's ambient 28-digit
+        context: policy values are immutable identity material, so two
+        distinct declarations must never collapse into one config hash."""
+        value = "123456789012345678901234567890123456789.2500"
+        equivalent = "123456789012345678901234567890123456789.25"
+        different = "123456789012345678901234567890123456789.26"
+
+        def policy_hash(config: OptimizationConfig) -> str:
+            return PromotionPolicyV1(
+                quantum=config.promotion_quantum,
+                normalization_bounds={"period": ("1", "10")},
+                plateau_radius=config.promotion_plateau_radius,
+                plateau_epsilon=config.promotion_plateau_epsilon,
+                minimum_neighbours=0,
+                shortlist_k=3,
+                minimum_k=1,
+                objective_name="objective",
+            ).canonical_sha256()
+
+        for field in (
+            "promotion_quantum",
+            "promotion_plateau_radius",
+            "promotion_plateau_epsilon",
+        ):
+            first = OptimizationConfig(
+                axes=(OptimizationAxis(name="period", step=1.0),), **{field: value}
+            )
+            same = OptimizationConfig(
+                axes=(OptimizationAxis(name="period", step=1.0),), **{field: equivalent}
+            )
+            second = OptimizationConfig(
+                axes=(OptimizationAxis(name="period", step=1.0),), **{field: different}
+            )
+
+            assert getattr(first, field) == equivalent
+            assert canonical_config_json(first) == canonical_config_json(same)
+            assert canonical_config_json(first) != canonical_config_json(second)
+            assert policy_hash(first) != policy_hash(second)
+
+    def test_fractional_policy_radius_is_preserved_as_a_decimal_string(self) -> None:
+        config = OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1.0),),
+            promotion_plateau_radius="0.1500",
+        )
+
+        assert config.promotion_plateau_radius == "0.15"
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("promotion_quantum", True),
+            ("promotion_plateau_radius", 1.0),
+            ("promotion_plateau_epsilon", float("nan")),
+            ("promotion_plateau_epsilon", float("inf")),
+            ("promotion_plateau_radius", "not-a-decimal"),
+        ],
+    )
+    def test_policy_decimals_reject_noncanonical_input(self, field: str, value: object) -> None:
+        with pytest.raises(ValueError, match=field):
+            OptimizationConfig(
+                axes=(OptimizationAxis(name="period", step=1.0),),
+                **{field: value},  # type: ignore[arg-type]
+            )
 
 
 class TestTheCeilingIsNotTheDefaultAndNotTheSensitivityOne:

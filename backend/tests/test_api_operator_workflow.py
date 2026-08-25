@@ -468,6 +468,43 @@ def test_profile_bound_drive_creates_local_authority_and_launches(
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
 
 
+def test_readiness_and_drive_accept_profile_json_integer_policy_radius(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The API-created string pin and file JSON integer share one model
+    boundary before readiness and drive make their immutable comparison."""
+    client, _database, settings = _setup(tmp_path)
+    profile_path = Path(settings.pipeline_profile_root) / "config" / "pipeline.json"
+    profile = json.loads(profile_path.read_text(encoding="utf-8"))
+    profile["optimization"]["promotion_plateau_radius"] = 1
+    profile_path.write_text(json.dumps(profile), encoding="utf-8")
+    monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
+    monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    readiness = client.get(
+        "/candidates/cand-one/readiness",
+        params={"terminal_id": "research_01", "profile": "config/pipeline.json"},
+    )
+    drive = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert readiness.status_code == 200
+    assert "pipeline profile does not match the campaign's immutable pin" not in readiness.json()[
+        "blockers"
+    ]
+    assert drive.status_code == 202
+    launch.assert_called_once()
+
+
 def test_staged_execution_submission_is_durable_idempotent_and_queryable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
