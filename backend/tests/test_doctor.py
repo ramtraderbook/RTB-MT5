@@ -28,9 +28,7 @@ _VALID_PIPELINE_CONFIG = {
 
 
 def _professional_configs():
-    return load_pipeline_configs(
-        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 5}}
-    )
+    return load_pipeline_configs({**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 5}})
 
 
 def _create_bound_campaign(client: TestClient) -> None:
@@ -91,9 +89,7 @@ def test_doctor_accepts_campaign_bound_profile_with_exact_driver_scope(
         }
     )
     with db.connect(db_path) as conn:
-        assert _has_driver_ready_campaign(
-            conn, terminal_ids={"research_01"}, configs=configs
-        )
+        assert _has_driver_ready_campaign(conn, terminal_ids={"research_01"}, configs=configs)
 
 
 def test_doctor_refuses_campaign_with_different_required_windows(
@@ -109,8 +105,11 @@ def test_doctor_refuses_campaign_with_different_required_windows(
 
 def test_doctor_reports_actionable_blockers_without_creating_database(tmp_path: Path) -> None:
     missing_db = tmp_path / "research.db"
-    result = diagnose(registry_path=tmp_path / "terminals.yaml", database=missing_db,
-                      pipeline=tmp_path / "pipeline.yaml")
+    result = diagnose(
+        registry_path=tmp_path / "terminals.yaml",
+        database=missing_db,
+        pipeline=tmp_path / "pipeline.yaml",
+    )
     assert result["ready"] is False
     assert any("registry" in item for item in result["blockers"])
     assert "database does not exist" in result["blockers"]
@@ -139,6 +138,7 @@ def test_professional_capture_json_reports_the_created_campaign(
                 "oos_end_utc": "2022-01-01T00:00:00Z",
                 "symbol": "EURUSD",
                 "period": "H1",
+                "real_tick_admission_policy": "real-ticks-only",
             }
         ),
         encoding="utf-8",
@@ -156,6 +156,7 @@ def test_professional_capture_json_reports_the_created_campaign(
             profile_id=7,
             campaign_id=41,
             public_campaign_id="20260821-doctor-handoff",
+            real_tick_admission_policy="real-ticks-only",
         ),
     )
     monkeypatch.setattr(
@@ -185,16 +186,20 @@ def test_professional_capture_json_reports_the_created_campaign(
         "campaign_id": "20260821-doctor-handoff",
         "campaign_row_id": 41,
         "profile_id": 7,
+        "real_tick_admission_policy": "real-ticks-only",
         "ready": True,
     }
 
 
 def test_doctor_rejects_partial_or_malformed_profile() -> None:
     conn = db.connect(":memory:")
-    conn.execute("INSERT INTO tester_execution_profiles VALUES (1,1,4,'{\"model\":4}',?, 'now')",
-                 ("0" * 64,))
-    conn.execute("INSERT INTO execution_profile_fields VALUES (1,'model','4','observed',"
-                 "'terminal','now','verified')")
+    conn.execute(
+        "INSERT INTO tester_execution_profiles VALUES (1,1,4,'{\"model\":4}',?, 'now')", ("0" * 64,)
+    )
+    conn.execute(
+        "INSERT INTO execution_profile_fields VALUES (1,'model','4','observed',"
+        "'terminal','now','verified')"
+    )
     assert not _has_complete_profile(conn)
 
 

@@ -8,8 +8,18 @@ import json
 from rtb.doctor import professional_capture as service
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.owned_process import OwnedProcessLauncher
+from rtb.real_tick_admission import require_real_tick_admission
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.tester.tickdata import (
+    CoverageChunk,
+    CoverageWindow,
+    EvaluationDatasetManifestV3,
+    RealTickCoverage,
+    canonical_evaluation_manifest_json,
+    parse_evaluation_dataset_manifest,
+)
 from tests.test_api_campaign_create import (
     _LIMITS,
     _ROBUSTNESS_CONFIG,
@@ -19,13 +29,41 @@ from tests.test_api_campaign_create import (
 
 def _seed_product_profile(conn) -> int:
     values = _professional_profile_values()
+    manifest = parse_evaluation_dataset_manifest(str(values["dataset_snapshot_json"]))
+    coverage_windows = tuple(
+        CoverageWindow(
+            window.start_utc,
+            window.end_utc,
+            1,
+            1,
+            (),
+            (CoverageChunk(window.start_utc, window.end_utc, 1, 1, 1, "b" * 64),),
+        )
+        for window in manifest.windows
+    )
+    snapshot = canonical_evaluation_manifest_json(
+        EvaluationDatasetManifestV3(
+            3,
+            manifest.terminal_id,
+            manifest.terminal_build,
+            manifest.model,
+            manifest.symbol,
+            manifest.symbol_contract_sha256,
+            manifest.period,
+            manifest.windows,
+            RealTickCoverage(1, coverage_windows),
+        )
+    )
+    values["dataset_snapshot_json"] = snapshot
+    values["dataset_sha256"] = hashlib.sha256(snapshot.encode()).hexdigest()
     captured_at = "2026-08-21T00:00:00Z"
     payload = {
         name: {
             "value": value,
             "source_kind": (
                 "observed"
-                if name not in {
+                if name
+                not in {
                     "model",
                     "deposit",
                     "tester_agent",
@@ -38,7 +76,8 @@ def _seed_product_profile(conn) -> int:
             ),
             "source_identity": (
                 "research_01"
-                if name not in {
+                if name
+                not in {
                     "model",
                     "deposit",
                     "tester_agent",
@@ -105,6 +144,7 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         "2022-01-01T00:00:00Z",
         "EURUSD",
         "H1",
+        "real-ticks-only",
     )
     configs = load_pipeline_configs(
         {
@@ -136,6 +176,11 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
     assert result.profile_id == profile_id
     assert result.campaign_id == 1
     assert result.public_campaign_id == "20260821-professional-bootstrap"
+    assert result.real_tick_admission_policy == "real-ticks-only"
+    assert (
+        CampaignRobustnessConfigRepository(conn).get(result.campaign_id).real_tick_admission_policy
+        == "real-ticks-only"
+    )
     assert conn.execute(
         "SELECT profile_id FROM campaign_execution_profiles WHERE campaign_id=?",
         (result.campaign_id,),
@@ -144,3 +189,51 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         "SELECT config_json FROM campaign_true_walk_forward_configs WHERE campaign_id=?",
         (result.campaign_id,),
     ).fetchone() == (configs.true_walk_forward.canonical_json(),)
+    campaign = CampaignRepository(conn).get(result.public_campaign_id)
+    require_real_tick_admission(
+        conn,
+        campaign.id,
+        terminal_id="research_01",
+        symbol="EURUSD",
+        period="H1",
+        windows=service.required_evaluation_windows(campaign, configs),
+    )
+
+
+def test_invalid_policy_fails_before_capture_or_persistence(monkeypatch) -> None:
+    conn = db.connect(":memory:")
+    calls: list[object] = []
+    monkeypatch.setattr(service, "capture_profile", lambda *args, **kwargs: calls.append(args))
+
+    try:
+        service.ProfessionalCampaignRequest(
+            "20260821-invalid-policy",
+            {},
+            _LIMITS,
+            "2020-01-01T00:00:00Z",
+            "2021-01-01T00:00:00Z",
+            "2021-01-01T00:00:00Z",
+            "2021-06-01T00:00:00Z",
+            "2021-06-01T00:00:00Z",
+            "2022-01-01T00:00:00Z",
+            "EURUSD",
+            "H1",
+            "generated-or-mixed",
+        )
+    except ValueError as exc:
+        assert str(exc) == "real_tick_admission_policy is invalid"
+    else:
+        raise AssertionError("invalid policy was accepted")
+
+    assert calls == []
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
+
+
+def test_omitted_capture_policy_remains_explicit_legacy() -> None:
+    assert (
+        service.ProfessionalCampaignRequest.__dataclass_fields__[
+            "real_tick_admission_policy"
+        ].default
+        == "legacy-unspecified"
+    )
