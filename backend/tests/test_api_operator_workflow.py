@@ -857,3 +857,74 @@ def test_drive_idempotency_survives_completion_and_refuses_subject_change(
     assert retry.json()["idempotency_key"] == "durable-drive-intent"
     assert conflict.status_code == 409
     assert "different action or subject" in conflict.json()["detail"]
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "USDJPY"])
+def test_failed_drive_recovery_replaces_once_without_rewriting_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, symbol: str,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    monkeypatch.setattr(
+        "rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: False,
+    )
+    with db.connect(database) as conn:
+        conn.execute(
+            "UPDATE campaigns SET spec_json=? WHERE campaign_id='20260813-flow-one'",
+            (json.dumps({"symbol": symbol, "timeframe": "H1"}),),
+        )
+    first = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True, "idempotency_key": f"failed-{symbol}",
+        },
+    )
+    assert first.status_code == 202
+    with db.connect(database) as conn:
+        OperatorJobRepository(conn).finish(
+            first.json()["job_id"], state="failed", exit_code=1,
+            stdout="original stdout", stderr="original stderr", error="failure",
+        )
+        before = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
+    recovered = client.post(f"/operator-jobs/{first.json()['job_id']}/recover")
+    replay = client.post(f"/operator-jobs/{first.json()['job_id']}/recover")
+    assert recovered.status_code == replay.status_code == 202
+    assert recovered.json()["job_id"] == replay.json()["job_id"] != first.json()["job_id"]
+    assert recovered.json()["deadline_at_utc"] == first.json()["deadline_at_utc"]
+    assert recovered.json()["recovery"]["predecessor_job_id"] == first.json()["job_id"]
+    readback = client.get(f"/operator-jobs/{recovered.json()['job_id']}")
+    assert readback.json()["recovery"] == recovered.json()["recovery"]
+    with db.connect(database) as conn:
+        original = OperatorJobRepository(conn).get(first.json()["job_id"])
+        successor = OperatorJobRepository(conn).get(recovered.json()["job_id"])
+        assert (original.stdout, original.stderr, original.error) == (
+            "original stdout", "original stderr", "failure"
+        )
+        assert (successor.arguments, successor.deadline_at_utc) == (
+            original.arguments, original.deadline_at_utc
+        )
+        assert conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (1,)
+        assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == before
+    assert launch.call_count == 2
+
+
+def test_failed_drive_recovery_refuses_a_persisted_owned_tree(tmp_path: Path, monkeypatch) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    first = client.post(
+        "/candidates/cand-one/drive",
+        json={"terminal_id": "research_01", "profile": "config/pipeline.json",
+              "oos_spend_confirmed": True},
+    )
+    with db.connect(database) as conn:
+        OperatorJobRepository(conn).finish(
+            first.json()["job_id"], state="failed", exit_code=1, stdout="", stderr="",
+        )
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: True)
+    response = client.post(f"/operator-jobs/{first.json()['job_id']}/recover")
+    assert response.status_code == 409
+    assert "still active" in response.json()["detail"]
+    assert launch.call_count == 1

@@ -11,6 +11,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from rtb.operator_jobs.mutex import database_identity
+from rtb.storage.db import transaction
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +119,7 @@ class OperatorJobRepository:
         intent_sha256: str | None = None,
         idempotency_key: str | None = None,
         deadline_at_utc: str | None = None,
+        _commit: bool = True,
     ) -> OperatorJob:
         job_id = uuid4().hex
         created_at = _now()
@@ -158,8 +160,89 @@ class OperatorJobRepository:
                 deadline_at_utc,
             ),
         )
-        self.conn.commit()
+        if _commit:
+            self.conn.commit()
         return self.get(job_id)
+
+    def recover_failed_drive(
+        self, job_id: str, *, owner_absent: bool
+    ) -> tuple[OperatorJob, dict[str, str | int], bool]:
+        """Append one deterministic replacement for a proven-dead failed drive."""
+        with transaction(self.conn):
+            predecessor = self.get(job_id)
+            if (
+                predecessor.kind != "drive" or predecessor.state != "failed"
+                or predecessor.owner_kind != "windows-job" or not predecessor.owner_name
+                or predecessor.deadline_at_utc is None
+                or predecessor.campaign_public_id is None or predecessor.terminal_id is None
+                or predecessor.intent_sha256 is None
+            ):
+                raise ValueError("failed drive has no recoverable durable authority")
+            if not owner_absent:
+                raise ValueError("failed drive owner is still active or cannot be authenticated")
+            existing = self.conn.execute(
+                "SELECT root_job_id,successor_job_id,ordinal FROM drive_recoveries "
+                "WHERE predecessor_job_id=?", (predecessor.id,)
+            ).fetchone()
+            if existing is not None:
+                successor = self.get(str(existing[1]))
+                return successor, {
+                    "root_job_id": str(existing[0]), "predecessor_job_id": predecessor.id,
+                    "successor_job_id": successor.id, "ordinal": int(existing[2]),
+                }, False
+            if _utc(predecessor.deadline_at_utc) <= _utc(_now()):
+                raise ValueError("failed drive campaign runtime deadline has elapsed")
+            active = self.active_drive(
+                terminal_id=str(predecessor.terminal_id),
+                campaign_public_id=str(predecessor.campaign_public_id),
+                candidate_public_id=predecessor.candidate_public_id,
+            )
+            if active is not None:
+                raise ValueError("an active execution still owns the failed drive scope")
+            parent = self.conn.execute(
+                "SELECT root_job_id,ordinal FROM drive_recoveries WHERE successor_job_id=?",
+                (predecessor.id,),
+            ).fetchone()
+            root_job_id = predecessor.id if parent is None else str(parent[0])
+            ordinal = 1 if parent is None else int(parent[1]) + 1
+            recovery_payload = json.dumps(
+                {"ordinal": ordinal, "predecessor_job_id": predecessor.id,
+                 "root_job_id": root_job_id}, sort_keys=True, separators=(",", ":"),
+            )
+            replacement_key = "drive-recovery-" + hashlib.sha256(
+                recovery_payload.encode("utf-8")
+            ).hexdigest()
+            successor = self.create(
+                kind="drive", candidate_public_id=predecessor.candidate_public_id,
+                campaign_public_id=predecessor.campaign_public_id,
+                terminal_id=predecessor.terminal_id, arguments=predecessor.arguments,
+                action="drive_recovery", intent_sha256=predecessor.intent_sha256,
+                idempotency_key=replacement_key, deadline_at_utc=predecessor.deadline_at_utc,
+                _commit=False,
+            )
+            self.conn.execute(
+                "INSERT INTO drive_recoveries "
+                "(root_job_id,predecessor_job_id,successor_job_id,ordinal,"
+                "replacement_idempotency_key,created_at_utc) VALUES (?,?,?,?,?,?)",
+                (root_job_id, predecessor.id, successor.id, ordinal, replacement_key, _now()),
+            )
+        return successor, {
+            "root_job_id": root_job_id, "predecessor_job_id": predecessor.id,
+            "successor_job_id": successor.id, "ordinal": ordinal,
+        }, True
+
+    def recovery_for(self, job_id: str) -> dict[str, str | int] | None:
+        row = self.conn.execute(
+            "SELECT root_job_id,predecessor_job_id,successor_job_id,ordinal "
+            "FROM drive_recoveries WHERE predecessor_job_id=? OR successor_job_id=?",
+            (job_id, job_id),
+        ).fetchone()
+        if row is None:
+            return None
+        return {
+            "root_job_id": str(row[0]), "predecessor_job_id": str(row[1]),
+            "successor_job_id": str(row[2]), "ordinal": int(row[3]),
+        }
 
     def get(self, job_id: str) -> OperatorJob:
         available = {

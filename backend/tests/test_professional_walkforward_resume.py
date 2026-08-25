@@ -295,7 +295,7 @@ def test_checkpoint_schema_is_append_only_and_migration_41_is_current() -> None:
         payload={"config": {"mode": "ANCHORED"}},
         recorded_at_utc="2026-08-18T00:00:00Z",
     )
-    assert schema.current_version(conn) == 50
+    assert schema.current_version(conn) == 51
     with pytest.raises(sqlite3.IntegrityError, match="write-once"):
         conn.execute("UPDATE true_walk_forward_checkpoints SET payload_json='{}'")
     with pytest.raises(sqlite3.IntegrityError, match="write-once"):

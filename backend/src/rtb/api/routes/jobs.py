@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 from rtb.api.deps import get_conn, get_registry, get_settings
 from rtb.operator_jobs.staged import enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
+from rtb.owned_process import OwnedProcessLauncher
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
@@ -111,6 +112,14 @@ def _job(job: OperatorJob) -> dict[str, object]:
     }
 
 
+def _job_readback(repository: OperatorJobRepository, job: OperatorJob) -> dict[str, object]:
+    payload = _job(job)
+    recovery = repository.recovery_for(job.id)
+    if recovery is not None:
+        payload["recovery"] = recovery
+    return payload
+
+
 @router.get("/operator-jobs/{job_id}")
 def get_operator_job(
     job_id: str, conn: sqlite3.Connection = Depends(get_conn)
@@ -121,9 +130,42 @@ def get_operator_job(
         found = repository.get(job_id)
         reconcile_job(repository, found.id)
         found = repository.get(found.id)
-        return _job(found)
+        return _job_readback(repository, found)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=f"job {job_id!r} not found") from error
+
+
+@router.post("/operator-jobs/{job_id}/recover", status_code=202)
+def recover_failed_drive(
+    job_id: str,
+    conn: sqlite3.Connection = Depends(get_conn),
+    settings: object = Depends(get_settings),
+) -> dict[str, object]:
+    """Append the one authenticated replacement permitted for a failed drive."""
+    repository = OperatorJobRepository(conn)
+    try:
+        predecessor = repository.get(job_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail=f"job {job_id!r} not found") from error
+    owner_absent = False
+    if predecessor.owner_kind == "windows-job" and predecessor.owner_name:
+        try:
+            owner_absent = not OwnedProcessLauncher().owner_exists(predecessor.owner_name)
+        except Exception:
+            owner_absent = False
+    try:
+        successor, recovery, created = repository.recover_failed_drive(
+            predecessor.id, owner_absent=owner_absent
+        )
+    except (ValueError, sqlite3.IntegrityError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if created:
+        launch_job(  # type: ignore[attr-defined]
+            Path(str(settings.db_path)).resolve(), successor.id, successor.arguments
+        )
+    payload = _job_readback(repository, successor)
+    payload["recovery"] = recovery
+    return payload
 
 
 @router.post("/candidates/{candidate_id}/staged-executions", status_code=202)
