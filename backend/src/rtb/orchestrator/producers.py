@@ -368,10 +368,8 @@ class OwnedMt5ProfessionalBoundary:
     ):
         from rtb.tester.attestation import (
             IndependentRunObserver,
-            TickAttestationError,
             copy_ticks_range_evidence,
-            decode_owned_journal,
-            extract_attestation_frames,
+            journal_attestation_ready,
             parse_mql_dependency_plan,
         )
 
@@ -395,24 +393,9 @@ class OwnedMt5ProfessionalBoundary:
         reservation_sha256 = reservation.canonical_sha256()
 
         def journal_ready(appended: bytes) -> bool:
-            try:
-                frames = extract_attestation_frames(
-                    decode_owned_journal(appended).splitlines()
-                )
-                payloads = tuple(
-                    json.loads(frame.removeprefix("RTB_ATTEST|")) for frame in frames
-                )
-            except (ValueError, TickAttestationError):
-                return False
-            matching = tuple(
-                item for item in payloads
-                if (
-                    item.get("attempt_id"), item.get("reservation_sha256")
-                ) == (attempt_id, reservation_sha256)
+            return journal_attestation_ready(
+                appended, attempt_id=attempt_id, reservation_sha256=reservation_sha256
             )
-            return len(matching) == 2 and tuple(
-                item.get("event") for item in matching
-            ) == ("START", "END")
 
         runner = make_owned_process_runner(
             owner_name=f"Global\\rtb-professional-{attempt_id[:16]}",

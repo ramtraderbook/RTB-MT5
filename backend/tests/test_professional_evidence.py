@@ -48,6 +48,21 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
 
+def _attestation_frame(event: str) -> str:
+    return "RTB_ATTEST|" + json.dumps(
+        {
+            "actual": {"model": 4, "slippage": 5.0},
+            "attempt_id": "professional-attempt-1",
+            "domain": "rtb.tester.attestation",
+            "event": event,
+            "reservation_sha256": "a" * 64,
+            "schema_version": 1,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
 def _profile() -> ExecutionProfile:
     snapshot = '{"entries":[],"snapshot_version":1,"symbol":"eurusd"}'
     import hashlib
@@ -300,7 +315,8 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
     ex5.write_bytes(b"compiled")
     snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
     reservation = _reservation_for(ex5)
-    start, end = "RTB_ATTEST|start", "RTB_ATTEST|end"
+    canonical_start, end = _attestation_frame("START"), _attestation_frame("END")
+    start = canonical_start.replace("5.0", "5.0000000000000000")
     logs = iter(
         (
             "prior\n".encode(encoding),
@@ -342,7 +358,9 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
     assert observed is not None and (
         observed.delivered_stream_count, observed.delivered_stream_sha256
     ) == (7, "d" * 64)
-    assert observed.frame_sha256 == hashlib.sha256(f"{start}\n{end}".encode()).hexdigest()
+    assert observed.frame_sha256 == hashlib.sha256(
+        f"{canonical_start}\n{end}".encode()
+    ).hexdigest()
     assert result.receipt.schema_version == 5
 
 
@@ -370,7 +388,7 @@ def test_independent_journal_baseline_is_taken_immediately_before_spawn(tmp_path
             )
 
         def frames(self):
-            return ("RTB_ATTEST|start", "RTB_ATTEST|end")
+            return (_attestation_frame("START"), _attestation_frame("END"))
 
         def verify(self):
             return TickStreamEvidence(b"stream", 7, "d" * 64), ()
@@ -392,8 +410,8 @@ def test_independent_journal_baseline_is_taken_immediately_before_spawn(tmp_path
         attestation_attempt_id="professional-attempt-1",
         log_probe=lambda: (
             b"RTB_ATTEST|foreign-start\nRTB_ATTEST|foreign-end\n"
-            b"RTB_ATTEST|start\nRTB_ATTEST|end\n" if "spawn" in events else b""
-        ),
+            + f"{_attestation_frame('START')}\n{_attestation_frame('END')}\n".encode()
+        ) if "spawn" in events else b"",
         independent_observer=Observer(),
     )
     assert events == ["pre", "begin", "spawn", "consumed", "post"]

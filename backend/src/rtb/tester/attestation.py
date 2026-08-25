@@ -987,12 +987,37 @@ def canonical_tick_stream(ticks: Iterable[TickRecord]) -> TickStreamEvidence:
     return TickStreamEvidence(exact, count, hashlib.sha256(exact).hexdigest())
 
 
-def _canonical_payload(line: str) -> Mapping[str, object]:
+@dataclass(frozen=True, slots=True)
+class CanonicalAttestationFrame:
+    """One parsed, canonical transport frame for every attestation consumer."""
+
+    payload: Mapping[str, object]
+    line: str
+
+
+def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    payload: dict[str, object] = {}
+    for key, value in pairs:
+        if key in payload:
+            raise TickAttestationError("attestation frame contains duplicate keys")
+        payload[key] = value
+    return payload
+
+
+def _reject_nonfinite(value: str) -> None:
+    raise TickAttestationError(f"attestation frame contains non-finite number {value}")
+
+
+def canonical_attestation_frame(line: str) -> CanonicalAttestationFrame:
+    """Parse finite JSON once and normalize it before any attestation authority check."""
     if not line.startswith(_PREFIX):
         raise TickAttestationError("attestation frame prefix is missing")
-    encoded = line[len(_PREFIX) :]
     try:
-        payload = json.loads(encoded)
+        payload = json.loads(
+            line[len(_PREFIX) :],
+            object_pairs_hook=_unique_object,
+            parse_constant=_reject_nonfinite,
+        )
         canonical = json.dumps(
             payload,
             sort_keys=True,
@@ -1000,11 +1025,38 @@ def _canonical_payload(line: str) -> Mapping[str, object]:
             ensure_ascii=False,
             allow_nan=False,
         )
+    except TickAttestationError:
+        raise
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise TickAttestationError("attestation frame is malformed") from exc
-    if not isinstance(payload, dict) or encoded != canonical:
-        raise TickAttestationError("attestation frame is not canonical")
-    return payload
+    if not isinstance(payload, dict):
+        raise TickAttestationError("attestation frame is not an object")
+    return CanonicalAttestationFrame(payload, _PREFIX + canonical)
+
+
+def _canonical_payload(line: str) -> Mapping[str, object]:
+    return canonical_attestation_frame(line).payload
+
+
+def journal_attestation_ready(
+    appended: bytes, *, attempt_id: str, reservation_sha256: str
+) -> bool:
+    """Admit only the exact canonical START/END pair from an owned journal."""
+    try:
+        frames = tuple(
+            canonical_attestation_frame(frame)
+            for frame in extract_attestation_frames(decode_owned_journal(appended).splitlines())
+        )
+    except TickAttestationError:
+        return False
+    matching = tuple(
+        frame.payload for frame in frames
+        if (frame.payload.get("attempt_id"), frame.payload.get("reservation_sha256"))
+        == (attempt_id, reservation_sha256)
+    )
+    return len(matching) == 2 and tuple(item.get("event") for item in matching) == (
+        "START", "END"
+    )
 
 
 def verify_attestation_frames(
