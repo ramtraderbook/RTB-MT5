@@ -434,10 +434,15 @@ class CampaignResponse(BaseModel):
     oos_end_utc: str
     state: str
     created_at_utc: str
+    real_tick_admission_policy: str | None = None
 
     @classmethod
     def from_campaign(
-        cls, campaign: Campaign, *, activated: bool | None = None
+        cls,
+        campaign: Campaign,
+        *,
+        activated: bool | None = None,
+        real_tick_admission_policy: str | None = None,
     ) -> CampaignResponse:
         return cls(
             activated=activated,
@@ -453,6 +458,7 @@ class CampaignResponse(BaseModel):
             oos_end_utc=campaign.oos_end_utc,
             state=campaign.state,
             created_at_utc=campaign.created_at_utc,
+            real_tick_admission_policy=real_tick_admission_policy,
         )
 
 
@@ -1191,7 +1197,9 @@ class RobustnessConfigRequest(BaseModel):
     optimization: OptimizationConfigRequest
     true_walk_forward: ProfessionalWalkForwardConfigRequest
 
-    def to_canonical_json(self) -> CampaignRobustnessConfigInput:
+    def to_canonical_json(
+        self, *, real_tick_admission_policy: str = "legacy-unspecified"
+    ) -> CampaignRobustnessConfigInput:
         """The four canonical JSON strings this campaign binds itself to,
         produced by building the REAL engine dataclasses and handing them
         to the SAME canonicalizers every other consumer uses
@@ -1215,6 +1223,7 @@ class RobustnessConfigRequest(BaseModel):
             monte_carlo_json=canonical_monte_carlo_json(self.monte_carlo.to_config()),
             optimization_json=canonical_config_json(self.optimization.to_config()),
             true_walk_forward_json=self.true_walk_forward.to_config().canonical_json(),
+            real_tick_admission_policy=real_tick_admission_policy,
         )
 
     @model_validator(mode="after")
@@ -1375,6 +1384,9 @@ class CampaignCreateRequest(BaseModel):
     oos_end_utc: StrictStr
     robustness_config: RobustnessConfigRequest
     execution_profile_id: StrictInt
+    real_tick_admission_policy: Literal["legacy-unspecified", "real-ticks-only"] = (
+        "legacy-unspecified"
+    )
 
     @field_validator("campaign_id")
     @classmethod

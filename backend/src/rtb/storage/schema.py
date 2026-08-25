@@ -3822,6 +3822,12 @@ WHEN NOT EXISTS(SELECT 1 FROM operator_jobs p JOIN operator_jobs s
 BEGIN SELECT RAISE(ABORT,'drive recovery successor does not inherit predecessor authority'); END;
 """
 
+_MIGRATION_052_REAL_TICK_ADMISSION_POLICY = """
+ALTER TABLE campaign_robustness_configs ADD COLUMN real_tick_admission_policy TEXT NOT NULL
+DEFAULT 'legacy-unspecified'
+CHECK(real_tick_admission_policy IN ('legacy-unspecified','real-ticks-only'));
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3874,6 +3880,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (49, _MIGRATION_049_DURABLE_DRIVE_DEADLINES),
     (50, _MIGRATION_050_STAGED_PROMOTION_LINEAGE_IDENTITY),
     (51, _MIGRATION_051_FAILED_DRIVE_RECOVERY),
+    (52, _MIGRATION_052_REAL_TICK_ADMISSION_POLICY),
 )
 
 

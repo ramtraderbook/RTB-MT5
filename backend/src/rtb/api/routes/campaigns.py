@@ -210,7 +210,9 @@ def create_campaign(
             oos_start_utc=request.oos_start_utc,
             oos_end_utc=request.oos_end_utc,
             created_at_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            robustness_config=request.robustness_config.to_canonical_json(),
+            robustness_config=request.robustness_config.to_canonical_json(
+                real_tick_admission_policy=request.real_tick_admission_policy
+            ),
             selectable_execution_profile_id=request.execution_profile_id,
             execution_profile_symbol=(
                 str(campaign_spec["symbol"]) if campaign_spec.get("symbol") is not None else None
@@ -257,7 +259,8 @@ def create_campaign(
     # runs, so an unwritable file costs the convenience and nothing else.
     # `activated` in the response says which happened, rather than
     # leaving the caller to assume.
-    return CampaignResponse.from_campaign(campaign, activated=False)
+    return CampaignResponse.from_campaign(campaign, activated=False,
+        real_tick_admission_policy=request.real_tick_admission_policy)
 
 
 def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
@@ -367,7 +370,10 @@ def get_execution_profile(
 @router.get("/campaigns", response_model=list[CampaignResponse])
 def list_campaigns(conn: sqlite3.Connection = Depends(get_conn)) -> list[CampaignResponse]:
     campaigns = CampaignRepository(conn).list_campaigns()
-    return [CampaignResponse.from_campaign(campaign) for campaign in campaigns]
+    pins = CampaignRobustnessConfigRepository(conn)
+    return [CampaignResponse.from_campaign(campaign,
+        real_tick_admission_policy=(pin.real_tick_admission_policy
+        if (pin := pins.get(campaign.id)) else None)) for campaign in campaigns]
 
 
 @router.get("/campaigns/{campaign_id}", response_model=CampaignResponse)
@@ -378,7 +384,9 @@ def get_campaign(
         campaign = CampaignRepository(conn).get(campaign_id)
     except KeyError as exc:
         raise not_found_from_key_error(exc) from exc
-    return CampaignResponse.from_campaign(campaign)
+    pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    return CampaignResponse.from_campaign(campaign,
+        real_tick_admission_policy=pin.real_tick_admission_policy if pin else None)
 
 
 @router.get("/campaigns/{campaign_id}/candidates", response_model=list[CandidateResponse])
