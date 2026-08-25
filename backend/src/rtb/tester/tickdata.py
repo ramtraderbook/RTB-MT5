@@ -144,7 +144,7 @@ import json
 import os
 import stat
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from rtb.tester.errors import TickDataError, TickDataTooLargeError, TickDataUnavailableError
@@ -161,6 +161,7 @@ __all__ = [
     "EvaluationDatasetManifestV3",
     "RealTickCoverage",
     "build_evaluation_dataset_manifest",
+    "build_real_tick_coverage",
     "canonical_evaluation_manifest_json",
     "canonical_tick_dataset_json",
     "parse_evaluation_dataset_manifest",
@@ -691,6 +692,167 @@ def require_real_tick_coverage(
     if not isinstance(manifest, EvaluationDatasetManifestV3):
         raise TickDataError("evaluation dataset manifest lacks real-tick coverage evidence")
     return manifest.real_tick_coverage
+
+
+def build_real_tick_coverage(
+    copy_ticks_range: object, *, symbol: str, windows: object, chunk_days: int = 31
+) -> RealTickCoverage:
+    """Stream each supplied M1 window against bounded raw CopyTicksRange observations."""
+    if type(chunk_days) is not int or chunk_days <= 0:
+        raise TickDataError("real-tick coverage chunk_days must be positive")
+    try:
+        requested = tuple(windows)  # type: ignore[arg-type]
+    except TypeError as exc:
+        raise TickDataError("real-tick coverage windows are malformed") from exc
+    coverage: list[CoverageWindow] = []
+    for item in requested:
+        try:
+            raw_start, raw_end, raw_minutes = item
+        except (TypeError, ValueError) as exc:
+            raise TickDataError("real-tick coverage windows are malformed") from exc
+        coverage.append(
+            _cover_real_tick_window(
+                copy_ticks_range, symbol, raw_start, raw_end, raw_minutes, chunk_days
+            )
+        )
+    coverage.sort()
+    if not coverage or len({(item.start_utc, item.end_utc) for item in coverage}) != len(coverage):
+        raise TickDataError("real-tick coverage windows are malformed")
+    return RealTickCoverage(1, tuple(coverage))
+
+
+def _cover_real_tick_window(
+    copy_ticks_range: object,
+    symbol: str,
+    raw_start: object,
+    raw_end: object,
+    raw_minutes: object,
+    chunk_days: int,
+) -> CoverageWindow:
+    start_text, start = _canonical_utc(raw_start)
+    end_text, end = _canonical_utc(raw_end)
+    if start >= end:
+        raise TickDataError("real-tick coverage bounds must be ordered")
+    try:
+        minutes = iter(raw_minutes)  # type: ignore[arg-type]
+    except TypeError as exc:
+        raise TickDataError("tradable M1 minutes are malformed") from exc
+    pending = _next_tradable_minute(minutes, start, end, None)
+    chunks: list[CoverageChunk] = []
+    missing: list[MinuteRange] = []
+    missing_start: datetime | None = None
+    missing_end: datetime | None = None
+    tradable_total = covered_total = 0
+    cursor = start
+    while cursor < end:
+        chunk_end = min(cursor + timedelta(days=chunk_days), end)
+        chunk_minutes: list[datetime] = []
+        while pending is not None and pending < chunk_end:
+            chunk_minutes.append(pending)
+            pending = _next_tradable_minute(minutes, start, end, chunk_minutes[-1])
+        rows: object | None = None
+
+        def capture(*args: object) -> object:
+            nonlocal rows
+            rows = copy_ticks_range(*args)  # type: ignore[operator]
+            return rows
+
+        from rtb.tester.attestation import copy_ticks_range_evidence
+
+        evidence = copy_ticks_range_evidence(
+            capture,
+            symbol=symbol,
+            start_utc=cursor,
+            end_utc=chunk_end - timedelta(milliseconds=1),
+            selection_flags=-1,
+        )
+        tick_minutes = _observed_tick_minutes(rows, cursor, chunk_end)
+        covered = 0
+        for minute in chunk_minutes:
+            if minute in tick_minutes:
+                covered += 1
+                if missing_start is not None:
+                    missing.append(MinuteRange(_utc_text(missing_start), _utc_text(missing_end)))
+                    missing_start = missing_end = None
+            elif missing_start is None:
+                missing_start, missing_end = minute, minute + timedelta(minutes=1)
+            elif minute == missing_end:
+                missing_end = minute + timedelta(minutes=1)
+            else:
+                missing.append(MinuteRange(_utc_text(missing_start), _utc_text(missing_end)))
+                missing_start, missing_end = minute, minute + timedelta(minutes=1)
+        chunks.append(
+            CoverageChunk(
+                _utc_text(cursor),
+                _utc_text(chunk_end),
+                len(chunk_minutes),
+                covered,
+                evidence.count,
+                evidence.digest,
+            )
+        )
+        tradable_total += len(chunk_minutes)
+        covered_total += covered
+        cursor = chunk_end
+    if pending is not None:
+        raise TickDataError("tradable M1 minute is outside coverage window")
+    if missing_start is not None:
+        missing.append(MinuteRange(_utc_text(missing_start), _utc_text(missing_end)))
+    return CoverageWindow(
+        start_text, end_text, tradable_total, covered_total, tuple(missing), tuple(chunks)
+    )
+
+
+def _next_tradable_minute(
+    values: object,
+    start: datetime,
+    end: datetime,
+    prior: datetime | None,
+) -> datetime | None:
+    try:
+        value = next(values)  # type: ignore[arg-type]
+    except StopIteration:
+        return None
+    if (
+        not isinstance(value, datetime)
+        or value.tzinfo is None
+        or value.utcoffset() != UTC.utcoffset(value)
+    ):
+        raise TickDataError("tradable M1 minutes must be UTC datetimes")
+    minute = value.astimezone(UTC)
+    if (
+        minute.second
+        or minute.microsecond
+        or not start <= minute < end
+        or (prior is not None and minute <= prior)
+    ):
+        raise TickDataError("tradable M1 minutes must be ordered unique whole minutes")
+    return minute
+
+
+def _observed_tick_minutes(rows: object | None, start: datetime, end: datetime) -> set[datetime]:
+    if rows is None or type(rows).__name__ == "TickStreamEvidence":
+        raise TickDataError("real-tick coverage requires raw CopyTicksRange rows")
+    names = getattr(getattr(rows, "dtype", None), "names", None)
+    try:
+        values = rows["time_msc"] if names is not None else (row["time_msc"] for row in rows)  # type: ignore[index,union-attr]
+        result: set[datetime] = set()
+        for raw in values:
+            value = raw.item() if hasattr(raw, "item") else raw
+            if type(value) is not int:
+                raise TickDataError("CopyTicksRange row is incomplete")
+            result.add(datetime.fromtimestamp(value // 1000, UTC).replace(second=0, microsecond=0))
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise TickDataError("CopyTicksRange row is incomplete") from exc
+    if not all(start <= item < end for item in result):
+        raise TickDataError("CopyTicksRange returned a row outside coverage chunk")
+    return result
+
+
+def _utc_text(value: datetime | None) -> str:
+    if value is None:
+        raise TickDataError("real-tick coverage range is incomplete")
+    return value.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
 
 
 def require_evaluation_window(

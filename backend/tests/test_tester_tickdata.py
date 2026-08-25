@@ -21,6 +21,7 @@ import hashlib
 import json
 import os
 import stat
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -197,6 +198,61 @@ class TestEvaluationScopedManifestV3:
             tickdata.parse_evaluation_dataset_manifest(
                 canonical.replace("2024-01-01T00:03:00Z", "2024-01-01T00:04:00Z", 1)
             )
+
+
+class TestRealTickCoverageEngine:
+    @staticmethod
+    def _minute(value: str) -> datetime:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(UTC)
+
+    def test_streams_gaps_closures_dst_boundary_and_chunks(self) -> None:
+        window = ("2024-03-09T23:59:00Z", "2024-03-11T00:01:00Z")
+        tradable = tuple(self._minute(value) for value in (
+            "2024-03-09T23:59:00Z", "2024-03-10T00:00:00Z",
+            "2024-03-10T00:02:00Z", "2024-03-11T00:00:00Z",
+        ))
+
+        def copy(_symbol, start, end, _flags):
+            return [_tick(int(value.timestamp())) for value in tradable if value in {
+                self._minute("2024-03-09T23:59:00Z"), self._minute("2024-03-10T00:02:00Z"),
+            } and start <= value <= end]
+
+        coverage = tickdata.build_real_tick_coverage(
+            copy, symbol="EURUSD", windows=((*window, tradable),), chunk_days=1
+        )
+
+        assert coverage.windows[0].tradable_minutes == 4
+        assert coverage.windows[0].covered_minutes == 2
+        assert coverage.windows[0].missing_ranges == (
+            tickdata.MinuteRange("2024-03-10T00:00:00Z", "2024-03-10T00:01:00Z"),
+            tickdata.MinuteRange("2024-03-11T00:00:00Z", "2024-03-11T00:01:00Z"),
+        )
+        assert len(coverage.windows[0].chunks) == 2
+
+    def test_two_symbols_are_deterministic_without_a_whole_window_tick_union(self) -> None:
+        window = ("2024-01-01T00:00:00Z", "2024-01-03T00:00:00Z")
+        minutes = tuple(self._minute(value) for value in (
+            "2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z",
+        ))
+
+        def copy(symbol, start, end, _flags):
+            offset = 0 if symbol == "EURUSD" else 60
+            return [
+                _tick(int(value.timestamp()) + offset)
+                for value in minutes if start <= value <= end
+            ]
+
+        first = tickdata.build_real_tick_coverage(
+            copy, symbol="EURUSD", windows=((*window, minutes),), chunk_days=1
+        )
+        second = tickdata.build_real_tick_coverage(
+            copy, symbol="GBPUSD", windows=((*window, minutes),), chunk_days=1
+        )
+
+        assert first == tickdata.build_real_tick_coverage(
+            copy, symbol="EURUSD", windows=((*window, minutes),), chunk_days=1
+        )
+        assert first.windows[0].chunks[0].tick_sha256 != second.windows[0].chunks[0].tick_sha256
 
 
 class TestDeterminism:
