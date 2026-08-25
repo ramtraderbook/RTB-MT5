@@ -3,7 +3,7 @@ from __future__ import annotations
 import dataclasses
 import inspect
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 
 import numpy as np
 import pytest
@@ -23,6 +23,7 @@ from rtb.tester.attestation import (
     copy_ticks_server_window_evidence,
     journal_attestation_ready,
     mql_tick_attestation_source,
+    provider_inclusive_tick_bounds,
     verify_attestation_frames,
 )
 from rtb.tester.receipt import EffectiveRunInputs
@@ -39,8 +40,14 @@ _TICK = TickRecord(
 )
 
 _NUMPY_TICK_DTYPE = [
-    ("time", "i8"), ("time_msc", "i8"), ("bid", "f8"), ("ask", "f8"),
-    ("last", "f8"), ("volume", "u8"), ("volume_real", "f8"), ("flags", "u4"),
+    ("time", "i8"),
+    ("time_msc", "i8"),
+    ("bid", "f8"),
+    ("ask", "f8"),
+    ("last", "f8"),
+    ("volume", "u8"),
+    ("volume_real", "f8"),
+    ("flags", "u4"),
 ]
 
 
@@ -55,6 +62,8 @@ def _numpy_tick_rows(count: int = 2) -> np.ndarray:
 def _tick_at(value: datetime, *, flags: int = 2) -> TickRecord:
     seconds = int(value.timestamp())
     return dataclasses.replace(_TICK, time=seconds, time_msc=seconds * 1000, flags=flags)
+
+
 _GOLDEN_HEX = (
     "5254425449434b0000000001"
     "01"
@@ -138,8 +147,7 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
 
 def test_independent_observer_waits_for_delayed_end_frame() -> None:
     start = _frame("START")
-    end = _frame("END", count=0, digest=canonical_tick_stream(()).digest,
-                 observations=[])
+    end = _frame("END", count=0, digest=canonical_tick_stream(()).digest, observations=[])
 
     class DelayedJournal:
         def __init__(self) -> None:
@@ -153,8 +161,14 @@ def test_independent_observer_waits_for_delayed_end_frame() -> None:
 
     journal = DelayedJournal()
     observer = IndependentRunObserver(
-        journal, lambda *_args: (), "EURUSD", -1, "a" * 64,
-        "attempt-1", 4, (),
+        journal,
+        lambda *_args: (),
+        "EURUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
     )
     observer.begin(b"")
 
@@ -165,9 +179,7 @@ def test_independent_observer_waits_for_delayed_end_frame() -> None:
 
 def test_independent_observer_decodes_owned_mt5_utf16_journal(tmp_path) -> None:
     start = _frame("START")
-    end = _frame(
-        "END", count=0, digest=canonical_tick_stream(()).digest, observations=[]
-    )
+    end = _frame("END", count=0, digest=canonical_tick_stream(()).digest, observations=[])
     journal = tmp_path / "tester.log"
     journal.write_bytes((start + "\n" + end + "\n").encode("utf-16-le"))
     observer = IndependentRunObserver(
@@ -235,8 +247,15 @@ def test_replacement_journal_selects_only_exact_attempt_frames(tmp_path) -> None
     journal = tmp_path / "tester.log"
     journal.write_text("\n".join((*foreign, *exact)) + "\n", encoding="utf-8")
     observer = IndependentRunObserver(
-        journal, lambda *_args: (), "EURUSD", -1, "a" * 64,
-        "attempt-1", 4, (), journal_mode="replace",
+        journal,
+        lambda *_args: (),
+        "EURUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
+        journal_mode="replace",
     )
     observer.begin()
 
@@ -351,7 +370,8 @@ def test_opaque_mt5_service_flag_is_preserved_across_numpy_paths(flags: int) -> 
     assert expected.payload is not None and expected.payload.hex().endswith(f"{flags:08x}")
     assert (fast.count, fast.digest) == (expected.count, expected.digest)
     assert (accumulator.evidence().count, accumulator.evidence().digest) == (
-        expected.count, expected.digest,
+        expected.count,
+        expected.digest,
     )
 
 
@@ -380,9 +400,14 @@ def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
     rows = np.array(
         [(scoped_tick.time, 0.0, -0.0, 1.0, 2, scoped_tick.time_msc, 0x82, -0.0)],
         dtype=[
-            ("time", "<i8"), ("bid", "<f8"), ("ask", "<f8"),
-            ("last", "<f8"), ("volume", "<u8"), ("time_msc", "<i8"),
-            ("flags", "<u4"), ("volume_real", "<f8"),
+            ("time", "<i8"),
+            ("bid", "<f8"),
+            ("ask", "<f8"),
+            ("last", "<f8"),
+            ("volume", "<u8"),
+            ("time_msc", "<i8"),
+            ("flags", "<u4"),
+            ("volume_real", "<f8"),
         ],
     )
     evidence = copy_ticks_range_evidence(
@@ -408,7 +433,9 @@ def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
     ],
 )
 def test_numpy_tick_paths_report_first_invalid_row_without_value(
-    field: str, value: object, category: str,
+    field: str,
+    value: object,
+    category: str,
 ) -> None:
     rows = _numpy_tick_rows()
     rows[field][1] = value
@@ -459,7 +486,8 @@ def test_numpy_tick_paths_preserve_valid_zero_rows_flags_duplicates_and_digest()
 
     assert (fast.count, fast.digest) == (expected.count, expected.digest)
     assert (accumulator.evidence().count, accumulator.evidence().digest) == (
-        expected.count, expected.digest,
+        expected.count,
+        expected.digest,
     )
 
 
@@ -508,7 +536,45 @@ def test_copy_ticks_range_builds_independent_pinned_stream_once() -> None:
         copy, symbol="EURUSD", start_utc=start, end_utc=end, selection_flags=-1
     )
     assert evidence == canonical_tick_stream((scoped_tick,))
-    assert calls == [("EURUSD", start, end, -1)]
+    assert calls == [("EURUSD", start, end - timedelta(milliseconds=1), -1)]
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPJPY"])
+def test_end_exclusive_bounds_never_request_reserved_instant(symbol: str) -> None:
+    declared_start = datetime(2024, 3, 10, 1, 59, 59, 999000, tzinfo=timezone(timedelta(hours=-5)))
+    declared_end = datetime(2024, 3, 10, 3, 0, 0, tzinfo=timezone(timedelta(hours=-4)))
+    calls: list[tuple[object, ...]] = []
+
+    copy_ticks_range_evidence(
+        lambda *args: calls.append(args) or [],
+        symbol=symbol,
+        start_utc=declared_start,
+        end_utc=declared_end,
+        selection_flags=-1,
+    )
+
+    provider_start, provider_end = calls[0][1:3]
+    assert provider_start == datetime(2024, 3, 10, 6, 59, 59, 999000, tzinfo=UTC)
+    assert provider_end == provider_start
+    assert provider_end < declared_end.astimezone(UTC)
+
+
+@pytest.mark.parametrize(
+    ("start", "end"),
+    [
+        (datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)),
+        (datetime(2024, 1, 2, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)),
+        (
+            datetime(2024, 1, 1, 0, 0, 0, 1, tzinfo=UTC),
+            datetime(2024, 1, 1, 0, 0, 0, 1001, tzinfo=UTC),
+        ),
+    ],
+)
+def test_provider_bounds_reject_empty_invalid_or_submillisecond_windows(
+    start: datetime, end: datetime
+) -> None:
+    with pytest.raises(TickAttestationError, match="bounds"):
+        provider_inclusive_tick_bounds(start, end)
 
 
 @pytest.mark.parametrize("flags", [0, 3, 0xFFFF, True])
@@ -543,9 +609,15 @@ def test_server_window_refuses_ambiguous_iana_time_before_copy() -> None:
 def test_copy_ticks_range_refuses_rows_outside_requested_scope(seconds: int) -> None:
     with pytest.raises(TickAttestationError, match="outside requested range"):
         copy_ticks_range_evidence(
-            lambda *_args: [dataclasses.asdict(dataclasses.replace(
-                _TICK, time=seconds, time_msc=seconds * 1000,
-            ))],
+            lambda *_args: [
+                dataclasses.asdict(
+                    dataclasses.replace(
+                        _TICK,
+                        time=seconds,
+                        time_msc=seconds * 1000,
+                    )
+                )
+            ],
             symbol="EURUSD",
             start_utc=datetime(2025, 1, 1, tzinfo=UTC),
             end_utc=datetime(2025, 1, 2, tzinfo=UTC),
@@ -617,15 +689,18 @@ def test_frames_normalize_noncanonical_json() -> None:
             "actual": {"model": 4},
         }
     )
-    assert verify_attestation_frames(
-        (noncanonical, _frame("END", count=1, digest=evidence.digest)),
-        attempt_id="attempt-1",
-        reservation_sha256="a" * 64,
-        expected_ticks=(_TICK,),
-        expected_actual={"model": 4},
-        requested_model=4,
-        expected_observations=(),
-    ) == evidence
+    assert (
+        verify_attestation_frames(
+            (noncanonical, _frame("END", count=1, digest=evidence.digest)),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
+            expected_observations=(),
+        )
+        == evidence
+    )
 
 
 @pytest.mark.parametrize("symbol", ("EURUSD", "XAUUSD"))
@@ -648,20 +723,30 @@ def test_finite_mql_decimal_frames_share_canonical_admission_and_digest(
     journal = tmp_path / f"{symbol}.log"
     journal.write_text(f"{mql_start}\n{end}\n", encoding="utf-8")
     observer = IndependentRunObserver(
-        journal, lambda *_args: (), symbol, -1, "a" * 64, "attempt-1", 4, (),
+        journal,
+        lambda *_args: (),
+        symbol,
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
         journal_mode="replace",
     )
     observer.begin()
     assert observer.observed_payloads()[0] == parsed.payload
-    assert verify_attestation_frames(
-        (mql_start, end),
-        attempt_id="attempt-1",
-        reservation_sha256="a" * 64,
-        expected_ticks=(_TICK,),
-        expected_actual=actual,
-        requested_model=4,
-        expected_observations=(),
-    ) == evidence
+    assert (
+        verify_attestation_frames(
+            (mql_start, end),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual=actual,
+            requested_model=4,
+            expected_observations=(),
+        )
+        == evidence
+    )
 
 
 @pytest.mark.parametrize("invalid", ("NaN", "Infinity", "-Infinity"))
@@ -676,7 +761,14 @@ def test_nonfinite_transport_frames_fail_closed_across_consumers(invalid: str, t
     journal = tmp_path / "invalid.log"
     journal.write_text(f"{start}\n{end}\n", encoding="utf-8")
     observer = IndependentRunObserver(
-        journal, lambda *_args: (), "EURUSD", -1, "a" * 64, "attempt-1", 4, (),
+        journal,
+        lambda *_args: (),
+        "EURUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
         journal_mode="replace",
     )
     observer.begin()
@@ -684,8 +776,12 @@ def test_nonfinite_transport_frames_fail_closed_across_consumers(invalid: str, t
         observer.observed_payloads()
     with pytest.raises(TickAttestationError):
         verify_attestation_frames(
-            (start, end), attempt_id="attempt-1", reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            (start, end),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
             expected_observations=(),
         )
 
@@ -701,7 +797,14 @@ def test_duplicate_transport_keys_fail_closed_across_consumers(tmp_path) -> None
     journal = tmp_path / "duplicate.log"
     journal.write_text(f"{start}\n{end}\n", encoding="utf-8")
     observer = IndependentRunObserver(
-        journal, lambda *_args: (), "XAUUSD", -1, "a" * 64, "attempt-1", 4, (),
+        journal,
+        lambda *_args: (),
+        "XAUUSD",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
         journal_mode="replace",
     )
     observer.begin()
@@ -709,8 +812,12 @@ def test_duplicate_transport_keys_fail_closed_across_consumers(tmp_path) -> None
         observer.observed_payloads()
     with pytest.raises(TickAttestationError, match="duplicate"):
         verify_attestation_frames(
-            (start, end), attempt_id="attempt-1", reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            (start, end),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
             expected_observations=(),
         )
 
@@ -721,9 +828,13 @@ def test_finite_transport_normalization_does_not_hide_semantic_runtime_input_dri
     end = _frame("END", count=1, digest=evidence.digest)
     with pytest.raises(TickAttestationError, match="runtime facts differ"):
         verify_attestation_frames(
-            (start, end), attempt_id="attempt-1", reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,), expected_actual={"model": 4, "slippage": 5.0},
-            requested_model=4, expected_observations=(),
+            (start, end),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4, "slippage": 5.0},
+            requested_model=4,
+            expected_observations=(),
         )
 
 

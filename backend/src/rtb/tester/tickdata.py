@@ -763,7 +763,7 @@ def _cover_real_tick_window(
             capture,
             symbol=symbol,
             start_utc=cursor,
-            end_utc=chunk_end - timedelta(milliseconds=1),
+            end_utc=chunk_end,
             selection_flags=-1,
         )
         tick_minutes = _observed_tick_minutes(rows, cursor, chunk_end)
