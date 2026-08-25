@@ -6,7 +6,11 @@ import pytest
 from backend.tests.test_orchestrator_bootstrap import _valid_config
 
 from rtb.orchestrator import staged_execution
-from rtb.orchestrator.bootstrap import ConfigLoadError, resolve_pipeline_jobs_root
+from rtb.orchestrator.bootstrap import (
+    ConfigLoadError,
+    load_pipeline_config_file,
+    resolve_pipeline_jobs_root,
+)
 from rtb.orchestrator.models import CandidateArtifacts
 from rtb.orchestrator.staged_execution import (
     StagedExecutionRefusal,
@@ -109,6 +113,24 @@ def test_pipeline_jobs_root_refuses_symlinked_config_identity(tmp_path: Path) ->
 
     with pytest.raises(ConfigLoadError, match="missing or ambiguous"):
         resolve_pipeline_jobs_root(link)
+
+
+@pytest.mark.parametrize("reader", [load_pipeline_config_file, resolve_pipeline_jobs_root])
+def test_pipeline_paths_refuse_symlinked_existing_ancestor_before_resolve(
+    tmp_path: Path, reader,
+) -> None:
+    target = tmp_path / "real" / "config" / "pipeline.json"
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    link = tmp_path / "alias" / "config"
+    link.parent.mkdir()
+    try:
+        link.symlink_to(target.parent, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"platform cannot create a directory symlink: {error}")
+
+    with pytest.raises(ConfigLoadError, match="missing or ambiguous"):
+        reader(link / "pipeline.json")
 
 
 @pytest.mark.parametrize("claimed,outcome", [(True, None), (False, ("PASS", "{}", None))])

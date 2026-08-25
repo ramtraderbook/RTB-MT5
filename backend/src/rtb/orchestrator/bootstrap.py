@@ -383,16 +383,29 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
     )
 
 
+def _reject_symlinked_pipeline_ancestry(path: Path) -> None:
+    """Refuse a pipeline path whose lexical entry or existing parent is linked."""
+    current = path
+    while True:
+        if current.is_symlink():
+            raise ConfigLoadError("pipeline config location is missing or ambiguous")
+        parent = current.parent
+        if parent == current:
+            return
+        current = parent
+
+
 def load_pipeline_config_file(path: str | Path) -> PipelineConfigs:
     """Read and validate the JSON pipeline file used by production drives."""
-    data = json.loads(Path(path).read_text(encoding="utf-8"))
+    supplied = Path(path)
+    _reject_symlinked_pipeline_ancestry(supplied)
+    data = json.loads(supplied.read_text(encoding="utf-8"))
     return load_pipeline_configs(data)
 
 
 def resolve_pipeline_jobs_root(config_path: str | Path) -> Path:
     supplied = Path(config_path)
-    if supplied.is_symlink():
-        raise ConfigLoadError("pipeline config location is missing or ambiguous")
+    _reject_symlinked_pipeline_ancestry(supplied)
     path = supplied.resolve()
     if not path.is_file() or path.parent.name != "config":
         raise ConfigLoadError("pipeline config location is missing or ambiguous")
