@@ -475,6 +475,30 @@ def copy_ticks_range_readonly(symbol, start, end, flags):
     if mt5.terminal_info() is None:
         raise ValueError("independent MetaTrader5 observation session is unavailable")
     return mt5.copy_ticks_range(symbol, start, end, flags)
+
+
+def _tradable_m1_minutes(copy_rates_range, symbol: str, timeframe: int,
+                          start: datetime, end: datetime) -> tuple[datetime, ...]:
+    """Project M1 availability only; no price fields leave this capture boundary."""
+    rows = copy_rates_range(symbol, timeframe, start, end - timedelta(seconds=1))
+    if rows is None:
+        raise CaptureBlocked("owned M1 availability observation is unavailable")
+    minutes: list[datetime] = []
+    try:
+        for row in rows:
+            raw = row["time"]
+            value = raw.item() if hasattr(raw, "item") else raw
+            if type(value) is not int:
+                raise ValueError("time")
+            minute = datetime.fromtimestamp(value, UTC)
+            if minute.second or minute.microsecond or not start <= minute < end:
+                raise ValueError("range")
+            minutes.append(minute)
+    except (KeyError, TypeError, ValueError, OSError) as exc:
+        raise CaptureBlocked("owned M1 availability observation is incomplete") from exc
+    if minutes != sorted(set(minutes)):
+        raise CaptureBlocked("owned M1 availability observation is incomplete")
+    return tuple(minutes)
 def capture_evaluation_manifest(
     terminal: TerminalConfig, *, symbol: str, period: str,
     windows: tuple[tuple[str, str], ...],
@@ -484,7 +508,9 @@ def capture_evaluation_manifest(
     from rtb.tester.process import copy_ticks_range_chunked
     from rtb.tester.professional_profile import symbol_contract_sha256
     from rtb.tester.tickdata import (
+        EvaluationDatasetManifestV3,
         build_evaluation_dataset_manifest,
+        build_real_tick_coverage,
         canonical_evaluation_manifest_json,
     )
 
@@ -534,7 +560,19 @@ def capture_evaluation_manifest(
             ),
             period=period, windows=windows,
         )
-        return canonical_evaluation_manifest_json(manifest)
+        coverage = build_real_tick_coverage(
+            raw_copy_ticks, symbol=symbol,
+            windows=tuple((start, end, _tradable_m1_minutes(
+                mt5.copy_rates_range, symbol, mt5.TIMEFRAME_M1,
+                datetime.fromisoformat(start.replace("Z", "+00:00")),
+                datetime.fromisoformat(end.replace("Z", "+00:00")),
+            )) for start, end in windows),
+        )
+        return canonical_evaluation_manifest_json(EvaluationDatasetManifestV3(
+            3, manifest.terminal_id, manifest.terminal_build, manifest.model,
+            manifest.symbol, manifest.symbol_contract_sha256, manifest.period,
+            manifest.windows, coverage,
+        ))
     finally:
         mt5.shutdown()
 

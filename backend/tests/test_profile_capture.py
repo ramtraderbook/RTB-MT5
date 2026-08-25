@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -24,6 +25,8 @@ from rtb.tester.profile_probe import (
     CaptureBlocked,
     TickCopyRetryPolicy,
     _symbol_suffix,
+    _tradable_m1_minutes,
+    capture_evaluation_manifest,
     capture_profile,
     copy_ticks_range_with_retry,
 )
@@ -31,6 +34,8 @@ from rtb.tester.tickdata import (
     DatasetWindow,
     EvaluationDatasetManifestV2,
     canonical_evaluation_manifest_json,
+    parse_evaluation_dataset_manifest,
+    require_real_tick_coverage,
 )
 
 
@@ -81,6 +86,74 @@ def test_tick_copy_retries_transient_none_then_returns_rows(symbol: str) -> None
 
     assert actual is expected
     assert len(calls) == 2 and sleeps == [0.01]
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPUSD"])
+def test_m1_availability_capture_keeps_only_ordered_minute_identity(symbol: str) -> None:
+    start = datetime(2024, 3, 10, tzinfo=UTC)
+    end = start + timedelta(minutes=3)
+    calls: list[tuple[object, ...]] = []
+
+    def copy_rates(*args):
+        calls.append(args)
+        return [
+            {"time": int(start.timestamp())},
+            {"time": int((start + timedelta(minutes=2)).timestamp())},
+        ]
+
+    assert _tradable_m1_minutes(copy_rates, symbol, 1, start, end) == (
+        start, start + timedelta(minutes=2),
+    )
+    assert calls[0][1:] == (1, start, end - timedelta(seconds=1))
+
+
+def test_m1_availability_capture_refuses_malformed_rows_without_echoing_provider_data() -> None:
+    with pytest.raises(CaptureBlocked, match="availability observation is incomplete") as error:
+        _tradable_m1_minutes(
+            lambda *_args: [{"time": 1.5}], "EURUSD", 1,
+            datetime(2024, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
+        )
+    assert "EURUSD" not in str(error.value)
+
+
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPUSD"])
+def test_evaluation_capture_persists_v3_availability_only_evidence(
+    monkeypatch: pytest.MonkeyPatch, symbol: str
+) -> None:
+    contract = SimpleNamespace(
+        name=symbol, digits=5, point=0.00001, trade_contract_size=100000.0,
+        volume_min=0.01, volume_max=100.0, volume_step=0.01,
+        trade_stops_level=0, trade_freeze_level=0,
+    )
+
+    class MT5:
+        TIMEFRAME_M1 = 1
+        initialize = staticmethod(lambda **_kwargs: True)
+        terminal_info = staticmethod(lambda: SimpleNamespace(build=5370))
+        symbol_info = staticmethod(lambda _symbol: contract)
+        symbol_select = staticmethod(lambda *_args: True)
+        last_error = staticmethod(lambda: (1, "ok"))
+        shutdown = staticmethod(lambda: None)
+
+        @staticmethod
+        def copy_ticks_range(_symbol, observed_start, _end, _flags):
+            second = int(observed_start.timestamp())
+            return [{"time": second, "time_msc": second * 1000, "bid": 1.0, "ask": 1.1,
+                     "last": 1.05, "volume": 1, "volume_real": 1.0, "flags": 2}]
+
+        @staticmethod
+        def copy_rates_range(_symbol, _timeframe, observed_start, _end):
+            return [{"time": int(observed_start.timestamp())}]
+
+    monkeypatch.setattr("rtb.tester.profile_probe.importlib.import_module", lambda _name: MT5)
+    snapshot = capture_evaluation_manifest(
+        _terminal(), symbol=symbol, period="H1",
+        windows=(("2024-01-01T00:00:00Z", "2024-01-01T00:01:00Z"),),
+    )
+
+    coverage = require_real_tick_coverage(parse_evaluation_dataset_manifest(snapshot))
+    assert coverage.windows[0].tradable_minutes == coverage.windows[0].covered_minutes == 1
+    assert '"bid"' not in snapshot and '"ask"' not in snapshot
 
 
 def test_tick_copy_does_not_retry_nontransient_provider_failure() -> None:
