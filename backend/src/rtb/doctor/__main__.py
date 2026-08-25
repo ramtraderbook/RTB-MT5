@@ -36,18 +36,19 @@ def main() -> int:
     if args.capture_professional:
         if not args.capture or not args.terminal_id:
             parser.error("--capture-professional requires --capture and --terminal-id")
+        campaign_payload = json.loads(args.capture_professional.read_text(encoding="utf-8"))
+        request = ProfessionalCampaignRequest(**campaign_payload)
+        declarations = json.loads(args.capture.read_text(encoding="utf-8"))
+        terminal = load_registry(args.registry).get(args.terminal_id)
+        configs = load_pipeline_config_file(args.pipeline)
         conn = db.connect(args.database)
         try:
-            campaign_payload = json.loads(args.capture_professional.read_text(encoding="utf-8"))
-            request = ProfessionalCampaignRequest(**campaign_payload)
-            declarations = json.loads(args.capture.read_text(encoding="utf-8"))
-            terminal = load_registry(args.registry).get(args.terminal_id)
             captured = capture_professional_campaign(
                 conn,
                 terminal,
                 request,
                 declarations,
-                load_pipeline_config_file(args.pipeline),
+                configs,
                 launcher=OwnedProcessLauncher(),
             )
             profile_id = captured.profile_id
@@ -71,6 +72,7 @@ def main() -> int:
     if professional_capture is not None:
         result["campaign_id"] = professional_capture.public_campaign_id
         result["campaign_row_id"] = professional_capture.campaign_id
+        result["real_tick_admission_policy"] = professional_capture.real_tick_admission_policy
     blockers = cast(list[str], result["blockers"])
     print(
         json.dumps(result, sort_keys=True)

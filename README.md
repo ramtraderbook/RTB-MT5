@@ -74,7 +74,9 @@ key repairs historical evidence.
    [operator guide](docs/GUIA_DE_USO.md), then run Doctor with
    `--capture-professional ... --json`. Doctor captures the canonical tester
    execution profile, creates the campaign, binds them, and reports the created
-   `campaign_id`; the profile is write-once and must describe the real terminal,
+   `campaign_id` and immutable `real_tick_admission_policy`. Omission preserves
+   explicit `legacy-unspecified`; new real-tick campaigns declare
+   `real-ticks-only`. The profile is write-once and must describe the real terminal,
    symbol contract, costs, sessions, and exact dataset snapshot.
 2. Open **Campaigns** in React, find that `campaign_id`, review its immutable
    limits, robustness axes, historical OOS window, and profile, then select

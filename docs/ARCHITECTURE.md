@@ -245,7 +245,8 @@ There are exactly six backend `__main__.py` composition roots: `rtb.api`,
 professional capture service derives the campaign evaluation windows, streams real
 `CopyTicksRange` observations through the owned MT5 lease, builds the canonical v2
 manifest, persists the immutable profile, and atomically creates the campaign,
-robustness/true-WFO configuration, and profile binding. Doctor, repository selection,
+its immutable real-tick admission policy, robustness/true-WFO configuration, and
+profile binding. Doctor, repository selection,
 campaign creation, and the driver reuse one professional acceptance verifier; manual
 dataset declarations remain non-professional. The dev launcher and React/Vite remain
 process launchers outside that root count.

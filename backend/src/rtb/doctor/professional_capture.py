@@ -43,6 +43,14 @@ class ProfessionalCampaignRequest:
     oos_end_utc: str
     symbol: str
     period: str
+    real_tick_admission_policy: str = "legacy-unspecified"
+
+    def __post_init__(self) -> None:
+        if self.real_tick_admission_policy not in {
+            "legacy-unspecified",
+            "real-ticks-only",
+        }:
+            raise ValueError("real_tick_admission_policy is invalid")
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +58,7 @@ class ProfessionalCaptureResult:
     profile_id: int
     campaign_id: int
     public_campaign_id: str
+    real_tick_admission_policy: str = "legacy-unspecified"
 
 
 def capture_professional_campaign(
@@ -79,9 +88,7 @@ def capture_professional_campaign(
     if profile_declarations.get("symbol") != request.symbol:
         raise ValueError("profile symbol differs from campaign symbol")
 
-    require_profile_capture_available(
-        conn, terminal, launcher=launcher, timeout=timeout
-    )
+    require_profile_capture_available(conn, terminal, launcher=launcher, timeout=timeout)
 
     transient = Campaign(
         0,
@@ -139,6 +146,7 @@ def capture_professional_campaign(
         monte_carlo_json=canonical_monte_carlo_json(configs.monte_carlo),
         optimization_json=canonical_config_json(configs.optimization),
         true_walk_forward_json=configs.true_walk_forward.canonical_json(),
+        real_tick_admission_policy=request.real_tick_admission_policy,
     )
     spec = {**dict(request.spec), "symbol": request.symbol, "timeframe": request.period}
     campaign = CampaignRepository(conn).create(
@@ -158,7 +166,12 @@ def capture_professional_campaign(
         execution_profile_period=request.period,
         execution_profile_windows=windows,
     )
-    return ProfessionalCaptureResult(profile_id, campaign.id, campaign.campaign_id)
+    return ProfessionalCaptureResult(
+        profile_id,
+        campaign.id,
+        campaign.campaign_id,
+        request.real_tick_admission_policy,
+    )
 
 
 __all__ = [
