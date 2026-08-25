@@ -24,6 +24,7 @@ from rtb.storage.campaigns import (
 from rtb.storage.evidence import load_professional_evidence_authority
 from rtb.tester.professional_profile import require_professional_profile
 from rtb.tester.profile_probe import (
+    capture_budget_microseconds,
     capture_evaluation_manifest,
     capture_profile,
     require_profile_capture_available,
@@ -44,8 +45,10 @@ class ProfessionalCampaignRequest:
     symbol: str
     period: str
     real_tick_admission_policy: str = "legacy-unspecified"
+    capture_wall_clock_seconds: float = 600.0
 
     def __post_init__(self) -> None:
+        capture_budget_microseconds(self.capture_wall_clock_seconds)
         if self.real_tick_admission_policy not in {
             "legacy-unspecified",
             "real-ticks-only",
@@ -69,7 +72,6 @@ def capture_professional_campaign(
     configs: PipelineConfigs,
     *,
     launcher: OwnedProcessLauncher,
-    timeout: float = 600.0,
 ) -> ProfessionalCaptureResult:
     """Capture real scoped ticks, persist a READY profile, then bind a campaign."""
     if configs.true_walk_forward is None:
@@ -88,6 +90,7 @@ def capture_professional_campaign(
     if profile_declarations.get("symbol") != request.symbol:
         raise ValueError("profile symbol differs from campaign symbol")
 
+    timeout = request.capture_wall_clock_seconds
     require_profile_capture_available(conn, terminal, launcher=launcher, timeout=timeout)
 
     transient = Campaign(

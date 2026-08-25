@@ -490,7 +490,7 @@ def test_migration_051_preserves_populated_schema50_operator_evidence(tmp_path: 
             "'2099-01-01T00:00:00Z')"
         )
         conn.commit()
-        assert apply_migrations(conn) == 52
+        assert apply_migrations(conn) == 53
         assert conn.execute(
             "SELECT state,stdout,stderr,error FROM operator_jobs WHERE id='failed'"
         ).fetchone() == ("failed", "stdout", "stderr", "error")

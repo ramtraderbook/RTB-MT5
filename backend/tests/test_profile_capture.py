@@ -26,9 +26,11 @@ from rtb.tester.profile_probe import (
     TickCopyRetryPolicy,
     _symbol_suffix,
     _tradable_m1_minutes,
+    capture_budget_microseconds,
     capture_evaluation_manifest,
     capture_profile,
     copy_ticks_range_with_retry,
+    profile_capture_status,
 )
 from rtb.tester.tickdata import (
     DatasetWindow,
@@ -461,10 +463,29 @@ def test_spawn_failure_is_recorded() -> None:
         _capture(conn, Launcher(error=OSError("no spawn")))
     assert conn.execute("SELECT state FROM terminal_profile_operations").fetchone() == ("failed",)
 def test_timeout_terminates_only_owned_tree() -> None:
+    conn = db.connect(":memory:")
     owned = Owned(timeout=True)
     with pytest.raises(CaptureBlocked, match="timed out"):
-        _capture(db.connect(":memory:"), Launcher(owned))
+        _capture(conn, Launcher(owned), timeout=0.001)
     assert owned.terminated and owned.closed
+    operation_id = conn.execute("SELECT id FROM terminal_profile_operations").fetchone()[0]
+    status = profile_capture_status(conn, operation_id)
+    assert status["budget_seconds"] == 0.001
+    assert status["deadline_at_utc"] > status["started_at_utc"]
+    assert status["progress_records"] == 0
+    assert status["state"] == "blocked" and "budget_seconds=0.001" in status["error"]
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("value", [True, 0, -1, float("nan"), float("inf"), 604801, 0.0000001])
+def test_capture_budget_refuses_invalid_or_unrepresentable_seconds(value: object) -> None:
+    with pytest.raises(ValueError, match="capture wall-clock seconds"):
+        capture_budget_microseconds(value)
+
+
+def test_capture_budget_preserves_exact_microseconds_and_maximum() -> None:
+    assert capture_budget_microseconds(0.000001) == 1
+    assert capture_budget_microseconds("604800") == 604_800_000_000
 def test_probe_terminates_the_directly_owned_terminal_after_observation() -> None:
     owned = Owned()
     _capture(db.connect(":memory:"), Launcher(owned))

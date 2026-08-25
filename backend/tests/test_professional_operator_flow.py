@@ -264,7 +264,7 @@ def test_v32_preserves_conflicted_v31_jobs_and_blocks_new_overlap(tmp_path: Path
     conn.commit()
     apply_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 52
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 53
     assert conn.execute(
         "SELECT id,state,owner_kind,owner_name FROM operator_jobs ORDER BY id"
     ).fetchall() == [
