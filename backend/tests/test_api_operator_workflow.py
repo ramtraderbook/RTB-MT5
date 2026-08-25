@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event
 from unittest.mock import Mock
@@ -345,12 +346,71 @@ def test_drive_requires_oos_confirmation_and_deduplicates_active_terminal(
     assert first.status_code == 202
     assert duplicate.status_code == 202
     assert duplicate.json()["job_id"] == first.json()["job_id"]
+    assert first.json()["deadline_at_utc"] is not None
+    assert duplicate.json()["deadline_at_utc"] == first.json()["deadline_at_utc"]
     assert launch.call_count == 1
     conn = db.connect(database)
     try:
+        campaign = CampaignRepository(conn).get("20260813-flow-one")
+        expected = datetime.fromisoformat(
+            campaign.created_at_utc.replace("Z", "+00:00")
+        ) + timedelta(seconds=_LIMITS["max_campaign_runtime_seconds"])
+        actual = datetime.fromisoformat(
+            first.json()["deadline_at_utc"].replace("Z", "+00:00")
+        )
+        assert actual == expected.astimezone(UTC)
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_drive_refuses_exhausted_campaign_budget_without_launch(
+    tmp_path: Path, monkeypatch
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    conn = db.connect(database)
+    try:
+        conn.execute(
+            "UPDATE campaigns SET created_at_utc='2000-01-01T00:00:00Z' "
+            "WHERE campaign_id='20260813-flow-one'"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "campaign runtime deadline has elapsed"
+    launch.assert_not_called()
+
+
+def test_drive_rejects_client_selected_timeout(tmp_path: Path, monkeypatch) -> None:
+    client, _database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+            "wall_clock_seconds": 1,
+        },
+    )
+
+    assert response.status_code == 422
+    launch.assert_not_called()
 
 
 def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
@@ -669,6 +729,7 @@ def test_job_api_rejects_unknown_persisted_state_fail_closed(tmp_path: Path) -> 
             campaign_public_id="20260813-flow-one",
             terminal_id="research_01",
             arguments=("python",),
+            deadline_at_utc="2099-01-01T00:00:00Z",
         )
         conn.execute("PRAGMA ignore_check_constraints = ON")
         conn.execute("UPDATE operator_jobs SET state='unknown-from-future' WHERE id=?", (job.id,))
@@ -738,6 +799,10 @@ def test_drive_idempotency_survives_completion_and_refuses_subject_change(
             complexity_score=1.0,
             created_at_utc="2026-08-14T00:00:00Z",
         )
+        conn.execute(
+            "UPDATE campaigns SET created_at_utc='2000-01-01T00:00:00Z' "
+            "WHERE campaign_id='20260813-flow-one'"
+        )
         conn.commit()
     finally:
         conn.close()
@@ -750,6 +815,7 @@ def test_drive_idempotency_survives_completion_and_refuses_subject_change(
 
     assert retry.status_code == 202
     assert retry.json()["job_id"] == first.json()["job_id"]
+    assert retry.json()["deadline_at_utc"] == first.json()["deadline_at_utc"]
     assert retry.json()["action"] == "drive"
     assert retry.json()["idempotency_key"] == "durable-drive-intent"
     assert conflict.status_code == 409

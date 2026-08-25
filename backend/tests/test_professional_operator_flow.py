@@ -109,6 +109,10 @@ def _export_arguments(tmp_path: Path) -> tuple[str, ...]:
     )
 
 
+def _future_deadline() -> str:
+    return "2099-01-01T00:00:00Z"
+
+
 class FakeAdapter:
     def __init__(self, *, exit_code: int = 0, assign_error: Exception | None = None) -> None:
         self.events: list[str] = []
@@ -260,7 +264,7 @@ def test_v32_preserves_conflicted_v31_jobs_and_blocks_new_overlap(tmp_path: Path
     conn.commit()
     apply_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 48
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == 49
     assert conn.execute(
         "SELECT id,state,owner_kind,owner_name FROM operator_jobs ORDER BY id"
     ).fetchall() == [
@@ -274,6 +278,7 @@ def test_v32_preserves_conflicted_v31_jobs_and_blocks_new_overlap(tmp_path: Path
             campaign_public_id="camp-a",
             terminal_id="term-c",
             arguments=_drive_arguments(tmp_path),
+            deadline_at_utc=_future_deadline(),
         )
     conn.close()
 
@@ -313,6 +318,7 @@ def test_v32_trigger_refuses_concurrent_insert_and_scope_reactivation(tmp_path: 
         campaign_public_id="camp-a",
         terminal_id="term-a",
         arguments=_drive_arguments(tmp_path),
+        deadline_at_utc=_future_deadline(),
     )
     competing = db.connect(path)
     with pytest.raises(sqlite3.IntegrityError, match="scope conflict"):
@@ -322,13 +328,14 @@ def test_v32_trigger_refuses_concurrent_insert_and_scope_reactivation(tmp_path: 
             campaign_public_id="camp-a",
             terminal_id="term-b",
             arguments=_drive_arguments(tmp_path),
+            deadline_at_utc=_future_deadline(),
         )
     competing.rollback()
     competing.execute(
         "INSERT INTO operator_jobs (id,kind,state,candidate_public_id,campaign_public_id,"
-        "terminal_id,arguments_json,created_at_utc,owner_kind,owner_name) "
+        "terminal_id,arguments_json,created_at_utc,owner_kind,owner_name,deadline_at_utc) "
         "VALUES ('terminal','drive','failed','cand-c','camp-a','term-c','[]','now',"
-        "'windows-job','Local\\terminal')"
+        "'windows-job','Local\\terminal','2099-01-01T00:00:00Z')"
     )
     competing.commit()
     with pytest.raises(sqlite3.IntegrityError, match="scope conflict"):
@@ -358,6 +365,17 @@ class ImmediateThread:
 
     def start(self):
         self.target()
+
+
+class ImmediateWithoutDeadlineWatch:
+    def __init__(self, *, target, name, **_kwargs) -> None:
+        self.target = target
+        self.name = name
+        self.ident = None
+
+    def start(self) -> None:
+        if not self.name.startswith("operator-job-deadline-"):
+            self.target()
 
 
 class FakeOwned:
@@ -419,6 +437,7 @@ def test_supervisor_persists_handle_outcome(
         campaign_public_id="camp-a",
         terminal_id="term-a",
         arguments=arguments,
+        deadline_at_utc=_future_deadline() if arguments[2] == "rtb.orchestrator" else None,
     )
     owned = FakeOwned(exit_code)
     captured_environment: dict[str, str] = {}
@@ -432,7 +451,10 @@ def test_supervisor_persists_handle_outcome(
         "rtb.operator_jobs.supervisor.OwnedProcessLauncher",
         Launcher,
     )
-    monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.threading.Thread",
+        ImmediateWithoutDeadlineWatch if arguments[2] == "rtb.orchestrator" else ImmediateThread,
+    )
 
     launch_job(path, job.id, arguments)
 
@@ -463,6 +485,7 @@ def test_legacy_drive_without_authority_launches_with_sanitized_environment(
         campaign_public_id="legacy-campaign",
         terminal_id="term-a",
         arguments=arguments,
+        deadline_at_utc=_future_deadline(),
     )
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
     monkeypatch.setenv("RTB_OPERATOR_ENV_SENTINEL", "preserved")
@@ -475,7 +498,9 @@ def test_legacy_drive_without_authority_launches_with_sanitized_environment(
             return owned
 
     monkeypatch.setattr("rtb.operator_jobs.supervisor.OwnedProcessLauncher", Launcher)
-    monkeypatch.setattr("rtb.operator_jobs.supervisor.threading.Thread", ImmediateThread)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.threading.Thread", ImmediateWithoutDeadlineWatch
+    )
 
     launch_job(path, job.id, arguments)
 
@@ -657,6 +682,7 @@ def test_restart_owner_absence_marks_lost_without_pid_discovery(
         campaign_public_id="camp",
         terminal_id="term",
         arguments=_drive_arguments(tmp_path),
+        deadline_at_utc=_future_deadline(),
     )
     conn.close()
     launcher = type("Launcher", (), {"owner_exists": lambda _self, _name: False})
@@ -681,6 +707,7 @@ def test_shutdown_terminates_registered_owner_and_marks_only_its_job_lost(
         campaign_public_id="camp",
         terminal_id="term",
         arguments=_drive_arguments(tmp_path),
+        deadline_at_utc=_future_deadline(),
     )
     owned = FakeOwned(0)
     owned.resumed = True

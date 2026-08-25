@@ -616,7 +616,8 @@ def test_capture_and_drive_share_terminal_lease_and_stale_capture_recovers() -> 
     conn = db.connect(":memory:")
     repo = OperatorJobRepository(conn)
     repo.create(kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
-                terminal_id="research_01", arguments=("python",))
+                terminal_id="research_01", arguments=("python",),
+                deadline_at_utc="2099-01-01T00:00:00Z")
     with pytest.raises(CaptureBlocked, match="already active"):
         _capture(conn, Launcher())
     conn.execute("UPDATE operator_jobs SET state='lost'")
@@ -624,7 +625,8 @@ def test_capture_and_drive_share_terminal_lease_and_stale_capture_recovers() -> 
                  ("live", "research_01", "active", "present", "now", None, None))
     with pytest.raises(sqlite3.IntegrityError, match="active profile capture"):
         repo.create(kind="drive", candidate_public_id="other", campaign_public_id="other",
-                    terminal_id="research_01", arguments=("python",))
+                    terminal_id="research_01", arguments=("python",),
+                    deadline_at_utc="2099-01-01T00:00:00Z")
     conn.execute("UPDATE terminal_profile_operations SET state='failed' WHERE id='live'")
     conn.execute("INSERT INTO terminal_profile_operations VALUES (?,?,?,?,?,?,?)",
                  ("stale", "research_01", "active", "absent", "2000-01-01T00:00:00Z",

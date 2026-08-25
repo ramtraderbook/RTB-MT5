@@ -63,13 +63,14 @@ def test_supervised_worker_requires_exact_persisted_process_identity(monkeypatch
         staged_execution._require_supervised_binding(object(), args)
 
 
-def test_deadline_watch_heartbeats_then_terminates_only_owned_tree(tmp_path) -> None:
+@pytest.mark.parametrize("kind", ["drive", "staged_execution"])
+def test_deadline_watch_heartbeats_then_terminates_only_owned_tree(tmp_path, kind: str) -> None:
     path = tmp_path / "jobs.db"
     conn = sqlite3.connect(path)
     schema.apply_migrations(conn)
     repository = OperatorJobRepository(conn)
     future = repository.create(
-        kind="staged_execution", candidate_public_id="candidate",
+        kind=kind, candidate_public_id="candidate",
         campaign_public_id="campaign", terminal_id="research_01", arguments=("worker",),
         deadline_at_utc="2099-01-01T00:00:00Z",
     )
@@ -181,12 +182,13 @@ def test_launch_persists_binding_before_resume_and_deadline_finishes_failed(
     assert finished.error == "durable operator-job wall-clock deadline expired"
 
 
+@pytest.mark.parametrize("kind", ["drive", "staged_execution"])
 @pytest.mark.parametrize(("mode", "expected_state"), [
     ("absent", "lost"), ("nonexpired", "running"), ("vanished", "lost"),
     ("expired", "failed"), ("foreign", "running"),
 ])
 def test_restart_reconciliation_authenticates_expired_owned_tree_only(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mode: str, expected_state: str,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str, expected_state: str,
 ) -> None:
     path = tmp_path / f"restart-{mode}.db"
     conn = sqlite3.connect(path)
@@ -194,7 +196,7 @@ def test_restart_reconciliation_authenticates_expired_owned_tree_only(
     arguments = (sys.executable, "-m", "worker", "--symbol", "USDJPY")
     repository = OperatorJobRepository(conn)
     job = repository.create(
-        kind="staged_execution", candidate_public_id="candidate",
+        kind=kind, candidate_public_id="candidate",
         campaign_public_id="campaign", terminal_id="research_01",
         arguments=arguments, deadline_at_utc="2099-01-01T00:00:00Z",
     )

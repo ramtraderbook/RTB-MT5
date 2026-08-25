@@ -101,7 +101,7 @@ class TestMigration026Additivity:
         # agree with whatever the tuple says, which is the one thing it
         # must not do: adding a migration has to be a decision someone
         # takes, not a number that follows along.
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 49))
+        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 50))
         # THE TAIL TRIPWIRE, handed over from
         # `test_storage_schema_migration_025.py`. The next migration takes
         # it from here.
