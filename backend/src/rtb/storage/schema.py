@@ -3733,6 +3733,12 @@ WHEN NEW.state='active' AND EXISTS(SELECT 1 FROM operator_jobs WHERE
 BEGIN SELECT RAISE(ABORT,'terminal has an active execution'); END;
 """
 
+_MIGRATION_049_DURABLE_DRIVE_DEADLINES = """
+CREATE TRIGGER operator_jobs_drive_deadline_required_insert BEFORE INSERT ON operator_jobs
+WHEN NEW.kind='drive' AND NEW.deadline_at_utc IS NULL
+BEGIN SELECT RAISE(ABORT,'drive execution requires a durable deadline'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3782,6 +3788,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (46, _MIGRATION_046_OOS_DISPATCH_OWNERS),
     (47, _MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS),
     (48, _MIGRATION_048_DURABLE_STAGED_EXECUTION_JOBS),
+    (49, _MIGRATION_049_DURABLE_DRIVE_DEADLINES),
 )
 
 

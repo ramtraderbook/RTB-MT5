@@ -52,9 +52,32 @@ def _seed_candidate_and_backtest(conn: sqlite3.Connection) -> None:
 
 
 def test_migration_027_hash_and_tail_are_pinned() -> None:
-    assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 49))
-    assert schema.latest_version() == 48
+    assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 50))
+    assert schema.latest_version() == 49
     assert hashlib.sha256(dict(schema.MIGRATIONS)[27].encode()).hexdigest() == _GOLDEN_SHA256
+
+
+def test_v49_requires_deadline_for_new_drives_but_preserves_legacy_rows() -> None:
+    conn = sqlite3.connect(":memory:")
+    schema.apply_migrations(conn, target_version=48)
+    conn.execute(
+        "INSERT INTO operator_jobs (id,kind,state,candidate_public_id,campaign_public_id,"
+        "terminal_id,arguments_json,created_at_utc,owner_kind,owner_name) VALUES "
+        "('legacy','drive','failed','cand','camp','term','[]','now','windows-job','owner')"
+    )
+    conn.commit()
+
+    schema.apply_migrations(conn)
+
+    assert conn.execute(
+        "SELECT deadline_at_utc FROM operator_jobs WHERE id='legacy'"
+    ).fetchone() == (None,)
+    with pytest.raises(sqlite3.IntegrityError, match="drive execution requires a durable deadline"):
+        conn.execute(
+            "INSERT INTO operator_jobs (id,kind,state,candidate_public_id,campaign_public_id,"
+            "terminal_id,arguments_json,created_at_utc,owner_kind,owner_name) VALUES "
+            "('new','drive','failed','cand','camp','term','[]','now','windows-job','owner')"
+        )
 
 
 def test_v26_upgrade_preserves_existing_contextless_stage() -> None:

@@ -121,9 +121,9 @@ class OperatorJobRepository:
     ) -> OperatorJob:
         job_id = uuid4().hex
         created_at = _now()
-        if kind == "staged_execution":
+        if kind in {"drive", "staged_execution"}:
             if deadline_at_utc is None or _utc(deadline_at_utc) <= _utc(created_at):
-                raise ValueError("staged execution requires a future durable deadline")
+                raise ValueError(f"{kind} requires a future durable deadline")
         elif deadline_at_utc is not None:
             _utc(deadline_at_utc)
         if owner_name is None:

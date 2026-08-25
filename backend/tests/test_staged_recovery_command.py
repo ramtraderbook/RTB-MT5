@@ -43,6 +43,7 @@ def _failed_job(conn, database: Path, *, result_path=None):
     job = repository.create(
         kind="drive", candidate_public_id="cand-1", campaign_public_id="c-1",
         terminal_id="research_01", arguments=arguments, action="drive",
+        deadline_at_utc="2099-01-01T00:00:00Z",
     )
     repository.mark_running(
         job.id, pid=424242, process_started_at_utc="2026-08-24T00:00:00Z",
@@ -241,6 +242,7 @@ def test_active_drive_and_target_oos_refuse_before_recovery(tmp_path: Path) -> N
     active = OperatorJobRepository(conn).create(
         kind="drive", candidate_public_id="other", campaign_public_id="other",
         terminal_id="research_01", arguments=("python",), action="drive",
+        deadline_at_utc="2099-01-01T00:00:00Z",
     )
     with pytest.raises(StagedRecoveryRefusal, match="active drive"):
         _recover(conn, database, dispatch.dispatch_id, failed.id)

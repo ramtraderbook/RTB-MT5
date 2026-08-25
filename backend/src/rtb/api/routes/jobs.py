@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 import sys
 from argparse import Namespace
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -19,6 +21,7 @@ from rtb.pipeline_config import load_profile, profile_matches
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
 from rtb.storage.campaigns import (
+    Campaign,
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     CandidateRepository,
@@ -61,6 +64,25 @@ def _intent_sha256(action: str, arguments: tuple[str, ...]) -> str:
         separators=(",", ":"),
     )
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _campaign_drive_deadline(campaign: Campaign) -> str:
+    try:
+        created_at_utc = campaign.created_at_utc
+        if not created_at_utc.endswith("Z"):
+            raise ValueError("campaign creation time is not UTC")
+        created_at = datetime.fromisoformat(created_at_utc[:-1] + "+00:00")
+        seconds = float(campaign.limits["max_campaign_runtime_seconds"])
+        if created_at.tzinfo != UTC or not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("campaign runtime limit is invalid")
+        deadline = created_at + timedelta(seconds=seconds)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise HTTPException(
+            status_code=500, detail="campaign runtime deadline is invalid"
+        ) from error
+    if deadline <= datetime.now(UTC):
+        raise HTTPException(status_code=422, detail="campaign runtime deadline has elapsed")
+    return deadline.isoformat().replace("+00:00", "Z")
 
 
 def _job(job: OperatorJob) -> dict[str, object]:
@@ -262,6 +284,7 @@ def drive_candidate(
                 "wait for it to finish before starting a different drive"
             ),
         ) from None
+    deadline_at_utc = _campaign_drive_deadline(campaign)
     try:
         job = repository.create(
             kind="drive",
@@ -272,6 +295,7 @@ def drive_candidate(
             action="drive",
             intent_sha256=intent_sha256,
             idempotency_key=request.idempotency_key,
+            deadline_at_utc=deadline_at_utc,
         )
     except sqlite3.IntegrityError:
         conn.rollback()

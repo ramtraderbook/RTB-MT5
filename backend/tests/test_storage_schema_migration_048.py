@@ -23,7 +23,7 @@ def test_migration_048_preserves_jobs_and_adds_truthful_kind_and_clock_columns()
     schema.apply_migrations(conn, target_version=47)
     _legacy_job(conn)
 
-    assert schema.apply_migrations(conn) == 48
+    assert schema.apply_migrations(conn, target_version=48) == 48
     assert conn.execute(
         "SELECT id,kind,state,deadline_at_utc,heartbeat_at_utc FROM operator_jobs"
     ).fetchone() == ("legacy", "export", "succeeded", None, None)
@@ -83,4 +83,5 @@ def test_staged_execution_and_drive_share_terminal_campaign_candidate_exclusivit
         repository.create(
             kind="drive", candidate_public_id="other", campaign_public_id="other-campaign",
             terminal_id="research_01", arguments=("drive",),
+            deadline_at_utc="2099-01-01T00:00:00Z",
         )
