@@ -250,14 +250,28 @@ class OptimizationConfig:
     # orchestration (design decision "Determinism").
 
     def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "promotion_quantum",
+            _canonical_policy_decimal(
+                self.promotion_quantum, "promotion_quantum", positive=True
+            ),
+        )
+        object.__setattr__(
+            self,
+            "promotion_plateau_radius",
+            _canonical_policy_decimal(
+                self.promotion_plateau_radius, "promotion_plateau_radius", positive=True
+            ),
+        )
+        object.__setattr__(
+            self,
+            "promotion_plateau_epsilon",
+            _canonical_policy_decimal(
+                self.promotion_plateau_epsilon, "promotion_plateau_epsilon", positive=False
+            ),
+        )
         _validate_config(self)
-        _policy_decimal(self.promotion_quantum, "promotion_quantum", positive=True)
-        _policy_decimal(
-            self.promotion_plateau_radius, "promotion_plateau_radius", positive=True
-        )
-        _policy_decimal(
-            self.promotion_plateau_epsilon, "promotion_plateau_epsilon", positive=False
-        )
         if (
             isinstance(self.promotion_shortlist_k, bool)
             or not isinstance(self.promotion_shortlist_k, int)
@@ -285,6 +299,48 @@ def _policy_decimal(raw: str, label: str, *, positive: bool | None) -> Decimal:
         qualifier = "positive" if positive else "non-negative"
         raise ValueError(f"{label} must be a finite {qualifier} decimal")
     return value
+
+
+def _canonical_policy_decimal(raw: object, label: str, *, positive: bool | None) -> str:
+    """Return the one canonical string form accepted for persisted policy decimals.
+
+    API request fields are strings, while JSON pipeline profiles historically
+    admitted integer literals. Normalize those two representations at the
+    model boundary so every later canonical JSON, hash, and immutable pin
+    observes the same bytes. Floats and booleans are deliberately not a
+    compatibility surface: their JSON representation is ambiguous or
+    non-semantic for this policy declaration.
+    """
+    if isinstance(raw, bool) or not isinstance(raw, (str, int)):
+        raise ValueError(f"{label} must be a decimal string or integer")
+    if isinstance(raw, str) and raw != raw.strip():
+        raise ValueError(f"{label} must be a decimal string or integer")
+    value = _policy_decimal(str(raw), label, positive=positive)
+    return _canonical_decimal_text(value)
+
+
+def _canonical_decimal_text(value: Decimal) -> str:
+    """Render finite ``Decimal`` text without applying the active context.
+
+    ``Decimal.normalize()`` uses the current decimal context and can round
+    a valid policy declaration before it becomes immutable identity data.
+    ``as_tuple()`` exposes the exact coefficient and exponent instead, so
+    this only removes representation-only trailing fractional zeroes.
+    """
+    sign, digits, exponent = value.as_tuple()
+    if not any(digits):
+        return "0"
+    coefficient = "".join(str(digit) for digit in digits)
+    prefix = "-" if sign else ""
+    if exponent >= 0:
+        return prefix + coefficient + ("0" * exponent)
+    point = len(coefficient) + exponent
+    if point > 0:
+        whole, fraction = coefficient[:point], coefficient[point:]
+    else:
+        whole, fraction = "0", ("0" * -point) + coefficient
+    fraction = fraction.rstrip("0")
+    return prefix + whole if not fraction else f"{prefix}{whole}.{fraction}"
 
 
 @dataclass(frozen=True, slots=True)

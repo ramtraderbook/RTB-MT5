@@ -41,7 +41,7 @@ from rtb.campaign.robustness_config_store import (
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.pipeline_config import load_profile
+from rtb.pipeline_config import load_profile, profile_matches
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
@@ -929,6 +929,51 @@ class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
         assert record.sensitivity_json == expected_sensitivity
         assert record.monte_carlo_json == expected_monte_carlo
         assert record.optimization_json == expected_optimization
+
+    def test_api_string_pin_matches_a_profile_json_integer_radius(
+        self, client: TestClient, db_path: Path, tmp_path: Path
+    ) -> None:
+        """An existing API pin with ``"1"`` remains an immutable match
+        for the semantically identical profile JSON integer ``1``.  The
+        test reads the persisted declaration; it never edits it."""
+        assert client.post("/campaigns", json=_body()).status_code == 201
+        profile_path = tmp_path / "profile.json"
+        profile_path.write_text(
+            json.dumps(
+                {
+                    **_ROBUSTNESS_CONFIG,
+                    "optimization": {
+                        **_ROBUSTNESS_CONFIG["optimization"],
+                        "promotion_plateau_radius": 1,
+                    },
+                    "smoke": {"window_days": 1},
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        with db.connect(db_path) as conn:
+            campaign = CampaignRepository(conn).get(_CAMPAIGN_ID)
+            record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        assert record is not None
+        assert json.loads(record.optimization_json)["promotion_plateau_radius"] == "1"
+        integer_radius_profile = load_profile(profile_path)
+        assert profile_matches(integer_radius_profile, record)
+
+        profile_path.write_text(
+            json.dumps(
+                {
+                    **_ROBUSTNESS_CONFIG,
+                    "optimization": {
+                        **_ROBUSTNESS_CONFIG["optimization"],
+                        "promotion_plateau_radius": "2",
+                    },
+                    "smoke": {"window_days": 1},
+                }
+            ),
+            encoding="utf-8",
+        )
+        assert not profile_matches(load_profile(profile_path), record)
 
     def test_an_integer_valued_float_field_is_not_coerced_to_float(self) -> None:
         """The narrow, directly-observable form of the property above --

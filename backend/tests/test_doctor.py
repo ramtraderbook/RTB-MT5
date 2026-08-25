@@ -80,9 +80,19 @@ def test_doctor_accepts_campaign_bound_profile_with_exact_driver_scope(
     client: TestClient, db_path: Path
 ) -> None:
     _create_bound_campaign(client)
+    configs = load_pipeline_configs(
+        {
+            **_ROBUSTNESS_CONFIG,
+            "optimization": {
+                **_ROBUSTNESS_CONFIG["optimization"],
+                "promotion_plateau_radius": 1,
+            },
+            "smoke": {"window_days": 5},
+        }
+    )
     with db.connect(db_path) as conn:
         assert _has_driver_ready_campaign(
-            conn, terminal_ids={"research_01"}, configs=_professional_configs()
+            conn, terminal_ids={"research_01"}, configs=configs
         )
 
 
