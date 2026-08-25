@@ -11,7 +11,7 @@ import struct
 import time
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
@@ -401,9 +401,7 @@ class IndependentRunObserver:
             raise TickAttestationError("same-spawn journal mode is invalid")
         path = self.journal_path
         self.before = (
-            baseline
-            if baseline is not None
-            else (path.read_bytes() if path.exists() else b"")
+            baseline if baseline is not None else (path.read_bytes() if path.exists() else b"")
         )
 
     def append_bytes(self) -> bytes:
@@ -434,8 +432,7 @@ class IndependentRunObserver:
             time.sleep(0.05)
         if len(frames) != 2:
             raise TickAttestationError(
-                "same-spawn journal requires one START and END "
-                f"(observed {len(frames)} frame(s))"
+                f"same-spawn journal requires one START and END (observed {len(frames)} frame(s))"
             )
         start, end = map(_canonical_payload, frames)
         common = (self.attempt_id, self.reservation_sha256)
@@ -545,9 +542,8 @@ class IndependentRunObserver:
                 period = expected_inputs.period
             except (TypeError, ValueError, json.JSONDecodeError) as exc:
                 raise TickAttestationError("expected run authority is malformed") from exc
-            if (
-                actual.get("inputs") != parameters
-                or actual.get("period") != _MT5_PERIOD_CODES.get(period)
+            if actual.get("inputs") != parameters or actual.get("period") != _MT5_PERIOD_CODES.get(
+                period
             ):
                 raise TickAttestationError("observed parameters or period differ from authority")
         expected = self.expected_configuration
@@ -697,21 +693,20 @@ def copy_ticks_range_evidence(
     end_utc: datetime,
     selection_flags: int,
 ) -> TickStreamEvidence:
-    """Build independent evidence from one pinned CopyTicksRange result."""
-    if start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc >= end_utc:
-        raise TickAttestationError("CopyTicksRange bounds must be ordered aware instants")
+    """Build evidence for one end-exclusive window using inclusive CopyTicksRange."""
+    provider_start, provider_end = provider_inclusive_tick_bounds(start_utc, end_utc)
     if type(selection_flags) is not int or selection_flags not in {-1, 1, 2}:
         raise TickAttestationError("selection_flags is not an official COPY_TICKS value")
     flags = selection_flags
-    rows = copy_ticks_range(symbol, start_utc, end_utc, flags)  # type: ignore[operator]
+    rows = copy_ticks_range(symbol, provider_start, provider_end, flags)  # type: ignore[operator]
     if isinstance(rows, TickStreamEvidence):
         if not isinstance(copy_ticks_range, IndependentTickEvidenceReader):
             raise TickAttestationError("CopyTicksRange must return raw tick rows")
         return rows
     if rows is None:
         raise TickAttestationError("CopyTicksRange failed")
-    start_msc = int(start_utc.timestamp() * 1000)
-    end_msc = int(end_utc.timestamp() * 1000)
+    start_msc = _epoch_milliseconds(provider_start)
+    end_msc = _epoch_milliseconds(provider_end)
     if getattr(getattr(rows, "dtype", None), "names", None) is not None:
         import numpy as np
 
@@ -720,9 +715,7 @@ def copy_ticks_range_evidence(
         except (KeyError, TypeError, ValueError) as exc:
             raise TickAttestationError("CopyTicksRange row is incomplete") from exc
         if np.any(times < start_msc) or np.any(times > end_msc):
-            raise TickAttestationError(
-                "CopyTicksRange returned a row outside requested range"
-            )
+            raise TickAttestationError("CopyTicksRange returned a row outside requested range")
         return _canonical_numpy_tick_stream(rows)
     names = tuple(TickRecord.__dataclass_fields__)
 
@@ -732,12 +725,30 @@ def copy_ticks_range_evidence(
     try:
         ticks = tuple(TickRecord(**{name: read(row, name) for name in names}) for row in rows)
         if any(tick.time_msc < start_msc or tick.time_msc > end_msc for tick in ticks):
-            raise TickAttestationError(
-                "CopyTicksRange returned a row outside requested range"
-            )
+            raise TickAttestationError("CopyTicksRange returned a row outside requested range")
         return canonical_tick_stream(ticks)
     except (KeyError, AttributeError, TypeError) as exc:
         raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+
+
+def provider_inclusive_tick_bounds(
+    start_utc: datetime, end_utc: datetime
+) -> tuple[datetime, datetime]:
+    """Translate an exact millisecond ``[start,end)`` window for MT5's inclusive API."""
+    if start_utc.tzinfo is None or end_utc.tzinfo is None:
+        raise TickAttestationError("CopyTicksRange bounds must be ordered aware instants")
+    start = start_utc.astimezone(UTC)
+    end = end_utc.astimezone(UTC)
+    if start.microsecond % 1000 or end.microsecond % 1000 or start >= end:
+        raise TickAttestationError(
+            "CopyTicksRange bounds must be ordered millisecond-precision instants"
+        )
+    return start, end - timedelta(milliseconds=1)
+
+
+def _epoch_milliseconds(value: datetime) -> int:
+    delta = value - datetime(1970, 1, 1, tzinfo=UTC)
+    return delta.days * 86_400_000 + delta.seconds * 1000 + delta.microseconds // 1000
 
 
 def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
@@ -749,9 +760,15 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
         raise TickAttestationError("CopyTicksRange row is incomplete")
     packed_dtype = np.dtype(
         [
-            ("kind", "u1"), ("time", ">i8"), ("time_msc", ">i8"),
-            ("bid", ">f8"), ("ask", ">f8"), ("last", ">f8"),
-            ("volume", ">u8"), ("volume_real", ">f8"), ("flags", ">u4"),
+            ("kind", "u1"),
+            ("time", ">i8"),
+            ("time_msc", ">i8"),
+            ("bid", ">f8"),
+            ("ask", ">f8"),
+            ("last", ">f8"),
+            ("volume", ">u8"),
+            ("volume_real", ">f8"),
+            ("flags", ">u4"),
         ],
         align=False,
     )
@@ -801,9 +818,7 @@ class CanonicalNumpyTickAccumulator:
             try:
                 for row in rows:
                     tick = TickRecord(**{name: row[name] for name in required})
-                    time_msc = _integer(
-                        tick.time_msc, low=0, high=(1 << 63) - 1, field="time_msc"
-                    )
+                    time_msc = _integer(tick.time_msc, low=0, high=(1 << 63) - 1, field="time_msc")
                     if (
                         not start_msc <= time_msc <= end_msc
                         or (prior_chunk_last is not None and time_msc <= prior_chunk_last)
@@ -846,9 +861,15 @@ class CanonicalNumpyTickAccumulator:
             raise TickAttestationError("CopyTicksRange chunks are out of range or order")
         packed_dtype = np.dtype(
             [
-                ("kind", "u1"), ("time", ">i8"), ("time_msc", ">i8"),
-                ("bid", ">f8"), ("ask", ">f8"), ("last", ">f8"),
-                ("volume", ">u8"), ("volume_real", ">f8"), ("flags", ">u4"),
+                ("kind", "u1"),
+                ("time", ">i8"),
+                ("time_msc", ">i8"),
+                ("bid", ">f8"),
+                ("ask", ">f8"),
+                ("last", ">f8"),
+                ("volume", ">u8"),
+                ("volume_real", ">f8"),
+                ("flags", ">u4"),
             ],
             align=False,
         )
@@ -872,9 +893,7 @@ class CanonicalNumpyTickAccumulator:
         return TickStreamEvidence(None, self._count, self._digest.hexdigest())
 
 
-def _first_invalid_numpy_tick(
-    source: Any, *, block_offset: int
-) -> tuple[int, str] | None:
+def _first_invalid_numpy_tick(source: Any, *, block_offset: int) -> tuple[int, str] | None:
     """Return the first invalid row and category without exposing market values."""
     import numpy as np
 
@@ -883,14 +902,17 @@ def _first_invalid_numpy_tick(
         ("time:incoherent", source["time"] != source["time_msc"] // 1000),
         (
             "flags:undefined_bits",
-            np.bitwise_and(
-                source["flags"], np.uint32(~_ALLOWED_TICK_FLAG_MASK & 0xFFFFFFFF)
-            )
-            != 0,
+            np.bitwise_and(source["flags"], np.uint32(~_ALLOWED_TICK_FLAG_MASK & 0xFFFFFFFF)) != 0,
         ),
-        *((f"{name}:nonfinite", ~np.isfinite(source[name])) for name in (
-            "bid", "ask", "last", "volume_real",
-        )),
+        *(
+            (f"{name}:nonfinite", ~np.isfinite(source[name]))
+            for name in (
+                "bid",
+                "ask",
+                "last",
+                "volume_real",
+            )
+        ),
     )
     first: tuple[int, int, str] | None = None
     for priority, (category, mask) in enumerate(checks):
@@ -1038,9 +1060,7 @@ def _canonical_payload(line: str) -> Mapping[str, object]:
     return canonical_attestation_frame(line).payload
 
 
-def journal_attestation_ready(
-    appended: bytes, *, attempt_id: str, reservation_sha256: str
-) -> bool:
+def journal_attestation_ready(appended: bytes, *, attempt_id: str, reservation_sha256: str) -> bool:
     """Admit only the exact canonical START/END pair from an owned journal."""
     try:
         frames = tuple(
@@ -1050,13 +1070,12 @@ def journal_attestation_ready(
     except TickAttestationError:
         return False
     matching = tuple(
-        frame.payload for frame in frames
+        frame.payload
+        for frame in frames
         if (frame.payload.get("attempt_id"), frame.payload.get("reservation_sha256"))
         == (attempt_id, reservation_sha256)
     )
-    return len(matching) == 2 and tuple(item.get("event") for item in matching) == (
-        "START", "END"
-    )
+    return len(matching) == 2 and tuple(item.get("event") for item in matching) == ("START", "END")
 
 
 def verify_attestation_frames(
