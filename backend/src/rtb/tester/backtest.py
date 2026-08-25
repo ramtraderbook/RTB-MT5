@@ -173,6 +173,7 @@ from typing import TYPE_CHECKING
 from rtb.tester import process
 from rtb.tester.attestation import (
     TickStreamEvidence,
+    canonical_attestation_frame,
     decode_owned_journal,
     extract_attestation_frames,
 )
@@ -697,7 +698,9 @@ def execute_attested_diagnostic_backtest(
             raise BacktestError("diagnostic frame verifier is unavailable")
         evidence = frame_verifier(frames)
         observations = ()
-    frame_bytes = b"\n".join(frame.encode("utf-8") for frame in frames)
+    frame_bytes = b"\n".join(
+        canonical_attestation_frame(frame).line.encode("utf-8") for frame in frames
+    )
     observed = result.receipt.post_run_evidence
     if observed is None:
         raise BacktestError("diagnostic receipt lacks post-run evidence")

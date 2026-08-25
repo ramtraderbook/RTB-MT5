@@ -17,9 +17,11 @@ from rtb.tester.attestation import (
     TickAttestationError,
     TickRecord,
     TickStreamEvidence,
+    canonical_attestation_frame,
     canonical_tick_stream,
     copy_ticks_range_evidence,
     copy_ticks_server_window_evidence,
+    journal_attestation_ready,
     mql_tick_attestation_source,
     verify_attestation_frames,
 )
@@ -603,7 +605,7 @@ def test_frames_refuse_missing_duplicate_reordered_or_substituted(frames: tuple[
         )
 
 
-def test_frames_refuse_noncanonical_json() -> None:
+def test_frames_normalize_noncanonical_json() -> None:
     evidence = canonical_tick_stream((_TICK,))
     noncanonical = "RTB_ATTEST|" + json.dumps(
         {
@@ -612,18 +614,116 @@ def test_frames_refuse_noncanonical_json() -> None:
             "event": "START",
             "attempt_id": "attempt-1",
             "reservation_sha256": "a" * 64,
-            "actual": {},
+            "actual": {"model": 4},
         }
     )
-    with pytest.raises(TickAttestationError, match="canonical"):
+    assert verify_attestation_frames(
+        (noncanonical, _frame("END", count=1, digest=evidence.digest)),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+        expected_ticks=(_TICK,),
+        expected_actual={"model": 4},
+        requested_model=4,
+        expected_observations=(),
+    ) == evidence
+
+
+@pytest.mark.parametrize("symbol", ("EURUSD", "XAUUSD"))
+def test_finite_mql_decimal_frames_share_canonical_admission_and_digest(
+    tmp_path, symbol: str
+) -> None:
+    evidence = canonical_tick_stream((_TICK,))
+    actual = {"model": 4, "symbol": symbol, "slippage": 5.0}
+    canonical_start = _frame("START", actual=actual)
+    mql_start = canonical_start.replace("5.0", "5.0000000000000000")
+    end = _frame("END", count=1, digest=evidence.digest)
+
+    parsed = canonical_attestation_frame(mql_start)
+    assert parsed.line == canonical_start
+    assert journal_attestation_ready(
+        f"{mql_start}\n{end}\n".encode(),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+    )
+    journal = tmp_path / f"{symbol}.log"
+    journal.write_text(f"{mql_start}\n{end}\n", encoding="utf-8")
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (), symbol, -1, "a" * 64, "attempt-1", 4, (),
+        journal_mode="replace",
+    )
+    observer.begin()
+    assert observer.observed_payloads()[0] == parsed.payload
+    assert verify_attestation_frames(
+        (mql_start, end),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+        expected_ticks=(_TICK,),
+        expected_actual=actual,
+        requested_model=4,
+        expected_observations=(),
+    ) == evidence
+
+
+@pytest.mark.parametrize("invalid", ("NaN", "Infinity", "-Infinity"))
+def test_nonfinite_transport_frames_fail_closed_across_consumers(invalid: str, tmp_path) -> None:
+    start = _frame("START", actual={"model": 4}).replace("4", invalid, 1)
+    end = _frame("END", count=1, digest=canonical_tick_stream((_TICK,)).digest)
+    with pytest.raises(TickAttestationError):
+        canonical_attestation_frame(start)
+    assert not journal_attestation_ready(
+        f"{start}\n{end}\n".encode(), attempt_id="attempt-1", reservation_sha256="a" * 64
+    )
+    journal = tmp_path / "invalid.log"
+    journal.write_text(f"{start}\n{end}\n", encoding="utf-8")
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (), "EURUSD", -1, "a" * 64, "attempt-1", 4, (),
+        journal_mode="replace",
+    )
+    observer.begin()
+    with pytest.raises(TickAttestationError):
+        observer.observed_payloads()
+    with pytest.raises(TickAttestationError):
         verify_attestation_frames(
-            (noncanonical, _frame("END", count=1, digest=evidence.digest)),
-            attempt_id="attempt-1",
-            reservation_sha256="a" * 64,
-            expected_ticks=(_TICK,),
-            expected_actual={"model": 4},
-            requested_model=4,
+            (start, end), attempt_id="attempt-1", reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
             expected_observations=(),
+        )
+
+
+def test_duplicate_transport_keys_fail_closed_across_consumers(tmp_path) -> None:
+    start = _frame("START", actual={"model": 4}).removesuffix("}") + ',"event":"START"}'
+    end = _frame("END", count=1, digest=canonical_tick_stream((_TICK,)).digest)
+    with pytest.raises(TickAttestationError, match="duplicate"):
+        canonical_attestation_frame(start)
+    assert not journal_attestation_ready(
+        f"{start}\n{end}\n".encode(), attempt_id="attempt-1", reservation_sha256="a" * 64
+    )
+    journal = tmp_path / "duplicate.log"
+    journal.write_text(f"{start}\n{end}\n", encoding="utf-8")
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (), "XAUUSD", -1, "a" * 64, "attempt-1", 4, (),
+        journal_mode="replace",
+    )
+    observer.begin()
+    with pytest.raises(TickAttestationError, match="duplicate"):
+        observer.observed_payloads()
+    with pytest.raises(TickAttestationError, match="duplicate"):
+        verify_attestation_frames(
+            (start, end), attempt_id="attempt-1", reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,), expected_actual={"model": 4}, requested_model=4,
+            expected_observations=(),
+        )
+
+
+def test_finite_transport_normalization_does_not_hide_semantic_runtime_input_drift() -> None:
+    evidence = canonical_tick_stream((_TICK,))
+    start = _frame("START", actual={"model": 4, "slippage": 6.0000000000000000})
+    end = _frame("END", count=1, digest=evidence.digest)
+    with pytest.raises(TickAttestationError, match="runtime facts differ"):
+        verify_attestation_frames(
+            (start, end), attempt_id="attempt-1", reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,), expected_actual={"model": 4, "slippage": 5.0},
+            requested_model=4, expected_observations=(),
         )
 
 
