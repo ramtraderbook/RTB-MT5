@@ -217,8 +217,13 @@ class TestRealTickCoverageEngine:
                 self._minute("2024-03-09T23:59:00Z"), self._minute("2024-03-10T00:02:00Z"),
             } and start <= value <= end]
 
+        progress = []
         coverage = tickdata.build_real_tick_coverage(
-            copy, symbol="EURUSD", windows=((*window, tradable),), chunk_days=1
+            copy,
+            symbol="EURUSD",
+            windows=((*window, tradable),),
+            chunk_days=1,
+            progress=lambda *item: progress.append(item),
         )
 
         assert coverage.windows[0].tradable_minutes == 4
@@ -228,6 +233,10 @@ class TestRealTickCoverageEngine:
             tickdata.MinuteRange("2024-03-11T00:00:00Z", "2024-03-11T00:01:00Z"),
         )
         assert len(coverage.windows[0].chunks) == 2
+        assert progress == [
+            (chunk.start_utc, chunk.end_utc, index, chunk.tick_count)
+            for index, chunk in enumerate(coverage.windows[0].chunks)
+        ]
 
     def test_two_symbols_are_deterministic_without_a_whole_window_tick_union(self) -> None:
         window = ("2024-01-01T00:00:00Z", "2024-01-03T00:00:00Z")

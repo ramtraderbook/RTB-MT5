@@ -2006,7 +2006,7 @@ def test_profile_bound_mcp_candidate_proves_owned_research_infrastructure(
     )
     evaluation_windows = required_evaluation_windows(campaign, load_profile(config_path))
 
-    def scoped_manifest() -> str:
+    def scoped_manifest(*_args) -> str:
         mt5 = __import__("MetaTrader5")
         if not mt5.initialize(path=terminal.path, portable=True, timeout=120_000):
             raise RuntimeError("owned scoped tick observation could not initialize")

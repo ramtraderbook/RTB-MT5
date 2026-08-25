@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
+
 from rtb.doctor import professional_capture as service
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.owned_process import OwnedProcessLauncher
@@ -12,6 +14,7 @@ from rtb.real_tick_admission import require_real_tick_admission
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.tester.profile_probe import CaptureBlocked
 from rtb.tester.tickdata import (
     CoverageChunk,
     CoverageWindow,
@@ -116,6 +119,23 @@ def _seed_product_profile(conn) -> int:
     return cursor.lastrowid
 
 
+def _request(campaign_id: str = "20260821-professional-bootstrap"):
+    return service.ProfessionalCampaignRequest(
+        campaign_id,
+        {"strategy": "bootstrap"},
+        _LIMITS,
+        "2020-01-01T00:00:00Z",
+        "2021-01-01T00:00:00Z",
+        "2021-01-01T00:00:00Z",
+        "2021-06-01T00:00:00Z",
+        "2021-06-01T00:00:00Z",
+        "2022-01-01T00:00:00Z",
+        "EURUSD",
+        "H1",
+        "real-ticks-only",
+    )
+
+
 def test_sanctioned_capture_service_closes_the_missing_product_caller(
     monkeypatch,
 ) -> None:
@@ -132,20 +152,7 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         return profile_id
 
     monkeypatch.setattr(service, "capture_profile", fake_capture)
-    request = service.ProfessionalCampaignRequest(
-        "20260821-professional-bootstrap",
-        {"strategy": "bootstrap"},
-        _LIMITS,
-        "2020-01-01T00:00:00Z",
-        "2021-01-01T00:00:00Z",
-        "2021-01-01T00:00:00Z",
-        "2021-06-01T00:00:00Z",
-        "2021-06-01T00:00:00Z",
-        "2022-01-01T00:00:00Z",
-        "EURUSD",
-        "H1",
-        "real-ticks-only",
-    )
+    request = _request()
     configs = load_pipeline_configs(
         {
             **_ROBUSTNESS_CONFIG,
@@ -226,6 +233,37 @@ def test_invalid_policy_fails_before_capture_or_persistence(monkeypatch) -> None
         raise AssertionError("invalid policy was accepted")
 
     assert calls == []
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
+
+
+def test_worker_timeout_cannot_leave_a_profile_or_campaign(monkeypatch) -> None:
+    conn = db.connect(":memory:")
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(
+        service,
+        "capture_profile",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(CaptureBlocked("timed out")),
+    )
+    configs = load_pipeline_configs(
+        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 30, "min_smoke_trades": 1}}
+    )
+
+    with pytest.raises(CaptureBlocked, match="timed out"):
+        service.capture_professional_campaign(
+            conn,
+            TerminalConfig(
+                id="research_01",
+                path="C:/MT5/Research-01/terminal64.exe",
+                mode=Mode.RESEARCH,
+                installed=True,
+            ),
+            _request("20260821-timeout"),
+            {"symbol": "EURUSD", "base_symbol": "EURUSD", "model": 4},
+            configs,
+            launcher=OwnedProcessLauncher(),
+        )
+
     assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
     assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
 

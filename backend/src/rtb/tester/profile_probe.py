@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import importlib
 import json
@@ -236,7 +237,7 @@ def capture_profile(
     observer: Callable[[str, str, str], Mapping[str, object]] | None = None,
     close_main_window: Callable[[int], bool] = request_main_window_close,
     terminal_ready: Callable[[int], bool] = main_window_exists,
-    post_observation_dataset_snapshot: Callable[[], str] | None = None,
+    post_observation_dataset_snapshot: Callable[[str, str], str] | None = None,
     timeout: float = 120.0,
     supersedes: int | None = None,
     reason: str | None = None,
@@ -342,7 +343,9 @@ def capture_profile(
                     )
                 )
                 if post_observation_dataset_snapshot is not None:
-                    settled_snapshot = post_observation_dataset_snapshot()
+                    settled_snapshot = post_observation_dataset_snapshot(
+                        operation_id, deadline_text
+                    )
                 if production_observer:
                     assert leased is not None
                     matches = tuple(
@@ -580,6 +583,7 @@ def _tradable_m1_minutes(copy_rates_range, symbol: str, timeframe: int,
 def capture_evaluation_manifest(
     terminal: TerminalConfig, *, symbol: str, period: str,
     windows: tuple[tuple[str, str], ...],
+    progress: Callable[[str, str, int, int], None] | None = None,
 ) -> str:
     """Observe one canonical evaluation manifest through owned read-only MT5."""
     from rtb.tester.attestation import IndependentTickEvidenceReader
@@ -645,18 +649,247 @@ def capture_evaluation_manifest(
                 datetime.fromisoformat(start.replace("Z", "+00:00")),
                 datetime.fromisoformat(end.replace("Z", "+00:00")),
             )) for start, end in windows),
+            progress=progress,
         )
-        return canonical_evaluation_manifest_json(EvaluationDatasetManifestV3(
+        result = EvaluationDatasetManifestV3(
             3, manifest.terminal_id, manifest.terminal_build, manifest.model,
             manifest.symbol, manifest.symbol_contract_sha256, manifest.period,
             manifest.windows, coverage,
-        ))
+        )
+        return canonical_evaluation_manifest_json(result)
     finally:
         mt5.shutdown()
 
 
+def _manifest_child(encoded: str) -> int:
+    try:
+        request = json.loads(base64.urlsafe_b64decode(encoded.encode()).decode())
+        terminal = TerminalConfig(
+            id=request["terminal_id"],
+            path=request["terminal_path"],
+            mode=Mode.RESEARCH,
+            installed=True,
+        )
+
+        def progress(start: str, end: str, index: int, count: int) -> None:
+            print(
+                json.dumps(
+                    {
+                        "kind": "progress",
+                        "window_start_utc": start,
+                        "window_end_utc": end,
+                        "chunk_index": index,
+                        "observed_count": count,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
+
+        manifest = capture_evaluation_manifest(
+            terminal,
+            symbol=request["symbol"],
+            period=request["period"],
+            windows=tuple(tuple(item) for item in request["windows"]),
+            progress=progress,
+        )
+        print(
+            json.dumps(
+                {"kind": "result", "manifest": manifest},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            flush=True,
+        )
+        return 0
+    except (CaptureBlocked, KeyError, TypeError, ValueError) as exc:
+        print(
+            json.dumps(
+                {"kind": "error", "error": _sanitized_provider_text(exc, limit=240)},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+            flush=True,
+        )
+        return 2
+
+
+def _parse_manifest_worker_output(
+    output: str, *, require_result: bool = True
+) -> tuple[str, tuple[dict[str, object], ...]]:
+    progress: list[dict[str, object]] = []
+    manifest: str | None = None
+    for line in output.splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise CaptureBlocked("owned manifest worker output is malformed") from exc
+        if not isinstance(item, dict) or item.get("kind") not in {"progress", "result"}:
+            raise CaptureBlocked("owned manifest worker output is malformed")
+        if item["kind"] == "result":
+            if manifest is not None or not isinstance(item.get("manifest"), str):
+                raise CaptureBlocked("owned manifest worker output is malformed")
+            manifest = item["manifest"]
+        else:
+            expected = {
+                "kind",
+                "window_start_utc",
+                "window_end_utc",
+                "chunk_index",
+                "observed_count",
+            }
+            if (
+                set(item) != expected
+                or not isinstance(item["window_start_utc"], str)
+                or not isinstance(item["window_end_utc"], str)
+                or type(item["chunk_index"]) is not int
+                or type(item["observed_count"]) is not int
+                or item["chunk_index"] < 0
+                or item["observed_count"] < 0
+            ):
+                raise CaptureBlocked("owned manifest worker output is malformed")
+            progress.append(item)
+    if manifest is None and require_result:
+        raise CaptureBlocked("owned manifest worker output is incomplete")
+    if manifest is None:
+        return "", tuple(progress)
+    try:
+        parsed = json.loads(manifest)
+        canonical = json.dumps(
+            parsed,
+            sort_keys=True,
+            separators=(",", ":"),
+            ensure_ascii=False,
+            allow_nan=False,
+        )
+    except (TypeError, ValueError) as exc:
+        raise CaptureBlocked("owned manifest worker output is malformed") from exc
+    if canonical != manifest:
+        raise CaptureBlocked("owned manifest worker output is not canonical")
+    try:
+        from rtb.tester.errors import TickDataError
+        from rtb.tester.tickdata import (
+            parse_evaluation_dataset_manifest,
+            require_real_tick_coverage,
+        )
+
+        require_real_tick_coverage(
+            parse_evaluation_dataset_manifest(manifest, decisive=True)
+        )
+    except (TickDataError, TypeError, ValueError) as exc:
+        raise CaptureBlocked("owned manifest worker output is not a v3 manifest") from exc
+    return manifest, tuple(progress)
+
+
+def _persist_worker_progress(
+    conn: sqlite3.Connection, operation_id: str, output: str
+) -> None:
+    try:
+        _, records = _parse_manifest_worker_output(output, require_result=False)
+    except CaptureBlocked:
+        return
+    for ordinal, item in enumerate(records):
+        conn.execute(
+            "INSERT OR IGNORE INTO terminal_profile_capture_progress VALUES (?,?,?,?,?,?,?)",
+            (
+                operation_id,
+                ordinal,
+                item["window_start_utc"],
+                item["window_end_utc"],
+                item["chunk_index"],
+                item["observed_count"],
+                _utc_now(),
+            ),
+        )
+
+
+def capture_evaluation_manifest_owned(
+    conn: sqlite3.Connection,
+    operation_id: str,
+    deadline_at_utc: str,
+    terminal: TerminalConfig,
+    *,
+    symbol: str,
+    period: str,
+    windows: tuple[tuple[str, str], ...],
+    launcher: OwnedProcessLauncher,
+) -> str:
+    """Run complete native manifest capture in one authenticated Job-owned worker."""
+    authority = conn.execute(
+        "SELECT a.deadline_at_utc FROM terminal_profile_capture_authorities a JOIN "
+        "terminal_profile_operations o ON o.id=a.operation_id "
+        "WHERE a.operation_id=? AND o.state='active'",
+        (operation_id,),
+    ).fetchone()
+    if authority is None or authority[0] != deadline_at_utc:
+        raise CaptureBlocked("owned manifest worker deadline authority is unavailable")
+    deadline = datetime.fromisoformat(str(authority[0]).replace("Z", "+00:00"))
+    remaining = (deadline - datetime.now(UTC)).total_seconds()
+    if remaining <= 0:
+        raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
+    request = json.dumps(
+        {
+            "terminal_id": terminal.id,
+            "terminal_path": terminal.path,
+            "symbol": symbol,
+            "period": period,
+            "windows": windows,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    encoded = base64.urlsafe_b64encode(request.encode()).decode()
+    owner = f"Global\\RTB-MT5-manifest-{operation_id}"
+    owned = launcher.start(
+        owner,
+        (sys.executable, "-m", "rtb.tester.profile_probe", "--manifest-child", encoded),
+        environment=_sanitized_child_environment(),
+    )
+    timed_out = threading.Event()
+    def expire() -> None:
+        timed_out.set()
+        owned.request_termination()
+
+    timer = threading.Timer(remaining, expire)
+    try:
+        owned.resume()
+        timer.start()
+        try:
+            code, output, _error = owned.communicate_tree(tree_timeout=10.0)
+        except TimeoutError as exc:
+            owned.request_termination()
+            raise CaptureBlocked(_timeout_diagnostic(conn, operation_id)) from exc
+        if timed_out.is_set() or datetime.now(UTC) >= deadline:
+            _persist_worker_progress(conn, operation_id, output)
+            raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
+        if not owned.ownership_verified:
+            raise CaptureBlocked("owned manifest worker ownership evidence is incomplete")
+        if code != 0:
+            try:
+                error = json.loads(output.splitlines()[-1])["error"]
+            except (IndexError, KeyError, TypeError, json.JSONDecodeError):
+                error = "provider failure is unavailable"
+            raise CaptureBlocked(
+                "owned manifest worker failed: "
+                f"{_sanitized_provider_text(error, limit=240)}"
+            )
+        manifest, _ = _parse_manifest_worker_output(output)
+        _persist_worker_progress(conn, operation_id, output)
+        return manifest
+    finally:
+        timer.cancel()
+        owned.close()
+
+
 def main() -> int:
     args = sys.argv[1:]
-    return _child(args[1], args[2], args[3]) if len(args) == 4 and args[0] == "--child" else 2
+    if len(args) == 4 and args[0] == "--child":
+        return _child(args[1], args[2], args[3])
+    if len(args) == 2 and args[0] == "--manifest-child":
+        return _manifest_child(args[1])
+    return 2
+
+
 if __name__ == "__main__":
     raise SystemExit(main())
