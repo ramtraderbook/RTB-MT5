@@ -2065,6 +2065,8 @@ def _close_owned_terminal_session(
     executable: str, *, root_pid: int, timeout: float, owned: object
 ) -> None:
     """Gracefully close, then authenticate and terminate only the owned Job tree."""
+    if getattr(getattr(owned, "metadata", None), "pid", None) != root_pid:
+        raise ProcessLaunchError("owned terminal cleanup authority does not match root identity")
     deadline = time.monotonic() + timeout
     requested: set[int] = set()
     identities: dict[int, tuple[ProcessInfo, str]] = {}
@@ -2097,8 +2099,6 @@ def _close_owned_terminal_session(
                 not item.started_at_utc
                 or not callable(authenticates_pid)
                 or not authenticates_pid(item.pid)
-                or item.pid != root_pid
-                and item.parent_pid not in {root_pid, os.getpid()}
             ):
                 raise ProcessLaunchError(
                     "owned terminal cleanup refused a foreign replacement identity"

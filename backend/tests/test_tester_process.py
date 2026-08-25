@@ -3193,7 +3193,7 @@ class TestOwnedTerminalProcess:
     def test_cleanup_retries_until_owned_replacement_has_a_window(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        child = _owned_process_info(pid=4343, parent_pid=4242)
+        child = _owned_process_info(pid=4343, parent_pid=1)
         inventories = iter(((child,), (child,), (), ()))
         closes = iter((False, True))
         monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
