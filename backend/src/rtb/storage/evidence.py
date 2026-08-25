@@ -2001,7 +2001,9 @@ class StagedOptimizationRepository:
                 valid = (
                     migration is not None and migration[1] == "executed"
                     and authority == expected_authority
-                    and timestamps_valid and bool(instants) and reboot > max(instants)
+                    and timestamps_valid and len(instants) > 1
+                    and all(claim < instants[0] for claim in instants[1:])
+                    and reboot > max(instants)
                 )
             else:
                 valid = False
