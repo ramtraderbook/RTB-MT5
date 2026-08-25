@@ -154,11 +154,17 @@ __all__ = [
     "TickDatasetEntry",
     "TickDatasetSnapshot",
     "DatasetWindow",
+    "MinuteRange",
+    "CoverageChunk",
+    "CoverageWindow",
     "EvaluationDatasetManifestV2",
+    "EvaluationDatasetManifestV3",
+    "RealTickCoverage",
     "build_evaluation_dataset_manifest",
     "canonical_evaluation_manifest_json",
     "canonical_tick_dataset_json",
     "parse_evaluation_dataset_manifest",
+    "require_real_tick_coverage",
     "require_evaluation_window",
     "snapshot_tick_dataset",
     "tick_dataset_sha256",
@@ -280,6 +286,51 @@ class EvaluationDatasetManifestV2:
     windows: tuple[DatasetWindow, ...]
 
 
+@dataclass(frozen=True, slots=True, order=True)
+class MinuteRange:
+    start_utc: str
+    end_utc: str
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class CoverageChunk:
+    start_utc: str
+    end_utc: str
+    tradable_minutes: int
+    covered_minutes: int
+    tick_count: int
+    tick_sha256: str
+
+
+@dataclass(frozen=True, slots=True, order=True)
+class CoverageWindow:
+    start_utc: str
+    end_utc: str
+    tradable_minutes: int
+    covered_minutes: int
+    missing_ranges: tuple[MinuteRange, ...]
+    chunks: tuple[CoverageChunk, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class RealTickCoverage:
+    coverage_version: int
+    windows: tuple[CoverageWindow, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class EvaluationDatasetManifestV3:
+    manifest_version: int
+    terminal_id: str
+    terminal_build: int
+    model: int
+    symbol: str
+    symbol_contract_sha256: str
+    period: str
+    windows: tuple[DatasetWindow, ...]
+    real_tick_coverage: RealTickCoverage
+
+
 def _canonical_utc(value: str) -> tuple[str, datetime]:
     try:
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
@@ -303,7 +354,9 @@ def _digest(name: str, value: object) -> str:
     return value
 
 
-def canonical_evaluation_manifest_json(manifest: EvaluationDatasetManifestV2) -> str:
+def canonical_evaluation_manifest_json(
+    manifest: EvaluationDatasetManifestV2 | EvaluationDatasetManifestV3,
+) -> str:
     payload = {
         "manifest_version": manifest.manifest_version,
         "terminal_id": manifest.terminal_id,
@@ -322,23 +375,68 @@ def canonical_evaluation_manifest_json(manifest: EvaluationDatasetManifestV2) ->
             for window in manifest.windows
         ],
     }
+    if isinstance(manifest, EvaluationDatasetManifestV3):
+        payload["real_tick_coverage"] = {
+            "coverage_version": manifest.real_tick_coverage.coverage_version,
+            "windows": [
+                {
+                    "start_utc": window.start_utc,
+                    "end_utc": window.end_utc,
+                    "tradable_minutes": window.tradable_minutes,
+                    "covered_minutes": window.covered_minutes,
+                    "missing_ranges": [
+                        {"start_utc": item.start_utc, "end_utc": item.end_utc}
+                        for item in window.missing_ranges
+                    ],
+                    "chunks": [
+                        {
+                            "start_utc": chunk.start_utc,
+                            "end_utc": chunk.end_utc,
+                            "tradable_minutes": chunk.tradable_minutes,
+                            "covered_minutes": chunk.covered_minutes,
+                            "tick_count": chunk.tick_count,
+                            "tick_sha256": chunk.tick_sha256,
+                        }
+                        for chunk in window.chunks
+                    ],
+                }
+                for window in manifest.real_tick_coverage.windows
+            ],
+        }
     return json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
 def parse_evaluation_dataset_manifest(
     value: str, *, decisive: bool = False
-) -> EvaluationDatasetManifestV2:
+) -> EvaluationDatasetManifestV2 | EvaluationDatasetManifestV3:
+    def unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError("duplicate key")
+            result[key] = item
+        return result
+
     try:
-        payload = json.loads(value)
-    except (TypeError, json.JSONDecodeError) as exc:
+        payload = json.loads(value, object_pairs_hook=unique, parse_constant=lambda _value: None)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise TickDataError("evaluation dataset manifest is malformed") from exc
-    if not isinstance(payload, dict) or payload.get("manifest_version") != 2:
-        message = "decisive evaluation requires evaluation dataset manifest v2"
+    if not isinstance(payload, dict) or payload.get("manifest_version") not in {2, 3}:
+        message = "decisive evaluation requires evaluation dataset manifest v2 or v3"
         raise TickDataError(message if decisive else "evaluation dataset manifest is malformed")
-    if set(payload) != {
-        "manifest_version", "terminal_id", "terminal_build", "model", "symbol",
-        "symbol_contract_sha256", "period", "windows",
-    }:
+    required = {
+        "manifest_version",
+        "terminal_id",
+        "terminal_build",
+        "model",
+        "symbol",
+        "symbol_contract_sha256",
+        "period",
+        "windows",
+    }
+    if set(payload) != required | (
+        {"real_tick_coverage"} if payload["manifest_version"] == 3 else set()
+    ):
         raise TickDataError("evaluation dataset manifest has incomplete bindings")
     if (
         not isinstance(payload["terminal_id"], str)
@@ -359,7 +457,10 @@ def parse_evaluation_dataset_manifest(
     windows: list[DatasetWindow] = []
     for item in payload["windows"]:
         if not isinstance(item, dict) or set(item) != {
-            "start_utc", "end_utc", "count", "tick_sha256",
+            "start_utc",
+            "end_utc",
+            "count",
+            "tick_sha256",
         }:
             raise TickDataError("evaluation dataset manifest window is malformed")
         start, start_dt = _canonical_utc(item["start_utc"])
@@ -372,13 +473,162 @@ def parse_evaluation_dataset_manifest(
     ordered = tuple(sorted(windows))
     if len(set((item.start_utc, item.end_utc) for item in ordered)) != len(ordered):
         raise TickDataError("evaluation dataset manifest contains duplicate windows")
-    manifest = EvaluationDatasetManifestV2(
-        2, payload["terminal_id"], payload["terminal_build"], 4,
-        payload["symbol"], contract, payload["period"], ordered,
-    )
+    manifest: EvaluationDatasetManifestV2 | EvaluationDatasetManifestV3
+    if payload["manifest_version"] == 2:
+        manifest = EvaluationDatasetManifestV2(
+            2,
+            payload["terminal_id"],
+            payload["terminal_build"],
+            4,
+            payload["symbol"],
+            contract,
+            payload["period"],
+            ordered,
+        )
+    else:
+        manifest = EvaluationDatasetManifestV3(
+            3,
+            payload["terminal_id"],
+            payload["terminal_build"],
+            4,
+            payload["symbol"],
+            contract,
+            payload["period"],
+            ordered,
+            _parse_real_tick_coverage(payload["real_tick_coverage"], ordered),
+        )
     if canonical_evaluation_manifest_json(manifest) != value:
         raise TickDataError("evaluation dataset manifest is not canonical")
     return manifest
+
+
+def _parse_real_tick_coverage(
+    value: object,
+    dataset_windows: tuple[DatasetWindow, ...],
+) -> RealTickCoverage:
+    if not isinstance(value, dict) or set(value) != {"coverage_version", "windows"}:
+        raise TickDataError("real-tick coverage is malformed")
+    if value["coverage_version"] != 1 or not isinstance(value["windows"], list):
+        raise TickDataError("real-tick coverage is malformed")
+    if len(value["windows"]) != len(dataset_windows):
+        raise TickDataError("real-tick coverage windows do not match dataset windows")
+    parsed: list[CoverageWindow] = []
+    for item, dataset in zip(value["windows"], dataset_windows, strict=True):
+        if not isinstance(item, dict) or set(item) != {
+            "start_utc",
+            "end_utc",
+            "tradable_minutes",
+            "covered_minutes",
+            "missing_ranges",
+            "chunks",
+        }:
+            raise TickDataError("real-tick coverage window is malformed")
+        start, start_dt = _canonical_utc(item["start_utc"])
+        end, end_dt = _canonical_utc(item["end_utc"])
+        if (
+            (start, end) != (dataset.start_utc, dataset.end_utc)
+            or any(
+                type(item[name]) is not int or item[name] < 0
+                for name in ("tradable_minutes", "covered_minutes")
+            )
+            or item["covered_minutes"] > item["tradable_minutes"]
+        ):
+            raise TickDataError("real-tick coverage binding is incomplete")
+        missing = _parse_missing_ranges(item["missing_ranges"], start_dt, end_dt)
+        chunks = _parse_coverage_chunks(item["chunks"], start_dt, end_dt)
+        if (
+            sum(
+                int(
+                    (
+                        datetime.fromisoformat(entry.end_utc.replace("Z", "+00:00"))
+                        - datetime.fromisoformat(entry.start_utc.replace("Z", "+00:00"))
+                    ).total_seconds()
+                    // 60
+                )
+                for entry in missing
+            )
+            != item["tradable_minutes"] - item["covered_minutes"]
+            or sum(chunk.tradable_minutes for chunk in chunks) != item["tradable_minutes"]
+            or sum(chunk.covered_minutes for chunk in chunks) != item["covered_minutes"]
+        ):
+            raise TickDataError("real-tick coverage counts are inconsistent")
+        parsed.append(
+            CoverageWindow(
+                start, end, item["tradable_minutes"], item["covered_minutes"], missing, chunks
+            )
+        )
+    if len(parsed) != len(dataset_windows):
+        raise TickDataError("real-tick coverage windows do not match dataset windows")
+    return RealTickCoverage(1, tuple(parsed))
+
+
+def _parse_missing_ranges(value: object, start: datetime, end: datetime) -> tuple[MinuteRange, ...]:
+    if not isinstance(value, list):
+        raise TickDataError("real-tick coverage missing ranges are malformed")
+    result: list[MinuteRange] = []
+    prior_end: datetime | None = None
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {"start_utc", "end_utc"}:
+            raise TickDataError("real-tick coverage missing ranges are malformed")
+        item_start, start_dt = _canonical_utc(item["start_utc"])
+        item_end, end_dt = _canonical_utc(item["end_utc"])
+        if (
+            start_dt < start
+            or (prior_end is not None and start_dt <= prior_end)
+            or end_dt <= start_dt
+            or end_dt > end
+            or start_dt.second
+            or end_dt.second
+        ):
+            raise TickDataError("real-tick coverage missing ranges are malformed")
+        result.append(MinuteRange(item_start, item_end))
+        prior_end = end_dt
+    return tuple(result)
+
+
+def _parse_coverage_chunks(
+    value: object, start: datetime, end: datetime
+) -> tuple[CoverageChunk, ...]:
+    if not isinstance(value, list) or not value:
+        raise TickDataError("real-tick coverage chunks are malformed")
+    result: list[CoverageChunk] = []
+    cursor = start
+    for item in value:
+        if not isinstance(item, dict) or set(item) != {
+            "start_utc",
+            "end_utc",
+            "tradable_minutes",
+            "covered_minutes",
+            "tick_count",
+            "tick_sha256",
+        }:
+            raise TickDataError("real-tick coverage chunks are malformed")
+        item_start, start_dt = _canonical_utc(item["start_utc"])
+        item_end, end_dt = _canonical_utc(item["end_utc"])
+        if (
+            start_dt != cursor
+            or end_dt <= start_dt
+            or any(
+                type(item[name]) is not int or item[name] < 0
+                for name in ("tradable_minutes", "covered_minutes", "tick_count")
+            )
+            or item["covered_minutes"] > item["tradable_minutes"]
+        ):
+            raise TickDataError("real-tick coverage chunks are malformed")
+        result.append(
+            CoverageChunk(
+                item_start,
+                item_end,
+                item["tradable_minutes"],
+                item["covered_minutes"],
+                item["tick_count"],
+                _digest("tick_sha256", item["tick_sha256"]),
+            )
+        )
+        cursor = end_dt
+    if cursor != end:
+        raise TickDataError("real-tick coverage chunks do not span window")
+    return tuple(result)
 
 
 def build_evaluation_dataset_manifest(
@@ -421,8 +671,13 @@ def build_evaluation_dataset_manifest(
             raise TickDataError("evaluation window has no independently observed ticks")
         identities.append(DatasetWindow(start, end, evidence.count, evidence.digest))
     candidate = EvaluationDatasetManifestV2(
-        2, terminal_id, terminal_build, model, symbol.casefold(),
-        _digest("symbol_contract_sha256", symbol_contract_sha256), period,
+        2,
+        terminal_id,
+        terminal_build,
+        model,
+        symbol.casefold(),
+        _digest("symbol_contract_sha256", symbol_contract_sha256),
+        period,
         tuple(sorted(identities)),
     )
     return parse_evaluation_dataset_manifest(
@@ -430,13 +685,24 @@ def build_evaluation_dataset_manifest(
     )
 
 
+def require_real_tick_coverage(
+    manifest: EvaluationDatasetManifestV2 | EvaluationDatasetManifestV3,
+) -> RealTickCoverage:
+    if not isinstance(manifest, EvaluationDatasetManifestV3):
+        raise TickDataError("evaluation dataset manifest lacks real-tick coverage evidence")
+    return manifest.real_tick_coverage
+
+
 def require_evaluation_window(
-    manifest: EvaluationDatasetManifestV2, start_utc: str, end_utc: str
+    manifest: EvaluationDatasetManifestV2 | EvaluationDatasetManifestV3,
+    start_utc: str,
+    end_utc: str,
 ) -> DatasetWindow:
     _canonical_utc(start_utc)
     _canonical_utc(end_utc)
     matches = tuple(
-        window for window in manifest.windows
+        window
+        for window in manifest.windows
         if (window.start_utc, window.end_utc) == (start_utc, end_utc)
     )
     if len(matches) != 1:
