@@ -13,6 +13,10 @@ from rtb.campaign.robustness_config_store import canonical_config_json, canonica
 from rtb.campaign_scope import required_evaluation_windows
 from rtb.orchestrator.models import PipelineConfigs
 from rtb.owned_process import OwnedProcessLauncher
+from rtb.real_tick_admission import (
+    CoverageAvailabilityTable,
+    require_complete_real_tick_coverage,
+)
 from rtb.registry import TerminalConfig
 from rtb.storage.campaigns import (
     Campaign,
@@ -29,6 +33,7 @@ from rtb.tester.profile_probe import (
     capture_profile,
     require_profile_capture_available,
 )
+from rtb.tester.tickdata import require_real_tick_coverage
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,6 +67,7 @@ class ProfessionalCaptureResult:
     campaign_id: int
     public_campaign_id: str
     real_tick_admission_policy: str = "legacy-unspecified"
+    real_tick_coverage: CoverageAvailabilityTable = ()
 
 
 def capture_professional_campaign(
@@ -141,12 +147,15 @@ def capture_professional_campaign(
     profiles = ExecutionProfileRepository(conn)
     profiles.get_selectable(profile_id)
     runtime = profiles.runtime_projection(profile_id).runtime_profile
-    require_professional_profile(
+    manifest = require_professional_profile(
         runtime,
         terminal_id=terminal.id,
         symbol=request.symbol,
         period=request.period,
         windows=windows,
+    )
+    coverage_table = require_complete_real_tick_coverage(
+        require_real_tick_coverage(manifest)
     )
 
     config = CampaignRobustnessConfigInput(
@@ -180,6 +189,7 @@ def capture_professional_campaign(
         campaign.id,
         campaign.campaign_id,
         request.real_tick_admission_policy,
+        coverage_table,
     )
 
 

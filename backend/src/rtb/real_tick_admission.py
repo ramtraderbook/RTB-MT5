@@ -2,12 +2,48 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from collections.abc import Iterable
+
+from rtb.tester.tickdata import RealTickCoverage
+
+type CoverageAvailabilityTable = tuple[dict[str, object], ...]
 
 
 class RealTickAdmissionError(ValueError):
     """Sanitized coverage-availability refusal."""
+
+
+def require_complete_real_tick_coverage(
+    coverage: RealTickCoverage,
+) -> CoverageAvailabilityTable:
+    """Return safe per-window availability, refusing any incomplete window."""
+    table: CoverageAvailabilityTable = tuple(
+        {
+            "start_utc": window.start_utc,
+            "end_exclusive_utc": window.end_utc,
+            "tradable_minutes": window.tradable_minutes,
+            "covered_minutes": window.covered_minutes,
+            "missing_ranges": tuple(
+                {
+                    "start_utc": missing.start_utc,
+                    "end_exclusive_utc": missing.end_utc,
+                }
+                for missing in window.missing_ranges
+            ),
+        }
+        for window in coverage.windows
+    )
+    if any(
+        row["covered_minutes"] != row["tradable_minutes"] or row["missing_ranges"]
+        for row in table
+    ):
+        raise RealTickAdmissionError(
+            "real-tick coverage unavailable: bound v3 authority is incomplete; "
+            + json.dumps(table, sort_keys=True, separators=(",", ":"))
+        )
+    return table
 
 
 def require_real_tick_admission(
@@ -55,13 +91,12 @@ def require_real_tick_admission(
         raise RealTickAdmissionError(
             "real-tick coverage unavailable: bound v3 authority does not match campaign scope"
         ) from exc
-    if any(
-        item.covered_minutes != item.tradable_minutes or item.missing_ranges
-        for item in coverage.windows
-    ):
-        raise RealTickAdmissionError(
-            "real-tick coverage unavailable: bound v3 authority is incomplete"
-        )
+    require_complete_real_tick_coverage(coverage)
 
 
-__all__ = ["RealTickAdmissionError", "require_real_tick_admission"]
+__all__ = [
+    "CoverageAvailabilityTable",
+    "RealTickAdmissionError",
+    "require_complete_real_tick_coverage",
+    "require_real_tick_admission",
+]

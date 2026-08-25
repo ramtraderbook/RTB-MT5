@@ -4,21 +4,25 @@ from __future__ import annotations
 
 import hashlib
 import json
+from datetime import datetime, timedelta
 
 import pytest
 
 from rtb.doctor import professional_capture as service
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.owned_process import OwnedProcessLauncher
-from rtb.real_tick_admission import require_real_tick_admission
+from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.tester.errors import TickDataError
+from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.profile_probe import CaptureBlocked
 from rtb.tester.tickdata import (
     CoverageChunk,
     CoverageWindow,
     EvaluationDatasetManifestV3,
+    MinuteRange,
     RealTickCoverage,
     canonical_evaluation_manifest_json,
     parse_evaluation_dataset_manifest,
@@ -30,35 +34,71 @@ from tests.test_api_campaign_create import (
 )
 
 
-def _seed_product_profile(conn) -> int:
+def _seed_product_profile(
+    conn, *, complete: bool = True, v3: bool = True, symbol: str = "EURUSD"
+) -> int:
     values = _professional_profile_values()
+    values["symbol"] = symbol
     manifest = parse_evaluation_dataset_manifest(str(values["dataset_snapshot_json"]))
-    coverage_windows = tuple(
-        CoverageWindow(
-            window.start_utc,
-            window.end_utc,
-            1,
-            1,
-            (),
-            (CoverageChunk(window.start_utc, window.end_utc, 1, 1, 1, "b" * 64),),
+    if v3:
+        contract_sha256 = symbol_contract_sha256(
+            name=symbol,
+            digits=int(values["symbol_digits"]),
+            point=float(values["point"]),
+            trade_contract_size=float(values["contract_size"]),
+            volume_min=float(values["volume_min"]),
+            volume_max=float(values["volume_max"]),
+            volume_step=float(values["volume_step"]),
+            trade_stops_level=int(values["stops_level_points"]),
+            trade_freeze_level=int(values["freeze_level_points"]),
         )
-        for window in manifest.windows
-    )
-    snapshot = canonical_evaluation_manifest_json(
-        EvaluationDatasetManifestV3(
-            3,
-            manifest.terminal_id,
-            manifest.terminal_build,
-            manifest.model,
-            manifest.symbol,
-            manifest.symbol_contract_sha256,
-            manifest.period,
-            manifest.windows,
-            RealTickCoverage(1, coverage_windows),
+        coverage_windows = tuple(
+            CoverageWindow(
+                window.start_utc,
+                window.end_utc,
+                1,
+                1 if complete else 0,
+                ()
+                if complete
+                else (
+                    MinuteRange(
+                        window.start_utc,
+                        (
+                            datetime.fromisoformat(window.start_utc.replace("Z", "+00:00"))
+                            + timedelta(minutes=1)
+                        )
+                        .isoformat()
+                        .replace("+00:00", "Z"),
+                    ),
+                ),
+                (
+                    CoverageChunk(
+                        window.start_utc,
+                        window.end_utc,
+                        1,
+                        1 if complete else 0,
+                        1,
+                        "b" * 64,
+                    ),
+                ),
+            )
+            for window in manifest.windows
         )
-    )
-    values["dataset_snapshot_json"] = snapshot
-    values["dataset_sha256"] = hashlib.sha256(snapshot.encode()).hexdigest()
+        snapshot = canonical_evaluation_manifest_json(
+            EvaluationDatasetManifestV3(
+                3,
+                manifest.terminal_id,
+                manifest.terminal_build,
+                manifest.model,
+                symbol.casefold(),
+                contract_sha256,
+                manifest.period,
+                manifest.windows,
+                RealTickCoverage(1, coverage_windows),
+            )
+        )
+        values["dataset_snapshot_json"] = snapshot
+        values["dataset_sha256"] = hashlib.sha256(snapshot.encode()).hexdigest()
     captured_at = "2026-08-21T00:00:00Z"
     payload = {
         name: {
@@ -119,7 +159,9 @@ def _seed_product_profile(conn) -> int:
     return cursor.lastrowid
 
 
-def _request(campaign_id: str = "20260821-professional-bootstrap"):
+def _request(
+    campaign_id: str = "20260821-professional-bootstrap", symbol: str = "EURUSD"
+):
     return service.ProfessionalCampaignRequest(
         campaign_id,
         {"strategy": "bootstrap"},
@@ -130,19 +172,20 @@ def _request(campaign_id: str = "20260821-professional-bootstrap"):
         "2021-06-01T00:00:00Z",
         "2021-06-01T00:00:00Z",
         "2022-01-01T00:00:00Z",
-        "EURUSD",
+        symbol,
         "H1",
         "real-ticks-only",
     )
 
 
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPJPY"])
 def test_sanctioned_capture_service_closes_the_missing_product_caller(
-    monkeypatch,
+    monkeypatch, symbol: str
 ) -> None:
     """Injected MT5 seam: proves product orchestration and atomic final binding."""
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
     conn = db.connect(":memory:")
-    profile_id = _seed_product_profile(conn)
+    profile_id = _seed_product_profile(conn, symbol=symbol)
     callback_seen = False
 
     def fake_capture(connection, _terminal, _declarations, **kwargs):
@@ -152,7 +195,7 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         return profile_id
 
     monkeypatch.setattr(service, "capture_profile", fake_capture)
-    request = _request()
+    request = _request(symbol=symbol)
     configs = load_pipeline_configs(
         {
             **_ROBUSTNESS_CONFIG,
@@ -171,8 +214,8 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         terminal,
         request,
         {
-            "symbol": "EURUSD",
-            "base_symbol": "EURUSD",
+            "symbol": symbol,
+            "base_symbol": symbol,
             "model": 4,
         },
         configs,
@@ -184,6 +227,17 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
     assert result.campaign_id == 1
     assert result.public_campaign_id == "20260821-professional-bootstrap"
     assert result.real_tick_admission_policy == "real-ticks-only"
+    assert result.real_tick_coverage
+    assert set(result.real_tick_coverage[0]) == {
+        "start_utc",
+        "end_exclusive_utc",
+        "tradable_minutes",
+        "covered_minutes",
+        "missing_ranges",
+    }
+    assert result.real_tick_coverage[0]["tradable_minutes"] == 1
+    assert result.real_tick_coverage[0]["covered_minutes"] == 1
+    assert result.real_tick_coverage[0]["missing_ranges"] == ()
     assert (
         CampaignRobustnessConfigRepository(conn).get(result.campaign_id).real_tick_admission_policy
         == "real-ticks-only"
@@ -201,7 +255,7 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         conn,
         campaign.id,
         terminal_id="research_01",
-        symbol="EURUSD",
+        symbol=symbol,
         period="H1",
         windows=service.required_evaluation_windows(campaign, configs),
     )
@@ -265,6 +319,123 @@ def test_worker_timeout_cannot_leave_a_profile_or_campaign(monkeypatch) -> None:
         )
 
     assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
+
+
+def test_incomplete_capture_stops_before_campaign_create_but_retains_profile(
+    monkeypatch,
+) -> None:
+    conn = db.connect(":memory:")
+    profile_id = _seed_product_profile(conn, complete=False)
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(service, "capture_profile", lambda *_args, **_kwargs: profile_id)
+    created = False
+
+    def create_spy(*_args, **_kwargs):
+        nonlocal created
+        created = True
+        raise AssertionError("campaign create must not run")
+
+    monkeypatch.setattr(CampaignRepository, "create", create_spy)
+    configs = load_pipeline_configs(
+        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 30, "min_smoke_trades": 1}}
+    )
+    terminal = TerminalConfig(
+        id="research_01",
+        path="C:/MT5/Research-01/terminal64.exe",
+        mode=Mode.RESEARCH,
+        installed=True,
+    )
+
+    with pytest.raises(RealTickAdmissionError) as captured:
+        service.capture_professional_campaign(
+            conn,
+            terminal,
+            _request("20260821-incomplete"),
+            {"symbol": "EURUSD", "base_symbol": "EURUSD", "model": 4},
+            configs,
+            launcher=OwnedProcessLauncher(),
+        )
+
+    diagnostic = str(captured.value)
+    assert "bound v3 authority is incomplete" in diagnostic
+    table = json.loads(diagnostic.split("; ", 1)[1])
+    assert table[0] == {
+        "start_utc": table[0]["start_utc"],
+        "end_exclusive_utc": table[0]["end_exclusive_utc"],
+        "tradable_minutes": 1,
+        "covered_minutes": 0,
+        "missing_ranges": [
+                {
+                    "start_utc": table[0]["start_utc"],
+                    "end_exclusive_utc": "2020-01-01T00:01:00Z",
+                }
+        ],
+    }
+    assert "price" not in diagnostic and "account" not in diagnostic and "MT5" not in diagnostic
+    assert not created
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (1,)
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
+
+
+def test_legacy_v2_failure_remains_distinct_from_incomplete_coverage(monkeypatch) -> None:
+    conn = db.connect(":memory:")
+    profile_id = _seed_product_profile(conn, v3=False)
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(service, "capture_profile", lambda *_args, **_kwargs: profile_id)
+    configs = load_pipeline_configs(
+        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 30, "min_smoke_trades": 1}}
+    )
+
+    with pytest.raises(TickDataError, match="lacks real-tick coverage") as captured:
+        service.capture_professional_campaign(
+            conn,
+            TerminalConfig(
+                id="research_01",
+                path="C:/MT5/Research-01/terminal64.exe",
+                mode=Mode.RESEARCH,
+                installed=True,
+            ),
+            _request("20260821-legacy"),
+            {"symbol": "EURUSD", "base_symbol": "EURUSD", "model": 4},
+            configs,
+            launcher=OwnedProcessLauncher(),
+        )
+
+    assert "incomplete" not in str(captured.value)
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
+
+
+def test_mismatched_v3_scope_is_not_reclassified_as_incomplete(monkeypatch) -> None:
+    conn = db.connect(":memory:")
+    profile_id = _seed_product_profile(conn)
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(service, "capture_profile", lambda *_args, **_kwargs: profile_id)
+    monkeypatch.setattr(
+        service,
+        "required_evaluation_windows",
+        lambda *_args: (("2030-01-01T00:00:00Z", "2030-01-02T00:00:00Z"),),
+    )
+    configs = load_pipeline_configs(
+        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 30, "min_smoke_trades": 1}}
+    )
+
+    with pytest.raises(ValueError, match="windows differ from required campaign scope") as captured:
+        service.capture_professional_campaign(
+            conn,
+            TerminalConfig(
+                id="research_01",
+                path="C:/MT5/Research-01/terminal64.exe",
+                mode=Mode.RESEARCH,
+                installed=True,
+            ),
+            _request("20260821-mismatch"),
+            {"symbol": "EURUSD", "base_symbol": "EURUSD", "model": 4},
+            configs,
+            launcher=OwnedProcessLauncher(),
+        )
+
+    assert "incomplete" not in str(captured.value)
     assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
 
 

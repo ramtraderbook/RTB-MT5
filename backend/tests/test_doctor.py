@@ -159,6 +159,15 @@ def test_professional_capture_json_reports_the_created_campaign(
             campaign_id=41,
             public_campaign_id="20260821-doctor-handoff",
             real_tick_admission_policy="real-ticks-only",
+            real_tick_coverage=(
+                {
+                    "start_utc": "2020-01-01T00:00:00Z",
+                    "end_exclusive_utc": "2020-01-02T00:00:00Z",
+                    "tradable_minutes": 1,
+                    "covered_minutes": 1,
+                    "missing_ranges": (),
+                },
+            ),
         )
 
     monkeypatch.setattr(doctor_main, "capture_professional_campaign", capture)
@@ -191,6 +200,15 @@ def test_professional_capture_json_reports_the_created_campaign(
         "campaign_row_id": 41,
         "profile_id": 7,
         "real_tick_admission_policy": "real-ticks-only",
+        "real_tick_coverage": [
+            {
+                "start_utc": "2020-01-01T00:00:00Z",
+                "end_exclusive_utc": "2020-01-02T00:00:00Z",
+                "tradable_minutes": 1,
+                "covered_minutes": 1,
+                "missing_ranges": [],
+            }
+        ],
         "ready": True,
     }
 

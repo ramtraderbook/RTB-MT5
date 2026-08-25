@@ -73,6 +73,7 @@ def main() -> int:
         result["campaign_id"] = professional_capture.public_campaign_id
         result["campaign_row_id"] = professional_capture.campaign_id
         result["real_tick_admission_policy"] = professional_capture.real_tick_admission_policy
+        result["real_tick_coverage"] = professional_capture.real_tick_coverage
     blockers = cast(list[str], result["blockers"])
     print(
         json.dumps(result, sort_keys=True)
