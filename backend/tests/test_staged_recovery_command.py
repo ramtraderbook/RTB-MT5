@@ -1,17 +1,20 @@
 import dataclasses
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from backend.tests.test_orchestrator_bootstrap import _valid_config
 from backend.tests.test_staged_optimization_resume import _db, _receipt, _run
 
+from rtb.operator_jobs.staged import _intent
 from rtb.orchestrator.staged_recovery import (
     StagedRecoveryRefusal,
     _parser,
     recover_staged_dispatch,
 )
-from rtb.process_inventory import ProcessInfo
+from rtb.process_inventory import ProcessInfo, process_fingerprint
 from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
     StagedOptimizationRepository,
@@ -52,6 +55,39 @@ def _failed_job(conn, database: Path, *, result_path=None):
     return repository.get(job.id)
 
 
+def _failed_staged_job(conn, database: Path, dispatch_id: str, *, result_path=None):
+    config = database.parent / "config" / "pipeline.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    arguments = (
+        sys.executable, "-m", "rtb.orchestrator.staged_execution",
+        "--candidate-id", "cand-1", "--dispatch-id", dispatch_id,
+        "--db", str(database.resolve()), "--terminal-id", "research_01",
+        "--config", str(config.resolve()),
+        "--tick-pin-terminal-dir", str((database.parent / "Research-01").resolve()),
+    )
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="staged_execution", candidate_public_id="cand-1",
+        campaign_public_id="c-1", terminal_id="research_01", arguments=arguments,
+        action="staged_execution", request_public_id=dispatch_id,
+        intent_sha256=_intent(arguments), deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    started = "2026-08-24T00:00:00Z"
+    identity = ProcessInfo(
+        424243, sys.executable, subprocess.list2cmdline(arguments), started,
+    )
+    repository.mark_running(
+        job.id, pid=identity.pid, process_started_at_utc=started,
+        executable=sys.executable, fingerprint=process_fingerprint(identity),
+    )
+    repository.finish(
+        job.id, state="failed", exit_code=1, stdout="", stderr="",
+        result_path=result_path,
+    )
+    return repository.get(job.id)
+
+
 def _recover(conn, database: Path, dispatch_id: str, job_id: str, processes=(), now="now"):
     return recover_staged_dispatch(
         conn, database=database, candidate_public_id="cand-1",
@@ -64,9 +100,11 @@ def test_exact_offline_recovery_is_idempotent_and_does_not_touch_oos(tmp_path: P
     conn = _db()
     dispatch = _stuck(conn)
     database = tmp_path / "research.db"
-    job = _failed_job(conn, database)
+    job = _failed_staged_job(conn, database, dispatch.dispatch_id)
 
     first = _recover(conn, database, dispatch.dispatch_id, job.id)
+    with pytest.raises(StagedRecoveryRefusal, match="persisted recovery authority"):
+        _recover(conn, database, dispatch.dispatch_id, "definitely-missing")
     second = _recover(conn, database, dispatch.dispatch_id, job.id, now="much-later")
 
     assert second == first
@@ -100,15 +138,40 @@ def test_offline_recovery_atomically_replaces_linked_professional_attempt(
     attempts = ProfessionalAttemptRepository(conn)
     attempt = attempts.reserve_durable(
         candidate_id=1, stage="optimization", ordinal=1,
-        identity=reservation, dispatched_at_utc="now",
+        identity=reservation, dispatched_at_utc="2026-08-19T00:00:00Z",
     )
     attempts.claim_execution_durable(
-        attempt.attempt_id, claim_token="e" * 64, claimed_at_utc="now",
+        attempt.attempt_id, claim_token="e" * 64,
+        claimed_at_utc="2026-08-19T00:00:01Z",
     )
-    database = tmp_path / "research.db"
-    job = _failed_job(conn, database)
+    database = tmp_path / "custom-root" / "research.db"
+    job = _failed_staged_job(conn, database, dispatch.dispatch_id)
+    terminal = database.parent / "Research-01"
+    terminal.mkdir()
+    config = database.parent / "config" / "pipeline.json"
 
-    result = _recover(conn, database, dispatch.dispatch_id, job.id, now="later")
+    def recover():
+        return _recover(conn, database, dispatch.dispatch_id, job.id)
+
+    ambiguous = config.parent.parent / "backend/var/tester_jobs/professional" / attempt.attempt_id
+    config.write_text("{}", encoding="utf-8")
+    with pytest.raises(StagedRecoveryRefusal, match="config is missing or malformed"):
+        recover()
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    ambiguous.mkdir(parents=True)
+    with pytest.raises(StagedRecoveryRefusal, match="tester config is absent or ambiguous"):
+        recover()
+    tester_config = ambiguous / "tester.ini"
+    tester_config.write_text("Report=../escape", encoding="utf-16-le")
+    with pytest.raises(StagedRecoveryRefusal, match="report identity is ambiguous"):
+        recover()
+    tester_config.write_text("Report=terminal-only", encoding="utf-16-le")
+    terminal_report = terminal / "terminal-only.htm"
+    terminal_report.touch()
+    with pytest.raises(StagedRecoveryRefusal, match="terminal report"):
+        recover()
+    terminal_report.unlink()
+    result = recover()
 
     replacement = StagedOptimizationRepository(conn).get_dispatch(
         result["replacement_dispatch_id"]
@@ -116,15 +179,42 @@ def test_offline_recovery_atomically_replaces_linked_professional_attempt(
     assert result["original_professional_attempt_id"] == attempt.attempt_id
     assert result["replacement_professional_ordinal"] == 4
     assert json.loads(replacement.identity_json)["professional_ordinal"] == 4
-    assert attempts.get(attempt.attempt_id).state == "DISPATCHED"
 
 
-@pytest.mark.parametrize("blocker", ["process", "report", "job", "candidate", "dispatch"])
+def test_legacy_recovery_requires_verified_post_claim_reboot(tmp_path: Path) -> None:
+    conn = _db()
+    dispatch = _stuck(conn)
+    terminal = tmp_path / "Research-01"
+    terminal.mkdir()
+
+    with pytest.raises(StagedRecoveryRefusal, match="post-claim reboot"):
+        recover_staged_dispatch(
+            conn, database=tmp_path / "research.db", candidate_public_id="cand-1",
+            dispatch_id=dispatch.dispatch_id, failed_job_id=None, inventory=lambda: (),
+            now_fn=lambda: "later", terminal_dir=terminal, terminal_id="research_01",
+            config_path=tmp_path / "missing" / "config" / "pipeline.json",
+            boot_time_fn=lambda: "2020-01-01T00:00:00Z",
+        )
+
+    config = tmp_path / "config" / "pipeline.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    assert recover_staged_dispatch(
+        conn, database=tmp_path / "research.db", candidate_public_id="cand-1",
+        dispatch_id=dispatch.dispatch_id, failed_job_id=None, inventory=lambda: (),
+        now_fn=lambda: "later", terminal_dir=terminal, terminal_id="research_01",
+        config_path=config, boot_time_fn=lambda: "2099-01-01T00:00:00Z",
+    )["replacement_attempt_ordinal"] == 2
+
+@pytest.mark.parametrize("blocker", ["process", "report", "job", "drive", "candidate", "dispatch"])
 def test_recovery_refusal_matrix_mutates_nothing(tmp_path: Path, blocker: str) -> None:
     conn = _db()
     dispatch = _stuck(conn)
     database = tmp_path / "research.db"
-    job = _failed_job(conn, database, result_path="report.htm" if blocker == "report" else None)
+    job = (_failed_job(conn, database) if blocker == "drive" else _failed_staged_job(
+        conn, database, dispatch.dispatch_id,
+        result_path="report.htm" if blocker == "report" else None,
+    ))
     processes = (
         (ProcessInfo(job.pid or 0, sys.executable, "owned"),)
         if blocker == "process" else ()
@@ -147,7 +237,7 @@ def test_active_drive_and_target_oos_refuse_before_recovery(tmp_path: Path) -> N
     conn = _db()
     dispatch = _stuck(conn)
     database = tmp_path / "research.db"
-    failed = _failed_job(conn, database)
+    failed = _failed_staged_job(conn, database, dispatch.dispatch_id)
     active = OperatorJobRepository(conn).create(
         kind="drive", candidate_public_id="other", campaign_public_id="other",
         terminal_id="research_01", arguments=("python",), action="drive",

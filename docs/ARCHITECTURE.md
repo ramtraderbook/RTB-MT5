@@ -228,8 +228,12 @@ charge remain immutable.
 Maintainers invoke that transaction only while the API is offline with
 `python -m rtb.orchestrator.staged_recovery --db <db> --candidate-id <public-id>
 --dispatch-id <dispatch-id> --failed-job-id <job-id> --authorize-abandon --json`.
-The command refuses unless the failed drive, dead owned process tree, absent
-report/outcome, zero target OOS authority, and exact dispatch scope all agree.
+Modern recovery requires the bound failed `staged_execution` job; legacy uses
+`python -m rtb.orchestrator.staged_recovery --db <db> --candidate-id <public-id>
+--dispatch-id <dispatch-id> --registry <registry> --terminal-id <id>
+--config <pipeline> --authorize-abandon --json`. It requires migration 48 and a
+post-claim reboot; both paths authenticate the pipeline root and require
+process/report absence, exact scope, and zero OOS.
 Missing, malformed, or substituted evidence remains a fail-closed refusal or
 `INCONCLUSIVE` projection with no invented proof. Historical campaigns created
 before migration 033 retain only the explicitly implemented legacy
