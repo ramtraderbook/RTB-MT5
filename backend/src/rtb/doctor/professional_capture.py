@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -68,6 +69,7 @@ class ProfessionalCaptureResult:
     public_campaign_id: str
     real_tick_admission_policy: str = "legacy-unspecified"
     real_tick_coverage: CoverageAvailabilityTable = ()
+    capture_operation_id: str = ""
 
 
 def capture_professional_campaign(
@@ -123,6 +125,7 @@ def capture_professional_campaign(
         "dataset_snapshot_json": empty_snapshot,
         "dataset_sha256": hashlib.sha256(empty_snapshot.encode()).hexdigest(),
     }
+    capture_operation_id = uuid.uuid4().hex
     profile_id = capture_profile(
         conn,
         terminal,
@@ -142,6 +145,18 @@ def capture_professional_campaign(
         ),
         timeout=timeout,
         actor="professional-capture",
+        operation_id=capture_operation_id,
+        profile_validator=lambda profile: require_complete_real_tick_coverage(
+            require_real_tick_coverage(
+                require_professional_profile(
+                    profile,
+                    terminal_id=terminal.id,
+                    symbol=request.symbol,
+                    period=request.period,
+                    windows=windows,
+                )
+            )
+        ),
     )
 
     profiles = ExecutionProfileRepository(conn)
@@ -190,6 +205,7 @@ def capture_professional_campaign(
         campaign.campaign_id,
         request.real_tick_admission_policy,
         coverage_table,
+        capture_operation_id,
     )
 
 

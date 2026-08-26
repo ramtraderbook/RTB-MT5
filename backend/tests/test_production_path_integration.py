@@ -77,6 +77,7 @@ runs in the default suite, in about a second.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
@@ -96,7 +97,9 @@ import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.orchestrator.autonomous as autonomous
 from rtb.campaign.states import CandidateState
+from rtb.campaign_scope import required_evaluation_windows
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
+from rtb.doctor import professional_capture
 from rtb.flow.deps import SmokeReport
 from rtb.flow.models import (
     AcceptanceExample,
@@ -115,6 +118,7 @@ from rtb.flow.models import (
 )
 from rtb.flow.staticcheck import run_static_checks
 from rtb.mcp.server import RtbMcpServer
+from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.orchestrator.models import CandidateArtifacts
 from rtb.orchestrator.models import TesterDeps as _TesterDeps
 from rtb.orchestrator.producers import ExploratoryBoundaryExecution, ProfessionalBoundaryExecution
@@ -124,6 +128,7 @@ from rtb.owned_process import (
     seal_post_run_artifacts,
     snapshot_spawn_origin,
 )
+from rtb.real_tick_admission import require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
@@ -131,6 +136,7 @@ from rtb.storage.campaigns import (
     ApprovedPackageRepository,
     Campaign,
     CampaignRepository,
+    CampaignRobustnessConfigRepository,
     CandidateCausalAuthorityRepository,
     CandidateRepository,
     ExecutionProfileRepository,
@@ -140,21 +146,22 @@ from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.tester.professional_profile import canonical_symbol_contract_sha256
+from rtb.tester.profile_probe import CaptureBlocked, profile_capture_status
 from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
 from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.tester.tickdata import (
+    CoverageChunk,
+    CoverageWindow,
     DatasetWindow,
-    EvaluationDatasetManifestV2,
+    EvaluationDatasetManifestV3,
+    RealTickCoverage,
     canonical_evaluation_manifest_json,
+    parse_evaluation_dataset_manifest,
     require_evaluation_window,
 )
-from rtb.walkforward.config import WalkForwardConfig
-from rtb.walkforward.folds import generate_fold_windows
 from rtb.walkforward.professional import (
-    ProfessionalWalkForwardConfig,
-    WalkForwardMode,
     build_forward_windows,
 )
 from tests.conftest import read_kernel_version
@@ -530,97 +537,222 @@ def _seed_campaign(db_path: Path, *, campaign_id: str) -> Campaign:
         conn.close()
 
 
-def _bind_professional_profile(db_path: Path, campaign: Campaign) -> None:
-    profile = _profile()
-    windows = {
-        (campaign.train_start_utc, campaign.train_end_utc),
-        (campaign.train_start_utc, "2021-05-31T00:00:00Z"),
-        (campaign.train_start_utc, campaign.validation_end_utc),
-        (campaign.oos_start_utc, campaign.oos_end_utc),
-    }
-    for window in generate_fold_windows(
-        campaign.train_start_utc, campaign.oos_start_utc, WalkForwardConfig()
-    ):
-        windows.add((f"{window.from_date}T00:00:00Z", f"{window.to_date}T00:00:00Z"))
-    for window in build_forward_windows(
-        campaign.train_start_utc,
-        campaign.oos_start_utc,
-        ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 1, 20, 5, 5),
-    ):
-        windows.update(
-            {
-                (f"{window.train_from}T00:00:00Z", f"{window.train_to}T00:00:00Z"),
-                (
-                    f"{window.validation_from}T00:00:00Z",
-                    f"{window.validation_to}T00:00:00Z",
+class _CapturedProcess:
+    ownership_verified = True
+    termination_applied = False
+
+    def __init__(self, output: str = "") -> None:
+        self.output = output
+
+    def resume(self) -> None: pass
+
+    def poll_tree(self) -> None: pass
+
+    def request_termination(self) -> None:
+        self.termination_applied = True
+
+    def communicate_tree(self, **_kwargs) -> tuple[int, str, str]:
+        return 0, self.output, ""
+
+    def close(self) -> None: pass
+
+
+class _CaptureLauncher:
+    def __init__(self, profile, refusal: str | None = None) -> None:
+        self.profile, self.refusal = profile, refusal
+
+    def owner_exists(self, _owner: str) -> bool:
+        return False
+
+    def start(self, _owner, argv, **_kwargs) -> _CapturedProcess:
+        if "--manifest-child" not in argv:
+            return _CapturedProcess()
+        request = json.loads(base64.urlsafe_b64decode(argv[-1]).decode())
+        digest = "5" * 64
+        windows = tuple(tuple(window) for window in request["windows"])
+        snapshot = canonical_evaluation_manifest_json(
+            EvaluationDatasetManifestV3(
+                3,
+                "research_01",
+                self.profile.terminal_build,
+                4,
+                request["symbol"].casefold(),
+                canonical_symbol_contract_sha256(self.profile),
+                request["period"],
+                tuple(DatasetWindow(start, end, 1, digest) for start, end in windows),
+                RealTickCoverage(
+                    1,
+                    tuple(
+                        CoverageWindow(
+                            start,
+                            end,
+                            1,
+                            1,
+                            (),
+                            (CoverageChunk(start, end, 1, 1, 1, digest),),
+                        )
+                        for start, end in windows
+                    ),
                 ),
-            }
+            )
         )
-    manifest_json = canonical_evaluation_manifest_json(
-        EvaluationDatasetManifestV2(
-            2,
-            profile.terminal_id,
-            profile.terminal_build,
-            4,
-            profile.symbol.casefold(),
-            canonical_symbol_contract_sha256(profile),
-            _PERIOD,
-            tuple(DatasetWindow(start, end, 1, "5" * 64) for start, end in sorted(windows)),
-        )
-    )
-    profile = replace(
-        profile,
-        dataset_snapshot_json=manifest_json,
-        dataset_sha256=hashlib.sha256(manifest_json.encode()).hexdigest(),
-    )
-    captured_at = "2020-02-01T00:00:00Z"
-    declared = set(
-        "model deposit tester_agent commission_per_lot slippage_points sessions "
-        "timezone".split()
-    )
-    envelope = {
-        name: {
-            "value": value,
-            "source_kind": "declared" if name in declared else "observed",
-            "source_identity": "operator" if name in declared else "research_01",
-            "captured_at": captured_at,
-            "verification": "verified",
-        }
-        for name, value in json.loads(profile.canonical_json()).items()
+        payload = json.loads(snapshot)
+        if self.refusal == "legacy-v2":
+            payload["manifest_version"] = 2
+            payload.pop("real_tick_coverage")
+        elif self.refusal == "incomplete":
+            coverage = payload["real_tick_coverage"]["windows"][0]
+            missing = {"start_utc": coverage["start_utc"], "end_utc":
+                       coverage["start_utc"].replace("00:00:00Z", "00:01:00Z")}
+            coverage.update(covered_minutes=0, missing_ranges=[missing])
+            coverage["chunks"][0]["covered_minutes"] = 0
+        elif self.refusal in {"stale", "mismatched"}:
+            field, value = ("terminal_id", "research_02") if self.refusal == "stale" else (
+                "symbol", "other")
+            payload[field] = value
+        elif self.refusal == "unbound":
+            payload["windows"].pop()
+            payload["real_tick_coverage"]["windows"].pop()
+        snapshot = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        frames = [
+            json.dumps(
+                {
+                    "kind": "progress",
+                    "window_start_utc": start,
+                    "window_end_utc": end,
+                    "chunk_index": index,
+                    "observed_count": 1,
+                },
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            for index, (start, end) in enumerate(windows)
+        ]
+        frames.append(json.dumps(
+            {"kind": "result", "manifest": snapshot}, sort_keys=True, separators=(",", ":")
+        ))
+        return _CapturedProcess("\n".join(frames))
+
+
+def _capture_professional_campaign(
+    db_path: Path,
+    *,
+    campaign_id: str,
+    config_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    symbol: str = _SYMBOL,
+    scope_year: int = 2020,
+    refusal: str | None = None,
+) -> Campaign:
+    profile = replace(_profile(), symbol=symbol)
+    values = json.loads(profile.canonical_json())
+    declarations = {
+        name: values[name]
+        for name in "model deposit tester_agent commission_per_lot slippage_points sessions "
+        "timezone dataset_snapshot_json dataset_sha256".split()
     }
-    profile_json = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
-    conn = db.connect(db_path)
-    try:
-        conn.execute(
-            "INSERT INTO tester_execution_profiles"
-            "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
-            "VALUES (2,4,?,?,?)",
-            (profile_json, hashlib.sha256(profile_json.encode()).hexdigest(), captured_at),
-        )
-        profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
-        conn.executemany(
-            "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
-            (
-                (
-                    profile_id,
-                    name,
-                    json.dumps(field["value"], separators=(",", ":")),
-                    field["source_kind"],
-                    field["source_identity"],
-                    field["captured_at"],
-                    field["verification"],
-                )
-                for name, field in envelope.items()
+    declarations.update(symbol=symbol, base_symbol=symbol)
+    observed = {
+        name: values[name]
+        for name in "currency leverage terminal_build broker data_server account_mode symbol "
+        "symbol_suffix symbol_digits point contract_size volume_min volume_max volume_step "
+        "stops_level_points freeze_level_points spread_points swap_long swap_short".split()
+    }
+    configs = load_pipeline_config_file(config_path)
+    real_available = professional_capture.require_profile_capture_available
+    real_capture = professional_capture.capture_profile
+    with monkeypatch.context() as external:
+        external.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+        external.setattr(
+            professional_capture,
+            "require_profile_capture_available",
+            lambda conn, terminal, **kwargs: real_available(
+                conn, terminal, inventory=lambda: (), **kwargs
             ),
         )
-        conn.execute(
-            "INSERT INTO campaign_execution_profiles"
-            "(campaign_id,profile_id,recorded_at_utc) VALUES (?,?,?)",
-            (campaign.id, profile_id, captured_at),
+        external.setattr(
+            professional_capture,
+            "capture_profile",
+            lambda conn, terminal, supplied, **kwargs: real_capture(
+                conn,
+                terminal,
+                supplied,
+                inventory=lambda: (),
+                observer=lambda *_args: observed,
+                close_main_window=lambda _pid: True,
+                **kwargs,
+            ),
         )
-        conn.commit()
-    finally:
-        conn.close()
+        external.setattr(
+            professional_capture,
+            "datetime",
+            SimpleNamespace(
+                now=lambda _zone: datetime.fromisoformat(
+                    _CAMPAIGN_CREATED_AT.replace("Z", "+00:00")
+                )
+            ),
+        )
+        with db.connect(db_path) as conn:
+            result = professional_capture.capture_professional_campaign(
+                conn,
+                _terminal_config(),
+                professional_capture.ProfessionalCampaignRequest(
+                    campaign_id,
+                    {},
+                    _LIMITS,
+                    f"{scope_year}-01-01T00:00:00Z",
+                    f"{scope_year + 1}-01-01T00:00:00Z",
+                    f"{scope_year + 1}-01-01T00:00:00Z",
+                    f"{scope_year + 1}-06-01T00:00:00Z",
+                    f"{scope_year + 1}-06-01T00:00:00Z",
+                    f"{scope_year + 2}-01-01T00:00:00Z",
+                    symbol,
+                    _PERIOD,
+                    "real-ticks-only",
+                    5.0,
+                ),
+                declarations,
+                configs,
+                launcher=_CaptureLauncher(profile, refusal),
+            )
+
+    with db.connect(db_path) as conn:
+        campaign = CampaignRepository(conn).get(result.public_campaign_id)
+        windows = required_evaluation_windows(campaign, configs)
+        profiles = ExecutionProfileRepository(conn)
+        projection = profiles.runtime_projection(result.profile_id)
+        binding = profiles.project_for_campaign(campaign.id)
+        manifest = parse_evaluation_dataset_manifest(
+            projection.runtime_profile.dataset_snapshot_json
+        )
+        assert next(
+            item for item in profiles.list_stored() if item.record.id == result.profile_id
+        ).readiness == "READY"
+        assert manifest.manifest_version == 3
+        assert tuple((window.start_utc, window.end_utc) for window in manifest.windows) == windows
+        assert len(result.real_tick_coverage) == len(windows)
+        assert binding.profile_sha256 == projection.campaign_profile_sha256
+        assert projection.runtime_profile_sha256 == projection.runtime_profile.canonical_sha256()
+        status = profile_capture_status(conn, result.capture_operation_id)
+        started = datetime.fromisoformat(str(status["started_at_utc"]).replace("Z", "+00:00"))
+        deadline = datetime.fromisoformat(str(status["deadline_at_utc"]).replace("Z", "+00:00"))
+        assert status["budget_seconds"] == 5.0 and deadline == started + timedelta(seconds=5)
+        assert status["state"] == "succeeded" and status["progress_records"] == len(windows)
+        assert (
+            CampaignRobustnessConfigRepository(conn)
+            .get(campaign.id)
+            .real_tick_admission_policy
+            == "real-ticks-only"
+        )
+        require_real_tick_admission(
+            conn,
+            campaign.id,
+            terminal_id="research_01",
+            symbol=symbol,
+            period=_PERIOD,
+            windows=windows,
+        )
+        return campaign
 
 
 def _live_design(*, strategy_id: str) -> StrategyDesign:
@@ -1511,6 +1643,36 @@ def _counting_now_fn(start: str = _ORCHESTRATOR_NOW_BASE):
     return _now
 
 
+@pytest.mark.parametrize(("refusal", "expected", "symbol", "scope_year"), [
+    ("legacy-v2", "v3 manifest", "GBPJPY", 2023),
+    ("incomplete", "incomplete", _SYMBOL, 2020), ("stale", "identity", _SYMBOL, 2020),
+    ("mismatched", "identity", _SYMBOL, 2020), ("unbound", "windows", _SYMBOL, 2020),
+])
+def test_professional_capture_refuses_unusable_coverage_before_execution(
+    rtb_db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal: str,
+    expected: str,
+    symbol: str,
+    scope_year: int,
+) -> None:
+    with pytest.raises((CaptureBlocked, ValueError), match=expected):
+        _capture_professional_campaign(
+            rtb_db_path,
+            campaign_id=f"refuse-{refusal}",
+            config_path=_write_config_file(tmp_path, professional=True),
+            monkeypatch=monkeypatch,
+            symbol=symbol,
+            scope_year=scope_year,
+            refusal=refusal,
+        )
+    with db.connect(rtb_db_path) as conn:
+        assert not CampaignRepository(conn).list_campaigns() and not ExecutionProfileRepository(
+            conn
+        ).list_stored()
+
+
 def _patch_orchestrator_boundaries(
     monkeypatch: pytest.MonkeyPatch,
     *,
@@ -1578,8 +1740,13 @@ class TestTheWholeProductionPath:
     def test_professional_drive_with_corrupt_local_authority_refuses_before_mutation_or_spawn(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_corrupt_authority")
-        _bind_professional_profile(rtb_db_path, campaign)
+        config_path = _write_config_file(tmp_path, professional=True)
+        campaign = _capture_professional_campaign(
+            rtb_db_path,
+            campaign_id="camp_corrupt_authority",
+            config_path=config_path,
+            monkeypatch=monkeypatch,
+        )
         design = _design(strategy_id="corrupt-authority-strategy")
         workspace_root = tmp_path / "generation"
         candidate_id = "20260820-cand-corrupt-authority"
@@ -1635,7 +1802,7 @@ class TestTheWholeProductionPath:
             _orchestrator_argv(
                 candidate_id=minted_candidate_id,
                 db_path=rtb_db_path,
-                config_path=_write_config_file(tmp_path, professional=True),
+                config_path=config_path,
                 workspace_root=workspace_root,
             )
         )
@@ -1659,8 +1826,24 @@ class TestTheWholeProductionPath:
         """Controlled non-edge proof of one identity through all nine transitions."""
         monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
         monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
-        campaign = _seed_campaign(rtb_db_path, campaign_id="camp_whole_path")
-        _bind_professional_profile(rtb_db_path, campaign)
+        config_path = _write_config_file(tmp_path, professional=True)
+        campaign = _capture_professional_campaign(
+            rtb_db_path,
+            campaign_id="camp_whole_path",
+            config_path=config_path,
+            monkeypatch=monkeypatch,
+        )
+        with db.connect(rtb_db_path) as conn:
+            require_real_tick_admission(
+                conn,
+                campaign.id,
+                terminal_id="research_01",
+                symbol=_SYMBOL,
+                period=_PERIOD,
+                windows=required_evaluation_windows(
+                    campaign, load_pipeline_config_file(config_path)
+                ),
+            )
         design = _design(strategy_id="whole-path-strategy")
         workspace_root = tmp_path / "generation"
         design_id = "20260804-design-whole-path"
@@ -1708,7 +1891,7 @@ class TestTheWholeProductionPath:
             _orchestrator_argv(
                 candidate_id=str(minted_candidate_id),
                 db_path=rtb_db_path,
-                config_path=_write_config_file(tmp_path, professional=True),
+                config_path=config_path,
                 workspace_root=workspace_root,
             )
         )
