@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
@@ -20,6 +21,7 @@ from rtb.storage.campaigns import (
     server_time_to_utc,
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.tester import profile_probe
 from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.profile_probe import (
     CaptureBlocked,
@@ -290,6 +292,41 @@ class Launcher:
         return self.owned
     def owner_exists(self, _): return False
 def _observer(*_): return _payload()[0]
+
+
+def test_profile_observer_reverifies_lease_immediately_after_initialize(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    mt5 = SimpleNamespace(
+        initialize=lambda **_kwargs: calls.append("initialize") or True,
+        shutdown=lambda: calls.append("shutdown"),
+    )
+    real_import = importlib.import_module
+    monkeypatch.setattr(
+        importlib, "import_module",
+        lambda name: mt5 if name == "MetaTrader5" else real_import(name),
+    )
+    def verify() -> None:
+        calls.append("verify")
+        raise RuntimeError("stop after lease proof")
+    with pytest.raises(RuntimeError, match="stop after lease proof"):
+        profile_probe._observe_terminal(
+            _terminal().path, "EURUSD", "EURUSD", after_initialize=verify
+        )
+    assert calls == ["initialize", "verify", "shutdown"]
+
+
+def test_profile_observer_initialize_failure_never_claims_a_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    mt5 = SimpleNamespace(initialize=lambda **_kwargs: False)
+    monkeypatch.setattr(importlib, "import_module", lambda _name: mt5)
+    with pytest.raises(CaptureBlocked, match="could not initialize"):
+        profile_probe._observe_terminal(
+            _terminal().path, "GBPUSD", "GBPUSD",
+            after_initialize=lambda: pytest.fail("failed IPC cannot verify a lease"),
+        )
 def _observed_manifest(*_args) -> str:
     observed, _ = _payload()
     return canonical_evaluation_manifest_json(EvaluationDatasetManifestV2(

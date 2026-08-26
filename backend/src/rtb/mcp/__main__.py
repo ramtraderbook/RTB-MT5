@@ -1349,9 +1349,12 @@ def _preflight_research_connection_or_exit(
         # registries intentionally point at non-existent paths, where the
         # injected MT5 API is still exercised without spawning an OS process.
         if connection._requires_owned_preflight:
-            with owned_terminal_process(approved):
+            with owned_terminal_process(approved) as lease:
                 connection.connect()
-                connection.disconnect()
+                try:
+                    lease.verify()
+                finally:
+                    connection.disconnect()
         else:
             connection.connect()
             connection.disconnect()
