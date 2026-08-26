@@ -11,7 +11,6 @@ from rtb.storage import db, schema
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.rowid_audit import audit_non_positive_rowids
 
-
 ROOT = Path(__file__).resolve().parents[4]
 
 
