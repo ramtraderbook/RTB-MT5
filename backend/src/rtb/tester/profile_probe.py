@@ -20,10 +20,12 @@ from rtb.process_inventory import ProcessInfo, list_terminal_processes, same_exe
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
 from rtb.storage.db import transaction
+from rtb.tester.errors import ProcessLaunchError
 from rtb.tester.process import (
     _sanitized_child_environment,
     main_window_exists,
     request_main_window_close,
+    require_owned_terminal_ready,
 )
 from rtb.tester.profile import TesterExecutionProfile
 from rtb.tester.provider_diagnostics import (
@@ -314,27 +316,18 @@ def capture_profile(
                 leased: ProcessInfo | None = None
                 if production_observer:
                     root_pid = owned.metadata.pid
-                    ready_deadline = time.monotonic() + 10.0
-                    while time.monotonic() < ready_deadline:
-                        matches = tuple(
-                            process
-                            for process in inventory()
-                            if same_executable(process.executable_path, terminal.path)
+                    if remaining <= 0:
+                        raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
+                    try:
+                        leased = require_owned_terminal_ready(
+                            terminal.path,
+                            owned,
+                            timeout=min(10.0, remaining),
+                            inventory=inventory,
+                            window_ready=terminal_ready,
                         )
-                        if len(matches) == 1 and (
-                            matches[0].pid == root_pid or matches[0].parent_pid == root_pid
-                        ) and terminal_ready(matches[0].pid):
-                            leased = matches[0]
-                            break
-                        time.sleep(0.1)
-                    if leased is None:
-                        identities = tuple(
-                            (item.pid, item.parent_pid) for item in matches
-                        )
-                        raise CaptureBlocked(
-                            "profile terminal never became bound to the owned spawn "
-                            f"(owned={root_pid}, observed={identities})"
-                        )
+                    except ProcessLaunchError as error:
+                        raise CaptureBlocked(str(error)) from error
                 observed = dict(
                     observe(
                         terminal.path,

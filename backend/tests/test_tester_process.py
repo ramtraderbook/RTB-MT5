@@ -259,8 +259,9 @@ def test_owned_market_data_refuses_exact_path_foreign_process_before_spawn(
     assert started == []
 
 
+@pytest.mark.parametrize("symbol", ["EURUSD", "GBPUSD"])
 def test_owned_tick_reader_proves_lease_readback_and_cleanup(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, symbol: str,
 ) -> None:
     executable = "C:/MT5/Research-01/terminal64.exe"
     calls: list[str] = []
@@ -323,7 +324,7 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
     mt5 = SimpleNamespace(
         initialize=lambda **_kwargs: calls.append("initialize") or True,
         shutdown=lambda: calls.append("shutdown"),
-        symbol_select=lambda symbol, selected: symbol == "EURUSD" and selected,
+        symbol_select=lambda observed, selected: observed == symbol and selected,
         last_error=lambda: (-10004, "No IPC connection"),
         copy_ticks_range=copy_ticks,
     )
@@ -333,7 +334,7 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         lambda name: mt5 if name == "MetaTrader5" else real_import(name),
     )
     evidence = process.read_owned_tick_stream(
-        executable, "EURUSD",
+        executable, symbol,
         datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
         timeout=1.0,
     )
@@ -365,7 +366,10 @@ def test_owned_market_data_reconnect_refuses_dead_or_replaced_lease(
     with pytest.raises(ProcessLaunchError, match="lost authenticated terminal lease"):
         process._require_owned_market_data_lease(
             leased.executable_path, leased,
-            SimpleNamespace(poll_tree=lambda: polls.append(True)),
+            SimpleNamespace(
+                poll_tree=lambda: polls.append(True),
+                authenticates_pid=lambda pid: pid == leased.pid,
+            ),
         )
     assert polls == [True]
 
@@ -384,7 +388,11 @@ def test_owned_market_data_reconnect_ignores_unrelated_terminal(
         process, "list_terminal_processes", lambda: (leased, unrelated),
     )
     process._require_owned_market_data_lease(
-        leased.executable_path, leased, SimpleNamespace(poll_tree=lambda: None),
+        leased.executable_path,
+        leased,
+        SimpleNamespace(
+            poll_tree=lambda: None, authenticates_pid=lambda pid: pid == leased.pid
+        ),
     )
 
 
@@ -3190,6 +3198,110 @@ def _owned_process_info(
 
 
 class TestOwnedTerminalProcess:
+    def test_readiness_waits_for_stable_identity_and_window(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        terminal = _owned_process_info()
+        reparented = _owned_process_info(parent_pid=1)
+        owned = _FakeOwnedTerminal()
+        windows = iter((False, True))
+        sleeps: list[float] = []
+        inventories = iter(((terminal,), (reparented,), (reparented,)))
+
+        leased = process.require_owned_terminal_ready(
+            _approved().path,
+            owned,
+            timeout=1.0,
+            inventory=lambda: next(inventories),
+            window_ready=lambda _pid: next(windows),
+            sleep=sleeps.append,
+        )
+
+        assert leased == reparented
+        assert sleeps == [0.1, 0.1]
+
+    def test_readiness_refuses_second_exact_path_identity(self) -> None:
+        owned = _FakeOwnedTerminal()
+        with pytest.raises(ProcessLaunchError, match="multiple identities"):
+            process.require_owned_terminal_ready(
+                _approved().path,
+                owned,
+                timeout=1.0,
+                inventory=lambda: (
+                    _owned_process_info(),
+                    _owned_process_info(pid=4343),
+                ),
+            )
+
+    def test_readiness_refuses_foreign_and_reused_identities(self) -> None:
+        owned = _FakeOwnedTerminal()
+        with pytest.raises(ProcessLaunchError, match="unauthenticated identity"):
+            process.require_owned_terminal_ready(
+                _approved().path,
+                owned,
+                timeout=1.0,
+                inventory=lambda: (_owned_process_info(pid=9999),),
+            )
+        inventories = iter((
+            (_owned_process_info(),),
+            (_owned_process_info(started="2025-01-02T00:00:00Z"),),
+        ))
+        with pytest.raises(ProcessLaunchError, match="identity changed"):
+            process.require_owned_terminal_ready(
+                _approved().path,
+                owned,
+                timeout=1.0,
+                inventory=lambda: next(inventories),
+                sleep=lambda _seconds: None,
+            )
+
+    def test_readiness_requires_job_authority(self) -> None:
+        with pytest.raises(ProcessLaunchError, match="authority is unavailable"):
+            process.require_owned_terminal_ready(
+                _approved().path,
+                SimpleNamespace(metadata=SimpleNamespace(pid=4242)),
+                timeout=1.0,
+            )
+
+    def test_readiness_timeout_still_cleans_only_owned_tree(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        owned = _FakeOwnedTerminal()
+
+        class Launcher:
+            def start(self, *_args, **_kwargs):
+                return owned
+
+        monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: ())
+        monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+
+        with pytest.raises(ProcessLaunchError, match="readiness timed out"):
+            with process.owned_terminal_process(
+                _approved(),
+                process_lister=_FakeProcessLister(),
+                readiness_timeout=0.001,
+            ):
+                pytest.fail("an unready terminal must never be yielded")
+
+        assert owned.calls[-3:] == ["terminate", "communicate", "close"]
+
+    def test_readiness_ignores_unrelated_terminal(self) -> None:
+        exact = _owned_process_info()
+        unrelated = _owned_process_info(
+            pid=7777, executable="C:/MT5/Live/terminal64.exe"
+        )
+        owned = _FakeOwnedTerminal()
+        leased = process.require_owned_terminal_ready(
+            _approved().path,
+            owned,
+            timeout=1.0,
+            inventory=lambda: (unrelated, exact),
+            window_ready=lambda _pid: True,
+            sleep=lambda _seconds: None,
+        )
+        assert leased.pid == 4242
+
     def test_cleanup_retries_until_owned_replacement_has_a_window(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3216,16 +3328,25 @@ class TestOwnedTerminalProcess:
             def start(self, *_args, **_kwargs):
                 return owned
 
-        inventories = iter(((), (), ()))
+        terminal = _owned_process_info()
+        inventories = iter(((terminal,), (terminal,), (terminal,), (), ()))
+        window_checks: list[int] = []
         monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
         monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
+        monkeypatch.setattr(
+            process,
+            "main_window_exists",
+            lambda pid: window_checks.append(pid) or len(window_checks) > 1,
+        )
 
         with process.owned_terminal_process(
             _approved(), process_lister=_FakeProcessLister(processes=[])
         ) as pid:
             assert pid == 4242
+            assert window_checks == [4242, 4242]
 
-        assert owned.calls == ["resume", "poll", "terminate", "communicate", "close"]
+        assert owned.calls[:3] == ["resume", "poll", "poll"]
+        assert owned.calls[-3:] == ["terminate", "communicate", "close"]
 
     def test_delayed_exit_uses_authenticated_tree_fallback(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3379,7 +3500,10 @@ class TestProfessionalEvidenceKeyIsolation:
         monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "authority-secret")
         monkeypatch.setenv("RTB_TESTER_ENV_SENTINEL", "preserved")
         monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
-        monkeypatch.setattr(process, "list_terminal_processes", lambda: ())
+        terminal = _owned_process_info(pid=4444)
+        inventories = iter(((terminal,), (terminal,), (), ()))
+        monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
+        monkeypatch.setattr(process, "main_window_exists", lambda _pid: True)
 
         with process.owned_terminal_process(
             _approved(), process_lister=_FakeProcessLister(processes=[])
