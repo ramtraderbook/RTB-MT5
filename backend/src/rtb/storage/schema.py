@@ -3979,6 +3979,11 @@ BEGIN
     ) THEN RAISE(ABORT,'watchdog evidence lacks progress authority') END;
 END;
 
+CREATE TRIGGER operator_job_watchdog_policies_no_reinsert
+BEFORE INSERT ON operator_job_watchdog_policies
+WHEN EXISTS(SELECT 1 FROM operator_job_watchdog_policies WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid) OR job_id=NEW.job_id)
+BEGIN SELECT RAISE(ABORT,'watchdog policy identity is write-once'); END;
 CREATE TRIGGER operator_job_watchdog_policies_no_update
 BEFORE UPDATE ON operator_job_watchdog_policies
 BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
@@ -3991,6 +3996,12 @@ BEGIN SELECT RAISE(ABORT,'watchdog evidence is append-only'); END;
 CREATE TRIGGER operator_job_watchdog_events_no_delete
 BEFORE DELETE ON operator_job_watchdog_events
 BEGIN SELECT RAISE(ABORT,'watchdog evidence is append-only'); END;
+CREATE TRIGGER operator_job_watchdog_events_no_reinsert
+BEFORE INSERT ON operator_job_watchdog_events
+WHEN EXISTS(SELECT 1 FROM operator_job_watchdog_events WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid)
+    OR (job_id=NEW.job_id AND sequence=NEW.sequence))
+BEGIN SELECT RAISE(ABORT,'watchdog evidence identity is write-once'); END;
 """
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (

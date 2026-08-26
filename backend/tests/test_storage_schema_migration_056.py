@@ -11,12 +11,12 @@ from rtb.storage.operator_watchdog import OperatorWatchdogRepository
 from rtb.storage.schema import apply_migrations
 
 
-def _running_job(conn: sqlite3.Connection) -> str:
+def _running_job(conn: sqlite3.Connection, *, identity: str = "candidate") -> str:
     deadline = (datetime.now(UTC) + timedelta(hours=1)).isoformat().replace("+00:00", "Z")
     jobs = OperatorJobRepository(conn)
     job = jobs.create(
-        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
-        terminal_id="terminal", arguments=("python",), deadline_at_utc=deadline,
+        kind="drive", candidate_public_id=identity, campaign_public_id=f"campaign-{identity}",
+        terminal_id=f"terminal-{identity}", arguments=("python",), deadline_at_utc=deadline,
     )
     jobs.mark_running(
         job.id, pid=1, process_started_at_utc="2026-08-26T10:00:00Z",
@@ -69,3 +69,41 @@ def test_v56_policy_and_evidence_are_immutable() -> None:
     ):
         with pytest.raises(sqlite3.IntegrityError, match="write-once|append-only"):
             conn.execute(statement)
+
+
+def test_v56_replace_cannot_reuse_policy_or_evidence_rowid() -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    first_job_id = _running_job(conn)
+    second_job_id = _running_job(conn, identity="second-candidate")
+    watchdog = OperatorWatchdogRepository(conn)
+    watchdog.ensure_policy(
+        first_job_id, mt5_stall_seconds=3600, tick_stall_seconds=900, sample_seconds=10
+    )
+    watchdog.append_event(
+        first_job_id, decision="DISARMED_PROGRESS_RESUMED", progress_sequence=1,
+        evidence={"phase": "INDEPENDENT_TICK_EVIDENCE"},
+    )
+    policy_rowid = conn.execute(
+        "SELECT rowid FROM operator_job_watchdog_policies WHERE job_id=?", (first_job_id,)
+    ).fetchone()[0]
+    event_rowid = conn.execute(
+        "SELECT rowid FROM operator_job_watchdog_events WHERE job_id=?", (first_job_id,)
+    ).fetchone()[0]
+
+    with pytest.raises(sqlite3.IntegrityError, match="policy identity is write-once"):
+        conn.execute(
+            "INSERT OR REPLACE INTO operator_job_watchdog_policies "
+            "(rowid,job_id,mt5_stall_seconds,tick_stall_seconds,sample_seconds,"
+            "source,configured_at_utc) "
+            "VALUES (?,?,?,?,?,'environment','2026-08-26T10:00:00Z')",
+            (policy_rowid, second_job_id, 3600, 900, 10),
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="evidence identity is write-once"):
+        conn.execute(
+            "INSERT OR REPLACE INTO operator_job_watchdog_events "
+            "(rowid,job_id,sequence,decision,progress_sequence,evidence_json,"
+            "evidence_sha256,recorded_at_utc) "
+            "VALUES (?,?,1,'DISARMED_PROGRESS_RESUMED',1,'{}',?,'2026-08-26T10:00:00Z')",
+            (event_rowid, second_job_id, "0" * 64),
+        )
