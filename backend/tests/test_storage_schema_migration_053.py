@@ -19,7 +19,7 @@ def test_v53_preserves_populated_operation_history_and_pins_new_authority() -> N
     )
     conn.commit()
 
-    assert schema.apply_migrations(conn) == 53
+    assert schema.apply_migrations(conn) == schema.latest_version()
     assert conn.execute(
         "SELECT a.operation_id FROM terminal_profile_operations o LEFT JOIN "
         "terminal_profile_capture_authorities a ON a.operation_id=o.id WHERE o.id='legacy'"

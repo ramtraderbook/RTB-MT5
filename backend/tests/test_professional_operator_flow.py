@@ -28,7 +28,7 @@ from rtb.owned_process import (
 from rtb.process_inventory import list_terminal_processes, same_executable
 from rtb.storage import db
 from rtb.storage.operator_jobs import OperatorJobRepository
-from rtb.storage.schema import apply_migrations
+from rtb.storage.schema import apply_migrations, latest_version
 
 
 @pytest.fixture(autouse=True)
@@ -264,7 +264,7 @@ def test_v32_preserves_conflicted_v31_jobs_and_blocks_new_overlap(tmp_path: Path
     conn.commit()
     apply_migrations(conn)
 
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == 53
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == latest_version()
     assert conn.execute(
         "SELECT id,state,owner_kind,owner_name FROM operator_jobs ORDER BY id"
     ).fetchall() == [

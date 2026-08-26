@@ -3859,6 +3859,17 @@ ON terminal_profile_capture_progress
 BEGIN SELECT RAISE(ABORT,'profile capture progress is append-only'); END;
 """
 
+_MIGRATION_054_DRIVE_RECOVERY_ROWID_GUARD = """
+DROP TRIGGER drive_recoveries_no_reinsert;
+CREATE TRIGGER drive_recoveries_no_reinsert BEFORE INSERT ON drive_recoveries
+WHEN EXISTS(SELECT 1 FROM drive_recoveries WHERE
+ (NEW.rowid > 0 AND rowid=NEW.rowid)
+ OR (root_job_id=NEW.root_job_id AND ordinal=NEW.ordinal)
+ OR successor_job_id=NEW.successor_job_id
+ OR replacement_idempotency_key=NEW.replacement_idempotency_key)
+BEGIN SELECT RAISE(ABORT,'drive recovery identity is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3913,6 +3924,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (51, _MIGRATION_051_FAILED_DRIVE_RECOVERY),
     (52, _MIGRATION_052_REAL_TICK_ADMISSION_POLICY),
     (53, _MIGRATION_053_PROFILE_CAPTURE_DEADLINES),
+    (54, _MIGRATION_054_DRIVE_RECOVERY_ROWID_GUARD),
 )
 
 
