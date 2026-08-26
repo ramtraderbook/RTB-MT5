@@ -37,8 +37,8 @@ def _running_job(conn: sqlite3.Connection) -> str:
 def test_progress_is_contiguous_monotonic_and_counts_partial_final_block() -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
-    assert latest_version() == 55
-    assert schema.MIGRATIONS[-1] == (55, schema._MIGRATION_055_OPERATOR_JOB_PROGRESS)
+    assert latest_version() == 56
+    assert schema.MIGRATIONS[54] == (55, schema._MIGRATION_055_OPERATOR_JOB_PROGRESS)
     job_id = _running_job(conn)
     progress = OperatorJobProgressRepository(conn)
 

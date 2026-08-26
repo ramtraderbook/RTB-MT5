@@ -3939,6 +3939,60 @@ WHEN EXISTS(SELECT 1 FROM operator_job_progress WHERE
 BEGIN SELECT RAISE(ABORT,'operator job progress identity is write-once'); END;
 """
 
+_MIGRATION_056_OPERATOR_JOB_WATCHDOG = """
+CREATE TABLE operator_job_watchdog_policies (
+    job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+    mt5_stall_seconds REAL NOT NULL CHECK(mt5_stall_seconds > 0),
+    tick_stall_seconds REAL NOT NULL CHECK(tick_stall_seconds > 0),
+    sample_seconds REAL NOT NULL CHECK(sample_seconds > 0),
+    source TEXT NOT NULL CHECK(source='environment'),
+    configured_at_utc TEXT NOT NULL CHECK(configured_at_utc GLOB '*Z')
+) STRICT;
+
+CREATE TABLE operator_job_watchdog_events (
+    job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    decision TEXT NOT NULL CHECK(decision IN (
+        'TERMINATE_REQUESTED', 'DISARMED_PROGRESS_RESUMED'
+    )),
+    progress_sequence INTEGER NOT NULL CHECK(progress_sequence > 0),
+    evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),
+    evidence_sha256 TEXT NOT NULL CHECK(
+        length(evidence_sha256)=64 AND evidence_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z'),
+    PRIMARY KEY(job_id, sequence)
+) STRICT;
+
+CREATE TRIGGER operator_job_watchdog_events_valid_append
+BEFORE INSERT ON operator_job_watchdog_events
+BEGIN
+    SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM operator_jobs WHERE id=NEW.job_id AND state='running'
+    ) THEN RAISE(ABORT,'watchdog evidence requires a running job') END;
+    SELECT CASE WHEN NEW.sequence != COALESCE((
+        SELECT MAX(sequence)+1 FROM operator_job_watchdog_events WHERE job_id=NEW.job_id
+    ),1) THEN RAISE(ABORT,'watchdog evidence sequence is not contiguous') END;
+    SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM operator_job_progress
+        WHERE job_id=NEW.job_id AND sequence=NEW.progress_sequence
+    ) THEN RAISE(ABORT,'watchdog evidence lacks progress authority') END;
+END;
+
+CREATE TRIGGER operator_job_watchdog_policies_no_update
+BEFORE UPDATE ON operator_job_watchdog_policies
+BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
+CREATE TRIGGER operator_job_watchdog_policies_no_delete
+BEFORE DELETE ON operator_job_watchdog_policies
+BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
+CREATE TRIGGER operator_job_watchdog_events_no_update
+BEFORE UPDATE ON operator_job_watchdog_events
+BEGIN SELECT RAISE(ABORT,'watchdog evidence is append-only'); END;
+CREATE TRIGGER operator_job_watchdog_events_no_delete
+BEFORE DELETE ON operator_job_watchdog_events
+BEGIN SELECT RAISE(ABORT,'watchdog evidence is append-only'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3995,6 +4049,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (53, _MIGRATION_053_PROFILE_CAPTURE_DEADLINES),
     (54, _MIGRATION_054_DRIVE_RECOVERY_ROWID_GUARD),
     (55, _MIGRATION_055_OPERATOR_JOB_PROGRESS),
+    (56, _MIGRATION_056_OPERATOR_JOB_WATCHDOG),
 )
 
 
