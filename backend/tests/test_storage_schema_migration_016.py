@@ -18,6 +18,7 @@ import pytest
 from rtb.storage import db, schema
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from tests.schema_replay import tables_at
 
 _LIMITS = {
     "max_candidates": 10,
@@ -122,89 +123,7 @@ class TestLedgerAdditivity:
         )
 
     def test_migration_016_adds_no_new_table(self, conn: sqlite3.Connection) -> None:
-        """Purely a constraint migration -- triggers and one index.
-
-        Asserts the COMPLETE table set, not mere membership: a
-        membership check cannot detect the very thing this test claims
-        to rule out, a table this migration added by accident."""
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchall()
-        }
-        assert tables == {
-            "approved_packages",
-            "operator_jobs",
-            "audit_results",
-            "backtests",
-            "baselines",
-            "campaign_robustness_configs",
-            # change `campaign-tick-data-pinning` (migration 020): same
-            # reasoning as the migration-019 note below.
-            "campaign_tick_datasets",
-            "campaign_true_walk_forward_configs",
-            # Migration 025 added `candidate_backtests`: the in-sample
-            # backtest of a candidate was UNATTRIBUTABLE, so this set
-            # grows by one. An exact-set assertion is the right shape
-            # here -- it is what makes a new table a decision rather
-            # than a side effect.
-            "candidate_backtests",
-            # Migration 026 added `backtest_openings`: the account's opening
-            # level and TIME were parsed and then dropped at ingest, so a
-            # balance series read back from `deals` started one deal late.
-            # Same exact-set reasoning as the note above.
-            "backtest_openings",
-            "monte_carlo_visualization_artifacts",
-            "tester_execution_profiles",
-            "execution_profile_fields",
-            "execution_profile_supersessions",
-            "terminal_profile_operations",
-            "campaign_execution_profiles",
-            "tester_execution_receipts",
-            "optimization_trials",
-            "professional_approval_evidence",
-            "professional_stage_attempts",
-            "causal_validation_results",
-            "true_walk_forward_results",
-            "research_requests",
-            "research_request_checkpoints",
-            "research_request_actions",
-            "true_walk_forward_checkpoints",
-            "generation_attempts",
-            "generation_seeds",
-            "generation_code_authorities",
-            "successful_generations",
-            "final_oos_owners",
-            "final_oos_recoveries",
-            "final_oos_bindings",
-    "staged_optimization_plans",
-    "staged_attempt_dispatches",
-    "staged_attempt_claims",
-    "staged_attempt_outcomes",
-    "staged_attempt_recoveries",
-    "staged_promotions",
-    "staged_decisive_results",
-            "campaigns",
-            "candidates",
-            "candidate_causal_authorities",
-            "deals",
-            "monte_carlo_results",
-            "oos_results",
-            "oos_dispatch_owners",
-            "optimization_results",
-            # change `rtb-storage-migration-attestation` (migration 019):
-            # this fixture connection always migrates to
-            # `latest_version()`, so this exact-set assertion must include
-            # every table added by any LATER migration too, not only
-            # migration 016's own.
-            "schema_migrations",
-            "sensitivity_results",
-            "strategies",
-            "strategy_designs",
-            "transition_log",
-            "walk_forward_results",
-        }
+        assert tables_at(16) == tables_at(15)
 
     def test_migration_016_adds_its_triggers_and_index(self, conn: sqlite3.Connection) -> None:
         names = {
