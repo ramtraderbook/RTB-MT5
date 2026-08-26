@@ -32,7 +32,7 @@ def _running_job(conn: sqlite3.Connection, *, identity: str = "candidate") -> st
 def test_v56_persists_policy_and_pre_termination_evidence_readback() -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
-    assert schema.MIGRATIONS[-1] == (56, schema._MIGRATION_056_OPERATOR_JOB_WATCHDOG)
+    assert (56, schema._MIGRATION_056_OPERATOR_JOB_WATCHDOG) in schema.MIGRATIONS
     job_id = _running_job(conn)
     watchdog = OperatorWatchdogRepository(conn)
 
@@ -71,9 +71,12 @@ def test_v56_policy_and_evidence_are_immutable() -> None:
             conn.execute(statement)
 
 
-def test_v56_replace_cannot_reuse_policy_or_evidence_rowid() -> None:
+def test_v57_replace_cannot_reuse_policy_or_evidence_rowid() -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
+    assert schema.MIGRATIONS[-1] == (
+        57, schema._MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS
+    )
     first_job_id = _running_job(conn)
     second_job_id = _running_job(conn, identity="second-candidate")
     watchdog = OperatorWatchdogRepository(conn)
