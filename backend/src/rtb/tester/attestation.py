@@ -20,6 +20,8 @@ from rtb.causal_manifest import require_valid_causal_manifest
 _HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
 _DOMAIN = "rtb.tester.attestation"
 _PREFIX = "RTB_ATTEST|"
+_SEGMENT_PREFIX = "RTB_TICK_SEGMENT|"
+_SEGMENT_FRAME_SCHEMA = "rtb.tick-segment-frame/v1"
 _DIGEST = frozenset("0123456789abcdef")
 # MT5 server data can carry opaque service bit 0x400. Its semantic is
 # undocumented, so preserve it verbatim while rejecting every other unknown bit.
@@ -54,6 +56,8 @@ _CAUSAL_FIXED_SECONDS = {
 _MQL_SOURCE = r"""#define RTB_ALLOWED_TICK_FLAG_MASK /*RTB_ALLOWED_TICK_FLAG_MASK*/
 input string InpAttestationAttemptId = "";
 input string InpAttestationReservationSha256 = "";
+input long InpAttestationWindowStartMsc = 0;
+input long InpAttestationWindowEndMsc = 0;
 union RTBDoubleBits { double value; ulong bits; };
 uint g_rtb_sha[8];
 uchar g_rtb_sha_block[64];
@@ -127,6 +131,64 @@ bool RTBSHA256Final(string &hex)
    return StringLen(hex)==64;
   }
 
+struct RTBState {uint h[8];uchar block[64];int size;ulong total;bool invalid;} ;RTBState g_ssha;
+uchar g_sum[9][32];ulong g_scount=0;long g_sfrom=0,g_sto=0,g_wfrom=0,g_wto=0;int g_sindex=0;
+string g_snames[8]={"time","time_msc","bid","ask","last","volume","volume_real","flags"} ;
+void RTBSave(RTBState &s){ArrayCopy(s.h,g_rtb_sha);ArrayCopy(s.block,g_rtb_sha_block);
+s.size=g_rtb_sha_size;s.total=g_rtb_sha_total;s.invalid=g_rtb_invalid;}
+void RTBRestore(RTBState &s){ArrayCopy(g_rtb_sha,s.h);ArrayCopy(g_rtb_sha_block,s.block);
+g_rtb_sha_size=s.size;g_rtb_sha_total=s.total;g_rtb_invalid=s.invalid;} void RTBMerge(RTBState &s){
+bool invalid=g_rtb_invalid;RTBRestore(s);if(invalid)g_rtb_invalid=true;} void RTBText(string value){
+uchar bytes[];int n=StringToCharArray(value,bytes,0,WHOLE_ARRAY,CP_UTF8);for(int i=0;i<n-1;
+i++)RTBPushByte(bytes[i]);} void RTBPushCanonicalTick(const MqlTick &t){RTBPushByte(1);
+RTBPushI64((long)t.time);RTBPushI64(t.time_msc);RTBPushDouble(t.bid);RTBPushDouble(t.ask);
+RTBPushDouble(t.last);RTBPushU64(t.volume);RTBPushDouble(t.volume_real);RTBPushU32(t.flags);}
+int RTBNibble(string c){return StringFind("0123456789abcdef",c);} void RTBAdd(int slot,string hex){
+int carry=0;for(int i=31;i>=0;i--){
+int b=16*RTBNibble(StringSubstr(hex,i*2,1))+RTBNibble(StringSubstr(hex,i*2+1,1));
+int sum=(int)g_sum[slot][i]+b+carry;g_sum[slot][i]=(uchar)(sum&255);carry=sum>>8;} }
+void RTBBegin(string domain,RTBState &saved){RTBSave(saved);RTBSHA256Init();RTBText(domain);
+RTBPushByte(0);} void RTBEnd(int slot,RTBState &saved){string hex="";bool ok=RTBSHA256Final(hex);
+if(ok)RTBAdd(slot,hex);RTBRestore(saved);if(!ok)g_rtb_invalid=true;}
+void RTBRecord(const MqlTick &t){RTBState s;RTBBegin("rtb.tick-segment.multiset/v1",s);
+RTBPushCanonicalTick(t);RTBEnd(0,s);} void RTBField(int slot,string name,const MqlTick &t){
+RTBState s;RTBBegin("rtb.tick-segment.field/"+name+"/v1",s);if(slot==1)RTBPushI64((long)t.time);
+else if(slot==2)RTBPushI64(t.time_msc);else if(slot==3)RTBPushDouble(t.bid);
+else if(slot==4)RTBPushDouble(t.ask);else if(slot==5)RTBPushDouble(t.last);
+else if(slot==6)RTBPushU64(t.volume);else if(slot==7)RTBPushDouble(t.volume_real);
+else RTBPushU32(t.flags);RTBEnd(slot,s);} string RTBReduce(string domain,int slot){RTBSHA256Init();
+RTBText(domain);RTBPushU64(g_scount);for(int i=0;i<32;i++)RTBPushByte(g_sum[slot][i]);string hex="";
+if(!RTBSHA256Final(hex))g_rtb_invalid=true;return hex;} long RTBNext(long value){MqlDateTime p;
+if(!TimeToStruct((datetime)(value/1000),p)){g_rtb_invalid=true;return 0;} p.hour=0;p.min=0;p.sec=0;
+return MathMin(g_wto,(long)(StructToTime(p)+86400)*1000);} void RTBReset(){RTBState aggregate;
+RTBSave(aggregate);g_scount=0;ArrayInitialize(g_sum,0);RTBSHA256Init();
+RTBText("rtb.tick-segment.ordered/v1");RTBSave(g_ssha);g_sto=RTBNext(g_sfrom);RTBMerge(aggregate);}
+string RTBIdentity(string event){return StringFormat(
+"\"schema\":\"rtb.tick-segment-frame/v1\",\"event\":\"%s\","
+"\"attempt_id\":\"%s\",\"reservation_sha256\":\"%s\"",
+event,InpAttestationAttemptId,InpAttestationReservationSha256);} string RTBFields(){
+string value="{";for(int i=0;i<8;i++){if(i>0)value+=",";
+value+=StringFormat("\"%s\":[%I64u,\"%s\"]",g_snames[i],g_scount,
+RTBReduce("rtb.tick-segment.field/"+g_snames[i]+"/v1",i+1));} return value+"}";}
+bool RTBSegmentInit(){g_wfrom=InpAttestationWindowStartMsc;g_wto=InpAttestationWindowEndMsc;
+if(g_wfrom<0||g_wfrom>=g_wto||(g_wto-g_wfrom)/86400000+2>2048)return false;g_sfrom=g_wfrom;
+g_sindex=0;RTBReset();PrintFormat("RTB_TICK_SEGMENT|{%s,\"symbol\":\"%s\",\"period\":%d,"
+"\"start_msc\":%I64d,\"end_msc\":%I64d}",RTBIdentity("START"),RTBJson(_Symbol),
+(int)_Period,g_wfrom,g_wto);return true;} void RTBSegmentEmit(){RTBState aggregate;
+RTBSave(aggregate);RTBRestore(g_ssha);string ordered="";
+if(!RTBSHA256Final(ordered))g_rtb_invalid=true;string fields=RTBFields();
+PrintFormat("RTB_TICK_SEGMENT|{%s,\"index\":%d,\"start_msc\":%I64d,"
+"\"end_msc\":%I64d,\"count\":%I64u,\"ordered_digest\":\"%s\","
+"\"multiset_digest\":\"%s\",\"fields\":%s}",RTBIdentity("SEGMENT"),g_sindex,
+g_sfrom,g_sto,g_scount,ordered,RTBReduce("rtb.tick-segment.multiset/v1",0),fields);g_sindex++;
+g_sfrom=g_sto;RTBMerge(aggregate);if(g_sfrom<g_wto)RTBReset();}
+bool RTBSegmentTick(const MqlTick &t){if(t.time_msc<g_sfrom||t.time_msc>=g_wto){g_rtb_invalid=true;
+return false;} while(t.time_msc>=g_sto)RTBSegmentEmit();RTBState aggregate;RTBSave(aggregate);
+RTBRestore(g_ssha);RTBRecord(t);for(int i=0;i<8;i++)RTBField(i+1,g_snames[i],t);
+RTBPushCanonicalTick(t);RTBSave(g_ssha);RTBMerge(aggregate);if(g_scount==ULONG_MAX){
+g_rtb_invalid=true;return false;} g_scount++;return true;} bool RTBSegmentFinish(){
+while(g_sfrom<g_wto)RTBSegmentEmit();if(g_rtb_invalid)return false;
+PrintFormat("RTB_TICK_SEGMENT|{%s,\"segments\":%d}",RTBIdentity("END"),g_sindex);return true;}
 string RTBJson(string value)
   {
    StringReplace(value,"\\","\\\\");
@@ -158,6 +220,7 @@ bool RTBAttestationInit()
    g_rtb_count=0; g_rtb_invalid=false; RTBSHA256Init();
    const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1};
    for(int i=0;i<12;i++) RTBPushByte(header[i]);
+   if(!RTBSegmentInit()) return false;
    PrintFormat("RTB_ATTEST|{\"actual\":{\"account_margin_mode\":%d,"
                "\"inputs\":%s,\"period\":%d,\"sessions\":%s,\"symbol\":\"%s\","
                "\"terminal_build\":%d},\"attempt_id\":\"%s\","
@@ -176,16 +239,16 @@ bool RTBAttestationTick(const MqlTick &tick)
       !MathIsValidNumber(tick.last) || !MathIsValidNumber(tick.volume_real))
      { g_rtb_invalid=true; return false; }
    RTBObserveDependencies();
-   RTBPushByte(1); RTBPushI64((long)tick.time); RTBPushI64(tick.time_msc);
-   RTBPushDouble(tick.bid); RTBPushDouble(tick.ask); RTBPushDouble(tick.last);
-   RTBPushU64(tick.volume); RTBPushDouble(tick.volume_real); RTBPushU32(tick.flags);
+   RTBPushCanonicalTick(tick);
+   if(!RTBSegmentTick(tick)) return false;
    if(g_rtb_count==ULONG_MAX) { g_rtb_invalid=true; return false; }
    g_rtb_count++; return true;
   }
 bool RTBAttestationEnd()
   {
    string hex="";
-   if(g_rtb_invalid || !RTBObservationsReady() || !RTBSHA256Final(hex)) return false;
+   if(g_rtb_invalid || !RTBObservationsReady() || !RTBSegmentFinish() ||
+      !RTBSHA256Final(hex)) return false;
    PrintFormat("RTB_ATTEST|{\"attempt_id\":\"%s\",\"count\":%I64u,"
                "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\","
                "\"event\":\"END\",\"observations\":%s,"
@@ -221,6 +284,67 @@ def decode_owned_journal(raw: bytes) -> str:
         return raw.decode("utf-16-le") if b"\x00" in raw else raw.decode("utf-8")
     except UnicodeError as exc:
         raise TickAttestationError("same-spawn journal encoding is invalid") from exc
+
+
+def _parse_owned_tick_segments(
+    raw: bytes, *, attempt_id: str, reservation_sha256: str, symbol: str,
+    timeframe: str, start: datetime, end: datetime,
+) -> object:
+    from rtb.tester.tick_divergence import TickSegmentEvidence, TickSegmentStreamEvidence
+    values: list[dict[str, object]] = []
+    for line in decode_owned_journal(raw).splitlines():
+        if _SEGMENT_PREFIX not in line:
+            continue
+        if line.count(_SEGMENT_PREFIX) != 1 or len(values) >= 2050:
+            raise TickAttestationError("owned tick segment frame sequence is ambiguous")
+        try:
+            value = json.loads(
+                line.partition(_SEGMENT_PREFIX)[2], object_pairs_hook=_unique_object,
+                parse_constant=_reject_nonfinite)
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise TickAttestationError("owned tick segment frame is malformed") from exc
+        if not isinstance(value, dict):
+            raise TickAttestationError("owned tick segment frame is malformed")
+        values.append(value)
+    if len(values) < 3:
+        raise TickAttestationError("owned tick segment frame sequence is incomplete")
+    opened, *body, closed = values
+    common = {"schema": _SEGMENT_FRAME_SCHEMA, "attempt_id": attempt_id,
+              "reservation_sha256": reservation_sha256}
+    expected_start = {
+        **common, "event": "START", "symbol": symbol,
+        "period": _MT5_PERIOD_CODES.get(timeframe),
+        "start_msc": _epoch_milliseconds(start), "end_msc": _epoch_milliseconds(end),
+    }
+    if opened != expected_start or closed != {
+        **common, "event": "END", "segments": len(body)
+    }:
+        raise TickAttestationError("owned tick segment scope or END differs")
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    segments = []
+    for index, value in enumerate(body):
+        fields = value.get("fields")
+        if (set(value) != {*common, "event", "index", "start_msc", "end_msc", "count",
+                           "ordered_digest", "multiset_digest", "fields"}
+                or any(value.get(key) != expected for key, expected in common.items())
+                or value.get("event") != "SEGMENT" or value.get("index") != index
+                or not isinstance(fields, dict)
+                or set(fields) != set(CANONICAL_TICK_FIELDS)):
+            raise TickAttestationError("owned tick segment identity or fields differ")
+        try:
+            start_text, end_text = (
+                (epoch + timedelta(milliseconds=value[key])).isoformat().replace("+00:00", "Z")
+                for key in ("start_msc", "end_msc"))
+            segments.append(TickSegmentEvidence(
+                start_text, end_text, value["count"], value["ordered_digest"],
+                value["multiset_digest"],
+                {name: tuple(fields[name]) for name in CANONICAL_TICK_FIELDS}))
+        except (KeyError, TypeError, OverflowError) as exc:
+            raise TickAttestationError("owned tick segment components are malformed") from exc
+    return TickSegmentStreamEvidence(
+        "rtb.tick-segment-evidence/v1", symbol, timeframe,
+        start.isoformat().replace("+00:00", "Z"), end.isoformat().replace("+00:00", "Z"),
+        tuple(segments))
 
 
 def instrument_mql_lifecycle(
@@ -293,6 +417,7 @@ class TickStreamEvidence:
     payload: bytes | None
     count: int
     digest: str
+    segment_evidence_json: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -308,9 +433,11 @@ class IndependentTickEvidenceReader:
     reader: Any
 
     def __call__(
-        self, symbol: str, start: datetime, end: datetime, flags: int
+        self, symbol: str, start: datetime, end: datetime, flags: int,
+        timeframe: str | None = None,
     ) -> TickStreamEvidence:
-        evidence = self.reader(symbol, start, end, flags)
+        evidence = (self.reader(symbol, start, end, flags, timeframe)
+                    if timeframe is not None else self.reader(symbol, start, end, flags))
         if not isinstance(evidence, TickStreamEvidence):
             raise TickAttestationError("independent tick reader returned no canonical evidence")
         if (
@@ -507,6 +634,7 @@ class IndependentRunObserver:
             start_utc=start_utc,
             end_utc=end_utc,
             selection_flags=self.selection_flags,
+            timeframe=getattr(self.expected_inputs, "period", None),
         )
         owned_count, owned_digest = end.get("count"), end.get("digest")
         if (
@@ -518,11 +646,38 @@ class IndependentRunObserver:
         ):
             raise TickAttestationError("owned MQL stream identity is malformed")
         if (owned_count, owned_digest) != (stream.count, stream.digest):
+            diagnostic = ""
+            if owned_digest != stream.digest and stream.segment_evidence_json is not None:
+                try:
+                    from rtb.tester.tick_divergence import (
+                        compare_tick_segment_evidence,
+                        parse_tick_segment_evidence_json,
+                    )
+                    comparison = compare_tick_segment_evidence(
+                        _parse_owned_tick_segments(
+                            self.append_bytes(), attempt_id=self.attempt_id,
+                            reservation_sha256=self.reservation_sha256, symbol=self.symbol,
+                            timeframe=getattr(self.expected_inputs, "period", ""),
+                            start=start_utc, end=end_utc),
+                        parse_tick_segment_evidence_json(stream.segment_evidence_json),
+                    )
+                    if comparison.classification == "MATCH":
+                        raise ValueError("aggregate and segment evidence contradict")
+                    fields = sorted({field for item in comparison.segments
+                                     for field in item.differing_fields})
+                    classification = ("ORDER" if comparison.classification == "REORDER"
+                                      else "CONTENT")
+                    diagnostic = (
+                        f", classification={classification}, differing_fields={fields}, "
+                        f"first_divergent_segment={comparison.first_divergent_segment}, "
+                        f"divergent_segment_count={comparison.divergent_segment_count}")
+                except ValueError:
+                    diagnostic = ", segment_diagnostic=unavailable"
             raise TickAttestationError(
                 "owned MQL stream differs from CopyTicksRange "
                 f"(owned_count={owned_count}, independent_count={stream.count}, "
                 f"count_delta={owned_count - stream.count:+d}, "
-                f"owned_digest={owned_digest}, independent_digest={stream.digest})"
+                f"owned_digest={owned_digest}, independent_digest={stream.digest}{diagnostic})"
             )
         raw = end.get("observations")
         if not isinstance(raw, list):
@@ -711,13 +866,18 @@ def copy_ticks_range_evidence(
     start_utc: datetime,
     end_utc: datetime,
     selection_flags: int,
+    timeframe: str | None = None,
 ) -> TickStreamEvidence:
     """Build evidence for one end-exclusive window using inclusive CopyTicksRange."""
     provider_start, provider_end = provider_inclusive_tick_bounds(start_utc, end_utc)
     if type(selection_flags) is not int or selection_flags not in {-1, 1, 2}:
         raise TickAttestationError("selection_flags is not an official COPY_TICKS value")
     flags = selection_flags
-    rows = copy_ticks_range(symbol, provider_start, provider_end, flags)  # type: ignore[operator]
+    rows = (
+        copy_ticks_range(symbol, provider_start, provider_end, flags, timeframe)
+        if isinstance(copy_ticks_range, IndependentTickEvidenceReader)
+        else copy_ticks_range(symbol, provider_start, provider_end, flags)  # type: ignore[operator]
+    )
     if isinstance(rows, TickStreamEvidence):
         if not isinstance(copy_ticks_range, IndependentTickEvidenceReader):
             raise TickAttestationError("CopyTicksRange must return raw tick rows")
@@ -735,7 +895,11 @@ def copy_ticks_range_evidence(
             raise TickAttestationError("CopyTicksRange row is incomplete") from exc
         if np.any(times < start_msc) or np.any(times > end_msc):
             raise TickAttestationError("CopyTicksRange returned a row outside requested range")
-        return _canonical_numpy_tick_stream(rows)
+        evidence = _canonical_numpy_tick_stream(rows)
+        ticks = (TickRecord(**{name: row[name].item() if hasattr(row[name], "item")
+                               else row[name] for name in CANONICAL_TICK_FIELDS}) for row in rows)
+        return _attach_tick_segments(
+            evidence, ticks, symbol, timeframe, start_utc, end_utc)
     names = tuple(TickRecord.__dataclass_fields__)
 
     def read(row: object, name: str) -> Any:
@@ -745,9 +909,23 @@ def copy_ticks_range_evidence(
         ticks = tuple(TickRecord(**{name: read(row, name) for name in names}) for row in rows)
         if any(tick.time_msc < start_msc or tick.time_msc > end_msc for tick in ticks):
             raise TickAttestationError("CopyTicksRange returned a row outside requested range")
-        return canonical_tick_stream(ticks)
+        return _attach_tick_segments(
+            canonical_tick_stream(ticks), ticks, symbol, timeframe, start_utc, end_utc)
     except (KeyError, AttributeError, TypeError) as exc:
         raise TickAttestationError("CopyTicksRange row is incomplete") from exc
+
+
+def _attach_tick_segments(
+    evidence: TickStreamEvidence, ticks: Iterable[TickRecord], symbol: str,
+    timeframe: str | None, start: datetime, end: datetime,
+) -> TickStreamEvidence:
+    if timeframe is None:
+        return evidence
+    from rtb.tester.tick_divergence import build_tick_segment_evidence
+    segments = build_tick_segment_evidence(
+        ticks, symbol=symbol, timeframe=timeframe, start_utc=start, end_utc=end)
+    return TickStreamEvidence(
+        evidence.payload, evidence.count, evidence.digest, segments.canonical_json())
 
 
 def provider_inclusive_tick_bounds(
@@ -817,6 +995,14 @@ class CanonicalNumpyTickAccumulator:
     _digest: Any = field(default_factory=lambda: hashlib.sha256(_HEADER))
     _count: int = 0
     _last_time_msc: int | None = None
+    _segments: Any = None
+
+    def configure_segments(
+        self, *, symbol: str, timeframe: str, start_utc: datetime, end_utc: datetime
+    ) -> None:
+        from rtb.tester.tick_divergence import CanonicalTickSegmentAccumulator
+        self._segments = CanonicalTickSegmentAccumulator(
+            symbol=symbol, timeframe=timeframe, start_utc=start_utc, end_utc=end_utc)
 
     def update(self, rows: Any, *, start_msc: int, end_msc: int) -> None:
         import numpy as np
@@ -840,6 +1026,8 @@ class CanonicalNumpyTickAccumulator:
                     encoded = canonical_tick_stream((tick,))
                     assert encoded.payload is not None
                     self._digest.update(encoded.payload[len(_HEADER) :])
+                    if self._segments is not None:
+                        self._segments.update(tick)
                     self._count += 1
                     local_last = time_msc
                 if local_last is not None:
@@ -885,9 +1073,15 @@ class CanonicalNumpyTickAccumulator:
             raise TickAttestationError("tick count exceeds uint64")
         if len(rows):
             self._last_time_msc = int(times[-1])
+        if self._segments is not None:
+            for row in rows:
+                self._segments.update(TickRecord(**{
+                    name: row[name].item() if hasattr(row[name], "item") else row[name]
+                    for name in CANONICAL_TICK_FIELDS}))
 
     def evidence(self) -> TickStreamEvidence:
-        return TickStreamEvidence(None, self._count, self._digest.hexdigest())
+        segments = None if self._segments is None else self._segments.finish().canonical_json()
+        return TickStreamEvidence(None, self._count, self._digest.hexdigest(), segments)
 
 
 def _first_invalid_numpy_tick(source: Any, *, block_offset: int) -> tuple[int, str] | None:

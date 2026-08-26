@@ -154,6 +154,7 @@ from rtb.tester.professional_profile import canonical_symbol_contract_sha256
 from rtb.tester.profile_probe import CaptureBlocked, profile_capture_status
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from rtb.tester.tick_divergence import build_tick_segment_evidence
 from rtb.tester.tickdata import (
     CoverageChunk,
     CoverageWindow,
@@ -570,6 +571,27 @@ def _window_ticks(start_utc: str) -> tuple[TickRecord, ...]:
 
 def _window_tick_evidence(start_utc: str):
     return canonical_tick_stream(_window_ticks(start_utc))
+
+
+def _segment_journal(evidence, attempt: str, reservation: str) -> bytes:
+    payload = json.loads(evidence.canonical_json())
+    common = {"schema": "rtb.tick-segment-frame/v1", "attempt_id": attempt,
+              "reservation_sha256": reservation}
+    millis = lambda value: int(datetime.fromisoformat(  # noqa: E731
+        value.replace("Z", "+00:00")).timestamp() * 1000)
+    frames = [{
+        **common, "event": "START", "symbol": payload["symbol"], "period": 15,
+        "start_msc": millis(payload["start_utc"]), "end_msc": millis(payload["end_utc"]),
+    }]
+    frames.extend({
+        **common, "event": "SEGMENT", "index": index,
+        "start_msc": millis(segment.pop("start_utc")),
+        "end_msc": millis(segment.pop("end_utc")), **segment,
+    } for index, segment in enumerate(payload["segments"]))
+    frames.append({**common, "event": "END", "segments": len(payload["segments"])})
+    return "\n".join(
+        "RTB_TICK_SEGMENT|" + json.dumps(frame, separators=(",", ":"))
+        for frame in frames).encode()
 
 
 class _CaptureLauncher:
@@ -1064,9 +1086,15 @@ def _install_owned_mt5_edges(
         attempt = inputs["InpAttestationAttemptId"]
         reservation = inputs["InpAttestationReservationSha256"]
         start_utc = kwargs["from_date"].isoformat() + "T00:00:00Z"
+        end_utc = kwargs["to_date"].isoformat() + "T00:00:00Z"
         independent_rows = _window_ticks(start_utc)
-        owned_rows = (tuple(reversed(independent_rows))
-                      if state["mode"] == "order" else independent_rows)
+        owned_rows = (
+            tuple(reversed(independent_rows)) if state["mode"] == "order"
+            else (replace(independent_rows[0], bid=2.0), *independent_rows[1:])
+            if state["mode"] == "content" else tuple(
+                replace(row, bid=2.0) if index != 1 else row
+                for index, row in enumerate(independent_rows)
+            ) if state["mode"] == "distributed" else independent_rows)
         evidence, owned_evidence = (
             canonical_tick_stream(independent_rows), canonical_tick_stream(owned_rows)
         )
@@ -1088,10 +1116,14 @@ def _install_owned_mt5_edges(
                "count": evidence.count + (state["mode"] == "count"),
                "digest": owned_evidence.digest,
                "observations": [observation.canonical_payload()]}
+        segments = build_tick_segment_evidence(
+            owned_rows, symbol=kwargs["symbol"], timeframe=kwargs["period"],
+            start_utc=datetime.fromisoformat(start_utc.replace("Z", "+00:00")),
+            end_utc=datetime.fromisoformat(end_utc.replace("Z", "+00:00")))
         appended = "\n".join(
             "RTB_ATTEST|" + json.dumps(frame, sort_keys=True, separators=(",", ":"))
             for frame in (start, end)
-        ).encode()
+        ).encode() + b"\n" + _segment_journal(segments, attempt, reservation)
         if state["mode"] == "malformed":
             appended = b"RTB_ATTEST|{"
         elif state["mode"] == "late":
@@ -1152,7 +1184,12 @@ def _professional_process_boundary(
         )}
         if kwargs["stage"] == "causality":
             refusals = (
-                ("order", "owned MQL stream differs"),
+                ("order", r"classification=ORDER.*first_divergent_segment=0.*"
+                          r"divergent_segment_count=1"),
+                ("content", r"classification=CONTENT.*differing_fields=\['bid'\].*"
+                            r"first_divergent_segment=0"),
+                ("distributed", r"classification=CONTENT.*differing_fields=\['bid'\].*"
+                                r"divergent_segment_count=2"),
                 ("count", r"count_delta=\+1"),
                 ("identity", "observed terminal facts differ"),
                 ("authority", "required sealed evidence"),
@@ -2316,8 +2353,8 @@ def test_profile_bound_mcp_candidate_proves_owned_research_infrastructure(
                     __import__("time").sleep(0.25)
                 raise RuntimeError(f"owned CopyTicksRange failed: {mt5.last_error()}")
             copy_ticks = IndependentTickEvidenceReader(
-                lambda symbol, start, end, flags: copy_ticks_range_chunked(
-                    raw_copy_ticks, symbol, start, end, flags,
+                lambda symbol, start, end, flags, timeframe=None: copy_ticks_range_chunked(
+                    raw_copy_ticks, symbol, start, end, flags, timeframe=timeframe,
                 )
             )
             contract_payload = json.dumps(

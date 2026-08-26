@@ -96,6 +96,10 @@ from rtb.tester.errors import (
 )
 from rtb.tester.exploratory import canonical_m1_ohlc_identity
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.tick_divergence import (
+    build_tick_segment_evidence,
+    parse_tick_segment_evidence_json,
+)
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 
@@ -123,7 +127,7 @@ def test_chunked_tick_reader_preserves_order_without_boundary_replay() -> None:
     start = datetime(2019, 1, 1, tzinfo=UTC)
     end = start + timedelta(days=70)
     evidence = process.copy_ticks_range_chunked(
-        copy_ticks_range, "EURUSD", start, end, -1, chunk_days=31,
+        copy_ticks_range, "EURUSD", start, end, -1, chunk_days=31, timeframe="M15",
     )
 
     assert len(calls) == 3
@@ -133,6 +137,11 @@ def test_chunked_tick_reader_preserves_order_without_boundary_replay() -> None:
     expected = canonical_tick_stream(observed)
     assert evidence.payload is None
     assert (evidence.count, evidence.digest) == (expected.count, expected.digest)
+    assert evidence.segment_evidence_json is not None
+    assert parse_tick_segment_evidence_json(evidence.segment_evidence_json) == (
+        build_tick_segment_evidence(
+            observed, symbol="EURUSD", timeframe="M15", start_utc=start,
+            end_utc=end + timedelta(milliseconds=1)))
 
 
 def test_chunked_tick_reader_never_concatenates_the_complete_union(

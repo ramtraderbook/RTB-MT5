@@ -57,6 +57,24 @@ class SegmentDifference:
 class TickSegmentComparison:
     classification: str
     segments: tuple[SegmentDifference, ...]
+    first_divergent_segment: int | None
+    divergent_segment_count: int
+
+
+def parse_tick_segment_evidence_json(raw: str) -> TickSegmentStreamEvidence:
+    try:
+        payload = json.loads(raw)
+        segments = tuple(
+            TickSegmentEvidence(
+                item["start_utc"], item["end_utc"], item["count"],
+                item["ordered_digest"], item["multiset_digest"],
+                {name: tuple(item["fields"][name]) for name in CANONICAL_TICK_FIELDS})
+            for item in payload.pop("segments"))
+        evidence = TickSegmentStreamEvidence(segments=segments, **payload)
+    except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise TickSegmentError("tick segment evidence JSON is malformed") from exc
+    _validate_segments(evidence)
+    return evidence
 
 
 class _CommutativeDigest:
@@ -123,27 +141,46 @@ def _require_scope(
     return tuple(result)
 
 
-def build_tick_segment_evidence(
-    ticks: Iterable[TickRecord], *, symbol: str, timeframe: str,
-    start_utc: datetime, end_utc: datetime, max_segments: int = 366,
-) -> TickSegmentStreamEvidence:
-    segments = _require_scope(symbol, timeframe, start_utc, end_utc, max_segments)
-    starts = tuple(item[0] for item in segments)
-    accumulators = tuple(_SegmentAccumulator() for _ in segments)
-    epoch = datetime(1970, 1, 1, tzinfo=UTC)
-    for tick in ticks:
+class CanonicalTickSegmentAccumulator:
+    """Bounded daily/partial segment evidence without retaining tick rows."""
+
+    def __init__(self, *, symbol: str, timeframe: str, start_utc: datetime,
+                 end_utc: datetime, max_segments: int = 2048) -> None:
+        self.symbol, self.timeframe = symbol, timeframe
+        self.start, self.end = start_utc, end_utc
+        self.bounds = _require_scope(symbol, timeframe, start_utc, end_utc, max_segments)
+        self.starts = tuple(item[0] for item in self.bounds)
+        self.accumulators = tuple(_SegmentAccumulator() for _ in self.bounds)
+
+    def update(self, tick: TickRecord) -> None:
         if not isinstance(tick, TickRecord):
             raise TickSegmentError("tick segment stream contains a malformed record")
         record, fields = canonical_tick_record_and_field_bytes(tick)
-        instant = epoch + timedelta(milliseconds=int.from_bytes(fields["time_msc"], signed=True))
-        index = bisect_right(starts, instant) - 1
-        if index < 0 or instant >= segments[index][1]:
+        instant = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
+            milliseconds=int.from_bytes(fields["time_msc"], signed=True))
+        index = bisect_right(self.starts, instant) - 1
+        if index < 0 or instant >= self.bounds[index][1]:
             raise TickSegmentError("tick segment stream contains a record outside its scope")
-        accumulators[index].update(record, fields)
-    evidence = tuple(item.finish(*bounds) for item, bounds in zip(accumulators, segments, strict=True))  # noqa: E501
-    return TickSegmentStreamEvidence(
-        _SCHEMA, symbol, timeframe, _instant(start_utc), _instant(end_utc), evidence,
-    )
+        self.accumulators[index].update(record, fields)
+
+    def finish(self) -> TickSegmentStreamEvidence:
+        evidence = tuple(item.finish(*bounds) for item, bounds in
+                         zip(self.accumulators, self.bounds, strict=True))
+        return TickSegmentStreamEvidence(
+            _SCHEMA, self.symbol, self.timeframe, _instant(self.start),
+            _instant(self.end), evidence)
+
+
+def build_tick_segment_evidence(
+    ticks: Iterable[TickRecord], *, symbol: str, timeframe: str,
+    start_utc: datetime, end_utc: datetime, max_segments: int = 2048,
+) -> TickSegmentStreamEvidence:
+    accumulator = CanonicalTickSegmentAccumulator(
+        symbol=symbol, timeframe=timeframe, start_utc=start_utc,
+        end_utc=end_utc, max_segments=max_segments)
+    for tick in ticks:
+        accumulator.update(tick)
+    return accumulator.finish()
 
 
 def _fields(segment: TickSegmentEvidence) -> dict[str, tuple[int, str]]:
@@ -213,4 +250,9 @@ def compare_tick_segment_evidence(
         differences.append(SegmentDifference(classification, changed))
     overall = next((kind for kind in ("SUBSTITUTION", "FIELD_VALUE", "REORDER")
                     if any(item.classification == kind for item in differences)), "MATCH")
-    return TickSegmentComparison(overall, tuple(differences))
+    divergent = tuple(
+        index for index, item in enumerate(differences) if item.classification != "MATCH"
+    )
+    return TickSegmentComparison(
+        overall, tuple(differences), divergent[0] if divergent else None, len(divergent)
+    )

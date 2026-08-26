@@ -622,8 +622,8 @@ def capture_evaluation_manifest(
             )
 
         reader = IndependentTickEvidenceReader(
-            lambda requested_symbol, start, end, flags: copy_ticks_range_chunked(
-                raw_copy_ticks, requested_symbol, start, end, flags
+            lambda requested_symbol, start, end, flags, timeframe=None: copy_ticks_range_chunked(
+                raw_copy_ticks, requested_symbol, start, end, flags, timeframe=timeframe
             )
         )
         manifest = build_evaluation_dataset_manifest(
