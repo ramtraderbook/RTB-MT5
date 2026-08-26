@@ -39,6 +39,7 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
+from rtb.campaign.professional_gates import OOSPromotionPolicy
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
     evaluate_sensitivity_gate,
@@ -109,6 +110,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.repositories import DealRepository, Strategy, StrategyRepository
+from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
 from rtb.tester.professional_profile import symbol_contract_sha256
@@ -2169,6 +2171,191 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
     assert outcome.oos_backtest_id is not None
     assert outcome.oos_backtest_id == oos.backtest_id
     assert len(fake.calls) == 11
+
+
+def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="oos_policy_preflight", entry_state=CandidateState.OPTIMIZED
+    )
+    fake = FakeTester([_make_profitable_report()])
+    configs = dataclasses.replace(
+        _configs(), oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults()
+    )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        configs=configs,
+        deps=fake.deps(),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.stopped_at == CandidateState.OPTIMIZED.value
+    assert fake.calls == []
+    assert OOSResultRepository(conn).get(campaign.id) is None
+
+
+@pytest.mark.parametrize(
+    ("oos_report", "expected_kind", "expected_passed"),
+    (
+        pytest.param(
+            _make_profitable_report(),
+            OutcomeKind.APPROVED,
+            True,
+            id="decisive-pass",
+        ),
+        pytest.param(
+            _make_profitable_report(n_trades=1),
+            OutcomeKind.REJECTED_BY_GATE,
+            False,
+            id="too-few-trades-with-degenerate-window",
+        ),
+        pytest.param(
+            dataclasses.replace(_make_profitable_report(), deals=()),
+            OutcomeKind.REJECTED_BY_GATE,
+            False,
+            id="positive-headline-without-oos-deals",
+        ),
+        pytest.param(
+            dataclasses.replace(
+                _make_profitable_report(),
+                deals=_make_profitable_report().deals[:1],
+            ),
+            OutcomeKind.REJECTED_BY_GATE,
+            False,
+            id="positive-headline-with-inconsistent-oos-deals",
+        ),
+    ),
+)
+def test_oos_promotion_policy_drives_a_binary_legacy_oos_verdict(
+    conn: sqlite3.Connection,
+    oos_report: BacktestReport,
+    expected_kind: OutcomeKind,
+    expected_passed: bool,
+) -> None:
+    campaign = _make_campaign(conn, campaign_id="camp_oos_policy_pass")
+    strategy = _register_strategy(
+        conn, strategy_id="strat_oos_policy_pass", magic=_stable_magic("oos_policy_pass")
+    )
+    candidate = _make_candidate(
+        conn,
+        campaign=campaign,
+        candidate_id="cand_oos_policy_pass",
+        strategy=strategy,
+    )
+    design_id = "design-oos-policy-pass"
+    designs = StrategyDesignRepository(conn)
+    designs.draft(
+        campaign_id=campaign.id,
+        design_id=design_id,
+        design_json="{}",
+        created_at_utc="2020-01-01T00:00:00Z",
+        fingerprint="f" * 64,
+    )
+    candidate, _ = _advance_candidate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        target=CandidateState.GENERATED,
+    )
+    designs.finalize_generated(
+        design_id=design_id,
+        candidate_id=candidate.id,
+        code_sha256="a" * 64,
+        finalized_at_utc="2020-01-02T00:00:00Z",
+    )
+    now = _now_fn_factory()
+    for state in (CandidateState.COMPILED, CandidateState.SMOKE_TEST_PASSED):
+        candidate = machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            target_state=state,
+            now_utc=now(),
+            usage=_SAFE_USAGE,
+        )
+    candidate = record_backtest_result(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=_SAFE_USAGE,
+        report=_make_profitable_report(),
+        now_utc=now(),
+    )
+    optimization = _configs().optimization
+    grid = generate_optimization_grid(_PARAMS, optimization)
+    candidate = evaluate_optimization_gate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=build_optimization_result(
+            _PARAMS,
+            grid,
+            tuple(
+                OptimizationPointResult(p.index, p.offsets, 1000.0, 10.0, 40)
+                for p in grid
+            ),
+            objective=objective_from_config(optimization),
+            objective_name="net_profit_over_max_drawdown",
+        ),
+        config=optimization,
+        evaluation_from_utc=campaign.train_start_utc[:10],
+        evaluation_to_utc=campaign.train_end_utc[:10],
+        usage=_SAFE_USAGE,
+        now_utc=now(),
+    )
+    binding = StrategyBinding(
+        strategy.strategy_id,
+        strategy.version,
+        strategy.magic_number,
+        "EURUSD",
+        "M15",
+    )
+    ingest_report(
+        conn,
+        _make_profitable_report(),
+        binding,
+        ingested_at_utc="2020-01-03T00:00:00Z",
+        candidate_stage=CandidateStageBinding(
+            candidate.id,
+            "in-sample",
+            "2020-01-03T00:00:00Z",
+        ),
+    )
+    fake = FakeTester([_make_profitable_report()] * 10 + [oos_report])
+    configs = dataclasses.replace(
+        _configs(), oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults()
+    )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        configs=configs,
+        artifacts=dataclasses.replace(_artifacts(), design_id=design_id),
+        deps=fake.deps(),
+    )
+
+    assert outcome.kind is expected_kind
+    assert len(fake.calls) == 11
+    oos = OOSResultRepository(conn).get(campaign.id)
+    assert oos is not None
+    assert oos.passed is expected_passed
+    assert outcome.oos_backtest_id == oos.backtest_id
+    stage = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
+    assert stage == oos.backtest_id
+    if not expected_passed:
+        assert outcome.stopped_at == CandidateState.OPTIMIZED.value
+        assert (
+            CandidateRepository(conn).get(candidate.candidate_id).state
+            == CandidateState.CANDIDATE_REJECTED.value
+        )
 
 
 def test_walk_forward_failure_rejects_before_oos_without_rejecting_campaign(
