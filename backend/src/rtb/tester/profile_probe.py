@@ -243,6 +243,8 @@ def capture_profile(
     supersedes: int | None = None,
     reason: str | None = None,
     actor: str = "operator",
+    operation_id: str | None = None,
+    profile_validator: Callable[[TesterExecutionProfile], object] | None = None,
 ) -> int:
     budget_us = capture_budget_microseconds(timeout)
     if not actor or actor.strip() != actor:
@@ -262,7 +264,9 @@ def capture_profile(
     require_profile_capture_available(
         conn, terminal, launcher=launcher, inventory=inventory, timeout=timeout
     )
-    operation_id = uuid.uuid4().hex
+    operation_id = uuid.uuid4().hex if operation_id is None else operation_id
+    if len(operation_id) != 32 or any(char not in "0123456789abcdef" for char in operation_id):
+        raise CaptureBlocked("profile capture operation identity is malformed")
     owner_name = f"Global\\RTB-MT5-profile-{terminal.id}-{operation_id}"
     started_at = datetime.now(UTC)
     started_text = started_at.isoformat().replace("+00:00", "Z")
@@ -448,6 +452,8 @@ def capture_profile(
             values["broker_clock"] = BrokerClock.from_mapping(values["broker_clock"])
             values["timezone"] = None
         profile = TesterExecutionProfile(**values)
+        if profile_validator is not None:
+            profile_validator(profile)
         canonical_values = json.loads(profile.canonical_json())
         provenance = {
             field: (
