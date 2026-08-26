@@ -97,6 +97,7 @@ import pytest
 import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.orchestrator.autonomous as autonomous
+from rtb.campaign.montecarlo_gate import default_monte_carlo_criterion
 from rtb.campaign.states import CandidateState
 from rtb.campaign_scope import required_evaluation_windows
 from rtb.doctor import professional_capture
@@ -130,6 +131,9 @@ from rtb.owned_process import JobAccounting, JobMessage, OwnedProcessLauncher
 from rtb.real_tick_admission import require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.robustness.config import MonteCarloConfig
+from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.input import extract_pnl_series
 from rtb.storage import db
 from rtb.storage.campaigns import (
     ApprovedPackageRepository,
@@ -388,9 +392,14 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
     a one-leg-per-trade report would starve `extract_pnl_series()`'s
     paired-trade extraction, which the Monte-Carlo and sensitivity gates
     both require >= 30 pairs from."""
+    profits = [25.0] * n_trades
+    if max_drawdown:
+        profits[1] = -max_drawdown
+        profits[2] += 25.0 + max_drawdown
     deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
+    balance = 10000.0
     for i in range(n_trades):
         deals.append(
             _TesterDeal(
@@ -400,21 +409,49 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
             )
         )
         ticket += 1
+        balance += profits[i]
         deals.append(
             _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol=_SYMBOL,
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
-                commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
+                commission=0.0, swap=0.0, profit=profits[i], balance=balance,
                 comment="",
             )
         )
         ticket += 1
+    gross_profit = sum(value for value in profits if value > 0)
+    gross_loss = sum(value for value in profits if value < 0)
     metrics = BacktestMetrics(
-        total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
-        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades,
-        max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
+        total_net_profit=sum(profits), gross_profit=gross_profit, gross_loss=gross_loss,
+        profit_factor=gross_profit / abs(gross_loss) if gross_loss else 999.0,
+        expected_payoff=sum(profits) / n_trades, total_trades=n_trades,
+        max_drawdown=max_drawdown,
+        max_drawdown_percent=max_drawdown / 10025.0 * 100.0,
     )
     return BacktestReport(metrics=metrics, deals=tuple(deals))
+
+
+def test_report_fixture_deals_reproduce_declared_drawdown() -> None:
+    report = _optimization_probe_report()
+    persisted = tuple(SimpleNamespace(
+        seq=index, type=deal.type, direction=deal.direction, symbol=deal.symbol,
+        volume=deal.volume, position_id=None, deal_ticket=deal.deal,
+        time_value=deal.time.isoformat(), price=deal.price, commission=deal.commission,
+        swap=deal.swap, profit=deal.profit, balance=deal.balance,
+    ) for index, deal in enumerate(report.deals))
+    config = MonteCarloConfig(n_simulations=100, seed=12345)
+    series = extract_pnl_series(persisted, config)
+    balance = peak = series.starting_balance
+    observed_drawdown = 0.0
+    for profit in series.net_pnl:
+        balance += profit
+        peak = max(peak, balance)
+        observed_drawdown = max(observed_drawdown, peak - balance)
+    assert sum(series.net_pnl) == report.metrics.total_net_profit
+    assert observed_drawdown == report.metrics.max_drawdown == 10.0
+    result = run_monte_carlo(series, config)
+    assert result.dd_p90 == 10.0
+    assert default_monte_carlo_criterion(result, report.metrics.max_drawdown)
 
 
 def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
