@@ -24,6 +24,11 @@ _DIGEST = frozenset("0123456789abcdef")
 # MT5 server data can carry opaque service bit 0x400. Its semantic is
 # undocumented, so preserve it verbatim while rejecting every other unknown bit.
 _ALLOWED_TICK_FLAG_MASK = 0x4FE
+_CANONICAL_TICK_SCHEMA = (
+    ("time", ">q", ">i8"), ("time_msc", ">q", ">i8"), ("bid", ">d", ">f8"), ("ask", ">d", ">f8"),
+    ("last", ">d", ">f8"), ("volume", ">Q", ">u8"), ("volume_real", ">d", ">f8"), ("flags", ">I", ">u4"),  # noqa: E501
+)
+CANONICAL_TICK_FIELDS = tuple(name for name, _struct, _numpy in _CANONICAL_TICK_SCHEMA)
 _MQL_TICK_FLAG_MASK_TOKEN = "/*RTB_ALLOWED_TICK_FLAG_MASK*/"
 _MQL_TIMEFRAMES = frozenset(
     f"PERIOD_{value}"
@@ -765,27 +770,18 @@ def _epoch_milliseconds(value: datetime) -> int:
     return delta.days * 86_400_000 + delta.seconds * 1000 + delta.microseconds // 1000
 
 
+def _canonical_numpy_tick_dtype(np: Any) -> Any:
+    return np.dtype([("kind", "u1"), *((name, dtype) for name, _fmt, dtype in _CANONICAL_TICK_SCHEMA)])  # noqa: E501
+
+
 def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
     """Hash MT5's structured ndarray in bounded vectorized chunks."""
     import numpy as np
 
-    required = tuple(TickRecord.__dataclass_fields__)
+    required = CANONICAL_TICK_FIELDS
     if not set(required) <= set(rows.dtype.names or ()) or rows.ndim != 1:
         raise TickAttestationError("CopyTicksRange row is incomplete")
-    packed_dtype = np.dtype(
-        [
-            ("kind", "u1"),
-            ("time", ">i8"),
-            ("time_msc", ">i8"),
-            ("bid", ">f8"),
-            ("ask", ">f8"),
-            ("last", ">f8"),
-            ("volume", ">u8"),
-            ("volume_real", ">f8"),
-            ("flags", ">u4"),
-        ],
-        align=False,
-    )
+    packed_dtype = _canonical_numpy_tick_dtype(np)
     digest = hashlib.sha256(_HEADER)
     retained: list[bytes] | None = [] if len(rows) * packed_dtype.itemsize <= 64 << 20 else None
     for offset in range(0, len(rows), 500_000):
@@ -825,7 +821,7 @@ class CanonicalNumpyTickAccumulator:
     def update(self, rows: Any, *, start_msc: int, end_msc: int) -> None:
         import numpy as np
 
-        required = tuple(TickRecord.__dataclass_fields__)
+        required = CANONICAL_TICK_FIELDS
         if getattr(getattr(rows, "dtype", None), "names", None) is None:
             prior_chunk_last = self._last_time_msc
             local_last: int | None = None
@@ -873,20 +869,7 @@ class CanonicalNumpyTickAccumulator:
             or (self._last_time_msc is not None and int(times[0]) <= self._last_time_msc)
         ):
             raise TickAttestationError("CopyTicksRange chunks are out of range or order")
-        packed_dtype = np.dtype(
-            [
-                ("kind", "u1"),
-                ("time", ">i8"),
-                ("time_msc", ">i8"),
-                ("bid", ">f8"),
-                ("ask", ">f8"),
-                ("last", ">f8"),
-                ("volume", ">u8"),
-                ("volume_real", ">f8"),
-                ("flags", ">u4"),
-            ],
-            align=False,
-        )
+        packed_dtype = _canonical_numpy_tick_dtype(np)
         for offset in range(0, len(rows), 500_000):
             source = rows[offset : offset + 500_000]
             try:
@@ -989,33 +972,42 @@ def _binary64(value: Any, *, field: str) -> float:
     return result
 
 
+def canonical_tick_record_and_field_bytes(tick: TickRecord) -> tuple[bytes, dict[str, bytes]]:
+    """Validate once and encode one record plus each named schema-v1 field."""
+    time = _integer(tick.time, low=-(1 << 63), high=(1 << 63) - 1, field="time")
+    time_msc = _integer(tick.time_msc, low=0, high=(1 << 63) - 1, field="time_msc")
+    if time != time_msc // 1000:
+        raise TickAttestationError("time and time_msc are incoherent")
+    volume = _integer(tick.volume, low=0, high=(1 << 64) - 1, field="volume")
+    flags = _integer(tick.flags, low=0, high=(1 << 32) - 1, field="flags")
+    if flags & ~_ALLOWED_TICK_FLAG_MASK:
+        raise TickAttestationError("flags contain undefined ENUM_TICK_FLAGS bits")
+    values = {
+        "time": time, "time_msc": time_msc,
+        "bid": _binary64(tick.bid, field="bid"), "ask": _binary64(tick.ask, field="ask"),
+        "last": _binary64(tick.last, field="last"), "volume": volume,
+        "volume_real": _binary64(tick.volume_real, field="volume_real"), "flags": flags,
+    }
+    fields = {
+        name: struct.pack(fmt, values[name]) for name, fmt, _numpy in _CANONICAL_TICK_SCHEMA
+    }
+    return b"\x01" + b"".join(fields.values()), fields
+
+
+def canonical_tick_field_bytes(tick: TickRecord) -> dict[str, bytes]:
+    return canonical_tick_record_and_field_bytes(tick)[1]
+
+
+def canonical_tick_record_bytes(tick: TickRecord) -> bytes:
+    return canonical_tick_record_and_field_bytes(tick)[0]
+
+
 def canonical_tick_stream(ticks: Iterable[TickRecord]) -> TickStreamEvidence:
     """Encode the normative header and every delivered tick without deduplication."""
     payload = bytearray(_HEADER)
     count = 0
     for tick in ticks:
-        time = _integer(tick.time, low=-(1 << 63), high=(1 << 63) - 1, field="time")
-        time_msc = _integer(tick.time_msc, low=0, high=(1 << 63) - 1, field="time_msc")
-        if time != time_msc // 1000:
-            raise TickAttestationError("time and time_msc are incoherent")
-        volume = _integer(tick.volume, low=0, high=(1 << 64) - 1, field="volume")
-        flags = _integer(tick.flags, low=0, high=(1 << 32) - 1, field="flags")
-        if flags & ~_ALLOWED_TICK_FLAG_MASK:
-            raise TickAttestationError("flags contain undefined ENUM_TICK_FLAGS bits")
-        payload.extend(
-            struct.pack(
-                ">BqqdddQdI",
-                1,
-                time,
-                time_msc,
-                _binary64(tick.bid, field="bid"),
-                _binary64(tick.ask, field="ask"),
-                _binary64(tick.last, field="last"),
-                volume,
-                _binary64(tick.volume_real, field="volume_real"),
-                flags,
-            )
-        )
+        payload.extend(canonical_tick_record_and_field_bytes(tick)[0])
         count += 1
         if count > (1 << 64) - 1:
             raise TickAttestationError("tick count exceeds uint64")
