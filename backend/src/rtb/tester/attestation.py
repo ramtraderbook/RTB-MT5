@@ -524,6 +524,9 @@ class IndependentRunObserver:
     journal_mode: str = "append"
     expected_configuration: object | None = None
     expected_inputs: object | None = None
+    progress: Any = None
+    progress_activity_id: str | None = None
+    _progress_ordinal: int = 0
 
     def begin(self, baseline: bytes | None = None) -> None:
         if self.journal_mode == "replace":
@@ -628,14 +631,6 @@ class IndependentRunObserver:
             end_utc = datetime.fromisoformat(str(run_inputs["window_to_utc"]))
         except (KeyError, ValueError) as exc:
             raise TickAttestationError("START run window is malformed") from exc
-        stream = copy_ticks_range_evidence(
-            self.copy_ticks_range,
-            symbol=self.symbol,
-            start_utc=start_utc,
-            end_utc=end_utc,
-            selection_flags=self.selection_flags,
-            timeframe=getattr(self.expected_inputs, "period", None),
-        )
         owned_count, owned_digest = end.get("count"), end.get("digest")
         if (
             type(owned_count) is not int
@@ -645,6 +640,24 @@ class IndependentRunObserver:
             or any(char not in _DIGEST for char in owned_digest)
         ):
             raise TickAttestationError("owned MQL stream identity is malformed")
+        if self.progress is not None:
+            if not self.progress_activity_id:
+                raise TickAttestationError("tick progress activity identity is missing")
+            self._progress_ordinal += 1
+            self.progress.begin(
+                activity_id=f"{self.progress_activity_id}:{self._progress_ordinal}",
+                phase="INDEPENDENT_TICK_EVIDENCE",
+                unit="canonical_ticks",
+                total_units=None,
+            )
+        stream = copy_ticks_range_evidence(
+            self.copy_ticks_range,
+            symbol=self.symbol,
+            start_utc=start_utc,
+            end_utc=end_utc,
+            selection_flags=self.selection_flags,
+            timeframe=getattr(self.expected_inputs, "period", None),
+        )
         if (owned_count, owned_digest) != (stream.count, stream.digest):
             diagnostic = ""
             if owned_digest != stream.digest and stream.segment_evidence_json is not None:
@@ -679,6 +692,8 @@ class IndependentRunObserver:
                 f"count_delta={owned_count - stream.count:+d}, "
                 f"owned_digest={owned_digest}, independent_digest={stream.digest}{diagnostic})"
             )
+        if self.progress is not None:
+            self.progress.advance(stream.count, total_units=stream.count)
         raw = end.get("observations")
         if not isinstance(raw, list):
             raise TickAttestationError("END dependency observations are absent")

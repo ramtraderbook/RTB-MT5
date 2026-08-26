@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rtb.operator_jobs.mutex import database_identity
+from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
 from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
 from rtb.process_inventory import ProcessInfo
 from rtb.storage.db import connect
@@ -45,8 +46,6 @@ _STAGED_FLAGS = (
     "--workspace-root", "--strategy-version", "--wall-clock-seconds",
 )
 _STAGED_TAIL = ("--authorize-execution", "--json", "--owned-worker")
-JOB_ID_ENV = "RTB_OPERATOR_JOB_ID"
-JOB_OWNER_ENV = "RTB_OPERATOR_JOB_OWNER"
 _REGISTRY_LOCK = threading.RLock()
 _REGISTRY_CHANGED = threading.Condition(_REGISTRY_LOCK)
 _OWNED: dict[tuple[str, str], OwnedProcess] = {}
@@ -259,11 +258,9 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
             job = repository.get(job_id)
             if job.owner_kind != "windows-job" or not job.owner_name:
                 raise RuntimeError("queued operator job has no Windows ownership identity")
-            environment = child_environment
-            if job.kind == "staged_execution":
-                environment = dict(child_environment)
-                environment[JOB_ID_ENV] = job.id
-                environment[JOB_OWNER_ENV] = job.owner_name
+            environment = dict(child_environment)
+            environment[JOB_ID_ENV] = job.id
+            environment[JOB_OWNER_ENV] = job.owner_name
             owned = OwnedProcessLauncher().start(
                 job.owner_name, arguments, environment=environment
             )

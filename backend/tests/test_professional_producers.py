@@ -130,8 +130,9 @@ def test_production_root_constructs_owned_mt5_boundary(tmp_path) -> None:
     assert all(boundary.terminal_data_dir == tmp_path for boundary in boundaries)
 
 
+@pytest.mark.parametrize("symbol", ("EURUSD", "XAUUSD"))
 def test_owned_boundary_exposes_streamed_ticks_to_independent_attestor(
-    tmp_path, monkeypatch: pytest.MonkeyPatch,
+    tmp_path, monkeypatch: pytest.MonkeyPatch, symbol: str,
 ) -> None:
     from rtb.tester.attestation import TickStreamEvidence
 
@@ -145,8 +146,8 @@ def test_owned_boundary_exposes_streamed_ticks_to_independent_attestor(
     monkeypatch.setattr("rtb.tester.read_owned_tick_stream", read_stream)
     boundary = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)
 
-    assert boundary.copy_ticks_range("EURUSD", "from", "to", -1) is streamed
-    assert calls == [(tmp_path / "terminal64.exe", "EURUSD", "from", "to", -1)]
+    assert boundary.copy_ticks_range(symbol, "from", "to", -1) is streamed
+    assert calls == [(tmp_path / "terminal64.exe", symbol, "from", "to", -1)]
 
 
 def test_professional_journal_is_the_local_tester_agent_log(tmp_path) -> None:

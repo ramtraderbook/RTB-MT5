@@ -1431,6 +1431,7 @@ def _build_tester_deps(
     own work in a catch-all that logs. `--no-report` exists for a run
     where writing files is undesirable, not as a safety valve.
     """
+    from rtb.operator_jobs.progress import OperatorJobProgressRecorder
     from rtb.orchestrator.producers import (
         OwnedMt5ProfessionalBoundary,
         build_causal_producer,
@@ -1439,9 +1440,9 @@ def _build_tester_deps(
         build_true_walk_forward_producer,
     )
 
-    del conn
+    progress = OperatorJobProgressRecorder.from_environment(conn)
     boundary = professional_boundary or OwnedMt5ProfessionalBoundary(
-        terminal_data_dir=Path(args.tick_pin_terminal_dir)
+        terminal_data_dir=Path(args.tick_pin_terminal_dir), progress=progress
     )
     professional = {
         "causal_producer_fn": build_causal_producer(boundary),

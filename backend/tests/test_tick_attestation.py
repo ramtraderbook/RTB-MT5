@@ -135,6 +135,15 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     )
     journal = tmp_path / "tester.log"
     journal.write_text("before\n", encoding="utf-8")
+    progress_calls: list[tuple[str, object]] = []
+
+    class Progress:
+        def begin(self, **kwargs: object) -> None:
+            progress_calls.append(("begin", kwargs))
+
+        def advance(self, completed: int, **kwargs: object) -> None:
+            progress_calls.append(("advance", (completed, kwargs)))
+
     observer = IndependentRunObserver(
         journal,
         lambda *_args: (dataclasses.asdict(scoped_tick),),
@@ -144,6 +153,8 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
         "attempt-1",
         4,
         (("EMA", "H1", 14),),
+        progress=Progress(),
+        progress_activity_id="attempt-1:attestation",
     )
     observer.begin()
     with journal.open("a", encoding="utf-8") as handle:
@@ -151,6 +162,15 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     observed_stream, observations = observer.verify()
     assert observed_stream == stream
     assert observations == (observation,)
+    assert progress_calls == [
+        ("begin", {
+            "activity_id": "attempt-1:attestation:1",
+            "phase": "INDEPENDENT_TICK_EVIDENCE",
+            "unit": "canonical_ticks",
+            "total_units": None,
+        }),
+        ("advance", (1, {"total_units": 1})),
+    ]
 
 
 @pytest.mark.parametrize(
