@@ -98,7 +98,7 @@ __all__ = [
     "recall_walk_forward",
 ]
 
-STAGES = ("walk-forward", "sensitivity", "monte-carlo")
+STAGES = ("walk-forward", "monte-carlo", "sensitivity")
 """The three stages this module can rebuild, in pipeline order."""
 
 _TOLERANCE = 1e-9

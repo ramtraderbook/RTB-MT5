@@ -190,6 +190,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Protocol
 
+from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.process_inventory import (
     ProcessInfo,
     canonical_executable,
@@ -241,7 +242,6 @@ __all__ = [
 # explicit `cwd` gets its own isolated sub-directory (spec
 # `tester-process-control`, requirement "Per-job isolated working
 # directory").
-DEFAULT_JOBS_ROOT = Path("backend/var/tester_jobs")
 
 # Bound on how long the post-kill output drain may wait after a
 # timeout-triggered `kill_tree()`, so the timeout path itself can never

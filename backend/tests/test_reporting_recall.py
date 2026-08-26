@@ -21,6 +21,7 @@ disagreeing with it has no second source to be checked against.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 
 import pytest
@@ -29,6 +30,7 @@ from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
 from rtb.reporting.models import RunIdentity
 from rtb.reporting.recall import (
+    STAGES,
     MalformedRow,
     RecallError,
     recall_monte_carlo,
@@ -249,7 +251,7 @@ class TestTheAbsencesAreNamed:
             recall_walk_forward(conn, "cand-recall")
 
     def test_an_unknown_stage_is_named_with_the_valid_ones(self, conn):
-        with pytest.raises(RecallError, match="walk-forward, sensitivity, monte-carlo"):
+        with pytest.raises(RecallError, match=re.escape(", ".join(STAGES))):
             recall_view(conn, "cand-recall", "montecarlo")
 
 

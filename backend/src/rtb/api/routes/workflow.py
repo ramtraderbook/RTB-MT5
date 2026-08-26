@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 
 from rtb.api.deps import get_conn, get_registry, get_settings
 from rtb.campaign_scope import required_evaluation_windows_for_configs
+from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
 from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
@@ -23,7 +24,6 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
-from rtb.tester.m1_capacity import M1CapacityError, validate_m1_capacity
 
 router = APIRouter()
 

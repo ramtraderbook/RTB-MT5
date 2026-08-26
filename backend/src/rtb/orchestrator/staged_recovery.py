@@ -5,7 +5,6 @@ from __future__ import annotations
 import argparse
 import json
 import sqlite3
-import subprocess
 import sys
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -17,6 +16,7 @@ from rtb.operator_jobs.staged import _intent as staged_execution_intent
 from rtb.orchestrator.bootstrap import load_pipeline_config_file, resolve_pipeline_jobs_root
 from rtb.process_inventory import (
     ProcessInfo,
+    canonical_command_line,
     list_processes,
     process_fingerprint,
     same_executable,
@@ -126,7 +126,7 @@ def _validate_failed_job(
     ):
         raise StagedRecoveryRefusal("failed staged execution has incomplete process authority")
     expected = ProcessInfo(
-        job.pid, job.executable_path, subprocess.list2cmdline(job.arguments),
+        job.pid, job.executable_path, canonical_command_line(job.arguments),
         job.process_started_at_utc,
     )
     if (
