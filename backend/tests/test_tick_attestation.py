@@ -18,6 +18,8 @@ from rtb.tester.attestation import (
     TickRecord,
     TickStreamEvidence,
     canonical_attestation_frame,
+    canonical_tick_field_bytes,
+    canonical_tick_record_bytes,
     canonical_tick_stream,
     copy_ticks_range_evidence,
     copy_ticks_server_window_evidence,
@@ -96,6 +98,12 @@ def test_tick_stream_matches_normative_golden_bytes_and_preserves_signed_zero() 
     evidence = canonical_tick_stream((_TICK,))
     assert evidence.payload.hex() == _GOLDEN_HEX
     assert evidence.count == 1
+    fields = canonical_tick_field_bytes(_TICK)
+    assert tuple(fields) == tuple(TickRecord.__dataclass_fields__)
+    assert canonical_tick_record_bytes(_TICK) == b"\x01" + b"".join(fields.values())
+    assert canonical_tick_stream((_TICK,)).payload == (
+        canonical_tick_stream(()).payload + canonical_tick_record_bytes(_TICK)
+    )
 
 
 def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) -> None:
@@ -475,6 +483,9 @@ def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
         selection_flags=-1,
     )
     assert evidence == canonical_tick_stream((scoped_tick,))
+    accumulator = CanonicalNumpyTickAccumulator()
+    accumulator.update(rows, start_msc=scoped_tick.time_msc, end_msc=scoped_tick.time_msc)
+    assert accumulator.evidence().digest == evidence.digest
 
 
 @pytest.mark.parametrize(
