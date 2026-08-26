@@ -79,6 +79,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -98,7 +99,6 @@ import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.orchestrator.autonomous as autonomous
 from rtb.campaign.states import CandidateState
 from rtb.campaign_scope import required_evaluation_windows
-from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.doctor import professional_capture
 from rtb.flow.deps import SmokeReport
 from rtb.flow.models import (
@@ -121,13 +121,12 @@ from rtb.mcp.server import RtbMcpServer
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.orchestrator.models import CandidateArtifacts
 from rtb.orchestrator.models import TesterDeps as _TesterDeps
-from rtb.orchestrator.producers import ExploratoryBoundaryExecution, ProfessionalBoundaryExecution
-from rtb.owned_process import (
-    OwnedProcessMetadata,
-    owned_artifact_composite_sha256,
-    seal_post_run_artifacts,
-    snapshot_spawn_origin,
+from rtb.orchestrator.producers import (
+    ExploratoryBoundaryExecution,
+    OwnedMt5ProfessionalBoundary,
+    ProfessionalBoundaryExecution,
 )
+from rtb.owned_process import JobAccounting, JobMessage, OwnedProcessLauncher
 from rtb.real_tick_admission import require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
@@ -144,11 +143,15 @@ from rtb.storage.campaigns import (
 from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.tester.attestation import (
+    DependencyObservation,
+    TickRecord,
+    canonical_tick_stream,
+)
+from rtb.tester.errors import ProcessLaunchError
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.tester.professional_profile import canonical_symbol_contract_sha256
 from rtb.tester.profile_probe import CaptureBlocked, profile_capture_status
-from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
-from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
 from rtb.tester.tickdata import (
@@ -159,11 +162,8 @@ from rtb.tester.tickdata import (
     RealTickCoverage,
     canonical_evaluation_manifest_json,
     parse_evaluation_dataset_manifest,
-    require_evaluation_window,
 )
-from rtb.walkforward.professional import (
-    build_forward_windows,
-)
+from rtb.walkforward.professional import build_forward_windows
 from tests.conftest import read_kernel_version
 from tests.test_professional_evidence import _profile
 
@@ -557,6 +557,21 @@ class _CapturedProcess:
     def close(self) -> None: pass
 
 
+def _window_ticks(start_utc: str) -> tuple[TickRecord, ...]:
+    instant = datetime.fromisoformat(start_utc.replace("Z", "+00:00"))
+    return tuple(TickRecord(
+        int(value.timestamp()), int(value.timestamp() * 1000),
+        1.0, ask, 0.0, 0, 0.0, 2,
+    ) for value, ask in (
+        (instant, 1.1), (instant + timedelta(milliseconds=1), 1.2),
+        (instant + timedelta(days=1), 1.3),
+    ))
+
+
+def _window_tick_evidence(start_utc: str):
+    return canonical_tick_stream(_window_ticks(start_utc))
+
+
 class _CaptureLauncher:
     def __init__(self, profile, refusal: str | None = None) -> None:
         self.profile, self.refusal = profile, refusal
@@ -568,8 +583,8 @@ class _CaptureLauncher:
         if "--manifest-child" not in argv:
             return _CapturedProcess()
         request = json.loads(base64.urlsafe_b64decode(argv[-1]).decode())
-        digest = "5" * 64
         windows = tuple(tuple(window) for window in request["windows"])
+        identities = {window: _window_tick_evidence(window[0]) for window in windows}
         snapshot = canonical_evaluation_manifest_json(
             EvaluationDatasetManifestV3(
                 3,
@@ -579,7 +594,9 @@ class _CaptureLauncher:
                 request["symbol"].casefold(),
                 canonical_symbol_contract_sha256(self.profile),
                 request["period"],
-                tuple(DatasetWindow(start, end, 1, digest) for start, end in windows),
+                tuple(DatasetWindow(start, end, identities[(start, end)].count,
+                                    identities[(start, end)].digest)
+                      for start, end in windows),
                 RealTickCoverage(
                     1,
                     tuple(
@@ -589,7 +606,8 @@ class _CaptureLauncher:
                             1,
                             1,
                             (),
-                            (CoverageChunk(start, end, 1, 1, 1, digest),),
+                            (CoverageChunk(start, end, 1, 1, 1,
+                                           identities[(start, end)].digest),),
                         )
                         for start, end in windows
                     ),
@@ -979,110 +997,196 @@ def test_live_technical_control_is_frozen_and_static_check_clean() -> None:
     )
 
 
-def _professional_process_boundary(tmp_path: Path, calls: list[str]):
+class _OwnedAdapter:
+    def __init__(self) -> None:
+        self.events: list[str] = []
+        self.messages = [JobMessage("new", 190), JobMessage("exit", 190)]
+        self.publish = lambda: None
+
+    def create_job(self, _name): return self.events.append("start_attested") or "job"
+    def create_completion_port(self): return "port"
+    def associate_completion_port(self, *_args): pass
+    def create_suspended(self, _argv, **_kwargs):  # noqa: E704
+        return "process", "thread", 190, io.BytesIO(), io.BytesIO()
+    def assign(self, *_args): self.events.append("assigned")
+    def resume(self, _thread): return self.events.append("resume") or self.publish()
+    def next_job_message(self, *_args): return self.messages.pop(0) if self.messages else None
+    def open_observation_process(self, *_args): return None
+    def process_exit_code(self, _handle): return 0
+    def job_accounting(self, _job): return JobAccounting(1, 0)
+    def close_handle(self, handle): self.events.append(f"close-{handle}")
+    def terminate_process(self, *_args): raise AssertionError("natural exit expected")
+    def terminate_job(self, *_args): raise AssertionError("natural exit expected")
+    def owner_exists(self, _name): return False
+
+
+def _owned_report_bytes(symbol: str) -> bytes:
+    text = (Path(__file__).parent / "fixtures" / "tester_reports" /
+            "real_backtest_report.htm").read_text(encoding="utf-16")
+    text = text.replace("<b>-5.06</b>", "<b>1000.00</b>").replace(
+        "<b>5.06 (0.05%)</b>", "<b>10.00 (0.10%)</b>"
+    ).replace("<b>1</b></td>\n      <td nowrap colspan=\"3\">Short Trades",
+              "<b>40</b></td>\n      <td nowrap colspan=\"3\">Short Trades")
+    rows_start = text.index("</tr>", text.index("<td>balance</td>")) + len("</tr>")
+    rows_end = text.index('   <tr align="right">', rows_start)
+    rows = "\n".join(
+        f'<tr align=right><td>2024.01.{2 + index // 24:02d} {index % 24:02d}:00:00</td><td>{index * 2}</td><td>{symbol}</td><td>buy</td><td>in</td><td>0.1</td><td>1.1</td><td>{index * 2}</td><td>0</td><td>0</td><td>0</td><td>10000</td><td></td></tr>\n'  # noqa: E501
+        f'<tr align=right><td>2024.01.{2 + index // 24:02d} {index % 24:02d}:30:00</td><td>{index * 2 + 1}</td><td>{symbol}</td><td>sell</td><td>out</td><td>0.1</td><td>1.2</td><td>{index * 2 + 1}</td><td>0</td><td>0</td><td>25</td><td>{10000 + 25 * index}</td><td></td></tr>'  # noqa: E501
+        for index in range(1, 41)
+    )
+    return (text[:rows_start] + "\n" + rows + "\n" + text[rows_end:]).encode("utf-16")
+
+
+def _install_owned_mt5_edges(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> tuple[OwnedMt5ProfessionalBoundary, dict[str, object]]:
+    adapters: list[_OwnedAdapter] = []
+    state: dict[str, object] = {"mode": "match", "ready": False}
+
+    def launcher():
+        adapter = _OwnedAdapter()
+        adapters.append(adapter)
+        return OwnedProcessLauncher(adapter=adapter)
+
+    def run_backtest(_approved, _ex5, **kwargs):
+        runner, work = kwargs["runner"], Path(kwargs["cwd"])
+        work.mkdir(parents=True, exist_ok=True)
+        retained_report = work / "report.htm"
+        origin_report = tmp_path / f"owned-{len(adapters)}.htm"
+        runner.report_path = origin_report
+        journal_ready = runner.journal_ready
+        runner.journal_ready = lambda value: (
+            state.update(ready=True) or journal_ready(value)
+        )
+        runner.journal_path.parent.mkdir(parents=True, exist_ok=True)
+        runner.journal_path.write_bytes(b"")
+        inputs = kwargs["inputs"]
+        attempt = inputs["InpAttestationAttemptId"]
+        reservation = inputs["InpAttestationReservationSha256"]
+        start_utc = kwargs["from_date"].isoformat() + "T00:00:00Z"
+        independent_rows = _window_ticks(start_utc)
+        owned_rows = (tuple(reversed(independent_rows))
+                      if state["mode"] == "order" else independent_rows)
+        evidence, owned_evidence = (
+            canonical_tick_stream(independent_rows), canonical_tick_stream(owned_rows)
+        )
+        observation = DependencyObservation(
+            "EMA", "H1", "2020-01-01T00:00:00", "2020-01-01T01:00:00", True,
+            "2020-01-01T01:00:00", 20,
+        )
+        common = {"attempt_id": attempt, "domain": "rtb.tester.attestation",
+                  "reservation_sha256": "0" * 64 if state["mode"] == "authority"
+                  else reservation, "schema_version": 1}
+        actual_inputs = {key: value for key, value in inputs.items()
+                         if not key.startswith("InpAttestation")}
+        start = {**common, "event": "START", "actual": {
+            "account_margin_mode": 2, "inputs": actual_inputs, "period": 15,
+            "sessions": [[1, 0, 86400]], "symbol": kwargs["symbol"],
+            "terminal_build": 5999 if state["mode"] == "identity" else 6000,
+        }}
+        end = {**common, "event": "END",
+               "count": evidence.count + (state["mode"] == "count"),
+               "digest": owned_evidence.digest,
+               "observations": [observation.canonical_payload()]}
+        appended = "\n".join(
+            "RTB_ATTEST|" + json.dumps(frame, sort_keys=True, separators=(",", ":"))
+            for frame in (start, end)
+        ).encode()
+        if state["mode"] == "malformed":
+            appended = b"RTB_ATTEST|{"
+        elif state["mode"] == "late":
+            appended = b""
+        if state["mode"] in {"authority", "malformed", "late"}:
+            runner.journal_wait_seconds = 0.01
+        adapter = adapters[-1]
+        def publish():
+            origin_report.write_bytes(_owned_report_bytes(kwargs["symbol"]))
+            runner.journal_path.write_bytes(appended)
+        adapter.publish = publish
+        result = runner.run(("terminal64.exe",), cwd=work, timeout=1.0)
+        assert result.exit_code == 0 and result.timed_out is False
+        assert state["ready"]
+        assert adapter.events[:3] == ["start_attested", "assigned", "resume"]
+        assert {"close-thread", "close-process", "close-port", "close-job"} <= set(
+            adapter.events
+        )
+        shutil.copyfile(origin_report, retained_report)
+        origin_report.unlink()
+        assert runner.artifact_evidence is not None and not origin_report.exists()
+        if state["mode"] == "unsealed":
+            runner.artifact_evidence = None
+        elif state["mode"] == "report_digest":
+            retained_report.write_bytes(retained_report.read_bytes() + b"tampered")
+        return retained_report
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", launcher)
+    monkeypatch.setattr("rtb.tester.backtest.run_backtest", run_backtest)
+    def read_ticks(symbol, start, end, _flags):
+        rows = _window_ticks(start.isoformat().replace("+00:00", "Z"))
+        return tuple({name: getattr(row, name) for name in TickRecord.__dataclass_fields__}
+                     for row in rows)
+
+    return (
+        OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path, copy_ticks_range=read_ticks),
+        state,
+    )
+
+
+def _professional_process_boundary(
+    tmp_path: Path, calls: list[str], owned_boundary: OwnedMt5ProfessionalBoundary | None = None,
+    monkeypatch: pytest.MonkeyPatch | None = None, owned_state: dict[str, object] | None = None,
+):
     def execute(**kwargs) -> ProfessionalBoundaryExecution:
-        reservation = kwargs["reservation"]
-        profile = kwargs["professional_profile"]
-        window = require_evaluation_window(
-            __import__("rtb.tester.tickdata", fromlist=["parse_evaluation_dataset_manifest"])
-            .parse_evaluation_dataset_manifest(profile.dataset_snapshot_json),
-            reservation.requested_window_from_utc,
-            reservation.requested_window_to_utc,
-        )
+        import rtb.tester.backtest as tester_backtest
+        from rtb.tester.guard import ApprovedTarget
+
+        assert owned_boundary is not None and monkeypatch is not None and owned_state is not None
         calls.append(kwargs["stage"])
-        journal = tmp_path / f"journal-{len(calls)}.log"
-        report = tmp_path / f"report-{len(calls)}.htm"
-        journal.write_bytes(b"before")
-        report.write_bytes(b"report")
-        origin = snapshot_spawn_origin(
-            owner_name="Global\\professional-e2e",
-            metadata=OwnedProcessMetadata(
-                len(calls) + 100,
-                kwargs["recorded_at_utc"],
-                "terminal64.exe",
-                "terminal64.exe /portable",
-            ),
-            terminal_data_dir=tmp_path,
-            lease_sha256="3" * 64,
-            journal_path=journal,
-            report_path=report,
+        monkeypatch.setattr(tester_backtest, "_utc_now", lambda: kwargs["recorded_at_utc"])
+        fake_terminal = TerminalConfig(
+            id="research_01", path=str(tmp_path / "terminal64.exe"),
+            mode=Mode.RESEARCH, installed=True,
         )
-        journal.write_bytes(b"before\nowned")
-        sealed = seal_post_run_artifacts(
-            origin,
-            owner_name="Global\\professional-e2e",
-            journal_path=journal,
-            report_path=report,
-        )
-        post = PostRunEvidence(
-            reservation_sha256=reservation.canonical_sha256(),
-            causal_authority_sha256=reservation.causal_authority_sha256,
-            terminal_id=profile.terminal_id,
-            terminal_build=profile.terminal_build,
-            dataset_sha256=profile.dataset_sha256,
-            model=4,
-            actual_period=reservation.requested_period,
-            effective_parameters_json=reservation.requested_parameters_json,
-            actual_window_from_utc=reservation.requested_window_from_utc,
-            actual_window_to_utc=reservation.requested_window_to_utc,
-            report_sha256=sealed.report_sha256,
-            delivered_stream_count=1,
-            delivered_stream_sha256="5" * 64,
-            frame_sha256="6" * 64,
-            spawn_origin_json=origin.canonical_json(),
-            artifact_evidence_json=sealed.canonical_json(),
-            owned_composite_sha256=owned_artifact_composite_sha256(origin, sealed),
-        )
-        receipt = ExecutionReceipt.create(
-            requested_profile=profile,
-            effective=EffectiveTesterConfiguration.from_profile(profile),
-            dataset=DatasetAttestation(
-                profile.dataset_sha256,
-                window.tick_sha256,
-                window.tick_sha256,
-                window.tick_sha256,
-                reservation.requested_window_from_utc,
-                reservation.requested_window_to_utc,
-                window.tick_sha256,
-                window.count,
-                window.count,
-                window.count,
-                window.count,
-            ),
-            report_sha256=sealed.report_sha256,
-            recorded_at_utc=kwargs["recorded_at_utc"],
-            reservation_identity=reservation,
-            post_run_evidence=post,
-        )
-        diagnostic = b""
+        request = {**kwargs, "approved": ApprovedTarget(
+            fake_terminal, research_prefix=str(tmp_path)
+        )}
         if kwargs["stage"] == "causality":
-            metadata = StrategyCausalityMetadata(
-                required_warmup_bars=14,
-                available_warmup_bars=20,
-                observations=(CausalObservation(
-                    "EMA", "H1", "2020-01-01T00:00:00Z", "2020-01-01T01:00:00Z",
-                    "2020-01-01T01:00:00Z", "2020-01-01T01:00:00Z", 20,
-                ),),
+            refusals = (
+                ("order", "owned MQL stream differs"),
+                ("count", r"count_delta=\+1"),
+                ("identity", "observed terminal facts differ"),
+                ("authority", "required sealed evidence"),
+                ("malformed", "required sealed evidence"),
+                ("late", "required sealed evidence"),
+                ("unsealed", "did not seal professional evidence"),
+                ("report_digest", "owned report digest mismatch"),
             )
-            diagnostic = json.dumps({
-                "attempt_id": kwargs["attempt_id"],
-                "metadata": json.loads(metadata.canonical_json()),
-                "receipt_sha256": receipt.canonical_sha256(),
-                "reservation_sha256": reservation.canonical_sha256(),
-                "schema": "rtb.attested-diagnostic/v1",
-            }, sort_keys=True, separators=(",", ":")).encode()
-        parsed = (
-            _optimization_probe_report()
-            if kwargs["stage"] == "optimization"
-            else _make_report()
-        )
-        return ProfessionalBoundaryExecution(
-            receipt,
-            parsed.metrics.total_net_profit,
-            parsed.metrics.total_trades,
-            diagnostic,
-            parsed,
-        )
+            for mode, message in refusals:
+                owned_state["mode"] = mode
+                with pytest.raises((ValueError, ProcessLaunchError), match=message):
+                    owned_boundary(**request)
+        owned_state["mode"] = "match"
+        execution = owned_boundary(**request)
+        if kwargs["stage"] == "causality":
+            profile = replace(kwargs["professional_profile"], symbol="GBPJPY")
+            manifest = json.loads(profile.dataset_snapshot_json)
+            manifest["symbol"] = "gbpjpy"
+            manifest["symbol_contract_sha256"] = canonical_symbol_contract_sha256(profile)
+            snapshot = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+            profile = replace(
+                profile, dataset_snapshot_json=snapshot,
+                dataset_sha256=hashlib.sha256(snapshot.encode()).hexdigest(),
+            )
+            reservation = replace(
+                kwargs["reservation"], dataset_sha256=profile.dataset_sha256,
+                requested_profile_sha256=profile.canonical_sha256(),
+            )
+            gbp = owned_boundary(**{
+                **request, "professional_profile": profile, "reservation": reservation,
+                "attempt_id": kwargs["attempt_id"] + "-gbp",
+            })
+            assert {deal.symbol for deal in gbp.report.deals if deal.symbol} == {"GBPJPY"}
+        return execution
 
     def execute_exploratory(**kwargs) -> ExploratoryBoundaryExecution:
         dispatch = kwargs["dispatch"]
@@ -1716,10 +1820,14 @@ def _patch_orchestrator_boundaries(
     if professional_tmp_path is None:
         deps = basic
     else:
+        owned_boundary, owned_state = _install_owned_mt5_edges(
+            monkeypatch, professional_tmp_path
+        )
         deps = orchestrator_main._build_tester_deps(
             SimpleNamespace(no_report=True, tick_pin_terminal_dir=str(professional_tmp_path)),
             professional_boundary=_professional_process_boundary(
-                professional_tmp_path, professional_calls
+                professional_tmp_path, professional_calls, owned_boundary, monkeypatch,
+                owned_state,
             ),
         )
         deps = replace(
