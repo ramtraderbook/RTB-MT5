@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from rtb.campaign.states import CandidateState
+from rtb.storage import schema
 from rtb.storage.attempt_memory import (
     _CANDIDATE_STATES,
     _KNOWN_FAILURE_STAGES,
@@ -160,62 +161,23 @@ def _reject(
     )
 
 
-_ALL_SCHEMA_TABLES = (
-    "strategies",
-    "backtests",
-    "deals",
-    "baselines",
-    "campaigns",
-    "candidates",
-    "candidate_causal_authorities",
-    "oos_results",
-    "oos_dispatch_owners",
-    "transition_log",
-    "monte_carlo_results",
-    "walk_forward_results",
-    "sensitivity_results",
-    "approved_packages",
-    "operator_jobs",
-    "audit_results",
-    "optimization_results",
-    "campaign_robustness_configs",
-    "strategy_designs",
-    "schema_migrations",
-    "campaign_tick_datasets",
-    "campaign_true_walk_forward_configs",
-    "candidate_backtests",
-    "backtest_openings",
-    "monte_carlo_visualization_artifacts",
-    "campaign_execution_profiles",
-    "tester_execution_profiles",
-    "execution_profile_fields",
-    "execution_profile_supersessions",
-    "terminal_profile_operations",
-    "tester_execution_receipts",
-    "optimization_trials",
-    "professional_approval_evidence",
-    "professional_stage_attempts",
-    "causal_validation_results",
-    "true_walk_forward_results",
-    "true_walk_forward_checkpoints",
-    "generation_attempts",
-    "generation_seeds",
-    "generation_code_authorities",
-    "successful_generations",
-    "final_oos_owners",
-    "final_oos_recoveries",
-    "final_oos_bindings",
-    "staged_optimization_plans",
-    "staged_attempt_dispatches",
-    "staged_attempt_claims",
-    "staged_attempt_outcomes",
-    "staged_attempt_recoveries",
-    "staged_promotions",
-    "staged_decisive_results",
-    "research_requests",
-    "research_request_checkpoints",
-    "research_request_actions",
-)
+def _all_schema_tables() -> tuple[str, ...]:
+    conn = sqlite3.connect(":memory:")
+    try:
+        schema.apply_migrations(conn)
+        return tuple(
+            str(row[0])
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' "
+                "AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            )
+        )
+    finally:
+        conn.close()
+
+
+_ALL_SCHEMA_TABLES = _all_schema_tables()
+
 """Every table `rtb.storage.schema` creates, so the positive-half
 assertion below can name what this module reads instead of only what it
 must not. Pinned against the live schema by
