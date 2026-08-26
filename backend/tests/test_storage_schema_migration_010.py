@@ -31,6 +31,7 @@ import pytest
 from rtb.storage import db, schema
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.errors import SchemaDowngradeError
+from tests.schema_replay import tables_at
 
 _LIMITS = {
     "max_candidates": 1000,
@@ -165,87 +166,8 @@ class TestMigration010Additivity:
         assert versions[:10] == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
 
     def test_migration_010_adds_exactly_one_new_table(self, conn: sqlite3.Connection) -> None:
-        tables = {
-            row[0]
-            for row in conn.execute(
-                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-            ).fetchall()
-        }
-        assert tables == {
-            "strategies",
-            "backtests",
-            "deals",
-            "baselines",
-            "campaigns",
-            "candidates",
-            "candidate_causal_authorities",
-            "oos_results",
-            "oos_dispatch_owners",
-            "transition_log",
-            "monte_carlo_results",
-            "walk_forward_results",
-            "sensitivity_results",
-            "approved_packages",
-            "operator_jobs",
-            "audit_results",
-            "optimization_results",
-            # change `fix/phase-5-jd-r1` (Residual A closure, migration
-            # 013): additive on top of migration 010 -- this fixture
-            # connection always migrates to `latest_version()`, so this
-            # exact-set assertion must include every table added by any
-            # LATER migration too, not only migration 010's own.
-            "campaign_robustness_configs",
-            # change `rtb-flow-generation-front`, Slice 4a (migration
-            # 015): same reasoning as the migration-013 note above.
-            "strategy_designs",
-            # change `rtb-storage-migration-attestation` (migration 019):
-            # same reasoning as the migration-013/015 notes above.
-            "schema_migrations",
-            # change `campaign-tick-data-pinning` (migration 020): same
-            # reasoning as the migration-013/015/019 notes above.
-            "campaign_tick_datasets",
-            "campaign_true_walk_forward_configs",
-        # Migration 025 added `candidate_backtests`: a candidate's
-        # in-sample backtest was UNATTRIBUTABLE, so this set grows by
-        # one. Exact-set is the right shape -- it makes a new table a
-        # decision rather than a side effect.
-        "candidate_backtests",
-        # Migration 026 added `backtest_openings`: the account's opening
-        # level and TIME were parsed and then dropped at ingest, so a
-        # balance series read back from `deals` started one deal late.
-        # Same exact-set reasoning as the note above.
-        "backtest_openings",
-            "monte_carlo_visualization_artifacts",
-            "tester_execution_profiles",
-            "execution_profile_fields",
-            "execution_profile_supersessions",
-            "terminal_profile_operations",
-            "campaign_execution_profiles",
-            "tester_execution_receipts",
-            "optimization_trials",
-            "professional_approval_evidence",
-            "professional_stage_attempts",
-            "causal_validation_results",
-            "true_walk_forward_results",
-            "research_requests",
-            "research_request_checkpoints",
-            "research_request_actions",
-            "true_walk_forward_checkpoints",
-            "generation_attempts",
-            "generation_seeds",
-            "generation_code_authorities",
-            "successful_generations",
-            "final_oos_owners",
-            "final_oos_recoveries",
-            "final_oos_bindings",
-    "staged_optimization_plans",
-    "staged_attempt_dispatches",
-    "staged_attempt_claims",
-    "staged_attempt_outcomes",
-    "staged_attempt_recoveries",
-    "staged_promotions",
-    "staged_decisive_results",
-        }
+        assert tables_at(10) - tables_at(9) == {"optimization_results"}
+        assert tables_at(9) <= tables_at(10)
 
     def test_downgrade_below_version_10_still_rejected(self, conn: sqlite3.Connection) -> None:
         version_before = schema.current_version(conn)
