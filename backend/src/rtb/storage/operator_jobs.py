@@ -45,6 +45,18 @@ class OperatorJob:
     heartbeat_at_utc: str | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class OperatorJobProgress:
+    job_id: str
+    sequence: int
+    activity_id: str
+    phase: str
+    completed_units: int
+    total_units: int | None
+    unit: str
+    recorded_at_utc: str
+
+
 _COLUMNS = (
     "id",
     "kind",
@@ -381,4 +393,84 @@ class OperatorJobRepository:
             raise RuntimeError(f"legacy operator job {job_id!r} is no longer recoverable")
 
 
-__all__ = ["OperatorJob", "OperatorJobRepository"]
+_PROGRESS_PHASES = frozenset({"MT5_EXECUTION", "INDEPENDENT_TICK_EVIDENCE", "COMPLETE"})
+
+
+class OperatorJobProgressRepository:
+    """Append authenticated units of completed work for one owned job."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self.conn = conn
+
+    def append(
+        self,
+        job_id: str,
+        *,
+        activity_id: str,
+        phase: str,
+        completed_units: int,
+        total_units: int | None,
+        unit: str,
+        at_utc: str | None = None,
+    ) -> OperatorJobProgress:
+        if phase not in _PROGRESS_PHASES:
+            raise ValueError(f"unsupported operator job progress phase: {phase}")
+        if not activity_id:
+            raise ValueError("operator job progress activity is required")
+        if completed_units < 0 or (
+            total_units is not None
+            and (total_units < 0 or completed_units > total_units)
+        ):
+            raise ValueError("operator job progress units are invalid")
+        if not unit:
+            raise ValueError("operator job progress unit is required")
+        instant = at_utc or _now()
+        _utc(instant)
+        with transaction(self.conn):
+            row = self.conn.execute(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM operator_job_progress "
+                "WHERE job_id=?",
+                (job_id,),
+            ).fetchone()
+            sequence = int(row[0])
+            self.conn.execute(
+                "INSERT INTO operator_job_progress "
+                "(job_id,sequence,activity_id,phase,completed_units,total_units,unit,"
+                "recorded_at_utc) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    job_id,
+                    sequence,
+                    activity_id,
+                    phase,
+                    completed_units,
+                    total_units,
+                    unit,
+                    instant,
+                ),
+            )
+        return self.latest(job_id)  # type: ignore[return-value]
+
+    def latest(self, job_id: str) -> OperatorJobProgress | None:
+        row = self.conn.execute(
+            "SELECT job_id,sequence,activity_id,phase,completed_units,total_units,unit,"
+            "recorded_at_utc FROM operator_job_progress WHERE job_id=? "
+            "ORDER BY sequence DESC LIMIT 1",
+            (job_id,),
+        ).fetchone()
+        return OperatorJobProgress(*row) if row is not None else None
+
+    def history(self, job_id: str) -> tuple[OperatorJobProgress, ...]:
+        rows = self.conn.execute(
+            "SELECT job_id,sequence,activity_id,phase,completed_units,total_units,unit,"
+            "recorded_at_utc FROM operator_job_progress WHERE job_id=? ORDER BY sequence",
+            (job_id,),
+        ).fetchall()
+        return tuple(OperatorJobProgress(*row) for row in rows)
+
+
+__all__ = [
+    "OperatorJob",
+    "OperatorJobProgress",
+    "OperatorJobProgressRepository",
+    "OperatorJobRepository",
+]

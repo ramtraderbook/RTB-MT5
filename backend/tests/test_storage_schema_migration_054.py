@@ -51,10 +51,10 @@ def test_v54_rejects_replace_that_v53_silently_applies() -> None:
     ).fetchall() == [("root-a", "before")]
 
 
-def test_v54_is_the_only_schema_tail_pin() -> None:
+def test_v54_remains_at_version_54() -> None:
     versions = [version for version, _ in schema.MIGRATIONS]
     assert versions == list(range(1, max(versions) + 1))
-    assert schema.MIGRATIONS[-1] == (
+    assert schema.MIGRATIONS[53] == (
         54,
         schema._MIGRATION_054_DRIVE_RECOVERY_ROWID_GUARD,
     )
