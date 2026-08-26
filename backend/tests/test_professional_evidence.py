@@ -352,6 +352,8 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
     assert calls[0]["inputs"] == {
         "InpAttestationAttemptId": "professional-attempt-1",
         "InpAttestationReservationSha256": reservation.canonical_sha256(),
+        "InpAttestationWindowEndMsc": 1767312000000,
+        "InpAttestationWindowStartMsc": 1767225600000,
     }
     assert result.receipt.reservation_identity.requested_parameters_json == "{}"
     assert result.diagnostic_log.endswith(f"Core 01\t{end}\n".encode(encoding))
