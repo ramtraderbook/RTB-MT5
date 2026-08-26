@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
 from rtb.campaign_scope import required_evaluation_windows_for_configs
+from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.operator_jobs.staged import enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
 from rtb.owned_process import OwnedProcessLauncher
@@ -35,7 +36,6 @@ from rtb.storage.evidence import (
     load_professional_evidence_authority,
 )
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
-from rtb.tester.m1_capacity import M1CapacityError, validate_m1_capacity
 
 router = APIRouter()
 

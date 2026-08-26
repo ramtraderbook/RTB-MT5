@@ -21,6 +21,15 @@ from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError, get_conn
+from rtb.api.route_policy import (
+    FORBIDDEN_MUTATION_METHODS as _FORBIDDEN_MUTATION_METHODS,
+)
+from rtb.api.route_policy import (
+    SANCTIONED_MUTATION_ROUTES as _SANCTIONED_MUTATION_ROUTES,
+)
+from rtb.api.route_policy import (
+    SANCTIONED_READ_ONLY_POST_ROUTES as _SANCTIONED_READ_ONLY_POST_ROUTES,
+)
 from rtb.storage import db
 from rtb.storage.audits import AuditResultRepository
 from rtb.storage.campaigns import (
@@ -768,19 +777,6 @@ def _flatten_routes(routes) -> list:
 #
 # Update this set by adding an entry with that same reasoning spelled
 # out, never by loosening the assertion below.
-_SANCTIONED_MUTATION_ROUTES = frozenset(
-    {
-        ("/audits/run", "POST"),
-        ("/campaigns", "POST"),
-        ("/campaigns/{campaign_id}/bind", "POST"),
-        ("/candidates/{candidate_id}/drive", "POST"),
-        ("/candidates/{candidate_id}/staged-executions", "POST"),
-        ("/approved-packages/{approved_package_id}/export", "POST"),
-        ("/campaigns/{campaign_id}/research-requests", "POST"),
-        ("/research-requests/{request_id}/advance", "POST"),
-    }
-)
-_SANCTIONED_READ_ONLY_POST_ROUTES = frozenset({("/execution-profiles/compatibility", "POST")})
 
 # No route in this app may ever expose an in-place-change or removal verb
 # (change `campaign-config-bound-at-creation`). Stated as its own rule
@@ -789,7 +785,6 @@ _SANCTIONED_READ_ONLY_POST_ROUTES = frozenset({("/execution-profiles/compatibili
 # PUT/PATCH/DELETE could ever be justified: every research record this app
 # serves is write-once or state-machine-governed, so an edit/removal verb
 # has no honest meaning here regardless of which resource it targeted.
-_FORBIDDEN_MUTATION_METHODS = frozenset({"PUT", "PATCH", "DELETE"})
 
 
 class TestNoMutationRouteExists:
@@ -808,6 +803,12 @@ class TestNoMutationRouteExists:
             "flattened route set must be non-empty to prove this check is not vacuous"
         )
         seen_paths = {getattr(route, "path", None) for route in api_routes}
+        recovery_path = next(
+            path
+            for path, method in _SANCTIONED_MUTATION_ROUTES
+            if path.endswith("/{job_id}/recover") and method == "POST"
+        )
+        assert recovery_path in seen_paths
         assert "/audits/run" in seen_paths, (
             "expected the flattened route set to include the sanctioned "
             "POST /audits/run route -- this test cannot prove anything "

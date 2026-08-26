@@ -58,6 +58,7 @@ from rtb.orchestrator.models import (
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.reporting import ReportWriter
+from rtb.reporting.recall import STAGES
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage import db
@@ -125,7 +126,7 @@ Its own constant rather than a fourth entry in the robustness tuple,
 because it is not a measurement -- it summarises the seven that are, and
 it is emitted after the freeze rather than before a gate."""
 
-_ROBUSTNESS_REPORT_STAGES = ("walk-forward", "sensitivity", "monte-carlo")
+_ROBUSTNESS_REPORT_STAGES = STAGES
 """Every stage emitting a dedicated robustness page -- the
 `_emit_robustness_page()` call sites, in driver order.
 

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -21,6 +22,11 @@ class ProcessInfo:
 
 class ProcessInventoryError(RuntimeError):
     """The read-only inventory could not prove whether a terminal is running."""
+
+
+def canonical_command_line(arguments: Sequence[str]) -> str:
+    """Render argv exactly as Windows process identity evidence records it."""
+    return subprocess.list2cmdline(arguments)
 
 
 def canonical_executable(path: str | Path) -> str:

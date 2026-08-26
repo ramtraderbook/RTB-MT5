@@ -76,6 +76,7 @@ from typing import Any
 
 from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.limits import CampaignUsage
+from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.errors import (
@@ -99,7 +100,6 @@ from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
 from rtb.storage.errors import DuplicateMagicNumberError, DuplicateStrategyVersionError
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
-from rtb.tester.process import DEFAULT_JOBS_ROOT
 from rtb.tester.report import BacktestMetrics
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode

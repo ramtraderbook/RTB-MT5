@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from rtb.tester.m1_capacity import M1CapacityError, validate_m1_capacity
+from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])

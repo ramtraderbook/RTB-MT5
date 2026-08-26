@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from rtb.m1_capacity import validate_m1_capacity
 from rtb.operator_jobs.mutex import ApiDatabaseMutex
 from rtb.operator_jobs.staged import (
     StagedExecutionRefusal,
@@ -40,7 +41,6 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.storage.schema import current_version, latest_version
-from rtb.tester.m1_capacity import validate_m1_capacity
 from rtb.tester.provider_diagnostics import sanitized_provider_text
 
 _OWNED_WORKER_FLAG = "--owned-worker"

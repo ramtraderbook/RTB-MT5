@@ -984,6 +984,7 @@ def _dry_compose(
 ) -> tuple[dict[str, object], int]:
     """Aggregate real pre-dispatch composition against a read-only database."""
     from rtb.campaign_scope import required_evaluation_windows
+    from rtb.m1_capacity import validate_m1_capacity
     from rtb.process_inventory import list_terminal_processes, same_executable
     from rtb.storage.campaigns import (
         CampaignTickDatasetRepository,
@@ -995,7 +996,6 @@ def _dry_compose(
     from rtb.storage.generation_attempts import GenerationAttemptRepository
     from rtb.storage.repositories import StrategyRepository
     from rtb.storage.schema import current_version, latest_version
-    from rtb.tester.m1_capacity import validate_m1_capacity
     from rtb.tester.professional_profile import require_professional_profile
     from rtb.tester.tickdata import tick_dataset_sha256
 
