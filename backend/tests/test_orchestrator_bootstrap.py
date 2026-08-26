@@ -216,6 +216,20 @@ class TestOosCriterionResolution:
         result = load_pipeline_configs(_valid_config())
 
         assert result.oos_criterion is default_oos_criterion
+        assert result.oos_promotion_policy is None
+
+    def test_professional_oos_promotion_policy_is_fixed_and_opt_in(self) -> None:
+        data = _valid_config()
+        data["oos_promotion_policy"] = "professional"
+
+        result = load_pipeline_configs(data)
+
+        assert result.oos_promotion_policy is not None
+        assert result.oos_promotion_policy.canonical_json() == (
+            '{"maximum_drawdown_pct":20.0,"maximum_is_degradation":0.5,'
+            '"maximum_profit_concentration":0.5,"minimum_profitable_subperiod_fraction":0.6,'
+            '"minimum_stressed_net_expectancy":0.0,"minimum_trades":30,"version":2}'
+        )
 
     def test_explicit_default_name_resolves_the_same_callable(self) -> None:
         data = _valid_config()

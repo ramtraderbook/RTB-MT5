@@ -76,8 +76,9 @@ from typing import Any
 
 from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.limits import CampaignUsage
-from rtb.jobs_root import DEFAULT_JOBS_ROOT
+from rtb.campaign.professional_gates import OOSPromotionPolicy
 from rtb.campaign.states import CandidateState
+from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.errors import (
     ArtifactMissingError,
@@ -166,7 +167,9 @@ _SECTION_TYPES: Mapping[str, type] = MappingProxyType(
 )
 
 _REQUIRED_TOP_LEVEL_KEYS = frozenset(_SECTION_TYPES)
-_OPTIONAL_TOP_LEVEL_KEYS = frozenset({"oos_criterion", "true_walk_forward"})
+_OPTIONAL_TOP_LEVEL_KEYS = frozenset(
+    {"oos_criterion", "oos_promotion_policy", "true_walk_forward"}
+)
 _ALL_TOP_LEVEL_KEYS = _REQUIRED_TOP_LEVEL_KEYS | _OPTIONAL_TOP_LEVEL_KEYS
 
 # Section dataclass -> (its one nested-list field name, the dataclass
@@ -314,6 +317,14 @@ def _resolve_oos_criterion(name: Any) -> Callable[[BacktestMetrics], bool]:
         ) from exc
 
 
+def _resolve_oos_promotion_policy(name: Any) -> OOSPromotionPolicy | None:
+    if name is None:
+        return None
+    if name != "professional":
+        raise ConfigLoadError("oos_promotion_policy must be the fixed name 'professional'")
+    return OOSPromotionPolicy.calibrated_defaults()
+
+
 def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
     """Build a `PipelineConfigs` from `data`, an already-JSON-decoded
     `dict` (the `--config` file's parsed body -- `__main__.py`, PR2,
@@ -353,6 +364,9 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         for name, section_type in _SECTION_TYPES.items()
     }
     oos_criterion = _resolve_oos_criterion(data.get("oos_criterion", "default"))
+    oos_promotion_policy = _resolve_oos_promotion_policy(
+        data.get("oos_promotion_policy")
+    )
     professional = None
     if "true_walk_forward" in data:
         raw_professional = data["true_walk_forward"]
@@ -380,6 +394,7 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         smoke=sections["smoke"],
         true_walk_forward=professional,
         oos_criterion=oos_criterion,
+        oos_promotion_policy=oos_promotion_policy,
     )
 
 

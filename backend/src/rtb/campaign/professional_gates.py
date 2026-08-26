@@ -87,11 +87,21 @@ class OOSPromotionPolicy:
     maximum_profit_concentration: float
     minimum_profitable_subperiod_fraction: float
     maximum_is_degradation: float
-    minimum_deflated_sharpe: float
+
+    @classmethod
+    def calibrated_defaults(cls) -> OOSPromotionPolicy:
+        """The measured System-A OOS policy.
+
+        Deflated Sharpe is deliberately absent. Its historical input is a
+        cross-campaign family count, so it cannot be part of a stable
+        per-candidate verdict.
+        """
+        return cls(2, 30, 0.0, 20.0, 0.5, 0.6, 0.5)
 
     @classmethod
     def conservative_defaults(cls) -> OOSPromotionPolicy:
-        return cls(1, 30, 0.0, 20.0, 0.5, 0.6, 0.5, 0.0)
+        """Backward-compatible spelling for the calibrated policy."""
+        return cls.calibrated_defaults()
 
     def canonical_json(self) -> str:
         import dataclasses
@@ -110,7 +120,6 @@ def evaluate_oos_promotion(
     required = {
         "trades", "net_profit", "stressed_net_expectancy", "max_drawdown_pct",
         "max_profit_concentration", "profitable_subperiod_fraction", "is_degradation",
-        "deflated_sharpe",
     }
     if search_cost is None or search_cost <= 0 or not required.issubset(metrics):
         return OOSPromotionResult(
@@ -141,7 +150,6 @@ def evaluate_oos_promotion(
             float(metrics["is_degradation"]) <= policy.maximum_is_degradation,
             "in-sample degradation",
         ),
-        (float(metrics["deflated_sharpe"]) >= policy.minimum_deflated_sharpe, "deflated Sharpe"),
     )
     failures = tuple(reason for passed, reason in checks if not passed)
     return OOSPromotionResult(EvidenceVerdict.FAIL if failures else EvidenceVerdict.PASS, failures)

@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from rtb.campaign.errors import OptimizationEvidenceError
+from rtb.campaign.professional_gates import OOSPromotionPolicy
 from rtb.optimization.config import OptimizationConfig
 from rtb.optimization.errors import (
     NoSelectablePointError,
@@ -409,6 +410,7 @@ class PipelineConfigs:
     smoke: SmokeConfig
     true_walk_forward: ProfessionalWalkForwardConfig | None = None
     oos_criterion: Callable[[BacktestMetrics], bool] = default_oos_criterion
+    oos_promotion_policy: OOSPromotionPolicy | None = None
 
 
 RunBacktestFn = Callable[..., Path]
