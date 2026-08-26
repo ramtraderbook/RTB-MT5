@@ -2182,7 +2182,9 @@ def _persist_profiled_final_oos_projection(
     campaign: Campaign,
     candidate: Candidate,
     usage: CampaignUsage,
-    passed: bool,
+    oos_criterion: Callable[[BacktestMetrics], bool],
+    promotion_policy: OOSPromotionPolicy | None,
+    promotion_preflight: _OOSPromotionPreflight | None,
     now_fn: Callable[[], str],
 ) -> int:
     """Commit the complete derived OOS projection as one SQLite unit.
@@ -2206,6 +2208,18 @@ def _persist_profiled_final_oos_projection(
                 recorded_at_utc=recorded_at_utc,
             ),
         )
+        if promotion_policy is None:
+            passed = bool(oos_criterion(report.metrics))
+        else:
+            if promotion_preflight is None:
+                raise DegradedInputError("OOS promotion preflight was not completed")
+            passed = _professional_oos_passes(
+                conn,
+                backtest_id=ingest.backtest_id,
+                metrics=report.metrics,
+                policy=promotion_policy,
+                preflight=promotion_preflight,
+            )
         metrics_json = _metrics_json(report.metrics)
         _, oos_result = record_oos_result(
             conn,
@@ -2402,13 +2416,12 @@ def _step_optimized(
 ) -> int:
     """Drive `OPTIMIZED -> OUT_OF_SAMPLE_PASSED | CANDIDATE_REJECTED`.
 
-    TWO SCREENS RUN BEFORE ANYTHING IS DISPATCHED, and this docstring
-    described only the dispatch until migrations 045-046 landed. Either
-    screen rejects to `CANDIDATE_REJECTED` with the campaign's one
-    write-once look UNTOUCHED, which is the whole reason they were moved
-    ahead of it: the holdout is per-CAMPAIGN (`oos_results.campaign_id`
-    is `UNIQUE`), so a candidate rejected later used to take every
-    sibling candidate's only chance with it.
+    PRE-OOS SCREENS RUN BEFORE THE HOLDOUT IS DISPATCHED. A screen that
+    rejects leaves the campaign's one write-once look UNTOUCHED, which
+    is the whole reason these checks sit ahead of it: the holdout is
+    per-CAMPAIGN (`oos_results.campaign_id` is `UNIQUE`), so a candidate
+    rejected later used to take every sibling candidate's only chance
+    with it.
 
       1. The true walk-forward promotion criterion -- profile-bound
          campaigns only, since that block sits inside `if profile_bound:`.
@@ -2423,9 +2436,16 @@ def _step_optimized(
          aggregate while the candidate is still `OPTIMIZED`), so
          `_step_walk_forward_passed()` later loads them and re-dispatches
          nothing.
+      3. When the optional professional OOS policy is installed, its
+         immutable inputs are checked before any step-level backtest is
+         dispatched: bound design trial evidence, the candidate's
+         in-sample provenance, paired deals, parsed times and a usable
+         in-sample expectancy. Missing evidence is deterministic
+         `INCONCLUSIVE`, never a negative OOS verdict after the look.
 
-    Only a candidate clearing both reaches the dispatch below: the ONE
-    locked-OOS backtest, then `record_oos_result()` -- the sole
+    Only a candidate clearing every applicable screen reaches the
+    dispatch below: the ONE locked-OOS backtest, then
+    `record_oos_result()` -- the sole
     sanctioned writer of that write-once look (`rtb.campaign.service`).
 
     Pre-checks the campaign's OOS lock BEFORE dispatching/ingesting
@@ -2474,6 +2494,13 @@ def _step_optimized(
         ).fetchone()
         is not None
     )
+    promotion_preflight: _OOSPromotionPreflight | None = None
+    if configs.oos_promotion_policy is not None:
+        promotion_preflight = _preflight_oos_promotion(
+            conn,
+            candidate=candidate,
+            artifacts=artifacts,
+        )
     try:
         if profile_bound:
             if configs.true_walk_forward is None:
@@ -2739,7 +2766,9 @@ def _step_optimized(
                 campaign=oos_campaign,
                 candidate=oos_candidate,
                 usage=oos_usage,
-                passed=bool(configs.oos_criterion(report.metrics)),
+                oos_criterion=configs.oos_criterion,
+                promotion_policy=configs.oos_promotion_policy,
+                promotion_preflight=promotion_preflight,
                 now_fn=now_fn,
             )
         recorded_at_utc = now_fn()
@@ -2770,7 +2799,18 @@ def _step_optimized(
             max_drawdown=stored.max_drawdown,
             max_drawdown_percent=stored.max_drawdown_percent,
     )
-    passed = bool(configs.oos_criterion(metrics))
+    if configs.oos_promotion_policy is None:
+        passed = bool(configs.oos_criterion(metrics))
+    else:
+        if promotion_preflight is None:
+            raise DegradedInputError("OOS promotion preflight was not completed")
+        passed = _professional_oos_passes(
+            conn,
+            backtest_id=persisted_backtest_id,
+            metrics=metrics,
+            policy=configs.oos_promotion_policy,
+            preflight=promotion_preflight,
+        )
     record_oos_result(
         conn,
         campaign=oos_campaign,
