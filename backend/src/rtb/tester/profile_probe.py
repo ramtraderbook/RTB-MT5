@@ -23,8 +23,8 @@ from rtb.storage.db import transaction
 from rtb.tester.errors import ProcessLaunchError
 from rtb.tester.process import (
     _sanitized_child_environment,
-    main_window_exists,
     request_main_window_close,
+    require_owned_terminal_lease,
     require_owned_terminal_ready,
 )
 from rtb.tester.profile import TesterExecutionProfile
@@ -238,7 +238,6 @@ def capture_profile(
     inventory: Callable[[], tuple[ProcessInfo, ...]] = list_terminal_processes,
     observer: Callable[[str, str, str], Mapping[str, object]] | None = None,
     close_main_window: Callable[[int], bool] = request_main_window_close,
-    terminal_ready: Callable[[int], bool] = main_window_exists,
     post_observation_dataset_snapshot: Callable[[str, str], str] | None = None,
     timeout: float = 120.0,
     supersedes: int | None = None,
@@ -324,38 +323,37 @@ def capture_profile(
                             owned,
                             timeout=min(10.0, remaining),
                             inventory=inventory,
-                            window_ready=terminal_ready,
                         )
                     except ProcessLaunchError as error:
                         raise CaptureBlocked(str(error)) from error
-                observed = dict(
-                    observe(
+                if production_observer:
+                    assert leased is not None
+                    observed = dict(_observe_terminal(
                         terminal.path,
                         str(declarations["symbol"]),
                         str(declarations["base_symbol"]),
-                    )
-                )
+                        after_initialize=lambda: require_owned_terminal_lease(
+                            terminal.path, leased, owned, inventory=inventory
+                        ),
+                    ))
+                else:
+                    observed = dict(observe(
+                        terminal.path,
+                        str(declarations["symbol"]),
+                        str(declarations["base_symbol"]),
+                    ))
                 if post_observation_dataset_snapshot is not None:
                     settled_snapshot = post_observation_dataset_snapshot(
                         operation_id, deadline_text
                     )
                 if production_observer:
                     assert leased is not None
-                    matches = tuple(
-                        process
-                        for process in inventory()
-                        if same_executable(process.executable_path, terminal.path)
-                    )
-                    if len(matches) != 1:
-                        raise CaptureBlocked(
-                            "profile probe did not retain exactly one leased terminal process"
+                    try:
+                        require_owned_terminal_lease(
+                            terminal.path, leased, owned, inventory=inventory
                         )
-                    current = matches[0]
-                    if current.pid != leased.pid:
-                        raise CaptureBlocked(
-                            "profile probe terminal PID changed during observation "
-                            f"({leased.pid} -> {current.pid})"
-                        )
+                    except ProcessLaunchError as error:
+                        raise CaptureBlocked(str(error)) from error
                     close_deadline = time.monotonic() + 10.0
                     requested_close: set[int] = set()
                     stable_empty_since: float | None = None
@@ -382,14 +380,9 @@ def capture_profile(
                                         f"(pid={process.pid}, parent={process.parent_pid})"
                                     )
                                 if process.pid not in requested_close:
-                                    if not close_main_window(process.pid):
-                                        raise CaptureBlocked(
-                                            "owned profile terminal refused graceful shutdown"
-                                        )
+                                    close_main_window(process.pid)
                                     requested_close.add(process.pid)
                         time.sleep(0.1)
-                    else:
-                        raise CaptureBlocked("owned profile terminal did not shut down")
                 monitor_stop.set()
                 monitor.join(2.0)
                 if monitor.is_alive() or monitor_errors:
@@ -511,11 +504,16 @@ def capture_profile(
     finally:
         if owned is not None:
             owned.close()
-def _observe_terminal(path: str, symbol: str, base_symbol: str) -> Mapping[str, object]:
+def _observe_terminal(
+    path: str, symbol: str, base_symbol: str, *,
+    after_initialize: Callable[[], None] | None = None,
+) -> Mapping[str, object]:
     mt5 = importlib.import_module("MetaTrader5")
     if not mt5.initialize(path=path, portable=True, timeout=120_000):
         raise CaptureBlocked("MetaTrader5 profile observation session could not initialize")
     try:
+        if after_initialize is not None:
+            after_initialize()
         account, terminal = mt5.account_info(), mt5.terminal_info()
         contract = mt5.symbol_info(symbol)
         if None in (account, terminal, contract):

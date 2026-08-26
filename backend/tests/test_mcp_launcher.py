@@ -969,6 +969,39 @@ def _research_argv(
 
 
 class TestBootstrapResearch:
+    def test_owned_preflight_reverifies_lease_immediately_after_ipc_attach(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        calls: list[str] = []
+
+        class Lease:
+            def verify(self) -> None: calls.append("verify")
+
+        class Session:
+            def __enter__(self):
+                calls.append("enter")
+                return Lease()
+            def __exit__(self, *_args): calls.append("exit")
+
+        connection = SimpleNamespace(
+            _requires_owned_preflight=True,
+            connect=lambda: calls.append("connect"),
+            disconnect=lambda: calls.append("disconnect"),
+        )
+        monkeypatch.setattr(mcp_main, "owned_terminal_process", lambda _approved: Session())
+        mcp_main._preflight_research_connection_or_exit(
+            connection, SimpleNamespace(), object()
+        )
+        assert calls == ["enter", "connect", "verify", "disconnect", "exit"]
+
+        Lease.verify = lambda self: (_ for _ in ()).throw(RuntimeError("identity changed"))
+        calls.clear()
+        with pytest.raises(RuntimeError, match="identity changed"):
+            mcp_main._preflight_research_connection_or_exit(
+                connection, SimpleNamespace(), object()
+            )
+        assert calls == ["enter", "connect", "disconnect", "exit"]
+
     def test_research_server_registers_full_generation_surface(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:

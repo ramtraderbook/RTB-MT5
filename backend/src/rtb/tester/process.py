@@ -230,7 +230,9 @@ __all__ = [
     "SubprocessRunner",
     "kill_tree",
     "launch",
+    "OwnedTerminalLease",
     "owned_terminal_process",
+    "require_owned_terminal_lease",
     "require_owned_terminal_ready",
     "read_utf16le_log",
 ]
@@ -1584,6 +1586,20 @@ def launch(
     return result
 
 
+@dataclass(frozen=True, slots=True)
+class OwnedTerminalLease:
+    """One immutable owned-process identity with a caller-side verifier."""
+    process: ProcessInfo
+    _verifier: Callable[[], None]
+
+    @property
+    def pid(self) -> int:
+        return self.process.pid
+
+    def verify(self) -> None:
+        self._verifier()
+
+
 @contextmanager
 def owned_terminal_process(
     approved: ApprovedTarget,
@@ -1633,7 +1649,9 @@ def owned_terminal_process(
         leased = require_owned_terminal_ready(
             real_executable, owned, timeout=readiness_timeout
         )
-        yield leased.pid
+        yield OwnedTerminalLease(
+            leased, lambda: require_owned_terminal_lease(real_executable, leased, owned)
+        )
     finally:
         try:
             _close_owned_terminal_session(
@@ -1668,28 +1686,6 @@ def _request_main_window_close(pid: int) -> bool:
     return requested
 
 
-def main_window_exists(pid: int) -> bool:
-    """Return whether the exact PID owns a top-level window."""
-    import ctypes
-    from ctypes import wintypes
-
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    found = False
-
-    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    def visit(hwnd, _lparam):
-        nonlocal found
-        window_pid = wintypes.DWORD()
-        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(window_pid))
-        if int(window_pid.value) == pid:
-            found = True
-            return False
-        return True
-
-    user32.EnumWindows(visit, 0)
-    return found
-
-
 def request_main_window_close(pid: int) -> bool:
     """Request graceful shutdown for an already ownership-verified PID."""
     return _request_main_window_close(pid)
@@ -1701,10 +1697,9 @@ def require_owned_terminal_ready(
     *,
     timeout: float,
     inventory: Callable[[], tuple[ProcessInfo, ...]] | None = None,
-    window_ready: Callable[[int], bool] | None = None,
     sleep: Callable[[float], None] | None = None,
 ) -> ProcessInfo:
-    """Return one stable, window-ready terminal authenticated by the owned Job."""
+    """Return one stable, process-ready terminal authenticated by the owned Job."""
     if (
         isinstance(timeout, bool)
         or not isinstance(timeout, (int, float))
@@ -1714,11 +1709,12 @@ def require_owned_terminal_ready(
         raise ProcessLaunchError("owned terminal readiness timeout is invalid")
     poll = getattr(owned, "poll_tree", None)
     authenticates_pid = getattr(owned, "authenticates_pid", None)
+    wait_for_input_idle = getattr(owned, "wait_for_input_idle", None)
     root_pid = getattr(getattr(owned, "metadata", None), "pid", None)
-    if not callable(poll) or not callable(authenticates_pid) or not root_pid:
+    if (not callable(poll) or not callable(authenticates_pid)
+            or not callable(wait_for_input_idle) or not root_pid):
         raise ProcessLaunchError("owned terminal readiness authority is unavailable")
     inventory = inventory or list_terminal_processes
-    window_ready = window_ready or main_window_exists
     sleep = sleep or time.sleep
     deadline = time.monotonic() + timeout
     stable_fingerprint: str | None = None
@@ -1756,12 +1752,20 @@ def require_owned_terminal_ready(
                 raise ProcessLaunchError("owned terminal readiness identity changed")
             if stable_fingerprint == fingerprint:
                 try:
-                    if window_ready(current.pid):
-                        return current
+                    remaining_ms = min(
+                        0xFFFFFFFE,
+                        max(0, int((deadline - time.monotonic()) * 1000)),
+                    )
+                    if not wait_for_input_idle(current.pid, remaining_ms):
+                        break
                 except Exception as error:
                     raise ProcessLaunchError(
-                        "owned terminal readiness window check failed"
+                        "owned terminal process readiness failed"
                     ) from error
+                require_owned_terminal_lease(
+                    executable, current, owned, inventory=inventory
+                )
+                return current
             stable_fingerprint = fingerprint
         else:
             stable_fingerprint = None
@@ -1769,25 +1773,26 @@ def require_owned_terminal_ready(
     raise ProcessLaunchError("owned terminal readiness timed out")
 
 
-def _require_owned_market_data_lease(
+def require_owned_terminal_lease(
     executable: str, leased: ProcessInfo, owned: object,
+    *, inventory: Callable[[], tuple[ProcessInfo, ...]] | None = None,
 ) -> None:
-    """Prove reconnect still targets the exact authenticated Job-owned terminal."""
+    """Prove IPC still targets the exact authenticated Job-owned terminal."""
     poll = getattr(owned, "poll_tree", None)
     authenticates_pid = getattr(owned, "authenticates_pid", None)
     if not callable(poll) or not callable(authenticates_pid) or not leased.started_at_utc:
-        raise ProcessLaunchError("owned market-data reconnect lease is unverifiable")
-    poll()
-    matches = tuple(
-        item for item in list_terminal_processes()
-        if same_executable(item.executable_path, executable)
-    )
-    if (
-        len(matches) != 1
-        or not authenticates_pid(matches[0].pid)
-        or process_fingerprint(matches[0]) != process_fingerprint(leased)
-    ):
-        raise ProcessLaunchError("owned market-data reconnect lost authenticated terminal lease")
+        raise ProcessLaunchError("owned terminal lease is unverifiable")
+    inventory = inventory or list_terminal_processes
+    try:
+        poll()
+        matches = tuple(item for item in inventory()
+                        if same_executable(item.executable_path, executable))
+        valid = (len(matches) == 1 and authenticates_pid(matches[0].pid)
+                 and process_fingerprint(matches[0]) == process_fingerprint(leased))
+    except Exception as error:
+        raise ProcessLaunchError("owned terminal lease verification failed") from error
+    if not valid:
+        raise ProcessLaunchError("owned terminal lease lost authenticated identity")
 
 
 def _read_owned_market_data(
@@ -1841,12 +1846,13 @@ def _read_owned_market_data(
 
         if not initialize():
             raise ProcessLaunchError("owned market-data API could not initialize")
+        require_owned_terminal_lease(executable, leased, owned)
         def recover_session() -> object:
-            _require_owned_market_data_lease(executable, leased, owned)
+            require_owned_terminal_lease(executable, leased, owned)
             mt5.shutdown()
-            _require_owned_market_data_lease(executable, leased, owned)
+            require_owned_terminal_lease(executable, leased, owned)
             initialized = initialize()
-            _require_owned_market_data_lease(executable, leased, owned)
+            require_owned_terminal_lease(executable, leased, owned)
             return initialized
         try:
             evidence = reader(mt5, recover_session)

@@ -84,6 +84,10 @@ class Adapter:
         self.events.append(f"code-{handle}")
         return self.codes.get(handle)
 
+    def wait_for_input_idle(self, handle, timeout_ms):
+        self.events.append(f"input-idle-{handle}-{timeout_ms}")
+        return True
+
     def job_accounting(self, _job):
         self.events.append("accounting")
         if self.terminate_effect is not None and "terminate" not in self.events:
@@ -144,6 +148,27 @@ def test_authenticated_pid_membership_comes_only_from_the_owned_job_stream() -> 
 
     assert owned.authenticates_pid(2)
     assert not owned.authenticates_pid(9999)
+
+
+def test_input_idle_wait_uses_only_authenticated_retained_process_handle() -> None:
+    adapter = Adapter(messages=[JobMessage("new", 1), JobMessage("new", 2)],
+                      codes={"process": None, "child-2": None})
+    owned = _owned(adapter)
+    owned.resume()
+    owned.poll_tree()
+    assert owned.wait_for_input_idle(2, 250)
+    assert "input-idle-child-2-250" in adapter.events
+    with pytest.raises(RuntimeError, match="not authenticated"):
+        owned.wait_for_input_idle(9999, 250)
+
+
+def test_win32_input_idle_classifies_timeout_and_failure() -> None:
+    adapter = object.__new__(_PyWin32Adapter)
+    adapter._wait_for_input_idle = lambda _handle, _timeout: 258
+    assert not adapter.wait_for_input_idle(1, 250)
+    adapter._wait_for_input_idle = lambda _handle, _timeout: 0xFFFFFFFF
+    with pytest.raises(OSError, match="WaitForInputIdle failed"):
+        adapter.wait_for_input_idle(1, 250)
 
 
 def test_only_completed_process_owner_can_seal_its_spawn_artifacts(tmp_path) -> None:

@@ -209,6 +209,7 @@ class Win32Adapter(Protocol):
     def next_job_message(self, port: Any, key: int, timeout: float) -> JobMessage | None: ...
     def open_observation_process(self, pid: int, job: Any) -> Any | None: ...
     def process_exit_code(self, process: Any) -> int | None: ...
+    def wait_for_input_idle(self, process: Any, timeout_ms: int) -> bool: ...
     def job_accounting(self, job: Any) -> JobAccounting: ...
     def terminate_job(self, job: Any, exit_code: int) -> None: ...
     def terminate_process(self, process: Any, exit_code: int) -> None: ...
@@ -229,6 +230,7 @@ class _PyWin32Adapter:
 
     _ASSOCIATE_COMPLETION_PORT_INFORMATION = 7
     _WAIT_TIMEOUT = 258
+    _WAIT_FAILED = 0xFFFFFFFF
 
     class _Association(ctypes.Structure):
         _fields_ = [
@@ -272,6 +274,9 @@ class _PyWin32Adapter:
             wintypes.DWORD,
         ]
         self._get_completion.restype = wintypes.BOOL
+        self._wait_for_input_idle = ctypes.WinDLL("user32", use_last_error=True).WaitForInputIdle
+        self._wait_for_input_idle.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        self._wait_for_input_idle.restype = wintypes.DWORD
 
     def create_job(self, name: str) -> Any:
         handle = self.job.CreateJobObject(None, name)
@@ -409,6 +414,18 @@ class _PyWin32Adapter:
         code = int(self.process.GetExitCodeProcess(process))
         return None if code == self.con.STILL_ACTIVE else code
 
+    def wait_for_input_idle(self, process: Any, timeout_ms: int) -> bool:
+        """Wait for initial input idle; non-GUI processes return immediately."""
+        ctypes.set_last_error(0)
+        result = int(self._wait_for_input_idle(int(process), timeout_ms))
+        if result == 0:
+            return True
+        if result == self._WAIT_TIMEOUT:
+            return False
+        if result == self._WAIT_FAILED:
+            raise OSError(ctypes.get_last_error(), "WaitForInputIdle failed")
+        raise OSError(result, "WaitForInputIdle returned an unknown status")
+
     def job_accounting(self, job: Any) -> JobAccounting:
         info = self.job.QueryInformationJobObject(job, self.job.JobObjectBasicAccountingInformation)
         return JobAccounting(int(info["TotalProcesses"]), int(info["ActiveProcesses"]))
@@ -542,6 +559,24 @@ class OwnedProcess:
                 return True
             observation = self._observations.get(pid)
             return bool(observation and observation.owned and observation.saw_new)
+
+    def wait_for_input_idle(self, pid: int, timeout_ms: int) -> bool:
+        """Wait only on a retained handle already authenticated to this Job."""
+        if isinstance(timeout_ms, bool) or not isinstance(timeout_ms, int) or timeout_ms < 0:
+            raise ValueError("input-idle timeout must be non-negative milliseconds")
+        with self._operation_lock:
+            self._drain_ready_messages()
+            with self._state_lock:
+                observation = self._observations.get(pid)
+                authenticated = pid == self.metadata.pid or bool(
+                    observation and observation.owned and observation.saw_new
+                )
+                handle = observation.handle if observation is not None else None
+            if not authenticated or handle is None:
+                raise RuntimeError("input-idle process is not authenticated by the owned Job")
+            if self.adapter.process_exit_code(handle) is not None:
+                raise RuntimeError("input-idle process already exited")
+            return self.adapter.wait_for_input_idle(handle, timeout_ms)
 
     @property
     def termination_forces_lost(self) -> bool:
