@@ -51,9 +51,11 @@ def _seed_candidate_and_backtest(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-def test_migration_027_hash_and_tail_are_pinned() -> None:
-    assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 54))
-    assert schema.latest_version() == 53
+def test_migration_027_hash_and_membership_are_pinned() -> None:
+    assert [version for version, _ in schema.MIGRATIONS] == list(
+        range(1, schema.latest_version() + 1)
+    )
+    assert (27, schema._MIGRATION_027_CANDIDATE_BACKTEST_CONTEXT) in schema.MIGRATIONS
     assert hashlib.sha256(dict(schema.MIGRATIONS)[27].encode()).hexdigest() == _GOLDEN_SHA256
 
 

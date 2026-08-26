@@ -199,7 +199,9 @@ class TestMigration024Additivity:
         # `storage-persist-opening-balance`, to 27 by contextual
         # sensitivity evidence, to 28 by rowid qualification, and to 29
         # by complete guarded-identity derivation.
-        assert [version for version, _ in schema.MIGRATIONS] == list(range(1, 52))
+        assert [version for version, _ in schema.MIGRATIONS] == list(
+            range(1, schema.latest_version() + 1)
+        )
         # THE TAIL TRIPWIRE MOVED ON, to
         # `test_storage_schema_migration_025.py`, exactly as 023 handed it
         # here. What stays is this file's own claim: 024 is where it was,

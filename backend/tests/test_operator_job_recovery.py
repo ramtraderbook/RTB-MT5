@@ -20,7 +20,7 @@ from rtb.process_inventory import ProcessInfo, process_fingerprint
 from rtb.storage import db
 from rtb.storage.errors import OperatorJobRecoveryError
 from rtb.storage.operator_jobs import OperatorJobRepository
-from rtb.storage.schema import apply_migrations
+from rtb.storage.schema import apply_migrations, latest_version
 
 
 def _legacy_arguments(path: Path, job_id: str) -> tuple[str, ...]:
@@ -490,7 +490,7 @@ def test_migration_051_preserves_populated_schema50_operator_evidence(tmp_path: 
             "'2099-01-01T00:00:00Z')"
         )
         conn.commit()
-        assert apply_migrations(conn) == 53
+        assert apply_migrations(conn) == latest_version()
         assert conn.execute(
             "SELECT state,stdout,stderr,error FROM operator_jobs WHERE id='failed'"
         ).fetchone() == ("failed", "stdout", "stderr", "error")
