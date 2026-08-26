@@ -40,8 +40,14 @@ from datetime import datetime
 import pytest
 
 from rtb.campaign.montecarlo_gate import default_monte_carlo_criterion
+from rtb.campaign.professional_gates import (
+    EvidenceVerdict,
+    OOSPromotionPolicy,
+    evaluate_oos_promotion,
+)
 from rtb.campaign.sensitivity_gate import sensitivity_criterion_from_config
 from rtb.campaign.walk_forward_gate import walk_forward_criterion_from_config
+from rtb.orchestrator.driver import _oos_promotion_passes
 from rtb.reporting.models import RunIdentity
 from rtb.reporting.robustness import (
     monte_carlo_view,
@@ -72,6 +78,54 @@ from rtb.walkforward.professional import (
 )
 
 IDENTITY = RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001")
+
+
+_OOS_POLICY = OOSPromotionPolicy.calibrated_defaults()
+_OOS_PASSING_METRICS: dict[str, object] = {
+    "trades": 30,
+    "net_profit": 1.0,
+    "stressed_net_expectancy": 0.1,
+    "max_drawdown_pct": 20.0,
+    "max_profit_concentration": 0.5,
+    "profitable_subperiod_fraction": 0.6,
+    "is_degradation": 0.5,
+}
+_OOS_BOUNDARIES = {
+    "minimum_trades": (29, 30),
+    "minimum_stressed_net_expectancy": (0.0, 0.000001),
+    "maximum_drawdown_pct": (20.000001, 20.0),
+    "maximum_profit_concentration": (0.500001, 0.5),
+    "minimum_profitable_subperiod_fraction": (0.599999, 0.6),
+    "maximum_is_degradation": (0.500001, 0.5),
+    "net_profit": (0.0, 0.000001),
+}
+_OOS_METRIC_FOR_BOUNDARY = {
+    "minimum_trades": "trades",
+    "minimum_stressed_net_expectancy": "stressed_net_expectancy",
+    "maximum_drawdown_pct": "max_drawdown_pct",
+    "maximum_profit_concentration": "max_profit_concentration",
+    "minimum_profitable_subperiod_fraction": "profitable_subperiod_fraction",
+    "maximum_is_degradation": "is_degradation",
+    "net_profit": "net_profit",
+}
+_POLICY_THRESHOLD_FIELDS = {
+    field.name for field in dataclasses.fields(_OOS_POLICY) if field.name != "version"
+}
+assert set(_OOS_BOUNDARIES) == _POLICY_THRESHOLD_FIELDS | {"net_profit"}
+assert set(_OOS_METRIC_FOR_BOUNDARY) == set(_OOS_BOUNDARIES)
+
+
+@pytest.mark.parametrize("boundary", tuple(_OOS_BOUNDARIES))
+@pytest.mark.parametrize("side", (0, 1), ids=("rejecting-side", "passing-side"))
+def test_installed_oos_promotion_agrees_with_policy_on_every_boundary(
+    boundary: str, side: int
+) -> None:
+    metrics = dict(_OOS_PASSING_METRICS)
+    metrics[_OOS_METRIC_FOR_BOUNDARY[boundary]] = _OOS_BOUNDARIES[boundary][side]
+    evaluated = evaluate_oos_promotion(metrics, policy=_OOS_POLICY, search_cost=1)
+    installed = _oos_promotion_passes(metrics, policy=_OOS_POLICY, search_cost=1)
+    assert installed is (evaluated.verdict is EvidenceVerdict.PASS)
+    assert installed is bool(side)
 
 
 def _panel_verdict(view: object) -> bool:

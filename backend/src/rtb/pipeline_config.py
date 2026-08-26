@@ -24,6 +24,7 @@ class PipelineProfile:
     smoke: SmokeProfile
     true_walk_forward: ProfessionalWalkForwardConfig | None
     oos_criterion_name: str
+    oos_promotion_policy_name: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -55,7 +56,7 @@ def load_profile(path: Path) -> PipelineProfile:
     if not isinstance(document, dict):
         raise ValueError("pipeline profile must be a JSON object")
     required = {"walk_forward", "sensitivity", "monte_carlo", "optimization", "smoke"}
-    allowed = required | {"oos_criterion", "true_walk_forward"}
+    allowed = required | {"oos_criterion", "oos_promotion_policy", "true_walk_forward"}
     if missing := required - set(document):
         raise ValueError(f"pipeline profile is missing required sections: {sorted(missing)!r}")
     if unknown := set(document) - allowed:
@@ -63,6 +64,11 @@ def load_profile(path: Path) -> PipelineProfile:
     oos_criterion_name = document.get("oos_criterion", "default")
     if oos_criterion_name != "default":
         raise ValueError("pipeline profile oos_criterion must be the closed name 'default'")
+    oos_promotion_policy_name = document.get("oos_promotion_policy")
+    if oos_promotion_policy_name not in (None, "professional"):
+        raise ValueError(
+            "pipeline profile oos_promotion_policy must be the fixed name 'professional'"
+        )
     sensitivity = dict(document["sensitivity"])
     sensitivity["perturbations"] = tuple(
         ParameterPerturbation(**item) for item in sensitivity["perturbations"]
@@ -91,6 +97,7 @@ def load_profile(path: Path) -> PipelineProfile:
         smoke=SmokeProfile(**document["smoke"]),
         true_walk_forward=professional,
         oos_criterion_name=oos_criterion_name,
+        oos_promotion_policy_name=oos_promotion_policy_name,
     )
 
 

@@ -92,6 +92,7 @@ import functools
 import hashlib
 import json
 import logging
+import math
 import os
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
@@ -99,6 +100,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from rtb.analytics.pairing import pair_deals
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.errors import (
     CampaignClosedError,
@@ -116,6 +118,11 @@ from rtb.campaign.pipeline import (
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
+)
+from rtb.campaign.professional_gates import (
+    EvidenceVerdict,
+    OOSPromotionPolicy,
+    evaluate_oos_promotion,
 )
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
@@ -158,6 +165,7 @@ from rtb.orchestrator.models import (
     TrueWalkForwardInconclusiveError,
 )
 from rtb.robustness.engine import run_monte_carlo_with_visualization
+from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import derive_seed, extract_pnl_series
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
@@ -1282,6 +1290,183 @@ def _search_trial_count(conn: sqlite3.Connection, artifacts: CandidateArtifacts)
     except Exception:
         _LOG.exception("could not read the search trial count for design %s", design_id)
         return None
+
+
+@dataclasses.dataclass(frozen=True, slots=True)
+class _OOSPromotionPreflight:
+    search_cost: int
+    in_sample_expectancy: float
+
+
+def _parse_trade_exit(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (AttributeError, TypeError, ValueError) as exc:
+        raise DegradedInputError("OOS promotion deal exit time is malformed") from exc
+    return parsed
+
+
+def _paired_trade_nets(
+    conn: sqlite3.Connection, *, backtest_id: int
+) -> tuple[tuple[float, datetime], ...]:
+    try:
+        pairing = pair_deals(DealRepository(conn).list_for_backtest(backtest_id))
+    except (ArithmeticError, TypeError, ValueError) as exc:
+        raise DegradedInputError("OOS promotion deals are not retrievable") from exc
+    if not pairing.pairing_ok or not pairing.trades:
+        raise DegradedInputError("OOS promotion requires complete paired deals")
+    evidence = tuple(
+        (
+            float(trade.profit + trade.commission + trade.swap),
+            _parse_trade_exit(trade.exit_time),
+        )
+        for trade in pairing.trades
+    )
+    if not all(math.isfinite(net) for net, _ in evidence):
+        raise DegradedInputError("OOS promotion trade net is non-finite")
+    return evidence
+
+
+def _strict_search_trial_count(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> int:
+    design_id = artifacts.design_id
+    if design_id is None:
+        raise DegradedInputError("OOS promotion requires a design id")
+    design = StrategyDesignRepository(conn).get(design_id)
+    if (
+        design is None
+        or design.fingerprint is None
+        or design.candidate_id != candidate.id
+        or design.status != "GENERATED"
+    ):
+        raise DegradedInputError("OOS promotion requires fingerprinted design provenance")
+    count = AttemptMemoryRepository(conn).family_memory(design.fingerprint).configuration_count
+    if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
+        raise DegradedInputError("OOS promotion trial count must be a positive integer")
+    return count
+
+
+def _preflight_oos_promotion(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> _OOSPromotionPreflight:
+    search_cost = _strict_search_trial_count(
+        conn,
+        candidate=candidate,
+        artifacts=artifacts,
+    )
+    in_sample_id = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
+    if in_sample_id is None:
+        raise DegradedInputError("OOS promotion requires in-sample backtest provenance")
+    try:
+        BacktestRepository(conn).get(in_sample_id)
+    except KeyError as exc:
+        raise DegradedInputError("OOS promotion in-sample backtest is not retrievable") from exc
+    evidence = _paired_trade_nets(conn, backtest_id=in_sample_id)
+    expectancy = sum(net for net, _ in evidence) / len(evidence)
+    if not math.isfinite(expectancy) or expectancy <= 0:
+        raise DegradedInputError("OOS promotion in-sample expectancy is degenerate")
+    return _OOSPromotionPreflight(search_cost, expectancy)
+
+
+def _oos_promotion_metrics(
+    conn: sqlite3.Connection,
+    *,
+    backtest_id: int,
+    metrics: BacktestMetrics,
+    preflight: _OOSPromotionPreflight,
+) -> dict[str, object]:
+    try:
+        evidence = tuple(
+            sorted(_paired_trade_nets(conn, backtest_id=backtest_id), key=lambda item: item[1])
+        )
+    except TypeError as exc:
+        raise DegradedInputError("OOS promotion deal exit times mix time zones") from exc
+    nets = tuple(net for net, _ in evidence)
+    exits = tuple(exit_time for _, exit_time in evidence)
+    try:
+        traded_span = exits[-1] - exits[0]
+    except TypeError as exc:
+        raise DegradedInputError("OOS promotion deal exit times mix time zones") from exc
+    span_seconds = traded_span.total_seconds()
+    if not math.isfinite(span_seconds) or span_seconds <= 0:
+        raise DegradedInputError("OOS promotion traded window is degenerate")
+    slices = [0.0, 0.0, 0.0, 0.0]
+    for net, exit_time in evidence:
+        elapsed = (exit_time - exits[0]).total_seconds()
+        index = min(int(elapsed * 4 / span_seconds), 3)
+        slices[index] += net
+    positive = tuple(net for net in nets if net > 0)
+    if not positive:
+        raise DegradedInputError("OOS promotion positive-profit denominator is empty")
+    total_net = float(metrics.total_net_profit)
+    trade_count = len(nets)
+    oos_expectancy = sum(nets) / trade_count
+    max_drawdown_pct = metrics.max_drawdown_percent
+    if max_drawdown_pct is None:
+        raise DegradedInputError("OOS promotion drawdown is unavailable")
+    derived = {
+        "trades": trade_count,
+        "net_profit": total_net,
+        "stressed_net_expectancy": (total_net - 0.30 * trade_count) / trade_count,
+        "max_drawdown_pct": float(max_drawdown_pct),
+        "max_profit_concentration": max(positive) / sum(positive),
+        "profitable_subperiod_fraction": sum(value > 0 for value in slices) / 4,
+        "is_degradation": (
+            preflight.in_sample_expectancy - oos_expectancy
+        ) / preflight.in_sample_expectancy,
+    }
+    if not all(
+        math.isfinite(float(value))
+        for value in derived.values()
+        if not isinstance(value, bool)
+    ):
+        raise DegradedInputError("OOS promotion derived metric is non-finite")
+    return derived
+
+
+def _oos_promotion_passes(
+    metrics: dict[str, object],
+    *,
+    policy: OOSPromotionPolicy,
+    search_cost: int,
+) -> bool:
+    result = evaluate_oos_promotion(metrics, policy=policy, search_cost=search_cost)
+    if result.verdict is EvidenceVerdict.INCONCLUSIVE:
+        raise DegradedInputError("OOS promotion preflight failed to make evidence decisive")
+    return result.verdict is EvidenceVerdict.PASS
+
+
+def _professional_oos_passes(
+    conn: sqlite3.Connection,
+    *,
+    backtest_id: int,
+    metrics: BacktestMetrics,
+    policy: OOSPromotionPolicy,
+    preflight: _OOSPromotionPreflight,
+) -> bool:
+    if not math.isfinite(metrics.total_net_profit) or metrics.total_net_profit <= 0:
+        return False
+    try:
+        return _oos_promotion_passes(
+            _oos_promotion_metrics(
+                conn,
+                backtest_id=backtest_id,
+                metrics=metrics,
+                preflight=preflight,
+            ),
+            policy=policy,
+            search_cost=preflight.search_cost,
+        )
+    except DegradedInputError as exc:
+        _LOG.warning("OOS promotion evidence degraded after dispatch: %s", exc)
+        return False
 
 
 def _emit_backtest_report(
