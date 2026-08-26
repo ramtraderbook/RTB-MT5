@@ -9,7 +9,7 @@ import operator
 import re
 import struct
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -996,6 +996,19 @@ class CanonicalNumpyTickAccumulator:
     _count: int = 0
     _last_time_msc: int | None = None
     _segments: Any = None
+    on_progress: Callable[[int], None] | None = None
+    progress_block_size: int = 500_000
+    _reported_count: int = 0
+
+    def __post_init__(self) -> None:
+        if self.progress_block_size <= 0:
+            raise ValueError("progress block size must be positive")
+
+    def _report_full_blocks(self) -> None:
+        completed = self._count - self._count % self.progress_block_size
+        if completed > self._reported_count and self.on_progress is not None:
+            self.on_progress(completed)
+            self._reported_count = completed
 
     def configure_segments(
         self, *, symbol: str, timeframe: str, start_utc: datetime, end_utc: datetime
@@ -1029,6 +1042,8 @@ class CanonicalNumpyTickAccumulator:
                     if self._segments is not None:
                         self._segments.update(tick)
                     self._count += 1
+                    if self._count % self.progress_block_size == 0:
+                        self._report_full_blocks()
                     local_last = time_msc
                 if local_last is not None:
                     self._last_time_msc = local_last
@@ -1058,8 +1073,10 @@ class CanonicalNumpyTickAccumulator:
         ):
             raise TickAttestationError("CopyTicksRange chunks are out of range or order")
         packed_dtype = _canonical_numpy_tick_dtype(np)
-        for offset in range(0, len(rows), 500_000):
-            source = rows[offset : offset + 500_000]
+        offset = 0
+        while offset < len(rows):
+            remaining = self.progress_block_size - self._count % self.progress_block_size
+            source = rows[offset : offset + remaining]
             try:
                 packed = np.empty(len(source), dtype=packed_dtype)
                 packed["kind"] = 1
@@ -1068,18 +1085,23 @@ class CanonicalNumpyTickAccumulator:
                 self._digest.update(packed.tobytes())
             except (TypeError, ValueError, OverflowError) as exc:
                 raise TickAttestationError("CopyTicksRange row is incomplete") from exc
-        self._count += len(rows)
-        if self._count > (1 << 64) - 1:
-            raise TickAttestationError("tick count exceeds uint64")
+            if self._segments is not None:
+                for row in source:
+                    self._segments.update(TickRecord(**{
+                        name: row[name].item() if hasattr(row[name], "item") else row[name]
+                        for name in CANONICAL_TICK_FIELDS}))
+            self._count += len(source)
+            if self._count > (1 << 64) - 1:
+                raise TickAttestationError("tick count exceeds uint64")
+            self._report_full_blocks()
+            offset += len(source)
         if len(rows):
             self._last_time_msc = int(times[-1])
-        if self._segments is not None:
-            for row in rows:
-                self._segments.update(TickRecord(**{
-                    name: row[name].item() if hasattr(row[name], "item") else row[name]
-                    for name in CANONICAL_TICK_FIELDS}))
 
     def evidence(self) -> TickStreamEvidence:
+        if self._count > self._reported_count and self.on_progress is not None:
+            self.on_progress(self._count)
+            self._reported_count = self._count
         segments = None if self._segments is None else self._segments.finish().canonical_json()
         return TickStreamEvidence(None, self._count, self._digest.hexdigest(), segments)
 

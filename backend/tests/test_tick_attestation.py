@@ -561,6 +561,41 @@ def test_numpy_tick_paths_preserve_valid_zero_rows_flags_duplicates_and_digest()
     )
 
 
+def test_canonical_progress_follows_segments_and_counts_final_partial_block() -> None:
+    rows = _numpy_tick_rows(5)
+    rows["time_msc"] = [1000, 1001, 1002, 1003, 1004]
+    rows["time"] = rows["time_msc"] // 1000
+
+    class Segments:
+        count = 0
+
+        def update(self, _tick: TickRecord) -> None:
+            self.count += 1
+
+        def finish(self):
+            return self
+
+        def canonical_json(self) -> str:
+            return "{}"
+
+    segments = Segments()
+    observed: list[tuple[int, int]] = []
+    accumulator = CanonicalNumpyTickAccumulator(
+        on_progress=lambda completed: observed.append((completed, segments.count)),
+        progress_block_size=2,
+    )
+    accumulator._segments = segments
+
+    accumulator.update(rows[:3], start_msc=1000, end_msc=1002)
+    accumulator.update(rows[3:], start_msc=1003, end_msc=1004)
+    assert observed == [(2, 2), (4, 4)]
+
+    assert accumulator.evidence().count == 5
+    assert observed == [(2, 2), (4, 4), (5, 5)]
+    accumulator.evidence()
+    assert observed == [(2, 2), (4, 4), (5, 5)]
+
+
 def test_frames_bind_canonical_identity_count_and_digest() -> None:
     signature = inspect.signature(verify_attestation_frames)
     assert signature.parameters["expected_actual"].default is inspect.Parameter.empty
