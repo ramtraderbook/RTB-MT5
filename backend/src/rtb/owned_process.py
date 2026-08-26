@@ -49,6 +49,8 @@ class JobMessage:
 class JobAccounting:
     total_processes: int
     active_processes: int
+    total_user_time_100ns: int = 0
+    total_kernel_time_100ns: int = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -428,7 +430,12 @@ class _PyWin32Adapter:
 
     def job_accounting(self, job: Any) -> JobAccounting:
         info = self.job.QueryInformationJobObject(job, self.job.JobObjectBasicAccountingInformation)
-        return JobAccounting(int(info["TotalProcesses"]), int(info["ActiveProcesses"]))
+        return JobAccounting(
+            int(info["TotalProcesses"]),
+            int(info["ActiveProcesses"]),
+            int(info["TotalUserTime"]),
+            int(info["TotalKernelTime"]),
+        )
 
     def terminate_job(self, job: Any, exit_code: int) -> None:
         self.job.TerminateJobObject(job, exit_code)
@@ -559,6 +566,12 @@ class OwnedProcess:
                 return True
             observation = self._observations.get(pid)
             return bool(observation and observation.owned and observation.saw_new)
+
+    def accounting(self) -> JobAccounting:
+        """Snapshot aggregate CPU/process facts for this exact owned Job."""
+        with self._operation_lock:
+            self._drain_ready_messages()
+            return self.adapter.job_accounting(self.job)
 
     def wait_for_input_idle(self, pid: int, timeout_ms: int) -> bool:
         """Wait only on a retained handle already authenticated to this Job."""

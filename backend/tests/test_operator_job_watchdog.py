@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+
+from rtb.operator_jobs import watchdog
+from rtb.owned_process import JobAccounting
+from rtb.storage.operator_jobs import (
+    OperatorJobProgress,
+    OperatorJobProgressRepository,
+    OperatorJobRepository,
+)
+from rtb.storage.operator_watchdog import OperatorWatchdogPolicy, OperatorWatchdogRepository
+from rtb.storage.schema import apply_migrations
+
+
+def _policy() -> OperatorWatchdogPolicy:
+    return OperatorWatchdogPolicy(
+        "job", 21_600, 300, 30, "environment", "2026-08-26T10:00:00Z"
+    )
+
+
+def test_incident_mt5_idle_while_python_progresses_would_not_be_terminated() -> None:
+    now = datetime(2026, 8, 26, 12, 30, tzinfo=UTC)
+    completed_mt5 = OperatorJobProgress(
+        "job", 2, "attempt:mt5", "MT5_EXECUTION", 1, 1, "tester_runs",
+        (now - timedelta(hours=2)).isoformat().replace("+00:00", "Z"),
+    )
+    assert not watchdog.is_stalled(completed_mt5, _policy(), now=now)
+    python_started = now - timedelta(hours=2)
+    for sequence, elapsed in enumerate(range(0, 2 * 60 * 60, 11), start=3):
+        checkpoint = python_started + timedelta(seconds=elapsed)
+        latest_python_block = OperatorJobProgress(
+            "job", sequence, "attempt:attestation", "INDEPENDENT_TICK_EVIDENCE",
+            (sequence - 2) * 500_000, None, "canonical_ticks",
+            checkpoint.isoformat().replace("+00:00", "Z"),
+        )
+        assert not watchdog.is_stalled(
+            latest_python_block, _policy(),
+            now=checkpoint + timedelta(seconds=22.97),
+        )
+    assert not watchdog.is_stalled(None, _policy(), now=now)
+    assert not watchdog.is_stalled(
+        OperatorJobProgress(
+            "job", 712, "attempt:unknown", "UNKNOWN", 0, None, "units",
+            "2026-08-26T10:00:00Z",
+        ),
+        _policy(), now=now,
+    )
+    assert watchdog.is_stalled(
+        OperatorJobProgress(
+            "job", 713, "attempt:stalled", "INDEPENDENT_TICK_EVIDENCE",
+            500_000, None, "canonical_ticks",
+            (now - timedelta(seconds=300)).isoformat().replace("+00:00", "Z"),
+        ),
+        _policy(), now=now,
+    )
+
+
+def _running_job(conn: sqlite3.Connection, root: Path):
+    jobs = OperatorJobRepository(conn)
+    job = jobs.create(
+        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+        terminal_id="terminal",
+        arguments=("python", "--tick-pin-terminal-dir", str(root)),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    jobs.mark_running(
+        job.id, pid=123, process_started_at_utc="2026-08-26T10:00:00Z",
+        executable="python.exe", fingerprint="f" * 64,
+    )
+    progress = OperatorJobProgressRepository(conn)
+    progress.append(
+        job.id, activity_id="attempt:read", phase="INDEPENDENT_TICK_EVIDENCE",
+        completed_units=0, total_units=None, unit="canonical_ticks",
+        at_utc="2026-08-26T09:59:00Z",
+    )
+    current = progress.append(
+        job.id, activity_id="attempt:read", phase="INDEPENDENT_TICK_EVIDENCE",
+        completed_units=500_000, total_units=None, unit="canonical_ticks",
+        at_utc="2026-08-26T10:00:00Z",
+    )
+    return jobs.get(job.id), current, progress
+
+
+def test_stall_evidence_is_persisted_and_read_back_before_kill_authority(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    (tmp_path / "Tester" / "logs").mkdir(parents=True)
+    (tmp_path / "Tester" / "logs" / "20260826.log").write_text("tester tail")
+    job, current, progress = _running_job(conn, tmp_path)
+    repository = OperatorWatchdogRepository(conn)
+    policy = repository.ensure_policy(
+        job.id, mt5_stall_seconds=3600, tick_stall_seconds=60, sample_seconds=0.01,
+    )
+    monkeypatch.setattr(
+        watchdog, "process_tree_info",
+        lambda _pid: (SimpleNamespace(
+            pid=123, parent_pid=0, executable_path="python.exe",
+            started_at_utc="2026-08-26T10:00:00Z",
+        ),),
+    )
+
+    class Owned:
+        calls = 0
+
+        def accounting(self):
+            self.calls += 1
+            return JobAccounting(2, 2, self.calls * 10, self.calls * 5)
+
+    may_kill = watchdog.capture_stall_decision(
+        job=job, owned=Owned(), progress=current, policy=policy,
+        progress_repository=progress, watchdog_repository=repository,
+        wait=lambda _seconds: False,
+    )
+
+    event = repository.latest_event(job.id)
+    assert may_kill is True
+    assert event is not None and event.decision == "TERMINATE_REQUESTED"
+    assert "tester tail" in event.evidence_json
+    assert '"total_user_time_100ns":20' in event.evidence_json
+
+
+def test_progress_during_evidence_sampling_disarms_termination(tmp_path: Path) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    job, current, progress = _running_job(conn, tmp_path)
+    repository = OperatorWatchdogRepository(conn)
+    policy = repository.ensure_policy(
+        job.id, mt5_stall_seconds=3600, tick_stall_seconds=60, sample_seconds=0.01,
+    )
+
+    def wait(_seconds: float) -> bool:
+        progress.append(
+            job.id, activity_id=current.activity_id, phase=current.phase,
+            completed_units=1_000_000, total_units=None, unit=current.unit,
+        )
+        return False
+
+    class Owned:
+        def accounting(self):
+            return JobAccounting(2, 2, 10, 5)
+
+    assert not watchdog.capture_stall_decision(
+        job=job, owned=Owned(), progress=current, policy=policy,
+        progress_repository=progress, watchdog_repository=repository, wait=wait,
+    )
+    assert repository.latest_event(job.id).decision == "DISARMED_PROGRESS_RESUMED"
