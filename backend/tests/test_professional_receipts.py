@@ -172,6 +172,7 @@ def _execution(
             )
         post = dataclasses.replace(
             post,
+            report_sha256=artifacts.report_sha256,
             spawn_origin_json=origin.canonical_json(),
             artifact_evidence_json=artifacts.canonical_json(),
             owned_composite_sha256=owned_artifact_composite_sha256(origin, artifacts),
@@ -179,6 +180,7 @@ def _execution(
     receipt = dataclasses.replace(
         _receipt(reservation_identity=reservation, post_run_evidence=post),
         schema_version=schema_version,
+        report_sha256=post.report_sha256,
         **({"recorded_at_utc": recorded_at_utc} if recorded_at_utc else {}),
     )
     metadata = StrategyCausalityMetadata(
@@ -210,6 +212,31 @@ def _execution(
     return DiagnosticExecution(receipt, bundle)
 
 
+def _owned_evidence(root: Path, *, report_bytes: bytes):
+    root.mkdir()
+    journal, report = root / "journal.log", root / "report.htm"
+    journal.write_bytes(b"before")
+    report.write_bytes(report_bytes)
+    origin = snapshot_spawn_origin(
+        owner_name="Global\\attempt",
+        metadata=OwnedProcessMetadata(
+            7, "2026-08-14T00:00:01Z", "terminal64.exe", "terminal64.exe /portable"
+        ),
+        terminal_data_dir=root,
+        lease_sha256="7" * 64,
+        journal_path=journal,
+        report_path=report,
+    )
+    journal.write_bytes(b"before\nsealed")
+    artifacts = seal_post_run_artifacts(
+        origin,
+        owner_name="Global\\attempt",
+        journal_path=journal,
+        report_path=report,
+    )
+    return origin, artifacts
+
+
 def test_diagnostic_samples_completion_clock_after_real_spawn() -> None:
     conn = _database()
 
@@ -227,25 +254,9 @@ def test_diagnostic_samples_completion_clock_after_real_spawn() -> None:
 
 
 def test_v6_receipt_rehashes_generation_and_owned_artifact_composite(tmp_path) -> None:
-    journal, report = tmp_path / "journal.log", tmp_path / "report.htm"
-    journal.write_bytes(b"before")
-    report.write_bytes(b"report")
-    origin = snapshot_spawn_origin(
-        owner_name="Global\\attempt",
-        metadata=OwnedProcessMetadata(
-            7, "2026-08-14T00:00:01Z", "terminal64.exe", "terminal64.exe /portable"
-        ),
-        terminal_data_dir=tmp_path,
-        lease_sha256="7" * 64,
-        journal_path=journal,
-        report_path=report,
-    )
-    journal.write_bytes(b"before\nsealed")
-    artifacts = seal_post_run_artifacts(
-        origin,
-        owner_name="Global\\attempt",
-        journal_path=journal,
-        report_path=report,
+    origin, artifacts = _owned_evidence(tmp_path / "first", report_bytes=b"report-one")
+    other_origin, other_artifacts = _owned_evidence(
+        tmp_path / "second", report_bytes=b"report-two"
     )
     reservation = dataclasses.replace(
         _DEFAULT_RESERVATION,
@@ -256,6 +267,7 @@ def test_v6_receipt_rehashes_generation_and_owned_artifact_composite(tmp_path) -
     post = dataclasses.replace(
         _DEFAULT_POST_RUN_EVIDENCE,
         reservation_sha256=reservation.canonical_sha256(),
+        report_sha256=artifacts.report_sha256,
         spawn_origin_json=origin.canonical_json(),
         artifact_evidence_json=artifacts.canonical_json(),
         owned_composite_sha256=owned_artifact_composite_sha256(origin, artifacts),
@@ -263,12 +275,59 @@ def test_v6_receipt_rehashes_generation_and_owned_artifact_composite(tmp_path) -
     receipt = dataclasses.replace(
         _receipt(reservation_identity=reservation, post_run_evidence=post),
         schema_version=6,
+        report_sha256=artifacts.report_sha256,
     )
     receipt.require_decisive()
+    with pytest.raises(InconclusiveTesterReceiptError, match="owned report digest"):
+        dataclasses.replace(
+            receipt,
+            post_run_evidence=dataclasses.replace(
+                post,
+                spawn_origin_json=other_origin.canonical_json(),
+                artifact_evidence_json=other_artifacts.canonical_json(),
+                owned_composite_sha256=owned_artifact_composite_sha256(
+                    other_origin, other_artifacts
+                ),
+            ),
+        ).require_decisive()
     with pytest.raises(InconclusiveTesterReceiptError, match="composite"):
         dataclasses.replace(
             receipt, post_run_evidence=dataclasses.replace(post, owned_composite_sha256="b" * 64)
         ).require_decisive()
+
+
+def test_schema5_owned_claim_cannot_bypass_owned_gate(tmp_path) -> None:
+    origin, artifacts = _owned_evidence(tmp_path / "owned", report_bytes=b"sealed-report")
+    post = dataclasses.replace(
+        _DEFAULT_POST_RUN_EVIDENCE,
+        spawn_origin_json=origin.canonical_json(),
+        artifact_evidence_json=artifacts.canonical_json(),
+        owned_composite_sha256=owned_artifact_composite_sha256(origin, artifacts),
+    )
+    receipt = dataclasses.replace(_receipt(post_run_evidence=post), schema_version=5)
+
+    with pytest.raises(InconclusiveTesterReceiptError, match="owned report digest"):
+        receipt.require_decisive()
+
+
+@pytest.mark.parametrize(
+    "claim",
+    [
+        {"spawn_origin_json": "{}"},
+        {"artifact_evidence_json": "{}"},
+        {"owned_composite_sha256": "a" * 64},
+    ],
+)
+def test_schema5_partial_owned_claim_is_inconclusive(claim: dict[str, str]) -> None:
+    post = dataclasses.replace(_DEFAULT_POST_RUN_EVIDENCE, **claim)
+    receipt = dataclasses.replace(_receipt(post_run_evidence=post), schema_version=5)
+
+    with pytest.raises(InconclusiveTesterReceiptError, match="owned process"):
+        receipt.require_decisive()
+
+
+def test_schema5_without_owned_claim_remains_valid() -> None:
+    dataclasses.replace(_receipt(), schema_version=5).require_decisive()
 
 
 def test_one_claim_one_spawn_binds_complete_v2_chain_and_exact_replay() -> None:
