@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import sqlite3
 import sys
@@ -39,6 +40,15 @@ def _argument(arguments: tuple[str, ...], flag: str) -> str:
     if len(positions) != 1 or positions[0] + 1 >= len(arguments):
         raise StagedRecoveryRefusal(f"failed job does not bind exactly one {flag}")
     return arguments[positions[0] + 1]
+
+
+def _utc_timestamp(value: str) -> datetime:
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError("timestamp is not UTC")
+    parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    if parsed.tzinfo != UTC:
+        raise ValueError("timestamp is not UTC")
+    return parsed
 
 
 def _job_terminal_dir(job: OperatorJob) -> Path:
@@ -98,18 +108,24 @@ def _require_zero_target_oos(counts: dict[str, int]) -> None:
 
 def _validate_failed_job(
     job: OperatorJob, *, candidate_id: str, campaign_id: str, dispatch_id: str,
-    database: Path,
-) -> None:
-    if (
-        job.kind != "staged_execution" or job.action != "staged_execution"
-        or job.state != "failed" or job.request_public_id != dispatch_id
-    ):
-        raise StagedRecoveryRefusal("recovery requires the exact failed staged execution job")
+    database: Path, staged_claimed_at: str,
+    professional_claimed_at: str | None,
+) -> tuple[str, str | None]:
+    staged_job = (
+        job.kind == "staged_execution" and job.action == "staged_execution"
+        and job.request_public_id == dispatch_id
+    )
+    drive_job = (
+        job.kind == "drive" and job.action == "drive"
+        and job.request_public_id is None
+    )
+    if job.state != "failed" or not (staged_job or drive_job):
+        raise StagedRecoveryRefusal("recovery requires the exact failed execution job")
     if (
         job.candidate_public_id != candidate_id
         or job.campaign_public_id != campaign_id
         or _argument(job.arguments, "--candidate-id") != candidate_id
-        or _argument(job.arguments, "--dispatch-id") != dispatch_id
+        or (staged_job and _argument(job.arguments, "--dispatch-id") != dispatch_id)
         or _argument(job.arguments, "--terminal-id") != job.terminal_id
         or database_identity(Path(_argument(job.arguments, "--db")))
         != database_identity(database)
@@ -131,9 +147,54 @@ def _validate_failed_job(
     )
     if (
         process_fingerprint(expected) != job.command_fingerprint
-        or job.intent_sha256 != staged_execution_intent(job.arguments)
+        or job.intent_sha256 != (
+            staged_execution_intent(job.arguments)
+            if staged_job else hashlib.sha256(json.dumps(
+                {"action": "drive", "arguments": job.arguments},
+                sort_keys=True, separators=(",", ":"),
+            ).encode("utf-8")).hexdigest()
+        )
     ):
-        raise StagedRecoveryRefusal("failed staged execution identity is inconsistent")
+        raise StagedRecoveryRefusal("failed execution identity is inconsistent")
+    if drive_job:
+        if (
+            job.process_started_at_utc is None or job.finished_at_utc is None
+            or job.exit_code in (None, 0)
+        ):
+            raise StagedRecoveryRefusal("failed drive has incomplete terminal authority")
+        try:
+            started = _utc_timestamp(job.process_started_at_utc)
+            finished = _utc_timestamp(job.finished_at_utc)
+            claims = [
+                _utc_timestamp(value)
+                for value in (staged_claimed_at, professional_claimed_at)
+                if value is not None
+            ]
+        except ValueError as error:
+            raise StagedRecoveryRefusal("failed drive timestamps are not canonical") from error
+        if not claims or not all(started <= claim <= finished for claim in claims):
+            raise StagedRecoveryRefusal("failed drive does not contain the staged claims")
+        failure_payload: object = None
+        try:
+            failure_payload = json.loads(job.stdout.strip())
+            failure = failure_payload.get("failure") if isinstance(failure_payload, dict) else None
+        except (AttributeError, json.JSONDecodeError):
+            failure = None
+        failure_sha256 = None
+        if (
+            isinstance(failure_payload, dict)
+            and failure_payload.get("kind") == "FAILED"
+            and failure_payload.get("candidate_id") == candidate_id
+            and failure_payload.get("campaign_id") == campaign_id
+            and isinstance(failure, str)
+            and failure.startswith("TickAttestationError(")
+        ):
+            failure_sha256 = hashlib.sha256(failure.encode("utf-8")).hexdigest()
+        return (
+            "failed_drive_attestation_job" if failure_sha256 else "failed_drive_job",
+            failure_sha256,
+        )
+    return "staged_execution_job", None
 
 
 def _jobs_root(config_path: Path) -> Path:
@@ -143,24 +204,18 @@ def _jobs_root(config_path: Path) -> Path:
         raise StagedRecoveryRefusal("execution pipeline config is missing or malformed") from error
 
 
-def _report_blocker(
-    attempt_id: str | None, terminal_dir: Path, jobs_root: Path, *, legacy: bool,
-) -> str | None:
+def _report_evidence(
+    attempt_id: str | None, terminal_dir: Path, jobs_root: Path, *,
+    allow_untrusted_report: bool,
+) -> tuple[str | None, str | None]:
     if attempt_id is None:
-        return None
+        return None, None
     work_dir = jobs_root / "professional" / attempt_id
     if not work_dir.exists():
-        return None
-    if legacy:
-        return "legacy professional work directory makes no-report proof ambiguous"
-    if any(
-        path.is_file() and path.suffix.lower() in {".htm", ".html", ".xml"}
-        for path in work_dir.rglob("*")
-    ):
-        return "linked professional attempt has a report"
+        return None, None
     tester_config = work_dir / "tester.ini"
     if not tester_config.is_file():
-        return "professional tester config is absent or ambiguous"
+        return "professional tester config is absent or ambiguous", None
     try:
         report_names = [
             line.split("=", 1)[1]
@@ -168,16 +223,41 @@ def _report_blocker(
             if line.startswith("Report=")
         ]
     except (OSError, UnicodeError):
-        return "professional tester config is unreadable"
+        return "professional tester config is unreadable", None
     if (
         len(report_names) != 1
         or not report_names[0]
         or Path(report_names[0]).name != report_names[0]
     ):
-        return "professional tester report identity is ambiguous"
-    if (terminal_dir / f"{report_names[0]}.htm").exists():
-        return "linked professional attempt has a terminal report"
-    return None
+        return "professional tester report identity is ambiguous", None
+    terminal_report = terminal_dir / f"{report_names[0]}.htm"
+    report_files = tuple(
+        path for path in work_dir.rglob("*")
+        if path.is_file() and path.suffix.lower() in {".htm", ".html", ".xml", ".png"}
+    )
+    if terminal_report.is_file():
+        report_files += (terminal_report,)
+    if not report_files:
+        return None, None
+    if not allow_untrusted_report:
+        if terminal_report.is_file() and len(report_files) == 1:
+            return "linked professional attempt has a terminal report", None
+        return "linked professional attempt has a report", None
+    manifest = [
+        {
+            "name": (
+                f"work/{path.relative_to(work_dir).as_posix()}"
+                if path.is_relative_to(work_dir)
+                else f"terminal/{path.name}"
+            ),
+            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        }
+        for path in sorted(report_files, key=lambda item: str(item).casefold())
+    ]
+    digest = hashlib.sha256(json.dumps(
+        manifest, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    return None, digest
 
 
 def _legacy_failure_authority(
@@ -308,17 +388,21 @@ def recover_staged_dispatch(
             job = OperatorJobRepository(conn).get(failed_job_id)
         except KeyError as error:
             raise StagedRecoveryRefusal("failed durable job is absent") from error
-        _validate_failed_job(
+        authority_kind, failure_sha256 = _validate_failed_job(
             job, candidate_id=candidate.candidate_id, campaign_id=campaign.campaign_id,
             dispatch_id=dispatch_id, database=database,
+            staged_claimed_at=staged_claim[0],
+            professional_claimed_at=professional[7] if professional else None,
         )
         terminal_dir = _job_terminal_dir(job)
         terminal_id = job.terminal_id
         config_path = Path(_argument(job.arguments, "--config"))
         failure_authority: dict[str, str] = {
-            "kind": "staged_execution_job", "job_id": job.id,
+            "kind": authority_kind, "job_id": job.id,
             "intent_sha256": job.intent_sha256 or "", "request_public_id": dispatch_id,
         }
+        if failure_sha256 is not None:
+            failure_authority["failure_sha256"] = failure_sha256
         root_pid = job.pid
     else:
         if (
@@ -335,11 +419,13 @@ def recover_staged_dispatch(
     jobs_root = _jobs_root(config_path)
     from rtb.orchestrator.__main__ import _verify_campaign_config
     _verify_campaign_config(conn, campaign, load_pipeline_config_file(config_path))
-    blocker = _report_blocker(
+    blocker, untrusted_report_sha256 = _report_evidence(
         professional[0] if professional else None,
         terminal_dir,
         jobs_root,
-        legacy=job is None,
+        allow_untrusted_report=(
+            job is not None and failure_authority["kind"] == "failed_drive_attestation_job"
+        ),
     )
     if blocker:
         raise StagedRecoveryRefusal(blocker)
@@ -358,11 +444,15 @@ def recover_staged_dispatch(
     )
     if blocker:
         raise StagedRecoveryRefusal(blocker)
-    proof = json.dumps(
-        {"dispatch_id": dispatch_id, "failure_authority": failure_authority,
-         "no_report": True, "process_tree_dead": True},
-        sort_keys=True, separators=(",", ":"),
-    )
+    proof_payload: dict[str, object] = {
+        "dispatch_id": dispatch_id, "failure_authority": failure_authority,
+        "process_tree_dead": True,
+    }
+    if untrusted_report_sha256 is None:
+        proof_payload["no_report"] = True
+    else:
+        proof_payload["untrusted_report_sha256"] = untrusted_report_sha256
+    proof = json.dumps(proof_payload, sort_keys=True, separators=(",", ":"))
     replacement = repository.abandon_and_replace(dispatch_id, proof, now_fn())
     after = _oos_counts(conn, campaign.id, candidate.id)
     _require_zero_target_oos(after)

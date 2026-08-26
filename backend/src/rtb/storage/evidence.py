@@ -11,6 +11,7 @@ import os
 import secrets
 import sqlite3
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from decimal import Decimal, InvalidOperation
 from enum import StrEnum
 from pathlib import Path
@@ -1935,13 +1936,24 @@ class StagedOptimizationRepository:
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
             raise ValueError("staged abandonment proof is malformed") from exc
         base = {"dispatch_id", "no_report", "process_tree_dead"}
+        report_base = {
+            "dispatch_id", "failure_authority", "process_tree_dead",
+            "untrusted_report_sha256",
+        }
+        report_digest = proof.get("untrusted_report_sha256") if isinstance(proof, dict) else None
         if (
             canonical != proof_json
             or not isinstance(proof, dict)
-            or set(proof) not in (base, base | {"failure_authority"})
+            or set(proof) not in (base, base | {"failure_authority"}, report_base)
             or proof.get("dispatch_id") != dispatch_id
-            or proof.get("no_report") is not True
             or proof.get("process_tree_dead") is not True
+            or (
+                proof.get("no_report") is not True
+                and not (
+                    isinstance(report_digest, str) and len(report_digest) == 64
+                    and all(character in "0123456789abcdef" for character in report_digest)
+                )
+            )
         ):
             raise ValueError("staged abandonment requires exact death and no-report proof")
         authority = proof.get("failure_authority")
@@ -1960,6 +1972,97 @@ class StagedOptimizationRepository:
                     and isinstance(digest, str)
                     and len(digest) == 64
                     and all(character in "0123456789abcdef" for character in digest)
+                )
+            elif authority.get("kind") in {
+                "failed_drive_job", "failed_drive_attestation_job",
+            }:
+                digest = authority.get("intent_sha256")
+                job = self._conn.execute(
+                    "SELECT kind,state,candidate_public_id,campaign_public_id,action,"
+                    "intent_sha256,process_started_at_utc,finished_at_utc,exit_code,result_path "
+                    "FROM operator_jobs WHERE id=?",
+                    (authority.get("job_id"),),
+                ).fetchone()
+                subject = self._conn.execute(
+                    "SELECT c.candidate_id,k.campaign_id FROM candidates c "
+                    "JOIN campaigns k ON k.id=c.campaign_id WHERE c.id=?",
+                    (self.get_dispatch(dispatch_id).candidate_id,),
+                ).fetchone()
+                staged_claim = self._conn.execute(
+                    "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?",
+                    (dispatch_id,),
+                ).fetchone()
+                original = self.get_dispatch(dispatch_id)
+                identity = json.loads(original.identity_json) if original else {}
+                professional_claim = None
+                if identity.get("professional_stage") is not None:
+                    professional_claim = self._conn.execute(
+                        "SELECT execution_claimed_at_utc FROM professional_stage_attempts "
+                        "WHERE candidate_id=? AND stage=? AND ordinal=?",
+                        (original.candidate_id, identity["professional_stage"],
+                         identity["professional_ordinal"]),
+                    ).fetchone()
+                try:
+                    def job_time(value: str) -> datetime:
+                        if not isinstance(value, str) or not value.endswith("Z"):
+                            raise ValueError("job timestamp is not UTC")
+                        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+                        if parsed.tzinfo != UTC:
+                            raise ValueError("job timestamp is not UTC")
+                        return parsed
+
+                    started = job_time(job[6]) if job else None
+                    finished = job_time(job[7]) if job else None
+                    claims = [job_time(staged_claim[0])] if staged_claim else []
+                    if professional_claim is not None:
+                        claims.append(job_time(professional_claim[0]))
+                    timestamps_valid = bool(
+                        started and finished and claims
+                        and all(started <= claim <= finished for claim in claims)
+                    )
+                except (TypeError, ValueError):
+                    timestamps_valid = False
+                failure_sha256 = authority.get("failure_sha256")
+                failure_payload: object = None
+                try:
+                    failure_payload = json.loads(self._conn.execute(
+                        "SELECT stdout FROM operator_jobs WHERE id=?",
+                        (authority.get("job_id"),),
+                    ).fetchone()[0])
+                    failure = failure_payload.get("failure")
+                    persisted_failure_sha256 = hashlib.sha256(
+                        failure.encode("utf-8")
+                    ).hexdigest() if isinstance(failure, str) else None
+                except (AttributeError, TypeError, json.JSONDecodeError):
+                    persisted_failure_sha256 = None
+                attestation_report = authority.get("kind") == "failed_drive_attestation_job"
+                expected_fields = {
+                    "intent_sha256", "job_id", "kind", "request_public_id",
+                } | ({"failure_sha256"} if attestation_report else set())
+                valid = (
+                    set(authority) == expected_fields
+                    and authority.get("request_public_id") == dispatch_id
+                    and isinstance(authority.get("job_id"), str)
+                    and isinstance(digest, str) and len(digest) == 64
+                    and job is not None and subject is not None
+                    and job[0:6] == (
+                        "drive", "failed", subject[0], subject[1], "drive", digest,
+                    )
+                    and job[8] not in (None, 0) and job[9] is None
+                    and timestamps_valid
+                    and ((report_digest is not None) == attestation_report)
+                    and (
+                        not attestation_report
+                        or (
+                            isinstance(report_digest, str)
+                            and isinstance(failure_sha256, str)
+                            and failure_sha256 == persisted_failure_sha256
+                            and failure_payload.get("kind") == "FAILED"
+                            and failure_payload.get("candidate_id") == subject[0]
+                            and failure_payload.get("campaign_id") == subject[1]
+                            and failure.startswith("TickAttestationError(")
+                        )
+                    )
                 )
             elif authority.get("kind") == "pre_schema_48_offline":
                 claim = self._conn.execute(

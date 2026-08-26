@@ -1,4 +1,5 @@
 import dataclasses
+import hashlib
 import json
 import subprocess
 import sys
@@ -86,6 +87,45 @@ def _failed_staged_job(conn, database: Path, dispatch_id: str, *, result_path=No
         job.id, state="failed", exit_code=1, stdout="", stderr="",
         result_path=result_path,
     )
+    return repository.get(job.id)
+
+
+def _failed_drive_job(conn, database: Path, *, attestation_failure: bool = False):
+    config = database.parent / "config" / "pipeline.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    arguments = (
+        sys.executable, "-m", "rtb.orchestrator", "--candidate-id", "cand-1",
+        "--db", str(database.resolve()), "--registry", "terminals.yaml",
+        "--terminal-id", "research_01", "--config", str(config.resolve()),
+        "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir",
+        str((database.parent / "Research-01").resolve()),
+    )
+    intent = hashlib.sha256(json.dumps(
+        {"action": "drive", "arguments": arguments},
+        sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="drive", candidate_public_id="cand-1", campaign_public_id="c-1",
+        terminal_id="research_01", arguments=arguments, action="drive",
+        intent_sha256=intent, deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    started = "2026-08-18T00:00:00Z"
+    identity = ProcessInfo(
+        424244, sys.executable, subprocess.list2cmdline(arguments), started,
+    )
+    repository.mark_running(
+        job.id, pid=identity.pid, process_started_at_utc=started,
+        executable=sys.executable, fingerprint=process_fingerprint(identity),
+    )
+    stdout = ""
+    if attestation_failure:
+        stdout = json.dumps({
+            "kind": "FAILED", "candidate_id": "cand-1", "campaign_id": "c-1",
+            "failure": "TickAttestationError('ordered digest mismatch')",
+        })
+    repository.finish(job.id, state="failed", exit_code=1, stdout=stdout, stderr="")
     return repository.get(job.id)
 
 
@@ -180,6 +220,78 @@ def test_offline_recovery_atomically_replaces_linked_professional_attempt(
     assert result["original_professional_attempt_id"] == attempt.attempt_id
     assert result["replacement_professional_ordinal"] == 4
     assert json.loads(replacement.identity_json)["professional_ordinal"] == 4
+
+
+def test_failed_drive_can_recover_only_the_dispatch_claimed_during_its_run(
+    tmp_path: Path,
+) -> None:
+    conn = _db()
+    dispatch = _stuck(conn)
+    database = tmp_path / "research.db"
+    job = _failed_drive_job(conn, database)
+
+    result = _recover(conn, database, dispatch.dispatch_id, job.id)
+
+    assert result["failed_job_id"] == job.id
+    assert result["replacement_attempt_ordinal"] == 2
+    payload = json.loads(conn.execute(
+        "SELECT payload_json FROM staged_attempt_recoveries WHERE dispatch_id=?",
+        (dispatch.dispatch_id,),
+    ).fetchone()[0])
+    assert payload["proof"]["failure_authority"] == {
+        "kind": "failed_drive_job", "job_id": job.id,
+        "intent_sha256": job.intent_sha256,
+        "request_public_id": dispatch.dispatch_id,
+    }
+
+
+def test_failed_drive_attestation_recovery_preserves_untrusted_report(
+    tmp_path: Path,
+) -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("DECISIVE_MODEL4", 0))
+    dispatch = next(
+        row for row in StagedOptimizationRepository(conn).list_dispatches(1)
+        if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == 0
+    )
+    reservation = dataclasses.replace(
+        _receipt().reservation_identity,
+        candidate_id="cand-1", campaign_id="c-1",
+        requested_parameters_json='{"p":0}',
+        requested_window_from_utc="2025-01-01T00:00:00Z",
+        requested_window_to_utc="2025-02-01T00:00:00Z",
+    )
+    attempts = ProfessionalAttemptRepository(conn)
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=1,
+        identity=reservation, dispatched_at_utc="2026-08-19T00:00:00Z",
+    )
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token="e" * 64,
+        claimed_at_utc="2026-08-19T00:00:01Z",
+    )
+    database = tmp_path / "research.db"
+    job = _failed_drive_job(conn, database, attestation_failure=True)
+    terminal = database.parent / "Research-01"
+    terminal.mkdir()
+    work_dir = database.parent / "backend/var/tester_jobs/professional" / attempt.attempt_id
+    work_dir.mkdir(parents=True)
+    (work_dir / "tester.ini").write_text("Report=untrusted", encoding="utf-16-le")
+    report = work_dir / "report.htm"
+    report.write_text("untrusted metrics", encoding="utf-8")
+
+    result = _recover(conn, database, dispatch.dispatch_id, job.id)
+
+    assert result["replacement_attempt_ordinal"] == 2
+    assert report.read_text(encoding="utf-8") == "untrusted metrics"
+    proof = json.loads(conn.execute(
+        "SELECT payload_json FROM staged_attempt_recoveries WHERE dispatch_id=?",
+        (dispatch.dispatch_id,),
+    ).fetchone()[0])["proof"]
+    assert len(proof["untrusted_report_sha256"]) == 64
+    assert proof["failure_authority"]["kind"] == "failed_drive_attestation_job"
+    assert len(proof["failure_authority"]["failure_sha256"]) == 64
 
 
 def test_legacy_recovery_requires_verified_post_claim_reboot(tmp_path: Path) -> None:
