@@ -1885,6 +1885,7 @@ def copy_ticks_range_chunked(
     copy_ticks_range, symbol: str, start_utc: datetime, end_utc: datetime,
     selection_flags: int, *, chunk_days: int = 31, symbol_select=None,
     last_error=None,
+    timeframe: str | None = None,
     retry_policy: MarketDataRetryPolicy = DEFAULT_MARKET_DATA_RETRY_POLICY,
     sleep=time.sleep, recover_session=None,
 ):
@@ -1897,6 +1898,10 @@ def copy_ticks_range_chunked(
     if chunk_days <= 0:
         raise ValueError("chunk_days must be positive")
     accumulator = CanonicalNumpyTickAccumulator()
+    if timeframe is not None:
+        accumulator.configure_segments(
+            symbol=symbol, timeframe=timeframe, start_utc=start_utc,
+            end_utc=end_utc + timedelta(milliseconds=1))
     cursor = start_utc
     while cursor <= end_utc:
         chunk_end = min(cursor + timedelta(days=chunk_days), end_utc)
@@ -1958,7 +1963,7 @@ def _sanitized_tick_context_symbol(value: object) -> str:
 
 def read_owned_tick_rows(
     terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
-    selection_flags: int, *, timeout: float = 120.0,
+    selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
 ):
     """Read canonical tick evidence through a short-lived owned terminal.
 
@@ -1970,18 +1975,19 @@ def read_owned_tick_rows(
         lambda mt5, recover_session: copy_ticks_range_chunked(
             mt5.copy_ticks_range, symbol, start_utc, end_utc, selection_flags,
             symbol_select=mt5.symbol_select, last_error=mt5.last_error,
-            recover_session=recover_session,
+            recover_session=recover_session, timeframe=timeframe,
         ), owner_prefix="tick-rows", timeout=timeout,
     )
 
 
 def read_owned_tick_stream(
     terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
-    selection_flags: int, *, timeout: float = 120.0,
+    selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
 ):
     """Read and independently canonicalize one Job-owned tick window."""
     return read_owned_tick_rows(
         terminal_path, symbol, start_utc, end_utc, selection_flags, timeout=timeout,
+        timeframe=timeframe,
     )
 
 

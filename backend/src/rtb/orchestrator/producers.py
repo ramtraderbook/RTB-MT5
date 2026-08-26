@@ -289,8 +289,9 @@ class OwnedMt5ProfessionalBoundary:
 
             terminal_path = self.terminal_data_dir / "terminal64.exe"
             self.copy_ticks_range = IndependentTickEvidenceReader(
-                lambda symbol, start, end, flags: read_owned_tick_stream(
-                    terminal_path, symbol, start, end, flags
+                lambda symbol, start, end, flags, timeframe=None: read_owned_tick_stream(
+                    terminal_path, symbol, start, end, flags,
+                    **({"timeframe": timeframe} if timeframe is not None else {})
                 )
             )
         else:

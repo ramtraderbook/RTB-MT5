@@ -334,10 +334,8 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     )
     assert "const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1}" in source
     assert "union RTBDoubleBits { double value; ulong bits; };" in source
-    assert "RTBPushByte(1); RTBPushI64((long)tick.time); RTBPushI64(tick.time_msc);" in source
-    assert (
-        "RTBPushU64(tick.volume); RTBPushDouble(tick.volume_real); RTBPushU32(tick.flags);"
-    ) in source
+    assert "RTBPushCanonicalTick" in source and source.count("RTBPushByte(1);") == 1
+    assert "RTBPushU64(t.volume)" in source and "RTBPushU32(t.flags)" in source
     assert "bool RTBSHA256Final(string &hex)" in source
     assert "AccountInfoInteger(ACCOUNT_MARGIN_MODE)" in source
     assert "TerminalInfoInteger(TERMINAL_BUILD)" in source
@@ -345,7 +343,11 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "#define RTB_ALLOWED_TICK_FLAG_MASK 0x4FE" in source
     assert "(tick.flags&~RTB_ALLOWED_TICK_FLAG_MASK)!=0" in source
     assert "/*RTB_ALLOWED_TICK_FLAG_MASK*/" not in source
-    assert "ArrayCopy" not in source
+    assert "ArrayCopy(s.h,g_rtb_sha)" in source
+    assert "RTB_TICK_SEGMENT|" in source and "rtb.tick-segment.multiset/v1" in source
+    assert all(f'"{name}"' in source for name in attestation.CANONICAL_TICK_FIELDS)
+    assert '"rtb.tick-segment.field/"+g_snames[i]+"/v1"' in source
+    assert "InpAttestationWindowStartMsc" in source and "2048" in source
     assert "RTBAttestationEnd()" in source and "observations_json" not in source
     assert "bool RTBReadDependency0(double &value)" in source
     assert "bool RTBObserveDependencies()" in source

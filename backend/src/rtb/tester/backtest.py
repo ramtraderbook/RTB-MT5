@@ -628,13 +628,22 @@ def execute_attested_diagnostic_backtest(
             if not isinstance(supplied, Mapping):
                 raise BacktestError("diagnostic tester inputs are unavailable")
             runtime_inputs = dict(supplied)
-            reserved = {"InpAttestationAttemptId", "InpAttestationReservationSha256"}
+            reserved = {
+                "InpAttestationAttemptId", "InpAttestationReservationSha256",
+                "InpAttestationWindowStartMsc", "InpAttestationWindowEndMsc",
+            }
             if reserved & runtime_inputs.keys():
                 raise BacktestError("caller attempted to substitute attestation inputs")
             runtime_inputs.update(
                 {
                     "InpAttestationAttemptId": attestation_attempt_id,
                     "InpAttestationReservationSha256": reservation_identity.canonical_sha256(),
+                    "InpAttestationWindowStartMsc": int(datetime.fromisoformat(
+                        reservation_identity.requested_window_from_utc.replace(
+                            "Z", "+00:00")).timestamp() * 1000),
+                    "InpAttestationWindowEndMsc": int(datetime.fromisoformat(
+                        reservation_identity.requested_window_to_utc.replace(
+                            "Z", "+00:00")).timestamp() * 1000),
                 }
             )
             run_kwargs["inputs"] = runtime_inputs
