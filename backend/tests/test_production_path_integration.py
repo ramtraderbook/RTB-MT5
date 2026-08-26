@@ -416,18 +416,17 @@ def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
     return _make_report(n_trades=n_trades, max_drawdown=10.0)
 
 
-def _full_chain_tester() -> FakeTester:
+def _full_chain_tester(*, professional: bool = False) -> FakeTester:
     """call 0: smoke; call 1: the SMOKE_TEST_PASSED -> BACKTESTED
     in-sample backtest; calls 2..4: the BACKTESTED -> OPTIMIZED grid;
     everything after: the zero-drawdown report, repeated forever (OOS,
     walk-forward, sensitivity). Same script shape as
     `test_orchestrator_driver_front.py::
     test_full_generated_to_approved_chain_over_fakes`."""
-    return FakeTester(
-        [_make_report(), _make_report()]
-        + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
-        + [_make_report()]
-    )
+    optimization = [] if professional else [
+        _optimization_probe_report()
+    ] * _OPTIMIZATION_GRID_SIZE
+    return FakeTester([_make_report(), _make_report()] + optimization + [_make_report()])
 
 
 @contextmanager
@@ -1605,7 +1604,7 @@ class TestTheWholeProductionPath:
         assert mint["freeze_and_mint"]["status"] == "minted"
         minted_candidate_id = str(mint["freeze_and_mint"]["candidate_id"])
 
-        tester = _full_chain_tester()
+        tester = _full_chain_tester(professional=True)
         professional_calls = _patch_orchestrator_boundaries(
             monkeypatch,
             tester=tester,
@@ -1696,7 +1695,7 @@ class TestTheWholeProductionPath:
         # payload, never re-spelled from a literal: driving a
         # hand-built candidate instead of the minted one is exactly the
         # blind spot this file exists to close.
-        tester = _full_chain_tester()
+        tester = _full_chain_tester(professional=True)
         compiler = FakeCompiler([Path("fake.ex5")])
         professional_calls = _patch_orchestrator_boundaries(
             monkeypatch,

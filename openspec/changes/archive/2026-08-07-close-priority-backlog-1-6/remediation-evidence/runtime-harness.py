@@ -12,7 +12,6 @@ from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.errors import UnsupportedMigrationShapeError
 from rtb.storage.rowid_audit import inspect_missing_guard_identities
 
-
 ROOT = Path(__file__).resolve().parents[4]
 
 

@@ -57,6 +57,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     MonteCarloResultRepository,
     SensitivityResultRepository,
     WalkForwardResultRepository,
@@ -171,8 +172,8 @@ def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
             profit_factor=1.5,
             expected_payoff=10.0,
             total_trades=15,
-            max_drawdown=100.0,
-            max_drawdown_percent=5.0,
+            max_drawdown=0.0,
+            max_drawdown_percent=0.0,
         )
         for point, profit in zip(grid, profits, strict=True)
     )
@@ -183,9 +184,11 @@ def _sensitivity_result(candidate_params: dict[str, object]) -> tuple:
 
 def _persist_sensitivity_evidence(
     conn: sqlite3.Connection,
+    campaign: Campaign,
     candidate: Candidate,
     binding: StrategyBinding,
     result,
+    baseline_deals: tuple[_TesterDeal, ...],
 ):
     point_results = []
     for point, point_result in zip(result.grid_points, result.point_results, strict=True):
@@ -200,7 +203,7 @@ def _persist_sensitivity_evidence(
                 max_drawdown=point_result.max_drawdown,
                 max_drawdown_percent=point_result.max_drawdown_percent,
             ),
-            deals=(),
+            deals=baseline_deals if point.index == 0 else (),
         )
         ingest = ingest_report(
             conn,
@@ -212,8 +215,8 @@ def _persist_sensitivity_evidence(
                 stage=sensitivity_stage(point.index),
                 recorded_at_utc="2020-02-07T00:00:01Z",
                 inputs_json=json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")),
-                evaluation_from_utc="2020-01-01",
-                evaluation_to_utc="2020-05-31",
+                evaluation_from_utc=campaign.train_start_utc[:10],
+                evaluation_to_utc=campaign.train_end_utc[:10],
             ),
         )
         point_results.append(dataclasses.replace(point_result, backtest_id=ingest.backtest_id))
@@ -519,8 +522,9 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         symbol=strategy.symbol,
         timeframe=strategy.timeframe,
     )
+    oos_report = _oos_report_for_mc_series()
     oos_ingest = ingest_report(
-        conn, _oos_report_for_mc_series(), binding, ingested_at_utc="2020-02-05T12:00:00Z"
+        conn, oos_report, binding, ingested_at_utc="2020-02-05T12:00:00Z"
     )
     candidate, oos_result = record_oos_result(
         conn,
@@ -556,7 +560,7 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         json.loads(candidate.params_json)
     )
     sensitivity_result = _persist_sensitivity_evidence(
-        conn, candidate, binding, sensitivity_result
+        conn, campaign, candidate, binding, sensitivity_result, oos_report.deals
     )
     candidate = evaluate_sensitivity_gate(
         conn,
@@ -564,19 +568,23 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         candidate=candidate,
         result=sensitivity_result,
         config=sensitivity_config,
-        evaluation_from_utc="2020-01-01",
-        evaluation_to_utc="2020-05-31",
+        evaluation_from_utc=campaign.train_start_utc[:10],
+        evaluation_to_utc=campaign.train_end_utc[:10],
         max_neighbor_profit_degradation=max_degradation,
         usage=_SAFE_USAGE,
         now_utc="2020-02-07T00:00:02Z",
     )
     # FIX 1: `series`/`real_max_drawdown` are re-derived from the
-    # candidate's own persisted OOS backtest deals.
+    # candidate's canonical sensitivity baseline.
     _fixture_series, mc_config = _monte_carlo_series_and_config()
-    oos_deals = DealRepository(conn).list_for_backtest(oos_ingest.backtest_id)
-    series = extract_pnl_series(oos_deals, mc_config)
+    baseline_backtest_id = CandidateBacktestRepository(conn).get(
+        candidate.id, sensitivity_stage(0)
+    )
+    assert baseline_backtest_id is not None
+    baseline_deals = DealRepository(conn).list_for_backtest(baseline_backtest_id)
+    series = extract_pnl_series(baseline_deals, mc_config)
     assert series == _fixture_series
-    real_backtest = BacktestRepository(conn).get(oos_ingest.backtest_id)
+    real_backtest = BacktestRepository(conn).get(baseline_backtest_id)
     mc_result = run_monte_carlo(series, mc_config)
     candidate = evaluate_monte_carlo_gate(
         conn,
@@ -588,7 +596,7 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         config=mc_config,
         usage=_SAFE_USAGE,
         now_utc="2020-02-07T00:00:03Z",
-        backtest_id=oos_ingest.backtest_id,
+        backtest_id=baseline_backtest_id,
     )
     candidate, package = freeze_approved_package(
         conn,

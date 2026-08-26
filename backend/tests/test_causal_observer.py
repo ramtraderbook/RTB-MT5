@@ -194,6 +194,7 @@ def test_append_rejects_signed_identity_stored_under_another_candidate() -> None
 
 def test_replay_for_different_identity_and_absent_authority_fail_closed(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     conn = _database()
     coordinator, repository = _coordinator(conn)
@@ -209,6 +210,7 @@ def test_replay_for_different_identity_and_absent_authority_fail_closed(
             expected_manifest=_manifest(),
         )
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
     with pytest.raises(CausalityPreconditionError, match="authority"):
         CausalityEvidenceRepository(conn).require_pass(
             candidate_id=9,

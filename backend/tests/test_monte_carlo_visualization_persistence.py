@@ -12,6 +12,7 @@ from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.robustness.engine import run_monte_carlo_with_visualization
 from rtb.storage import db, schema
 from rtb.storage.campaigns import (
+    CampaignRepository,
     CandidateRepository,
     MonteCarloResultRepository,
     MonteCarloVisualizationArtifactRepository,
@@ -36,6 +37,19 @@ def _gate_inputs(conn: sqlite3.Connection, suffix: str):
     return campaign, candidate, backtest_id, real_dd, result, artifact
 
 
+def _legacy_v29_campaign(conn: sqlite3.Connection, suffix: str):
+    return CampaignRepository(conn).create(
+        campaign_id=f"camp_{suffix}", spec_json="{}", limits=gate_fixtures._LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z",
+        train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z",
+        validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z",
+        oos_end_utc="2022-01-01T00:00:00Z",
+        created_at_utc="2020-01-01T00:00:00Z",
+    )
+
+
 def _evaluate(conn: sqlite3.Connection, values: tuple[object, ...]):
     campaign, candidate, backtest_id, real_dd, result, artifact = values
     return evaluate_monte_carlo_gate(
@@ -58,7 +72,15 @@ def test_migration_029_to_030_is_additive_and_legacy_result_remains_valid() -> N
     conn.execute("PRAGMA foreign_keys = ON")
     schema.apply_migrations(conn, target_version=29)
     assert conn.execute("PRAGMA user_version").fetchone()[0] == 29
-    values = _gate_inputs(conn, "legacy")
+    campaign = _legacy_v29_campaign(conn, "legacy")
+    result, artifact = run_monte_carlo_with_visualization(
+        gate_fixtures._series(), gate_fixtures._config()
+    )
+    real_dd = result.dd_p90 - 1.0
+    candidate, backtest_id = gate_fixtures._make_candidate_at_sensitivity_passed(
+        conn, campaign.id, candidate_id="cand_legacy", real_max_drawdown=real_dd
+    )
+    values = campaign, candidate, backtest_id, real_dd, result, artifact
     candidate, result = values[1], values[-2]
     MonteCarloResultRepository(conn).insert(
         candidate_id=candidate.id,

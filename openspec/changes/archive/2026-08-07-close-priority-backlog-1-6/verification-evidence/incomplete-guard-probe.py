@@ -6,7 +6,6 @@ from rtb.storage import schema
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.rowid_audit import audit_non_positive_rowids
 
-
 connection = sqlite3.connect(":memory:")
 schema.apply_migrations(connection, target_version=18)
 connection.executescript(

@@ -85,6 +85,7 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     Candidate,
+    CandidateBacktestRepository,
     OOSResultRepository,
 )
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
@@ -234,8 +235,8 @@ def _sensitivity_result(candidate_params: dict[str, object]):
             profit_factor=1.5,
             expected_payoff=10.0,
             total_trades=15,
-            max_drawdown=100.0,
-            max_drawdown_percent=5.0,
+            max_drawdown=0.0,
+            max_drawdown_percent=0.0,
         )
         for point, profit in zip(grid, profits, strict=True)
     )
@@ -251,9 +252,11 @@ def _sensitivity_result(candidate_params: dict[str, object]):
 
 def _persist_sensitivity_evidence(
     conn: sqlite3.Connection,
+    campaign: Campaign,
     candidate: Candidate,
     binding: StrategyBinding,
     result,
+    baseline_deals: tuple[_TesterDeal, ...],
 ):
     point_results = []
     for point, point_result in zip(result.grid_points, result.point_results, strict=True):
@@ -268,7 +271,7 @@ def _persist_sensitivity_evidence(
                 max_drawdown=point_result.max_drawdown,
                 max_drawdown_percent=point_result.max_drawdown_percent,
             ),
-            deals=(),
+            deals=baseline_deals if point.index == 0 else (),
         )
         ingest = ingest_report(
             conn,
@@ -280,8 +283,8 @@ def _persist_sensitivity_evidence(
                 stage=sensitivity_stage(point.index),
                 recorded_at_utc="2020-02-07T00:00:01Z",
                 inputs_json=json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")),
-                evaluation_from_utc="2020-01-01",
-                evaluation_to_utc="2020-05-31",
+                evaluation_from_utc=campaign.train_start_utc[:10],
+                evaluation_to_utc=campaign.train_end_utc[:10],
             ),
         )
         point_results.append(dataclasses.replace(point_result, backtest_id=ingest.backtest_id))
@@ -538,7 +541,7 @@ def _advance_candidate_to_approved(
         json.loads(candidate.params_json)
     )
     sensitivity_result = _persist_sensitivity_evidence(
-        conn, candidate, binding, sensitivity_result
+        conn, campaign, candidate, binding, sensitivity_result, report.deals
     )
     candidate = evaluate_sensitivity_gate(
         conn,
@@ -546,8 +549,8 @@ def _advance_candidate_to_approved(
         candidate=candidate,
         result=sensitivity_result,
         config=sensitivity_config,
-        evaluation_from_utc="2020-01-01",
-        evaluation_to_utc="2020-05-31",
+        evaluation_from_utc=campaign.train_start_utc[:10],
+        evaluation_to_utc=campaign.train_end_utc[:10],
         max_neighbor_profit_degradation=max_neighbor_profit_degradation,
         usage=_SAFE_USAGE,
         now_utc="2020-02-07T00:00:02Z",
@@ -555,18 +558,21 @@ def _advance_candidate_to_approved(
     assert candidate.state == CandidateState.SENSITIVITY_PASSED.value
 
     # FIX 1 (Judgment Day round-1): `series`/`real_max_drawdown` are now
-    # re-derived from the candidate's OWN persisted OOS backtest deals
-    # (via `ingest_result.backtest_id`, already threaded through
-    # `record_oos_result()` above) -- the gate's evidence-binding guard
+    # re-derived from the candidate's canonical sensitivity baseline --
+    # the gate's evidence-binding guard
     # requires exact equality against that re-derivation. `_monte_carlo_
     # series_and_config()`'s own fixed `seed`/`n_simulations` are still
     # used, with `min_trades` relaxed to fit this candidate's 12
     # monthly-trade OOS report.
     _unused_series, mc_config = _monte_carlo_series_and_config()
     mc_config = dataclasses.replace(mc_config, min_trades=1)
-    oos_deals = DealRepository(conn).list_for_backtest(ingest_result.backtest_id)
-    series = extract_pnl_series(oos_deals, mc_config)
-    real_backtest = BacktestRepository(conn).get(ingest_result.backtest_id)
+    baseline_backtest_id = CandidateBacktestRepository(conn).get(
+        candidate.id, sensitivity_stage(0)
+    )
+    assert baseline_backtest_id is not None
+    baseline_deals = DealRepository(conn).list_for_backtest(baseline_backtest_id)
+    series = extract_pnl_series(baseline_deals, mc_config)
+    real_backtest = BacktestRepository(conn).get(baseline_backtest_id)
     monte_carlo_result = run_monte_carlo(series, mc_config)
     candidate = evaluate_monte_carlo_gate(
         conn,
@@ -578,7 +584,7 @@ def _advance_candidate_to_approved(
         config=mc_config,
         usage=_SAFE_USAGE,
         now_utc="2020-02-07T00:00:03Z",
-        backtest_id=ingest_result.backtest_id,
+        backtest_id=baseline_backtest_id,
     )
     assert candidate.state == CandidateState.MONTE_CARLO_PASSED.value
 
