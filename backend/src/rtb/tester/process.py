@@ -231,6 +231,7 @@ __all__ = [
     "kill_tree",
     "launch",
     "owned_terminal_process",
+    "require_owned_terminal_ready",
     "read_utf16le_log",
 ]
 
@@ -1589,6 +1590,7 @@ def owned_terminal_process(
     *,
     process_lister: ProcessLister | None = None,
     cleanup_timeout: float = 15.0,
+    readiness_timeout: float = 15.0,
 ):
     """Run an approved terminal temporarily in one authenticated owned Job.
 
@@ -1628,7 +1630,10 @@ def owned_terminal_process(
         _register_spawned_pid(real_executable, root_pid)
     try:
         owned.resume()
-        yield root_pid
+        leased = require_owned_terminal_ready(
+            real_executable, owned, timeout=readiness_timeout
+        )
+        yield leased.pid
     finally:
         try:
             _close_owned_terminal_session(
@@ -1690,27 +1695,97 @@ def request_main_window_close(pid: int) -> bool:
     return _request_main_window_close(pid)
 
 
+def require_owned_terminal_ready(
+    executable: str,
+    owned: object,
+    *,
+    timeout: float,
+    inventory: Callable[[], tuple[ProcessInfo, ...]] | None = None,
+    window_ready: Callable[[int], bool] | None = None,
+    sleep: Callable[[float], None] | None = None,
+) -> ProcessInfo:
+    """Return one stable, window-ready terminal authenticated by the owned Job."""
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, (int, float))
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ProcessLaunchError("owned terminal readiness timeout is invalid")
+    poll = getattr(owned, "poll_tree", None)
+    authenticates_pid = getattr(owned, "authenticates_pid", None)
+    root_pid = getattr(getattr(owned, "metadata", None), "pid", None)
+    if not callable(poll) or not callable(authenticates_pid) or not root_pid:
+        raise ProcessLaunchError("owned terminal readiness authority is unavailable")
+    inventory = inventory or list_terminal_processes
+    window_ready = window_ready or main_window_exists
+    sleep = sleep or time.sleep
+    deadline = time.monotonic() + timeout
+    stable_fingerprint: str | None = None
+    while time.monotonic() < deadline:
+        try:
+            poll()
+        except Exception as error:
+            raise ProcessLaunchError(
+                "owned terminal readiness Job observation failed"
+            ) from error
+        try:
+            matches = tuple(
+                item
+                for item in inventory()
+                if same_executable(item.executable_path, executable)
+            )
+        except Exception as error:
+            raise ProcessLaunchError("owned terminal readiness inventory failed") from error
+        if len(matches) > 1:
+            raise ProcessLaunchError("owned terminal readiness observed multiple identities")
+        if matches:
+            current = matches[0]
+            try:
+                authenticated = authenticates_pid(current.pid)
+            except Exception as error:
+                raise ProcessLaunchError(
+                    "owned terminal readiness authentication failed"
+                ) from error
+            if not current.started_at_utc or not authenticated:
+                raise ProcessLaunchError(
+                    "owned terminal readiness refused an unauthenticated identity"
+                )
+            fingerprint = process_fingerprint(current)
+            if stable_fingerprint is not None and stable_fingerprint != fingerprint:
+                raise ProcessLaunchError("owned terminal readiness identity changed")
+            if stable_fingerprint == fingerprint:
+                try:
+                    if window_ready(current.pid):
+                        return current
+                except Exception as error:
+                    raise ProcessLaunchError(
+                        "owned terminal readiness window check failed"
+                    ) from error
+            stable_fingerprint = fingerprint
+        else:
+            stable_fingerprint = None
+        sleep(0.1)
+    raise ProcessLaunchError("owned terminal readiness timed out")
+
+
 def _require_owned_market_data_lease(
     executable: str, leased: ProcessInfo, owned: object,
 ) -> None:
     """Prove reconnect still targets the exact authenticated Job-owned terminal."""
     poll = getattr(owned, "poll_tree", None)
-    if not callable(poll) or not leased.started_at_utc:
+    authenticates_pid = getattr(owned, "authenticates_pid", None)
+    if not callable(poll) or not callable(authenticates_pid) or not leased.started_at_utc:
         raise ProcessLaunchError("owned market-data reconnect lease is unverifiable")
     poll()
     matches = tuple(
         item for item in list_terminal_processes()
         if same_executable(item.executable_path, executable)
     )
-    if len(matches) != 1 or any(
-        (
-            current.pid, current.started_at_utc, current.parent_pid,
-            canonical_executable(current.executable_path),
-        ) != (
-            leased.pid, leased.started_at_utc, leased.parent_pid,
-            canonical_executable(leased.executable_path),
-        )
-        for current in matches
+    if (
+        len(matches) != 1
+        or not authenticates_pid(matches[0].pid)
+        or process_fingerprint(matches[0]) != process_fingerprint(leased)
     ):
         raise ProcessLaunchError("owned market-data reconnect lost authenticated terminal lease")
 
@@ -1757,23 +1832,7 @@ def _read_owned_market_data(
     try:
         owned.resume()
         thread.start()
-        deadline = time.monotonic() + timeout
-        leased: ProcessInfo | None = None
-        while time.monotonic() < deadline:
-            matches = tuple(
-                item
-                for item in list_terminal_processes()
-                if same_executable(item.executable_path, executable)
-            )
-            root_pid = owned.metadata.pid
-            if len(matches) == 1 and (
-                matches[0].pid == root_pid or matches[0].parent_pid == root_pid
-            ) and main_window_exists(matches[0].pid):
-                leased = matches[0]
-                break
-            time.sleep(0.1)
-        if leased is None:
-            raise ProcessLaunchError("owned market-data terminal did not become ready")
+        leased = require_owned_terminal_ready(executable, owned, timeout=timeout)
         mt5 = importlib.import_module("MetaTrader5")
         def initialize() -> object:
             return mt5.initialize(
