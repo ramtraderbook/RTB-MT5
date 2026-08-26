@@ -173,7 +173,10 @@ class PostRunEvidence:
             or not _valid_digest(self.frame_sha256)
         ):
             raise InconclusiveTesterReceiptError("delivered stream or frame evidence is incomplete")
-        if owned_required:
+        owned_claimed = any(
+            (self.spawn_origin_json, self.artifact_evidence_json, self.owned_composite_sha256)
+        )
+        if owned_required or owned_claimed:
             try:
                 from rtb.owned_process import (
                     PostRunArtifactEvidence,
@@ -188,6 +191,8 @@ class PostRunEvidence:
                 ) from exc
             if owned_artifact_composite_sha256(origin, artifacts) != self.owned_composite_sha256:
                 raise InconclusiveTesterReceiptError("owned process composite digest mismatch")
+            if artifacts.report_sha256 != self.report_sha256:
+                raise InconclusiveTesterReceiptError("owned report digest mismatch")
         if (
             not isinstance(self.actual_period, str)
             or not self.actual_period.strip()
