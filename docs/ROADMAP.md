@@ -22,8 +22,9 @@ file is updated as each phase's PRs land.
 | UI | Complete evaluation dossiers and Monte Carlo fan chart | `complete-ui-interpretability`, `persist-monte-carlo-fan-chart` | **Done** |
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 | Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Done** (standard driver and controlled vertical proof integrated) |
+| Durable execution & supervision | Pre-OOS robustness admission, staged execution jobs, drive/capture deadlines, failed-drive recovery, real-tick admission, job progress and watchdog | folderless `fix`/`feat` commits — see "Durable execution and supervision" below | **Done** (migrations 047-057) |
 
-### Current migration authority (schema 46)
+### Current migration authority (schema 57)
 
 `backend/src/rtb/storage/schema.py::MIGRATIONS` is the executable, append-only
 authority. This ROADMAP is only a human summary; do not derive or apply database
@@ -47,10 +48,23 @@ changes from this table.
 | 044 | Immutable campaign true walk-forward configuration. |
 | 045 | Sensitivity evidence admitted while the candidate is still `OPTIMIZED`, so the pre-OOS screen persists its aggregate before the out-of-sample look. |
 | 046 | `oos_dispatch_owners`: a campaign's single OOS dispatch is bound to one owning candidate, claimed on `oos_results`/`final_oos_owners` insert. |
+| 047 | Walk-forward and Monte Carlo evidence admitted while the candidate is still `OPTIMIZED`, completing the move of every robustness screen ahead of the holdout. Write-once, ownership and UPDATE-side guards unchanged. |
+| 048 | `operator_jobs` rebuilt (`operator_jobs_v48`) for durable staged execution, with active-owner guards on insert and update. |
+| 049 | A drive job must carry a deadline at insert. |
+| 050 | Staged promotion and decisive-result identity rescoped (`staged_promotions_v50`, `staged_decisive_results_v50`). |
+| 051 | `drive_recoveries`: authority to replace a failed drive, write-once. |
+| 052 | `campaign_robustness_configs.real_tick_admission_policy` — the campaign declares what real-tick coverage it will accept. |
+| 053 | `terminal_profile_capture_authorities` / `terminal_profile_capture_progress`: profile capture is deadline-bounded and observable. |
+| 054 | Rowid re-insert guard on `drive_recoveries` that migration 051 left open. |
+| 055 | `operator_job_progress`: contiguous, monotonic, append-only progress for a running job. |
+| 056 | `operator_job_watchdog_policies` / `operator_job_watchdog_events`: a stall is terminated only on sealed evidence. |
+| 057 | Rowid re-insert guards on both migration-056 tables. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
-> 2026-07-29; P3 later added and executed a ninth full-program test. They
+> 2026-07-29; P3 later added and executed a ninth full-program test, and the
+> professional work below added a tenth (the profile-bound production path).
+> Re-collect the selection rather than quoting a count from here. They
 > remain GATED: `addopts` excludes them by default and each needs its own
 > environment opt-in, because they need a real MT5 install this repo cannot
 > provision.
@@ -192,6 +206,78 @@ profile/pin boundary and ended in an honest `CANDIDATE_REJECTED` verdict without
 claiming trading edge. See `docs/PROFESSIONAL_PROOF.md` for the exact production,
 fixture, and external-boundary distinctions. Counts are evidence for that
 revision, not permanent acceptance thresholds.
+
+## Durable execution and supervision — migrations 047-057
+
+**Delivered as folderless `fix`/`feat` commits, not as an SDD change**, which
+is why this section exists: nothing under `openspec/changes/archive/` records
+it, and the newest archived change is `2026-08-20-complete-professional-
+approval-orchestration`. That is the documented drift pattern in this
+repository — a feature lands, its migration lands with it, and the ROADMAP
+learns about neither. Read `schema.MIGRATIONS` for the authority; this is the
+human summary.
+
+**Every robustness screen now runs before the holdout (047).** Migrations
+045-046 had already moved the true walk-forward and sensitivity screens ahead
+of the OOS dispatch. Migration 047 completes the move: `walk_forward_results`
+and `monte_carlo_results` are admitted while the candidate is still
+`OPTIMIZED`, so `_step_optimized()` now runs FOUR screens — true walk-forward
+(profile-bound campaigns only), sensitivity, classic walk-forward, and Monte
+Carlo — and any of them can reject the candidate with the campaign's single
+write-once look untouched.
+
+**The consequence is that the state order is no longer the measurement
+order.** `OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED -> SENSITIVITY_PASSED ->
+MONTE_CARLO_PASSED` is unchanged as a state sequence, but those three
+transitions now REPLAY pre-OOS evidence
+(`reason="walkforward:replayed-pre-oos-evidence"` and its siblings) and
+dispatch no backtest at all. A reader who takes the state list as a schedule
+will look for a post-holdout walk-forward run that does not exist.
+
+**Durable operator jobs became supervisable (048-051, 053-057).** Jobs carry an
+active owner enforced on insert and update, drives and profile captures carry
+deadlines, a failed drive has an explicit write-once replacement authority
+(`drive_recoveries`), and a running job appends contiguous monotonic progress
+(`operator_job_progress`). The watchdog terminates a job only on sealed
+evidence (`operator_job_watchdog_*`); an unproven stall is not a stall. 054 and
+057 add the rowid re-insert guards their own tables' first migrations left
+open — the same `REPLACE`-bypass class migrations 021-024 closed for the
+earlier write-once tables, and the same lesson: a write-once guard keyed only
+on the domain key admits a rowid-collision `REPLACE`.
+
+**Real-tick coverage became a declared campaign policy (052).**
+`campaign_robustness_configs.real_tick_admission_policy` records what coverage
+the campaign accepts, and capture refuses incomplete coverage rather than
+proceeding on a partial dataset.
+
+### The tester data model — which stages read M1 bars and which read real ticks
+
+Recorded here because it is a delivered structural property, not a tuning
+knob, and because it is what makes the two-phase optimization worth its
+complexity. `TesterExecutionProfile.decisive_status` is `PROFILE_ELIGIBLE`
+only at `model == 4`; `rtb.tester.exploratory` asserts the opposite
+(`require_non_decisive()`). Screening evidence and approval evidence are
+different types.
+
+| Stage | MT5 `Model` |
+|---|---|
+| Smoke, MCP `run_smoke`/`run_semantic`, full in-sample | 1 (M1 OHLC) |
+| Optimization screening — the whole grid | 1 (M1 OHLC) |
+| Optimization decisive — the promoted shortlist | **4 (real ticks)** |
+| Sensitivity grid, classic walk-forward folds | 1 (M1 OHLC) |
+| True walk-forward, causality, final OOS | **4 (real ticks)** |
+| Monte Carlo | none — resamples persisted deals |
+
+Measured on this machine 2026-08-26, from `backend/var/tester_jobs/`: a
+`Model=1` run has a median of 11.1s over n=1048 and is **nearly independent of
+window length** (terminal startup dominates, not the replay); the four
+`Model=4` runs that produced a report took 242-380s over ~1800-day windows.
+Paired on one symbol/period/window the ratio is roughly **13-15x**. A full
+drive on a one-axis reference config dispatches 13 `Model=1` runs and 9
+`Model=4` runs — about 40-60 minutes, ~90% of it the tick runs. Widening the
+screening grid is therefore cheap; raising `promotion_shortlist_k` or
+`n_windows` is not, since each buys a decisive run AND a training run per
+window. Full derivation and caveats in `CLAUDE.md`.
 
 ---
 
@@ -965,8 +1051,12 @@ before.
 > narratives above document the schema only through **migration 010**
 > (Phase 9b). At that snapshot `backend/src/rtb/storage/schema.py` was at
 > `user_version` **30**; a later reconciliation recorded version **43**. Both are
-> historical snapshots. The current live status and executable authority above
-> are at version **44**. That historical v30 snapshot comprised:
+> historical snapshots, and neither is the live number — read the "Current
+> migration authority" table above, or better `schema.MIGRATIONS` itself. A
+> third hand-written figure lived in this very sentence, claiming **44** while
+> the table above it already said 46; it is deleted rather than corrected,
+> because a corrected hand-kept number is a fresh one waiting to drift. That
+> historical v30 snapshot comprised:
 > four additional additive migrations (011-014) landed as post-hoc
 > audit-hardening **fix branches**, then RTB-Flow added **015**
 > (`strategy_designs`, SDD change `rtb-flow-generation-front`), **016**
@@ -2602,6 +2692,16 @@ the HTTP probes kept only as evidence that they are wired.
   matching evidence-required `BEFORE UPDATE ON candidates` trigger for
   each PASSED state — the whole robustness chain is now structurally
   forge-resistant, not just existence-checked.
+
+  **SUPERSEDED IN PART by migrations 045 and 047**, and worth stating
+  because the phrase "that table's own exact prior state" no longer
+  describes the live triggers. Sensitivity (045), then walk-forward and
+  Monte Carlo (047), are admitted while the candidate is still
+  `OPTIMIZED`, because all three screens now run BEFORE the holdout.
+  What did NOT change is the forge resistance: the insert still requires
+  a specific, named candidate state — the set of accepted states widened
+  by exactly one each, it did not become unconstrained, and the
+  write-once, ownership and UPDATE-side guards are untouched.
 - **SQLite < 3.47 SQL-grammar guard (lesson from Phase 6) — RESOLVED
   (`state-machine-structural-hardening`).** A standing structural test
   in `test_storage_schema.py` now asserts no `RAISE(...)` call anywhere

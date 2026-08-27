@@ -604,10 +604,11 @@ execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
 The SQLite schema is at `PRAGMA user_version` **57**; `schema.MIGRATIONS` is the
-authority. `docs/ROADMAP.md` is its compact summary only THROUGH THE EARLY
-THIRTIES — its narrative stops at 2026-08-03 and it still records a
-reconciliation at version 43, so read the migration tuple, never the ROADMAP,
-for anything above that. Migrations 031-036 cover jobs
+authority and `docs/ROADMAP.md` its compact summary, brought current to 57 on
+2026-08-26 — its "Current migration authority" table is the human index and its
+"Durable execution and supervision" section the narrative for 047-057, which
+landed as folderless commits with no `openspec/changes/` folder. Read the
+migration tuple, never a prose number, when the two disagree. Migrations 031-036 cover jobs
 through research requests; 037-044 cover profile, attempt, causal, resumable-WFO,
 generation, final-OOS, and staged-optimization authority; 045-046 cover pre-OOS
 sensitivity evidence and OOS dispatch ownership; 047-057 cover pre-OOS
