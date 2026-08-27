@@ -28,6 +28,11 @@ from types import SimpleNamespace
 import pytest
 
 from rtb.tester import tickdata
+from rtb.tester.attestation import (
+    IndependentTickEvidenceReader,
+    TickRecord,
+    canonical_tick_stream,
+)
 from rtb.tester.errors import TickDataError, TickDataTooLargeError, TickDataUnavailableError
 
 
@@ -64,6 +69,27 @@ def _tick(second: int, *, volume_real: float = 2.0) -> dict[str, object]:
 
 
 class TestEvaluationScopedManifestV2:
+    def test_manifest_does_not_build_segment_evidence_that_schema_discards(self) -> None:
+        argument_counts: list[int] = []
+
+        def read(*args):
+            argument_counts.append(len(args))
+            return canonical_tick_stream((TickRecord(1, 1000, 1.0, 1.1, 1.05, 2, 2.0, 2),))
+
+        manifest = tickdata.build_evaluation_dataset_manifest(
+            IndependentTickEvidenceReader(read),
+            terminal_id="research_01",
+            terminal_build=6000,
+            model=4,
+            symbol="EURUSD",
+            symbol_contract_sha256="a" * 64,
+            period="M15",
+            windows=(("2024-01-01T00:00:00Z", "2024-02-01T00:00:00Z"),),
+        )
+
+        assert len(manifest.windows) == 1
+        assert argument_counts == [4]
+
     def test_manifest_is_sorted_complete_and_ignores_out_of_range_mutation(self) -> None:
         windows = (
             ("2024-02-01T00:00:00Z", "2024-03-01T00:00:00Z"),

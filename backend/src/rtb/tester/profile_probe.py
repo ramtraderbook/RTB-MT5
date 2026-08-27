@@ -801,6 +801,49 @@ def _persist_worker_progress(
         )
 
 
+def _communicate_manifest_worker(
+    conn: sqlite3.Connection,
+    operation_id: str,
+    owned: object,
+) -> tuple[int, str, str]:
+    """Wait for an owned worker while committing each complete stdout checkpoint live."""
+    result: list[tuple[int, str, str]] = []
+    failure: list[BaseException] = []
+    finished = threading.Event()
+
+    def communicate() -> None:
+        try:
+            result.append(owned.communicate_tree(tree_timeout=10.0))  # type: ignore[attr-defined]
+        except BaseException as exc:  # preserve the provider-owned exception verbatim
+            failure.append(exc)
+        finally:
+            finished.set()
+
+    waiter = threading.Thread(target=communicate, name="profile-manifest-wait", daemon=True)
+    waiter.start()
+    last_complete = ""
+    snapshot = getattr(owned, "stdout_snapshot", None)
+    try:
+        while not finished.wait(0.1):
+            if snapshot is None:
+                continue
+            current = str(snapshot())
+            complete, separator, _partial = current.rpartition("\n")
+            if separator and complete != last_complete:
+                _persist_worker_progress(conn, operation_id, complete)
+                last_complete = complete
+    except BaseException:
+        owned.request_termination()  # type: ignore[attr-defined]
+        finished.wait(10.0)
+        raise
+    waiter.join()
+    if failure:
+        raise failure[0]
+    if len(result) != 1:
+        raise RuntimeError("owned manifest worker produced no completion result")
+    return result[0]
+
+
 def capture_evaluation_manifest_owned(
     conn: sqlite3.Connection,
     operation_id: str,
@@ -853,7 +896,9 @@ def capture_evaluation_manifest_owned(
         owned.resume()
         timer.start()
         try:
-            code, output, _error = owned.communicate_tree(tree_timeout=10.0)
+            code, output, _error = _communicate_manifest_worker(
+                conn, operation_id, owned
+            )
         except TimeoutError as exc:
             owned.request_termination()
             raise CaptureBlocked(_timeout_diagnostic(conn, operation_id)) from exc

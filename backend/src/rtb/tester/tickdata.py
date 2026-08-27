@@ -667,7 +667,6 @@ def build_evaluation_dataset_manifest(
             start_utc=start_dt,
             end_utc=end_dt,
             selection_flags=-1,
-            timeframe=period,
         )
         if evidence.count <= 0:
             raise TickDataError("evaluation window has no independently observed ticks")

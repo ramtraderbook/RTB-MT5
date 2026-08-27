@@ -1110,10 +1110,7 @@ class CanonicalNumpyTickAccumulator:
             except (TypeError, ValueError, OverflowError) as exc:
                 raise TickAttestationError("CopyTicksRange row is incomplete") from exc
             if self._segments is not None:
-                for row in source:
-                    self._segments.update(TickRecord(**{
-                        name: row[name].item() if hasattr(row[name], "item") else row[name]
-                        for name in _TICK_SOURCE_FIELDS}))
+                self._segments.update_numpy(packed, source["time_msc"])
             self._count += len(source)
             if self._count > (1 << 64) - 1:
                 raise TickAttestationError("tick count exceeds uint64")

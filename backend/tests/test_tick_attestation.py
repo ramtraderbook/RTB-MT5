@@ -31,6 +31,10 @@ from rtb.tester.attestation import (
     verify_attestation_frames,
 )
 from rtb.tester.receipt import EffectiveRunInputs
+from rtb.tester.tick_divergence import (
+    CanonicalTickSegmentAccumulator,
+    build_tick_segment_evidence,
+)
 
 _TICK = TickRecord(
     time=1,
@@ -675,6 +679,9 @@ def test_canonical_progress_follows_segments_and_counts_final_partial_block() ->
         def update(self, _tick: TickRecord) -> None:
             self.count += 1
 
+        def update_numpy(self, records: object, _times_msc: object) -> None:
+            self.count += len(records)  # type: ignore[arg-type]
+
         def finish(self):
             return self
 
@@ -697,6 +704,60 @@ def test_canonical_progress_follows_segments_and_counts_final_partial_block() ->
     assert observed == [(2, 2), (4, 4), (5, 5)]
     accumulator.evidence()
     assert observed == [(2, 2), (4, 4), (5, 5)]
+
+
+def test_numpy_segment_evidence_is_bit_identical_to_tick_by_tick_reference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    end = datetime(2024, 1, 3, tzinfo=UTC)
+    instants = (
+        start,
+        start + timedelta(hours=23, minutes=59),
+        start + timedelta(days=1),
+        start + timedelta(days=1, hours=12),
+    )
+    ticks = tuple(
+        dataclasses.replace(
+            _tick_at(instant, flags=0x82),
+            bid=index + 0.25,
+            ask=-(index + 0.5) if index % 2 else index + 0.5,
+            last=index + 0.75,
+            volume=index + 1,
+            volume_real=-(index + 0.125) if index % 2 else index + 0.125,
+        )
+        for index, instant in enumerate(instants)
+    )
+    rows = np.array(
+        [tuple(getattr(tick, name) for name, _dtype in _NUMPY_TICK_DTYPE) for tick in ticks],
+        dtype=_NUMPY_TICK_DTYPE,
+    )
+    expected = build_tick_segment_evidence(
+        ticks, symbol="GBPJPY", timeframe="H1", start_utc=start, end_utc=end
+    )
+    monkeypatch.setattr(
+        CanonicalTickSegmentAccumulator,
+        "update",
+        lambda *_args: pytest.fail("NumPy segment evidence fell back to per-tick Python"),
+    )
+    accumulator = CanonicalNumpyTickAccumulator(progress_block_size=2)
+    accumulator.configure_segments(
+        symbol="GBPJPY", timeframe="H1", start_utc=start, end_utc=end
+    )
+
+    accumulator.update(
+        rows[:3], start_msc=ticks[0].time_msc, end_msc=ticks[2].time_msc
+    )
+    accumulator.update(
+        rows[3:], start_msc=ticks[3].time_msc, end_msc=ticks[3].time_msc
+    )
+    actual = accumulator.evidence()
+
+    assert actual.segment_evidence_json == expected.canonical_json()
+    assert (actual.count, actual.digest) == (
+        canonical_tick_stream(ticks).count,
+        canonical_tick_stream(ticks).digest,
+    )
 
 
 def test_frames_bind_canonical_identity_count_and_digest() -> None:

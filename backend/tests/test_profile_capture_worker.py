@@ -10,6 +10,7 @@ import pytest
 
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
+from rtb.tester import profile_probe
 from rtb.tester.profile_probe import (
     CaptureBlocked,
     _manifest_child,
@@ -156,6 +157,22 @@ class Launcher:
         return self.worker
 
 
+class LiveWorker(Worker):
+    def __init__(self, output: str, persisted: threading.Event) -> None:
+        super().__init__(output)
+        self.persisted = persisted
+        self.live_output = ""
+        self.persisted_before_completion = False
+
+    def stdout_snapshot(self) -> str:
+        return self.live_output
+
+    def communicate_tree(self, **_kwargs) -> tuple[int, str, str]:
+        self.live_output = self.output.splitlines()[0] + "\n"
+        self.persisted_before_completion = self.persisted.wait(2.0)
+        return self.exit_code, self.output, ""
+
+
 def _run(symbol: str, worker: Worker, *, budget: float = 0.2):
     conn = db.connect(":memory:")
     operation_id = _operation(conn, _deadline(budget), int(budget * 1_000_000))
@@ -210,6 +227,32 @@ def test_progress_does_not_renew_deadline_and_no_progress_is_valid() -> None:
             0
         ]
         == deadline
+    )
+
+
+def test_worker_progress_is_committed_before_worker_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    persisted = threading.Event()
+    worker = LiveWorker(_output(), persisted)
+    original = profile_probe._persist_worker_progress
+
+    def observe_persistence(conn, operation_id: str, output: str) -> None:
+        original(conn, operation_id, output)
+        if conn.execute(
+            "SELECT COUNT(*) FROM terminal_profile_capture_progress WHERE operation_id=?",
+            (operation_id,),
+        ).fetchone()[0]:
+            persisted.set()
+
+    monkeypatch.setattr(profile_probe, "_persist_worker_progress", observe_persistence)
+
+    conn, _launcher, result = _run("GBPJPY", worker, budget=3.0)
+
+    assert result == _manifest()
+    assert worker.persisted_before_completion
+    assert conn.execute("SELECT COUNT(*) FROM terminal_profile_capture_progress").fetchone() == (
+        1,
     )
 
 

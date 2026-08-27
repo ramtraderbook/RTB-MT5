@@ -86,6 +86,20 @@ class _CommutativeDigest:
         item = hashlib.sha256(self.domain + b"\0" + value).digest()
         self.total = (self.total + int.from_bytes(item)) % _MODULUS
         self.count += 1
+    def update_fixed_width(self, values: bytes, width: int) -> None:
+        """Consume packed fixed-width values without constructing per-row domain objects."""
+        if type(width) is not int or width <= 0 or len(values) % width:
+            raise TickSegmentError("packed tick segment values are malformed")
+        count = len(values) // width
+        if self.count + count > _MAX_COUNT:
+            raise TickSegmentError("tick segment count exceeds uint64")
+        prefix = self.domain + b"\0"
+        view = memoryview(values)
+        total = self.total
+        for offset in range(0, len(values), width):
+            total += int.from_bytes(hashlib.sha256(prefix + view[offset : offset + width]).digest())
+        self.total = total % _MODULUS
+        self.count += count
     def finish(self) -> str:
         return hashlib.sha256(
             self.domain + self.count.to_bytes(8, "big") + self.total.to_bytes(32, "big")
@@ -105,6 +119,22 @@ class _SegmentAccumulator:
         self.multiset.update(record)
         for name, value in fields.items():
             self.fields[name].update(value)
+    def update_numpy(self, records: object) -> None:
+        """Consume canonical NumPy records in bulk while preserving v2 digests exactly."""
+        try:
+            count = len(records)  # type: ignore[arg-type]
+            raw = records.tobytes()  # type: ignore[attr-defined]
+            names = tuple(records.dtype.names or ())  # type: ignore[attr-defined]
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise TickSegmentError("packed tick segment records are malformed") from exc
+        expected = ("kind", *CANONICAL_TICK_FIELDS)
+        if names != expected or len(raw) != count * 57:
+            raise TickSegmentError("packed tick segment records are malformed")
+        self.ordered.update(raw)
+        self.multiset.update_fixed_width(raw, 57)
+        for name in CANONICAL_TICK_FIELDS:
+            values = records[name].tobytes()  # type: ignore[index]
+            self.fields[name].update_fixed_width(values, 8)
     def finish(self, start: datetime, end: datetime) -> TickSegmentEvidence:
         return TickSegmentEvidence(
             _instant(start), _instant(end), self.multiset.count, self.ordered.hexdigest(),
@@ -162,6 +192,41 @@ class CanonicalTickSegmentAccumulator:
         if index < 0 or instant >= self.bounds[index][1]:
             raise TickSegmentError("tick segment stream contains a record outside its scope")
         self.accumulators[index].update(record, fields)
+
+    def update_numpy(self, records: object, times_msc: object) -> None:
+        """Partition ordered canonical NumPy records without per-tick Python objects."""
+        try:
+            import numpy as np
+
+            times = np.asarray(times_msc)
+            count = len(records)  # type: ignore[arg-type]
+        except (TypeError, ValueError) as exc:
+            raise TickSegmentError("packed tick segment records are malformed") from exc
+        if times.ndim != 1 or len(times) != count:
+            raise TickSegmentError("packed tick segment records are malformed")
+        if not count:
+            return
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        starts = np.array(
+            [int((start - epoch).total_seconds() * 1000) for start, _end in self.bounds],
+            dtype=np.int64,
+        )
+        ends = np.array(
+            [int((end - epoch).total_seconds() * 1000) for _start, end in self.bounds],
+            dtype=np.int64,
+        )
+        segment_indices = np.searchsorted(ends, times, side="right")
+        if (
+            np.any(segment_indices >= len(self.bounds))
+            or np.any(times < starts[segment_indices])
+        ):
+            raise TickSegmentError("tick segment stream contains a record outside its scope")
+        cursor = 0
+        while cursor < count:
+            index = int(segment_indices[cursor])
+            stop = int(np.searchsorted(segment_indices, index, side="right"))
+            self.accumulators[index].update_numpy(records[cursor:stop])  # type: ignore[index]
+            cursor = stop
 
     def finish(self) -> TickSegmentStreamEvidence:
         evidence = tuple(item.finish(*bounds) for item, bounds in

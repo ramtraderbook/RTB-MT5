@@ -634,6 +634,13 @@ class OwnedProcess:
                 raise RuntimeError("owned process has not been resumed")
             self._drain_ready_messages()
 
+    def stdout_snapshot(self) -> str:
+        """Return currently captured stdout without waiting for the process tree to exit."""
+        snapshot = getattr(self.stdout_file, "snapshot_text", None)
+        if snapshot is None:
+            raise RuntimeError("owned process stdout does not support live snapshots")
+        return str(snapshot())
+
     def _observe(self, message: JobMessage) -> None:
         if message.kind == "empty":
             return
@@ -870,6 +877,12 @@ class _PipeCapture:
             self.thread.join(timeout=5)
             if self.thread.is_alive():
                 raise TimeoutError("owned process output pipe did not close")
+        if self.error is not None:
+            raise RuntimeError(f"owned process output pipe failed: {self.error}") from self.error
+        return bytes(self.data).decode("utf-8", errors="replace")
+
+    def snapshot_text(self) -> str:
+        """Copy bytes drained so far; bytearray snapshotting is atomic under the GIL."""
         if self.error is not None:
             raise RuntimeError(f"owned process output pipe failed: {self.error}") from self.error
         return bytes(self.data).decode("utf-8", errors="replace")
