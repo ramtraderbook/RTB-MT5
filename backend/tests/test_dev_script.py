@@ -98,3 +98,22 @@ def test_failed_web_preflight_never_stops_a_healthy_process(monkeypatch) -> None
 
     assert module.main(["--only", "web"]) == 2
     kill.assert_not_called()
+
+
+def test_ensure_running_never_restarts_a_live_api(monkeypatch) -> None:
+    module = _module()
+    running = SimpleNamespace(kind="api", pid=41)
+    launch = Mock(return_value=SimpleNamespace(pid=42))
+    kill = Mock()
+    monkeypatch.setattr(module.sys, "platform", "win32")
+    monkeypatch.setattr(module, "_running", lambda: [running])
+    monkeypatch.setattr(module, "_report", lambda _rows: None)
+    monkeypatch.setattr(module, "_preflight", lambda _wanted: None)
+    monkeypatch.setattr(module, "_port_holder", lambda _port: None)
+    monkeypatch.setattr(module, "_launch", launch)
+    monkeypatch.setattr(module, "_kill", kill)
+
+    assert module.main(["--ensure-running"]) == 0
+
+    kill.assert_not_called()
+    launch.assert_called_once_with("web")
