@@ -387,7 +387,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-046, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — schema + migrations 001-057, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -473,8 +473,9 @@ The lint gate is `ruff check` (`select = ["E", "F", "I", "UP", "B"]` in
 **`ruff format` was never adopted by this project.** There is no
 `[tool.ruff.format]` section and no CI workflow. Running
 `ruff format --check` on `main` therefore reports a large "would be
-reformatted" count — **155 files as of 2026-07-30**, up from the 127 this
-section first recorded, purely because the codebase grew. That number
+reformatted" count — **330 files as of 2026-08-26**, up from the 155 this
+section recorded on 2026-07-30 and the 127 before that, purely because the
+codebase grew. That number
 measures the codebase against a formatter it does not use, so it is
 noise, not debt, and it is not a regression any individual change
 introduced. Treat it as a measurement that drifts, never as a constant to
@@ -508,12 +509,16 @@ minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 46. Migrations 031-036 add durable jobs/ownership,
+database is at schema 57. Migrations 031-036 add durable jobs/ownership,
 canonical tester profiles, professional evidence, causality/true WFO, and request
 idempotency; 037-044 add profile provenance, authenticated attempts, causal
 authority, resumable true-WFO checkpoints, generation authority, final-OOS
 authority, and staged-optimization authority; 045-046 admit pre-OOS sensitivity
-evidence and bind a campaign's single OOS dispatch to one owning candidate.
+evidence and bind a campaign's single OOS dispatch to one owning candidate;
+047-057 carry the durable operator-job half — frozen pre-OOS robustness
+evidence, staged execution jobs, drive and profile-capture deadlines, staged
+promotion lineage identity, failed-drive recovery and its rowid guard, the
+real-tick admission policy, and job progress/watchdog with its identity guards.
 Rollback restores an offline,
 verified backup and never down-migrates in place. The
 React shell is now the unified interactive operator path and never authors.
@@ -598,11 +603,18 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **46**; `schema.MIGRATIONS` is the
-authority and `docs/ROADMAP.md` its compact summary. Migrations 031-036 cover jobs
+The SQLite schema is at `PRAGMA user_version` **57**; `schema.MIGRATIONS` is the
+authority. `docs/ROADMAP.md` is its compact summary only THROUGH THE EARLY
+THIRTIES — its narrative stops at 2026-08-03 and it still records a
+reconciliation at version 43, so read the migration tuple, never the ROADMAP,
+for anything above that. Migrations 031-036 cover jobs
 through research requests; 037-044 cover profile, attempt, causal, resumable-WFO,
 generation, final-OOS, and staged-optimization authority; 045-046 cover pre-OOS
-sensitivity evidence and OOS dispatch ownership. Migration 030 has no
+sensitivity evidence and OOS dispatch ownership; 047-057 cover pre-OOS
+robustness results, durable staged execution jobs, drive deadlines, staged
+promotion lineage identity, failed-drive recovery (and 054's rowid guard on it),
+the real-tick admission policy, profile-capture deadlines, and operator job
+progress/watchdog with 057's identity guards. Migration 030 has no
 legacy backfill; candidate reads never reconstruct missing visualization evidence.
 
 ### Professional evidence HMAC authority
@@ -1047,13 +1059,19 @@ is not converted into a predicted schema result.
 
 ## The gated E2E backlog is closed
 
-`pytest -m "mt5live or real_terminal"` now selects **9 tests**. The original
+`pytest -m "mt5live or real_terminal"` now selects **10 tests** (measured
+2026-08-26; the count moves when a gated test is added, so re-collect rather
+than quoting this). The original
 eight all RUN against real terminals: five green in the 2026-07-27 sweep (including
 System B's `audit_readonly` read path), and the last three on 2026-07-29
 — RTB-Flow's generation and verification E2E plus the optimization axis
 probe. The ninth is the P3 full autonomous absent-design path, also executed
 against a real research terminal with an honest APPROVED or REJECTED business
-verdict as its acceptance condition. Full narrative is in `docs/ROADMAP.md`.
+verdict as its acceptance condition. The tenth is
+`test_production_path_integration.py::test_profile_bound_mcp_candidate_proves_
+owned_research_infrastructure`, which drives the profile-bound MCP candidate
+against owned research infrastructure. Full narrative is in `docs/ROADMAP.md`,
+which covers the first nine only.
 They
 stay excluded by default via
 `addopts`; run them with the opt-in environment variables each test
@@ -1577,16 +1595,36 @@ state machine in ONE loop, and the real order is `BACKTESTED` →
 but the look is no longer the first thing `_step_optimized()` does, and
 this paragraph said it was until migrations 045-046 landed.
 
-`_step_optimized()` now runs TWO screens before it dispatches anything,
-and either one can drive `OPTIMIZED -> CANDIDATE_REJECTED` with the
-holdout untouched: the true walk-forward promotion criterion
-(profile-bound campaigns only, since the whole block sits inside
-`if profile_bound:`) and the sensitivity criterion (BOTH campaign
-shapes — that pre-check sits outside the conditional, beside
-`require_oos_causality_precondition()`). Only a candidate that clears
-both reaches `deps.run_backtest_fn()`/`final_oos_fn()` and
-`record_oos_result()`, still the sole sanctioned writer of that
+`_step_optimized()` now runs FOUR screens before it dispatches
+anything, and ANY of them can drive `OPTIMIZED -> CANDIDATE_REJECTED`
+with the holdout untouched. This paragraph said TWO until migration 047
+(`_MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS`) admitted the other two —
+045-046 moved the true walk-forward and sensitivity screens ahead of the
+look, and 047 moved the classic walk-forward and Monte Carlo ones. In
+source order (`driver.py`, inside the one `try:`):
+
+  1. **True walk-forward** — profile-bound campaigns only, since the
+     whole block sits inside `if profile_bound:`.
+  2. **Sensitivity** (`_measure_sensitivity()`) — BOTH campaign shapes;
+     that pre-check sits outside the conditional.
+  3. **Classic walk-forward** (`_measure_walk_forward()`) — BOTH shapes.
+  4. **Monte Carlo** (`_measure_monte_carlo()`) — BOTH shapes, and it
+     dispatches no backtest at all: it resamples the deals the earlier
+     stages already produced.
+
+Then the causal producer (profile-bound only) and
+`require_oos_causality_precondition()`. Only a candidate that clears
+every applicable screen reaches `deps.run_backtest_fn()`/`final_oos_fn()`
+and `record_oos_result()`, still the sole sanctioned writer of that
 write-once row, and still with no operator pause and no opt-in.
+
+**THE CONSEQUENCE FOR THE THREE POST-OOS STATES: THEY MEASURE NOTHING.**
+`_step_out_of_sample_passed()`, `_step_walk_forward_passed()` and
+`_step_sensitivity_passed()` load the pre-OOS evidence and transition
+(`reason="walkforward:replayed-pre-oos-evidence"` and its siblings). So
+the STATE order in the list above is not the MEASUREMENT order, and a
+reader who assumes it is will look for the walk-forward run after the
+holdout and not find one.
 
 So the rule survives, and its justification changed. `run_candidate_
 pipeline()` returns only on `CANDIDATE_REJECTED`, on
@@ -2248,6 +2286,90 @@ definition. Both prose sites here now do that, and
 `mcp/__main__.py`'s "roughly twenty" (a real 28) was deleted rather than
 corrected, because a corrected hand-kept number is just a fresh one
 waiting to drift.
+
+## Which stages read M1 bars and which read real ticks
+
+**MT5 tester `Model` is the whole distinction, and it is enforced rather
+than conventional.** `TesterExecutionProfile.decisive_status` is
+`PROFILE_ELIGIBLE` only when `model == 4`; `require_decisive()` refuses
+anything else, and `rtb.tester.exploratory`'s receipt carries the
+opposite assertion, `require_non_decisive()`. So "screening evidence" and
+"approval evidence" are different types, not the same measurement run
+with different care.
+
+- **`Model=1` (1-minute OHLC)** replays from the terminal's M1 bar cache,
+  `bases/<Server>/history/<Server>/<SYMBOL>/`. It is the default of
+  `rtb.tester.backtest.run_backtest(model=1)`, which is what
+  `TesterDeps.run_backtest_fn` defaults to.
+- **`Model=4` (every tick based on real ticks)** replays from
+  `bases/<Server>/ticks/<SYMBOL>/`. It is reached ONLY through the four
+  professional producers in `rtb/orchestrator/producers.py`, each of
+  which calls `profile.require_professional_decisive()`.
+
+| Stage | Model | Dispatcher |
+|---|---|---|
+| Smoke (`_step_compiled`) | 1 | `deps.run_backtest_fn` |
+| MCP `run_smoke` / `run_semantic` | 1 | `rtb.flow.adapters` |
+| Full in-sample (`_step_smoke_test_passed`) | 1 | `deps.run_backtest_fn` |
+| Optimization SCREENING (whole grid) | 1 | `build_optimization_producer`, stage `SCREENING_MODEL1_M1_OHLC` |
+| Optimization DECISIVE (shortlist) | **4** | same producer, stage `DECISIVE_MODEL4` |
+| True walk-forward | **4** | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
+| Sensitivity grid | 1 | `_measure_sensitivity` → `run_sensitivity` |
+| Classic walk-forward folds | 1 | `_measure_walk_forward` → `run_walk_forward` |
+| Monte Carlo | — | no backtest; resamples persisted deals |
+| Causality | **4** | `build_causal_producer` |
+| Final OOS | **4** | `build_final_oos_producer` |
+
+**The two-phase optimization is the point of the split.** Screening runs
+the whole grid on M1 bars, promotion picks a stable-and-diverse shortlist
+(`promote_stable_diverse`, never the bare maximum), and only the
+shortlist is re-measured on real ticks. Approval therefore always rests
+on tick evidence while the search does not pay for it.
+
+### What a full drive costs, MEASURED on this machine (2026-08-26)
+
+From `backend/var/tester_jobs/`, duration = `mtime(report.htm) -
+mtime(tester.ini)`:
+
+- **`Model=1`**: n=1048 runs — min 7.6s, median **11.1s**, p95 15.1s,
+  max 37.9s. **Nearly independent of window length** (≤90d 9.8s, ≤1a
+  10.8s, ≤2a 11.0s, >4a 11.9s): terminal startup/shutdown dominates, not
+  the replay.
+- **`Model=4`**: only 7 runs exist on the whole machine, all GBPJPY H1,
+  all ~1800-day windows. 4 produced a report — 242.2s, 243.8s, 306.2s,
+  379.8s. The other 3 produced none.
+- **Paired on the same symbol/period/window** (GBPJPY H1, 2020→2024):
+  M1 median **18.9s** (n=18) against Model 4 median **~275s** (n=4).
+  **Roughly 13-15x.**
+
+Run counts per candidate, derived from the config rather than assumed:
+
+- `Model=1` = 2 (smoke + in-sample) + grid points + sensitivity points +
+  `n_folds`
+- `Model=4` = `shortlist_k` + `n_windows` × (`shortlist_k` + 1) + 1
+  (causality) + 1 (final OOS)
+
+True walk-forward dispatches one TRAINING run per shortlist point per
+window plus one VALIDATION run (`wfo-train-<i>` / `wfo-validate-<i>`,
+producers.py); the classic walk-forward dispatches exactly one backtest
+per fold and never re-optimizes (`walkforward/runner.py`).
+
+For `config/pipeline-gbpjpy-h1-r2-breakout.json` (3 grid points,
+`shortlist_k=3`, 3 sensitivity points, `n_folds=5`, `n_windows=1`) that is
+**13 `Model=1` runs and 9 `Model=4` runs** — about 4 minutes of M1
+against 35-55 minutes of ticks, so **a full drive is roughly 40-60
+minutes and ~90% of it is the nine tick runs.** Two consequences worth
+carrying: widening the SCREENING grid is cheap and raising
+`promotion_shortlist_k` or `n_windows` is not (each +1 on the shortlist
+buys one decisive run AND one training run per window); and
+`run_backtest`'s default `timeout=300` is BELOW a measured 379.8s Model-4
+run, so a direct `run_backtest(model=4)` over five years can time out
+even though the professional path (which does not use that default) does
+not.
+
+Caveat on the tick figure: four runs, all on one symbol/period and one
+window length. It is an order of magnitude, not a calibrated mean, and
+whether Model 4 scales linearly with window length is UNMEASURED here.
 
 ## The production path (System A, end to end) — traps
 

@@ -37,8 +37,15 @@ def _running_job(conn: sqlite3.Connection) -> str:
 def test_progress_is_contiguous_monotonic_and_counts_partial_final_block() -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
-    assert latest_version() == 56
+    # NO absolute `latest_version()` pin here, deliberately. This test is about
+    # migration 055, and an equality against the tail of the whole tuple is a
+    # hand-written enumeration of a DIFFERENT migration's number: it shipped as
+    # `== 56`, then 057 landed and it failed while nothing about 055 had moved.
+    # The identity pin below is derived from the tuple itself and is what this
+    # test actually needs -- that 055 is the migration it claims to be, at the
+    # index it claims to be at.
     assert schema.MIGRATIONS[54] == (55, schema._MIGRATION_055_OPERATOR_JOB_PROGRESS)
+    assert latest_version() >= 55
     job_id = _running_job(conn)
     progress = OperatorJobProgressRepository(conn)
 
