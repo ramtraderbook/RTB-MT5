@@ -33,6 +33,7 @@ from rtb.optimization.errors import (
 from rtb.serialization import sanitize_non_finite
 
 __all__ = [
+    "FunnelSelectionResult",
     "OptimizationGridPoint",
     "OptimizationPointResult",
     "OptimizationResult",
@@ -43,6 +44,30 @@ __all__ = [
     "build_optimization_result",
     "whole_grid_unprofitable",
 ]
+
+
+@dataclass(frozen=True, slots=True)
+class FunnelSelectionResult:
+    """Model1-only shortlist selection; structurally not approval evidence."""
+
+    plan_sha256: str
+    promotion_sha256: str
+    winner_ordinal: int
+    winner_parameters_json: str
+    selection_root_sha256: str
+
+    def canonical_json(self) -> str:
+        return json.dumps(
+            {
+                "plan_sha256": self.plan_sha256,
+                "promotion_sha256": self.promotion_sha256,
+                "selection_root_sha256": self.selection_root_sha256,
+                "winner_ordinal": self.winner_ordinal,
+                "winner_parameters_json": self.winner_parameters_json,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -122,7 +147,7 @@ def _is_finite_number(value: object) -> bool:
     simply treating that point as not selectable."""
     try:
         return math.isfinite(value)
-    except (TypeError, OverflowError):
+    except TypeError, OverflowError:
         return False
 
 
@@ -408,9 +433,8 @@ def build_optimization_result(
     for position, (grid_point, point_result) in enumerate(
         zip(grid_points, point_results, strict=True)
     ):
-        if (
-            point_result.index != grid_point.index
-            or dict(point_result.offsets) != dict(grid_point.offsets)
+        if point_result.index != grid_point.index or dict(point_result.offsets) != dict(
+            grid_point.offsets
         ):
             raise OptimizationGridError(
                 f"build_optimization_result(): point_results[{position}] "

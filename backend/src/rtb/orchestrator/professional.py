@@ -33,6 +33,9 @@ class DiagnosticExecution:
 
     receipt: TesterExecutionReceipt
     diagnostic_log: bytes
+    net_profit: float | None = None
+    total_trades: int | None = None
+    max_drawdown: float | None = None
 
 
 def _metadata_from_log(
@@ -150,7 +153,9 @@ def run_attested_diagnostic(
     dispatched_at_utc: str, claimed_at_utc: str, committed_at_utc: str,
     recorded_at_utc: str,
     completed_at_fn: Callable[[], str] | None = None,
-) -> CausalityEvidenceRecord:
+    stage: str = "causality",
+    accept_fn: Callable[[DiagnosticExecution], bool] | None = None,
+) -> CausalityEvidenceRecord | None:
     """Own exactly one diagnostic claim/spawn and persist its signed causal chain."""
     authority_digest = authority.authority_sha256
     expected = {
@@ -164,15 +169,18 @@ def run_attested_diagnostic(
         raise ValueError("diagnostic reservation does not match causal authority")
     manifest = tuple(CausalDependency(*item) for item in authority.manifest)
     attempt = attempts.reserve_durable(
-        candidate_id=candidate_db_id, stage="causality", ordinal=ordinal,
+        candidate_id=candidate_db_id, stage=stage, ordinal=ordinal,
         identity=reservation, dispatched_at_utc=dispatched_at_utc,
     )
     if attempt.state == "COMMITTED":
         attempt = attempts.require_passing_attempt(
-            attempt_id=attempt.attempt_id, candidate_id=candidate_db_id, stage="causality",
+            attempt_id=attempt.attempt_id, candidate_id=candidate_db_id, stage=stage,
         )
         saved = coordinator.repository.get(candidate_db_id)
         if saved is None:
+            outcome = json.loads(attempt.outcome_json or "{}")
+            if outcome.get("accepted") is False:
+                return None
             raise ValueError("committed diagnostic lacks causal evidence; refusing redispatch")
         envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
         expected_identity = _identity_from_attempt(
@@ -209,6 +217,7 @@ def run_attested_diagnostic(
         report_sha256 = receipt.report_sha256
         assert report_sha256 is not None
         outcome = {
+            "accepted": accept_fn(execution) if accept_fn is not None else True,
             "attempt_id": attempt.attempt_id,
             "causal_authority_sha256": authority_digest,
             "diagnostic_log_sha256": log_sha256,
@@ -217,6 +226,12 @@ def run_attested_diagnostic(
             "reservation_sha256": reservation.canonical_sha256(),
             "status": "completed",
         }
+        if execution.net_profit is not None:
+            outcome["net_profit"] = execution.net_profit
+        if execution.total_trades is not None:
+            outcome["total_trades"] = execution.total_trades
+        if execution.max_drawdown is not None:
+            outcome["max_drawdown"] = execution.max_drawdown
         committed = attempts.commit(
             attempt.attempt_id,
             outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
@@ -229,6 +244,8 @@ def run_attested_diagnostic(
             committed, campaign_key=campaign_key, authority=authority,
             reservation=reservation,
         )
+        if outcome["accepted"] is not True:
+            return None
         return coordinator.append_causality(
             candidate_id=candidate_db_id, identity=identity, expected_identity=identity,
             manifest=manifest, metadata=metadata,

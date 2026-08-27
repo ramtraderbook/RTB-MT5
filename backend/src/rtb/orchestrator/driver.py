@@ -115,6 +115,7 @@ from rtb.campaign.pipeline import (
     record_backtest_result,
     record_compile_result,
     record_optimization_rejection,
+    record_revalidation_rejection,
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
@@ -131,7 +132,10 @@ from rtb.campaign.sensitivity_gate import (
     sensitivity_criterion_from_config,
 )
 from rtb.campaign.service import record_oos_result
-from rtb.campaign.staged_optimization_gate import evaluate_staged_optimization_gate
+from rtb.campaign.staged_optimization_gate import (
+    evaluate_funnel_selection_gate,
+    evaluate_staged_optimization_gate,
+)
 from rtb.campaign.states import CampaignState, CandidateState
 from rtb.campaign.walk_forward_gate import (
     evaluate_walk_forward_gate,
@@ -140,9 +144,10 @@ from rtb.campaign.walk_forward_gate import (
 from rtb.campaign_scope import required_evaluation_windows
 from rtb.causality import CausalityPreconditionError, require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
+from rtb.fidelity import RevalidationOutcome
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
-from rtb.optimization.models import StagedOptimizationResult
+from rtb.optimization.models import FunnelSelectionResult, StagedOptimizationResult
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.bootstrap import compose_campaign_usage
 from rtb.orchestrator.errors import (
@@ -204,6 +209,7 @@ from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
     StagedOptimizationRepository,
 )
+from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
@@ -351,6 +357,17 @@ cannot drift from what the function does."""
 
 _DEFAULT_RETRY_POLICY = RetryPolicy()
 _DEFAULT_TESTER_DEPS = TesterDeps()
+
+
+def _model_kwargs(
+    artifacts: CandidateArtifacts, configs: PipelineConfigs, *, robustness: bool = False
+) -> dict[str, object]:
+    kwargs = dict(artifacts.backtest_kwargs)
+    policy = configs.execution_fidelity
+    if policy is not None:
+        kwargs["model"] = policy.robustness_model if robustness else policy.exploration_model
+    return kwargs
+
 
 _LOG = logging.getLogger(__name__)
 """feat: orchestrator-tracking-wiring -- the stdlib logger the fail-open
@@ -1100,7 +1117,7 @@ def _step_compiled(
         to_date=to_date,
         inputs=params,
         cwd=cwd,
-        **artifacts.backtest_kwargs,
+        **_model_kwargs(artifacts, configs),
     )
     report = deps.parse_report_fn(report_path)
     _emit_backtest_report(
@@ -1134,6 +1151,7 @@ def _step_smoke_test_passed(
     binding: StrategyBinding,
     params: dict[str, object],
     artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
     usage: CampaignUsage,
     now_fn: Callable[[], str],
     deps: TesterDeps,
@@ -1157,7 +1175,7 @@ def _step_smoke_test_passed(
         to_date=_in_sample_upper_bound(campaign),
         inputs=params,
         cwd=cwd,
-        **artifacts.backtest_kwargs,
+        **_model_kwargs(artifacts, configs),
     )
     report = deps.parse_report_fn(report_path)
     _emit_backtest_report(
@@ -1418,14 +1436,11 @@ def _oos_promotion_metrics(
         "max_drawdown_pct": float(max_drawdown_pct),
         "max_profit_concentration": max(positive) / sum(positive),
         "profitable_subperiod_fraction": sum(value > 0 for value in slices) / 4,
-        "is_degradation": (
-            preflight.in_sample_expectancy - oos_expectancy
-        ) / preflight.in_sample_expectancy,
+        "is_degradation": (preflight.in_sample_expectancy - oos_expectancy)
+        / preflight.in_sample_expectancy,
     }
     if not all(
-        math.isfinite(float(value))
-        for value in derived.values()
-        if not isinstance(value, bool)
+        math.isfinite(float(value)) for value in derived.values() if not isinstance(value, bool)
     ):
         raise DegradedInputError("OOS promotion derived metric is non-finite")
     return derived
@@ -1764,9 +1779,15 @@ def _step_backtested(
                 artifacts=artifacts,
                 parameters=params,
                 config=configs.optimization,
+                execution_fidelity=configs.execution_fidelity,
                 now_fn=now_fn,
             )
-            if not isinstance(produced, StagedOptimizationResult):
+            expected_type = (
+                FunnelSelectionResult
+                if configs.execution_fidelity is not None
+                else StagedOptimizationResult
+            )
+            if not isinstance(produced, expected_type):
                 raise OptimizationEvidenceError(
                     "profile-bound optimization did not produce a staged result"
                 )
@@ -1818,6 +1839,16 @@ def _step_backtested(
             usage=usage,
             point_results=exc.point_results,
             min_trades_per_point=configs.optimization.min_trades_per_point,
+            now_utc=now_fn(),
+        )
+        return
+    if isinstance(result, FunnelSelectionResult):
+        evaluate_funnel_selection_gate(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            result=result,
+            usage=usage,
             now_utc=now_fn(),
         )
         return
@@ -2339,7 +2370,7 @@ def _measure_sensitivity(
         load_point_result_fn=_load_point,
         persist_point_report_fn=_persist_point,
         cwd=cwd,
-        **artifacts.backtest_kwargs,
+        **_model_kwargs(artifacts, configs, robustness=True),
     )
     return result, train_start, is_upper
 
@@ -2502,7 +2533,7 @@ def _step_optimized(
             artifacts=artifacts,
         )
     try:
-        if profile_bound:
+        if profile_bound and configs.execution_fidelity is None:
             if configs.true_walk_forward is None:
                 raise FoldExecutionError(
                     "profile-bound campaign requires configured true walk-forward"
@@ -2663,19 +2694,39 @@ def _step_optimized(
             return 0
 
         if profile_bound:
-            if deps.causal_producer_fn is None:
-                raise CausalityPreconditionError(
-                    "profile-bound campaign has no authenticated causal producer"
+            if configs.execution_fidelity is not None:
+                if deps.revalidation_producer_fn is None:
+                    raise CausalityPreconditionError(
+                        "funnel campaign has no decisive revalidation producer"
+                    )
+                revalidation = deps.revalidation_producer_fn(
+                    conn=conn, approved=approved, campaign=campaign,
+                    candidate=candidate, artifacts=artifacts, parameters=params,
+                    optimization_config=configs.optimization,
+                    execution_fidelity=configs.execution_fidelity, now_fn=now_fn,
                 )
-            deps.causal_producer_fn(
-                conn=conn,
-                approved=approved,
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                parameters=params,
-                now_fn=now_fn,
-            )
+                if not isinstance(revalidation, RevalidationOutcome):
+                    raise CausalityPreconditionError(
+                        "funnel revalidation producer returned unsupported evidence"
+                    )
+                if revalidation.verdict == "FAIL":
+                    record_revalidation_rejection(
+                        conn, campaign=campaign, candidate=candidate,
+                        usage=usage, now_utc=now_fn(),
+                    )
+                    return 0
+                assert revalidation.selected_parameters_json is not None
+                params = json.loads(revalidation.selected_parameters_json)
+            else:
+                if deps.causal_producer_fn is None:
+                    raise CausalityPreconditionError(
+                        "profile-bound campaign has no authenticated causal producer"
+                    )
+                deps.causal_producer_fn(
+                    conn=conn, approved=approved, campaign=campaign,
+                    candidate=candidate, artifacts=artifacts,
+                    parameters=params, now_fn=now_fn,
+                )
         require_oos_causality_precondition(
             conn,
             campaign_id=campaign.id,
@@ -2703,9 +2754,7 @@ def _step_optimized(
             recorded_at_utc=checked_at,
         )
 
-    persisted_backtest_id = CandidateBacktestRepository(conn).get(
-        oos_candidate.id, "out-of-sample"
-    )
+    persisted_backtest_id = CandidateBacktestRepository(conn).get(oos_candidate.id, "out-of-sample")
     if profile_bound and persisted_backtest_id is not None:
         _require_profiled_final_oos_binding(
             conn, campaign=oos_campaign, candidate=oos_candidate, binding=binding
@@ -2713,9 +2762,7 @@ def _step_optimized(
     if persisted_backtest_id is None:
         if profile_bound:
             if deps.final_oos_fn is None:
-                raise InputBindingError(
-                    "profile-bound campaign has no owned final OOS producer"
-                )
+                raise InputBindingError("profile-bound campaign has no owned final OOS producer")
             report = deps.final_oos_fn(
                 conn=conn,
                 approved=approved,
@@ -2855,7 +2902,7 @@ def _measure_walk_forward(
         run_backtest_fn=deps.run_backtest_fn,
         parse_report_fn=deps.parse_report_fn,
         cwd=cwd,
-        **artifacts.backtest_kwargs,
+        **_model_kwargs(artifacts, configs, robustness=True),
     )
     _emit_robustness_page(
         deps,
@@ -2879,8 +2926,14 @@ def _measure_walk_forward(
 
 
 def _replay_robustness_transition(
-    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate,
-    target: CandidateState, usage: CampaignUsage, now_utc: str, reason: str,
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    target: CandidateState,
+    usage: CampaignUsage,
+    now_utc: str,
+    reason: str,
 ) -> None:
     enforce_campaign_limits(conn, campaign=campaign, usage=usage, now_utc=now_utc)
     with transaction(conn):
@@ -2903,6 +2956,7 @@ def _replay_robustness_transition(
             reason=reason,
             occurred_at_utc=now_utc,
         )
+
 
 def _step_out_of_sample_passed(
     conn: sqlite3.Connection,
@@ -3165,6 +3219,12 @@ def _persist_professional_approval_evidence(
         raise ValueError("professional approval code lineage differs")
     causal = CausalityEvidenceRepository(conn).get(candidate.id)
     true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
+    fidelity_row = conn.execute(
+        "SELECT policy_json,policy_sha256 FROM campaign_execution_fidelity_policies "
+        "WHERE campaign_id=?",
+        (campaign.id,),
+    ).fetchone()
+    funnel = fidelity_row is not None
     robustness = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     oos = OOSResultRepository(conn).get(campaign.id)
     walk_forward = WalkForwardResultRepository(conn).get(candidate.id)
@@ -3174,9 +3234,15 @@ def _persist_professional_approval_evidence(
         causal is None
         or causal.verdict != "PASS"
         or hashlib.sha256(causal.evidence_json.encode()).hexdigest() != causal.evidence_sha256
-        or true_wfo is None
-        or true_wfo.verdict != "PASS"
-        or hashlib.sha256(true_wfo.result_json.encode()).hexdigest() != true_wfo.result_sha256
+        or (
+            not funnel
+            and (
+                true_wfo is None
+                or true_wfo.verdict != "PASS"
+                or hashlib.sha256(true_wfo.result_json.encode()).hexdigest()
+                != true_wfo.result_sha256
+            )
+        )
         or robustness is None
         or oos is None
         or oos.candidate_id != candidate.id
@@ -3190,26 +3256,45 @@ def _persist_professional_approval_evidence(
     ):
         raise ValueError("professional approval evidence is incomplete")
 
-    require_authenticated_true_walk_forward_result(
-        conn,
-        campaign_id=campaign.id,
-        candidate_id=candidate.id,
-        attempt_repository=ProfessionalAttemptRepository(conn),
-    )
+    if not funnel:
+        require_authenticated_true_walk_forward_result(
+            conn,
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            attempt_repository=ProfessionalAttemptRepository(conn),
+        )
 
     attempts = ProfessionalAttemptRepository(conn)
     if not attempts.has_authority():
         raise ValueError("professional approval authority is unavailable")
-    staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
-    if staged_search is None or staged_search["integrity"] != "PASS":
-        raise ValueError("professional staged-search lineage is incomplete")
-    attempt_rows = conn.execute(
-        "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
-        "WHERE candidate_id=? AND "
-        "(stage='causality' OR stage='optimization' OR stage LIKE 'wfo-%') "
-        "ORDER BY stage,ordinal,attempt_id",
-        (candidate.id,),
-    ).fetchall()
+    if funnel:
+        selection = conn.execute(
+            "SELECT promotion_sha256,selection_root_sha256,result_sha256 "
+            "FROM staged_selection_results WHERE candidate_id=?", (candidate.id,),
+        ).fetchone()
+        calibration = FunnelCalibrationRepository(conn).outcome(candidate.id)
+        if selection is None or calibration is None or calibration.verdict != "PASS":
+            raise ValueError("professional funnel lineage is incomplete")
+        staged_search = {
+            "integrity": "PASS", "kind": "MODEL1_SELECTION",
+            "promotion_sha256": selection[0],
+            "selection_root_sha256": selection[1], "result_sha256": selection[2],
+        }
+        attempt_rows = conn.execute(
+            "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND stage='winner-revalidation' "
+            "ORDER BY ordinal,attempt_id", (candidate.id,),
+        ).fetchall()
+    else:
+        staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
+        if staged_search is None or staged_search["integrity"] != "PASS":
+            raise ValueError("professional staged-search lineage is incomplete")
+        attempt_rows = conn.execute(
+            "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND "
+            "(stage='causality' OR stage='optimization' OR stage LIKE 'wfo-%') "
+            "ORDER BY stage,ordinal,attempt_id", (candidate.id,),
+        ).fetchall()
     final_attempt = FinalOosRepository(conn).active_attempt(
         campaign_id=campaign.id, candidate_id=candidate.id
     )
@@ -3236,15 +3321,21 @@ def _persist_professional_approval_evidence(
             }
         )
 
-    policy_json = json.dumps(
-        {
+    policy_document = {
             "campaign_spec_sha256": hashlib.sha256(campaign.spec_json.encode()).hexdigest(),
             "monte_carlo": json.loads(robustness.monte_carlo_json),
             "optimization": json.loads(robustness.optimization_json),
             "sensitivity": json.loads(robustness.sensitivity_json),
-            "true_walk_forward": json.loads(true_wfo.config_json),
             "walk_forward": json.loads(robustness.walk_forward_json),
-        },
+        }
+    if funnel:
+        assert fidelity_row is not None
+        policy_document["execution_fidelity"] = json.loads(fidelity_row[0])
+    else:
+        assert true_wfo is not None
+        policy_document["true_walk_forward"] = json.loads(true_wfo.config_json)
+    policy_json = json.dumps(
+        policy_document,
         sort_keys=True,
         separators=(",", ":"),
         allow_nan=False,
@@ -3268,9 +3359,13 @@ def _persist_professional_approval_evidence(
             },
             "profile_sha256": profile.profile_sha256,
             "runtime_profile_sha256": runtime.runtime_profile_sha256,
-            "schema_version": 2,
+            "schema_version": 3 if funnel else 2,
             "staged_search": staged_search,
-            "true_walk_forward_result_sha256": true_wfo.result_sha256,
+            **(
+                {"funnel_calibration": "PASS"}
+                if funnel
+                else {"true_walk_forward_result_sha256": true_wfo.result_sha256}
+            ),
         },
         sort_keys=True,
         separators=(",", ":"),
@@ -3516,6 +3611,12 @@ def run_candidate_pipeline(
         optimization_json=canonical_config_json(configs.optimization),
         recorded_at_utc=now_fn(),
     )
+    if configs.execution_fidelity is not None:
+        ExecutionFidelityRepository(conn).pin(
+            campaign_id=campaign.id,
+            policy=configs.execution_fidelity,
+            recorded_at_utc=now_fn(),
+        )
 
     # SDD change `campaign-tick-data-pinning`: pin THIS candidate's own
     # symbol (`binding.symbol`) write-once for the campaign,
@@ -3698,6 +3799,7 @@ def run_candidate_pipeline(
                         binding=binding,
                         params=effective_params,
                         artifacts=artifacts,
+                        configs=configs,
                         usage=fresh_usage,
                         now_fn=now_fn,
                         deps=deps,
@@ -3725,9 +3827,7 @@ def run_candidate_pipeline(
                 claim = (
                     nullcontext()
                     if profile_bound
-                    else _claim_legacy_oos_step(
-                        conn, campaign=fresh_campaign, candidate=current
-                    )
+                    else _claim_legacy_oos_step(conn, campaign=fresh_campaign, candidate=current)
                 )
                 with claim:
                     _run_with_retry(

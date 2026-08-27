@@ -9,13 +9,17 @@ import pytest
 from backend.tests.test_professional_evidence import _receipt
 
 from rtb.campaign.limits import CampaignUsage
-from rtb.campaign.staged_optimization_gate import evaluate_staged_optimization_gate
+from rtb.campaign.staged_optimization_gate import (
+    evaluate_funnel_selection_gate,
+    evaluate_staged_optimization_gate,
+)
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.orchestrator.staged_optimization import (
     StagedAttemptSelection,
     StagedOptimizationBlocked,
     execute_existing_staged_dispatch,
     resolve_staged_attempt,
+    run_funnel_selection,
     run_staged_optimization,
 )
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
@@ -26,6 +30,7 @@ from rtb.storage.evidence import (
     StagedDispatchRecord,
     StagedOptimizationRepository,
 )
+from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
 
 
@@ -1111,6 +1116,49 @@ def test_staged_gate_recomputes_model4_winner_and_counts_one_pass() -> None:
     candidate = _gate(conn, result)
     assert (candidate.state, candidate.optimization_passes, candidate.params_json) == (
         "OPTIMIZED", 1, '{"p":2}',
+    )
+
+
+def test_funnel_selection_commits_model1_shortlist_without_decisive_result() -> None:
+    conn = _db()
+
+    def execute(stage, point, dispatch):
+        assert stage == "SCREENING_MODEL1_M1_OHLC"
+        reservation = ExploratoryReservation(
+            "cand-1", dispatch.dispatch_id, dispatch.plan_sha256, "generation-1",
+            "a" * 64, "b" * 64,
+            json.dumps(point, sort_keys=True, separators=(",", ":")),
+            "EURUSD", "M1", "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z",
+            "c" * 64,
+        )
+        receipt = ExploratoryExecutionReceipt(
+            1, reservation, 1, "M1_OHLC", "c" * 64, "c" * 64, "c" * 64,
+            "d" * 64, "e" * 64, "f" * 64, "2026-08-27T00:00:00Z",
+        )
+        return (
+            {"objective": {0: 9, 1: 8, 2: 7}[point["p"]], "selectable": True},
+            json.loads(receipt.canonical_json()),
+        )
+
+    result = run_funnel_selection(
+        StagedOptimizationRepository(conn), candidate_id=1,
+        points=({"p": 0}, {"p": 1}, {"p": 2}), policy=_policy(),
+        execute=execute, now_fn=lambda: "2026-08-27T00:00:00Z",
+    )
+    conn.execute("UPDATE candidates SET state='BACKTESTED' WHERE id=1")
+    candidate = evaluate_funnel_selection_gate(
+        conn, campaign=CampaignRepository(conn).get("c-1"),
+        candidate=CandidateRepository(conn).get("cand-1"), result=result,
+        usage=CampaignUsage(1, 1, 0, 1, 1, 1), now_utc="2026-08-27T00:00:01Z",
+    )
+
+    assert candidate.state == "OPTIMIZED"
+    assert candidate.params_json == '{"p":0}'
+    assert conn.execute("SELECT COUNT(*) FROM staged_selection_results").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM staged_decisive_results").fetchone()[0] == 0
+    assert all(
+        row.stage == "SCREENING_MODEL1_M1_OHLC"
+        for row in StagedOptimizationRepository(conn).list_dispatches(1)
     )
 
 

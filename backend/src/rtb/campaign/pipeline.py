@@ -75,6 +75,7 @@ from rtb.optimization.models import OptimizationPointResult, whole_grid_unprofit
 from rtb.sensitivity.config import SensitivityConfig
 from rtb.sensitivity.models import SensitivityResult
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
+from rtb.storage.funnel import FunnelCalibrationRepository
 from rtb.tester.report import BacktestReport
 from rtb.walkforward.config import ProfessionalWalkForwardConfig
 from rtb.walkforward.professional import (
@@ -87,10 +88,34 @@ __all__ = [
     "record_backtest_result",
     "record_compile_result",
     "record_optimization_rejection",
+    "record_revalidation_rejection",
     "record_smoke_result",
     "record_sensitivity_rejection",
     "record_true_walk_forward_rejection",
 ]
+
+
+def record_revalidation_rejection(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    now_utc: str,
+) -> Candidate:
+    """Reject only from a persisted two-attempt decisive NONE_PASS."""
+    outcome = FunnelCalibrationRepository(conn).outcome(candidate.id)
+    if outcome is None or outcome.verdict != "FAIL":
+        raise TypeError("revalidation rejection requires persisted NONE_PASS evidence")
+    return transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=now_utc,
+        usage=usage,
+        reason="winner-revalidation:rejected:shortlist-two-none-pass",
+    )
 
 
 def record_backtest_result(

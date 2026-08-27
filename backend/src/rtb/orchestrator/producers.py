@@ -11,10 +11,14 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
-from rtb.campaign.staged_optimization_gate import require_staged_decisive_authority
+from rtb.campaign.staged_optimization_gate import (
+    require_funnel_selection_authority,
+    require_staged_decisive_authority,
+)
 from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
+from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
 from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult
@@ -26,6 +30,7 @@ from rtb.orchestrator.professional import (
 )
 from rtb.orchestrator.staged_optimization import (
     execute_existing_staged_dispatch,
+    run_funnel_selection,
     run_staged_optimization,
 )
 from rtb.storage.campaigns import (
@@ -38,6 +43,7 @@ from rtb.storage.evidence import (
     StagedOptimizationRepository,
     load_professional_evidence_authority,
 )
+from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.tester.backtest import (
     execute_attested_diagnostic_backtest,
@@ -82,13 +88,7 @@ class ExploratoryBoundaryExecution:
 
 def _professional_journal_path(terminal_data_dir: Path, date_stamp: str) -> Path:
     """Return the local tester agent journal that owns EA ``Print`` frames."""
-    return (
-        terminal_data_dir
-        / "Tester"
-        / "Agent-127.0.0.1-3000"
-        / "logs"
-        / f"{date_stamp}.log"
-    )
+    return terminal_data_dir / "Tester" / "Agent-127.0.0.1-3000" / "logs" / f"{date_stamp}.log"
 
 
 def _professional_journal_date_stamp(observed_at: datetime | None = None) -> str:
@@ -98,8 +98,11 @@ def _professional_journal_date_stamp(observed_at: datetime | None = None) -> str
 
 
 def _causal_diagnostic_bundle(
-    *, attempt_id: str, reservation: ReservationIdentity,
-    receipt: TesterExecutionReceipt, observations: tuple[object, ...],
+    *,
+    attempt_id: str,
+    reservation: ReservationIdentity,
+    receipt: TesterExecutionReceipt,
+    observations: tuple[object, ...],
     manifest: tuple[tuple[str, str, int], ...],
 ) -> bytes:
     from rtb.tester.attestation import DependencyObservation
@@ -151,10 +154,24 @@ ProfessionalBoundary = Callable[..., ProfessionalBoundaryExecution]
 
 
 def build_optimization_producer(
-    boundary: ProfessionalBoundary, *, dispatch_id: str | None = None,
+    boundary: ProfessionalBoundary,
+    *,
+    dispatch_id: str | None = None,
 ) -> Callable[..., object]:
     """Run the frozen Model1 screening and exact Model4 decisive shortlist."""
-    def produce(*, conn, approved, campaign, candidate, artifacts, parameters, config, now_fn):
+
+    def produce(
+        *,
+        conn,
+        approved,
+        campaign,
+        candidate,
+        artifacts,
+        parameters,
+        config,
+        execution_fidelity=None,
+        now_fn,
+    ):
         attempts = ProfessionalAttemptRepository(conn)
         if not attempts.has_authority():
             raise ValueError("professional evidence authority is unavailable")
@@ -172,12 +189,17 @@ def build_optimization_producer(
             axis.name: (
                 str(min(point.params[axis.name] for point in grid)),
                 str(max(point.params[axis.name] for point in grid)),
-            ) for axis in config.axes
+            )
+            for axis in config.axes
         }
         policy = PromotionPolicyV1(
-            config.promotion_quantum, bounds, config.promotion_plateau_radius,
-            config.promotion_plateau_epsilon, config.promotion_minimum_neighbours,
-            config.promotion_shortlist_k, config.promotion_minimum_k,
+            config.promotion_quantum,
+            bounds,
+            config.promotion_plateau_radius,
+            config.promotion_plateau_epsilon,
+            config.promotion_minimum_neighbours,
+            config.promotion_shortlist_k,
+            config.promotion_minimum_k,
             DEFAULT_OBJECTIVE_NAME,
         )
         selected_generation = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
@@ -264,6 +286,13 @@ def build_optimization_producer(
                 StagedOptimizationRepository(conn), candidate_id=candidate.id,
                 dispatch_id=dispatch_id, execute=execute, now_fn=now_fn,
             )
+        if execution_fidelity is not None:
+            return run_funnel_selection(
+                StagedOptimizationRepository(conn), candidate_id=candidate.id,
+                points=tuple(dict(point.params) for point in grid), policy=policy,
+                execute=execute, now_fn=now_fn,
+                minimum_trades_per_point=config.min_trades_per_point,
+            )
         return run_staged_optimization(
             StagedOptimizationRepository(conn), candidate_id=candidate.id,
             points=tuple(dict(point.params) for point in grid), policy=policy,
@@ -275,6 +304,7 @@ def build_optimization_producer(
                 "window_to_utc": decisive_end.strftime("%Y-%m-%dT00:00:00Z"),
             },
         )
+
     return produce
 
 
@@ -293,18 +323,32 @@ class OwnedMt5ProfessionalBoundary:
             terminal_path = self.terminal_data_dir / "terminal64.exe"
             self.copy_ticks_range = IndependentTickEvidenceReader(
                 lambda symbol, start, end, flags, timeframe=None: read_owned_tick_stream(
-                    terminal_path, symbol, start, end, flags,
+                    terminal_path,
+                    symbol,
+                    start,
+                    end,
+                    flags,
                     **({"timeframe": timeframe} if timeframe is not None else {}),
-                    **({"on_progress": self.progress.advance}
-                       if self.progress is not None else {}),
+                    **({"on_progress": self.progress.advance} if self.progress is not None else {}),
                 )
             )
         else:
             self.copy_ticks_range = copy_ticks_range
 
     def execute_exploratory(
-        self, *, approved, artifacts, candidate, parameters, dispatch, generation,
-        professional_profile, from_date, to_date, recorded_at_utc, **_kwargs,
+        self,
+        *,
+        approved,
+        artifacts,
+        candidate,
+        parameters,
+        dispatch,
+        generation,
+        professional_profile,
+        from_date,
+        to_date,
+        recorded_at_utc,
+        **_kwargs,
     ) -> ExploratoryBoundaryExecution:
         from rtb.tester import backtest as tester_backtest
         from rtb.tester import read_owned_m1_identity
@@ -315,17 +359,25 @@ class OwnedMt5ProfessionalBoundary:
         def identity(_stage):
             return read_owned_m1_identity(
                 self.terminal_data_dir / "terminal64.exe",
-                professional_profile.symbol, start, end,
+                professional_profile.symbol,
+                start,
+                end,
             )
 
         pinned = identity("pin")
         reservation = ExploratoryReservation(
-            candidate.candidate_id, dispatch.dispatch_id, dispatch.plan_sha256,
-            generation.attempt_id, artifacts.code_sha256,
+            candidate.candidate_id,
+            dispatch.dispatch_id,
+            dispatch.plan_sha256,
+            generation.attempt_id,
+            artifacts.code_sha256,
             professional_profile.canonical_sha256(),
             json.dumps(dict(parameters), sort_keys=True, separators=(",", ":")),
-            professional_profile.symbol, "M1", pinned.window_from_utc,
-            pinned.window_to_utc, pinned.canonical_sha256(),
+            professional_profile.symbol,
+            "M1",
+            pinned.window_from_utc,
+            pinned.window_to_utc,
+            pinned.canonical_sha256(),
         )
         journal = _professional_journal_path(
             self.terminal_data_dir, _professional_journal_date_stamp()
@@ -334,14 +386,21 @@ class OwnedMt5ProfessionalBoundary:
         runner = make_owned_process_runner(
             owner_name=f"Global\\rtb-exploratory-{dispatch.dispatch_id[:16]}",
             terminal_data_dir=self.terminal_data_dir,
-            lease_sha256=reservation.dispatch_id, journal_path=journal,
+            lease_sha256=reservation.dispatch_id,
+            journal_path=journal,
         )
 
         def run_model1(**_forced):
             return tester_backtest.run_backtest(
-                approved, artifacts.ex5_path, symbol=professional_profile.symbol,
-                period=artifacts.period, from_date=from_date, to_date=to_date,
-                inputs=parameters, model=1, runner=runner,
+                approved,
+                artifacts.ex5_path,
+                symbol=professional_profile.symbol,
+                period=artifacts.period,
+                from_date=from_date,
+                to_date=to_date,
+                inputs=parameters,
+                model=1,
+                runner=runner,
                 cwd=work_root / "exploratory" / dispatch.dispatch_id,
             )
 
@@ -349,17 +408,21 @@ class OwnedMt5ProfessionalBoundary:
             if runner.origin is None or runner.artifact_evidence is None:
                 raise ValueError("owned exploratory process evidence is incomplete")
             return (
-                runner.origin.canonical_sha256(), runner.artifact_evidence.report_sha256,
+                runner.origin.canonical_sha256(),
+                runner.artifact_evidence.report_sha256,
                 runner.owned_composite_sha256 or "",
             )
 
         receipt = execute_exploratory_backtest(
-            reservation, bar_probe=identity, tester_runner=run_model1,
-            owned_evidence_probe=owned_evidence, recorded_at_utc=recorded_at_utc,
+            reservation,
+            bar_probe=identity,
+            tester_runner=run_model1,
+            owned_evidence_probe=owned_evidence,
+            recorded_at_utc=recorded_at_utc,
         )
-        return ExploratoryBoundaryExecution(receipt, parse_report(
-            work_root / "exploratory" / dispatch.dispatch_id / "report.htm"
-        ))
+        return ExploratoryBoundaryExecution(
+            receipt, parse_report(work_root / "exploratory" / dispatch.dispatch_id / "report.htm")
+        )
 
     def __call__(
         self,
@@ -441,9 +504,7 @@ class OwnedMt5ProfessionalBoundary:
                     unit="tester_runs",
                     total_units=1,
                 )
-            report_path = __import__(
-                "rtb.tester.backtest", fromlist=["run_backtest"]
-            ).run_backtest(
+            report_path = __import__("rtb.tester.backtest", fromlist=["run_backtest"]).run_backtest(
                 *args, **kwargs, runner=runner, cwd=work_dir
             )
             if self.progress is not None:
@@ -512,7 +573,7 @@ class OwnedMt5ProfessionalBoundary:
                     observations=result.observations,
                     manifest=manifest,
                 )
-                if stage == "causality"
+                if stage in {"causality", "winner-revalidation"}
                 else result.diagnostic_log
             ),
             report,
@@ -589,8 +650,8 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
         require_staged_decisive_authority(conn, candidate.id)
         authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
-        runtime_projection = (
-            ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
+        runtime_projection = ExecutionProfileRepository(conn).runtime_projection(
+            projection.profile_id
         )
         profile = runtime_projection.runtime_profile
         reservation = _reservation(
@@ -625,7 +686,13 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
                 professional_profile=profile,
                 recorded_at_utc=moment,
             )
-            return DiagnosticExecution(execution.receipt, execution.diagnostic_log)
+            return DiagnosticExecution(
+                execution.receipt,
+                execution.diagnostic_log,
+                execution.net_profit,
+                execution.total_trades,
+                execution.report.metrics.max_drawdown if execution.report is not None else None,
+            )
 
         moment = now_fn()
         return run_attested_diagnostic(
@@ -643,6 +710,193 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             recorded_at_utc=moment,
             completed_at_fn=now_fn,
         )
+
+    return produce
+
+
+def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
+    """Revalidate an ordered Model1 shortlist under one attested Model4 run at a time.
+
+    The accepted run also supplies the causal observations, so the decisive
+    window is never executed twice for performance and causality.
+    """
+
+    def produce(
+        *,
+        conn,
+        approved,
+        campaign,
+        candidate,
+        artifacts,
+        optimization_config,
+        execution_fidelity: ExecutionFidelityPolicy,
+        now_fn,
+        **_kwargs,
+    ) -> RevalidationOutcome:
+        policy = ExecutionFidelityRepository(conn).require(campaign.id)
+        if policy != execution_fidelity:
+            raise ValueError("runtime funnel policy differs from campaign authority")
+        selection = require_funnel_selection_authority(conn, candidate.id)
+        calibration = FunnelCalibrationRepository(conn)
+        existing = calibration.outcome(candidate.id)
+        if existing is not None:
+            return existing
+        promotion_row = conn.execute(
+            "SELECT shortlist_json,promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
+            (candidate.id,),
+        ).fetchone()
+        if promotion_row is None or promotion_row[1] != selection.promotion_sha256:
+            raise ValueError("revalidation shortlist authority is unavailable")
+        shortlist = json.loads(promotion_row[0])["shortlist"]
+        if len(shortlist) != execution_fidelity.shortlist_size:
+            raise ValueError("revalidation shortlist width differs from frozen policy")
+
+        authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+        projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+        runtime_projection = ExecutionProfileRepository(conn).runtime_projection(
+            projection.profile_id
+        )
+        profile = runtime_projection.runtime_profile
+        profile.require_professional_decisive()
+        attempts = ProfessionalAttemptRepository(conn)
+        evidence_authority = load_professional_evidence_authority(required=True)
+        assert evidence_authority is not None
+        coordinator = ProfessionalEvidenceCoordinator(
+            CausalityEvidenceRepository(conn, evidence_authority), evidence_authority
+        )
+        objective = objective_from_config(optimization_config)
+
+        for position, promoted in enumerate(shortlist, start=1):
+            parameters_json = promoted["parameters_json"]
+            parameters = json.loads(parameters_json)
+            reservation = _reservation(
+                conn,
+                campaign,
+                candidate,
+                artifacts,
+                parameters,
+                stage="winner-revalidation",
+                ordinal=position,
+                from_date=date.fromisoformat(campaign.train_start_utc[:10]),
+                to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
+            )
+            observed_score: list[float | None] = []
+            moment = now_fn()
+
+            def accept(
+                execution: DiagnosticExecution,
+                *,
+                promoted=promoted,
+                observed_score=observed_score,
+            ) -> bool:
+                if (
+                    execution.net_profit is None
+                    or execution.total_trades is None
+                    or execution.max_drawdown is None
+                ):
+                    raise ValueError("revalidation execution metrics are incomplete")
+                score = objective(
+                    OptimizationPointResult(
+                        int(promoted["ordinal"]),
+                        {},
+                        execution.net_profit,
+                        execution.max_drawdown,
+                        execution.total_trades,
+                    )
+                )
+                observed_score.append(score)
+                return score is not None
+
+            def spawn(attempt_id, identity, *, position=position, moment=moment):
+                execution = boundary(
+                    approved=approved,
+                    artifacts=artifacts,
+                    reservation=identity,
+                    stage="winner-revalidation",
+                    ordinal=position,
+                    attempt_id=attempt_id,
+                    professional_profile=profile,
+                    recorded_at_utc=moment,
+                )
+                return DiagnosticExecution(
+                    execution.receipt,
+                    execution.diagnostic_log,
+                    execution.net_profit,
+                    execution.total_trades,
+                    execution.report.metrics.max_drawdown if execution.report is not None else None,
+                )
+
+            causal = run_attested_diagnostic(
+                attempts=attempts,
+                coordinator=coordinator,
+                candidate_db_id=candidate.id,
+                campaign_key=campaign.campaign_id,
+                authority=authority,
+                reservation=reservation,
+                ordinal=position,
+                spawn=spawn,
+                dispatched_at_utc=moment,
+                claimed_at_utc=moment,
+                committed_at_utc=moment,
+                recorded_at_utc=moment,
+                completed_at_fn=now_fn,
+                stage="winner-revalidation",
+                accept_fn=accept,
+            )
+            attempt_row = conn.execute(
+                "SELECT attempt_id,outcome_json,receipt_json FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage='winner-revalidation' AND ordinal=?",
+                (candidate.id, position),
+            ).fetchone()
+            if attempt_row is None or attempt_row[2] is None:
+                raise ValueError("revalidation professional attempt is unavailable")
+            outcome = json.loads(attempt_row[1])
+            receipt = TesterExecutionReceipt.from_json(attempt_row[2])
+            score = (
+                observed_score[0]
+                if observed_score
+                else objective(
+                    OptimizationPointResult(
+                        int(promoted["ordinal"]),
+                        {},
+                        float(outcome["net_profit"]),
+                        float(outcome["max_drawdown"]),
+                        int(outcome["total_trades"]),
+                    )
+                )
+            )
+            passed = causal is not None and score is not None
+            calibration.append_attempt(
+                candidate_id=candidate.id,
+                shortlist_position=position,
+                model1_ordinal=int(promoted["ordinal"]),
+                parameters_json=parameters_json,
+                model1_objective=float(promoted["quantized_objective"]),
+                professional_attempt_id=attempt_row[0],
+                model4_objective=None if score is None else float(score),
+                verdict="PASS" if passed else "FAIL",
+                receipt=receipt,
+                recorded_at_utc=now_fn(),
+            )
+            if passed:
+                final = "FIRST_PASS" if position == 1 else "SECOND_PASS"
+                calibration.finalize(
+                    campaign_id=campaign.id,
+                    candidate_id=candidate.id,
+                    outcome=final,
+                    policy=policy,
+                    recorded_at_utc=now_fn(),
+                )
+                return RevalidationOutcome("PASS", parameters_json, position)
+
+        calibration.finalize(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            outcome="NONE_PASS",
+            policy=policy,
+            recorded_at_utc=now_fn(),
+        )
+        return RevalidationOutcome("FAIL", None, None)
 
     return produce
 
@@ -698,8 +952,7 @@ def _execute_attempt(
     outcome = json.dumps(
         {
             "max_drawdown": (
-                execution.report.metrics.max_drawdown
-                if execution.report is not None else None
+                execution.report.metrics.max_drawdown if execution.report is not None else None
             ),
             "net_profit": execution.net_profit,
             "status": "completed",
@@ -727,8 +980,7 @@ def _execute_attempt(
 def _report_payload(report: BacktestReport) -> dict[str, object]:
     return {
         "deals": [
-            {**dataclasses.asdict(deal), "time": deal.time.isoformat()}
-            for deal in report.deals
+            {**dataclasses.asdict(deal), "time": deal.time.isoformat()} for deal in report.deals
         ],
         "metrics": dataclasses.asdict(report.metrics),
         "opening_balance": report.opening_balance,
@@ -801,7 +1053,24 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
     """Own the single profile-bound final OOS execution before ingestion."""
 
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
-        require_staged_decisive_authority(conn, candidate.id)
+        fidelity = conn.execute(
+            "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+            (campaign.id,),
+        ).fetchone()
+        if fidelity is None:
+            require_staged_decisive_authority(conn, candidate.id)
+        else:
+            require_funnel_selection_authority(conn, candidate.id)
+            revalidation = FunnelCalibrationRepository(conn).outcome(candidate.id)
+            expected = json.dumps(
+                dict(parameters), sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            if (
+                revalidation is None
+                or revalidation.verdict != "PASS"
+                or revalidation.selected_parameters_json != expected
+            ):
+                raise ValueError("final OOS requires the exact decisive revalidated winner")
         projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
         profile = (
             ExecutionProfileRepository(conn)
@@ -830,9 +1099,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
             identity=reservation,
             dispatched_at_utc=now_fn(),
         )
-        attempt = final_oos.active_attempt(
-            campaign_id=campaign.id, candidate_id=candidate.id
-        )
+        attempt = final_oos.active_attempt(campaign_id=campaign.id, candidate_id=candidate.id)
         reservation = ReservationIdentity(**json.loads(attempt.identity_json))
         if attempt.state == "COMMITTED":
             saved = attempts.require_passing_attempt(
@@ -857,9 +1124,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
             else:
                 recover = getattr(boundary, "recover_final_oos_claim", None)
                 if recover is None:
-                    raise ValueError(
-                        "claimed-uncommitted final OOS requires explicit recovery"
-                    )
+                    raise ValueError("claimed-uncommitted final OOS requires explicit recovery")
                 proof_json = recover(
                     attempt_id=attempt.attempt_id,
                     approved=approved,
@@ -975,7 +1240,8 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
         staged_plan = staged.get_plan(candidate.id)
         promotion_row = conn.execute(
             "SELECT plan_sha256,shortlist_json,promotion_sha256 FROM staged_promotions "
-            "WHERE candidate_id=?", (candidate.id,),
+            "WHERE candidate_id=?",
+            (candidate.id,),
         ).fetchone()
         if (
             staged_plan is None
@@ -984,8 +1250,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
         ):
             raise ValueError("walk-forward requires the frozen staged shortlist")
         promotion = json.loads(promotion_row[1])
-        shortlist = tuple(json.loads(point["parameters_json"])
-                          for point in promotion["shortlist"])
+        shortlist = tuple(json.loads(point["parameters_json"]) for point in promotion["shortlist"])
         if not shortlist:
             raise ValueError("walk-forward frozen shortlist is empty")
         plan_binding = {
@@ -1002,6 +1267,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
             json.dumps(point, sort_keys=True, separators=(",", ":")): index
             for index, point in enumerate(shortlist, start=1)
         }
+
         def trial_plan(_window):
             return shortlist
 
@@ -1010,15 +1276,18 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 json.dumps(dict(point), sort_keys=True, separators=(",", ":"))
             ]
             search_ordinal = window.index * len(shortlist) + ordinal - 1
-            existing = [row for row in staged.list_dispatches(candidate.id)
-                        if row.stage == "WFO_SELECTION_MODEL4"
-                        and row.point_ordinal == search_ordinal]
+            existing = [
+                row
+                for row in staged.list_dispatches(candidate.id)
+                if row.stage == "WFO_SELECTION_MODEL4" and row.point_ordinal == search_ordinal
+            ]
             search = existing[-1] if existing else None
             if existing:
                 assert search is not None
                 search_identity = json.loads(search.identity_json)
                 expected_ordinal, expected_identity = staged.expected_wfo_dispatch_identity(
-                    candidate_id=candidate.id, plan_sha256=staged_plan.plan_sha256,
+                    candidate_id=candidate.id,
+                    plan_sha256=staged_plan.plan_sha256,
                     fold_index=window.index,
                     professional_ordinal=search_identity["professional_ordinal"],
                     attempt_ordinal=search.attempt_ordinal,
@@ -1027,13 +1296,14 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                     raise ValueError("WFO canonical search identity differs")
                 saved = staged.outcome(search.dispatch_id)
                 if saved is None and staged.claimed_uncommitted(search.dispatch_id):
-                    recovered = staged.recover_committed_ranking(
-                        search.dispatch_id, now_fn()
-                    )
+                    recovered = staged.recover_committed_ranking(search.dispatch_id, now_fn())
                     if recovered is None:
                         raise ValueError("claimed-uncommitted WFO training requires recovery")
                     staged.commit_outcome(
-                        search.dispatch_id, "PASS", recovered[0], now_fn(),
+                        search.dispatch_id,
+                        "PASS",
+                        recovered[0],
+                        now_fn(),
                         receipt_json=recovered[1],
                     )
                     saved = staged.outcome(search.dispatch_id)
@@ -1041,34 +1311,51 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                         raise ValueError("recovered WFO staged outcome is absent")
                 if saved is not None:
                     payload = staged.require_authenticated_ranking(
-                        search, objective_name="net_profit", minimum_trades=0,
+                        search,
+                        objective_name="net_profit",
+                        minimum_trades=0,
                     )
                     receipt = TesterExecutionReceipt.from_json(saved[2] or "")
                     attempts.require_passing_attempt(
-                        attempt_id=payload["attempt_id"], candidate_id=candidate.id,
+                        attempt_id=payload["attempt_id"],
+                        candidate_id=candidate.id,
                         stage=f"wfo-train-{window.index}",
                     )
                     return TrainingTrialOutcome(
                         ForwardMetrics(
                             payload["metrics"]["net_profit"],
                             payload["metrics"]["total_trades"],
-                        ), receipt.canonical_sha256(), payload["attempt_id"],
+                        ),
+                        receipt.canonical_sha256(),
+                        payload["attempt_id"],
                     )
             if search is None:
                 expected_ordinal, expected_identity = staged.expected_wfo_dispatch_identity(
-                    candidate_id=candidate.id, plan_sha256=staged_plan.plan_sha256,
-                    fold_index=window.index, professional_ordinal=ordinal,
+                    candidate_id=candidate.id,
+                    plan_sha256=staged_plan.plan_sha256,
+                    fold_index=window.index,
+                    professional_ordinal=ordinal,
                 )
                 if search_ordinal != expected_ordinal:
                     raise ValueError("WFO canonical search ordinal differs")
                 search = staged.dispatch(
-                    candidate.id, staged_plan.plan_sha256, "WFO_SELECTION_MODEL4",
-                    search_ordinal, 1, expected_identity, now_fn(),
+                    candidate.id,
+                    staged_plan.plan_sha256,
+                    "WFO_SELECTION_MODEL4",
+                    search_ordinal,
+                    1,
+                    expected_identity,
+                    now_fn(),
                 )
             staged.claim(
-                search.dispatch_id, secrets.token_hex(32),
-                json.dumps({"candidate_id": candidate.id, "fold_index": window.index},
-                           sort_keys=True, separators=(",", ":")), now_fn(),
+                search.dispatch_id,
+                secrets.token_hex(32),
+                json.dumps(
+                    {"candidate_id": candidate.id, "fold_index": window.index},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                now_fn(),
             )
             effective_ordinal = int(json.loads(search.identity_json)["professional_ordinal"])
             reservation = _reservation(

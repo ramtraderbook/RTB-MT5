@@ -256,10 +256,16 @@ def require_oos_causality_precondition(
         expected_manifest=expected_manifest,
     )
     try:
+        stage_row = conn.execute(
+            "SELECT stage FROM professional_stage_attempts WHERE attempt_id=?",
+            (expected_identity.attempt_id,),
+        ).fetchone()
+        if stage_row is None or stage_row[0] not in {"causality", "winner-revalidation"}:
+            raise ValueError("causal evidence attempt stage is not decisive")
         attempt = ProfessionalAttemptRepository(conn, authority).require_passing_attempt(
             attempt_id=expected_identity.attempt_id,
             candidate_id=candidate_id,
-            stage="causality",
+            stage=stage_row[0],
         )
         if attempt.receipt_json is None or attempt.receipt_sha256 is None:
             raise ValueError("diagnostic attempt has no receipt")

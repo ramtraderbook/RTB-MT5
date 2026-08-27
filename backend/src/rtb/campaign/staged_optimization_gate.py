@@ -11,7 +11,11 @@ from decimal import Decimal, InvalidOperation
 from rtb.campaign.errors import CampaignClosedError, IllegalTransitionError
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.optimization.config import PromotionPolicyV1
-from rtb.optimization.models import ScreeningPointV1, StagedOptimizationResult
+from rtb.optimization.models import (
+    FunnelSelectionResult,
+    ScreeningPointV1,
+    StagedOptimizationResult,
+)
 from rtb.optimization.promotion import promote_stable_diverse
 from rtb.storage.campaigns import (
     Campaign,
@@ -23,7 +27,183 @@ from rtb.storage.db import transaction
 from rtb.storage.evidence import StagedOptimizationRepository
 from rtb.tester.receipt import TesterExecutionReceipt
 
-__all__ = ["evaluate_staged_optimization_gate", "require_staged_decisive_authority"]
+__all__ = [
+    "evaluate_funnel_selection_gate",
+    "evaluate_staged_optimization_gate",
+    "require_funnel_selection_authority",
+    "require_staged_decisive_authority",
+]
+
+
+def _reconstruct_funnel_selection(
+    conn: sqlite3.Connection,
+    candidate_id: int,
+    supplied: FunnelSelectionResult,
+) -> tuple[dict[str, object], object]:
+    repository = StagedOptimizationRepository(conn)
+    plan = repository.get_plan(candidate_id)
+    if plan is None or plan.plan_sha256 != supplied.plan_sha256:
+        raise ValueError("funnel selection plan identity is unavailable")
+    document = json.loads(plan.plan_json)
+    if document.get("selection_only") is not True or document.get("schema_version") != 3:
+        raise ValueError("funnel selection plan is not selection-only")
+    points = tuple(json.loads(raw) for raw in document["points"])
+    policy = _policy(document["promotion_policy"])
+    if policy.shortlist_k != 2:
+        raise ValueError("funnel selection policy is not shortlist-two")
+    screening_rows = _resolved(
+        conn,
+        repository,
+        candidate_id,
+        "SCREENING_MODEL1_M1_OHLC",
+        tuple(range(len(points))),
+    )
+    screening = tuple(
+        ScreeningPointV1(
+            ordinal,
+            document["points"][ordinal],
+            str(_finite(screening_rows[ordinal][0].get("objective"))),
+            screening_rows[ordinal][0].get("selectable") is True,
+        )
+        for ordinal in range(len(points))
+    )
+    promotion = promote_stable_diverse(screening, policy)
+    stored = conn.execute(
+        "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
+        "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
+        (candidate_id,),
+    ).fetchone()
+    expected = (
+        plan.plan_sha256,
+        promotion.screening_root_sha256,
+        policy.canonical_json(),
+        promotion.canonical_json(),
+        promotion.canonical_sha256(),
+    )
+    if stored is None or tuple(stored) != expected or len(promotion.shortlist) != 2:
+        raise ValueError("funnel promotion differs from recomputed Model1 evidence")
+    winner = promotion.shortlist[0]
+    fresh = FunnelSelectionResult(
+        plan.plan_sha256,
+        promotion.canonical_sha256(),
+        winner.ordinal,
+        winner.parameters_json,
+        hashlib.sha256(promotion.canonical_json().encode()).hexdigest(),
+    )
+    if fresh.canonical_json() != supplied.canonical_json():
+        raise ValueError("supplied funnel selection differs from recomputed evidence")
+    return document, promotion
+
+
+def require_funnel_selection_authority(
+    conn: sqlite3.Connection,
+    candidate_id: int,
+) -> FunnelSelectionResult:
+    row = conn.execute(
+        "SELECT result_json,result_sha256 FROM staged_selection_results WHERE candidate_id=?",
+        (candidate_id,),
+    ).fetchone()
+    if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
+        raise ValueError("authenticated funnel selection is unavailable")
+    result = FunnelSelectionResult(**json.loads(row[0]))
+    _reconstruct_funnel_selection(conn, candidate_id, result)
+    return result
+
+
+def evaluate_funnel_selection_gate(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    result: FunnelSelectionResult,
+    usage: CampaignUsage,
+    now_utc: str,
+) -> Candidate:
+    document, promotion = _reconstruct_funnel_selection(conn, candidate.id, result)
+    new_pass = candidate.optimization_passes + 1
+    enforce_campaign_limits(
+        conn,
+        campaign=campaign,
+        usage=dataclasses.replace(usage, optimization_passes=new_pass),
+        now_utc=now_utc,
+    )
+    shortlist = list(promotion.shortlist)
+    winner = json.loads(result.winner_parameters_json)
+    with transaction(conn):
+        states = conn.execute(
+            "SELECT c.state,k.state,k.optimization_passes FROM campaigns c JOIN candidates k "
+            "ON k.campaign_id=c.id WHERE c.id=? AND k.id=?",
+            (campaign.id, candidate.id),
+        ).fetchone()
+        if states is None or states[0] != "ACTIVE":
+            raise CampaignClosedError("funnel selection requires an active campaign")
+        if states[1] != "BACKTESTED" or states[2] != candidate.optimization_passes:
+            raise IllegalTransitionError("funnel selection candidate snapshot is stale")
+        result_json = result.canonical_json()
+        conn.execute(
+            "INSERT INTO staged_selection_results VALUES (?,?,?,?,?,?)",
+            (
+                candidate.id,
+                result.promotion_sha256,
+                result.selection_root_sha256,
+                result_json,
+                hashlib.sha256(result_json.encode()).hexdigest(),
+                now_utc,
+            ),
+        )
+        OptimizationResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            pass_number=new_pass,
+            base_params_json=candidate.params_json,
+            grid_points_json=_json(
+                [
+                    {
+                        "index": point.ordinal,
+                        "offsets": {},
+                        "params": json.loads(point.parameters_json),
+                    }
+                    for point in shortlist
+                ]
+            ),
+            grid_metrics_json=_json(
+                [
+                    {
+                        "objective": float(point.quantized_objective),
+                        "ordinal": point.ordinal,
+                        "parameters_json": point.parameters_json,
+                    }
+                    for point in shortlist
+                ]
+            ),
+            scores_json=_json([float(point.quantized_objective) for point in shortlist]),
+            objective_name=document["promotion_policy"]["objective_name"],
+            best_index=0,
+            best_params_json=_json(winner),
+            best_score=float(shortlist[0].quantized_objective),
+            evaluation_from_utc="staged-model1-plan",
+            evaluation_to_utc="staged-model1-plan",
+            passed=True,
+            recorded_at_utc=now_utc,
+        )
+        conn.execute(
+            "UPDATE candidates SET state='OPTIMIZED',optimization_passes=?,params_json=? "
+            "WHERE id=?",
+            (new_pass, _json(winner), candidate.id),
+        )
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            from_state="BACKTESTED",
+            to_state="OPTIMIZED",
+            reason=f"funnel-selection:model1:pass={new_pass}",
+            occurred_at_utc=now_utc,
+        )
+    return dataclasses.replace(
+        candidate,
+        state="OPTIMIZED",
+        optimization_passes=new_pass,
+        params_json=_json(winner),
+    )
 
 
 def _json(value: object) -> str:
@@ -35,12 +215,17 @@ def _policy(raw: object) -> PromotionPolicyV1:
         raise ValueError("staged promotion policy is malformed")
     return PromotionPolicyV1(
         quantum=raw["quantum"],
-        normalization_bounds={key: tuple(value) for key, value in
-                              raw["normalization_bounds"].items()},
-        plateau_radius=raw["plateau_radius"], plateau_epsilon=raw["plateau_epsilon"],
-        minimum_neighbours=raw["minimum_neighbours"], shortlist_k=raw["shortlist_k"],
-        minimum_k=raw["minimum_k"], objective_name=raw["objective_name"],
-        plateau_version=raw["plateau_version"], diversity_version=raw["diversity_version"],
+        normalization_bounds={
+            key: tuple(value) for key, value in raw["normalization_bounds"].items()
+        },
+        plateau_radius=raw["plateau_radius"],
+        plateau_epsilon=raw["plateau_epsilon"],
+        minimum_neighbours=raw["minimum_neighbours"],
+        shortlist_k=raw["shortlist_k"],
+        minimum_k=raw["minimum_k"],
+        objective_name=raw["objective_name"],
+        plateau_version=raw["plateau_version"],
+        diversity_version=raw["diversity_version"],
         tie_order=tuple(raw["tie_order"]),
     )
 
@@ -56,8 +241,11 @@ def _finite(raw: object) -> Decimal:
 
 
 def _resolved(
-    conn: sqlite3.Connection, repository: StagedOptimizationRepository,
-    candidate_id: int, stage: str, expected: tuple[int, ...],
+    conn: sqlite3.Connection,
+    repository: StagedOptimizationRepository,
+    candidate_id: int,
+    stage: str,
+    expected: tuple[int, ...],
 ) -> dict[int, tuple[dict[str, object], str]]:
     rows = [row for row in repository.list_dispatches(candidate_id) if row.stage == stage]
     if {row.point_ordinal for row in rows} != set(expected):
@@ -67,8 +255,7 @@ def _resolved(
         attempts = [row for row in rows if row.point_ordinal == ordinal]
         for index, old in enumerate(attempts[:-1]):
             if repository.outcome(old.dispatch_id) is None and (
-                repository.replacement_for(old.dispatch_id)
-                != attempts[index + 1].dispatch_id
+                repository.replacement_for(old.dispatch_id) != attempts[index + 1].dispatch_id
             ):
                 raise ValueError("staged retry lineage is incomplete")
         outcome = repository.outcome(attempts[-1].dispatch_id)
@@ -80,12 +267,11 @@ def _resolved(
             identity = json.loads(attempts[-1].identity_json)
             objective_name = identity.get("objective_name")
             minimum_trades = identity.get("minimum_trades")
-            if not isinstance(objective_name, str) or not isinstance(
-                minimum_trades, int
-            ):
+            if not isinstance(objective_name, str) or not isinstance(minimum_trades, int):
                 raise ValueError("staged ranking policy binding is malformed")
             payload = repository.require_authenticated_ranking(
-                attempts[-1], objective_name=objective_name,
+                attempts[-1],
+                objective_name=objective_name,
                 minimum_trades=minimum_trades,
             )
         resolved[ordinal] = (payload, outcome[2])
@@ -93,7 +279,9 @@ def _resolved(
 
 
 def _reconstruct(
-    conn: sqlite3.Connection, candidate_id: int, supplied: StagedOptimizationResult,
+    conn: sqlite3.Connection,
+    candidate_id: int,
+    supplied: StagedOptimizationResult,
 ) -> tuple[dict[str, object], list[dict[str, object]], int]:
     repository = StagedOptimizationRepository(conn)
     plan = repository.get_plan(candidate_id)
@@ -103,24 +291,33 @@ def _reconstruct(
     points = tuple(json.loads(raw) for raw in document["points"])
     policy = _policy(document["promotion_policy"])
     screening_rows = _resolved(
-        conn, repository, candidate_id, "SCREENING_MODEL1_M1_OHLC",
+        conn,
+        repository,
+        candidate_id,
+        "SCREENING_MODEL1_M1_OHLC",
         tuple(range(len(points))),
     )
     screening = tuple(
         ScreeningPointV1(
-            ordinal, document["points"][ordinal],
+            ordinal,
+            document["points"][ordinal],
             str(_finite(screening_rows[ordinal][0].get("objective"))),
             screening_rows[ordinal][0].get("selectable") is True,
-        ) for ordinal in range(len(points))
+        )
+        for ordinal in range(len(points))
     )
     promotion = promote_stable_diverse(screening, policy)
     stored = conn.execute(
         "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
-        "promotion_sha256 FROM staged_promotions WHERE candidate_id=?", (candidate_id,),
+        "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
+        (candidate_id,),
     ).fetchone()
     expected_promotion = (
-        plan.plan_sha256, promotion.screening_root_sha256, policy.canonical_json(),
-        promotion.canonical_json(), promotion.canonical_sha256(),
+        plan.plan_sha256,
+        promotion.screening_root_sha256,
+        policy.canonical_json(),
+        promotion.canonical_json(),
+        promotion.canonical_sha256(),
     )
     if stored is None or tuple(stored) != expected_promotion:
         raise ValueError("staged promotion differs from recomputed ground truth")
@@ -132,13 +329,21 @@ def _reconstruct(
             TesterExecutionReceipt.from_json(decisive_rows[ordinal][1]).require_decisive()
         except ValueError as exc:
             raise ValueError("decisive Model4 receipt is inconclusive") from exc
-        decisive.append({"objective": str(_finite(decisive_rows[ordinal][0].get("objective"))),
-                         "ordinal": ordinal, "parameters_json": document["points"][ordinal]})
+        decisive.append(
+            {
+                "objective": str(_finite(decisive_rows[ordinal][0].get("objective"))),
+                "ordinal": ordinal,
+                "parameters_json": document["points"][ordinal],
+            }
+        )
     winner = min(decisive, key=lambda row: (-Decimal(row["objective"]), row["ordinal"]))
     root = hashlib.sha256(_json(decisive).encode()).hexdigest()
     fresh = StagedOptimizationResult(
-        plan.plan_sha256, promotion.canonical_sha256(), int(winner["ordinal"]),
-        str(winner["parameters_json"]), root,
+        plan.plan_sha256,
+        promotion.canonical_sha256(),
+        int(winner["ordinal"]),
+        str(winner["parameters_json"]),
+        root,
     )
     if fresh.canonical_json() != supplied.canonical_json():
         raise ValueError("supplied staged result differs from recomputed staged result")
@@ -146,12 +351,13 @@ def _reconstruct(
 
 
 def require_staged_decisive_authority(
-    conn: sqlite3.Connection, candidate_id: int,
+    conn: sqlite3.Connection,
+    candidate_id: int,
 ) -> StagedOptimizationResult:
     """Reauthenticate the committed decisive result before downstream evidence."""
     row = conn.execute(
-        "SELECT result_json,result_sha256 FROM staged_decisive_results "
-        "WHERE candidate_id=?", (candidate_id,),
+        "SELECT result_json,result_sha256 FROM staged_decisive_results WHERE candidate_id=?",
+        (candidate_id,),
     ).fetchone()
     if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
         raise ValueError("authenticated staged decisive result is unavailable")
@@ -164,19 +370,27 @@ def require_staged_decisive_authority(
 
 
 def evaluate_staged_optimization_gate(
-    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate,
-    result: StagedOptimizationResult, usage: CampaignUsage, now_utc: str,
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    result: StagedOptimizationResult,
+    usage: CampaignUsage,
+    now_utc: str,
 ) -> Candidate:
     document, decisive, best_index = _reconstruct(conn, candidate.id, result)
     new_pass = candidate.optimization_passes + 1
     enforce_campaign_limits(
-        conn, campaign=campaign,
-        usage=dataclasses.replace(usage, optimization_passes=new_pass), now_utc=now_utc,
+        conn,
+        campaign=campaign,
+        usage=dataclasses.replace(usage, optimization_passes=new_pass),
+        now_utc=now_utc,
     )
     with transaction(conn):
         states = conn.execute(
             "SELECT c.state,k.state,k.optimization_passes FROM campaigns c JOIN candidates k "
-            "ON k.campaign_id=c.id WHERE c.id=? AND k.id=?", (campaign.id, candidate.id),
+            "ON k.campaign_id=c.id WHERE c.id=? AND k.id=?",
+            (campaign.id, candidate.id),
         ).fetchone()
         if states is None or states[0] != "ACTIVE":
             raise CampaignClosedError("staged optimization requires an active campaign")
@@ -188,34 +402,57 @@ def evaluate_staged_optimization_gate(
         result_json = result.canonical_json()
         conn.execute(
             "INSERT INTO staged_decisive_results VALUES (?,?,?,?,?,?)",
-            (candidate.id, result.promotion_sha256, result.decisive_root_sha256,
-             result_json, hashlib.sha256(result_json.encode()).hexdigest(), now_utc),
+            (
+                candidate.id,
+                result.promotion_sha256,
+                result.decisive_root_sha256,
+                result_json,
+                hashlib.sha256(result_json.encode()).hexdigest(),
+                now_utc,
+            ),
         )
         winner = json.loads(result.winner_parameters_json)
         OptimizationResultRepository(conn).insert(
-            candidate_id=candidate.id, pass_number=new_pass,
+            candidate_id=candidate.id,
+            pass_number=new_pass,
             base_params_json=candidate.params_json,
-            grid_points_json=_json([{"index": row["ordinal"], "offsets": {},
-                                     "params": json.loads(row["parameters_json"])}
-                                    for row in decisive]),
+            grid_points_json=_json(
+                [
+                    {
+                        "index": row["ordinal"],
+                        "offsets": {},
+                        "params": json.loads(row["parameters_json"]),
+                    }
+                    for row in decisive
+                ]
+            ),
             grid_metrics_json=_json(decisive),
             scores_json=_json([float(row["objective"]) for row in decisive]),
             objective_name=document["promotion_policy"]["objective_name"],
-            best_index=best_index, best_params_json=_json(winner),
+            best_index=best_index,
+            best_params_json=_json(winner),
             best_score=float(decisive[best_index]["objective"]),
-            evaluation_from_utc="staged-plan", evaluation_to_utc="staged-plan",
-            passed=True, recorded_at_utc=now_utc,
+            evaluation_from_utc="staged-plan",
+            evaluation_to_utc="staged-plan",
+            passed=True,
+            recorded_at_utc=now_utc,
         )
         conn.execute(
             "UPDATE candidates SET state='OPTIMIZED',optimization_passes=?,params_json=? "
-            "WHERE id=?", (new_pass, _json(winner), candidate.id),
+            "WHERE id=?",
+            (new_pass, _json(winner), candidate.id),
         )
         TransitionLogRepository(conn).append(
-            campaign_id=campaign.id, candidate_id=candidate.id,
-            from_state=states[1], to_state="OPTIMIZED",
-            reason=f"staged-optimization:pass={new_pass}", occurred_at_utc=now_utc,
+            campaign_id=campaign.id,
+            candidate_id=candidate.id,
+            from_state=states[1],
+            to_state="OPTIMIZED",
+            reason=f"staged-optimization:pass={new_pass}",
+            occurred_at_utc=now_utc,
         )
     return dataclasses.replace(
-        candidate, state="OPTIMIZED", optimization_passes=new_pass,
+        candidate,
+        state="OPTIMIZED",
+        optimization_passes=new_pass,
         params_json=_json(json.loads(result.winner_parameters_json)),
     )

@@ -10,7 +10,11 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
 from rtb.optimization.config import PromotionPolicyV1
-from rtb.optimization.models import ScreeningPointV1, StagedOptimizationResult
+from rtb.optimization.models import (
+    FunnelSelectionResult,
+    ScreeningPointV1,
+    StagedOptimizationResult,
+)
 from rtb.optimization.promotion import promote_stable_diverse
 from rtb.storage.evidence import (
     StagedAttemptAdmissionKind,
@@ -20,7 +24,8 @@ from rtb.storage.evidence import (
 
 __all__ = [
     "StagedAttemptSelection", "StagedOptimizationBlocked", "StagedOptimizationResult",
-    "execute_existing_staged_dispatch", "resolve_staged_attempt", "run_staged_optimization",
+    "execute_existing_staged_dispatch", "resolve_staged_attempt", "run_funnel_selection",
+    "run_staged_optimization",
 ]
 
 
@@ -250,4 +255,49 @@ def run_staged_optimization(
     return StagedOptimizationResult(
         plan.plan_sha256, promotion.canonical_sha256(), int(winner["ordinal"]),
         str(winner["parameters_json"]), hashlib.sha256(decisive_json.encode()).hexdigest(),
+    )
+
+
+def run_funnel_selection(
+    repository: StagedOptimizationRepository, *, candidate_id: int,
+    points: tuple[Mapping[str, object], ...], policy: PromotionPolicyV1,
+    execute: Execution, now_fn: Callable[[], str],
+    minimum_trades_per_point: int = 1,
+) -> FunnelSelectionResult:
+    """Run Model1 screening and freeze a selection-only shortlist of two."""
+    if policy.shortlist_k != 2:
+        raise ValueError("funnel selection requires a frozen shortlist of two")
+    point_json = tuple(_json(dict(point)) for point in points)
+    plan_json = _json({
+        "candidate_id": candidate_id, "points": list(point_json),
+        "promotion_policy": json.loads(policy.canonical_json()),
+        "decisive_context": {},
+        "minimum_trades_per_point": minimum_trades_per_point,
+        "schema_version": 3, "selection_only": True,
+    })
+    plan = repository.append_plan(candidate_id, plan_json, now_fn())
+    screening: list[ScreeningPointV1] = []
+    for ordinal, point in enumerate(points):
+        outcome = _execute_point(
+            repository, candidate_id=candidate_id, plan_sha256=plan.plan_sha256,
+            stage="SCREENING_MODEL1_M1_OHLC", ordinal=ordinal, parameters=point,
+            execute=execute, now_fn=now_fn, identity_context={},
+        )
+        screening.append(ScreeningPointV1(
+            ordinal, point_json[ordinal], _objective(outcome),
+            outcome.get("selectable") is True,
+        ))
+    promotion = promote_stable_diverse(tuple(screening), policy)
+    if len(promotion.shortlist) != 2:
+        raise ValueError("funnel selection did not produce the required shortlist of two")
+    repository.append_promotion(
+        candidate_id, plan.plan_sha256, promotion.screening_root_sha256,
+        policy.canonical_json(), promotion.canonical_json(),
+        promotion.canonical_sha256(), now_fn(),
+    )
+    winner = promotion.shortlist[0]
+    return FunnelSelectionResult(
+        plan.plan_sha256, promotion.canonical_sha256(), winner.ordinal,
+        winner.parameters_json,
+        hashlib.sha256(promotion.canonical_json().encode()).hexdigest(),
     )

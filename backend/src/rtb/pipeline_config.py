@@ -6,6 +6,7 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
@@ -25,6 +26,7 @@ class PipelineProfile:
     true_walk_forward: ProfessionalWalkForwardConfig | None
     oos_criterion_name: str
     oos_promotion_policy_name: str | None = None
+    execution_fidelity: ExecutionFidelityPolicy | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,7 +58,12 @@ def load_profile(path: Path) -> PipelineProfile:
     if not isinstance(document, dict):
         raise ValueError("pipeline profile must be a JSON object")
     required = {"walk_forward", "sensitivity", "monte_carlo", "optimization", "smoke"}
-    allowed = required | {"oos_criterion", "oos_promotion_policy", "true_walk_forward"}
+    allowed = required | {
+        "execution_fidelity",
+        "oos_criterion",
+        "oos_promotion_policy",
+        "true_walk_forward",
+    }
     if missing := required - set(document):
         raise ValueError(f"pipeline profile is missing required sections: {sorted(missing)!r}")
     if unknown := set(document) - allowed:
@@ -75,6 +82,7 @@ def load_profile(path: Path) -> PipelineProfile:
     )
     optimization = dict(document["optimization"])
     optimization["axes"] = tuple(OptimizationAxis(**item) for item in optimization["axes"])
+    optimization_config = OptimizationConfig(**optimization)
     monte_carlo = dict(document["monte_carlo"])
     if "methods" in monte_carlo:
         monte_carlo["methods"] = tuple(monte_carlo["methods"])
@@ -89,15 +97,29 @@ def load_profile(path: Path) -> PipelineProfile:
             )
         except (TypeError, ValueError) as error:
             raise ValueError(f"pipeline profile true_walk_forward is invalid: {error}") from error
+    execution_fidelity = (
+        parse_execution_fidelity(document["execution_fidelity"])
+        if "execution_fidelity" in document
+        else None
+    )
+    if (
+        execution_fidelity is not None
+        and optimization_config.promotion_shortlist_k != execution_fidelity.shortlist_size
+    ):
+        raise ValueError(
+            "optimization.promotion_shortlist_k must equal the closed "
+            "execution_fidelity shortlist_size"
+        )
     return PipelineProfile(
         walk_forward=WalkForwardConfig(**document["walk_forward"]),
         sensitivity=SensitivityConfig(**sensitivity),
         monte_carlo=MonteCarloConfig(**monte_carlo),
-        optimization=OptimizationConfig(**optimization),
+        optimization=optimization_config,
         smoke=SmokeProfile(**document["smoke"]),
         true_walk_forward=professional,
         oos_criterion_name=oos_criterion_name,
         oos_promotion_policy_name=oos_promotion_policy_name,
+        execution_fidelity=execution_fidelity,
     )
 
 
