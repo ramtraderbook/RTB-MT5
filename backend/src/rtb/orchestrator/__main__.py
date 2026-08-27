@@ -1437,6 +1437,7 @@ def _build_tester_deps(
         build_causal_producer,
         build_final_oos_producer,
         build_optimization_producer,
+        build_revalidation_producer,
         build_true_walk_forward_producer,
     )
 
@@ -1446,6 +1447,7 @@ def _build_tester_deps(
     )
     professional = {
         "causal_producer_fn": build_causal_producer(boundary),
+        "revalidation_producer_fn": build_revalidation_producer(boundary),
         "true_walk_forward_fn": build_true_walk_forward_producer(boundary),
         "final_oos_fn": build_final_oos_producer(boundary),
         "optimization_fn": build_optimization_producer(boundary),

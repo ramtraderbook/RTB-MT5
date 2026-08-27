@@ -4008,6 +4008,163 @@ WHEN EXISTS(SELECT 1 FROM operator_job_watchdog_events WHERE
 BEGIN SELECT RAISE(ABORT,'watchdog evidence identity is write-once'); END;
 """
 
+_MIGRATION_058_EXECUTION_FIDELITY_FUNNEL = """
+CREATE TABLE campaign_execution_fidelity_policies (
+    campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
+    policy_json TEXT NOT NULL CHECK(json_valid(policy_json)),
+    policy_sha256 TEXT NOT NULL CHECK(
+        length(policy_sha256)=64 AND policy_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z')
+) STRICT;
+
+CREATE TABLE staged_selection_results (
+    candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id),
+    promotion_sha256 TEXT NOT NULL,
+    selection_root_sha256 TEXT NOT NULL CHECK(
+        length(selection_root_sha256)=64
+        AND selection_root_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    result_json TEXT NOT NULL CHECK(json_valid(result_json)),
+    result_sha256 TEXT NOT NULL UNIQUE CHECK(
+        length(result_sha256)=64 AND result_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z'),
+    FOREIGN KEY(candidate_id,promotion_sha256)
+        REFERENCES staged_promotions(candidate_id,promotion_sha256)
+) STRICT;
+
+CREATE TABLE decisive_revalidation_attempts (
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    shortlist_position INTEGER NOT NULL CHECK(shortlist_position IN (1,2)),
+    model1_ordinal INTEGER NOT NULL CHECK(model1_ordinal>=0),
+    parameters_json TEXT NOT NULL CHECK(json_valid(parameters_json)),
+    model1_objective REAL NOT NULL,
+    professional_attempt_id TEXT NOT NULL UNIQUE
+        REFERENCES professional_stage_attempts(attempt_id),
+    model4_objective REAL,
+    verdict TEXT NOT NULL CHECK(verdict IN ('PASS','FAIL')),
+    receipt_sha256 TEXT NOT NULL UNIQUE CHECK(
+        length(receipt_sha256)=64 AND receipt_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z'),
+    PRIMARY KEY(candidate_id,shortlist_position)
+) STRICT;
+
+CREATE TABLE funnel_calibration_results (
+    candidate_id INTEGER PRIMARY KEY REFERENCES candidates(id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    outcome TEXT NOT NULL CHECK(outcome IN ('FIRST_PASS','SECOND_PASS','NONE_PASS')),
+    selected_shortlist_position INTEGER CHECK(
+        (outcome='FIRST_PASS' AND selected_shortlist_position=1)
+        OR (outcome='SECOND_PASS' AND selected_shortlist_position=2)
+        OR (outcome='NONE_PASS' AND selected_shortlist_position IS NULL)
+    ),
+    selected_parameters_json TEXT CHECK(
+        (outcome='NONE_PASS' AND selected_parameters_json IS NULL)
+        OR (outcome IN ('FIRST_PASS','SECOND_PASS') AND json_valid(selected_parameters_json))
+    ),
+    model1_winner_model4_rank INTEGER CHECK(
+        model1_winner_model4_rank IS NULL OR model1_winner_model4_rank IN (1,2)
+    ),
+    first_choice_relative_loss REAL CHECK(
+        first_choice_relative_loss IS NULL OR first_choice_relative_loss>=0
+    ),
+    policy_sha256 TEXT NOT NULL CHECK(
+        length(policy_sha256)=64 AND policy_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z')
+) STRICT;
+
+CREATE TRIGGER campaign_execution_fidelity_no_update BEFORE UPDATE
+ON campaign_execution_fidelity_policies
+BEGIN SELECT RAISE(ABORT,'execution fidelity policy is write-once'); END;
+CREATE TRIGGER campaign_execution_fidelity_no_delete BEFORE DELETE
+ON campaign_execution_fidelity_policies
+BEGIN SELECT RAISE(ABORT,'execution fidelity policy is write-once'); END;
+CREATE TRIGGER staged_selection_results_no_update BEFORE UPDATE ON staged_selection_results
+BEGIN SELECT RAISE(ABORT,'staged selection results are append-only'); END;
+CREATE TRIGGER staged_selection_results_no_delete BEFORE DELETE ON staged_selection_results
+BEGIN SELECT RAISE(ABORT,'staged selection results are append-only'); END;
+CREATE TRIGGER decisive_revalidation_attempts_no_update BEFORE UPDATE
+ON decisive_revalidation_attempts
+BEGIN SELECT RAISE(ABORT,'decisive revalidation attempts are append-only'); END;
+CREATE TRIGGER decisive_revalidation_attempts_no_delete BEFORE DELETE
+ON decisive_revalidation_attempts
+BEGIN SELECT RAISE(ABORT,'decisive revalidation attempts are append-only'); END;
+CREATE TRIGGER funnel_calibration_results_no_update BEFORE UPDATE
+ON funnel_calibration_results
+BEGIN SELECT RAISE(ABORT,'funnel calibration results are append-only'); END;
+CREATE TRIGGER funnel_calibration_results_no_delete BEFORE DELETE
+ON funnel_calibration_results
+BEGIN SELECT RAISE(ABORT,'funnel calibration results are append-only'); END;
+
+CREATE TRIGGER campaign_execution_fidelity_no_reinsert BEFORE INSERT
+ON campaign_execution_fidelity_policies
+WHEN EXISTS(SELECT 1 FROM campaign_execution_fidelity_policies
+    WHERE NEW.campaign_id>0 AND campaign_id=NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT,'execution fidelity policy identity is write-once'); END;
+CREATE TRIGGER staged_selection_results_no_reinsert BEFORE INSERT
+ON staged_selection_results
+WHEN EXISTS(SELECT 1 FROM staged_selection_results WHERE
+    (NEW.candidate_id>0 AND candidate_id=NEW.candidate_id)
+    OR result_sha256=NEW.result_sha256)
+BEGIN SELECT RAISE(ABORT,'staged selection result identity is write-once'); END;
+CREATE TRIGGER decisive_revalidation_attempts_no_reinsert BEFORE INSERT
+ON decisive_revalidation_attempts
+WHEN EXISTS(SELECT 1 FROM decisive_revalidation_attempts WHERE
+    (NEW.rowid>0 AND rowid=NEW.rowid)
+    OR (candidate_id=NEW.candidate_id AND shortlist_position=NEW.shortlist_position)
+    OR professional_attempt_id=NEW.professional_attempt_id
+    OR receipt_sha256=NEW.receipt_sha256)
+BEGIN SELECT RAISE(ABORT,'decisive revalidation identity is write-once'); END;
+CREATE TRIGGER funnel_calibration_results_no_reinsert BEFORE INSERT
+ON funnel_calibration_results
+WHEN EXISTS(SELECT 1 FROM funnel_calibration_results
+    WHERE NEW.candidate_id>0 AND candidate_id=NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT,'funnel calibration identity is write-once'); END;
+
+CREATE TRIGGER decisive_revalidation_requires_model4 BEFORE INSERT
+ON decisive_revalidation_attempts
+WHEN NOT EXISTS(
+    SELECT 1 FROM professional_stage_attempts p
+    WHERE p.attempt_id=NEW.professional_attempt_id
+      AND p.candidate_id=NEW.candidate_id
+      AND p.stage='winner-revalidation'
+      AND p.state='COMMITTED'
+      AND p.verdict='PASS'
+      AND p.receipt_sha256=NEW.receipt_sha256
+      AND json_extract(p.receipt_json,'$.reservation_identity.model')=4
+      AND json_extract(p.receipt_json,'$.post_run_evidence.model')=4
+)
+BEGIN SELECT RAISE(ABORT,'revalidation requires committed decisive evidence'); END;
+
+CREATE TRIGGER funnel_calibration_requires_complete_attempts BEFORE INSERT
+ON funnel_calibration_results
+WHEN (
+    NOT EXISTS(SELECT 1 FROM decisive_revalidation_attempts a
+        WHERE NEW.candidate_id>0 AND a.candidate_id=NEW.candidate_id
+          AND a.shortlist_position=1)
+    OR (NEW.outcome IN ('SECOND_PASS','NONE_PASS') AND NOT EXISTS(
+        SELECT 1 FROM decisive_revalidation_attempts a
+        WHERE NEW.candidate_id>0 AND a.candidate_id=NEW.candidate_id
+          AND a.shortlist_position=2
+    ))
+)
+BEGIN SELECT RAISE(ABORT,'calibration result lacks required revalidation attempts'); END;
+
+CREATE TRIGGER funnel_calibration_requires_policy BEFORE INSERT
+ON funnel_calibration_results
+WHEN NOT EXISTS(
+    SELECT 1 FROM campaign_execution_fidelity_policies p
+    JOIN candidates c ON c.id=NEW.candidate_id
+    WHERE p.campaign_id=NEW.campaign_id
+      AND NEW.candidate_id>0 AND c.campaign_id=NEW.campaign_id
+      AND p.policy_sha256=NEW.policy_sha256
+)
+BEGIN SELECT RAISE(ABORT,'calibration result differs from campaign fidelity policy'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4066,6 +4223,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (55, _MIGRATION_055_OPERATOR_JOB_PROGRESS),
     (56, _MIGRATION_056_OPERATOR_JOB_WATCHDOG),
     (57, _MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS),
+    (58, _MIGRATION_058_EXECUTION_FIDELITY_FUNNEL),
 )
 
 

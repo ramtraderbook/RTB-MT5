@@ -38,6 +38,7 @@ from typing import TYPE_CHECKING
 
 from rtb.campaign.errors import OptimizationEvidenceError
 from rtb.campaign.professional_gates import OOSPromotionPolicy
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.optimization.config import OptimizationConfig
 from rtb.optimization.errors import (
     NoSelectablePointError,
@@ -381,8 +382,7 @@ class SmokeConfig:
             # after generation/compile work is already spent. A real `int >= 1`
             # is required at the config's own origin.
             raise OrchestratorError(
-                "SmokeConfig.min_smoke_trades must be an int >= 1, got "
-                f"{self.min_smoke_trades!r}"
+                f"SmokeConfig.min_smoke_trades must be an int >= 1, got {self.min_smoke_trades!r}"
             )
 
 
@@ -411,6 +411,7 @@ class PipelineConfigs:
     true_walk_forward: ProfessionalWalkForwardConfig | None = None
     oos_criterion: Callable[[BacktestMetrics], bool] = default_oos_criterion
     oos_promotion_policy: OOSPromotionPolicy | None = None
+    execution_fidelity: ExecutionFidelityPolicy | None = None
 
 
 RunBacktestFn = Callable[..., Path]
@@ -451,6 +452,7 @@ class TesterDeps:
     compile_ea_fn: CompileFn = compile_ea
     report_sink: object | None = None
     causal_producer_fn: Callable[..., object] | None = None
+    revalidation_producer_fn: Callable[..., object] | None = None
     true_walk_forward_fn: Callable[..., object] | None = None
     final_oos_fn: Callable[..., BacktestReport] | None = None
     optimization_fn: Callable[..., object] | None = None
@@ -502,9 +504,7 @@ class TrackingConfig:
     outcome (decision D1, enforced by the driver's fail-open guard)."""
 
     tracking_root: str | Path
-    log_candidate_run_fn: LogCandidateRunFn = field(
-        default_factory=_default_log_candidate_run_fn
-    )
+    log_candidate_run_fn: LogCandidateRunFn = field(default_factory=_default_log_candidate_run_fn)
 
 
 RETRYABLE: tuple[type[Exception], ...] = (

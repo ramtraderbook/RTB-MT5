@@ -212,6 +212,62 @@ def _execution(
     return DiagnosticExecution(receipt, bundle)
 
 
+def test_revalidation_combines_acceptance_and_causality_in_one_execution() -> None:
+    conn = _database()
+    authority = _causal_authority()
+    CandidateCausalAuthorityRepository(conn).put_once(authority)
+    key = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    attempts = ProfessionalAttemptRepository(conn, key)
+    causal = CausalityEvidenceRepository(conn, key)
+    coordinator = ProfessionalEvidenceCoordinator(causal, key)
+
+    def run(ordinal: int, net_profit: float, minute: int):
+        reservation = dataclasses.replace(
+            _DEFAULT_RESERVATION,
+            causal_authority_sha256=authority.authority_sha256,
+            attempt_nonce=f"{ordinal}" * 32,
+        )
+
+        def spawn(attempt_id: str, identity: ReservationIdentity) -> DiagnosticExecution:
+            return dataclasses.replace(
+                _execution(attempt_id, identity, recorded_at_utc=prefix + "02Z"),
+                net_profit=net_profit,
+                total_trades=30,
+                max_drawdown=10.0,
+            )
+
+        prefix = f"2026-08-14T00:{minute:02d}:"
+        return run_attested_diagnostic(
+            attempts=attempts,
+            coordinator=coordinator,
+            candidate_db_id=1,
+            campaign_key="c-1",
+            authority=authority,
+            reservation=reservation,
+            ordinal=ordinal,
+            spawn=spawn,
+            dispatched_at_utc=prefix + "00Z",
+            claimed_at_utc=prefix + "01Z",
+            committed_at_utc=prefix + "03Z",
+            recorded_at_utc=prefix + "04Z",
+            stage="winner-revalidation",
+            accept_fn=lambda execution: (execution.net_profit or 0.0) > 0.0,
+        )
+
+    assert run(1, -1.0, 0) is None
+    assert causal.get(1) is None
+    first = conn.execute(
+        "SELECT state, verdict, outcome_json FROM professional_stage_attempts "
+        "WHERE candidate_id = 1 AND stage = 'winner-revalidation' AND ordinal = 1"
+    ).fetchone()
+    assert first[0:2] == ("COMMITTED", "PASS")
+    assert json.loads(first[2])["accepted"] is False
+
+    evidence = run(2, 10.0, 1)
+    assert evidence is not None
+    assert causal.get(1).verdict == "PASS"
+
+
 def _owned_evidence(root: Path, *, report_bytes: bytes):
     root.mkdir()
     journal, report = root / "journal.log", root / "report.htm"

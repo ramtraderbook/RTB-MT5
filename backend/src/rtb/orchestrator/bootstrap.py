@@ -78,6 +78,7 @@ from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.professional_gates import OOSPromotionPolicy
 from rtb.campaign.states import CandidateState
+from rtb.fidelity import parse_execution_fidelity
 from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.errors import (
@@ -168,7 +169,7 @@ _SECTION_TYPES: Mapping[str, type] = MappingProxyType(
 
 _REQUIRED_TOP_LEVEL_KEYS = frozenset(_SECTION_TYPES)
 _OPTIONAL_TOP_LEVEL_KEYS = frozenset(
-    {"oos_criterion", "oos_promotion_policy", "true_walk_forward"}
+    {"execution_fidelity", "oos_criterion", "oos_promotion_policy", "true_walk_forward"}
 )
 _ALL_TOP_LEVEL_KEYS = _REQUIRED_TOP_LEVEL_KEYS | _OPTIONAL_TOP_LEVEL_KEYS
 
@@ -385,6 +386,19 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
             "true_walk_forward", ProfessionalWalkForwardConfig,
             {**raw_professional, "mode": mode},
         )
+    execution_fidelity = (
+        parse_execution_fidelity(data["execution_fidelity"])
+        if "execution_fidelity" in data else None
+    )
+    if (
+        execution_fidelity is not None
+        and sections["optimization"].promotion_shortlist_k
+        != execution_fidelity.shortlist_size
+    ):
+        raise ConfigLoadError(
+            "optimization.promotion_shortlist_k must equal the closed "
+            "execution_fidelity shortlist_size"
+        )
 
     return PipelineConfigs(
         walk_forward=sections["walk_forward"],
@@ -395,6 +409,7 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         true_walk_forward=professional,
         oos_criterion=oos_criterion,
         oos_promotion_policy=oos_promotion_policy,
+        execution_fidelity=execution_fidelity,
     )
 
 

@@ -74,9 +74,7 @@ def test_v56_policy_and_evidence_are_immutable() -> None:
 def test_v57_replace_cannot_reuse_policy_or_evidence_rowid() -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
-    assert schema.MIGRATIONS[-1] == (
-        57, schema._MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS
-    )
+    assert (57, schema._MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS) in schema.MIGRATIONS
     first_job_id = _running_job(conn)
     second_job_id = _running_job(conn, identity="second-candidate")
     watchdog = OperatorWatchdogRepository(conn)
