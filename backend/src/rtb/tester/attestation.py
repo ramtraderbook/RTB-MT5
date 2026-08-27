@@ -17,18 +17,23 @@ from typing import Any
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
 
-_HEADER = b"RTBTICK\0" + struct.pack(">I", 1)
+_HEADER = b"RTBTICK\0" + struct.pack(">I", 2)
 _DOMAIN = "rtb.tester.attestation"
 _PREFIX = "RTB_ATTEST|"
 _SEGMENT_PREFIX = "RTB_TICK_SEGMENT|"
-_SEGMENT_FRAME_SCHEMA = "rtb.tick-segment-frame/v1"
+_SEGMENT_FRAME_SCHEMA = "rtb.tick-segment-frame/v2"
+_ATTESTATION_SCHEMA_VERSION = 2
 _DIGEST = frozenset("0123456789abcdef")
-# MT5 server data can carry opaque service bit 0x400. Its semantic is
-# undocumented, so preserve it verbatim while rejecting every other unknown bit.
+# MT5 server data can carry opaque service bit 0x400. Its semantic is undocumented and
+# Model4 can omit it while CopyTicksRange reports identical price-bearing data. Validate
+# the raw flags fail-closed, but deliberately exclude all flags from attested identity.
 _ALLOWED_TICK_FLAG_MASK = 0x4FE
+_TICK_SOURCE_FIELDS = (
+    "time", "time_msc", "bid", "ask", "last", "volume", "volume_real", "flags"
+)
 _CANONICAL_TICK_SCHEMA = (
     ("time", ">q", ">i8"), ("time_msc", ">q", ">i8"), ("bid", ">d", ">f8"), ("ask", ">d", ">f8"),
-    ("last", ">d", ">f8"), ("volume", ">Q", ">u8"), ("volume_real", ">d", ">f8"), ("flags", ">I", ">u4"),  # noqa: E501
+    ("last", ">d", ">f8"), ("volume", ">Q", ">u8"), ("volume_real", ">d", ">f8"),
 )
 CANONICAL_TICK_FIELDS = tuple(name for name, _struct, _numpy in _CANONICAL_TICK_SCHEMA)
 _MQL_TICK_FLAG_MASK_TOKEN = "/*RTB_ALLOWED_TICK_FLAG_MASK*/"
@@ -132,8 +137,8 @@ bool RTBSHA256Final(string &hex)
   }
 
 struct RTBState {uint h[8];uchar block[64];int size;ulong total;bool invalid;} ;RTBState g_ssha;
-uchar g_sum[9][32];ulong g_scount=0;long g_sfrom=0,g_sto=0,g_wfrom=0,g_wto=0;int g_sindex=0;
-string g_snames[8]={"time","time_msc","bid","ask","last","volume","volume_real","flags"} ;
+uchar g_sum[8][32];ulong g_scount=0;long g_sfrom=0,g_sto=0,g_wfrom=0,g_wto=0;int g_sindex=0;
+string g_snames[7]={"time","time_msc","bid","ask","last","volume","volume_real"} ;
 void RTBSave(RTBState &s){ArrayCopy(s.h,g_rtb_sha);ArrayCopy(s.block,g_rtb_sha_block);
 s.size=g_rtb_sha_size;s.total=g_rtb_sha_total;s.invalid=g_rtb_invalid;}
 void RTBRestore(RTBState &s){ArrayCopy(g_rtb_sha,s.h);ArrayCopy(g_rtb_sha_block,s.block);
@@ -142,7 +147,7 @@ bool invalid=g_rtb_invalid;RTBRestore(s);if(invalid)g_rtb_invalid=true;} void RT
 uchar bytes[];int n=StringToCharArray(value,bytes,0,WHOLE_ARRAY,CP_UTF8);for(int i=0;i<n-1;
 i++)RTBPushByte(bytes[i]);} void RTBPushCanonicalTick(const MqlTick &t){RTBPushByte(1);
 RTBPushI64((long)t.time);RTBPushI64(t.time_msc);RTBPushDouble(t.bid);RTBPushDouble(t.ask);
-RTBPushDouble(t.last);RTBPushU64(t.volume);RTBPushDouble(t.volume_real);RTBPushU32(t.flags);}
+RTBPushDouble(t.last);RTBPushU64(t.volume);RTBPushDouble(t.volume_real);}
 int RTBNibble(string c){return StringFind("0123456789abcdef",c);} void RTBAdd(int slot,string hex){
 int carry=0;for(int i=31;i>=0;i--){
 int b=16*RTBNibble(StringSubstr(hex,i*2,1))+RTBNibble(StringSubstr(hex,i*2+1,1));
@@ -150,26 +155,26 @@ int sum=(int)g_sum[slot][i]+b+carry;g_sum[slot][i]=(uchar)(sum&255);carry=sum>>8
 void RTBBegin(string domain,RTBState &saved){RTBSave(saved);RTBSHA256Init();RTBText(domain);
 RTBPushByte(0);} void RTBEnd(int slot,RTBState &saved){string hex="";bool ok=RTBSHA256Final(hex);
 if(ok)RTBAdd(slot,hex);RTBRestore(saved);if(!ok)g_rtb_invalid=true;}
-void RTBRecord(const MqlTick &t){RTBState s;RTBBegin("rtb.tick-segment.multiset/v1",s);
+void RTBRecord(const MqlTick &t){RTBState s;RTBBegin("rtb.tick-segment.multiset/v2",s);
 RTBPushCanonicalTick(t);RTBEnd(0,s);} void RTBField(int slot,string name,const MqlTick &t){
-RTBState s;RTBBegin("rtb.tick-segment.field/"+name+"/v1",s);if(slot==1)RTBPushI64((long)t.time);
+RTBState s;RTBBegin("rtb.tick-segment.field/"+name+"/v2",s);if(slot==1)RTBPushI64((long)t.time);
 else if(slot==2)RTBPushI64(t.time_msc);else if(slot==3)RTBPushDouble(t.bid);
 else if(slot==4)RTBPushDouble(t.ask);else if(slot==5)RTBPushDouble(t.last);
-else if(slot==6)RTBPushU64(t.volume);else if(slot==7)RTBPushDouble(t.volume_real);
-else RTBPushU32(t.flags);RTBEnd(slot,s);} string RTBReduce(string domain,int slot){RTBSHA256Init();
+else if(slot==6)RTBPushU64(t.volume);else RTBPushDouble(t.volume_real);
+RTBEnd(slot,s);} string RTBReduce(string domain,int slot){RTBSHA256Init();
 RTBText(domain);RTBPushU64(g_scount);for(int i=0;i<32;i++)RTBPushByte(g_sum[slot][i]);string hex="";
 if(!RTBSHA256Final(hex))g_rtb_invalid=true;return hex;} long RTBNext(long value){MqlDateTime p;
 if(!TimeToStruct((datetime)(value/1000),p)){g_rtb_invalid=true;return 0;} p.hour=0;p.min=0;p.sec=0;
 return MathMin(g_wto,(long)(StructToTime(p)+86400)*1000);} void RTBReset(){RTBState aggregate;
 RTBSave(aggregate);g_scount=0;ArrayInitialize(g_sum,0);RTBSHA256Init();
-RTBText("rtb.tick-segment.ordered/v1");RTBSave(g_ssha);g_sto=RTBNext(g_sfrom);RTBMerge(aggregate);}
+RTBText("rtb.tick-segment.ordered/v2");RTBSave(g_ssha);g_sto=RTBNext(g_sfrom);RTBMerge(aggregate);}
 string RTBIdentity(string event){return StringFormat(
-"\"schema\":\"rtb.tick-segment-frame/v1\",\"event\":\"%s\","
+"\"schema\":\"rtb.tick-segment-frame/v2\",\"event\":\"%s\","
 "\"attempt_id\":\"%s\",\"reservation_sha256\":\"%s\"",
 event,InpAttestationAttemptId,InpAttestationReservationSha256);} string RTBFields(){
-string value="{";for(int i=0;i<8;i++){if(i>0)value+=",";
+string value="{";for(int i=0;i<7;i++){if(i>0)value+=",";
 value+=StringFormat("\"%s\":[%I64u,\"%s\"]",g_snames[i],g_scount,
-RTBReduce("rtb.tick-segment.field/"+g_snames[i]+"/v1",i+1));} return value+"}";}
+RTBReduce("rtb.tick-segment.field/"+g_snames[i]+"/v2",i+1));} return value+"}";}
 bool RTBSegmentInit(){g_wfrom=InpAttestationWindowStartMsc;g_wto=InpAttestationWindowEndMsc;
 if(g_wfrom<0||g_wfrom>=g_wto||(g_wto-g_wfrom)/86400000+2>2048)return false;g_sfrom=g_wfrom;
 g_sindex=0;RTBReset();PrintFormat("RTB_TICK_SEGMENT|{%s,\"symbol\":\"%s\",\"period\":%d,"
@@ -180,11 +185,11 @@ if(!RTBSHA256Final(ordered))g_rtb_invalid=true;string fields=RTBFields();
 PrintFormat("RTB_TICK_SEGMENT|{%s,\"index\":%d,\"start_msc\":%I64d,"
 "\"end_msc\":%I64d,\"count\":%I64u,\"ordered_digest\":\"%s\","
 "\"multiset_digest\":\"%s\",\"fields\":%s}",RTBIdentity("SEGMENT"),g_sindex,
-g_sfrom,g_sto,g_scount,ordered,RTBReduce("rtb.tick-segment.multiset/v1",0),fields);g_sindex++;
+g_sfrom,g_sto,g_scount,ordered,RTBReduce("rtb.tick-segment.multiset/v2",0),fields);g_sindex++;
 g_sfrom=g_sto;RTBMerge(aggregate);if(g_sfrom<g_wto)RTBReset();}
 bool RTBSegmentTick(const MqlTick &t){if(t.time_msc<g_sfrom||t.time_msc>=g_wto){g_rtb_invalid=true;
 return false;} while(t.time_msc>=g_sto)RTBSegmentEmit();RTBState aggregate;RTBSave(aggregate);
-RTBRestore(g_ssha);RTBRecord(t);for(int i=0;i<8;i++)RTBField(i+1,g_snames[i],t);
+RTBRestore(g_ssha);RTBRecord(t);for(int i=0;i<7;i++)RTBField(i+1,g_snames[i],t);
 RTBPushCanonicalTick(t);RTBSave(g_ssha);RTBMerge(aggregate);if(g_scount==ULONG_MAX){
 g_rtb_invalid=true;return false;} g_scount++;return true;} bool RTBSegmentFinish(){
 while(g_sfrom<g_wto)RTBSegmentEmit();if(g_rtb_invalid)return false;
@@ -218,14 +223,14 @@ bool RTBAttestationInit()
    if(StringLen(InpAttestationAttemptId)==0 ||
       StringLen(InpAttestationReservationSha256)!=64) return false;
    g_rtb_count=0; g_rtb_invalid=false; RTBSHA256Init();
-   const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1};
+   const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,2};
    for(int i=0;i<12;i++) RTBPushByte(header[i]);
    if(!RTBSegmentInit()) return false;
    PrintFormat("RTB_ATTEST|{\"actual\":{\"account_margin_mode\":%d,"
                "\"inputs\":%s,\"period\":%d,\"sessions\":%s,\"symbol\":\"%s\","
                "\"terminal_build\":%d},\"attempt_id\":\"%s\","
                "\"domain\":\"rtb.tester.attestation\",\"event\":\"START\","
-               "\"reservation_sha256\":\"%s\",\"schema_version\":1}",
+               "\"reservation_sha256\":\"%s\",\"schema_version\":2}",
                AccountInfoInteger(ACCOUNT_MARGIN_MODE),RTBInputJson(),(int)_Period,
                RTBSessionJson(),RTBJson(_Symbol),TerminalInfoInteger(TERMINAL_BUILD),
                RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256);
@@ -253,7 +258,7 @@ bool RTBAttestationEnd()
                "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\","
                "\"event\":\"END\",\"observations\":%s,"
                "\"reservation_sha256\":\"%s\","
-               "\"schema_version\":1}",RTBJson(InpAttestationAttemptId),
+               "\"schema_version\":2}",RTBJson(InpAttestationAttemptId),
                g_rtb_count,hex,RTBObservationJson(),InpAttestationReservationSha256);
    return true;
   }
@@ -290,7 +295,11 @@ def _parse_owned_tick_segments(
     raw: bytes, *, attempt_id: str, reservation_sha256: str, symbol: str,
     timeframe: str, start: datetime, end: datetime,
 ) -> object:
-    from rtb.tester.tick_divergence import TickSegmentEvidence, TickSegmentStreamEvidence
+    from rtb.tester.tick_divergence import (
+        TICK_SEGMENT_EVIDENCE_SCHEMA,
+        TickSegmentEvidence,
+        TickSegmentStreamEvidence,
+    )
     values: list[dict[str, object]] = []
     for line in decode_owned_journal(raw).splitlines():
         if _SEGMENT_PREFIX not in line:
@@ -342,7 +351,7 @@ def _parse_owned_tick_segments(
         except (KeyError, TypeError, OverflowError) as exc:
             raise TickAttestationError("owned tick segment components are malformed") from exc
     return TickSegmentStreamEvidence(
-        "rtb.tick-segment-evidence/v1", symbol, timeframe,
+        TICK_SEGMENT_EVIDENCE_SCHEMA, symbol, timeframe,
         start.isoformat().replace("+00:00", "Z"), end.isoformat().replace("+00:00", "Z"),
         tuple(segments))
 
@@ -912,7 +921,7 @@ def copy_ticks_range_evidence(
             raise TickAttestationError("CopyTicksRange returned a row outside requested range")
         evidence = _canonical_numpy_tick_stream(rows)
         ticks = (TickRecord(**{name: row[name].item() if hasattr(row[name], "item")
-                               else row[name] for name in CANONICAL_TICK_FIELDS}) for row in rows)
+                               else row[name] for name in _TICK_SOURCE_FIELDS}) for row in rows)
         return _attach_tick_segments(
             evidence, ticks, symbol, timeframe, start_utc, end_utc)
     names = tuple(TickRecord.__dataclass_fields__)
@@ -971,7 +980,7 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
     """Hash MT5's structured ndarray in bounded vectorized chunks."""
     import numpy as np
 
-    required = CANONICAL_TICK_FIELDS
+    required = _TICK_SOURCE_FIELDS
     if not set(required) <= set(rows.dtype.names or ()) or rows.ndim != 1:
         raise TickAttestationError("CopyTicksRange row is incomplete")
     packed_dtype = _canonical_numpy_tick_dtype(np)
@@ -989,7 +998,7 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
                 )
             packed = np.empty(len(source), dtype=packed_dtype)
             packed["kind"] = 1
-            for name in required:
+            for name in CANONICAL_TICK_FIELDS:
                 packed[name] = source[name]
             raw = packed.tobytes()
         except TickAttestationError:
@@ -1035,7 +1044,7 @@ class CanonicalNumpyTickAccumulator:
     def update(self, rows: Any, *, start_msc: int, end_msc: int) -> None:
         import numpy as np
 
-        required = CANONICAL_TICK_FIELDS
+        required = _TICK_SOURCE_FIELDS
         if getattr(getattr(rows, "dtype", None), "names", None) is None:
             prior_chunk_last = self._last_time_msc
             local_last: int | None = None
@@ -1095,7 +1104,7 @@ class CanonicalNumpyTickAccumulator:
             try:
                 packed = np.empty(len(source), dtype=packed_dtype)
                 packed["kind"] = 1
-                for name in required:
+                for name in CANONICAL_TICK_FIELDS:
                     packed[name] = source[name]
                 self._digest.update(packed.tobytes())
             except (TypeError, ValueError, OverflowError) as exc:
@@ -1104,7 +1113,7 @@ class CanonicalNumpyTickAccumulator:
                 for row in source:
                     self._segments.update(TickRecord(**{
                         name: row[name].item() if hasattr(row[name], "item") else row[name]
-                        for name in CANONICAL_TICK_FIELDS}))
+                        for name in _TICK_SOURCE_FIELDS}))
             self._count += len(source)
             if self._count > (1 << 64) - 1:
                 raise TickAttestationError("tick count exceeds uint64")
@@ -1334,7 +1343,7 @@ def verify_attestation_frames(
         "attempt_id": attempt_id,
         "domain": _DOMAIN,
         "reservation_sha256": reservation_sha256,
-        "schema_version": 1,
+        "schema_version": _ATTESTATION_SCHEMA_VERSION,
     }
     if set(start) != {*common, "event", "actual"} or start.get("event") != "START":
         raise TickAttestationError("START frame shape is invalid")

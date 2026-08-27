@@ -9,6 +9,7 @@ from rtb.tester.tick_divergence import (
     _CommutativeDigest,
     build_tick_segment_evidence,
     compare_tick_segment_evidence,
+    parse_tick_segment_evidence_json,
 )
 
 _START = datetime(2024, 2, 28, 23, 59, 59, 123000, tzinfo=UTC)
@@ -75,3 +76,10 @@ def test_scope_and_external_evidence_fail_closed_before_match():
     accumulator.count = (1 << 64) - 1
     with pytest.raises(TickSegmentError, match="uint64"):
         accumulator.update(b"bounded")
+
+
+def test_segment_consumer_rejects_legacy_v1_schema():
+    evidence = _build((_tick(_START),))
+    legacy = replace(evidence, schema="rtb.tick-segment-evidence/v1")
+    with pytest.raises(TickSegmentError):
+        parse_tick_segment_evidence_json(legacy.canonical_json())

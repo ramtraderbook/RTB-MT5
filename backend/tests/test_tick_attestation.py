@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import inspect
 import json
 from datetime import UTC, datetime, timedelta, timezone
@@ -13,6 +14,7 @@ from rtb.tester.attestation import (
     CanonicalNumpyTickAccumulator,
     DependencyObservation,
     IndependentRunObserver,
+    IndependentTickEvidenceReader,
     MqlDependencyProbe,
     TickAttestationError,
     TickRecord,
@@ -67,6 +69,18 @@ def _tick_at(value: datetime, *, flags: int = 2) -> TickRecord:
 
 
 _GOLDEN_HEX = (
+    "5254425449434b0000000002"
+    "01"
+    "0000000000000001"
+    "00000000000003e8"
+    "0000000000000000"
+    "8000000000000000"
+    "3ff0000000000000"
+    "0000000000000002"
+    "8000000000000000"
+)
+
+_LEGACY_V1_GOLDEN_HEX = (
     "5254425449434b0000000001"
     "01"
     "0000000000000001"
@@ -86,7 +100,7 @@ def _frame(event: str, **changes: object) -> str:
         "domain": "rtb.tester.attestation",
         "event": event,
         "reservation_sha256": "a" * 64,
-        "schema_version": 1,
+        "schema_version": 2,
     }
     payload.update(changes)
     if event == "END":
@@ -99,11 +113,33 @@ def test_tick_stream_matches_normative_golden_bytes_and_preserves_signed_zero() 
     assert evidence.payload.hex() == _GOLDEN_HEX
     assert evidence.count == 1
     fields = canonical_tick_field_bytes(_TICK)
-    assert tuple(fields) == tuple(TickRecord.__dataclass_fields__)
+    assert tuple(fields) == attestation.CANONICAL_TICK_FIELDS
+    assert "flags" not in fields
     assert canonical_tick_record_bytes(_TICK) == b"\x01" + b"".join(fields.values())
     assert canonical_tick_stream((_TICK,)).payload == (
         canonical_tick_stream(()).payload + canonical_tick_record_bytes(_TICK)
     )
+
+
+def test_v2_digest_differs_from_v1_and_consumer_rejects_legacy_frames() -> None:
+    """Schema v2 must never reinterpret the former flags-bearing v1 identity."""
+    evidence = canonical_tick_stream((_TICK,))
+    legacy_digest = hashlib.sha256(bytes.fromhex(_LEGACY_V1_GOLDEN_HEX)).hexdigest()
+    assert evidence.digest != legacy_digest
+
+    with pytest.raises(TickAttestationError, match="attestation identity was substituted"):
+        verify_attestation_frames(
+            (
+                _frame("START", actual={"model": 4}, schema_version=1),
+                _frame("END", count=1, digest=legacy_digest, schema_version=1),
+            ),
+            attempt_id="attempt-1",
+            reservation_sha256="a" * 64,
+            expected_ticks=(_TICK,),
+            expected_actual={"model": 4},
+            requested_model=4,
+            expected_observations=(),
+        )
 
 
 def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) -> None:
@@ -230,6 +266,49 @@ def test_attestation_mismatch_reports_safe_structured_evidence(
     )
 
 
+def test_25_aug_count_divergence_still_fails_when_digest_fields_match(tmp_path) -> None:
+    """Excluding opaque flags must not admit the 25-Aug missing-tick incident."""
+    owned_count = 363_507_535
+    independent_count = 363_454_567
+    digest = "a" * 64
+    journal = tmp_path / "GBPJPY.log"
+    journal.write_text(
+        _frame(
+            "START",
+            run_inputs={
+                "window_from_utc": "2025-01-01T00:00:00+00:00",
+                "window_to_utc": "2025-01-02T00:00:00+00:00",
+            },
+        )
+        + "\n"
+        + _frame("END", count=owned_count, digest=digest, observations=[])
+        + "\n",
+        encoding="utf-8",
+    )
+    observer = IndependentRunObserver(
+        journal,
+        IndependentTickEvidenceReader(
+            lambda *_args: TickStreamEvidence(None, independent_count, digest)
+        ),
+        "GBPJPY",
+        -1,
+        "a" * 64,
+        "attempt-1",
+        4,
+        (),
+        journal_mode="replace",
+    )
+    observer.begin()
+
+    with pytest.raises(TickAttestationError) as caught:
+        observer.verify()
+
+    assert (
+        f"owned_count={owned_count}, independent_count={independent_count}, "
+        "count_delta=+52968"
+    ) in str(caught.value)
+
+
 def test_independent_observer_waits_for_delayed_end_frame() -> None:
     start = _frame("START")
     end = _frame("END", count=0, digest=canonical_tick_stream(()).digest, observations=[])
@@ -352,10 +431,11 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
         {"Risk": "double", "Enabled": "bool"},
         dependencies=(MqlDependencyProbe("ema", "PERIOD_MN1", "ema_handle", 0, 1),),
     )
-    assert "const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,1}" in source
+    assert "const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,2}" in source
     assert "union RTBDoubleBits { double value; ulong bits; };" in source
     assert "RTBPushCanonicalTick" in source and source.count("RTBPushByte(1);") == 1
-    assert "RTBPushU64(t.volume)" in source and "RTBPushU32(t.flags)" in source
+    assert "RTBPushU64(t.volume)" in source
+    assert "RTBPushU32(t.flags)" not in source
     assert "bool RTBSHA256Final(string &hex)" in source
     assert "AccountInfoInteger(ACCOUNT_MARGIN_MODE)" in source
     assert "TerminalInfoInteger(TERMINAL_BUILD)" in source
@@ -364,9 +444,11 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "(tick.flags&~RTB_ALLOWED_TICK_FLAG_MASK)!=0" in source
     assert "/*RTB_ALLOWED_TICK_FLAG_MASK*/" not in source
     assert "ArrayCopy(s.h,g_rtb_sha)" in source
-    assert "RTB_TICK_SEGMENT|" in source and "rtb.tick-segment.multiset/v1" in source
+    assert "RTB_TICK_SEGMENT|" in source and "rtb.tick-segment.multiset/v2" in source
+    assert source.count('\\"schema_version\\":2}') == 2
+    assert '\\"schema\\":\\"rtb.tick-segment-frame/v2\\"' in source
     assert all(f'"{name}"' in source for name in attestation.CANONICAL_TICK_FIELDS)
-    assert '"rtb.tick-segment.field/"+g_snames[i]+"/v1"' in source
+    assert '"rtb.tick-segment.field/"+g_snames[i]+"/v2"' in source
     assert "InpAttestationWindowStartMsc" in source and "2048" in source
     assert "RTBAttestationEnd()" in source and "observations_json" not in source
     assert "bool RTBReadDependency0(double &value)" in source
@@ -444,7 +526,8 @@ def test_tick_stream_accepts_official_volume_real_flag() -> None:
 
 
 @pytest.mark.parametrize("flags", [0x400, 0x486])
-def test_opaque_mt5_service_flag_is_preserved_across_numpy_paths(flags: int) -> None:
+def test_opaque_mt5_service_flag_is_validated_but_not_attested(flags: int) -> None:
+    """Model4 and CopyTicksRange may disagree on undocumented 0x400 metadata."""
     tick = TickRecord(1, 1000, 0.0, 0.0, 0.0, 0, 0.0, flags)
     expected = canonical_tick_stream((tick,))
     rows = _numpy_tick_rows(1)
@@ -454,7 +537,6 @@ def test_opaque_mt5_service_flag_is_preserved_across_numpy_paths(flags: int) -> 
     accumulator = CanonicalNumpyTickAccumulator()
     accumulator.update(rows, start_msc=0, end_msc=2000)
 
-    assert expected.payload is not None and expected.payload.hex().endswith(f"{flags:08x}")
     assert (fast.count, fast.digest) == (expected.count, expected.digest)
     assert (accumulator.evidence().count, accumulator.evidence().digest) == (
         expected.count,
@@ -462,10 +544,11 @@ def test_opaque_mt5_service_flag_is_preserved_across_numpy_paths(flags: int) -> 
     )
 
 
-def test_opaque_mt5_service_flag_remains_digest_significant() -> None:
+def test_tick_flags_are_outside_declared_attestation_scope() -> None:
+    """Opaque flags are validated, but price-bearing evidence must define identity."""
     base = canonical_tick_stream((dataclasses.replace(_TICK, flags=0x86),))
     service = canonical_tick_stream((dataclasses.replace(_TICK, flags=0x486),))
-    assert base.digest != service.digest
+    assert base.digest == service.digest
 
 
 @pytest.mark.parametrize("flags", [0x100, 0x200, 0x800])
@@ -807,7 +890,7 @@ def test_frames_normalize_noncanonical_json() -> None:
     noncanonical = "RTB_ATTEST|" + json.dumps(
         {
             "domain": "rtb.tester.attestation",
-            "schema_version": 1,
+            "schema_version": 2,
             "event": "START",
             "attempt_id": "attempt-1",
             "reservation_sha256": "a" * 64,
