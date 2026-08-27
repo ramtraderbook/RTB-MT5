@@ -107,6 +107,41 @@ Antes de continuar:
 - [ ] El modo personal puede crear o reutilizar la autoridad sin pedir una clave.
 - [ ] React muestra el estado en `http://localhost:5183`.
 
+### Arranque automático al iniciar sesión
+
+En Windows puede registrar una única tarea por usuario:
+
+```powershell
+python scripts/install_autostart.py
+python scripts/install_autostart.py --status
+python scripts/install_autostart.py --remove
+```
+
+La tarea se ejecuta **al iniciar sesión**, cuando existe un escritorio capaz de
+mostrar las ventanas de MetaTrader 5. Usa `scripts/dev.py --ensure-running`: la
+identidad de los procesos sigue anclada a este repositorio y, si la API ya está
+viva, no la detiene ni la reinicia. Esto protege los trabajos largos cuyos
+procesos pertenecen al Job Object de la API.
+
+El registro es idempotente y corrige cualquier tarea anterior con el mismo
+nombre cuya acción no coincida exactamente con el modo seguro. `--status` solo
+consulta —también advierte si la acción es obsoleta o insegura— y `--remove`
+elimina la tarea sin detener los servicios que ya estén en ejecución.
+
+### Avisos duraderos al terminar un trabajo
+
+Los trabajos que llegan a `succeeded`, `failed` o `lost` escriben un resumen
+JSON atómico en el directorio hermano de la base:
+
+```text
+research.db.operator-job-notifications/<job_id>.json
+```
+
+El aviso no necesita un agente ni un proceso de sondeo y permanece disponible
+después de reiniciar la API. La fila terminal de la base se confirma antes de
+escribirlo: si falla el disco del aviso, el estado verdadero del trabajo no se
+revierte ni se altera.
+
 ### Autoridad de evidencia: modo personal automático
 
 Para el uso personal normal no debe introducir ninguna clave. En la primera
