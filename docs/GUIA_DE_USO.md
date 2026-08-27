@@ -335,6 +335,10 @@ No confirmes oos_spend_confirmed ni ejecutes la evaluación final.
 Si la operación propuesta no puede detenerse antes de OOS, el LLM debe detenerse
 antes de iniciarla y explicarlo.
 
+Esto no es prudencia opcional: el paso `OPTIMIZED` ejecuta los tamices y el
+despacho de OOS en una sola llamada continua. No hay checkpoint entre ellos, así
+que la autorización se pide **antes** de la invocación o no se puede pedir.
+
 ## 10. Autorizar la evaluación final
 
 ```text
@@ -352,12 +356,115 @@ consultar el expediente actualizado antes de afirmar el resultado.
 
 | Etapa | Pregunta | No demuestra |
 |---|---|---|
+| Smoke | ¿El EA llega a operar? | No mide rentabilidad. Cuenta operaciones. |
 | Entrenamiento | ¿Existe comportamiento medible? | `BACKTESTED` no significa rentable. |
 | Optimización | ¿Hay una región acotada con evidencia utilizable? | El mejor punto no prueba estabilidad. |
-| OOS | ¿Los parámetros fijados sobreviven al período reservado? | No garantiza el futuro. |
-| Walk-forward | ¿Se sostiene en varios fragmentos? | No elimina cambios de régimen. |
+| Walk-forward verdadero | ¿Los parámetros elegidos en una ventana sirven en la siguiente? | No elimina cambios de régimen. |
 | Sensibilidad | ¿Tolera pequeños cambios de parámetros? | No fortalece una hipótesis débil. |
+| Walk-forward clásico | ¿Se sostiene en varios fragmentos del entrenamiento? | No es evidencia fuera de muestra. |
 | Monte Carlo | ¿Tolera reordenamientos, drawdown y costos adversos? | No predice el futuro. |
+| Causalidad | ¿El EA mira solamente el pasado? | No juzga rentabilidad, solo validez temporal. |
+| OOS | ¿Los parámetros fijados sobreviven al período reservado? | No garantiza el futuro. |
+
+### El orden de los estados no es el orden de las mediciones
+
+Esta distinción evita un malentendido frecuente. Los estados que el
+expediente muestra son:
+
+```text
+BACKTESTED -> OPTIMIZED -> OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED
+-> SENSITIVITY_PASSED -> MONTE_CARLO_PASSED -> APPROVED_FOR_DEMO
+```
+
+Leído así parece que walk-forward, sensibilidad y Monte Carlo se miden
+**después** de OOS. No es así: **todas las mediciones ocurren antes**. El
+paso `OPTIMIZED` ejecuta, en este orden, walk-forward verdadero,
+sensibilidad, walk-forward clásico, Monte Carlo y causalidad, y recién
+entonces despacha el OOS. Los tres estados posteriores solo releen esa
+evidencia y avanzan; no ejecutan ninguna prueba nueva.
+
+Esto es deliberado y es una protección, no un detalle de implementación:
+el OOS pertenece a la **campaña**, no al candidato. Si un candidato lo
+gastara y después fallara en sensibilidad, se llevaría consigo la única
+oportunidad de todos los candidatos siguientes de esa campaña. Por eso
+las pruebas baratas van primero y cualquiera de ellas puede rechazar al
+candidato **dejando el OOS intacto**.
+
+### Qué datos de MetaTrader 5 usa cada etapa
+
+MT5 puede reproducir una prueba de dos maneras distintas, y RTB-MT5 usa
+las dos a propósito:
+
+- **Barras de 1 minuto (M1 OHLC).** Rápido y reproducible. Sirve para
+  **descartar**. RTB-MT5 marca esta evidencia como **no decisiva**: no
+  puede aprobar nada por sí sola.
+- **Ticks reales.** Caro y fiel. Sirve para **aprobar**. Es la única
+  evidencia que RTB-MT5 acepta como decisiva, y el perfil profesional lo
+  exige (`model: 4`).
+
+| Etapa | Datos |
+|---|---|
+| Smoke | M1 OHLC |
+| Verificación semántica | M1 OHLC |
+| Backtest de entrenamiento | M1 OHLC |
+| Optimización — barrido de toda la grilla | M1 OHLC |
+| Optimización — lista corta promovida | **ticks reales** |
+| Sensibilidad | M1 OHLC |
+| Walk-forward clásico | M1 OHLC |
+| Walk-forward verdadero | **ticks reales** |
+| Causalidad | **ticks reales** |
+| **OOS final** | **ticks reales** |
+| Monte Carlo | ninguno: remuestrea las operaciones ya medidas |
+
+La optimización es el caso más claro: barre la grilla completa con barras
+M1 y solo vuelve a medir con ticks reales un puñado de puntos promovidos
+por estabilidad, no el simple máximo. Así la aprobación siempre descansa
+sobre ticks reales sin que la búsqueda los pague.
+
+Además, la campaña **fija (pin) el caché de precios del símbolo**. Si MT5
+vuelve a descargar o corregir esos datos entre dos ejecuciones, RTB-MT5 lo
+detecta y se detiene. Es detección, no impedimento: nadie puede volver
+inmutable el caché del terminal, pero sí se puede probar que cambió.
+
+### Cuánto tarda
+
+Medido sobre las ejecuciones reales de este equipo (agosto 2026):
+
+| | mediana | rango |
+|---|---|---|
+| Un backtest M1 OHLC | ~11 s | 8 – 38 s |
+| Un backtest de ticks reales (ventana de 5 años) | ~275 s | 242 – 380 s |
+
+Dos observaciones útiles:
+
+- **El backtest M1 casi no depende del largo de la ventana** (30 días y
+  7 años tardan parecido): el costo se va en abrir y cerrar el terminal,
+  no en reproducir las barras. Con ticks reales pasa lo contrario.
+- **Ticks reales cuesta entre 13 y 15 veces más** que M1 sobre la misma
+  ventana y el mismo instrumento.
+
+Para una configuración típica de un eje (grilla de 3 puntos, lista corta
+de 3, 3 puntos de sensibilidad, 5 folds, 1 ventana de walk-forward
+verdadero), un candidato despacha **13 backtests M1 y 9 de ticks reales**:
+
+**≈ 40 a 60 minutos** para el recorrido completo del pipeline, de los
+cuales alrededor del 90% son las nueve corridas de ticks reales.
+
+Esto tiene una consecuencia práctica al preparar el pipeline: **ampliar
+la grilla de barrido es barato; subir la lista corta o el número de
+ventanas de walk-forward verdadero es caro.** Cada punto extra en la
+lista corta agrega una corrida decisiva *y* una de entrenamiento por
+ventana.
+
+La fase de autoría (registrar, escribir, compilar, verificar) no entra en
+ese cálculo y no está acotada: depende de cuántas iteraciones necesite la
+idea. El pipeline es la parte predecible; llegar al candidato, no.
+
+Advertencia sobre estas cifras: la de M1 descansa sobre más de mil
+corridas y es sólida. La de ticks reales sobre cuatro, todas del mismo
+instrumento y la misma ventana. Tómela como orden de magnitud, no como
+promedio confiable, y espere más tiempo en temporalidades bajas, donde
+hay muchas más barras que simular.
 
 ## 12. Interpretar el resultado
 
@@ -405,10 +512,13 @@ check_prior_attempts otra vez.
 | Vista React | Uso |
 |---|---|
 | **Campaigns** | Revisar campañas y preparar binding. |
+| **Campaign detail** | Ver ventanas, límites, pin de robustez y perfil de una campaña. |
 | **Research request monitoring** | Consultar solicitudes y checkpoints MCP. |
+| **Design detail** | Revisar un diseño registrado y su linaje. |
 | **Candidate detail** | Revisar dossier, readiness, procesos y drive. |
 | **Reports** | Abrir informes. |
 | **Approved packages** | Preparar carpeta confinada para copia manual. |
+| **Package audits** | Consultar auditorías asociadas a un paquete aprobado. |
 | **Audit results** | Ejecutar auditorías autorizadas de solo lectura. |
 
 Leer el dossier no ejecuta MT5 ni repara evidencia. Solo
@@ -466,6 +576,18 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 - El drive exige candidato, base, registro, terminal, símbolo, período, pipeline
   y origen del pin de ticks; campañas con perfil exigen `true_walk_forward`.
 - `oos_spend_confirmed` es obligatorio antes de tocar OOS.
+- **No existe punto de parada dentro del paso `OPTIMIZED`.** Los tamices
+  previos y el despacho de OOS son una sola llamada, así que "corre las
+  pruebas previas pero no el OOS" no es una petición ejecutable. Toda
+  invocación sobre un candidato que aún no superó `OUT_OF_SAMPLE_PASSED`
+  **puede** consumir el examen; hay que preguntar antes, no durante.
+- La evidencia decisiva exige `model: 4` (ticks reales). El barrido de la
+  grilla, la sensibilidad, el walk-forward clásico, el smoke y el
+  backtest de entrenamiento corren en M1 OHLC y están marcados como **no
+  decisivos**: no pueden aprobar nada por sí solos.
+- Los estados posteriores a OOS releen evidencia previa; no miden nada
+  nuevo. Nunca informe un walk-forward o una sensibilidad como si se
+  hubieran ejecutado después del examen.
 - Los estados terminales persistidos son `APPROVED_FOR_DEMO` y
   `CANDIDATE_REJECTED`; `INCONCLUSIVE` indica orquestación o evidencia
   insuficiente.

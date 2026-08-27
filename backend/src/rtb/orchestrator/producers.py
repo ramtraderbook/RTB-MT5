@@ -281,8 +281,11 @@ def build_optimization_producer(
 class OwnedMt5ProfessionalBoundary:
     """Concrete MT5 boundary; missing independent observations fail closed."""
 
-    def __init__(self, *, terminal_data_dir: str | Path, copy_ticks_range=None) -> None:
+    def __init__(
+        self, *, terminal_data_dir: str | Path, copy_ticks_range=None, progress=None
+    ) -> None:
         self.terminal_data_dir = Path(terminal_data_dir)
+        self.progress = progress
         if copy_ticks_range is None:
             from rtb.tester import read_owned_tick_stream
             from rtb.tester.attestation import IndependentTickEvidenceReader
@@ -291,7 +294,9 @@ class OwnedMt5ProfessionalBoundary:
             self.copy_ticks_range = IndependentTickEvidenceReader(
                 lambda symbol, start, end, flags, timeframe=None: read_owned_tick_stream(
                     terminal_path, symbol, start, end, flags,
-                    **({"timeframe": timeframe} if timeframe is not None else {})
+                    **({"timeframe": timeframe} if timeframe is not None else {}),
+                    **({"on_progress": self.progress.advance}
+                       if self.progress is not None else {}),
                 )
             )
         else:
@@ -424,12 +429,26 @@ class OwnedMt5ProfessionalBoundary:
                 reservation.requested_window_from_utc,
                 reservation.requested_window_to_utc,
             ),
+            progress=self.progress,
+            progress_activity_id=f"{attempt_id}:attestation",
         )
 
         def run_owned(*args, **kwargs):
-            return __import__("rtb.tester.backtest", fromlist=["run_backtest"]).run_backtest(
+            if self.progress is not None:
+                self.progress.begin(
+                    activity_id=f"{attempt_id}:mt5",
+                    phase="MT5_EXECUTION",
+                    unit="tester_runs",
+                    total_units=1,
+                )
+            report_path = __import__(
+                "rtb.tester.backtest", fromlist=["run_backtest"]
+            ).run_backtest(
                 *args, **kwargs, runner=runner, cwd=work_dir
             )
+            if self.progress is not None:
+                self.progress.advance(1, total_units=1)
+            return report_path
 
         def owned_evidence():
             if (
@@ -441,7 +460,14 @@ class OwnedMt5ProfessionalBoundary:
             return runner.origin, runner.artifact_evidence, runner.owned_composite_sha256
 
         def dataset_probe(_stage):
-            return copy_ticks_range_evidence(
+            if self.progress is not None:
+                self.progress.begin(
+                    activity_id=f"{attempt_id}:dataset:{_stage}",
+                    phase="INDEPENDENT_TICK_EVIDENCE",
+                    unit="canonical_ticks",
+                    total_units=None,
+                )
+            evidence = copy_ticks_range_evidence(
                 self.copy_ticks_range,
                 symbol=profile.symbol,
                 start_utc=datetime.fromisoformat(
@@ -452,6 +478,9 @@ class OwnedMt5ProfessionalBoundary:
                 ),
                 selection_flags=-1,
             )
+            if self.progress is not None:
+                self.progress.advance(evidence.count, total_units=evidence.count)
+            return evidence
 
         result = execute_attested_diagnostic_backtest(
             approved,

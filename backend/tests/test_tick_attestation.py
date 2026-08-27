@@ -135,6 +135,15 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     )
     journal = tmp_path / "tester.log"
     journal.write_text("before\n", encoding="utf-8")
+    progress_calls: list[tuple[str, object]] = []
+
+    class Progress:
+        def begin(self, **kwargs: object) -> None:
+            progress_calls.append(("begin", kwargs))
+
+        def advance(self, completed: int, **kwargs: object) -> None:
+            progress_calls.append(("advance", (completed, kwargs)))
+
     observer = IndependentRunObserver(
         journal,
         lambda *_args: (dataclasses.asdict(scoped_tick),),
@@ -144,6 +153,8 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
         "attempt-1",
         4,
         (("EMA", "H1", 14),),
+        progress=Progress(),
+        progress_activity_id="attempt-1:attestation",
     )
     observer.begin()
     with journal.open("a", encoding="utf-8") as handle:
@@ -151,6 +162,15 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     observed_stream, observations = observer.verify()
     assert observed_stream == stream
     assert observations == (observation,)
+    assert progress_calls == [
+        ("begin", {
+            "activity_id": "attempt-1:attestation:1",
+            "phase": "INDEPENDENT_TICK_EVIDENCE",
+            "unit": "canonical_ticks",
+            "total_units": None,
+        }),
+        ("advance", (1, {"total_units": 1})),
+    ]
 
 
 @pytest.mark.parametrize(
@@ -559,6 +579,41 @@ def test_numpy_tick_paths_preserve_valid_zero_rows_flags_duplicates_and_digest()
         expected.count,
         expected.digest,
     )
+
+
+def test_canonical_progress_follows_segments_and_counts_final_partial_block() -> None:
+    rows = _numpy_tick_rows(5)
+    rows["time_msc"] = [1000, 1001, 1002, 1003, 1004]
+    rows["time"] = rows["time_msc"] // 1000
+
+    class Segments:
+        count = 0
+
+        def update(self, _tick: TickRecord) -> None:
+            self.count += 1
+
+        def finish(self):
+            return self
+
+        def canonical_json(self) -> str:
+            return "{}"
+
+    segments = Segments()
+    observed: list[tuple[int, int]] = []
+    accumulator = CanonicalNumpyTickAccumulator(
+        on_progress=lambda completed: observed.append((completed, segments.count)),
+        progress_block_size=2,
+    )
+    accumulator._segments = segments
+
+    accumulator.update(rows[:3], start_msc=1000, end_msc=1002)
+    accumulator.update(rows[3:], start_msc=1003, end_msc=1004)
+    assert observed == [(2, 2), (4, 4)]
+
+    assert accumulator.evidence().count == 5
+    assert observed == [(2, 2), (4, 4), (5, 5)]
+    accumulator.evidence()
+    assert observed == [(2, 2), (4, 4), (5, 5)]
 
 
 def test_frames_bind_canonical_identity_count_and_digest() -> None:

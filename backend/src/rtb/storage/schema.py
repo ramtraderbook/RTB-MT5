@@ -3870,6 +3870,144 @@ WHEN EXISTS(SELECT 1 FROM drive_recoveries WHERE
 BEGIN SELECT RAISE(ABORT,'drive recovery identity is write-once'); END;
 """
 
+_MIGRATION_055_OPERATOR_JOB_PROGRESS = """
+CREATE TABLE operator_job_progress (
+    job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    activity_id TEXT NOT NULL CHECK(length(activity_id) > 0),
+    phase TEXT NOT NULL CHECK(phase IN (
+        'MT5_EXECUTION', 'INDEPENDENT_TICK_EVIDENCE', 'COMPLETE'
+    )),
+    completed_units INTEGER NOT NULL CHECK(completed_units >= 0),
+    total_units INTEGER CHECK(
+        total_units IS NULL OR (
+            total_units >= 0 AND completed_units <= total_units
+        )
+    ),
+    unit TEXT NOT NULL CHECK(length(unit) > 0),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z'),
+    PRIMARY KEY(job_id, sequence)
+) STRICT;
+
+CREATE TRIGGER operator_job_progress_valid_append
+BEFORE INSERT ON operator_job_progress
+BEGIN
+    SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM operator_jobs WHERE id=NEW.job_id AND state='running'
+    ) THEN RAISE(ABORT,'operator job progress requires a running job') END;
+    SELECT CASE WHEN NEW.sequence != COALESCE((
+        SELECT MAX(sequence)+1 FROM operator_job_progress WHERE job_id=NEW.job_id
+    ),1) THEN RAISE(ABORT,'operator job progress sequence is not contiguous') END;
+    SELECT CASE WHEN NEW.sequence=1 AND NEW.completed_units != 0
+    THEN RAISE(ABORT,'operator job progress activity must start at zero') END;
+    SELECT CASE WHEN EXISTS(
+        SELECT 1 FROM operator_job_progress previous
+        WHERE previous.job_id=NEW.job_id AND previous.sequence=NEW.sequence-1
+        AND (
+            (NEW.activity_id=previous.activity_id AND (
+                NEW.phase != previous.phase
+                OR NEW.unit != previous.unit
+                OR NEW.completed_units < previous.completed_units
+                OR (previous.total_units IS NOT NULL
+                    AND NEW.total_units IS NOT previous.total_units)
+            ))
+            OR (NEW.activity_id!=previous.activity_id AND (
+                previous.total_units IS NULL
+                OR previous.completed_units != previous.total_units
+                OR NEW.completed_units != 0
+                OR EXISTS(SELECT 1 FROM operator_job_progress reused
+                    WHERE reused.job_id=NEW.job_id
+                    AND reused.activity_id=NEW.activity_id)
+            ))
+        )
+    ) THEN RAISE(ABORT,'operator job progress is not monotonic') END;
+END;
+
+CREATE TRIGGER operator_job_progress_no_update
+BEFORE UPDATE ON operator_job_progress
+BEGIN SELECT RAISE(ABORT,'operator job progress is append-only'); END;
+
+CREATE TRIGGER operator_job_progress_no_delete
+BEFORE DELETE ON operator_job_progress
+BEGIN SELECT RAISE(ABORT,'operator job progress is append-only'); END;
+
+CREATE TRIGGER operator_job_progress_no_reinsert
+BEFORE INSERT ON operator_job_progress
+WHEN EXISTS(SELECT 1 FROM operator_job_progress WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid)
+    OR (job_id=NEW.job_id AND sequence=NEW.sequence))
+BEGIN SELECT RAISE(ABORT,'operator job progress identity is write-once'); END;
+"""
+
+_MIGRATION_056_OPERATOR_JOB_WATCHDOG = """
+CREATE TABLE operator_job_watchdog_policies (
+    job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+    mt5_stall_seconds REAL NOT NULL CHECK(mt5_stall_seconds > 0),
+    tick_stall_seconds REAL NOT NULL CHECK(tick_stall_seconds > 0),
+    sample_seconds REAL NOT NULL CHECK(sample_seconds > 0),
+    source TEXT NOT NULL CHECK(source='environment'),
+    configured_at_utc TEXT NOT NULL CHECK(configured_at_utc GLOB '*Z')
+) STRICT;
+
+CREATE TABLE operator_job_watchdog_events (
+    job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    sequence INTEGER NOT NULL CHECK(sequence > 0),
+    decision TEXT NOT NULL CHECK(decision IN (
+        'TERMINATE_REQUESTED', 'DISARMED_PROGRESS_RESUMED'
+    )),
+    progress_sequence INTEGER NOT NULL CHECK(progress_sequence > 0),
+    evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),
+    evidence_sha256 TEXT NOT NULL CHECK(
+        length(evidence_sha256)=64 AND evidence_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z'),
+    PRIMARY KEY(job_id, sequence)
+) STRICT;
+
+CREATE TRIGGER operator_job_watchdog_events_valid_append
+BEFORE INSERT ON operator_job_watchdog_events
+BEGIN
+    SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM operator_jobs WHERE id=NEW.job_id AND state='running'
+    ) THEN RAISE(ABORT,'watchdog evidence requires a running job') END;
+    SELECT CASE WHEN NEW.sequence != COALESCE((
+        SELECT MAX(sequence)+1 FROM operator_job_watchdog_events WHERE job_id=NEW.job_id
+    ),1) THEN RAISE(ABORT,'watchdog evidence sequence is not contiguous') END;
+    SELECT CASE WHEN NOT EXISTS(
+        SELECT 1 FROM operator_job_progress
+        WHERE job_id=NEW.job_id AND sequence=NEW.progress_sequence
+    ) THEN RAISE(ABORT,'watchdog evidence lacks progress authority') END;
+END;
+
+CREATE TRIGGER operator_job_watchdog_policies_no_update
+BEFORE UPDATE ON operator_job_watchdog_policies
+BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
+CREATE TRIGGER operator_job_watchdog_policies_no_delete
+BEFORE DELETE ON operator_job_watchdog_policies
+BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
+CREATE TRIGGER operator_job_watchdog_events_no_update
+BEFORE UPDATE ON operator_job_watchdog_events
+BEGIN SELECT RAISE(ABORT,'watchdog evidence is append-only'); END;
+CREATE TRIGGER operator_job_watchdog_events_no_delete
+BEFORE DELETE ON operator_job_watchdog_events
+BEGIN SELECT RAISE(ABORT,'watchdog evidence is append-only'); END;
+"""
+
+_MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS = """
+CREATE TRIGGER operator_job_watchdog_policies_no_reinsert
+BEFORE INSERT ON operator_job_watchdog_policies
+WHEN EXISTS(SELECT 1 FROM operator_job_watchdog_policies WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid) OR job_id=NEW.job_id)
+BEGIN SELECT RAISE(ABORT,'watchdog policy identity is write-once'); END;
+
+CREATE TRIGGER operator_job_watchdog_events_no_reinsert
+BEFORE INSERT ON operator_job_watchdog_events
+WHEN EXISTS(SELECT 1 FROM operator_job_watchdog_events WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid)
+    OR (job_id=NEW.job_id AND sequence=NEW.sequence))
+BEGIN SELECT RAISE(ABORT,'watchdog evidence identity is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -3925,6 +4063,9 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (52, _MIGRATION_052_REAL_TICK_ADMISSION_POLICY),
     (53, _MIGRATION_053_PROFILE_CAPTURE_DEADLINES),
     (54, _MIGRATION_054_DRIVE_RECOVERY_ROWID_GUARD),
+    (55, _MIGRATION_055_OPERATOR_JOB_PROGRESS),
+    (56, _MIGRATION_056_OPERATOR_JOB_WATCHDOG),
+    (57, _MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS),
 )
 
 

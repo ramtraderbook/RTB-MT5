@@ -133,6 +133,19 @@ frontend/build/
 # this pattern was tracked when it was added.
 /pipeline*.json
 
+# The same scratch files, relocated. Operators now keep the per-campaign
+# trio under `config/` instead of the repository root, so the root anchor
+# above stopped catching them and 18 working files accumulated as untracked
+# noise. These are NOT the "genuinely versioned under `config/`" case that
+# anchor was protecting: they are one-per-campaign working copies, and the
+# authoritative record of what a campaign used remains the write-once
+# `campaign_robustness_configs` row. Matched by the three scratch PREFIXES
+# rather than by `config/*.json`, so `terminals.yaml`, `README.md` and any
+# future genuinely-versioned config stay tracked.
+config/pipeline-*.json
+config/campaign-*.json
+config/profile-*.json
+
 # --- Misc ---
 *.log
 

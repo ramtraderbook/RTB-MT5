@@ -18,7 +18,7 @@ from rtb.process_inventory import ProcessInfo, process_fingerprint, same_executa
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 
-from .supervisor import JOB_ID_ENV, JOB_OWNER_ENV
+from .progress import JOB_ID_ENV, JOB_OWNER_ENV
 
 
 class StagedExecutionRefusal(RuntimeError):

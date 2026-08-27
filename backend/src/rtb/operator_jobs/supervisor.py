@@ -11,6 +11,12 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from rtb.operator_jobs.mutex import database_identity
+from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
+from rtb.operator_jobs.watchdog import (
+    capture_stall_decision,
+    ensure_environment_policy,
+    is_stalled,
+)
 from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
 from rtb.process_inventory import ProcessInfo
 from rtb.storage.db import connect
@@ -18,7 +24,12 @@ from rtb.storage.evidence import (
     PROFESSIONAL_EVIDENCE_KEY_ENV,
     load_professional_evidence_authority,
 )
-from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+from rtb.storage.operator_jobs import (
+    OperatorJob,
+    OperatorJobProgressRepository,
+    OperatorJobRepository,
+)
+from rtb.storage.operator_watchdog import OperatorWatchdogRepository
 from rtb.telemetry import (
     DEFAULT_TELEMETRY_SINK,
     EventOutcome,
@@ -45,8 +56,6 @@ _STAGED_FLAGS = (
     "--workspace-root", "--strategy-version", "--wall-clock-seconds",
 )
 _STAGED_TAIL = ("--authorize-execution", "--json", "--owned-worker")
-JOB_ID_ENV = "RTB_OPERATOR_JOB_ID"
-JOB_OWNER_ENV = "RTB_OPERATOR_JOB_OWNER"
 _REGISTRY_LOCK = threading.RLock()
 _REGISTRY_CHANGED = threading.Condition(_REGISTRY_LOCK)
 _OWNED: dict[tuple[str, str], OwnedProcess] = {}
@@ -188,11 +197,14 @@ def _key(db_path: Path, job_id: str) -> tuple[str, str]:
 
 def _deadline_watch(
     db_path: Path, job_id: str, owned: OwnedProcess, stop: threading.Event,
-    expired: threading.Event, *, interval: float = 1.0,
+    expired: threading.Event, stalled: threading.Event | None = None, *, interval: float = 1.0,
 ) -> None:
     conn = connect(db_path)
     try:
         repository = OperatorJobRepository(conn)
+        progress_repository = OperatorJobProgressRepository(conn)
+        watchdog_repository = OperatorWatchdogRepository(conn)
+        policy = watchdog_repository.policy(job_id)
         while not stop.wait(interval):
             job = repository.get(job_id)
             if job.state != "running":
@@ -204,6 +216,26 @@ def _deadline_watch(
                 expired.set()
                 owned.request_termination()
                 return
+            progress = progress_repository.latest(job_id)
+            if is_stalled(progress, policy, now=now):
+                try:
+                    assert progress is not None and policy is not None
+                    terminate = capture_stall_decision(
+                        job=job, owned=owned, progress=progress, policy=policy,
+                        progress_repository=progress_repository,
+                        watchdog_repository=watchdog_repository, wait=stop.wait,
+                    )
+                except Exception as error:
+                    repository.record_active_error(
+                        job_id, error=f"progress watchdog disarmed: {error}"
+                    )
+                    policy = None
+                else:
+                    if terminate:
+                        if stalled is not None:
+                            stalled.set()
+                        owned.request_termination()
+                        return
             try:
                 repository.heartbeat(job_id)
             except sqlite3.Error:
@@ -257,13 +289,14 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
             conn = connect(db_path)
             repository = OperatorJobRepository(conn)
             job = repository.get(job_id)
+            watchdog_policy = ensure_environment_policy(
+                OperatorWatchdogRepository(conn), job_id
+            )
             if job.owner_kind != "windows-job" or not job.owner_name:
                 raise RuntimeError("queued operator job has no Windows ownership identity")
-            environment = child_environment
-            if job.kind == "staged_execution":
-                environment = dict(child_environment)
-                environment[JOB_ID_ENV] = job.id
-                environment[JOB_OWNER_ENV] = job.owner_name
+            environment = dict(child_environment)
+            environment[JOB_ID_ENV] = job.id
+            environment[JOB_OWNER_ENV] = job.owner_name
             owned = OwnedProcessLauncher().start(
                 job.owner_name, arguments, environment=environment
             )
@@ -277,11 +310,12 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
             )
             stop_watch = threading.Event()
             expired = threading.Event()
+            stalled = threading.Event()
             watch = None
-            if job.deadline_at_utc is not None:
+            if job.deadline_at_utc is not None or watchdog_policy is not None:
                 watch = threading.Thread(
                     target=_deadline_watch,
-                    args=(db_path, job_id, owned, stop_watch, expired),
+                    args=(db_path, job_id, owned, stop_watch, expired, stalled),
                     name=f"operator-job-deadline-{job_id}",
                 )
             with _REGISTRY_CHANGED:
@@ -315,10 +349,14 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
                 stop_watch.set()
                 if watch is not None and watch.ident is not None:
                     watch.join()
-            if expired.is_set():
+            if expired.is_set() or stalled.is_set():
                 repository.finish(
                     job_id, state="failed", exit_code=exit_code, stdout=stdout,
-                    stderr=stderr, error="durable operator-job wall-clock deadline expired",
+                    stderr=stderr, error=(
+                        "durable operator-job wall-clock deadline expired"
+                        if expired.is_set()
+                        else "operator-job completed-work watchdog terminated a stalled tree"
+                    ),
                 )
             else:
                 _finish_communicated(
