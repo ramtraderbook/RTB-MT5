@@ -331,6 +331,8 @@ def recover_legacy_jobs(
                     error="offline recovery proved the legacy root and terminal tree absent",
                 )
             conn.commit()
+            for job in legacy:
+                repository.emit_terminal_notification(job.id)
             return tuple(job.id for job in legacy)
         except Exception:
             if conn.in_transaction:

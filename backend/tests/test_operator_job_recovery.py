@@ -14,6 +14,7 @@ import pytest
 from rtb.api import __main__ as api_main
 from rtb.operator_jobs import recovery
 from rtb.operator_jobs.mutex import ApiDatabaseMutex, mutex_name
+from rtb.operator_jobs.notifications import read_terminal_notification
 from rtb.operator_jobs.recovery import _instant_epoch, recover_legacy_jobs
 from rtb.operator_jobs.supervisor import reconcile_running_jobs
 from rtb.process_inventory import ProcessInfo, process_fingerprint
@@ -101,7 +102,34 @@ def test_recovery_marks_proven_absent_legacy_job_lost_and_preserves_evidence(
         "old result",
     )
     assert job.error is not None and job.error.startswith("original error\n")
+    notice = read_terminal_notification(path, "a")
+    assert (notice["job_id"], notice["state"]) == ("a", "lost")
     conn.close()
+
+
+def test_recovery_notice_failure_cannot_roll_back_lost_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "legacy-notice-failure.db"
+    _legacy_db(path)
+
+    def failed_emitter(_database: Path):
+        def emit(_job) -> None:
+            raise OSError("notification volume unavailable")
+        return emit
+
+    monkeypatch.setattr(
+        "rtb.storage.operator_jobs.database_notification_emitter", failed_emitter
+    )
+
+    assert recover_legacy_jobs(
+        path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+    ) == ("a",)
+    conn = db.connect(path)
+    try:
+        assert OperatorJobRepository(conn).get("a").state == "lost"
+    finally:
+        conn.close()
 
 
 def test_restart_reconciliation_appends_without_replacing_legacy_error(tmp_path: Path) -> None:
