@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import json
 import math
@@ -11,7 +13,7 @@ from argparse import Namespace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
@@ -120,6 +122,77 @@ def _job_readback(repository: OperatorJobRepository, job: OperatorJob) -> dict[s
     if recovery is not None:
         payload["recovery"] = recovery
     return payload
+
+
+def _encode_job_cursor(created_at_utc: str, job_id: str) -> str:
+    raw = json.dumps([created_at_utc, job_id], separators=(",", ":")).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_job_cursor(cursor: str) -> tuple[str, str]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        value = json.loads(raw)
+        if (
+            not isinstance(value, list) or len(value) != 2
+            or not all(isinstance(item, str) and item for item in value)
+        ):
+            raise ValueError
+        return value[0], value[1]
+    except (ValueError, TypeError, binascii.Error, json.JSONDecodeError) as error:
+        raise HTTPException(status_code=422, detail="invalid operator-job cursor") from error
+
+
+@router.get("/operator-jobs")
+def list_operator_jobs(
+    state: str | None = Query(default=None),
+    candidate: str | None = Query(default=None, min_length=1),
+    limit: int = Query(default=50, ge=1, le=200),
+    cursor: str | None = Query(default=None),
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> dict[str, object]:
+    """Pure keyset-paginated projection; deliberately performs no reconciliation."""
+    if state is not None and state not in _JOB_STATES:
+        raise HTTPException(status_code=422, detail="invalid operator-job state")
+    clauses: list[str] = []
+    parameters: list[object] = []
+    if state is not None:
+        clauses.append("j.state=?")
+        parameters.append(state)
+    if candidate is not None:
+        clauses.append("j.candidate_public_id=?")
+        parameters.append(candidate)
+    if cursor is not None:
+        created_at, job_id = _decode_job_cursor(cursor)
+        clauses.append("(j.created_at_utc<? OR (j.created_at_utc=? AND j.id<?))")
+        parameters.extend((created_at, created_at, job_id))
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(
+        "SELECT j.id,j.kind,j.state,j.campaign_public_id,j.candidate_public_id,"
+        "j.created_at_utc,j.finished_at_utc,j.exit_code,p.phase,p.completed_units,"
+        "p.total_units,p.unit,p.recorded_at_utc "
+        "FROM operator_jobs j LEFT JOIN operator_job_progress p ON p.job_id=j.id "
+        "AND p.sequence=(SELECT MAX(latest.sequence) FROM operator_job_progress latest "
+        "WHERE latest.job_id=j.id) "
+        f"{where} ORDER BY j.created_at_utc DESC,j.id DESC LIMIT ?",
+        (*parameters, limit + 1),
+    ).fetchall()
+    page = rows[:limit]
+    items = [
+        {
+            "job_id": row[0], "kind": row[1], "state": row[2],
+            "campaign_public_id": row[3], "candidate_public_id": row[4],
+            "created_at_utc": row[5], "finished_at_utc": row[6], "exit_code": row[7],
+            "phase": row[8], "completed_units": row[9], "total_units": row[10],
+            "unit": row[11], "recorded_at_utc": row[12],
+        }
+        for row in page
+    ]
+    next_cursor = (
+        _encode_job_cursor(str(page[-1][5]), str(page[-1][0]))
+        if len(rows) > limit else None
+    )
+    return {"items": items, "next_cursor": next_cursor}
 
 
 @router.get("/operator-jobs/{job_id}")

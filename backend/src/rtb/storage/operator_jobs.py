@@ -5,12 +5,17 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
 from rtb.operator_jobs.mutex import database_identity
+from rtb.operator_jobs.notifications import (
+    NOTIFIABLE_TERMINAL_JOB_STATES,
+    database_notification_emitter,
+)
 from rtb.storage.db import transaction
 
 
@@ -113,8 +118,20 @@ def _utc(value: str) -> datetime:
 
 
 class OperatorJobRepository:
-    def __init__(self, conn: sqlite3.Connection) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        *,
+        terminal_notification_emitter: Callable[[OperatorJob], None] | None = None,
+    ) -> None:
         self.conn = conn
+        if terminal_notification_emitter is None:
+            row = conn.execute("PRAGMA database_list").fetchone()
+            terminal_notification_emitter = (
+                database_notification_emitter(Path(str(row[2])))
+                if row and row[2] else (lambda _job: None)
+            )
+        self._terminal_notification_emitter = terminal_notification_emitter
 
     def create(
         self,
@@ -367,6 +384,19 @@ class OperatorJobRepository:
             self.conn.rollback()
             raise RuntimeError(f"operator job {job_id!r} is no longer active")
         self.conn.commit()
+        self.emit_terminal_notification(job_id)
+
+    def emit_terminal_notification(self, job_id: str) -> None:
+        """Best-effort projection for an already-committed terminal transition."""
+        try:
+            job = self.get(job_id)
+            if job.state not in NOTIFIABLE_TERMINAL_JOB_STATES:
+                return
+            self._terminal_notification_emitter(job)
+        except Exception:
+            # The committed job row is the authority. A notice is a secondary
+            # durable projection and can never roll back or corrupt terminality.
+            pass
 
     def mark_lost(self, job_id: str, *, error: str) -> None:
         self.finish(job_id, state="lost", exit_code=None, stdout="", stderr="", error=error)
