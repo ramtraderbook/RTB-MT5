@@ -32,6 +32,12 @@ button:disabled { opacity: .6; cursor: wait; }
 .request-summary div { padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
 .request-summary dt { color: #52667a; font-size: .85rem; }.request-summary dd { margin: .2rem 0 0; font-weight: 800; }
 .digest { overflow-wrap: anywhere; }
+.job-table-wrap { overflow-x: auto; background: white; border: 1px solid #d9e2ec; border-radius: .75rem; box-shadow: 0 8px 24px rgb(16 42 67 / 8%); }
+.job-table { width: 100%; border-collapse: collapse; }
+.job-table caption { padding: 1rem; text-align: left; font-weight: 700; }
+.job-table th, .job-table td { padding: .8rem 1rem; border-top: 1px solid #d9e2ec; text-align: left; vertical-align: top; }
+.job-table th { color: #52667a; font-size: .85rem; white-space: nowrap; }
+.job-table .last-progress { color: #0c4a6e; font-weight: 800; }
 .decision-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .7rem; }
 .decision-summary dl div { padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
 .decision-summary dt { color: #52667a; font-size: .85rem; }.decision-summary dd { margin: .2rem 0 0; font-weight: 800; }

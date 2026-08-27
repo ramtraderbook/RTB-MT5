@@ -11,6 +11,7 @@ import { AuditResultsPage } from "./pages/AuditResultsPage";
 import { AuditRunPage } from "./pages/AuditRunPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
 import { ResearchRequestsPage } from "./pages/ResearchRequestsPage";
+import { OperatorJobsPage } from "./pages/OperatorJobsPage";
 
 export function App() {
   return (
@@ -20,6 +21,7 @@ export function App() {
       <div><h1>RTB · MT5</h1><span>Evidence-first research</span></div>
       <nav aria-label="Research workflow">
         <Link to="/research-requests">Request monitoring</Link>
+        <Link to="/operator-jobs">Jobs</Link>
         <Link to="/">Campaigns</Link>
         <Link to="/create-campaign">Authoring</Link>
         <Link to="/">Evaluation</Link>
@@ -59,6 +61,7 @@ export function App() {
           <Route path="/audit-results" element={<AuditResultsPage />} />
           <Route path="/audits/run" element={<AuditRunPage />} />
           <Route path="/research-requests" element={<ResearchRequestsPage />} />
+          <Route path="/operator-jobs" element={<OperatorJobsPage />} />
           {/* Catch-all: every URL outside the 8 routes above resolves to an
               explicit not-found screen instead of a blank `<main>`. */}
           <Route path="*" element={<NotFoundPage />} />

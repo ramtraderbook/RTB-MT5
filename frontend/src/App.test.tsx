@@ -71,8 +71,9 @@ describe("professional workflow shell", () => {
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
-    for (const name of ["Request monitoring", "Campaigns", "Authoring", "Evaluation", "Approved for demo", "Audits"]) {
+    for (const name of ["Request monitoring", "Jobs", "Campaigns", "Authoring", "Evaluation", "Approved for demo", "Audits"]) {
       expect(screen.getByRole("link", { name })).toBeInTheDocument();
     }
+    expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("href", "/operator-jobs");
   });
 });

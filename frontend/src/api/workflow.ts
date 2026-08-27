@@ -36,6 +36,8 @@ export interface OperatorJobResponse {
   idempotency_key?: string | null;
 }
 
+export type OperatorJobState = OperatorJobResponse["state"];
+
 export interface OperatorJobListItem {
   job_id: string;
   kind: "drive" | "export" | "staged_execution";
@@ -139,9 +141,11 @@ export function getOperatorJob(jobId: string, signal?: AbortSignal) {
 }
 
 export function listOperatorJobs(
-  candidate: string, state: "queued" | "running", signal?: AbortSignal,
+  candidate?: string, state?: OperatorJobState, signal?: AbortSignal, limit = 50,
 ) {
-  const query = new URLSearchParams({ candidate, state, limit: "1" });
+  const query = new URLSearchParams({ limit: String(limit) });
+  if (candidate) query.set("candidate", candidate);
+  if (state) query.set("state", state);
   return apiFetch(
     `/operator-jobs?${query}`,
     signal ? { signal } : undefined,
