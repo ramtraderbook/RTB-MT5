@@ -447,8 +447,21 @@ excluded by default via `addopts = "-m 'not mt5live and not real_terminal'"`.
 Prefer the pinned interpreter explicitly:
 `./.venv/Scripts/python.exe -m pytest -q`.
 
-Local gates are the ordinary authority. GitHub Actions mirrors them only through
-manual `workflow_dispatch`; pushes and pull requests do not trigger remote runs.
+Local gates are the sole ordinary authority. GitHub is source-code backup only;
+hosted Actions is intentionally disabled and must not be treated as delivery
+evidence.
+
+Every new migration must pass the clean-database gate before commit:
+
+```powershell
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py
+```
+
+That gate creates temporary on-disk databases, exercises the sanctioned
+`python -m rtb.api --db <temporary-path> --init-db` entrypoint, verifies the
+migration ledger and integrity checks, and requires a fresh database to have the
+same canonical latest schema as an upgrade from the immediately previous
+version. It never migrates `research.db`.
 
 Release evidence changes with every revision. Use the canonical, dated evidence
 in `README.md` rather than copying counts here. Gated real-terminal results are
