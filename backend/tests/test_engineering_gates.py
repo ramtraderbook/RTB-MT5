@@ -3,8 +3,6 @@ from __future__ import annotations
 import tomllib
 from pathlib import Path
 
-import yaml
-
 ROOT = Path(__file__).parents[2]
 
 
@@ -27,16 +25,16 @@ def test_python_lock_and_scoped_type_gate_are_explicit() -> None:
     assert "sha256:" in lock
 
 
-def test_windows_ci_runs_every_declared_gate_and_isolates_real_mt5() -> None:
+def test_local_gates_are_documented_and_hosted_actions_are_absent() -> None:
     workflow_path = ROOT / ".github" / "workflows" / "ci.yml"
-    workflow = workflow_path.read_text(encoding="utf-8")
-    parsed = yaml.safe_load(workflow)
-    triggers = parsed.get("on", parsed.get(True))
+    readme = (ROOT / "README.md").read_text(encoding="utf-8")
+    instructions = (ROOT / "CLAUDE.md").read_text(encoding="utf-8")
+    readme_prose = " ".join(readme.split())
 
     for command in (
         "uv lock --check",
         "uv sync --locked --all-extras",
-        "python -m pytest -q backend/tests/test_ci_migrations.py",
+        "python -m pytest -q backend/tests/test_local_migration_gates.py",
         "python -m pytest -q",
         "ruff check backend/src backend/tests",
         "pyright --project pyproject.toml",
@@ -46,20 +44,9 @@ def test_windows_ci_runs_every_declared_gate_and_isolates_real_mt5() -> None:
         "npm run build",
         "npm run test:e2e",
     ):
-        assert command in workflow
-    assert "windows-latest" in workflow
-    assert 'python-version: "3.14"' in workflow
-    assert 'node-version: "24"' in workflow
-    assert set(triggers) == {"workflow_dispatch"}
-    assert "pull_request" not in triggers
-    assert "push" not in triggers
-    dispatch_inputs = triggers["workflow_dispatch"]["inputs"]
-    assert dispatch_inputs["run_real_mt5"] == {
-        "description": "Run the isolated demo-terminal test lane",
-        "required": False,
-        "default": False,
-        "type": "boolean",
-    }
-    assert "runs-on: [self-hosted, Windows, rtb-mt5-demo]" in workflow
-    assert '-m "mt5live or real_terminal"' in workflow
-    assert "ruff format" not in workflow
+        assert command in readme
+    assert not workflow_path.exists()
+    assert "GitHub is used as source-code backup only" in readme_prose
+    assert "hosted Actions is intentionally disabled" in readme_prose
+    assert "Local gates are the sole ordinary authority" in instructions
+    assert "It never migrates `research.db`." in instructions

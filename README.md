@@ -163,13 +163,13 @@ or process spawn as described above.
 
 ## Verification
 
-The commands below are the ordinary verification authority. GitHub Actions keeps
-the same gates as a manually dispatched, reproducible backup; pushes and pull
-requests do not start it automatically.
+The commands below are the sole ordinary verification authority. GitHub is used
+as source-code backup only; hosted Actions is intentionally disabled.
 
 ```powershell
 uv lock --check
 uv sync --locked --all-extras
+uv run --locked --all-extras python -m pytest -q backend/tests/test_local_migration_gates.py
 uv run --locked --all-extras python -m pytest -q
 uv run --locked --all-extras ruff check backend/src backend/tests
 uv run --locked --all-extras pyright --project pyproject.toml
@@ -182,6 +182,11 @@ npm run test:e2e
 npm audit
 Pop-Location
 ```
+
+The migration-specific gate is mandatory before committing any new migration.
+It creates temporary on-disk databases and proves that clean bootstrap and
+upgrade from the immediately previous version converge on the same attested
+canonical schema. It never migrates `research.db`.
 
 Release evidence for this revision (2026-08-20): **6,099 backend tests passed,
 10 gated tests deselected; 398 frontend tests passed; Ruff, scoped Pyright,
