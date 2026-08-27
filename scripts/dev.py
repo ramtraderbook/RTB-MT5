@@ -330,6 +330,11 @@ def main(argv: list[str] | None = None) -> int:
         help="report what is running and exit, changing nothing",
     )
     parser.add_argument(
+        "--ensure-running",
+        action="store_true",
+        help="start only missing services; never stop or restart a live service",
+    )
+    parser.add_argument(
         "--only",
         choices=("api", "web"),
         help="restart just one of the two",
@@ -363,6 +368,30 @@ def main(argv: list[str] | None = None) -> int:
     _report(running)
 
     if args.status:
+        return 0
+
+    if args.ensure_running:
+        missing = tuple(kind for kind in wanted if not any(p.kind == kind for p in running))
+        if not missing:
+            print("all requested services are already running; changed nothing")
+            return 0
+        preflight_error = _preflight(missing)
+        if preflight_error is not None:
+            print(f"refusing to start missing services: {preflight_error}", file=sys.stderr)
+            return 2
+        for kind, port in (("api", API_PORT), ("web", WEB_PORT)):
+            if kind not in missing:
+                continue
+            holder = _port_holder(port)
+            if holder is not None:
+                print(
+                    f"refusing to start [{kind}]: port {port} is held by pid {holder}",
+                    file=sys.stderr,
+                )
+                return 3
+        for kind in missing:
+            child = _launch(kind)
+            print(f"started missing [{kind}] pid {child.pid}")
         return 0
 
     preflight_error = _preflight(wanted)
