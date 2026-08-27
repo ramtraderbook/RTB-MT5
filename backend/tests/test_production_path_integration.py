@@ -612,7 +612,7 @@ def _window_tick_evidence(start_utc: str):
 
 def _segment_journal(evidence, attempt: str, reservation: str) -> bytes:
     payload = json.loads(evidence.canonical_json())
-    common = {"schema": "rtb.tick-segment-frame/v1", "attempt_id": attempt,
+    common = {"schema": "rtb.tick-segment-frame/v2", "attempt_id": attempt,
               "reservation_sha256": reservation}
     millis = lambda value: int(datetime.fromisoformat(  # noqa: E731
         value.replace("Z", "+00:00")).timestamp() * 1000)

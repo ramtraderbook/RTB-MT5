@@ -17,7 +17,7 @@ from rtb.tester.attestation import (
 
 _MODULUS = 1 << 256
 _MAX_COUNT = (1 << 64) - 1
-_SCHEMA = "rtb.tick-segment-evidence/v1"
+TICK_SEGMENT_EVIDENCE_SCHEMA = "rtb.tick-segment-evidence/v2"
 
 
 class TickSegmentError(ValueError):
@@ -94,10 +94,10 @@ class _CommutativeDigest:
 
 class _SegmentAccumulator:
     def __init__(self) -> None:
-        self.ordered = hashlib.sha256(b"rtb.tick-segment.ordered/v1")
-        self.multiset = _CommutativeDigest(b"rtb.tick-segment.multiset/v1")
+        self.ordered = hashlib.sha256(b"rtb.tick-segment.ordered/v2")
+        self.multiset = _CommutativeDigest(b"rtb.tick-segment.multiset/v2")
         self.fields = {
-            name: _CommutativeDigest(f"rtb.tick-segment.field/{name}/v1".encode())
+            name: _CommutativeDigest(f"rtb.tick-segment.field/{name}/v2".encode())
             for name in CANONICAL_TICK_FIELDS
         }
     def update(self, record: bytes, fields: dict[str, bytes]) -> None:
@@ -167,7 +167,7 @@ class CanonicalTickSegmentAccumulator:
         evidence = tuple(item.finish(*bounds) for item, bounds in
                          zip(self.accumulators, self.bounds, strict=True))
         return TickSegmentStreamEvidence(
-            _SCHEMA, self.symbol, self.timeframe, _instant(self.start),
+            TICK_SEGMENT_EVIDENCE_SCHEMA, self.symbol, self.timeframe, _instant(self.start),
             _instant(self.end), evidence)
 
 
@@ -204,7 +204,7 @@ def _valid_digest(value: object) -> bool:
 
 
 def _validate_segments(value: TickSegmentStreamEvidence) -> None:
-    if value.schema != _SCHEMA or not value.segments:
+    if value.schema != TICK_SEGMENT_EVIDENCE_SCHEMA or not value.segments:
         raise TickSegmentError("tick segment evidence schema or domain is invalid")
     start, end = _parse_instant(value.start_utc), _parse_instant(value.end_utc)
     expected = _require_scope(value.symbol, value.timeframe, start, end, len(value.segments))
