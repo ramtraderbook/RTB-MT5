@@ -19,7 +19,7 @@ export interface ReadinessResponse {
 
 export interface OperatorJobResponse {
   job_id: string;
-  kind: "drive" | "export";
+  kind: "drive" | "export" | "staged_execution";
   state: "queued" | "running" | "succeeded" | "refused" | "failed" | "lost";
   stdout: string | null;
   stderr: string | null;
@@ -34,6 +34,27 @@ export interface OperatorJobResponse {
   action?: string;
   request_id?: string | null;
   idempotency_key?: string | null;
+}
+
+export interface OperatorJobListItem {
+  job_id: string;
+  kind: "drive" | "export" | "staged_execution";
+  state: OperatorJobResponse["state"];
+  campaign_public_id: string | null;
+  candidate_public_id: string;
+  created_at_utc: string;
+  finished_at_utc: string | null;
+  exit_code: number | null;
+  phase: string | null;
+  completed_units: number | null;
+  total_units: number | null;
+  unit: string | null;
+  recorded_at_utc: string | null;
+}
+
+export interface OperatorJobListResponse {
+  items: OperatorJobListItem[];
+  next_cursor: string | null;
 }
 
 export interface AuthoringGuidanceResponse {
@@ -57,7 +78,7 @@ const readiness = (value: unknown): value is ReadinessResponse =>
   (value.next_stage === null || typeof value.next_stage === "string") &&
   (value.powershell_command === null || typeof value.powershell_command === "string") &&
   Array.isArray(value.processes) && value.processes.every(processRow);
-const JOB_KINDS = new Set(["drive", "export"]);
+const JOB_KINDS = new Set(["drive", "export", "staged_execution"]);
 const JOB_STATES = new Set(["queued", "running", "succeeded", "refused", "failed", "lost"]);
 const job = (value: unknown): value is OperatorJobResponse =>
   object(value) && typeof value.job_id === "string" && typeof value.kind === "string" &&
@@ -67,6 +88,22 @@ const job = (value: unknown): value is OperatorJobResponse =>
   (value.campaign_id === undefined || value.campaign_id === null || typeof value.campaign_id === "string") &&
   (value.terminal_id === undefined || value.terminal_id === null || typeof value.terminal_id === "string") &&
   (value.idempotency_key === undefined || value.idempotency_key === null || typeof value.idempotency_key === "string");
+const listedJob = (value: unknown): value is OperatorJobListItem => object(value) &&
+  typeof value.job_id === "string" && typeof value.kind === "string" &&
+  JOB_KINDS.has(value.kind) &&
+  typeof value.state === "string" && JOB_STATES.has(value.state) &&
+  typeof value.candidate_public_id === "string" && typeof value.created_at_utc === "string" &&
+  (value.campaign_public_id === null || typeof value.campaign_public_id === "string") &&
+  (value.finished_at_utc === null || typeof value.finished_at_utc === "string") &&
+  (value.exit_code === null || typeof value.exit_code === "number") &&
+  (value.phase === null || typeof value.phase === "string") &&
+  (value.completed_units === null || typeof value.completed_units === "number") &&
+  (value.total_units === null || typeof value.total_units === "number") &&
+  (value.unit === null || typeof value.unit === "string") &&
+  (value.recorded_at_utc === null || typeof value.recorded_at_utc === "string");
+const jobList = (value: unknown): value is OperatorJobListResponse => object(value) &&
+  Array.isArray(value.items) && value.items.every(listedJob) &&
+  (value.next_cursor === null || typeof value.next_cursor === "string");
 const guidance = (value: unknown): value is AuthoringGuidanceResponse =>
   object(value) && typeof value.binding_matches === "boolean" && Array.isArray(value.checklist);
 
@@ -98,6 +135,17 @@ export function getOperatorJob(jobId: string, signal?: AbortSignal) {
     `/operator-jobs/${encodeURIComponent(jobId)}`,
     signal ? { signal } : undefined,
     job,
+  );
+}
+
+export function listOperatorJobs(
+  candidate: string, state: "queued" | "running", signal?: AbortSignal,
+) {
+  const query = new URLSearchParams({ candidate, state, limit: "1" });
+  return apiFetch(
+    `/operator-jobs?${query}`,
+    signal ? { signal } : undefined,
+    jobList,
   );
 }
 

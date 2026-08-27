@@ -49,6 +49,82 @@ function renderPage() {
 }
 
 describe("CandidateDetailPage", () => {
+  it("discovers a preexisting running job through the list route and then polls it", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      let body: unknown;
+      if (url.startsWith("/api/operator-jobs?")) {
+        body = { items: [{
+          job_id: "external-job", kind: "drive", state: "running",
+          campaign_public_id: "camp-1", candidate_public_id: "cand-5",
+          created_at_utc: "2026-01-01T00:00:00Z", finished_at_utc: null,
+          exit_code: null, phase: null, completed_units: null, total_units: null,
+          unit: null, recorded_at_utc: null,
+        }], next_cursor: null };
+      } else if (url === "/api/operator-jobs/external-job") {
+        body = { job_id: "external-job", kind: "drive", state: "succeeded",
+          stdout: "", stderr: "", error: null, result_path: null };
+      } else if (url.includes("/readiness?")) {
+        body = { candidate_state: "CANDIDATE_REJECTED", next_stage: null,
+          binding_matches: true, ready: false, blockers: [], powershell_command: null,
+          processes: [] };
+      } else if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) {
+        body = { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." };
+      } else body = dossier;
+      return new Response(JSON.stringify(body), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }));
+
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+
+    expect(await screen.findByText("Job external-job: running")).toBeInTheDocument();
+    expect(await screen.findByText("Job external-job: succeeded", {}, { timeout: 3000 }))
+      .toBeInTheDocument();
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.some((call) => String(call[0]).startsWith("/api/operator-jobs?"))).toBe(true);
+    expect(calls.some((call) => String(call[0]) === "/api/operator-jobs/external-job"))
+      .toBe(true);
+  });
+
+  it.each([
+    ["terminal", [{
+      job_id: "finished-job", kind: "drive", state: "failed",
+      campaign_public_id: "camp-1", candidate_public_id: "cand-5",
+      created_at_utc: "2026-01-01T00:00:00Z", finished_at_utc: "2026-01-01T01:00:00Z",
+      exit_code: 1, phase: null, completed_units: null, total_units: null,
+      unit: null, recorded_at_utc: null,
+    }]],
+    ["none", []],
+  ])("mount discovery with %s jobs never calls individual job GET", async (_case, items) => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.startsWith("/api/operator-jobs?")
+        ? { items, next_cursor: null }
+        : url.endsWith("/reports") ? []
+          : url.endsWith("/monte-carlo-visualization")
+            ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+            : dossier;
+      return new Response(JSON.stringify(body), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }));
+
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "cand-5" })).toBeInTheDocument();
+    await new Promise((resolve) => window.setTimeout(resolve, 1100));
+
+    const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+    expect(calls.some((call) => String(call[0]).startsWith("/api/operator-jobs?"))).toBe(true);
+    expect(calls.some((call) => /^\/api\/operator-jobs\//.test(String(call[0])))).toBe(false);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
   it("explains rejection, all attempts, not-reached stages and analytical limitations", async () => {
     renderPage();
     expect(await screen.findByRole("heading", { name: "cand-5" })).toBeInTheDocument();
@@ -268,6 +344,8 @@ describe("CandidateDetailPage", () => {
       if (url.endsWith("/reports")) body = [];
       else if (url.endsWith("/monte-carlo-visualization")) {
         body = { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." };
+      } else if (url.startsWith("/api/operator-jobs?")) {
+        body = { items: [], next_cursor: null };
       } else if (url.includes("/operator-jobs/")) {
         jobPolls += 1;
         if (jobPolls > 1) await retryGate;

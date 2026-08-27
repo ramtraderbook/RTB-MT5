@@ -7,7 +7,7 @@ import type { CandidateDossierResponse } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { EvaluationDossier, MetricTable } from "../components/EvaluationDossier";
 import { Loading } from "../components/Loading";
-import { driveCandidate, getOperatorJob, getReadiness, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
+import { driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
 
 const PRE_OOS_STATES = new Set([
   "IDEA", "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
@@ -51,6 +51,36 @@ export function CandidateDetailPage() {
     setActionErrorState(null);
     setPollFailures(0);
     setPollRetry(0);
+  }, [routeCandidateId]);
+  useEffect(() => {
+    if (!routeCandidateId) return;
+    const controller = new AbortController();
+    void Promise.all([
+      listOperatorJobs(routeCandidateId, "running", controller.signal),
+      listOperatorJobs(routeCandidateId, "queued", controller.signal),
+    ]).then((results) => {
+      if (controller.signal.aborted) return;
+      const discovered = results.flatMap((result) =>
+        result.kind === "ok" ? result.data.items : [],
+      ).find((item) => ["queued", "running"].includes(item.state));
+      if (!discovered) return;
+      setJobState({
+        candidateId: routeCandidateId,
+        value: {
+          job_id: discovered.job_id,
+          kind: discovered.kind,
+          state: discovered.state,
+          stdout: null,
+          stderr: null,
+          error: null,
+          result_path: null,
+          candidate_id: discovered.candidate_public_id,
+          campaign_id: discovered.campaign_public_id,
+          exit_code: discovered.exit_code,
+        },
+      });
+    });
+    return () => controller.abort();
   }, [routeCandidateId]);
   useEffect(() => {
     if (!job || !["queued", "running"].includes(job.state)) return;
