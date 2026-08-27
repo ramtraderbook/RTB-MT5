@@ -22,9 +22,9 @@ file is updated as each phase's PRs land.
 | UI | Complete evaluation dossiers and Monte Carlo fan chart | `complete-ui-interpretability`, `persist-monte-carlo-fan-chart` | **Done** |
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 | Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Done** (standard driver and controlled vertical proof integrated) |
-| Durable execution & supervision | Pre-OOS robustness admission, staged execution jobs, drive/capture deadlines, failed-drive recovery, real-tick admission, job progress and watchdog | folderless `fix`/`feat` commits — see "Durable execution and supervision" below | **Done** (migrations 047-057) |
+| Durable execution & supervision | Pre-OOS robustness admission, staged execution jobs, drive/capture deadlines, failed-drive recovery, real-tick admission, job progress/watchdog, and execution-fidelity funnel | folderless `fix`/`feat` commits — see "Durable execution and supervision" below | **Done** (migrations 047 onward) |
 
-### Current migration authority (schema 57)
+### Current migration authority
 
 `backend/src/rtb/storage/schema.py::MIGRATIONS` is the executable, append-only
 authority. This ROADMAP is only a human summary; do not derive or apply database
@@ -59,6 +59,7 @@ changes from this table.
 | 055 | `operator_job_progress`: contiguous, monotonic, append-only progress for a running job. |
 | 056 | `operator_job_watchdog_policies` / `operator_job_watchdog_events`: a stall is terminated only on sealed evidence. |
 | 057 | Rowid re-insert guards on both migration-056 tables. |
+| 058 | Closed `funnel-v1` execution-fidelity policy, Model1 selection-only results, decisive Model4 shortlist revalidation, and append-only calibration outcomes. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -207,7 +208,7 @@ claiming trading edge. See `docs/PROFESSIONAL_PROOF.md` for the exact production
 fixture, and external-boundary distinctions. Counts are evidence for that
 revision, not permanent acceptance thresholds.
 
-## Durable execution and supervision — migrations 047-057
+## Durable execution and supervision — migrations 047 onward
 
 **Delivered as folderless `fix`/`feat` commits, not as an SDD change**, which
 is why this section exists: nothing under `openspec/changes/archive/` records
@@ -217,14 +218,14 @@ repository — a feature lands, its migration lands with it, and the ROADMAP
 learns about neither. Read `schema.MIGRATIONS` for the authority; this is the
 human summary.
 
-**Every robustness screen now runs before the holdout (047).** Migrations
-045-046 had already moved the true walk-forward and sensitivity screens ahead
-of the OOS dispatch. Migration 047 completes the move: `walk_forward_results`
-and `monte_carlo_results` are admitted while the candidate is still
-`OPTIMIZED`, so `_step_optimized()` now runs FOUR screens — true walk-forward
-(profile-bound campaigns only), sensitivity, classic walk-forward, and Monte
-Carlo — and any of them can reject the candidate with the campaign's single
-write-once look untouched.
+**Every robustness screen runs before the holdout (047), and the funnel keeps
+that guarantee.** Migrations 045-047 admitted sensitivity, walk-forward, and
+Monte Carlo evidence while the candidate is still `OPTIMIZED`. Under
+`funnel-v1`, those robustness checks use Model1 selection-only evidence; only a
+surviving ordered shortlist reaches decisive Model4 revalidation. Any failure
+before the final dispatch leaves the campaign's single write-once look
+untouched. Legacy profiles without `execution_fidelity` retain their historical
+true-walk-forward route.
 
 **The consequence is that the state order is no longer the measurement
 order.** `OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED -> SENSITIVITY_PASSED ->
@@ -250,6 +251,20 @@ on the domain key admits a rowid-collision `REPLACE`.
 the campaign accepts, and capture refuses incomplete coverage rather than
 proceeding on a partial dataset.
 
+**Execution fidelity became a closed funnel (058).** The current profile runs
+exploration and robustness with Model1, freezes an ordered two-point shortlist,
+then revalidates its first member under attested Model4 and uses the predeclared
+second member only if the first fails. The accepted run also supplies causal
+evidence. Both attempted members count as search cost; if both fail, the
+candidate is rejected before OOS. Final OOS remains Model4.
+
+This is not a configurable family of policies. `rtb.fidelity` accepts only the
+canonical `funnel-v1` document represented by its closed policy object; its
+Model assignments, shortlist width, and calibration threshold are code-defined.
+Model1 evidence is structurally selection-only, and every decisive-revalidation
+row references a committed professional-stage attempt whose requested and
+observed models are Model4.
+
 ### The tester data model — which stages read M1 bars and which read real ticks
 
 Recorded here because it is a delivered structural property, not a tuning
@@ -262,22 +277,21 @@ different types.
 | Stage | MT5 `Model` |
 |---|---|
 | Smoke, MCP `run_smoke`/`run_semantic`, full in-sample | 1 (M1 OHLC) |
-| Optimization screening — the whole grid | 1 (M1 OHLC) |
-| Optimization decisive — the promoted shortlist | **4 (real ticks)** |
-| Sensitivity grid, classic walk-forward folds | 1 (M1 OHLC) |
-| True walk-forward, causality, final OOS | **4 (real ticks)** |
+| Funnel exploration — the whole grid | 1 (M1 OHLC) |
+| Funnel robustness — sensitivity and classic walk-forward | 1 (M1 OHLC) |
+| Funnel decisive revalidation — ordered shortlist | **4 (real ticks)** |
+| Funnel causality | **4**, supplied by the accepted revalidation run |
+| Final OOS | **4 (real ticks)** |
+| Legacy true walk-forward / causality without `execution_fidelity` | **4 (real ticks)** |
 | Monte Carlo | none — resamples persisted deals |
 
-Measured on this machine 2026-08-26, from `backend/var/tester_jobs/`: a
-`Model=1` run has a median of 11.1s over n=1048 and is **nearly independent of
-window length** (terminal startup dominates, not the replay); the four
-`Model=4` runs that produced a report took 242-380s over ~1800-day windows.
-Paired on one symbol/period/window the ratio is roughly **13-15x**. A full
-drive on a one-axis reference config dispatches 13 `Model=1` runs and 9
-`Model=4` runs — about 40-60 minutes, ~90% of it the tick runs. Widening the
-screening grid is therefore cheap; raising `promotion_shortlist_k` or
-`n_windows` is not, since each buys a decisive run AND a training run per
-window. Full derivation and caveats in `CLAUDE.md`.
+Measured on campaign-15-equivalent windows, the former sequential route was
+about 43 hours; the current funnel is about 7 hours when the first shortlist
+member passes. A first-member failure adds the predeclared second full-window
+Model4 revalidation. No expected average is published until operational
+calibration has enough observations. Derive dispatch breadth from the active
+profile and code rather than copying a run count into this document; see
+`CLAUDE.md` for the measurement context.
 
 ---
 

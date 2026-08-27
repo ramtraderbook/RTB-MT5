@@ -6,7 +6,7 @@ must not replace the application composition root, driver, persistence, evidence
 verification, API projection, or React consumer that causally produces the claim.
 
 Two proofs are deliberately separate. The controlled same-candidate proof
-validates software reachability through all nine transitions and is **not edge
+validates software reachability through the complete persisted transition chain and is **not edge
 evidence**. The opt-in Research-01 proof validates real ownership, scoped tick
 identity, persistence, and fail-closed behavior; `PASS`, `REJECT`, and
 `INCONCLUSIVE` are all honest technical outcomes and no approved package or
@@ -25,7 +25,7 @@ profitable strategy is required.
 | Read-only API | `GET /candidates/{candidate_id}/dossier` | none | response models and lineage/digest consistency projection | database bytes and row counts remain unchanged across dossier reads | Production FastAPI route; TestClient is transport-only. |
 | React and Playwright | `EvaluationDossier` through the typed API client | none | runtime response guards and browser assertions | controlled proof starts the real API over the same completed SQLite database; Playwright renders that candidate and records GET-only API traffic | Production React and API; the controlled terminal execution remains an explicit boundary fixture and claims no edge. |
 | Drift becomes inconclusive | profile, generation, attempt, causal, WFO, OOS, and summary validators | original append-only evidence remains unchanged | canonical identity/digest comparison at each dependent boundary | one-axis drift cases stop before OOS or project `INCONCLUSIVE` with zero redispatch | Production validation; tampering is test-only. |
-| Same-candidate gate chain | standard driver state dispatch | compilation, smoke, in-sample, optimization, OOS, walk-forward, sensitivity, Monte Carlo, package freeze | every real gate and the final approved-package binding | the candidate identity minted by MCP is read from its response and asserted at every downstream projection | Production gates; deterministic tester fixtures replace only terminal executions in default CI. |
+| Same-candidate gate chain | standard driver state dispatch | compilation, smoke, in-sample, optimization, OOS, walk-forward, sensitivity, Monte Carlo, package freeze | every real gate and the final approved-package binding | the candidate identity minted by MCP is read from its response and asserted at every downstream projection | Production gates; deterministic tester fixtures replace only terminal executions in the default local suite. |
 
 ## Evidence authority lifecycle
 
@@ -59,8 +59,8 @@ authority; a replacement applies only to newly produced evidence.
 
 ## Current proof evidence
 
-- Controlled non-edge: candidate `20260804-cand-whole-path` crossed the nine
-  transitions in one SQLite database; FastAPI revalidated integrity `PASS`, and
+- Controlled non-edge: candidate `20260804-cand-whole-path` crossed the complete
+  transition chain in one SQLite database; FastAPI revalidated integrity `PASS`, and
   GET-only Playwright read that exact database/candidate.
 - Research-01: a frozen frequent technical-control EA (not edge evidence)
   completed the owned profile/pin path and persisted authenticated Model1,

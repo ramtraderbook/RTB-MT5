@@ -210,9 +210,14 @@ bundle or operates a terminal.
 #### Professional evidence composition
 
 The standard `rtb.orchestrator.driver.run_candidate_pipeline()` composition
-writes the complete profile-bound evidence set: canonical tester receipts,
-staged trial/search-cost accounting, causal validation, true walk-forward
-evidence, final OOS binding, approval-summary lineage, and package freezing. The
+writes the complete profile-bound evidence set. Under the closed `funnel-v1`
+policy, Model1 explores and runs robustness, then freezes an ordered shortlist
+of two. Model4 revalidates the first member and tries the predeclared second
+only after a failure; the accepted revalidation supplies causal evidence in the
+same execution. If neither passes, the candidate is rejected without OOS. Final
+OOS and approval remain Model4. Canonical receipts, every attempted shortlist
+member, final OOS binding, approval-summary lineage, and package freezing remain
+in the persisted search-cost and evidence chain. The
 API and CLI require a valid evidence authority before professional mutation or
 process spawn. Personal mode creates and reloads a per-Windows-user
 DPAPI-protected authority automatically; `RTB_PROFESSIONAL_EVIDENCE_KEY` is an
@@ -238,6 +243,22 @@ Missing, malformed, or substituted evidence remains a fail-closed refusal or
 `INCONCLUSIVE` projection with no invented proof. Historical campaigns created
 before migration 033 retain only the explicitly implemented legacy
 compatibility behavior.
+
+The fidelity boundary is structural rather than conventional.
+`ExploratoryExecutionReceipt.require_decisive()` always raises, while migration
+058 requires each `decisive_revalidation_attempts.professional_attempt_id` to
+reference a committed `professional_stage_attempts` row whose requested and
+observed models are both 4. `rtb.fidelity` accepts only its exact canonical
+`funnel-v1` policy; the Model assignments, shortlist width, and calibration
+threshold are not tunable profile values.
+
+Tick attestation uses schema v2. It validates raw `flags` fail-closed against
+`_ALLOWED_TICK_FLAG_MASK` but excludes flags from the identity digest. MT5 can
+report an opaque service bit that Model4 omits while all price-bearing fields
+are identical; binding that transport metadata would create false dataset
+drift. Time, price, and volume fields remain canonical identity inputs, so this
+separates input validation from the market-data identity rather than weakening
+either guarantee.
 
 There are exactly six backend `__main__.py` composition roots: `rtb.api`,
 `rtb.approved`, `rtb.doctor`, `rtb.mcp`, `rtb.orchestrator`, and `rtb.reporting`.
@@ -300,7 +321,8 @@ Both systems read from MT5 terminals directly (`MetaTrader5` package,
 account/market state — reads go to the terminal itself. Persistence for
 research artifacts is the SQLite store `rtb.storage` (Phase 3+, stdlib
 `sqlite3` only — WAL, foreign keys, append-only migration history,
-currently at `user_version` **46**). The executable migration authority is the
+with its live version derived by `rtb.storage.schema.latest_version()`). The
+executable migration authority is the
 append-only `schema.MIGRATIONS` tuple in `backend/src/rtb/storage/schema.py`;
 `docs/ROADMAP.md` is its human-readable summary, not an execution ledger. Deal
 analytics remain deterministic in
@@ -585,10 +607,10 @@ below for the historical decision record.
 A profile-bound candidate uses one evidence identity from MCP mint through
 approval. MCP freeze instruments and recompiles authored source before hashing,
 then persists the generation attempt, seed, plan, EX5 authority, and selected
-candidate binding. The standard driver routes optimization trials, true
-walk-forward trials/validations, causality, and final OOS through the same
+candidate binding. The standard funnel routes owned Model1 selection, Model4
+shortlist revalidation with combined causality, and final OOS through the same
 `OwnedMt5ProfessionalBoundary`; each dispatch is reserved, claimed, receipted,
-and committed before a gate can consume it. The nine candidate transitions are
+and committed before a gate can consume it. The candidate transitions are
 therefore exercised on one candidate row, not inferred from independent tests.
 
 `GET /candidates/{candidate_id}/dossier` is a SELECT-only projection. It

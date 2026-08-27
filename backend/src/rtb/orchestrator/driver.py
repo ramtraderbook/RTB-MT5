@@ -35,7 +35,7 @@ module never mints one itself and never calls `guard.approve()`.
   atomically persists `CANDIDATE_REJECTED`/`CAMPAIGN_REJECTED`; this
   driver observes the new state on its next fresh re-read and returns
   `REJECTED_BY_GATE`. It never retries or overrides a gate's own
-  rejection. THREE steps persist that same rejection themselves, for
+  rejection. Some steps persist that same rejection themselves for
   outcomes their gate/writer cannot see: `_step_generated()` on a
   genuine `CompileError`; `_step_backtested()` on
   `AllPointsUnprofitableError` (every measured optimization grid point
@@ -44,13 +44,10 @@ module never mints one itself and never calls `guard.approve()`.
   `INCONCLUSIVE` its `NoSelectablePointError` base class still carries
   for the causes that really are "not enough evidence": a degenerate
   drawdown, too few trades, a non-finite score); and `_step_optimized()`
-  on either of its two pre-OOS screens, through
-  `record_true_walk_forward_rejection()` and
-  `record_sensitivity_rejection()`. This count is maintained by hand and
-  has already been stale once -- it read "Two steps" after
-  `_step_optimized()` grew its screens. Re-derive it by grepping this
-  module for the `rtb.campaign.pipeline` `record_*_rejection` imports
-  rather than trusting the number.
+  when a pre-OOS robustness or decisive-revalidation gate rejects. Do
+  not maintain a count here: derive the rejection paths from the
+  `rtb.campaign.pipeline` `record_*_rejection` imports and the calls in
+  `_step_optimized()`.
 - A `RETRYABLE` execution error (`FoldExecutionError`,
   `GridPointExecutionError`, `BacktestError`, `ReportParseError`) is
   retried, re-running the SAME whole step, up to
@@ -2447,35 +2444,26 @@ def _step_optimized(
 ) -> int:
     """Drive `OPTIMIZED -> OUT_OF_SAMPLE_PASSED | CANDIDATE_REJECTED`.
 
-    PRE-OOS SCREENS RUN BEFORE THE HOLDOUT IS DISPATCHED. A screen that
-    rejects leaves the campaign's one write-once look UNTOUCHED, which
-    is the whole reason these checks sit ahead of it: the holdout is
+    PRE-OOS WORK RUNS BEFORE THE HOLDOUT IS DISPATCHED. A rejection leaves
+    the campaign's one write-once look UNTOUCHED. The holdout is
     per-CAMPAIGN (`oos_results.campaign_id` is `UNIQUE`), so a candidate
-    rejected later used to take every sibling candidate's only chance
-    with it.
+    rejected after spending it would take every sibling candidate's only
+    chance with it.
 
-      1. The true walk-forward promotion criterion -- profile-bound
-         campaigns only, since that block sits inside `if profile_bound:`.
-         `FAIL` rejects through `record_true_walk_forward_rejection()`;
-         `INCONCLUSIVE` raises `TrueWalkForwardInconclusiveError`, which
-         is terminal for this candidate in practice because the evidence
-         row is write-once and a re-drive can never obtain different
-         evidence.
-      2. The sensitivity criterion -- BOTH campaign shapes, so this
-         pre-check sits OUTSIDE `if profile_bound:`. Its grid points and
-         its aggregate are persisted here (migration 045 admits the
-         aggregate while the candidate is still `OPTIMIZED`), so
-         `_step_walk_forward_passed()` later loads them and re-dispatches
-         nothing.
-      3. When the optional professional OOS policy is installed, its
-         immutable inputs are checked before any step-level backtest is
-         dispatched: bound design trial evidence, the candidate's
-         in-sample provenance, paired deals, parsed times and a usable
-         in-sample expectancy. Missing evidence is deterministic
-         `INCONCLUSIVE`, never a negative OOS verdict after the look.
+    Under the closed `funnel-v1` policy, Model1 selection is already frozen
+    at `BACKTESTED -> OPTIMIZED`. This step then runs Model1 sensitivity,
+    classic walk-forward, and Monte Carlo robustness before sequentially
+    revalidating the ordered two-point shortlist under attested Model4.
+    The accepted Model4 run also supplies causal evidence. The first passing
+    point fixes the parameters; if neither passes, revalidation records a
+    rejection without dispatching OOS.
 
-    Only a candidate clearing every applicable screen reaches the
-    dispatch below: the ONE locked-OOS backtest, then
+    The legacy profile-bound path without `execution_fidelity` retains its
+    separate Model4 true-walk-forward and causal producers. Both paths run
+    the immutable professional OOS-policy preflight before the holdout.
+
+    Only a candidate clearing every applicable robustness and decisive gate
+    reaches the dispatch below: the ONE locked-OOS backtest, then
     `record_oos_result()` -- the sole
     sanctioned writer of that write-once look (`rtb.campaign.service`).
 

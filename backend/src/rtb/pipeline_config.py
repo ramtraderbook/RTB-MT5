@@ -1,4 +1,4 @@
-"""Tester-free loading and canonical comparison of pipeline profiles."""
+"""Load pipeline profiles and validate the closed execution-fidelity policy."""
 
 from __future__ import annotations
 

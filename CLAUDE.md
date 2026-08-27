@@ -522,16 +522,19 @@ minting, and the existing candidate driver with persisted-state resume and an
 atomic handoff claim. Report sidecars, snapshots, `GET /reports`, and the index
 carry validated search cost without recomputing attempt breadth. The React UI
 ships complete candidate dossiers and a persisted Monte Carlo fan chart. The
-database is at schema 57. Migrations 031-036 add durable jobs/ownership,
+database schema is defined by `rtb.storage.schema.latest_version()` and the
+append-only `MIGRATIONS` tuple; never copy its current numeric value here.
+Migrations 031-036 add durable jobs/ownership,
 canonical tester profiles, professional evidence, causality/true WFO, and request
 idempotency; 037-044 add profile provenance, authenticated attempts, causal
 authority, resumable true-WFO checkpoints, generation authority, final-OOS
 authority, and staged-optimization authority; 045-046 admit pre-OOS sensitivity
 evidence and bind a campaign's single OOS dispatch to one owning candidate;
-047-057 carry the durable operator-job half — frozen pre-OOS robustness
+047 onward carry the durable operator-job half — frozen pre-OOS robustness
 evidence, staged execution jobs, drive and profile-capture deadlines, staged
 promotion lineage identity, failed-drive recovery and its rowid guard, the
-real-tick admission policy, and job progress/watchdog with its identity guards.
+real-tick admission policy, job progress/watchdog with its identity guards, and
+the closed execution-fidelity funnel.
 Rollback restores an offline,
 verified backup and never down-migrates in place. The
 React shell is now the unified interactive operator path and never authors.
@@ -616,19 +619,21 @@ structural rather than documentary — the CHECK `(source='executed') =
 execution. Rows 1..18 are backfilled from schema equivalence and attest
 NOTHING about execution history; 019's own row is self-reported.
 
-The SQLite schema is at `PRAGMA user_version` **57**; `schema.MIGRATIONS` is the
-authority and `docs/ROADMAP.md` its compact summary, brought current to 57 on
-2026-08-26 — its "Current migration authority" table is the human index and its
-"Durable execution and supervision" section the narrative for 047-057, which
+The live SQLite schema version is `rtb.storage.schema.latest_version()`;
+`schema.MIGRATIONS` is the authority and `docs/ROADMAP.md` its compact human
+summary. Never copy the current numeric value into another narrative. The
+ROADMAP's "Durable execution and supervision" section covers 047 onward, which
 landed as folderless commits with no `openspec/changes/` folder. Read the
 migration tuple, never a prose number, when the two disagree. Migrations 031-036 cover jobs
 through research requests; 037-044 cover profile, attempt, causal, resumable-WFO,
 generation, final-OOS, and staged-optimization authority; 045-046 cover pre-OOS
-sensitivity evidence and OOS dispatch ownership; 047-057 cover pre-OOS
+sensitivity evidence and OOS dispatch ownership; 047 onward cover pre-OOS
 robustness results, durable staged execution jobs, drive deadlines, staged
 promotion lineage identity, failed-drive recovery (and 054's rowid guard on it),
 the real-tick admission policy, profile-capture deadlines, and operator job
-progress/watchdog with 057's identity guards. Migration 030 has no
+progress/watchdog with 057's identity guards. Migration 058 adds the closed
+execution-fidelity policy, Model1 selection-only results, decisive Model4
+revalidation attempts, and calibration outcomes. Migration 030 has no
 legacy backfill; candidate reads never reconstruct missing visualization evidence.
 
 ### Professional evidence HMAC authority
@@ -1606,31 +1611,23 @@ state machine in ONE loop, and the real order is `BACKTESTED` →
 `OPTIMIZED` → **`OUT_OF_SAMPLE_PASSED`** → `WALK_FORWARD_PASSED` →
 `SENSITIVITY_PASSED` → `MONTE_CARLO_PASSED` → `APPROVED_FOR_DEMO`
 (`rtb.campaign.states.CandidateState`). That STATE order is unchanged,
-but the look is no longer the first thing `_step_optimized()` does, and
-this paragraph said it was until migrations 045-046 landed.
+but the MEASUREMENT order is different. For the current closed
+`funnel-v1` profile, `_step_backtested()` explores the grid with Model1
+and freezes an ordered two-point, selection-only shortlist. Then
+`_step_optimized()` runs Model1 robustness, sequentially revalidates the
+first shortlist member under attested Model4 and tries the predeclared
+second member only if the first fails. The accepted revalidation run also
+supplies causal evidence, so performance and causality do not repeat the
+same expensive window. If both points fail, the candidate is rejected
+without touching OOS. Only a passing decisive revalidation can reach the
+final Model4 OOS dispatch.
 
-`_step_optimized()` now runs FOUR screens before it dispatches
-anything, and ANY of them can drive `OPTIMIZED -> CANDIDATE_REJECTED`
-with the holdout untouched. This paragraph said TWO until migration 047
-(`_MIGRATION_047_PRE_OOS_ROBUSTNESS_RESULTS`) admitted the other two —
-045-046 moved the true walk-forward and sensitivity screens ahead of the
-look, and 047 moved the classic walk-forward and Monte Carlo ones. In
-source order (`driver.py`, inside the one `try:`):
-
-  1. **True walk-forward** — profile-bound campaigns only, since the
-     whole block sits inside `if profile_bound:`.
-  2. **Sensitivity** (`_measure_sensitivity()`) — BOTH campaign shapes;
-     that pre-check sits outside the conditional.
-  3. **Classic walk-forward** (`_measure_walk_forward()`) — BOTH shapes.
-  4. **Monte Carlo** (`_measure_monte_carlo()`) — BOTH shapes, and it
-     dispatches no backtest at all: it resamples the deals the earlier
-     stages already produced.
-
-Then the causal producer (profile-bound only) and
-`require_oos_causality_precondition()`. Only a candidate that clears
-every applicable screen reaches `deps.run_backtest_fn()`/`final_oos_fn()`
-and `record_oos_result()`, still the sole sanctioned writer of that
-write-once row, and still with no operator pause and no opt-in.
+The shortlist is part of the search definition, not an after-the-fact
+escape hatch. Every attempted member is charged to search cost, and the
+second attempt cannot be added or reordered after seeing Model4 results.
+Legacy profile-bound campaigns without `execution_fidelity` retain their
+separate Model4 true-walk-forward and causal route; do not use that route
+to explain the current funnel.
 
 **THE CONSEQUENCE FOR THE THREE POST-OOS STATES: THEY MEASURE NOTHING.**
 `_step_out_of_sample_passed()`, `_step_walk_forward_passed()` and
@@ -1652,11 +1649,10 @@ taken yet, so: **any invocation on a candidate not yet past
 what this line used to claim. Past that state it cannot, because a
 completed write-once step is never re-executed.
 
-Ask BEFORE any such invocation. There is no way to ask during one: the
-screens and the dispatch are one uninterrupted call, so "run the
-pre-OOS screens but not the OOS" is still not a reachable request — not
-because the OOS runs first (it does not any more), but because nothing
-stops between them.
+Ask BEFORE any such invocation. There is no operator checkpoint between
+Model1 robustness, Model4 shortlist revalidation, and the possible final
+OOS dispatch. The funnel can reject before OOS, but a single invocation
+that clears those gates can still spend the look.
 
 #### The OOS window is PAST data. Never propose a future one.
 
@@ -2316,74 +2312,60 @@ with different care.
   `rtb.tester.backtest.run_backtest(model=1)`, which is what
   `TesterDeps.run_backtest_fn` defaults to.
 - **`Model=4` (every tick based on real ticks)** replays from
-  `bases/<Server>/ticks/<SYMBOL>/`. It is reached ONLY through the four
-  professional producers in `rtb/orchestrator/producers.py`, each of
-  which calls `profile.require_professional_decisive()`.
+  `bases/<Server>/ticks/<SYMBOL>/`. Decisive producers call
+  `profile.require_professional_decisive()`; Model1 receipts cannot cross
+  that boundary because `ExploratoryExecutionReceipt.require_decisive()`
+  always raises.
 
 | Stage | Model | Dispatcher |
 |---|---|---|
 | Smoke (`_step_compiled`) | 1 | `deps.run_backtest_fn` |
 | MCP `run_smoke` / `run_semantic` | 1 | `rtb.flow.adapters` |
 | Full in-sample (`_step_smoke_test_passed`) | 1 | `deps.run_backtest_fn` |
-| Optimization SCREENING (whole grid) | 1 | `build_optimization_producer`, stage `SCREENING_MODEL1_M1_OHLC` |
-| Optimization DECISIVE (shortlist) | **4** | same producer, stage `DECISIVE_MODEL4` |
-| True walk-forward | **4** | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
+| Funnel exploration (whole grid) | 1 | `build_optimization_producer` → `run_funnel_selection` |
+| Funnel robustness | 1 / none | sensitivity and classic walk-forward use M1; Monte Carlo resamples persisted deals |
+| Funnel decisive revalidation (ordered shortlist) | **4** | `build_revalidation_producer`, stage `winner-revalidation` |
+| Legacy true walk-forward (profiles without `execution_fidelity`) | **4** | `build_true_walk_forward_producer`, stage `WFO_SELECTION_MODEL4` |
 | Sensitivity grid | 1 | `_measure_sensitivity` → `run_sensitivity` |
 | Classic walk-forward folds | 1 | `_measure_walk_forward` → `run_walk_forward` |
 | Monte Carlo | — | no backtest; resamples persisted deals |
-| Causality | **4** | `build_causal_producer` |
+| Funnel causality | **4** | supplied by the accepted `winner-revalidation` execution |
+| Legacy causality | **4** | `build_causal_producer` |
 | Final OOS | **4** | `build_final_oos_producer` |
 
-**The two-phase optimization is the point of the split.** Screening runs
-the whole grid on M1 bars, promotion picks a stable-and-diverse shortlist
-(`promote_stable_diverse`, never the bare maximum), and only the
-shortlist is re-measured on real ticks. Approval therefore always rests
-on tick evidence while the search does not pay for it.
+**The funnel is the point of the split.** Exploration and robustness use
+Model1 only to select and reject. Promotion freezes an ordered shortlist
+of two (`promote_stable_diverse`, never the bare maximum). Model4 tests
+the first member and only then the predeclared second; a pass supplies
+both performance and causal evidence. Approval and OOS therefore always
+rest on Model4 without charging every exploratory branch at Model4 cost.
 
-### What a full drive costs, MEASURED on this machine (2026-08-26)
+This separation is structural. The exploratory receipt can never become
+decisive, and migration 058 binds each decisive-revalidation row by foreign
+key to a committed professional-stage attempt whose requested and observed
+models are both 4.
 
-From `backend/var/tester_jobs/`, duration = `mtime(report.htm) -
-mtime(tester.ini)`:
+Tick attestation uses evidence schema v2. Raw `flags` remain mandatory input and
+fail closed when any bit falls outside `_ALLOWED_TICK_FLAG_MASK`, but flags are
+deliberately excluded from the attested tick identity. MT5 can expose an opaque
+service bit that Model4 omits while the price-bearing fields are identical; hashing
+that transport metadata made equal market data appear different. The digest still
+binds time, prices, and volumes. Validation and identity are separate guarantees.
 
-- **`Model=1`**: n=1048 runs — min 7.6s, median **11.1s**, p95 15.1s,
-  max 37.9s. **Nearly independent of window length** (≤90d 9.8s, ≤1a
-  10.8s, ≤2a 11.0s, >4a 11.9s): terminal startup/shutdown dominates, not
-  the replay.
-- **`Model=4`**: only 7 runs exist on the whole machine, all GBPJPY H1,
-  all ~1800-day windows. 4 produced a report — 242.2s, 243.8s, 306.2s,
-  379.8s. The other 3 produced none.
-- **Paired on the same symbol/period/window** (GBPJPY H1, 2020→2024):
-  M1 median **18.9s** (n=18) against Model 4 median **~275s** (n=4).
-  **Roughly 13-15x.**
+### What the funnel costs, measured on this machine (2026-08-27)
 
-Run counts per candidate, derived from the config rather than assumed:
+The campaign-15-equivalent sequential route was measured at about 43 hours.
+Using the same observed windows and cost method, `funnel-v1` is about 7 hours
+on the first-choice happy path. If the first shortlist member fails, the
+predeclared second Model4 revalidation adds another full-window decisive run;
+there is not yet enough operational calibration to publish an honest expected
+average.
 
-- `Model=1` = 2 (smoke + in-sample) + grid points + sensitivity points +
-  `n_folds`
-- `Model=4` = `shortlist_k` + `n_windows` × (`shortlist_k` + 1) + 1
-  (causality) + 1 (final OOS)
-
-True walk-forward dispatches one TRAINING run per shortlist point per
-window plus one VALIDATION run (`wfo-train-<i>` / `wfo-validate-<i>`,
-producers.py); the classic walk-forward dispatches exactly one backtest
-per fold and never re-optimizes (`walkforward/runner.py`).
-
-For `config/pipeline-gbpjpy-h1-r2-breakout.json` (3 grid points,
-`shortlist_k=3`, 3 sensitivity points, `n_folds=5`, `n_windows=1`) that is
-**13 `Model=1` runs and 9 `Model=4` runs** — about 4 minutes of M1
-against 35-55 minutes of ticks, so **a full drive is roughly 40-60
-minutes and ~90% of it is the nine tick runs.** Two consequences worth
-carrying: widening the SCREENING grid is cheap and raising
-`promotion_shortlist_k` or `n_windows` is not (each +1 on the shortlist
-buys one decisive run AND one training run per window); and
-`run_backtest`'s default `timeout=300` is BELOW a measured 379.8s Model-4
-run, so a direct `run_backtest(model=4)` over five years can time out
-even though the professional path (which does not use that default) does
-not.
-
-Caveat on the tick figure: four runs, all on one symbol/period and one
-window length. It is an order of magnitude, not a calibrated mean, and
-whether Model 4 scales linearly with window length is UNMEASURED here.
+Do not copy a hand-maintained backtest count here. Derive dispatch breadth from
+the active pipeline profile and the execution branches in `driver.py` and
+`producers.py`. The authoritative current profile is
+`config/pipeline-gbpjpy-h1-r2-breakout.json`; archived campaign profiles describe
+their historical routes, not the current funnel.
 
 ## The production path (System A, end to end) — traps
 

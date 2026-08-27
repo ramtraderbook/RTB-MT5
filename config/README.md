@@ -14,7 +14,7 @@ on any unrecognized `mode` value.
 
 ## Execution fidelity funnel
 
-Professional pipeline profiles may opt into the closed `funnel-v1`
+The current professional pipeline declares the closed `funnel-v1`
 `execution_fidelity` policy:
 
 ```json
@@ -37,10 +37,20 @@ Professional pipeline profiles may opt into the closed `funnel-v1`
 ```
 
 Set `optimization.promotion_shortlist_k` to `2`. Model 1 evidence can
-select parameters but cannot satisfy a decisive approval gate. The first
-surviving shortlist member is revalidated under attested Model 4; that same
-execution supplies causal evidence. Final OOS remains attested Model 4.
+select parameters and run robustness but cannot satisfy a decisive approval
+gate. The ordered two-member shortlist is frozen before Model 4 results exist.
+Model 4 tries the first member and, only after a failure, the predeclared second;
+every attempt remains charged to search cost. The accepted execution also
+supplies causal evidence. If both fail, the candidate is rejected without OOS.
+Final OOS remains attested Model 4.
 
-Calibration is observational. After ten completed ideas, a first-choice pass
-rate below 70% reports `REVIEW_REQUIRED`; it never changes the shortlist or
-approval rules automatically.
+`rtb.fidelity.parse_execution_fidelity()` accepts only the exact canonical
+policy represented by `ExecutionFidelityPolicy`; any changed Model, shortlist,
+or calibration value fails closed. The constructor pins the tuple
+`(1, "funnel-v1", 1, 1, 4, 2, 10, 0.70)`; this mirrors executable policy
+authority rather than a separately maintained count. Calibration is
+observational. Its observation
+minimum and first-choice pass-rate threshold live inside that closed policy, not
+in an adjustable tuning section. A failing calibration reports
+`REVIEW_REQUIRED`; it never changes the shortlist or approval rules
+automatically.

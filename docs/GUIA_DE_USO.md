@@ -370,9 +370,11 @@ No confirmes oos_spend_confirmed ni ejecutes la evaluación final.
 Si la operación propuesta no puede detenerse antes de OOS, el LLM debe detenerse
 antes de iniciarla y explicarlo.
 
-Esto no es prudencia opcional: el paso `OPTIMIZED` ejecuta los tamices y el
-despacho de OOS en una sola llamada continua. No hay checkpoint entre ellos, así
-que la autorización se pide **antes** de la invocación o no se puede pedir.
+Esto no es prudencia opcional: una misma invocación puede ejecutar la robustez
+Model1, la revalidación decisiva Model4 de la lista corta y el despacho OOS.
+Puede rechazar antes de gastar el examen, pero no existe un checkpoint de
+operador entre un PASS decisivo y el OOS. Por eso la autorización se pide
+**antes** de la invocación.
 
 ## 10. Autorizar la evaluación final
 
@@ -412,11 +414,13 @@ BACKTESTED -> OPTIMIZED -> OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED
 ```
 
 Leído así parece que walk-forward, sensibilidad y Monte Carlo se miden
-**después** de OOS. No es así: **todas las mediciones ocurren antes**. El
-paso `OPTIMIZED` ejecuta, en este orden, walk-forward verdadero,
-sensibilidad, walk-forward clásico, Monte Carlo y causalidad, y recién
-entonces despacha el OOS. Los tres estados posteriores solo releen esa
-evidencia y avanzan; no ejecutan ninguna prueba nueva.
+**después** de OOS. No es así. En `funnel-v1`, la grilla se explora con Model1
+y queda congelada una lista corta ordenada de dos parámetros. Después, el paso
+`OPTIMIZED` ejecuta robustez Model1, Monte Carlo sobre operaciones persistidas y
+la revalidación decisiva Model4. Prueba primero el parámetro mejor ordenado y,
+solo si falla, el segundo ya predeclarado. El primer PASS también aporta la
+evidencia causal; si fallan ambos, el candidato se rechaza sin gastar OOS. Los
+tres estados posteriores solo releen evidencia previa y avanzan.
 
 Esto es deliberado y es una protección, no un detalle de implementación:
 el OOS pertenece a la **campaña**, no al candidato. Si un candidato lo
@@ -443,18 +447,20 @@ las dos a propósito:
 | Verificación semántica | M1 OHLC |
 | Backtest de entrenamiento | M1 OHLC |
 | Optimización — barrido de toda la grilla | M1 OHLC |
-| Optimización — lista corta promovida | **ticks reales** |
+| Revalidación decisiva — lista corta ordenada de dos | **ticks reales** |
 | Sensibilidad | M1 OHLC |
 | Walk-forward clásico | M1 OHLC |
-| Walk-forward verdadero | **ticks reales** |
-| Causalidad | **ticks reales** |
+| Walk-forward verdadero del recorrido legado sin `execution_fidelity` | **ticks reales** |
+| Causalidad del embudo | **la misma corrida de revalidación decisiva** |
 | **OOS final** | **ticks reales** |
 | Monte Carlo | ninguno: remuestrea las operaciones ya medidas |
 
-La optimización es el caso más claro: barre la grilla completa con barras
-M1 y solo vuelve a medir con ticks reales un puñado de puntos promovidos
-por estabilidad, no el simple máximo. Así la aprobación siempre descansa
-sobre ticks reales sin que la búsqueda los pague.
+La optimización es el caso más claro: barre la grilla completa con barras M1 y
+congela dos puntos ordenados promovidos por estabilidad, no el simple máximo.
+Model4 prueba el primero y conserva una única segunda oportunidad predeclarada.
+Ambos intentos cuentan como costo de búsqueda; el segundo no puede agregarse ni
+reordenarse después de ver el resultado. La evidencia M1 sirve para seleccionar
+o descartar, nunca para aprobar.
 
 Además, la campaña **fija (pin) el caché de precios del símbolo**. Si MT5
 vuelve a descargar o corregir esos datos entre dos ejecuciones, RTB-MT5 lo
@@ -463,43 +469,21 @@ inmutable el caché del terminal, pero sí se puede probar que cambió.
 
 ### Cuánto tarda
 
-Medido sobre las ejecuciones reales de este equipo (agosto 2026):
+Medido con ventanas equivalentes a la campaña 15, el recorrido secuencial
+anterior costaba aproximadamente 43 horas. El embudo actual tarda unas 7 horas
+cuando el primer parámetro de la lista corta supera la revalidación. Si falla,
+el segundo parámetro predeclarado agrega otra corrida Model4 de ventana completa.
 
-| | mediana | rango |
-|---|---|---|
-| Un backtest M1 OHLC | ~11 s | 8 – 38 s |
-| Un backtest de ticks reales (ventana de 5 años) | ~275 s | 242 – 380 s |
-
-Dos observaciones útiles:
-
-- **El backtest M1 casi no depende del largo de la ventana** (30 días y
-  7 años tardan parecido): el costo se va en abrir y cerrar el terminal,
-  no en reproducir las barras. Con ticks reales pasa lo contrario.
-- **Ticks reales cuesta entre 13 y 15 veces más** que M1 sobre la misma
-  ventana y el mismo instrumento.
-
-Para una configuración típica de un eje (grilla de 3 puntos, lista corta
-de 3, 3 puntos de sensibilidad, 5 folds, 1 ventana de walk-forward
-verdadero), un candidato despacha **13 backtests M1 y 9 de ticks reales**:
-
-**≈ 40 a 60 minutos** para el recorrido completo del pipeline, de los
-cuales alrededor del 90% son las nueve corridas de ticks reales.
-
-Esto tiene una consecuencia práctica al preparar el pipeline: **ampliar
-la grilla de barrido es barato; subir la lista corta o el número de
-ventanas de walk-forward verdadero es caro.** Cada punto extra en la
-lista corta agrega una corrida decisiva *y* una de entrenamiento por
-ventana.
+Todavía no hay suficientes observaciones operativas para publicar un promedio
+esperado honesto. Tampoco se conserva aquí una cantidad manual de backtests:
+debe derivarse del perfil activo y de las ramas de ejecución del driver.
 
 La fase de autoría (registrar, escribir, compilar, verificar) no entra en
 ese cálculo y no está acotada: depende de cuántas iteraciones necesite la
 idea. El pipeline es la parte predecible; llegar al candidato, no.
 
-Advertencia sobre estas cifras: la de M1 descansa sobre más de mil
-corridas y es sólida. La de ticks reales sobre cuatro, todas del mismo
-instrumento y la misma ventana. Tómela como orden de magnitud, no como
-promedio confiable, y espere más tiempo en temporalidades bajas, donde
-hay muchas más barras que simular.
+Estas cifras son una estimación operativa del equipo y sus ventanas medidas, no
+una promesa de duración para otro símbolo, período o máquina.
 
 ## 12. Interpretar el resultado
 
@@ -611,15 +595,17 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 - El drive exige candidato, base, registro, terminal, símbolo, período, pipeline
   y origen del pin de ticks; campañas con perfil exigen `true_walk_forward`.
 - `oos_spend_confirmed` es obligatorio antes de tocar OOS.
-- **No existe punto de parada dentro del paso `OPTIMIZED`.** Los tamices
-  previos y el despacho de OOS son una sola llamada, así que "corre las
-  pruebas previas pero no el OOS" no es una petición ejecutable. Toda
+- **No existe punto de parada de operador dentro del paso `OPTIMIZED`.** La
+  robustez Model1, la revalidación Model4 y el posible despacho OOS pertenecen a
+  una misma invocación. Puede haber un rechazo automático antes del OOS, pero
+  "corre todo lo que pase y detente justo antes del OOS" no es una petición
+  ejecutable. Toda
   invocación sobre un candidato que aún no superó `OUT_OF_SAMPLE_PASSED`
   **puede** consumir el examen; hay que preguntar antes, no durante.
-- La evidencia decisiva exige `model: 4` (ticks reales). El barrido de la
-  grilla, la sensibilidad, el walk-forward clásico, el smoke y el
-  backtest de entrenamiento corren en M1 OHLC y están marcados como **no
-  decisivos**: no pueden aprobar nada por sí solos.
+- La evidencia decisiva y el OOS exigen `model: 4` (ticks reales). Exploración
+  y robustez corren en M1 OHLC y son **no decisivas**: no pueden aprobar nada por
+  sí solas. La lista corta tiene dos posiciones ordenadas y predeclaradas; si
+  fallan ambas, el candidato se rechaza sin OOS.
 - Los estados posteriores a OOS releen evidencia previa; no miden nada
   nuevo. Nunca informe un walk-forward o una sensibilidad como si se
   hubieran ejecutado después del examen.

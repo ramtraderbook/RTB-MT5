@@ -1,4 +1,4 @@
-"""Crash-safe coordinator for one staged professional optimization pass."""
+"""Crash-safe staged optimization and Model1 funnel-selection coordination."""
 
 from __future__ import annotations
 

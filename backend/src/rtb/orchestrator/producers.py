@@ -1,4 +1,4 @@
-"""Production composition for authenticated causal and true-WFO evidence."""
+"""Compose owned Model1 selection and authenticated Model4 evidence."""
 
 from __future__ import annotations
 
@@ -158,7 +158,7 @@ def build_optimization_producer(
     *,
     dispatch_id: str | None = None,
 ) -> Callable[..., object]:
-    """Run the frozen Model1 screening and exact Model4 decisive shortlist."""
+    """Freeze Model1 selection for funnel-v1 or run the legacy decisive shortlist."""
 
     def produce(
         *,

@@ -224,7 +224,7 @@ not built.
 `backend/src/rtb/api/routes/campaigns.py`'s `POST /campaigns`);
 `backend/src/rtb/orchestrator/driver.py` --
 `run_candidate_pipeline()`'s "Residual A closure" comment, which states
-why the row exists at all: the three robustness gates each bind their own
+why the row exists at all: the robustness gates each bind their own
 caller-supplied config against it, so a caller cannot pass an inflated
 `per_trade_cost`/`slippage_max` and still pass a gate. The preflight that
 keeps an unusable config from BECOMING canonical is

@@ -86,9 +86,12 @@ key repairs historical evidence.
 4. Use the MCP session for authorship: check prior attempts, author, compile,
    run static/smoke/semantic verification, then mint one `GENERATED` candidate.
 5. In the candidate dossier, select the research terminal/profile, check
-   readiness, close any terminal identified as foreign, and drive the durable
-   job. A pre-OOS drive requires explicit confirmation of the one-time look.
-   Profile-bound candidates that still require staged Model-1 screening also
+    readiness, close any terminal identified as foreign, and drive the durable
+    job. A pre-OOS drive requires explicit confirmation of the one-time look.
+    The current `funnel-v1` profile explores and runs robustness with Model 1,
+    freezes an ordered shortlist of two, revalidates it sequentially with Model 4,
+    and spends OOS only after a decisive pass. Profile-bound candidates that
+    require staged Model-1 screening also
    require exactly one positive `[Charts] MaxBars` in the selected owned
    terminal's `Config/common.ini`. Set it through **Tools > Options > Charts >
    Max bars in chart** before readiness; RTB reports the declared and campaign-derived
@@ -133,7 +136,8 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
   search-cost/Deflated-Sharpe evidence, comparisons, persisted Monte Carlo fan
   charts, guided campaign creation, readiness, durable drive progress,
   next-start binding, and confined approved-bundle export.
-- SQLite schema version 44 with attested, forward-only migrations, immutable
+- SQLite with an attested, forward-only schema whose live version is derived
+  from `rtb.storage.schema.latest_version()`, immutable
   Monte Carlo visualization artifacts, and durable exclusive operator jobs.
   Windows payloads start suspended, enter kill-on-close Job Objects before
   execution, inherit only their output handles, and are reconciled without PID
@@ -152,9 +156,11 @@ semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md)
 ## Professional production path
 
 The standard production candidate driver composes canonical execution profiles,
-attested tester receipts, staged trial accounting, causal validation, true
-walk-forward evidence, final OOS evidence, and the fail-closed approval gate end
-to end. A profile-bound campaign can therefore reach `APPROVED_FOR_DEMO` through
+owned Model1 selection and robustness, an ordered two-point shortlist,
+sequential Model4 revalidation with causality from the accepted run, final
+Model4 OOS evidence, and the fail-closed approval gate end to end. Both shortlist
+attempts are predeclared search cost; two failures reject before OOS. A
+profile-bound campaign can therefore reach `APPROVED_FOR_DEMO` through
 the normal UI/driver path when every gate passes. Missing, malformed, or
 substituted evidence still produces an honest rejection or `INCONCLUSIVE`
 outcome without inventing proof or repairing it from the UI. The local or
