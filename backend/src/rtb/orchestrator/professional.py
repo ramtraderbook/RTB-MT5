@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import re
 import secrets
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -25,6 +26,26 @@ from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
 )
 from rtb.tester.receipt import ReservationIdentity, TesterExecutionReceipt
+
+_PERSISTED_ERROR_MESSAGE_LIMIT = 3072
+_PRIVATE_PATH = re.compile(
+    r"(?i)(?:\b[a-z]:[\\/]|\\\\[^\\\s]+[\\/]|(?<![\w:])/(?!/))[^\s,;]+"
+)
+_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(password|passwd|token|secret|api[_-]?key|authorization|login|account)\b"
+    r"\s*[:=]\s*(?:bearer\s+)?(?:\"[^\"]*\"|'[^']*'|[^\s,;]+)"
+)
+
+
+def _persisted_error_message(exc: Exception) -> str:
+    """Return bounded failure evidence without persisting paths or credentials."""
+    text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(exc))
+    text = _SECRET_ASSIGNMENT.sub(lambda match: f"{match.group(1)}=[redacted]", text)
+    text = _PRIVATE_PATH.sub("[path]", text)
+    text = " ".join(text.split())
+    if len(text) <= _PERSISTED_ERROR_MESSAGE_LIMIT:
+        return text
+    return text[: _PERSISTED_ERROR_MESSAGE_LIMIT - 3] + "..."
 
 
 @dataclass(frozen=True, slots=True)
@@ -252,8 +273,17 @@ def run_attested_diagnostic(
             recorded_at_utc=completion_time or recorded_at_utc,
         )
     except Exception as exc:
-        failure = json.dumps({"error": type(exc).__name__, "status": "execution_failed"},
-                             sort_keys=True, separators=(",", ":"))
+        failure = json.dumps(
+            {
+                "error": {
+                    "message": _persisted_error_message(exc),
+                    "type": type(exc).__name__,
+                },
+                "status": "execution_failed",
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
         try:
             failure_time = completion_time or (
                 completed_at_fn() if completed_at_fn is not None else committed_at_utc

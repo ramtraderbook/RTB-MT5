@@ -116,6 +116,7 @@ from rtb.campaign.pipeline import (
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
+    reject_committed_revalidation_inconclusive,
 )
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
@@ -2428,6 +2429,46 @@ def _load_persisted_sensitivity_result(
     )
 
 
+def _produce_revalidation_or_reject_inconclusive(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+    produce: Callable[[], object],
+) -> object | None:
+    """Terminate a write-once decisive INCONCLUSIVE instead of crashing.
+
+    The check before `produce` handles a resumed legacy dead end such as c008.
+    The check after an exception handles the first invocation whose producer
+    durably committed the same evidence before re-raising its original error.
+    Any exception without that exact persisted evidence still propagates.
+    """
+    rejected = reject_committed_revalidation_inconclusive(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        now_fn=now_fn,
+    )
+    if rejected is not None:
+        return None
+    try:
+        return produce()
+    except Exception:
+        rejected = reject_committed_revalidation_inconclusive(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            now_fn=now_fn,
+        )
+        if rejected is None:
+            raise
+        return None
+
+
 def _step_optimized(
     conn: sqlite3.Connection,
     *,
@@ -2687,12 +2728,26 @@ def _step_optimized(
                     raise CausalityPreconditionError(
                         "funnel campaign has no decisive revalidation producer"
                     )
-                revalidation = deps.revalidation_producer_fn(
-                    conn=conn, approved=approved, campaign=campaign,
-                    candidate=candidate, artifacts=artifacts, parameters=params,
-                    optimization_config=configs.optimization,
-                    execution_fidelity=configs.execution_fidelity, now_fn=now_fn,
+                revalidation = _produce_revalidation_or_reject_inconclusive(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    usage=usage,
+                    now_fn=now_fn,
+                    produce=lambda: deps.revalidation_producer_fn(
+                        conn=conn,
+                        approved=approved,
+                        campaign=campaign,
+                        candidate=candidate,
+                        artifacts=artifacts,
+                        parameters=params,
+                        optimization_config=configs.optimization,
+                        execution_fidelity=configs.execution_fidelity,
+                        now_fn=now_fn,
+                    ),
                 )
+                if revalidation is None:
+                    return 0
                 if not isinstance(revalidation, RevalidationOutcome):
                     raise CausalityPreconditionError(
                         "funnel revalidation producer returned unsupported evidence"

@@ -26,6 +26,7 @@ from rtb.storage.attempt_memory import (
     _CANDIDATE_STATES,
     _KNOWN_FAILURE_STAGES,
     _KNOWN_STAGE_TOKENS,
+    _POST_OPTIMIZATION_STAGE_TOKENS,
     _POST_OPTIMIZATION_STATES,
     _TERMINAL_CANDIDATE_STATES,
     SATURATION_ATTEMPT_FLOOR,
@@ -403,6 +404,13 @@ class TestTheReasonStringIsClassifiedNeverPassedThrough:
         assert _classify_stage("montecarlo:rejected") == "montecarlo"
         assert _classify_stage("oos:failed") == "oos"
         assert _classify_stage("optimization:pass=2") == "optimization"
+        assert (
+            _classify_stage(
+                "winner-revalidation:inconclusive:no-retry-path:"
+                "position=1:error=TickAttestationError"
+            )
+            == "winner-revalidation"
+        )
 
     def test_free_text_carrying_numbers_is_dropped_entirely(self) -> None:
         """The leak this guard exists for."""
@@ -421,6 +429,9 @@ class TestTheReasonStringIsClassifiedNeverPassedThrough:
     def test_every_known_token_round_trips(self) -> None:
         for token in _KNOWN_STAGE_TOKENS:
             assert _classify_stage(f"{token}:whatever") == token
+
+    def test_every_post_optimization_stage_is_a_known_stage(self) -> None:
+        assert _POST_OPTIMIZATION_STAGE_TOKENS <= _KNOWN_STAGE_TOKENS
 
 
 class TestFamilyMemory:

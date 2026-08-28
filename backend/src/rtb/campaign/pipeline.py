@@ -63,7 +63,9 @@ whole_grid_unprofitable()`, never accepted as a caller-supplied flag.
 
 from __future__ import annotations
 
+import json
 import sqlite3
+from collections.abc import Callable
 from pathlib import Path
 
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
@@ -75,6 +77,7 @@ from rtb.optimization.models import OptimizationPointResult, whole_grid_unprofit
 from rtb.sensitivity.config import SensitivityConfig
 from rtb.sensitivity.models import SensitivityResult
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
+from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.funnel import FunnelCalibrationRepository
 from rtb.tester.report import BacktestReport
 from rtb.walkforward.config import ProfessionalWalkForwardConfig
@@ -88,11 +91,73 @@ __all__ = [
     "record_backtest_result",
     "record_compile_result",
     "record_optimization_rejection",
+    "reject_committed_revalidation_inconclusive",
     "record_revalidation_rejection",
     "record_smoke_result",
     "record_sensitivity_rejection",
     "record_true_walk_forward_rejection",
 ]
+
+
+def reject_committed_revalidation_inconclusive(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    now_fn: Callable[[], str],
+) -> Candidate | None:
+    """Make a write-once decisive dead end terminal and operator-visible.
+
+    Part A deliberately does not classify retryability or create another
+    attempt. It recognizes only the existing position-one terminal evidence
+    that currently has no retry axis, then uses the already-defined rejection
+    state and records the persisted failure cause in the transition audit log.
+    """
+    attempts = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=candidate.id,
+        stage="winner-revalidation",
+    ).attempts
+    blocked = next(
+        (
+            attempt
+            for attempt in attempts
+            if attempt.ordinal == 1
+            and attempt.state == "COMMITTED"
+            and attempt.verdict == "INCONCLUSIVE"
+            and attempt.receipt_json is None
+            and attempt.evidence_valid
+        ),
+        None,
+    )
+    if blocked is None:
+        return None
+    outcome = json.loads(blocked.outcome_json or "{}")
+    if outcome.get("status") != "execution_failed":
+        return None
+    error = outcome.get("error")
+    if isinstance(error, dict):
+        error_type = error.get("type")
+        message = error.get("message")
+        detail = ":".join(
+            str(value) for value in (error_type, message) if isinstance(value, str) and value
+        )
+    elif isinstance(error, str):
+        detail = error
+    else:
+        detail = "unknown-error"
+    return transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=now_fn(),
+        usage=usage,
+        reason=(
+            "winner-revalidation:inconclusive:no-retry-path:"
+            f"position=1:error={detail}"
+        ),
+    )
 
 
 def record_revalidation_rejection(

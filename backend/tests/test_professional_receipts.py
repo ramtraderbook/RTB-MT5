@@ -9,6 +9,10 @@ from pathlib import Path
 
 import pytest
 
+from rtb.campaign import machine
+from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.optimization_gate import evaluate_optimization_gate
+from rtb.campaign.states import CandidateState
 from rtb.causality import (
     AuthenticatedCausalityEnvelope,
     CausalDependency,
@@ -18,6 +22,11 @@ from rtb.causality import (
     StrategyCausalityMetadata,
     require_oos_causality_precondition,
 )
+from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.grid import generate_optimization_grid
+from rtb.optimization.models import OptimizationPointResult, build_optimization_result
+from rtb.optimization.objective import objective_from_config
+from rtb.orchestrator.driver import _produce_revalidation_or_reject_inconclusive
 from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
@@ -30,9 +39,12 @@ from rtb.owned_process import (
     snapshot_spawn_origin,
 )
 from rtb.storage.campaigns import (
+    CampaignRepository,
     CandidateCausalAuthority,
     CandidateCausalAuthorityRepository,
+    CandidateRepository,
     ExecutionProfileRepository,
+    TransitionLogRepository,
 )
 from rtb.storage.db import connect
 from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
@@ -72,17 +84,30 @@ def _claim(repo: ProfessionalAttemptRepository, attempt_id: str, token: str) -> 
 def _database():
     conn = connect(":memory:")
     apply_migrations(conn)
+    limits_json = json.dumps(
+        {
+            "max_campaign_runtime_seconds": 1000,
+            "max_candidates": 10,
+            "max_generations": 10,
+            "max_optimization_passes": 10,
+            "max_parameter_count": 10,
+            "max_strategy_complexity_score": 10.0,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
     conn.execute(
         "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
         "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
-        "state,created_at_utc) VALUES (1,'c-1','{}','{\"max_candidates\":10}',"
+        "state,created_at_utc) VALUES (1,'c-1','{}',?,"
         "'2024-01-01','2024-02-01',"
-        "'2024-02-01','2024-03-01','2024-03-01','2024-04-01','ACTIVE','now')"
+        "'2024-02-01','2024-03-01','2024-03-01','2024-04-01','ACTIVE','now')",
+        (limits_json,),
     )
     conn.execute(
         "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
         "optimization_passes,parameter_count,complexity_score,created_at_utc) "
-        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'now')"
+        "VALUES (1,1,'cand-1','IDEA','{\"period\":14}',1,0,1,1.0,'now')"
     )
     return conn
 
@@ -108,6 +133,7 @@ def _run_diagnostic(
     reservation_changes: dict[str, object] | None = None,
     authority: CandidateCausalAuthority | None = None,
     completed_at_fn=None,
+    stage: str = "causality",
 ):
     authority = authority or _causal_authority()
     CandidateCausalAuthorityRepository(conn).put_once(authority)
@@ -129,7 +155,52 @@ def _run_diagnostic(
         committed_at_utc="2026-08-14T00:00:03Z",
         recorded_at_utc="2026-08-14T00:00:04Z",
         completed_at_fn=completed_at_fn,
+        stage=stage,
     )
+
+
+def _optimized_candidate(conn):
+    campaign = CampaignRepository(conn).get("c-1")
+    candidate = CandidateRepository(conn).get("cand-1")
+    usage = CampaignUsage(1, 1, 1, 1.0, 1, 1.0)
+    for state in (
+        CandidateState.GENERATED,
+        CandidateState.COMPILED,
+        CandidateState.SMOKE_TEST_PASSED,
+        CandidateState.BACKTESTED,
+    ):
+        candidate = machine.transition(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            target_state=state,
+            now_utc="2026-08-14T00:00:00Z",
+            usage=usage,
+        )
+    config = OptimizationConfig(axes=(OptimizationAxis("period", 1, 1),))
+    grid = generate_optimization_grid({"period": 14}, config)
+    result = build_optimization_result(
+        {"period": 14},
+        grid,
+        tuple(
+            OptimizationPointResult(point.index, point.offsets, 100.0, 10.0, 30)
+            for point in grid
+        ),
+        objective=objective_from_config(config),
+        objective_name="net_profit_over_max_drawdown",
+    )
+    candidate = evaluate_optimization_gate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        result=result,
+        config=config,
+        evaluation_from_utc="2024-01-01",
+        evaluation_to_utc="2024-02-01",
+        usage=usage,
+        now_utc="2026-08-14T00:00:00Z",
+    )
+    return campaign, candidate, usage
 
 
 def _execution(
@@ -618,10 +689,20 @@ def test_diagnostic_refuses_authority_substitution_before_spawn(field: str, valu
 
 def test_spawn_failure_is_charged_and_claimed_crash_never_redispatches() -> None:
     conn = _database()
+    failure = TimeoutError(
+        "owned MQL stream differs from CopyTicksRange "
+        "(owned_count=355708182, independent_count=355708182, "
+        "classification=CONTENT, differing_fields=['ask', 'bid'], "
+        "first_divergent_segment=1369, divergent_segment_count=1)"
+    )
     with pytest.raises(TimeoutError):
-        _run_diagnostic(conn, lambda *_: (_ for _ in ()).throw(TimeoutError("tester")))
+        _run_diagnostic(conn, lambda *_: (_ for _ in ()).throw(failure))
     row = ProfessionalAttemptRepository(conn).ledger(candidate_id=1, stage="causality").attempts[0]
     assert (row.state, row.verdict) == ("COMMITTED", "INCONCLUSIVE")
+    assert json.loads(row.outcome_json or "{}") == {
+        "error": {"message": str(failure), "type": type(failure).__name__},
+        "status": "execution_failed",
+    }
     with pytest.raises(ValueError, match="already committed with different evidence|PASS"):
         _run_diagnostic(conn, _execution)
 
@@ -647,6 +728,113 @@ def test_spawn_failure_is_charged_and_claimed_crash_never_redispatches() -> None
     )
     with pytest.raises(ValueError, match="claim is already owned"):
         _run_diagnostic(crashed, lambda *_: pytest.fail("crash recovery redispatched"))
+
+
+def test_driver_resume_makes_committed_revalidation_inconclusive_terminal_without_spawn() -> None:
+    conn = _database()
+    campaign, candidate, usage = _optimized_candidate(conn)
+    failure = RuntimeError("owned MQL stream differs from CopyTicksRange")
+    with pytest.raises(RuntimeError):
+        _run_diagnostic(
+            conn,
+            lambda *_: (_ for _ in ()).throw(failure),
+            stage="winner-revalidation",
+        )
+    launched: list[bool] = []
+
+    outcome = _produce_revalidation_or_reject_inconclusive(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        now_fn=lambda: "2026-08-14T00:00:05Z",
+        produce=lambda: launched.append(True),
+    )
+
+    assert outcome is None
+    assert launched == []
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "CANDIDATE_REJECTED"
+    reason = TransitionLogRepository(conn).list_for_candidate(candidate.id)[-1].reason
+    assert reason == (
+        "winner-revalidation:inconclusive:no-retry-path:position=1:"
+        f"error={type(failure).__name__}:{failure}"
+    )
+    assert conn.execute("SELECT COUNT(*) FROM decisive_revalidation_attempts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+
+
+def test_driver_first_revalidation_inconclusive_becomes_terminal_after_durable_commit() -> None:
+    conn = _database()
+    campaign, candidate, usage = _optimized_candidate(conn)
+    failure = RuntimeError("attested measurement could not complete")
+
+    outcome = _produce_revalidation_or_reject_inconclusive(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        now_fn=lambda: "2026-08-14T00:00:05Z",
+        produce=lambda: _run_diagnostic(
+            conn,
+            lambda *_: (_ for _ in ()).throw(failure),
+            stage="winner-revalidation",
+        ),
+    )
+
+    assert outcome is None
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "CANDIDATE_REJECTED"
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=candidate.id,
+        stage="winner-revalidation",
+    ).attempts[0]
+    assert (attempt.state, attempt.verdict, attempt.receipt_json) == (
+        "COMMITTED",
+        "INCONCLUSIVE",
+        None,
+    )
+
+
+def test_driver_revalidation_invariant_without_committed_inconclusive_still_propagates() -> None:
+    conn = _database()
+    campaign, candidate, usage = _optimized_candidate(conn)
+
+    with pytest.raises(ValueError, match="unrelated invariant"):
+        _produce_revalidation_or_reject_inconclusive(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            now_fn=lambda: "2026-08-14T00:00:05Z",
+            produce=lambda: (_ for _ in ()).throw(ValueError("unrelated invariant")),
+        )
+
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+
+
+def test_spawn_failure_diagnostic_is_bounded_and_scrubs_private_material() -> None:
+    conn = _database()
+    failure = RuntimeError(
+        "tester failed at C:\\Users\\private\\terminal64.exe "
+        "password=hunter2 api_key='private-key' authorization=Bearer bearer-secret "
+        + "x" * 4000
+    )
+
+    with pytest.raises(RuntimeError):
+        _run_diagnostic(conn, lambda *_: (_ for _ in ()).throw(failure))
+
+    row = ProfessionalAttemptRepository(conn).ledger(candidate_id=1, stage="causality").attempts[0]
+    error = json.loads(row.outcome_json or "{}")["error"]
+    assert error["type"] == type(failure).__name__
+    assert len(error["message"]) == 3072
+    assert error["message"].endswith("...")
+    assert "[path]" in error["message"]
+    assert "password=[redacted]" in error["message"]
+    assert "api_key=[redacted]" in error["message"]
+    assert "authorization=[redacted]" in error["message"]
+    assert all(
+        value not in error["message"]
+        for value in ("private", "hunter2", "private-key", "bearer-secret")
+    )
 
 
 def test_decisive_receipt_rejects_incomplete_two_stage_identity() -> None:

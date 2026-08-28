@@ -274,6 +274,7 @@ _KNOWN_STAGE_TOKENS = frozenset(
         "smoke",
         "walkforward",
         "walk_forward",
+        "winner-revalidation",
     }
 )
 """The stage tokens `_classify_stage()` will pass through, drawn from the
@@ -353,7 +354,16 @@ later: whatever eventually writes it will be written against whatever
 this accepts."""
 
 _POST_OPTIMIZATION_STAGE_TOKENS = frozenset(
-    {"optimization", "oos", "walkforward", "walk_forward", "sensitivity", "montecarlo", "approval"}
+    {
+        "optimization",
+        "oos",
+        "walkforward",
+        "walk_forward",
+        "sensitivity",
+        "montecarlo",
+        "approval",
+        "winner-revalidation",
+    }
 )
 """Rejection stages a candidate can only reach once its grid has run.
 
