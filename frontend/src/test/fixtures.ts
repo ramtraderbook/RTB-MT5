@@ -38,6 +38,7 @@ export function campaignResponse(overrides: Partial<CampaignResponse> = {}): Cam
     oos_end_utc: "2026-04-01T00:00:00Z",
     state: "IDEA",
     created_at_utc: "2026-01-01T00:00:00Z",
+    screening_opt_in: false,
     ...overrides,
   };
 }

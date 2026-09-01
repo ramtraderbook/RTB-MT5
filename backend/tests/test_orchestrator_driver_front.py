@@ -13,6 +13,7 @@ convention of not importing test-only helpers across test files."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import sqlite3
 from datetime import date, datetime, timedelta
@@ -153,13 +154,14 @@ tree (Judgment Day Phase-9 consolidated audit, item 6 -> ROUND 2 item R5):
 resolve under `approved.path`'s own parent directory."""
 
 
-def _approved_target():
+def _approved_target(research_tree: Path | None = None):
+    tree = research_tree or Path(_RESEARCH_TREE)
     terminal = TerminalConfig(
-        id="research_01", path=f"{_RESEARCH_TREE}/terminal64.exe", mode=Mode.RESEARCH,
+        id="research_01", path=str(tree / "terminal64.exe"), mode=Mode.RESEARCH,
         installed=True,
     )
     registry = TerminalRegistry([terminal])
-    return approve(registry, "research_01")
+    return approve(registry, "research_01", research_prefix=str(tree))
 
 
 def _artifacts(
@@ -168,6 +170,23 @@ def _artifacts(
     return CandidateArtifacts(
         ex5_path=Path(f"{_RESEARCH_TREE}/fake.ex5"), symbol="EURUSD", period="M15",
         code_sha256="c" * 64, mq5_path=mq5_path,
+    )
+
+
+def _temporary_research_artifacts(tmp_path: Path) -> CandidateArtifacts:
+    """Materialize a confined sibling source/executable pair for full-chain fakes."""
+    research_tree = tmp_path / "Research-01"
+    research_tree.mkdir()
+    mq5_path = research_tree / "fake.mq5"
+    ex5_path = research_tree / "fake.ex5"
+    mq5_path.write_bytes(b"// deterministic fake source\n")
+    ex5_path.write_bytes(b"deterministic fake executable\n")
+    return CandidateArtifacts(
+        ex5_path=ex5_path,
+        symbol="EURUSD",
+        period="M15",
+        code_sha256=hashlib.sha256(ex5_path.read_bytes()).hexdigest(),
+        mq5_path=mq5_path,
     )
 
 
@@ -281,6 +300,7 @@ def _run(
     compiler: FakeCompiler | None = None, tester: FakeTester | None = None,
     artifacts: CandidateArtifacts | None = None, configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
+    approved=None,
 ):
     compiler = compiler or FakeCompiler([Path("fake.ex5")])
     tester = tester or FakeTester([_make_report()])
@@ -289,7 +309,7 @@ def _run(
         compile_ea_fn=compiler.compile_ea_fn,
     )
     return run_candidate_pipeline(
-        conn, approved=_approved_target(), campaign=campaign, candidate=candidate,
+        conn, approved=approved or _approved_target(), campaign=campaign, candidate=candidate,
         strategy=strategy, artifacts=artifacts or _artifacts(), configs=configs or _configs(),
         usage=_SAFE_USAGE, now_fn=_now_fn_factory(),
         tick_pin_terminal_dir=_DECLARED_TICK_SOURCE, deps=deps,
@@ -791,7 +811,9 @@ def test_smoke_step_with_degenerate_single_day_window_is_refused_before_dispatch
 # --- Full chain integration ----------------------------------------------
 
 
-def test_full_generated_to_approved_chain_over_fakes(conn: sqlite3.Connection) -> None:
+def test_full_generated_to_approved_chain_over_fakes(
+    conn: sqlite3.Connection, tmp_path: Path
+) -> None:
     """Task 5.5: a `GENERATED` candidate with a supplied `.mq5` reaches
     `APPROVED_FOR_DEMO` through `run_candidate_pipeline()` alone."""
     campaign = _make_campaign(conn, campaign_id="camp_full_chain")
@@ -800,7 +822,8 @@ def test_full_generated_to_approved_chain_over_fakes(conn: sqlite3.Connection) -
         conn, campaign=campaign, candidate_id="cand_full_chain",
         lineage_strategy_id=strategy.strategy_id,
     )
-    compiler = FakeCompiler([Path("fake.ex5")])
+    artifacts = _temporary_research_artifacts(tmp_path)
+    compiler = FakeCompiler([artifacts.ex5_path])
     # call 0: smoke; call 1: the real SMOKE_TEST_PASSED -> BACKTESTED
     # in-sample backtest; calls 2..4: the BACKTESTED -> OPTIMIZED grid;
     # everything after: the normal zero-drawdown report, repeated
@@ -813,7 +836,7 @@ def test_full_generated_to_approved_chain_over_fakes(conn: sqlite3.Connection) -
 
     outcome = _run(
         conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
-        tester=tester,
+        tester=tester, artifacts=artifacts, approved=_approved_target(artifacts.ex5_path.parent),
     )
 
     assert outcome.kind is OutcomeKind.APPROVED

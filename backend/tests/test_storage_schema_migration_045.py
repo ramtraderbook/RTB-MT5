@@ -58,13 +58,28 @@ def _stage_to_walk_forward_passed(
     conn.execute(
         "UPDATE candidates SET state = 'OUT_OF_SAMPLE_PASSED' WHERE id = ?", (candidate_id,)
     )
-    conn.execute(
-        "INSERT INTO walk_forward_results "
-        "(candidate_id, fold_windows_json, fold_metrics_json, profitable_fold_fraction, "
-        "max_fold_profit_share, passed, recorded_at_utc) "
-        "VALUES (?, '[]', '[]', 1.0, 0.2, 1, 'now')",
-        (candidate_id,),
-    )
+    if {"provenance_json", "provenance_sha256"} <= {
+        row[1] for row in conn.execute("PRAGMA table_info(walk_forward_results)")
+    }:
+        conn.execute(
+            "INSERT INTO walk_forward_results "
+            "(candidate_id, fold_windows_json, fold_metrics_json, profitable_fold_fraction, "
+            "max_fold_profit_share, passed, provenance_json, provenance_sha256, recorded_at_utc) "
+            "VALUES (?, '[]', '[]', 1.0, 0.2, 1, ?, ?, 'now')",
+            (
+                candidate_id,
+                '{"test":"walk-forward"}',
+                "a1d9bcf08edf4a76518f228b987fe8ad0893a064e70ae372acecb8d053779575",
+            ),
+        )
+    else:
+        conn.execute(
+            "INSERT INTO walk_forward_results "
+            "(candidate_id, fold_windows_json, fold_metrics_json, profitable_fold_fraction, "
+            "max_fold_profit_share, passed, recorded_at_utc) "
+            "VALUES (?, '[]', '[]', 1.0, 0.2, 1, 'now')",
+            (candidate_id,),
+        )
     conn.execute(
         "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate_id,)
     )

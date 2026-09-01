@@ -141,8 +141,14 @@ def _insert_raw_walk_forward_result(
     conn.execute(
         "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
         "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
-        "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, ?, '2020-01-01T00:00:00Z')",
-        (candidate_id, passed),
+        "provenance_json, provenance_sha256, recorded_at_utc) "
+        "VALUES (?, '[]', '[]', 1.0, 0.2, ?, ?, ?, '2020-01-01T00:00:00Z')",
+        (
+            candidate_id,
+            passed,
+            '{"test":"walk-forward"}',
+            "a1d9bcf08edf4a76518f228b987fe8ad0893a064e70ae372acecb8d053779575",
+        ),
     )
 
 

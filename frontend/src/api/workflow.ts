@@ -1,6 +1,6 @@
 import { apiFetch, type ApiResult } from "./client";
-import { isDivergenceDecisionResponse } from "./guards";
-import type { DivergenceDecisionRequest, DivergenceDecisionResponse } from "./types";
+import { isDivergenceDecisionResponse, isScreeningDecisionResponse } from "./guards";
+import type { DivergenceDecisionRequest, DivergenceDecisionResponse, ScreeningDecisionRequest, ScreeningDecisionResponse } from "./types";
 
 export interface ReadinessResponse {
   candidate_state: string;
@@ -52,6 +52,20 @@ export function decideTickDivergence(
       "Content-Type": "application/json", "Authorization": `Bearer ${operatorToken}`,
     }, body: JSON.stringify(request) },
     isDivergenceDecisionResponse,
+  );
+}
+
+export function decideScreening(
+  candidateId: string,
+  request: ScreeningDecisionRequest,
+  operatorToken: string,
+): Promise<ApiResult<ScreeningDecisionResponse>> {
+  return apiFetch(
+    `/candidates/${encodeURIComponent(candidateId)}/screening/decision`,
+    { method: "POST", headers: {
+      "Content-Type": "application/json", "Authorization": `Bearer ${operatorToken}`,
+    }, body: JSON.stringify(request) },
+    isScreeningDecisionResponse,
   );
 }
 

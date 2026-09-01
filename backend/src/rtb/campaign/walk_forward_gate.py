@@ -157,6 +157,7 @@ failures.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
@@ -496,6 +497,8 @@ def evaluate_walk_forward_gate(
     config: WalkForwardConfig,
     usage: CampaignUsage,
     now_utc: str,
+    provenance_json: str,
+    provenance_sha256: str,
     criterion: WalkForwardCriterion = default_walk_forward_criterion,
     reason: str = "",
 ) -> Candidate:
@@ -527,6 +530,13 @@ def evaluate_walk_forward_gate(
 
     See the module docstring for the exact guard/write-sequence order
     and the retry-safety guarantee."""
+    if (
+        hashlib.sha256(provenance_json.encode()).hexdigest() != provenance_sha256
+        or json.dumps(json.loads(provenance_json), sort_keys=True, separators=(",", ":"))
+        != provenance_json
+    ):
+        raise WalkForwardEvidenceError("walk-forward provenance is not canonical or hash-bound")
+
     if candidate.campaign_id != campaign.id:
         raise CandidateOwnershipError(
             f"candidate {candidate.candidate_id!r} belongs to campaign row id "
@@ -647,7 +657,7 @@ def evaluate_walk_forward_gate(
         identity = (
             fold_windows_json, fold_metrics_json,
             result.profitable_fold_fraction, result.max_fold_profit_share,
-            passed,
+            passed, provenance_json, provenance_sha256,
         )
         if existing is None:
             repository.insert(
@@ -657,6 +667,8 @@ def evaluate_walk_forward_gate(
                 profitable_fold_fraction=result.profitable_fold_fraction,
                 max_fold_profit_share=result.max_fold_profit_share,
                 passed=passed,
+                provenance_json=provenance_json,
+                provenance_sha256=provenance_sha256,
                 recorded_at_utc=now_utc,
             )
         elif identity != (
@@ -665,6 +677,8 @@ def evaluate_walk_forward_gate(
             existing.profitable_fold_fraction,
             existing.max_fold_profit_share,
             existing.passed,
+            existing.provenance_json,
+            existing.provenance_sha256,
         ):
             raise WalkForwardEvidenceError("persisted walk-forward evidence is not identical")
 

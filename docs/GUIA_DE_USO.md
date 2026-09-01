@@ -10,6 +10,11 @@ permite observar el estado.
 > decisiones. El LLM prepara y secuencia el trabajo. React y FastAPI muestran y
 > coordinan acciones cerradas, pero no son el autor de la estrategia.
 
+> **Fidelidad de screening:** al activar `screening_opt_in` al crear una campaña,
+> React envía y el servidor fija atómicamente la política canónica
+> `execution_fidelity` `funnel-v1`. Las campañas existentes o nuevas con la opción
+> desactivada siguen siendo compatibles con el flujo legado y no incluyen esa política.
+
 ## Ruta rápida: de una idea a una conclusión
 
 1. Abra el cliente TUI con el LLM en la carpeta de RTB-MT5.
@@ -502,6 +507,12 @@ Además, la campaña **fija (pin) el caché de precios del símbolo**. Si MT5
 vuelve a descargar o corregir esos datos entre dos ejecuciones, RTB-MT5 lo
 detecta y se detiene. Es detección, no impedimento: nadie puede volver
 inmutable el caché del terminal, pero sí se puede probar que cambió.
+
+### Punto de control opcional antes de Model4
+
+Al crear la campaña, **Pre-Model4 screening** queda apagado por defecto. Si se activa, el orden es: in-sample M1 completo, punto de optimización seleccionado, sensibilidad/walk-forward/Monte Carlo M1, decisión autenticada `continue` o `reject`, y recién entonces la lista corta Model4. La repetición de robustez es persistida e idempotente: el siguiente drive autorizado reutiliza la evidencia, no la recalcula. `continue` solo registra permiso y el siguiente drive reanuda; `reject` no despacha Model4 ni crea fila de calibración.
+
+La calibración es GLOBAL entre campañas con el mismo `policy_sha256`. Tiene sesgo de selección del operador y compara M1 con Model4 bajo posible deriva del swap actual; durante `CALIBRATING` se leen conteos, no porcentajes inventados. La evidencia M1 sirve para seleccionar o descartar, nunca para aprobar.
 
 ### Cuánto tarda
 

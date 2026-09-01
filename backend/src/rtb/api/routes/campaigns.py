@@ -102,7 +102,9 @@ from rtb.storage.campaigns import (
     validate_campaign_declaration,
 )
 from rtb.storage.divergence_decisions import DivergenceDecisionRepository
+from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.repositories import BacktestRepository
+from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 
 router = APIRouter()
@@ -225,6 +227,8 @@ def create_campaign(
                 else None
             ),
             execution_profile_windows=profile_windows,
+            screening_opt_in=request.screening_opt_in,
+            execution_fidelity=request.to_execution_fidelity_policy(),
         )
     except ExecutionProfileSelectionError as exc:
         raise HTTPException(
@@ -790,6 +794,16 @@ def _candidate_dossier(
                 (campaign.id,),
             ).fetchone()
             is not None
+        ),
+        screening=ScreeningRepository(conn).get(candidate.id),
+        screening_opt_in=campaign.screening_opt_in,
+        funnel_calibration=(
+            FunnelCalibrationRepository(conn).summary(ExecutionFidelityRepository(conn).require(campaign.id))
+            if conn.execute(
+                "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+                (campaign.id,),
+            ).fetchone() is not None
+            else None
         ),
     )
 

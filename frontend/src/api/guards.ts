@@ -44,6 +44,7 @@ import type {
   CandidateDetailResponse,
   CandidateResponse,
   DivergenceDecisionResponse,
+  ScreeningDecisionResponse,
   MonteCarloVisualizationArtifact,
   MonteCarloVisualizationResponse,
   DesignDossierResponse,
@@ -107,6 +108,7 @@ const CAMPAIGN_FIELDS: FieldSpec = {
   oos_end_utc: str,
   state: str,
   created_at_utc: str,
+  screening_opt_in: bool,
 };
 
 const CANDIDATE_FIELDS: FieldSpec = {
@@ -234,6 +236,16 @@ export function isCandidateDetailResponse(value: unknown): value is CandidateDet
   return matchesSpec(value, CANDIDATE_DETAIL_FIELDS);
 }
 
+export function isScreeningDecisionResponse(value: unknown): value is ScreeningDecisionResponse {
+  if (!isJsonObject(value) || !matchesSpec(value, {
+    candidate_id: nonEmptyStr,
+    decision: (item) => item === "continue" || item === "reject",
+    disposition: (item) => item === "resumable" || item === "rejected",
+  })) return false;
+  return (value.decision === "continue" && value.disposition === "resumable") ||
+    (value.decision === "reject" && value.disposition === "rejected");
+}
+
 export function isDivergenceDecisionResponse(value: unknown): value is DivergenceDecisionResponse {
   if (!isJsonObject(value) || !matchesSpec(value, {
     incident_id: integer,
@@ -344,7 +356,7 @@ const attempt: FieldCheck = (value) =>
   });
 const limitation: FieldCheck = (value) =>
   matchesSpec(value, {
-    key: (item) => item === "balance_not_equity" || item === "monte_carlo_summary_only",
+    key: (item) => ["balance_not_equity", "monte_carlo_summary_only", "funnel_global_scope", "selection_bias", "swap_drift", "discard_has_no_calibration", "m1_never_approves"].includes(String(item)),
     title: nonEmptyStr,
     explanation: nonEmptyStr,
   });
@@ -398,6 +410,17 @@ const optimizationTrial: FieldCheck = (value) => matchesSpec(value, {
   pass_number: integer, ordinal: integer, parameters: jsonObject, metrics: jsonObject,
   verdict: nonEmptyStr, tester_receipt_sha256: nonEmptyStr,
 });
+const screening: FieldCheck = (value) => matchesSpec(value, {
+  state: (item) => ["not_enabled", "pending", "continue", "reject", "unavailable"].includes(String(item)),
+  actionable: bool, decision: nullable((item) => item === "continue" || item === "reject"),
+  recorded_at_utc: nullable(str), continuation_cost: str,
+});
+const funnelCalibration: FieldCheck = (value) => matchesSpec(value, {
+  scope: (item) => item === "global_by_policy", observations: integer, first_passes: integer,
+  second_passes: integer, failures: integer, first_choice_pass_rate: nullable(finiteNum),
+  second_choice_pass_rate: nullable(finiteNum), no_pass_rate: nullable(finiteNum),
+  status: (item) => ["CALIBRATING", "REVIEW_REQUIRED", "ACCEPTABLE"].includes(String(item)),
+});
 
 export function isCandidateDossierResponse(value: unknown): value is CandidateDossierResponse {
   return matchesSpec(value, {
@@ -409,6 +432,8 @@ export function isCandidateDossierResponse(value: unknown): value is CandidateDo
     design: nullable(design),
     report_slugs: stringArray,
     limitations: arrayOf(limitation),
+    screening: nullable(screening),
+    funnel_calibration: nullable(funnelCalibration),
     professional_summary: nullable(professionalSummary),
     professional_evidence: nullable(professionalEvidence),
     optimization_trials: arrayOf(optimizationTrial),

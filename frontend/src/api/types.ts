@@ -18,6 +18,8 @@ export interface CampaignResponse {
   oos_end_utc: string;
   state: string;
   created_at_utc: string;
+  real_tick_admission_policy?: string | null;
+  screening_opt_in: boolean;
 }
 
 export interface OOSResultResponse {
@@ -248,9 +250,39 @@ export interface DesignLineageProjection {
 }
 
 export interface AnalyticalLimitation {
-  key: "balance_not_equity" | "monte_carlo_summary_only";
+  key: "balance_not_equity" | "monte_carlo_summary_only" | "funnel_global_scope" | "selection_bias" | "swap_drift" | "discard_has_no_calibration" | "m1_never_approves";
   title: string;
   explanation: string;
+}
+
+export interface ScreeningDecisionRequest {
+  decision: "continue" | "reject";
+}
+
+export interface ScreeningDecisionResponse {
+  candidate_id: string;
+  decision: "continue" | "reject";
+  disposition: "resumable" | "rejected";
+}
+
+export interface ScreeningProjection {
+  state: "not_enabled" | "pending" | "continue" | "reject" | "unavailable";
+  actionable: boolean;
+  decision: "continue" | "reject" | null;
+  recorded_at_utc: string | null;
+  continuation_cost: string;
+}
+
+export interface FunnelCalibrationProjection {
+  scope: "global_by_policy";
+  observations: number;
+  first_passes: number;
+  second_passes: number;
+  failures: number;
+  first_choice_pass_rate: number | null;
+  second_choice_pass_rate: number | null;
+  no_pass_rate: number | null;
+  status: "CALIBRATING" | "REVIEW_REQUIRED" | "ACCEPTABLE";
 }
 
 export interface CandidateDossierResponse {
@@ -262,6 +294,8 @@ export interface CandidateDossierResponse {
   design: DesignLineageProjection | null;
   report_slugs: string[];
   limitations: AnalyticalLimitation[];
+  screening: ScreeningProjection | null;
+  funnel_calibration: FunnelCalibrationProjection | null;
   professional_summary: ProfessionalDecisionSummary | null;
   professional_evidence: ProfessionalEvidenceProjection | null;
   optimization_trials: OptimizationTrialProjection[];
@@ -488,6 +522,8 @@ export interface CampaignCreateRequest {
   oos_end_utc: string;
   robustness_config: Record<string, unknown>;
   execution_profile_id: number;
+  screening_opt_in: boolean;
+  execution_fidelity?: Record<string, unknown>;
 }
 
 export interface StoredExecutionProfileResponse {
@@ -499,7 +535,7 @@ export interface StoredExecutionProfileResponse {
 
 export type CampaignProfileCompatibilityRequest = Omit<
   CampaignCreateRequest,
-  "campaign_id" | "spec" | "execution_profile_id"
+  "campaign_id" | "spec" | "execution_profile_id" | "screening_opt_in" | "execution_fidelity"
 >;
 
 export interface ExecutionProfileCompatibilityResponse {

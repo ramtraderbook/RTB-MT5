@@ -17,6 +17,7 @@ from rtb.api.models import (
     DesignDossierResponse,
     DesignLineageProjection,
     DivergenceWeightsResponse,
+    FunnelCalibrationProjection,
     MetricProjection,
     MonteCarloVisualizationResponse,
     NonOosDivergenceIncidentResponse,
@@ -25,6 +26,7 @@ from rtb.api.models import (
     OptimizationTrialProjection,
     ProfessionalDecisionSummary,
     ProfessionalEvidenceProjection,
+    ScreeningProjection,
     StageProjection,
     ThresholdProjection,
 )
@@ -481,6 +483,9 @@ def candidate_dossier(
     professional_evidence: ProfessionalEvidenceProjection | None = None,
     trials: tuple[OptimizationTrialRecord, ...] = (),
     has_execution_profile: bool = False,
+    screening: object | None = None,
+    screening_opt_in: bool = False,
+    funnel_calibration: object | None = None,
 ) -> CandidateDossierResponse:
     thresholds_by_stage = thresholds_by_stage or {}
     evidence: dict[str, tuple[bool, str, str, list[MetricProjection]]] = {}
@@ -796,6 +801,43 @@ def candidate_dossier(
                 ],
             }
         )
+    if not screening_opt_in:
+        screening_projection = ScreeningProjection(
+            state="not_enabled", actionable=False,
+            continuation_cost="No screening checkpoint was selected for this campaign.",
+        )
+    elif screening is not None:
+        screening_projection = ScreeningProjection(
+            state=screening.decision, actionable=False, decision=screening.decision,
+            recorded_at_utc=screening.recorded_at_utc,
+            continuation_cost=(
+                "A continue decision permits the frozen Model4 shortlist; M1 does not approve."
+            ),
+        )
+    elif candidate.state == "OPTIMIZED" and all(
+        row is not None and row.passed for row in (sensitivity, walk_forward, monte_carlo)
+    ):
+        screening_projection = ScreeningProjection(
+            state="pending", actionable=True,
+            continuation_cost=(
+                "A decision is required before any Model4 producer; no OOS work is dispatched."
+            ),
+        )
+    else:
+        screening_projection = ScreeningProjection(
+            state="unavailable", actionable=False,
+            continuation_cost="The M1 robustness checkpoint is incomplete.",
+        )
+    calibration_projection = None if funnel_calibration is None else FunnelCalibrationProjection(
+        observations=funnel_calibration.observations,
+        first_passes=funnel_calibration.first_passes,
+        second_passes=funnel_calibration.second_passes,
+        failures=funnel_calibration.failures,
+        first_choice_pass_rate=funnel_calibration.first_choice_pass_rate,
+        second_choice_pass_rate=funnel_calibration.second_choice_pass_rate,
+        no_pass_rate=funnel_calibration.no_pass_rate,
+        status=funnel_calibration.status,
+    )
     return CandidateDossierResponse(
         candidate=CandidateResponse.from_candidate(candidate),
         outcome=candidate.state,
@@ -825,7 +867,40 @@ def candidate_dossier(
                     "simulation paths. No equity cone is inferred from them."
                 ),
             ),
+            AnalyticalLimitation(
+                key="funnel_global_scope", title="Global calibration scope",
+                explanation=(
+                    "Funnel calibration aggregates all candidates under the policy, "
+                    "not this campaign alone."
+                ),
+            ),
+            AnalyticalLimitation(
+                key="selection_bias", title="Selection bias",
+                explanation=(
+                    "M1 shortlist selection is a search result and is not approval evidence."
+                ),
+            ),
+            AnalyticalLimitation(
+                key="swap_drift", title="Swap drift",
+                explanation="Model4 conditions can drift, including swap, after M1 selection.",
+            ),
+            AnalyticalLimitation(
+                key="discard_has_no_calibration", title="Discard has no calibration row",
+                explanation=(
+                    "A screening rejection dispatches no Model4 work and creates no "
+                    "funnel calibration row."
+                ),
+            ),
+            AnalyticalLimitation(
+                key="m1_never_approves", title="M1 never approves",
+                explanation=(
+                    "M1 robustness evidence only reaches the screening checkpoint; "
+                    "it never grants approval."
+                ),
+            ),
         ],
+        screening=screening_projection,
+        funnel_calibration=calibration_projection,
         professional_summary=professional_summary,
         professional_evidence=professional_evidence,
         optimization_trials=[

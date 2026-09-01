@@ -30,6 +30,12 @@ file is updated as each phase's PRs land.
 authority. This ROADMAP is only a human summary; do not derive or apply database
 changes from this table.
 
+### Screening fidelity creation rule
+
+New campaigns that opt into pre-Model4 screening must pin the canonical
+`execution_fidelity` `funnel-v1` policy at creation. Opt-out campaigns keep the
+legacy-compatible path and omit this policy.
+
 | Migration | Operational purpose |
 |---|---|
 | 031 | Durable operator jobs. |
@@ -263,6 +269,8 @@ exposed is a conservative upper bound, not proof of a changed result. Non-OOS
 weights are net/gross-profit/gross-loss fractions, not counts. Invalid evidence
 remains a hard block and `evaluate_on=tick` remains strict. Pending final-OOS
 decisions server-hide performance derivations to protect the write-once look.
+
+**Pre-Model4 screening is an explicit opt-in (060).** Existing campaigns retain their flow because `screening_opt_in` defaults false. An opted-in checkpoint persists after all M1 in-sample robustness and before Model4: an authenticated operator `continue`/`reject` records only a decision, and the next authorized drive resumes. Robustness replay reuses persisted evidence idempotently. Rejection creates neither Model4 work nor a calibration row; M1 supports selection/discard only, never approval. Policy-scoped calibration is global across matching `policy_sha256` campaigns, has operator-selection bias, compares M1 and Model4 under possible current-swap drift, and reports rates only once the backend supplies enough evidence.
 
 **Execution fidelity became a closed funnel (058).** The current profile runs
 exploration and robustness with Model1, freezes an ordered two-point shortlist,

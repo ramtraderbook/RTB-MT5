@@ -18,6 +18,7 @@ from rtb.api import __main__ as api_main
 from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.owned_process import OwnedProcessMetadata
 from rtb.process_inventory import ProcessInfo
 from rtb.storage import db
@@ -39,6 +40,7 @@ from rtb.tester.tickdata import (
     parse_evaluation_dataset_manifest,
 )
 from tests.test_api_campaign_create import _professional_profile_values
+from tests.test_orchestrator_driver import _setup_persisted_m1_robustness_for_screening
 from tests.test_storage_lists import _setup_approved_package
 
 _LIMITS = {
@@ -106,8 +108,9 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
-                   policy: str = "real-ticks-only", symbol: str = "EURUSD") -> dict[str, object]:
-    return {
+                   policy: str = "real-ticks-only", symbol: str = "EURUSD",
+                   screening_opt_in: bool = False) -> dict[str, object]:
+    body: dict[str, object] = {
         "campaign_id": campaign_id,
         "spec": {"symbol": symbol, "timeframe": "H1"},
         "limits": _LIMITS,
@@ -129,7 +132,11 @@ def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
         },
         "execution_profile_id": execution_profile_id,
         "real_tick_admission_policy": policy,
+        "screening_opt_in": screening_opt_in,
     }
+    if screening_opt_in:
+        body["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    return body
 
 
 def _seed_ready_execution_profile(database: Path, *, coverage: str = "complete",
@@ -216,6 +223,7 @@ def _seed_ready_execution_profile(database: Path, *, coverage: str = "complete",
 def _setup(
     tmp_path: Path, *, relative_settings: bool = False,
     policy: str = "real-ticks-only", coverage: str = "complete", symbol: str = "EURUSD",
+    screening_opt_in: bool = False,
 ) -> tuple[TestClient, Path, ApiSettings]:
     database = tmp_path / "rtb.db"
     db.connect(database).close()
@@ -273,7 +281,7 @@ def _setup(
     response = client.post(
         "/campaigns",
         json=_campaign_body("20260813-flow-one", execution_profile_id=execution_profile_id,
-                            policy=policy, symbol=symbol),
+                            policy=policy, symbol=symbol, screening_opt_in=screening_opt_in),
     )
     assert response.status_code == 201, response.text
     conn = db.connect(database)
@@ -1133,3 +1141,66 @@ def test_tick_divergence_decision_is_candidate_scoped_and_exactly_idempotent(
         f"/candidates/cand-one/tick-divergences/{incident_id + 1}/decision",
         json=body, headers=headers
     ).status_code == 404
+
+
+def test_screening_decision_persists_only_server_owned_idempotent_checkpoint_action(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate, _campaign, _strategy, _configs = _setup_persisted_m1_robustness_for_screening(
+            conn, monkeypatch, name="api_screening", screening_opt_in=True
+        )
+    path = f"/candidates/{candidate.candidate_id}/screening/decision"
+    headers = {"Authorization": "Bearer test-operator-token"}
+    body = {"decision": "continue"}
+
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(
+        path, json={**body, "actor": "client"}, headers=headers
+    ).status_code == 422
+    assert client.post(
+        path, json={**body, "candidate_id": "wrong-candidate"}, headers=headers
+    ).status_code == 422
+
+    first = client.post(path, json=body, headers=headers)
+    replay = client.post(path, json=body, headers=headers)
+    conflict = client.post(path, json={"decision": "reject"}, headers=headers)
+
+    assert first.status_code == replay.status_code == 200
+    assert first.json() == replay.json() == {
+        "candidate_id": candidate.candidate_id,
+        "decision": "continue",
+        "disposition": "resumable",
+    }
+    assert conflict.status_code == 409
+    with db.connect(database) as conn:
+        stored_candidate = CandidateRepository(conn).get(candidate.candidate_id)
+        decision = conn.execute(
+            "SELECT candidate_id,campaign_id,decision,actor FROM screening_decisions"
+        ).fetchone()
+        assert decision == (
+            stored_candidate.id,
+            stored_candidate.campaign_id,
+            "continue",
+            "authenticated-operator",
+        )
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+    checkpoint_tmp = tmp_path / "before-checkpoint"
+    checkpoint_tmp.mkdir()
+    client, database, _settings = _setup(checkpoint_tmp, screening_opt_in=True)
+    path = "/candidates/cand-one/screening/decision"
+    headers = {"Authorization": "Bearer test-operator-token"}
+
+    assert client.post(path, json={"decision": "continue"}).status_code == 401
+    response = client.post(path, json={"decision": "continue"}, headers=headers)
+    missing = client.post(
+        "/candidates/missing/screening/decision", json={"decision": "continue"}, headers=headers
+    )
+
+    assert response.status_code == 409
+    assert missing.status_code == 404
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM screening_decisions").fetchone()[0] == 0
+        assert CandidateRepository(conn).get("cand-one").state == "IDEA"

@@ -1405,3 +1405,23 @@ class TestSaturation:
             + memory.unfinished_count
         )
         assert total == memory.attempt_count == 2
+
+
+def test_screening_rejection_is_classified_without_exposing_decision_text(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")
+    candidate = _candidate(conn, campaign, "cand-001", {"period": 14})
+    _design(conn, campaign, "design-screened", FINGERPRINT)
+    _mint(conn, "design-screened", candidate)
+    _reject(
+        conn, campaign, candidate, "OPTIMIZED",
+        "operator:screening-rejected:justification=profit=123;measurements=9",
+    )
+    conn.commit()
+
+    attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+
+    assert attempt.rejected_at_stage == "screening"
+    assert "profit" not in repr(attempt)
+    assert "measurements" not in repr(attempt)

@@ -14,6 +14,8 @@ const valid = {
   limitations: [{ key: "balance_not_equity", title: "Balance", explanation: "Not equity" }],
   professional_summary: null,
   professional_evidence: null,
+  screening: null,
+  funnel_calibration: null,
   optimization_trials: [],
 };
 

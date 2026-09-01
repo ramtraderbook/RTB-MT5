@@ -64,6 +64,17 @@ function provenanceSummary(provenance: Record<string, unknown>): string {
     .join(" | ");
 }
 
+// Exact JSON shape emitted by `ExecutionFidelityPolicy.canonical_json()`.
+const CANONICAL_EXECUTION_FIDELITY = {
+  calibration: { minimum_first_choice_pass_rate: 0.7, minimum_observations: 10 },
+  decisive: { evidence: "decisive-attested", model: 4, shortlist_size: 2 },
+  exploration: { evidence: "selection-only", model: 1 },
+  final_oos: { evidence: "decisive-attested", model: 4 },
+  name: "funnel-v1",
+  robustness: { evidence: "selection-only", model: 1 },
+  schema_version: 1,
+};
+
 export function CampaignCreatePage() {
   const [campaignId, setCampaignId] = useState(todayPrefix);
   const [trainStart, setTrainStart] = useState("");
@@ -77,6 +88,7 @@ export function CampaignCreatePage() {
   const [spec, setSpec] = useState("{}");
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
+  const [screeningOptIn, setScreeningOptIn] = useState(false);
   const [profiles, setProfiles] = useState<StoredExecutionProfileResponse[]>([]);
   const [profileLoadState, setProfileLoadState] = useState<"loading" | "loaded" | "failed">(
     "loading",
@@ -100,7 +112,7 @@ export function CampaignCreatePage() {
   const [confirmedPreview, setConfirmedPreview] = useState<string | null>(null);
   const previewIdentity = JSON.stringify({
     campaignId, symbol, timeframe, spec, trainStart, trainEnd, validationStart,
-    validationEnd, oosStart, oosEnd, limits, robustnessConfig, profileId,
+    validationEnd, oosStart, oosEnd, limits, robustnessConfig, profileId, screeningOptIn,
   });
   const pinConfirmed = confirmedPreview === previewIdentity;
   const selectedProfile = profiles.find((profile) => String(profile.id) === profileId);
@@ -272,6 +284,8 @@ export function CampaignCreatePage() {
       oos_end_utc: oosEnd,
       robustness_config: parsedFields.robustness_config as Record<string, unknown>,
       execution_profile_id: selectedProfile.id,
+      screening_opt_in: screeningOptIn,
+      ...(screeningOptIn ? { execution_fidelity: CANONICAL_EXECUTION_FIDELITY } : {}),
     };
     setLastSubmission({ payload, robustnessConfig });
     await submitCampaign(payload, robustnessConfig);
@@ -374,6 +388,15 @@ export function CampaignCreatePage() {
           </label>
         </details>
         <section className="wide">
+          <h3>Pre-Model4 screening</h3>
+          <label>
+            <input type="checkbox" checked={screeningOptIn}
+              onChange={(event) => setScreeningOptIn(event.target.checked)} />
+            Require an operator screening checkpoint after M1 robustness and before Model4
+          </label>
+          <p>Off by default. M1 evidence can select or discard only; it never approves. Continue records permission only; the next authorized drive resumes Model4 work.</p>
+        </section>
+        <section className="wide">
           <h3>Stored execution profile</h3>
           <p>Profiles are captured by doctor. This page only selects immutable stored evidence.</p>
           {profileLoadState === "loading" && <p role="status">Loading stored profiles...</p>}
@@ -434,7 +457,7 @@ export function CampaignCreatePage() {
             windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>
           <pre>{JSON.stringify({ campaignId, symbol, timeframe, spec, trainStart, trainEnd,
             validationStart, validationEnd, oosStart, oosEnd, limits, robustnessConfig,
-            executionProfileId: profileId }, null, 2)}</pre>
+            executionProfileId: profileId, screeningOptIn }, null, 2)}</pre>
           <label>
             <input type="checkbox" checked={pinConfirmed}
               onChange={(event) => setConfirmedPreview(

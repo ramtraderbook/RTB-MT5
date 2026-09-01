@@ -65,6 +65,7 @@ from typing import Any, Literal
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
     InvalidCampaignWindowError,
@@ -72,6 +73,7 @@ from rtb.storage.errors import (
     MissingLimitsError,
     OOSWriteOnceViolationError,
 )
+from rtb.storage.funnel import ExecutionFidelityRepository
 
 __all__ = [
     "REQUIRED_LIMIT_KEYS",
@@ -184,6 +186,7 @@ class Campaign:
     oos_end_utc: str
     state: str
     created_at_utc: str
+    screening_opt_in: bool = False
 
     @property
     def limits(self) -> dict[str, float]:
@@ -272,6 +275,8 @@ class WalkForwardResultRecord:
     profitable_fold_fraction: float
     max_fold_profit_share: float
     passed: bool
+    provenance_json: str | None
+    provenance_sha256: str | None
     recorded_at_utc: str
 
     @property
@@ -767,6 +772,19 @@ _CAMPAIGN_COLUMNS = (
     "created_at_utc",
 )
 
+
+def _campaign_columns(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """Return the campaign projection supported by the live schema.
+
+    Migration 060 added ``screening_opt_in``. Repository callers also operate
+    against historical migration fixtures, where selecting or inserting that
+    column would make an otherwise compatible campaign unavailable.
+    """
+    names = {row[1] for row in conn.execute("PRAGMA table_info(campaigns)")}
+    if "screening_opt_in" in names:
+        return (*_CAMPAIGN_COLUMNS, "screening_opt_in")
+    return _CAMPAIGN_COLUMNS
+
 _EXECUTION_PROFILE_COLUMNS = (
     "id",
     "schema_version",
@@ -838,6 +856,41 @@ _WALK_FORWARD_RESULT_COLUMNS = (
     "passed",
     "recorded_at_utc",
 )
+
+
+def _walk_forward_result_columns(conn: sqlite3.Connection) -> tuple[str, ...]:
+    """Return the walk-forward projection supported by the live schema."""
+    names = {row[1] for row in conn.execute("PRAGMA table_info(walk_forward_results)")}
+    if {"provenance_json", "provenance_sha256"} <= names:
+        return (
+            *_WALK_FORWARD_RESULT_COLUMNS[:-1],
+            "provenance_json",
+            "provenance_sha256",
+            _WALK_FORWARD_RESULT_COLUMNS[-1],
+        )
+    return _WALK_FORWARD_RESULT_COLUMNS
+
+
+_LEGACY_WALK_FORWARD_PROVENANCE_JSON = '{"legacy":true,"stage":"walk_forward"}'
+_LEGACY_WALK_FORWARD_PROVENANCE_SHA256 = hashlib.sha256(
+    _LEGACY_WALK_FORWARD_PROVENANCE_JSON.encode()
+).hexdigest()
+
+
+def _normalize_walk_forward_provenance(
+    provenance_json: str, provenance_sha256: str
+) -> tuple[str, str]:
+    """Return canonical, hash-bound explicit walk-forward provenance."""
+    try:
+        canonical_json = json.dumps(
+            json.loads(provenance_json), sort_keys=True, separators=(",", ":")
+        )
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("walk-forward provenance must be JSON-valid") from exc
+    expected_sha256 = hashlib.sha256(canonical_json.encode()).hexdigest()
+    if provenance_sha256 != expected_sha256:
+        raise ValueError("walk-forward provenance must be hash-bound")
+    return canonical_json, expected_sha256
 
 _SENSITIVITY_RESULT_COLUMNS = (
     "id",
@@ -1091,6 +1144,8 @@ class CampaignRepository:
         execution_profile_symbol: str | None = None,
         execution_profile_period: str | None = None,
         execution_profile_windows: tuple[tuple[str, str], ...] | None = None,
+        screening_opt_in: bool = False,
+        execution_fidelity: ExecutionFidelityPolicy | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -1161,6 +1216,10 @@ class CampaignRepository:
             oos_end_utc=oos_end_utc,
         )
         limits_json = json.dumps(dict(limits), sort_keys=True)
+        if not isinstance(screening_opt_in, bool):
+            raise ValueError("screening_opt_in must be a bool")
+        if screening_opt_in and execution_fidelity is None:
+            raise ValueError("screening_opt_in requires execution_fidelity")
 
         if execution_profile is not None and selectable_execution_profile_id is not None:
             raise ValueError(
@@ -1181,24 +1240,27 @@ class CampaignRepository:
                     period=execution_profile_period,
                     windows=execution_profile_windows,
                 )
+            campaign_columns = _campaign_columns(self._conn)
+            values: tuple[object, ...] = (
+                campaign_id,
+                spec_json,
+                limits_json,
+                train_start_utc,
+                train_end_utc,
+                validation_start_utc,
+                validation_end_utc,
+                oos_start_utc,
+                oos_end_utc,
+                state,
+                created_at_utc,
+            )
+            if "screening_opt_in" in campaign_columns:
+                values += (int(screening_opt_in),)
             cursor = self._conn.execute(
                 "INSERT INTO campaigns "
-                "(campaign_id, spec_json, limits_json, train_start_utc, train_end_utc, "
-                "validation_start_utc, validation_end_utc, oos_start_utc, oos_end_utc, "
-                "state, created_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    campaign_id,
-                    spec_json,
-                    limits_json,
-                    train_start_utc,
-                    train_end_utc,
-                    validation_start_utc,
-                    validation_end_utc,
-                    oos_start_utc,
-                    oos_end_utc,
-                    state,
-                    created_at_utc,
-                ),
+                f"({', '.join(campaign_columns[1:])}) "
+                f"VALUES ({', '.join('?' for _ in values)})",
+                values,
             )
             campaign_row_id = cursor.lastrowid
             if campaign_row_id is None:
@@ -1242,6 +1304,12 @@ class CampaignRepository:
                             created_at_utc,
                         ),
                     )
+            if execution_fidelity is not None:
+                ExecutionFidelityRepository(self._conn)._pin_once(
+                    campaign_id=campaign_row_id,
+                    policy=execution_fidelity,
+                    recorded_at_utc=created_at_utc,
+                )
             if execution_profile is not None:
                 # The profile and campaign binding share this transaction with
                 # campaign creation. A malformed/drifting binding therefore
@@ -1265,8 +1333,9 @@ class CampaignRepository:
     def get(self, campaign_id: str) -> Campaign:
         """Read one campaign row by its public `campaign_id`. Raises
         `KeyError` if unknown."""
+        columns = ", ".join(_campaign_columns(self._conn))
         row = self._conn.execute(
-            f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns WHERE campaign_id = ?",
+            f"SELECT {columns} FROM campaigns WHERE campaign_id = ?",
             (campaign_id,),
         ).fetchone()
         if row is None:
@@ -1280,7 +1349,7 @@ class CampaignRepository:
         `storage-list-queries`, requirement "CampaignRepository.
         list_campaigns() Enumerates All Campaigns")."""
         rows = self._conn.execute(
-            f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns ORDER BY id ASC"
+            f"SELECT {', '.join(_campaign_columns(self._conn))} FROM campaigns ORDER BY id ASC"
         ).fetchall()
         return tuple(Campaign(*row) for row in rows)
 
@@ -1303,7 +1372,7 @@ class CampaignRepository:
 
     def _get_by_row_id(self, row_id: int) -> Campaign:
         row = self._conn.execute(
-            f"SELECT {', '.join(_CAMPAIGN_COLUMNS)} FROM campaigns WHERE id = ?",
+            f"SELECT {', '.join(_campaign_columns(self._conn))} FROM campaigns WHERE id = ?",
             (row_id,),
         ).fetchone()
         if row is None:
@@ -1784,6 +1853,8 @@ class WalkForwardResultRepository:
         max_fold_profit_share: float,
         passed: bool,
         recorded_at_utc: str,
+        provenance_json: str | None = None,
+        provenance_sha256: str | None = None,
     ) -> WalkForwardResultRecord:
         """Insert one walk-forward result row for `candidate_id` (the
         candidate's INTEGER row id). `candidate_id` is `UNIQUE` at the
@@ -1791,23 +1862,56 @@ class WalkForwardResultRepository:
         `sqlite3.IntegrityError`, matching the fact that the sanctioned
         write path (`rtb.campaign.walk_forward_gate.
         evaluate_walk_forward_gate()`) only ever reaches this call once
-        per candidate."""
-        with transaction(self._conn):
-            cursor = self._conn.execute(
-                "INSERT INTO walk_forward_results "
-                "(candidate_id, fold_windows_json, fold_metrics_json, "
-                "profitable_fold_fraction, max_fold_profit_share, passed, "
-                "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    candidate_id,
-                    fold_windows_json,
-                    fold_metrics_json,
-                    profitable_fold_fraction,
-                    max_fold_profit_share,
-                    int(bool(passed)),
-                    recorded_at_utc,
-                ),
+        per candidate.
+
+        Omitted provenance identifies a legacy write with a fixed sentinel;
+        explicit provenance must be canonical JSON with its matching SHA-256.
+        The sentinel cannot equal canonical runtime provenance, so opted-in
+        screening replay continues to reject it."""
+        if provenance_json is None and provenance_sha256 is None:
+            provenance_json = _LEGACY_WALK_FORWARD_PROVENANCE_JSON
+            provenance_sha256 = _LEGACY_WALK_FORWARD_PROVENANCE_SHA256
+        elif provenance_json is None or provenance_sha256 is None:
+            raise ValueError("walk-forward provenance and SHA-256 must be supplied together")
+        else:
+            provenance_json, provenance_sha256 = _normalize_walk_forward_provenance(
+                provenance_json, provenance_sha256
             )
+        with transaction(self._conn):
+            if "provenance_json" in _walk_forward_result_columns(self._conn):
+                cursor = self._conn.execute(
+                    "INSERT INTO walk_forward_results "
+                    "(candidate_id, fold_windows_json, fold_metrics_json, "
+                    "profitable_fold_fraction, max_fold_profit_share, passed, provenance_json, "
+                    "provenance_sha256, recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        candidate_id,
+                        fold_windows_json,
+                        fold_metrics_json,
+                        profitable_fold_fraction,
+                        max_fold_profit_share,
+                        int(bool(passed)),
+                        provenance_json,
+                        provenance_sha256,
+                        recorded_at_utc,
+                    ),
+                )
+            else:
+                cursor = self._conn.execute(
+                    "INSERT INTO walk_forward_results "
+                    "(candidate_id, fold_windows_json, fold_metrics_json, "
+                    "profitable_fold_fraction, max_fold_profit_share, passed, "
+                    "recorded_at_utc) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        candidate_id,
+                        fold_windows_json,
+                        fold_metrics_json,
+                        profitable_fold_fraction,
+                        max_fold_profit_share,
+                        int(bool(passed)),
+                        recorded_at_utc,
+                    ),
+                )
         return self._get_by_row_id(cursor.lastrowid)
 
     def get(self, candidate_id: int) -> WalkForwardResultRecord | None:
@@ -1815,16 +1919,16 @@ class WalkForwardResultRepository:
         candidate's INTEGER row id), or `None` if none has been
         recorded yet."""
         row = self._conn.execute(
-            f"SELECT {', '.join(_WALK_FORWARD_RESULT_COLUMNS)} FROM walk_forward_results "
-            "WHERE candidate_id = ?",
+            f"SELECT {', '.join(_walk_forward_result_columns(self._conn))} "
+            "FROM walk_forward_results WHERE candidate_id = ?",
             (candidate_id,),
         ).fetchone()
         return self._row_to_record(row) if row is not None else None
 
     def _get_by_row_id(self, row_id: int) -> WalkForwardResultRecord:
         row = self._conn.execute(
-            f"SELECT {', '.join(_WALK_FORWARD_RESULT_COLUMNS)} FROM walk_forward_results "
-            "WHERE id = ?",
+            f"SELECT {', '.join(_walk_forward_result_columns(self._conn))} "
+            "FROM walk_forward_results WHERE id = ?",
             (row_id,),
         ).fetchone()
         if row is None:
@@ -1833,16 +1937,32 @@ class WalkForwardResultRepository:
 
     @staticmethod
     def _row_to_record(row: tuple[object, ...]) -> WalkForwardResultRecord:
-        (
-            id_,
-            candidate_id,
-            fold_windows_json,
-            fold_metrics_json,
-            profitable_fold_fraction,
-            max_fold_profit_share,
-            passed,
-            recorded_at_utc,
-        ) = row
+        if len(row) == len(_WALK_FORWARD_RESULT_COLUMNS):
+            (
+                id_,
+                candidate_id,
+                fold_windows_json,
+                fold_metrics_json,
+                profitable_fold_fraction,
+                max_fold_profit_share,
+                passed,
+                recorded_at_utc,
+            ) = row
+            provenance_json = None
+            provenance_sha256 = None
+        else:
+            (
+                id_,
+                candidate_id,
+                fold_windows_json,
+                fold_metrics_json,
+                profitable_fold_fraction,
+                max_fold_profit_share,
+                passed,
+                provenance_json,
+                provenance_sha256,
+                recorded_at_utc,
+            ) = row
         return WalkForwardResultRecord(
             id=id_,
             candidate_id=candidate_id,
@@ -1851,6 +1971,8 @@ class WalkForwardResultRepository:
             profitable_fold_fraction=profitable_fold_fraction,
             max_fold_profit_share=max_fold_profit_share,
             passed=bool(passed),
+            provenance_json=provenance_json,
+            provenance_sha256=provenance_sha256,
             recorded_at_utc=recorded_at_utc,
         )
 

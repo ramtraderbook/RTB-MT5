@@ -108,6 +108,9 @@ _GENEROUS_LIMITS = {
 # Usage well within every limit above -- the limits guard never fires
 # (duplicated from `test_campaign_integration.py`'s own convention of
 # not importing test-only helpers across test files).
+_WALK_FORWARD_PROVENANCE_JSON = '{"test":"walk-forward"}'
+_WALK_FORWARD_PROVENANCE_SHA256 = "a1d9bcf08edf4a76518f228b987fe8ad0893a064e70ae372acecb8d053779575"
+
 _SAFE_USAGE = CampaignUsage(
     candidate_count=1,
     generation=1,
@@ -531,6 +534,8 @@ def _advance_candidate_to_approved(
         config=WalkForwardConfig(n_folds=5, min_fold_days=1),
         usage=_SAFE_USAGE,
         now_utc="2020-02-07T00:00:01Z",
+        provenance_json=_WALK_FORWARD_PROVENANCE_JSON,
+        provenance_sha256=_WALK_FORWARD_PROVENANCE_SHA256,
     )
     assert candidate.state == CandidateState.WALK_FORWARD_PASSED.value
 

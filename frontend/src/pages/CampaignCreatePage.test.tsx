@@ -33,6 +33,12 @@ function campaignPostCalls(): unknown[][] {
       String(call[0]).endsWith("/campaigns"));
 }
 
+function compatibilityRequestBodies(): Record<string, unknown>[] {
+  return (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+    .filter((call) => String(call[0]).endsWith("/execution-profiles/compatibility"))
+    .map((call) => JSON.parse((call[1] as RequestInit).body as string));
+}
+
 function renderPage() {
   return render(
     <MemoryRouter>
@@ -190,6 +196,18 @@ describe("CampaignCreatePage", () => {
     expect(screen.getByLabelText("Inspect stored profile")).toHaveValue("7");
   });
 
+  it("checks compatibility without the screening-only field", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+
+    await waitFor(() => expect(compatibilityRequestBodies().length).toBeGreaterThan(0));
+    expect(compatibilityRequestBodies().every((body) =>
+      !Object.hasOwn(body, "screening_opt_in"),
+    )).toBe(true);
+  });
+
   it("ignores a stale compatibility response after the scope changes", async () => {
     const pending: Array<(response: Response) => void> = [];
     const response = (body: unknown) => new Response(JSON.stringify(body));
@@ -243,6 +261,7 @@ describe("CampaignCreatePage", () => {
       oos_end_utc: "2026-04-01",
       robustness_config: JSON.parse(ROBUSTNESS_JSON),
       execution_profile_id: 7,
+      screening_opt_in: false,
     });
   });
 
@@ -250,6 +269,33 @@ describe("CampaignCreatePage", () => {
    * config row's `recorded_at_utc`; a client-supplied one would let a
    * caller backdate a write-once record. The form must therefore never
    * send the field at all — not even an empty or "helpful" value. */
+  it("defaults screening off, omits fidelity, and sends the canonical funnel policy when selected", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+    expect(screen.getByLabelText(/Require an operator screening checkpoint/)).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    expect(submittedBody()).not.toHaveProperty("execution_fidelity");
+
+    mockCampaignFetch(201, campaignResponse());
+    await user.click(screen.getByLabelText(/Require an operator screening checkpoint/));
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+    expect(submittedBody()).toMatchObject({
+      screening_opt_in: true,
+      execution_fidelity: {
+        schema_version: 1,
+        name: "funnel-v1",
+        exploration: { model: 1, evidence: "selection-only" },
+        robustness: { model: 1, evidence: "selection-only" },
+        decisive: { model: 4, evidence: "decisive-attested", shortlist_size: 2 },
+        final_oos: { model: 4, evidence: "decisive-attested" },
+        calibration: { minimum_observations: 10, minimum_first_choice_pass_rate: 0.7 },
+      },
+    });
+  });
+
   it("never sends created_at_utc", async () => {
     mockCampaignFetch(201, campaignResponse());
     const user = userEvent.setup();

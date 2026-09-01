@@ -115,6 +115,8 @@ def _fixture_walk_forward() -> WalkForwardResultRecord:
         profitable_fold_fraction=0.8,
         max_fold_profit_share=0.3,
         passed=True,
+        provenance_json='{"test":"walk-forward"}',
+        provenance_sha256="a1d9bcf08edf4a76518f228b987fe8ad0893a064e70ae372acecb8d053779575",
         recorded_at_utc="2020-02-07T00:00:01Z",
     )
 
