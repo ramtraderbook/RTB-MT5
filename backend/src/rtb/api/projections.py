@@ -877,12 +877,20 @@ def candidate_dossier(
             AnalyticalLimitation(
                 key="selection_bias", title="Selection bias",
                 explanation=(
-                    "M1 shortlist selection is a search result and is not approval evidence."
+                    "Only candidates the operator continued past the screening checkpoint "
+                    "acquire a Model4 result. The pass rate therefore estimates how often "
+                    "that continuation judgement was right, not how often M1 agrees with "
+                    "real ticks."
                 ),
             ),
             AnalyticalLimitation(
                 key="swap_drift", title="Swap drift",
-                explanation="Model4 conditions can drift, including swap, after M1 selection.",
+                explanation=(
+                    "The Model1 and Model4 objectives are measured at different times, and "
+                    "the tester applies the swap rates in force at each run. Part of the "
+                    "difference between them is swap drift rather than execution fidelity, "
+                    "and no historical swap data exists to separate the two."
+                ),
             ),
             AnalyticalLimitation(
                 key="discard_has_no_calibration", title="Discard has no calibration row",

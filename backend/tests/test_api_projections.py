@@ -388,6 +388,13 @@ def test_dossier_projects_global_policy_calibration_counts_rates_and_disclosures
         "funnel_global_scope", "selection_bias", "swap_drift", "discard_has_no_calibration",
         "m1_never_approves",
     }
+    # The keys above pin only that each caveat is PRESENT, never what it says --
+    # which is how `selection_bias` shipped restating its `m1_never_approves`
+    # neighbour instead of stating the bias. Asserting exact prose would be
+    # brittle; asserting DISTINCTNESS is derived from the list itself, so it
+    # keeps catching that same substitution for every caveat added later.
+    explanations = [item["explanation"] for item in payload["limitations"]]
+    assert len(set(explanations)) == len(explanations)
 
 
 def test_unknown_and_encoded_identifiers_do_not_cross_campaigns(tmp_path: Path) -> None:
