@@ -13,6 +13,7 @@ from rtb.api.models import ThresholdProjection
 from rtb.api.projections import candidate_dossier, design_dossier
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.machine import transition
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
@@ -27,6 +28,7 @@ from rtb.storage.campaigns import (
     WalkForwardResultRecord,
 )
 from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
+from rtb.storage.funnel import CalibrationSummary, ExecutionFidelityRepository
 from rtb.storage.repositories import Backtest
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.profile import TesterExecutionProfile
@@ -345,6 +347,49 @@ def test_professional_dossier_projects_an_authenticated_persisted_true_wfo_fail(
     }
 
 
+def test_dossier_projects_global_policy_calibration_counts_rates_and_disclosures(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, path = _client(tmp_path)
+    policy = ExecutionFidelityPolicy()
+    with db.connect(path) as conn:
+        campaign = CampaignRepository(conn).get("camp-one")
+        ExecutionFidelityRepository(conn).pin(
+            campaign_id=campaign.id, policy=policy, recorded_at_utc="2020-01-03T00:00:00Z"
+        )
+    summary = CalibrationSummary(1, 0, 0, 1, None, None, None, "CALIBRATING")
+    seen: list[ExecutionFidelityPolicy] = []
+
+    def project_summary(
+        _repository: object, supplied_policy: ExecutionFidelityPolicy
+    ) -> CalibrationSummary:
+        seen.append(supplied_policy)
+        return summary
+
+    monkeypatch.setattr(
+        "rtb.api.routes.campaigns.FunnelCalibrationRepository.summary", project_summary
+    )
+    calibrating = client.get("/candidates/cand-one/dossier").json()["funnel_calibration"]
+    assert seen == [policy]
+    assert calibrating == {
+        "scope": "global_by_policy", "observations": 1, "first_passes": 0,
+        "second_passes": 0, "failures": 1, "first_choice_pass_rate": None,
+        "second_choice_pass_rate": None, "no_pass_rate": None, "status": "CALIBRATING",
+    }
+
+    summary = CalibrationSummary(10, 0, 0, 10, 0.0, 0.0, 1.0, "REVIEW_REQUIRED")
+    payload = client.get("/candidates/cand-one/dossier").json()
+    calibration = payload["funnel_calibration"]
+    assert calibration["scope"] == "global_by_policy"
+    assert calibration["observations"] == calibration["failures"] == 10
+    assert calibration["first_choice_pass_rate"] == calibration["second_choice_pass_rate"] == 0.0
+    assert calibration["no_pass_rate"] == 1.0 and calibration["status"] == "REVIEW_REQUIRED"
+    assert {item["key"] for item in payload["limitations"]} >= {
+        "funnel_global_scope", "selection_bias", "swap_drift", "discard_has_no_calibration",
+        "m1_never_approves",
+    }
+
+
 def test_unknown_and_encoded_identifiers_do_not_cross_campaigns(tmp_path: Path) -> None:
     client, _ = _client(tmp_path)
     assert client.get("/designs/missing%20design/dossier").status_code == 404
@@ -518,6 +563,8 @@ def test_gate_projection_preserves_decision_operands_without_inert_mc_threshold(
             0.5,
             0.8,
             True,
+            "{}",
+            hashlib.sha256(b"{}").hexdigest(),
             "t2",
         ),
         sensitivity=SensitivityResultRecord(

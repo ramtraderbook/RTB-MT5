@@ -28,6 +28,7 @@ from rtb.owned_process import (
     seal_post_run_artifacts,
     snapshot_spawn_origin,
 )
+from rtb.registry.models import Mode
 from rtb.storage.campaigns import (
     CandidateBacktestRepository,
     CandidateCausalAuthority,
@@ -243,7 +244,12 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     ex5.write_bytes(b"owned executable")
     mq5 = tmp_path / "candidate.mq5"
     mq5.write_text("// generated candidate", encoding="utf-8")
-    approved = Namespace(terminal_id="research_01", path=str(tmp_path / "terminal64.exe"))
+    approved = Namespace(
+        terminal_id="research_01",
+        mode=Mode.RESEARCH,
+        path=str(tmp_path / "terminal64.exe"),
+        research_prefix=str(tmp_path),
+    )
     monkeypatch.setattr(driver, "_approved_target", lambda: approved)
     code_sha = hashlib.sha256(ex5.read_bytes()).hexdigest()
     repo = GenerationAttemptRepository(conn)

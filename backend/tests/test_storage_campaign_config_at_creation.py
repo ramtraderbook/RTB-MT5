@@ -17,6 +17,7 @@ import sqlite3
 import pytest
 
 from rtb.campaign.errors import RobustnessConfigMismatchError
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
@@ -60,6 +61,8 @@ def _create(
     *,
     campaign_id: str = "camp_001",
     robustness_config: CampaignRobustnessConfigInput | None = None,
+    screening_opt_in: bool = False,
+    execution_fidelity: ExecutionFidelityPolicy | None = None,
 ):
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
@@ -73,7 +76,40 @@ def _create(
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
         robustness_config=robustness_config,
+        screening_opt_in=screening_opt_in,
+        execution_fidelity=execution_fidelity,
     )
+
+
+class TestScreeningExecutionFidelityAtCreation:
+    def test_opt_in_requires_fidelity_before_campaign_insert(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        with pytest.raises(ValueError, match="requires execution_fidelity"):
+            _create(conn, screening_opt_in=True)
+        assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+    def test_opt_in_pins_policy_in_the_creation_transaction(self, conn: sqlite3.Connection) -> None:
+        policy = ExecutionFidelityPolicy()
+        campaign = _create(
+            conn, screening_opt_in=True, execution_fidelity=policy
+        )
+        assert conn.execute(
+            "SELECT policy_json, policy_sha256, recorded_at_utc "
+            "FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+            (campaign.id,),
+        ).fetchone() == (
+            policy.canonical_json(),
+            policy.canonical_sha256(),
+            campaign.created_at_utc,
+        )
+
+    def test_opt_out_allows_omitted_fidelity(self, conn: sqlite3.Connection) -> None:
+        campaign = _create(conn)
+        assert conn.execute(
+            "SELECT COUNT(*) FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+            (campaign.id,),
+        ).fetchone() == (0,)
 
 
 class TestCreationTimeBindingIsAtomic:

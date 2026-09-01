@@ -632,6 +632,25 @@ from rtb.storage.errors import (
 
 __all__ = ["MIGRATIONS", "apply_migrations", "current_version", "latest_version"]
 
+
+def _register_sqlite_functions(conn: sqlite3.Connection) -> None:
+    """Register deterministic functions required by migration triggers.
+
+    Registration is connection-local. ``apply_migrations()`` calls this for
+    every sanctioned connection, and the attestation scratch/replay
+    connections do the same. An unregistered external SQLite connection
+    therefore fails closed when a trigger needs this function.
+    """
+    conn.create_function(
+        "rtb_sha256",
+        1,
+        lambda value: hashlib.sha256(
+            value.encode() if isinstance(value, str) else bytes(value)
+        ).hexdigest(),
+        deterministic=True,
+    )
+
+
 _MIGRATION_001_INITIAL_SCHEMA = """
 CREATE TABLE strategies (
     id INTEGER PRIMARY KEY,
@@ -4203,6 +4222,43 @@ CREATE TRIGGER divergence_decisions_no_delete BEFORE DELETE ON divergence_decisi
 CREATE TRIGGER divergence_decisions_no_reinsert BEFORE INSERT ON divergence_decisions WHEN EXISTS(SELECT 1 FROM divergence_decisions WHERE (NEW.id > 0 AND id=NEW.id) OR incident_id=NEW.incident_id OR request_identity=NEW.request_identity OR decision_sha256=NEW.decision_sha256) BEGIN SELECT RAISE(ABORT,'divergence decision identity is write-once'); END;
 """
 
+_MIGRATION_060_SCREENING_CHECKPOINT = """
+ALTER TABLE walk_forward_results ADD COLUMN provenance_json TEXT;
+ALTER TABLE walk_forward_results ADD COLUMN provenance_sha256 TEXT
+    CHECK(provenance_sha256 IS NULL OR (length(provenance_sha256)=64 AND provenance_sha256 NOT GLOB '*[^0-9a-f]*'));
+ALTER TABLE campaigns ADD COLUMN screening_opt_in INTEGER NOT NULL DEFAULT 0
+    CHECK(screening_opt_in IN (0,1));
+CREATE TRIGGER walk_forward_results_require_provenance BEFORE INSERT ON walk_forward_results
+WHEN NEW.provenance_json IS NULL
+  OR NEW.provenance_sha256 IS NULL
+  OR json_valid(NEW.provenance_json) = 0
+  OR NEW.provenance_sha256 != rtb_sha256(NEW.provenance_json)
+BEGIN SELECT RAISE(ABORT,'walk-forward provenance must be JSON-valid and hash-bound'); END;
+CREATE TABLE screening_decisions (
+    id INTEGER PRIMARY KEY CHECK(id > 0),
+    candidate_id INTEGER NOT NULL UNIQUE REFERENCES candidates(id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    decision TEXT NOT NULL CHECK(decision IN ('continue','reject')),
+    actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z')
+) STRICT;
+CREATE TRIGGER screening_decisions_no_update BEFORE UPDATE ON screening_decisions BEGIN SELECT RAISE(ABORT,'screening decisions are immutable'); END;
+CREATE TRIGGER screening_decisions_no_delete BEFORE DELETE ON screening_decisions BEGIN SELECT RAISE(ABORT,'screening decisions are immutable'); END;
+CREATE TRIGGER screening_decisions_no_reinsert BEFORE INSERT ON screening_decisions WHEN EXISTS(SELECT 1 FROM screening_decisions WHERE (NEW.id > 0 AND id=NEW.id) OR candidate_id=NEW.candidate_id) BEGIN SELECT RAISE(ABORT,'screening decision identity is write-once'); END;
+CREATE TRIGGER screening_decisions_owned_candidate BEFORE INSERT ON screening_decisions
+WHEN NOT EXISTS(
+    SELECT 1 FROM campaigns WHERE id=NEW.campaign_id AND screening_opt_in=1
+) OR NOT EXISTS(
+    SELECT 1 FROM candidates WHERE id=NEW.candidate_id AND campaign_id=NEW.campaign_id AND state='OPTIMIZED'
+) OR NOT EXISTS(SELECT 1 FROM sensitivity_results WHERE candidate_id=NEW.candidate_id AND passed=1)
+  OR NOT EXISTS(SELECT 1 FROM walk_forward_results WHERE candidate_id=NEW.candidate_id AND passed=1)
+  OR NOT EXISTS(SELECT 1 FROM monte_carlo_results WHERE candidate_id=NEW.candidate_id AND passed=1)
+BEGIN SELECT RAISE(ABORT,'screening decision requires owned pending robustness checkpoint'); END;
+CREATE TRIGGER campaigns_screening_opt_in_immutable BEFORE UPDATE OF screening_opt_in ON campaigns
+BEGIN SELECT RAISE(ABORT,'campaign screening opt-in is immutable'); END;
+
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4263,6 +4319,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (57, _MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS),
     (58, _MIGRATION_058_EXECUTION_FIDELITY_FUNNEL),
     (59, _MIGRATION_059_DIVERGENCE_DECISIONS),
+    (60, _MIGRATION_060_SCREENING_CHECKPOINT),
 )
 
 
@@ -4350,6 +4407,7 @@ def _canonical_schema_sha256_after(conn: sqlite3.Connection, version: int, extra
             "applying migrations"
         )
     scratch = sqlite3.connect(":memory:")
+    _register_sqlite_functions(scratch)
     try:
         conn.backup(scratch)
         try:
@@ -4459,6 +4517,7 @@ def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
     1, `rtb-storage-attestation-pr2`) so the replay-loop logic is
     written exactly once rather than reimplemented per caller."""
     replay_conn = sqlite3.connect(":memory:")
+    _register_sqlite_functions(replay_conn)
     try:
         lineage: list[str] = []
         for version, sql_script in MIGRATIONS:
@@ -4729,6 +4788,7 @@ def apply_migrations(
     makes this call a no-op for the affected migration(s) rather than
     an error; see the loop body's own comment for the exact reasoning.
     """
+    _register_sqlite_functions(conn)
     current = current_version(conn)
     target = latest_version() if target_version is None else target_version
 

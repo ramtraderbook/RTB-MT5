@@ -33,6 +33,8 @@ const dossier = {
     { key: "balance_not_equity", title: "Realized balance is not intratrade equity", explanation: "No intratrade equity." },
     { key: "monte_carlo_summary_only", title: "Monte Carlo paths are not persisted", explanation: "Percentiles are summaries." },
   ],
+  screening: null,
+  funnel_calibration: null,
   professional_summary: null,
   professional_evidence: null,
   optimization_trials: [],
@@ -156,6 +158,36 @@ describe("CandidateDetailPage", () => {
     expect(screen.getByText(/profit over drawdown: -1/)).toBeInTheDocument();
     expect(screen.getByText("monte_carlo_results.result_json.dd_p90")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Run audit" })).toHaveAttribute("href", "/audits/run?candidate_id=5");
+  });
+
+  it("renders pending M1 screening, calibration counts without rates, and records authenticated continuation", async () => {
+    const pending = { ...dossier, screening: { state: "pending" as const, actionable: true, decision: null,
+      recorded_at_utc: null, continuation_cost: "Two Model4 runs; first over the full training window." },
+      funnel_calibration: { scope: "global_by_policy" as const, observations: 3, first_passes: 1,
+        second_passes: 1, failures: 1, first_choice_pass_rate: null, second_choice_pass_rate: null,
+        no_pass_rate: null, status: "CALIBRATING" as const } };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const body = init?.method === "POST" ? { candidate_id: "cand-5", decision: "continue", disposition: "resumable" }
+        : url.endsWith("/reports") ? [] : url.endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : url.startsWith("/api/operator-jobs?") ? { items: [], next_cursor: null } : pending;
+      return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByRole("heading", { name: "Pre-Model4 screening checkpoint" })).toBeInTheDocument();
+    expect(screen.getByText(/OOS has not run and is not concealed here/)).toBeInTheDocument();
+    expect(screen.getByText(/first covers the full training window/)).toBeInTheDocument();
+    expect(screen.getByText("Not enough evidence; raw counts only.")).toBeInTheDocument();
+    expect(screen.queryByText("first choice pass rate")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("Screening operator token"), "operator-token");
+    await user.click(screen.getByRole("button", { name: "Continue screening" }));
+    expect(await screen.findByText(/next authorized drive resumes the frozen Model4 work/)).toBeInTheDocument();
+    const post = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((call) => (call[1] as RequestInit | undefined)?.method === "POST");
+    expect(post?.[0]).toBe("/api/candidates/cand-5/screening/decision");
+    expect(JSON.parse((post?.[1] as RequestInit).body as string)).toEqual({ decision: "continue" });
+    expect((post?.[1] as RequestInit).headers).toEqual({ "Content-Type": "application/json", "Authorization": "Bearer operator-token" });
   });
 
   it("encodes design lineage navigation", async () => {

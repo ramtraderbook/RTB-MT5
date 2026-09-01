@@ -126,6 +126,8 @@ from rtb.campaign.professional_gates import (
 )
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
+    _validate_sensitivity_aggregates,
+    _validate_sensitivity_evidence,
     evaluate_sensitivity_gate,
     persist_sensitivity_aggregate,
     sensitivity_criterion_from_config,
@@ -137,6 +139,9 @@ from rtb.campaign.staged_optimization_gate import (
 )
 from rtb.campaign.states import CampaignState, CandidateState
 from rtb.campaign.walk_forward_gate import (
+    _validate_fold_confinement,
+    _validate_walk_forward_aggregates,
+    _validate_walk_forward_config_binding,
     evaluate_walk_forward_gate,
     walk_forward_criterion_from_config,
 )
@@ -169,9 +174,15 @@ from rtb.orchestrator.models import (
     TrackingConfig,
     TrueWalkForwardInconclusiveError,
 )
-from rtb.robustness.engine import run_monte_carlo_with_visualization
+from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import derive_seed, extract_pnl_series
+from rtb.robustness.models import (
+    MonteCarloResult,
+    MonteCarloVisualizationV1,
+    RepresentativePathV1,
+    VisualizationProvenanceV1,
+)
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.models import (
@@ -196,6 +207,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
     MonteCarloResultRepository,
+    MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
     OptimizationResultRepository,
     SensitivityResultRepository,
@@ -214,6 +226,7 @@ from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRep
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
+from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
@@ -228,6 +241,7 @@ from rtb.tester.tickdata import (
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
+from rtb.walkforward.models import FoldResult, FoldWindow, build_walk_forward_result
 from rtb.walkforward.professional import (
     TrueWalkForwardEvidenceRepository,
     TrueWalkForwardResult,
@@ -368,6 +382,42 @@ def _model_kwargs(
     if policy is not None:
         kwargs["model"] = policy.robustness_model if robustness else policy.exploration_model
     return kwargs
+
+
+def _walk_forward_provenance(
+    *, approved: ApprovedTarget, campaign: Campaign, candidate: Candidate,
+    params: Mapping[str, object], artifacts: CandidateArtifacts, configs: PipelineConfigs,
+    windows: tuple[FoldWindow, ...],
+) -> tuple[str, str]:
+    """Canonical pre-dispatch identity for a walk-forward evaluation."""
+    try:
+        ex5_sha256 = hashlib.sha256(artifacts.ex5_path.read_bytes()).hexdigest()
+    except OSError as exc:
+        raise InputBindingError(
+            f"walk-forward artifact is unreadable: {artifacts.ex5_path}"
+        ) from exc
+    payload = {
+        "approved_terminal": {
+            "id": approved.terminal_id, "mode": approved.mode.value,
+            "path": approved.path, "research_prefix": approved.research_prefix,
+        },
+        "artifact": {
+            "code_sha256": artifacts.code_sha256,
+            "ex5_path": str(artifacts.ex5_path),
+            "ex5_sha256": ex5_sha256,
+        },
+        "campaign": {"id": campaign.id, "campaign_id": campaign.campaign_id},
+        "candidate": {
+            "id": candidate.id, "candidate_id": candidate.candidate_id,
+            "lineage_strategy_id": candidate.lineage_strategy_id,
+        },
+        "inputs": {"params": dict(params), "symbol": artifacts.symbol, "period": artifacts.period},
+        "robustness_backtest_kwargs": _model_kwargs(artifacts, configs, robustness=True),
+        "walk_forward_config": json.loads(canonical_config_json(configs.walk_forward)),
+        "windows": [window.to_dict() for window in windows],
+    }
+    canonical = json.dumps(payload, allow_nan=False, sort_keys=True, separators=(",", ":"))
+    return canonical, hashlib.sha256(canonical.encode()).hexdigest()
 
 
 _LOG = logging.getLogger(__name__)
@@ -1767,6 +1817,16 @@ def _step_backtested(
     )
     trial_receipts = ()
     try:
+        # The only valid screening checkpoint follows Model1 robustness.
+        # Legacy staged optimization starts with Model4, so it cannot reach
+        # that checkpoint before dispatch; screening therefore requires the
+        # execution_fidelity funnel rather than a reordered legacy route.
+        if campaign.screening_opt_in and configs.execution_fidelity is None:
+            raise InputBindingError(
+                "profile-bound screening requires execution_fidelity: legacy staged "
+                "optimization dispatches Model4 before the only valid post-Model1 "
+                "screening checkpoint; configure execution_fidelity to use the funnel"
+            )
         if profile_bound:
             if deps.optimization_fn is None:
                 raise OptimizationEvidenceError(
@@ -2379,10 +2439,11 @@ def _measure_sensitivity(
 def _load_persisted_sensitivity_result(
     conn: sqlite3.Connection,
     *,
+    campaign: Campaign,
     candidate: Candidate,
     configs: PipelineConfigs,
-) -> tuple[SensitivityResult, str, str, str]:
-    """Rebuild the immutable pre-OOS aggregate without dispatching points."""
+) -> tuple[SensitivityResult, str, str, str, bool]:
+    """Read-only validation and consumption of frozen sensitivity evidence."""
     stored = SensitivityResultRepository(conn).get(candidate.id)
     if stored is None:
         raise InputBindingError(
@@ -2424,12 +2485,150 @@ def _load_persisted_sensitivity_result(
         raise InputBindingError(
             f"candidate {candidate.candidate_id!r} has malformed canonical sensitivity evidence"
         ) from exc
+    if candidate.campaign_id != campaign.id:
+        raise InputBindingError("persisted sensitivity evidence has mismatched campaign ownership")
+    try:
+        _validate_sensitivity_evidence(
+            conn, campaign, candidate, result, configs.sensitivity,
+            evaluation_from_utc=stored.evaluation_from_utc,
+            evaluation_to_utc=stored.evaluation_to_utc,
+        )
+        _validate_sensitivity_aggregates(
+            candidate, result, configs.sensitivity.max_neighbor_profit_degradation
+        )
+    except CampaignError as exc:
+        raise InputBindingError("persisted sensitivity evidence does not match its inputs") from exc
+    if (
+        result.robust_point_fraction != stored.robust_point_fraction
+        or result.baseline_net_profit != stored.baseline_net_profit
+    ):
+        raise InputBindingError("persisted sensitivity evidence has aggregate drift")
     return (
         result,
         stored.evaluation_from_utc,
         stored.evaluation_to_utc,
         stored.recorded_at_utc,
+        stored.passed,
     )
+
+
+def _load_persisted_walk_forward_result(
+    conn: sqlite3.Connection, *, approved: ApprovedTarget, campaign: Campaign, candidate: Candidate,
+    params: Mapping[str, object], artifacts: CandidateArtifacts, configs: PipelineConfigs,
+) -> tuple[object, str, bool]:
+    """Read-only validation and consumption of frozen walk-forward evidence."""
+    stored = WalkForwardResultRepository(conn).get(candidate.id)
+    if stored is None:
+        raise InputBindingError("persisted walk-forward evidence is missing")
+    try:
+        result = build_walk_forward_result(
+            tuple(FoldWindow(**item) for item in json.loads(stored.fold_windows_json)),
+            tuple(FoldResult(**item) for item in json.loads(stored.fold_metrics_json)),
+        )
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise InputBindingError("persisted walk-forward evidence is malformed") from exc
+    if candidate.campaign_id != campaign.id:
+        raise InputBindingError("persisted walk-forward evidence has mismatched campaign ownership")
+    windows = generate_fold_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
+    )
+    provenance_json, provenance_sha256 = _walk_forward_provenance(
+        approved=approved, campaign=campaign, candidate=candidate, params=params,
+        artifacts=artifacts, configs=configs, windows=windows,
+    )
+    if (stored.provenance_json, stored.provenance_sha256) != (provenance_json, provenance_sha256):
+        raise InputBindingError(
+            "persisted walk-forward evidence provenance does not match its inputs"
+        )
+    try:
+        _validate_walk_forward_config_binding(conn, campaign, configs.walk_forward)
+        _validate_fold_confinement(campaign, result)
+        _validate_walk_forward_aggregates(candidate, result)
+    except CampaignError as exc:
+        raise InputBindingError(
+            "persisted walk-forward evidence does not match its inputs"
+        ) from exc
+    if (result.profitable_fold_fraction, result.max_fold_profit_share) != (
+        stored.profitable_fold_fraction, stored.max_fold_profit_share
+    ):
+        raise InputBindingError("persisted walk-forward evidence has aggregate drift")
+    return result, stored.recorded_at_utc, stored.passed
+
+
+def _load_persisted_monte_carlo_result(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate, configs: PipelineConfigs
+) -> tuple[MonteCarloResult, MonteCarloVisualizationV1, float, object, object, bool]:
+    """Reconstruct and validate frozen Monte Carlo evidence without resampling."""
+    stored = MonteCarloResultRepository(conn).get(candidate.id)
+    if stored is None:
+        raise InputBindingError("persisted Monte Carlo evidence is missing")
+    config = configs.monte_carlo
+    if config.seed is None:
+        config = dataclasses.replace(
+            config, seed=derive_seed(campaign.campaign_id, candidate.candidate_id),
+        )
+    baseline_id = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
+    artifact = MonteCarloVisualizationArtifactRepository(conn).get(candidate.id)
+    if baseline_id is None or stored.backtest_id != baseline_id or artifact is None:
+        raise InputBindingError("persisted Monte Carlo evidence is incomplete")
+    try:
+        payload = json.loads(stored.result_json)
+        artifact_payload = json.loads(artifact.artifact_json)
+        if not isinstance(payload, dict) or not isinstance(artifact_payload, dict):
+            raise ValueError("Monte Carlo evidence must be an object")
+        payload["methods"] = tuple(payload.get("methods", ()))
+        result = MonteCarloResult(**payload)
+        provenance = artifact_payload["provenance"]
+        percentiles = artifact_payload["percentiles"]
+        paths = artifact_payload["representative_paths"]
+        if not (
+            isinstance(provenance, dict)
+            and isinstance(percentiles, dict)
+            and isinstance(paths, list)
+        ):
+            raise ValueError("Monte Carlo visualization artifact is malformed")
+        visualization = MonteCarloVisualizationV1(
+            schema_version=artifact_payload["schema_version"],
+            step_axis=tuple(artifact_payload["step_axis"]),
+            unit=artifact_payload["unit"],
+            observed=tuple(artifact_payload["observed"]),
+            percentile_curves=tuple(
+                tuple(percentiles[key]) for key in ("p05", "p10", "p25", "p50", "p75", "p90", "p95")
+            ),
+            representative_paths=tuple(
+                RepresentativePathV1(
+                    rank=path["rank"],
+                    simulation_index=path["simulation_index"],
+                    values=tuple(path["values"]),
+                )
+                for path in paths
+            ),
+            provenance=VisualizationProvenanceV1(
+                seed=provenance["seed"],
+                config_json=json.dumps(provenance["config"], sort_keys=True, separators=(",", ":")),
+                input_sha256=provenance["input_sha256"],
+                engine_version=provenance["engine_version"],
+                numpy_version=provenance["numpy_version"],
+            ),
+        )
+        deals = DealRepository(conn).list_for_backtest(baseline_id)
+        series = extract_pnl_series(deals, config)
+        baseline = BacktestRepository(conn).get(baseline_id)
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError, DegradedInputError) as exc:
+        raise InputBindingError("persisted Monte Carlo evidence is malformed") from exc
+    if (
+        baseline.max_drawdown != stored.real_max_drawdown
+        or result.to_json() != stored.result_json
+        or result.seed != config.seed
+        or artifact.schema_version != 1
+        or visualization.to_json() != artifact.artifact_json
+        or hashlib.sha256(artifact.artifact_json.encode()).hexdigest() != artifact.artifact_sha256
+        or visualization.provenance.seed != config.seed
+        or visualization.provenance.config_json != canonical_config_json(config)
+        or visualization.provenance.input_sha256 != pnl_series_sha256(series)
+    ):
+        raise InputBindingError("persisted Monte Carlo evidence does not match its inputs")
+    return result, visualization, stored.real_max_drawdown, series, config, stored.passed
 
 
 def _produce_revalidation_or_reject_inconclusive(
@@ -2565,6 +2764,137 @@ def _step_optimized(
             artifacts=artifacts,
         )
     try:
+        persisted_sensitivity_evidence = SensitivityResultRepository(conn).get(candidate.id)
+        if persisted_sensitivity_evidence is None:
+            sensitivity, sensitivity_from, sensitivity_to = _measure_sensitivity(
+                conn, approved=approved, campaign=campaign, candidate=candidate,
+                binding=binding, params=params, artifacts=artifacts, configs=configs,
+                now_fn=now_fn, deps=deps,
+            )
+            sensitivity_from = sensitivity_from.isoformat()
+            sensitivity_to = sensitivity_to.isoformat()
+        else:
+            sensitivity, sensitivity_from, sensitivity_to, _, sensitivity_passed = (
+                _load_persisted_sensitivity_result(
+                    conn, campaign=campaign, candidate=candidate, configs=configs
+                )
+            )
+        if SensitivityResultRepository(conn).get(candidate.id) is None:
+            persisted_sensitivity = persist_sensitivity_aggregate(
+                conn, campaign=campaign, candidate=candidate, result=sensitivity,
+                config=configs.sensitivity, evaluation_from_utc=sensitivity_from,
+                evaluation_to_utc=sensitivity_to,
+                max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
+                now_utc=now_fn(), criterion=sensitivity_criterion_from_config(configs.sensitivity),
+            )
+            sensitivity_passed = persisted_sensitivity.passed
+        if not sensitivity_passed:
+            # Gate persistence and a FAIL transition are atomic. An OPTIMIZED
+            # resume can only consume a verified persisted PASS; replaying the
+            # gate would leave this candidate indefinitely retryable.
+            if persisted_sensitivity_evidence is not None:
+                raise InputBindingError(
+                    "OPTIMIZED candidate has persisted failing sensitivity evidence; "
+                    "the atomic gate transition is missing"
+                )
+            _emit_robustness_page(
+                deps,
+                sensitivity,
+                config=configs.sensitivity,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage="sensitivity",
+            )
+            record_sensitivity_rejection(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                usage=usage,
+                result=sensitivity,
+                config=configs.sensitivity,
+                evaluation_from_utc=sensitivity_from,
+                evaluation_to_utc=sensitivity_to,
+                now_utc=now_fn(),
+            )
+            return 0
+
+        if WalkForwardResultRepository(conn).get(candidate.id) is None:
+            robust_campaign, robust_candidate, robust_usage, _ = _refresh_oos_usage(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                now_fn=now_fn,
+                dispatch="pre-OOS walk-forward robustness",
+            )
+            walk_forward_candidate = _measure_walk_forward(
+                conn, approved=approved, campaign=robust_campaign, candidate=robust_candidate,
+                params=params, artifacts=artifacts, configs=configs, usage=robust_usage,
+                now_fn=now_fn, deps=deps,
+            )
+        else:
+            _walk_forward, _, walk_forward_passed = _load_persisted_walk_forward_result(
+                conn, approved=approved, campaign=campaign, candidate=candidate, params=params,
+                artifacts=artifacts, configs=configs
+            )
+            robust_campaign, robust_candidate, robust_usage = campaign, candidate, usage
+            if not walk_forward_passed:
+                raise InputBindingError(
+                    "OPTIMIZED candidate has persisted failing walk-forward evidence; "
+                    "the atomic gate transition is missing"
+                )
+            walk_forward_candidate = robust_candidate
+        if walk_forward_candidate.state == CandidateState.CANDIDATE_REJECTED.value:
+            return 0
+        if MonteCarloResultRepository(conn).get(candidate.id) is None:
+            robust_campaign, robust_candidate, robust_usage, _ = _refresh_oos_usage(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                now_fn=now_fn,
+                dispatch="pre-OOS Monte Carlo robustness",
+            )
+            monte_carlo_candidate = _measure_monte_carlo(
+                conn, campaign=robust_campaign, candidate=robust_candidate, artifacts=artifacts,
+                configs=configs, usage=robust_usage, now_fn=now_fn, deps=deps,
+            )
+            if monte_carlo_candidate.state == CandidateState.CANDIDATE_REJECTED.value:
+                return 0
+        else:
+            _result, _visualization, _real_max_drawdown, _series, _config, stored_passed = (
+                _load_persisted_monte_carlo_result(
+                    conn, campaign=campaign, candidate=candidate, configs=configs
+                )
+            )
+            # Gate persistence and a FAIL transition are atomic. An OPTIMIZED
+            # resume can only consume a verified persisted PASS; replaying the
+            # gate would resample evidence that is already frozen.
+            if not stored_passed:
+                raise InputBindingError(
+                    "OPTIMIZED candidate has persisted failing Monte Carlo evidence; "
+                    "the atomic gate transition is missing"
+                )
+        # This opt-in checkpoint follows all persisted M1 robustness evidence
+        # and precedes every route that can dispatch Model4 work.
+        if campaign.screening_opt_in:
+            screening = ScreeningRepository(conn).get(candidate.id)
+            if screening is None:
+                raise OperatorDecisionRequiredError(
+                    reason="operator screening decision required before Model4 revalidation"
+                )
+            if screening.decision == "reject":
+                transition(
+                    conn, campaign=campaign, candidate=candidate,
+                    target_state=CandidateState.CANDIDATE_REJECTED,
+                    usage=usage, now_utc=now_fn(), reason="operator:screening-rejected",
+                )
+                return 0
+            if not profile_bound:
+                raise InputBindingError(
+                    "screening continuation requires a profile-bound Model4 execution; "
+                    "refusing unprofiled OOS dispatch"
+                )
+
         if profile_bound and configs.execution_fidelity is None:
             if configs.true_walk_forward is None:
                 raise FoldExecutionError(
@@ -2638,92 +2968,6 @@ def _step_optimized(
                 raise FoldExecutionError(
                     "profile-bound campaign true walk-forward PASS disagrees with its evidence"
                 )
-
-        sensitivity, sensitivity_from, sensitivity_to = _measure_sensitivity(
-            conn,
-            approved=approved,
-            campaign=campaign,
-            candidate=candidate,
-            binding=binding,
-            params=params,
-            artifacts=artifacts,
-            configs=configs,
-            now_fn=now_fn,
-            deps=deps,
-        )
-        persisted_sensitivity = persist_sensitivity_aggregate(
-            conn,
-            campaign=campaign,
-            candidate=candidate,
-            result=sensitivity,
-            config=configs.sensitivity,
-            evaluation_from_utc=sensitivity_from.isoformat(),
-            evaluation_to_utc=sensitivity_to.isoformat(),
-            max_neighbor_profit_degradation=configs.sensitivity.max_neighbor_profit_degradation,
-            now_utc=now_fn(),
-            criterion=sensitivity_criterion_from_config(configs.sensitivity),
-        )
-        if not persisted_sensitivity.passed:
-            _emit_robustness_page(
-                deps,
-                sensitivity,
-                config=configs.sensitivity,
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                stage="sensitivity",
-            )
-            record_sensitivity_rejection(
-                conn,
-                campaign=campaign,
-                candidate=candidate,
-                usage=usage,
-                result=sensitivity,
-                config=configs.sensitivity,
-                evaluation_from_utc=sensitivity_from.isoformat(),
-                evaluation_to_utc=sensitivity_to.isoformat(),
-                now_utc=now_fn(),
-            )
-            return 0
-
-        robust_campaign, robust_candidate, robust_usage, _ = _refresh_oos_usage(
-            conn,
-            campaign=campaign,
-            candidate=candidate,
-            now_fn=now_fn,
-            dispatch="pre-OOS walk-forward robustness",
-        )
-        if _measure_walk_forward(
-            conn,
-            approved=approved,
-            campaign=robust_campaign,
-            candidate=robust_candidate,
-            params=params,
-            artifacts=artifacts,
-            configs=configs,
-            usage=robust_usage,
-            now_fn=now_fn,
-            deps=deps,
-        ).state == CandidateState.CANDIDATE_REJECTED.value:
-            return 0
-        robust_campaign, robust_candidate, robust_usage, _ = _refresh_oos_usage(
-            conn,
-            campaign=campaign,
-            candidate=candidate,
-            now_fn=now_fn,
-            dispatch="pre-OOS Monte Carlo robustness",
-        )
-        if _measure_monte_carlo(
-            conn,
-            campaign=robust_campaign,
-            candidate=robust_candidate,
-            artifacts=artifacts,
-            configs=configs,
-            usage=robust_usage,
-            now_fn=now_fn,
-            deps=deps,
-        ).state == CandidateState.CANDIDATE_REJECTED.value:
-            return 0
 
         if profile_bound:
             if configs.execution_fidelity is not None:
@@ -2936,6 +3180,10 @@ def _measure_walk_forward(
     windows = generate_fold_windows(
         campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
     )
+    provenance_json, provenance_sha256 = _walk_forward_provenance(
+        approved=approved, campaign=campaign, candidate=candidate, params=params,
+        artifacts=artifacts, configs=configs, windows=windows,
+    )
     cwd = artifacts.jobs_cwd / "wf" if artifacts.jobs_cwd is not None else None
     result = run_walk_forward(
         approved,
@@ -2967,6 +3215,8 @@ def _measure_walk_forward(
         config=configs.walk_forward,
         usage=usage,
         now_utc=now_fn(),
+        provenance_json=provenance_json,
+        provenance_sha256=provenance_sha256,
         criterion=walk_forward_criterion_from_config(configs.walk_forward),
     )
 
@@ -3044,8 +3294,10 @@ def _step_walk_forward_passed(
     deps: TesterDeps,
 ) -> None:
     """Reuse the canonical pre-OOS sensitivity aggregate and transition once."""
-    result, evaluation_from_utc, evaluation_to_utc, evidence_recorded_at_utc = (
-        _load_persisted_sensitivity_result(conn, candidate=candidate, configs=configs)
+    result, evaluation_from_utc, evaluation_to_utc, evidence_recorded_at_utc, _ = (
+        _load_persisted_sensitivity_result(
+            conn, campaign=campaign, candidate=candidate, configs=configs
+        )
     )
     _emit_robustness_page(
         deps,
@@ -3594,6 +3846,18 @@ def run_candidate_pipeline(
             "by this driver -- candidate generation/compilation truthing is "
             "out of scope for rtb.orchestrator"
         )
+
+    if campaign.screening_opt_in:
+        if configs.execution_fidelity is None:
+            raise InputBindingError(
+                "screening_opt_in requires a pinned execution fidelity policy"
+            )
+        try:
+            ExecutionFidelityRepository(conn).require(campaign.id)
+        except ValueError as exc:
+            raise InputBindingError(
+                "screening_opt_in requires a pinned execution fidelity policy"
+            ) from exc
 
     divergence_decisions = DivergenceDecisionRepository(conn)
     pending_divergence = divergence_decisions.pending_for_candidate(candidate.id)

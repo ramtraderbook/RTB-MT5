@@ -68,6 +68,7 @@ describe("professional decision summary", () => {
       candidate: candidateResponse({ state: "APPROVED_FOR_DEMO" }),
       outcome: "APPROVED_FOR_DEMO", outcome_reason: "Authenticated approval.",
       timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+      screening: null, funnel_calibration: null,
       professional_summary: {
         status: "PASS", profile_conformance: "PASS", statistical_sufficiency: "PASS",
         causality: "PASS", true_walk_forward: "PASS", reproducibility: "PASS", blockers: [],
@@ -116,6 +117,7 @@ describe("professional decision summary", () => {
       candidate: candidateResponse({ state: "APPROVED_FOR_DEMO" }),
       outcome: "APPROVED_FOR_DEMO", outcome_reason: "Legacy approval.",
       timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+      screening: null, funnel_calibration: null,
       professional_summary: {
         status: "LEGACY", profile_conformance: "LEGACY", statistical_sufficiency: "LEGACY",
         causality: "LEGACY", true_walk_forward: "LEGACY", reproducibility: "LEGACY",

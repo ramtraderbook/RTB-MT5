@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mockFetch } from "../test/mockFetch";
-import { decideTickDivergence, getOperatorJob, listOperatorJobs } from "./workflow";
+import { decideScreening, decideTickDivergence, getOperatorJob, listOperatorJobs } from "./workflow";
 
 describe("operator workflow API", () => {
   it("posts a divergence decision and accepts only the exact response", async () => {
@@ -17,6 +17,16 @@ describe("operator workflow API", () => {
         "Content-Type": "application/json", "Authorization": "Bearer operator-token",
       }, body: JSON.stringify({ decision: "continue", justification: "Reviewed bars" }) },
     );
+  });
+
+  it("posts a screening decision using only the bearer principal", async () => {
+    mockFetch(200, { candidate_id: "cand-5", decision: "continue", disposition: "resumable" });
+    await expect(decideScreening("cand-5", { decision: "continue" }, "operator-token"))
+      .resolves.toEqual({ kind: "ok", data: { candidate_id: "cand-5", decision: "continue", disposition: "resumable" } });
+    expect(globalThis.fetch).toHaveBeenCalledWith("/api/candidates/cand-5/screening/decision", {
+      method: "POST", headers: { "Content-Type": "application/json", "Authorization": "Bearer operator-token" },
+      body: JSON.stringify({ decision: "continue" }),
+    });
   });
 
   it("fails closed when a successful decision response is malformed", async () => {

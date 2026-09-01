@@ -215,7 +215,7 @@ def _approved_target():
 
 def _artifacts() -> CandidateArtifacts:
     return CandidateArtifacts(
-        ex5_path=Path("fake.ex5"), symbol="EURUSD", period="M15", code_sha256="b" * 64
+        ex5_path=Path(__file__), symbol="EURUSD", period="M15", code_sha256="b" * 64
     )
 
 

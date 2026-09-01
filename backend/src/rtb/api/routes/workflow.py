@@ -13,7 +13,12 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from rtb.api.deps import get_conn, get_registry, get_settings
-from rtb.api.models import DivergenceDecisionRequest, DivergenceDecisionResponse
+from rtb.api.models import (
+    DivergenceDecisionRequest,
+    DivergenceDecisionResponse,
+    ScreeningDecisionRequest,
+    ScreeningDecisionResponse,
+)
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.pipeline_config import load_profile, profile_matches
@@ -29,6 +34,7 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.divergence_decisions import DivergenceDecisionRepository
+from rtb.storage.screening import ScreeningRepository
 
 router = APIRouter()
 
@@ -88,6 +94,36 @@ def decide_tick_divergence(
     return DivergenceDecisionResponse(
         incident_id=incident.id,
         decision=decision.decision,
+        disposition="resumable" if decision.decision == "continue" else "rejected",
+    )
+
+
+@router.post(
+    "/candidates/{candidate_id}/screening/decision",
+    response_model=ScreeningDecisionResponse,
+)
+def decide_screening(
+    candidate_id: str,
+    request: ScreeningDecisionRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+    actor: str = Depends(_operator_principal),
+) -> ScreeningDecisionResponse:
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="candidate not found") from error
+    if not campaign.screening_opt_in:
+        raise HTTPException(status_code=409, detail="campaign did not opt into screening")
+    try:
+        decision = ScreeningRepository(conn).record(
+            candidate_id=candidate.id, campaign_id=campaign.id, decision=request.decision,
+            actor=actor, recorded_at_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        )
+    except (ValueError, sqlite3.IntegrityError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return ScreeningDecisionResponse(
+        candidate_id=candidate_id, decision=decision.decision,
         disposition="resumable" if decision.decision == "continue" else "rejected",
     )
 

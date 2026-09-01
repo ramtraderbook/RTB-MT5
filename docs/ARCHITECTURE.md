@@ -208,6 +208,10 @@ arguments and launch existing composition roots; `rtb.api` still cannot import
 `rtb.tester`, does not run pipeline logic inside a request, and never installs a
 bundle or operates a terminal.
 
+#### Pre-Model4 screening checkpoint
+
+Campaign creation may explicitly opt into a pre-Model4 checkpoint; it is off by default. The persisted order is full in-sample M1, selected optimization point, M1 sensitivity/classic walk-forward/Monte Carlo, then the authenticated operator `continue` or `reject`. This replay is idempotent: a subsequent authorized drive reuses persisted robustness evidence rather than rerunning it. `continue` only permits the frozen Model4 shortlist; `reject` dispatches no Model4 run and creates no calibration row. M1 supports selection or discard and never approval. Calibration is global by `policy_sha256`; it compares M1 with Model4 subject to current-swap drift and exposes rates only when the backend has sufficient evidence.
+
 #### Professional evidence composition
 
 The standard `rtb.orchestrator.driver.run_candidate_pipeline()` composition
@@ -634,3 +638,10 @@ walk-forward evidence, and approval-summary lineage. Missing, substituted, or
 malformed evidence is projected as `INCONCLUSIVE`; neither FastAPI nor React
 repairs evidence or launches a decisive terminal run while reading a dossier.
 See `docs/PROFESSIONAL_PROOF.md` for the producer/persistence/verifier matrix.
+
+### Screening fidelity declaration
+
+Creating a campaign with `screening_opt_in=true` requires the canonical
+`execution_fidelity` `funnel-v1` object. The policy is pinned in the same
+transaction as the campaign; legacy opt-out campaigns remain compatible and
+carry no fidelity policy.

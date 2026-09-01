@@ -435,8 +435,10 @@ def test_causal_authority_is_immutable_exact_and_timezone_safe() -> None:
               '"max_optimization_passes":2,"max_parameter_count":2,'
               '"max_strategy_complexity_score":2}')
     conn.execute(
-        "INSERT INTO campaigns VALUES (1,'campaign','{}',?,'a','b','c','d','e','f',"
-        "'ACTIVE','now')", (limits,)
+        "INSERT INTO campaigns (id, campaign_id, spec_json, limits_json, train_start_utc, "
+        "train_end_utc, validation_start_utc, validation_end_utc, oos_start_utc, oos_end_utc, "
+        "state, created_at_utc) VALUES (1,'campaign','{}',?,'a','b','c','d','e','f','ACTIVE',"
+        "'now')", (limits,)
     )
     conn.execute(
         "INSERT INTO candidates VALUES (2,1,'candidate','IDEA','{}',NULL,1,0,0,1.0,'now')"

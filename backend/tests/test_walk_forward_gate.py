@@ -17,6 +17,7 @@ untouched.
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import math
 import sqlite3
 from dataclasses import replace
@@ -37,9 +38,11 @@ from rtb.campaign.robustness_config_store import canonical_config_json, canonica
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import (
     default_walk_forward_criterion,
-    evaluate_walk_forward_gate,
     walk_forward_criterion,
     walk_forward_criterion_from_config,
+)
+from rtb.campaign.walk_forward_gate import (
+    evaluate_walk_forward_gate as _evaluate_walk_forward_gate,
 )
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.robustness.config import MonteCarloConfig
@@ -82,6 +85,16 @@ _SAFE_USAGE = CampaignUsage(
 
 _TRAIN_START = "2020-01-01T00:00:00Z"
 _OOS_START = "2020-06-30T00:00:00Z"
+
+_PROVENANCE_JSON = '{"test":"walk-forward"}'
+_PROVENANCE_SHA256 = hashlib.sha256(_PROVENANCE_JSON.encode()).hexdigest()
+
+
+def evaluate_walk_forward_gate(*args: object, **kwargs: object) -> object:
+    kwargs.setdefault("provenance_json", _PROVENANCE_JSON)
+    kwargs.setdefault("provenance_sha256", _PROVENANCE_SHA256)
+    return _evaluate_walk_forward_gate(*args, **kwargs)
+
 
 _DEFAULT_WF_CONFIG = WalkForwardConfig(n_folds=5, min_fold_days=1)
 """The `config=` value every `evaluate_walk_forward_gate()` call in this

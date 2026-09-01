@@ -19,6 +19,13 @@ Full system design: `docs/ARCHITECTURE.md`. Phase-by-phase plan and
 current status: `docs/ROADMAP.md`. Operator setup and execution:
 `docs/GUIA_DE_USO.md`.
 
+## Screening fidelity at campaign creation
+
+A campaign with `screening_opt_in=true` must declare the canonical
+`execution_fidelity` `funnel-v1` policy when it is created; the policy is
+pinned atomically with the campaign. Existing and newly created opt-out
+campaigns remain legacy-compatible and omit that policy.
+
 ## The safety invariant (read this before touching `backend/src/rtb/`)
 
 **No trade/order-mutation tool is ever constructed for a `research` or
@@ -60,6 +67,14 @@ Note the difference from the section above: those entries are decision
 records, **not** invariants, and no test pins them — on purpose. The
 safety invariant is the opposite kind of statement. Do not "harden" a
 non-goal with a guard test, and do not treat one as permanent.
+
+## Pre-Model4 screening checkpoint
+
+A campaign may opt into screening at creation only; the default is `false` and existing campaigns retain their behavior. For an opted-in candidate, checkpoint ordering is: full in-sample M1 → selected optimization point → M1 sensitivity, classic walk-forward, and Monte Carlo → persisted operator `continue`/`reject` → Model4 shortlist revalidation → Model4 OOS. Robustness replay is idempotent and persisted: a later authorized drive reuses the committed M1 evidence rather than rerunning it.
+
+For profile-bound operation, screening opt-in requires the `execution_fidelity` funnel. Legacy profile-bound configurations without it are intentionally unsupported for screening: their first staged optimization is Model4, before the only valid post-Model1 checkpoint. Configure `execution_fidelity` to use the funnel; existing legacy campaigns remain opted out by default and retain their unchanged route.
+
+`continue` and `reject` are authenticated bearer-principal records only; they do not dispatch work. The next authorized drive resumes after `continue`; `reject` dispatches no Model4 work and creates no calibration row. Model4 compares with M1 under potentially current-swap-drifted conditions, so M1 evidence supports selection/discard only and never approval. Calibration is global for campaigns sharing `policy_sha256`; expose rates only when the backend projects them, and show CALIBRATING as raw counts with insufficient evidence.
 
 ## Stack
 

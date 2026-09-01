@@ -392,10 +392,15 @@ class TestARefusalIsNotAnAbsence:
         _seed_out_of_sample(conn)
         conn.execute(
             "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
-            "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, "
-            "passed, recorded_at_utc) VALUES (?, '[]', ?, 1.0, 0.4, 1, "
-            "'2026-08-04T00:00:00Z')",
-            (_candidate_row_id(conn), json.dumps([{"index": 1, "unexpected": True}])),
+            "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
+            "provenance_json, provenance_sha256, recorded_at_utc) "
+            "VALUES (?, '[]', ?, 1.0, 0.4, 1, ?, ?, '2026-08-04T00:00:00Z')",
+            (
+                _candidate_row_id(conn),
+                json.dumps([{"index": 1, "unexpected": True}]),
+                '{"test":"walk-forward"}',
+                "a1d9bcf08edf4a76518f228b987fe8ad0893a064e70ae372acecb8d053779575",
+            ),
         )
         conn.commit()
         conn.close()

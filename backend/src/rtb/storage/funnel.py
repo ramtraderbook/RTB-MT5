@@ -7,10 +7,13 @@ import json
 import math
 import sqlite3
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
 from rtb.storage.db import transaction
-from rtb.tester.receipt import TesterExecutionReceipt
+
+if TYPE_CHECKING:
+    from rtb.tester.receipt import TesterExecutionReceipt
 
 
 @dataclass(frozen=True, slots=True)
@@ -34,6 +37,8 @@ class CalibrationSummary:
     second_passes: int
     failures: int
     first_choice_pass_rate: float | None
+    second_choice_pass_rate: float | None
+    no_pass_rate: float | None
     status: str
 
 
@@ -48,6 +53,21 @@ class ExecutionFidelityRepository:
         policy: ExecutionFidelityPolicy,
         recorded_at_utc: str,
     ) -> str:
+        with transaction(self._conn):
+            return self._pin_once(
+                campaign_id=campaign_id,
+                policy=policy,
+                recorded_at_utc=recorded_at_utc,
+            )
+
+    def _pin_once(
+        self,
+        *,
+        campaign_id: int,
+        policy: ExecutionFidelityPolicy,
+        recorded_at_utc: str,
+    ) -> str:
+        """Pin or verify within a caller-owned transaction."""
         policy_json = policy.canonical_json()
         policy_sha256 = policy.canonical_sha256()
         row = self._conn.execute(
@@ -59,12 +79,11 @@ class ExecutionFidelityRepository:
             if tuple(row) != (policy_json, policy_sha256):
                 raise ValueError("campaign execution fidelity policy is immutable")
             return policy_sha256
-        with transaction(self._conn):
-            self._conn.execute(
-                "INSERT INTO campaign_execution_fidelity_policies "
-                "(campaign_id,policy_json,policy_sha256,recorded_at_utc) VALUES (?,?,?,?)",
-                (campaign_id, policy_json, policy_sha256, recorded_at_utc),
-            )
+        self._conn.execute(
+            "INSERT INTO campaign_execution_fidelity_policies "
+            "(campaign_id,policy_json,policy_sha256,recorded_at_utc) VALUES (?,?,?,?)",
+            (campaign_id, policy_json, policy_sha256, recorded_at_utc),
+        )
         return policy_sha256
 
     def require(self, campaign_id: int) -> ExecutionFidelityPolicy:
@@ -267,14 +286,30 @@ class FunnelCalibrationRepository:
         second = counts.get("SECOND_PASS", 0)
         failures = counts.get("NONE_PASS", 0)
         observations = first + second + failures
-        rate = None if observations == 0 else first / observations
+        # A rate based on fewer than the policy's minimum observations is
+        # intentionally not exposed: counts are useful while calibrating,
+        # but an apparent success rate would imply unsupported precision.
+        rate = (
+            None
+            if observations < policy.calibration_minimum_observations
+            else first / observations
+        )
         if observations < policy.calibration_minimum_observations:
             status = "CALIBRATING"
         elif rate is not None and rate < policy.calibration_minimum_first_choice_pass_rate:
             status = "REVIEW_REQUIRED"
         else:
             status = "ACCEPTABLE"
-        return CalibrationSummary(observations, first, second, failures, rate, status)
+        return CalibrationSummary(
+            observations,
+            first,
+            second,
+            failures,
+            rate,
+            None if rate is None else second / observations,
+            None if rate is None else failures / observations,
+            status,
+        )
 
 
 __all__ = [

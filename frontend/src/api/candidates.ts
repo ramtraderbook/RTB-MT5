@@ -214,6 +214,8 @@ function legacyDossier(candidate: CandidateDetailResponse): CandidateDossierResp
     },
     professional_evidence: null,
     optimization_trials: [],
+    screening: null,
+    funnel_calibration: null,
     limitations: [
       {
         key: "balance_not_equity",

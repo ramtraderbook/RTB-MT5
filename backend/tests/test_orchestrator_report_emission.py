@@ -235,7 +235,7 @@ _DESIGN_ID = "20260804-design-report-emission-001"
 
 def _artifacts(**overrides: object) -> CandidateArtifacts:
     kwargs: dict[str, object] = {
-        "ex5_path": Path("fake.ex5"),
+        "ex5_path": Path(__file__),
         "symbol": "EURUSD",
         "period": "M15",
         "code_sha256": _CODE_SHA256,

@@ -331,7 +331,42 @@ class TestWalkForwardResultRepository:
         assert fetched.max_fold_profit_share == 0.3
         assert json.loads(fetched.fold_windows_json) == json.loads(fold_windows_json)
         assert json.loads(fetched.fold_metrics_json) == json.loads(fold_metrics_json)
+        assert json.loads(fetched.provenance_json) == {"legacy": True, "stage": "walk_forward"}
+        assert fetched.provenance_sha256 == hashlib.sha256(
+            fetched.provenance_json.encode()
+        ).hexdigest()
         assert fetched.recorded_at_utc == "2020-06-01T00:00:00Z"
+
+    @pytest.mark.parametrize(
+        ("provenance_json", "provenance_sha256"),
+        [
+            ("not-json", hashlib.sha256(b"not-json").hexdigest()),
+            ('{"stage":"walk_forward"}', "0" * 64),
+        ],
+    )
+    def test_insert_refuses_malformed_or_mismatched_explicit_provenance(
+        self,
+        conn: sqlite3.Connection,
+        provenance_json: str,
+        provenance_sha256: str,
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_005_invalid_provenance")
+        candidate = _stage_candidate_to_out_of_sample_passed(
+            conn, campaign.id, candidate_id="cand_005_invalid_provenance"
+        )
+
+        with pytest.raises(ValueError, match="walk-forward provenance"):
+            WalkForwardResultRepository(conn).insert(
+                candidate_id=candidate.id,
+                fold_windows_json=_make_fold_windows_json(),
+                fold_metrics_json=_make_fold_metrics_json(),
+                profitable_fold_fraction=1.0,
+                max_fold_profit_share=0.2,
+                passed=True,
+                recorded_at_utc="2020-06-01T00:00:00Z",
+                provenance_json=provenance_json,
+                provenance_sha256=provenance_sha256,
+            )
 
     def test_get_returns_none_when_no_result_recorded(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_005_none")

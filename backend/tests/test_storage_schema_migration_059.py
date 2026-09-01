@@ -9,7 +9,7 @@ def test_divergence_decision_schema_is_additive_and_write_once() -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
 
-    assert latest_version() == 59
+    assert latest_version() >= 59
     assert conn.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name='divergence_incidents'"
     ).fetchone() == ("divergence_incidents",)

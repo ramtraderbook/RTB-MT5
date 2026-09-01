@@ -88,6 +88,9 @@ _GENEROUS_LIMITS = {
     "max_strategy_complexity_score": 1000.0,
 }
 
+_WALK_FORWARD_PROVENANCE_JSON = '{"test":"walk-forward"}'
+_WALK_FORWARD_PROVENANCE_SHA256 = "a1d9bcf08edf4a76518f228b987fe8ad0893a064e70ae372acecb8d053779575"
+
 _SAFE_USAGE = CampaignUsage(
     candidate_count=1,
     generation=1,
@@ -552,6 +555,8 @@ def drive_candidate_to_approved(root: Path, monkeypatch: pytest.MonkeyPatch) -> 
         config=WalkForwardConfig(n_folds=5, min_fold_days=1),
         usage=_SAFE_USAGE,
         now_utc="2020-02-07T00:00:01Z",
+        provenance_json=_WALK_FORWARD_PROVENANCE_JSON,
+        provenance_sha256=_WALK_FORWARD_PROVENANCE_SHA256,
     )
     # Change `phase-9b-candidate-optimization`: bind to the candidate's
     # CURRENT params_json -- `evaluate_optimization_gate()` updates it to

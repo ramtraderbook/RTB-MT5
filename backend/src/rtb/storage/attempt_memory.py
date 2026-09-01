@@ -271,6 +271,7 @@ _KNOWN_STAGE_TOKENS = frozenset(
         "oos",
         "optimization",
         "sensitivity",
+        "screening",
         "smoke",
         "walkforward",
         "walk_forward",
@@ -861,6 +862,8 @@ def _classify_stage(reason: str | None) -> str | None:
     if reason is None:
         return None
     token = reason.split(":", 1)[0].strip().lower()
+    if token == "operator" and reason.split(":", 2)[1:2] == ["screening-rejected"]:
+        return "screening"
     return token if token in _KNOWN_STAGE_TOKENS else None
 
 

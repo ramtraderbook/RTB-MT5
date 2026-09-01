@@ -54,6 +54,7 @@ from pydantic import (
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
 from rtb.broker_clock import BrokerClock
+from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
 from rtb.identifiers import validate_identifier
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import OptimizationError
@@ -435,6 +436,7 @@ class CampaignResponse(BaseModel):
     state: str
     created_at_utc: str
     real_tick_admission_policy: str | None = None
+    screening_opt_in: bool = False
 
     @classmethod
     def from_campaign(
@@ -459,6 +461,7 @@ class CampaignResponse(BaseModel):
             state=campaign.state,
             created_at_utc=campaign.created_at_utc,
             real_tick_admission_policy=real_tick_admission_policy,
+            screening_opt_in=campaign.screening_opt_in,
         )
 
 
@@ -660,6 +663,17 @@ class DivergenceDecisionRequest(BaseModel):
         return value
 
 
+class ScreeningDecisionRequest(BaseModel):
+    model_config = _FORBID_EXTRA
+    decision: Literal["continue", "reject"]
+
+
+class ScreeningDecisionResponse(BaseModel):
+    candidate_id: str
+    decision: Literal["continue", "reject"]
+    disposition: Literal["resumable", "rejected"]
+
+
 class DivergenceDecisionResponse(BaseModel):
     incident_id: int
     decision: Literal["continue", "reject"]
@@ -774,9 +788,37 @@ class DesignLineageProjection(BaseModel):
 
 
 class AnalyticalLimitation(BaseModel):
-    key: Literal["balance_not_equity", "monte_carlo_summary_only"]
+    key: Literal[
+        "balance_not_equity",
+        "monte_carlo_summary_only",
+        "funnel_global_scope",
+        "selection_bias",
+        "swap_drift",
+        "discard_has_no_calibration",
+        "m1_never_approves",
+    ]
     title: str
     explanation: str
+
+
+class ScreeningProjection(BaseModel):
+    state: Literal["not_enabled", "pending", "continue", "reject", "unavailable"]
+    actionable: bool
+    decision: Literal["continue", "reject"] | None = None
+    recorded_at_utc: str | None = None
+    continuation_cost: str
+
+
+class FunnelCalibrationProjection(BaseModel):
+    scope: Literal["global_by_policy"] = "global_by_policy"
+    observations: int
+    first_passes: int
+    second_passes: int
+    failures: int
+    first_choice_pass_rate: float | None = None
+    second_choice_pass_rate: float | None = None
+    no_pass_rate: float | None = None
+    status: Literal["CALIBRATING", "REVIEW_REQUIRED", "ACCEPTABLE"]
 
 
 class CandidateDossierResponse(BaseModel):
@@ -788,6 +830,8 @@ class CandidateDossierResponse(BaseModel):
     design: DesignLineageProjection | None = None
     report_slugs: list[str]
     limitations: list[AnalyticalLimitation]
+    screening: ScreeningProjection | None = None
+    funnel_calibration: FunnelCalibrationProjection | None = None
     professional_summary: ProfessionalDecisionSummary | None = None
     professional_evidence: ProfessionalEvidenceProjection | None = None
     optimization_trials: list[OptimizationTrialProjection] = []
@@ -1442,6 +1486,25 @@ class CampaignCreateRequest(BaseModel):
     real_tick_admission_policy: Literal["legacy-unspecified", "real-ticks-only"] = (
         "legacy-unspecified"
     )
+    screening_opt_in: bool = False
+    execution_fidelity: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def _require_canonical_screening_fidelity(self) -> CampaignCreateRequest:
+        if self.screening_opt_in:
+            if self.execution_fidelity is None:
+                raise ValueError("screening_opt_in requires execution_fidelity")
+            parse_execution_fidelity(self.execution_fidelity)
+        elif self.execution_fidelity is not None:
+            raise ValueError("execution_fidelity is only valid when screening_opt_in is true")
+        return self
+
+    def to_execution_fidelity_policy(self) -> ExecutionFidelityPolicy | None:
+        return (
+            parse_execution_fidelity(self.execution_fidelity)
+            if self.execution_fidelity is not None
+            else None
+        )
 
     @field_validator("campaign_id")
     @classmethod

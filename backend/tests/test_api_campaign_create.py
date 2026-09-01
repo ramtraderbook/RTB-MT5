@@ -40,6 +40,7 @@ from rtb.campaign.robustness_config_store import (
     canonical_monte_carlo_json,
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.robustness.config import MonteCarloConfig
@@ -870,6 +871,42 @@ class TestCreateCampaignSuccess:
             conn.close()
 
 
+class TestScreeningExecutionFidelityAtCreation:
+    def test_opt_in_requires_and_pins_the_closed_funnel_policy(
+        self, client: TestClient, db_path: Path
+    ) -> None:
+        omitted = _body(screening_opt_in=True)
+        assert client.post("/campaigns", json=omitted).status_code == 422
+        with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+        invalid = _body(
+            campaign_id="20260804-invalid-fidelity",
+            screening_opt_in=True,
+            execution_fidelity={"name": "other"},
+        )
+        assert client.post("/campaigns", json=invalid).status_code == 422
+        with db.connect(db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+        policy = ExecutionFidelityPolicy()
+        canonical = json.loads(policy.canonical_json())
+        created = _body(
+            campaign_id="20260804-funnel-fidelity",
+            screening_opt_in=True,
+            execution_fidelity=canonical,
+        )
+        assert client.post("/campaigns", json=created).status_code == 201
+        with db.connect(db_path) as conn:
+            row = conn.execute(
+                "SELECT policy_json, policy_sha256 FROM campaign_execution_fidelity_policies"
+            ).fetchone()
+        assert row == (policy.canonical_json(), policy.canonical_sha256())
+
+    def test_opt_out_omits_execution_fidelity(self, client: TestClient) -> None:
+        assert client.post("/campaigns", json=_body(screening_opt_in=False)).status_code == 201
+
+
 class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
     """Pins the interop property the whole feature depends on: the
     canonical strings this endpoint persists must be BYTE-identical to
@@ -1356,3 +1393,18 @@ class TestCreationAndActivationAreSeparate:
         body["spec"] = {**body["spec"], "symbol": "EURUSD"}
 
         assert client.post("/campaigns", json=body).status_code == 201
+
+    def test_screening_opt_in_is_explicit_and_default_remains_opt_out(
+        self, client: TestClient
+    ) -> None:
+        opted_in_body = _body(campaign_id="20260804-screening-in")
+        opted_in_body["screening_opt_in"] = True
+        opted_in_body["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+        opted_in = client.post("/campaigns", json=opted_in_body)
+        opted_out = client.post(
+            "/campaigns", json=_body(campaign_id="20260804-screening-out")
+        )
+
+        assert opted_in.status_code == opted_out.status_code == 201
+        assert opted_in.json()["screening_opt_in"] is True
+        assert opted_out.json()["screening_opt_in"] is False

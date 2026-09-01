@@ -21,6 +21,7 @@ function createRequest(
     oos_end_utc: "2026-04-01T00:00:00Z",
     robustness_config: { walk_forward: {}, sensitivity: {}, monte_carlo: {}, optimization: {} },
     execution_profile_id: 7,
+    screening_opt_in: false,
     ...overrides,
   };
 }
@@ -128,6 +129,19 @@ describe("campaigns API", () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(request),
     });
+  });
+
+  it("preserves screening execution fidelity when opted in and omits it when opted out", async () => {
+    mockFetch(201, campaignResponse());
+    const fidelity = { name: "funnel-v1", schema_version: 1 };
+    await createCampaign(createRequest({ screening_opt_in: true, execution_fidelity: fidelity }));
+    expect(JSON.parse(String((vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit).body)))
+      .toMatchObject({ screening_opt_in: true, execution_fidelity: fidelity });
+
+    mockFetch(201, campaignResponse());
+    await createCampaign(createRequest({ screening_opt_in: false }));
+    expect(JSON.parse(String((vi.mocked(globalThis.fetch).mock.calls[0][1] as RequestInit).body)))
+      .not.toHaveProperty("execution_fidelity");
   });
 
   it("preserves backend-authored numeric literals in the immutable robustness pin", async () => {

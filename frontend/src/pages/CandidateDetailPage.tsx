@@ -7,7 +7,7 @@ import type { CandidateDetailResponse, CandidateDossierResponse, DivergenceIncid
 import { ErrorMessage } from "../components/ErrorMessage";
 import { EvaluationDossier, MetricTable } from "../components/EvaluationDossier";
 import { Loading } from "../components/Loading";
-import { decideTickDivergence, driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
+import { decideScreening, decideTickDivergence, driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
 
 const PRE_OOS_STATES = new Set([
   "IDEA", "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
@@ -53,6 +53,9 @@ export function CandidateDetailPage() {
   // Deliberately in component memory only: never localStorage/sessionStorage.
   const [operatorToken, setOperatorToken] = useState("");
   const [decisionBusy, setDecisionBusy] = useState<string | null>(null);
+  const [screeningBusy, setScreeningBusy] = useState(false);
+  const [screeningError, setScreeningError] = useState<RouteValue<Exclude<ApiResult<unknown>, { kind: "ok" }>> | null>(null);
+  const [screeningSuccess, setScreeningSuccess] = useState<RouteValue<"resumable" | "rejected"> | null>(null);
   const [decisionError, setDecisionError] = useState<RouteValue<Exclude<ApiResult<unknown>, { kind: "ok" }>> | null>(null);
   const [decisionSuccess, setDecisionSuccess] = useState<RouteValue<"resumable" | "rejected"> | null>(null);
   const [actionErrorState, setActionErrorState] =
@@ -78,6 +81,8 @@ export function CandidateDetailPage() {
   const refreshedCandidate = refreshedCandidateState?.candidateId === routeCandidateId && refreshedCandidateState.value.candidate_id === routeCandidateId ? refreshedCandidateState.value : null;
   const decisionFailure = decisionError?.candidateId === routeCandidateId ? decisionError.value : null;
   const decisionOutcome = decisionSuccess?.candidateId === routeCandidateId ? decisionSuccess.value : null;
+  const screeningFailure = screeningError?.candidateId === routeCandidateId ? screeningError.value : null;
+  const screeningOutcome = screeningSuccess?.candidateId === routeCandidateId ? screeningSuccess.value : null;
   useEffect(() => {
     setReadinessState(null);
     setJobState(null);
@@ -85,6 +90,9 @@ export function CandidateDetailPage() {
     setRefreshedCandidateState(null);
     setDecisionDrafts({});
     setDecisionBusy(null);
+    setScreeningBusy(false);
+    setScreeningError(null);
+    setScreeningSuccess(null);
     setDecisionError(null);
     setDecisionSuccess(null);
     setActionErrorState(null);
@@ -200,6 +208,36 @@ export function CandidateDetailPage() {
     <div>
       <EvaluationDossier dossier={dossier} />
       <section><h3>Candidate parameters</h3><MetricTable metrics={parameters} /></section>
+      {dossier.screening?.state === "pending" && <section aria-labelledby="screening-heading">
+        <h3 id="screening-heading">Pre-Model4 screening checkpoint</h3>
+        <p>M1 in-sample metrics, selected optimization point, and sensitivity, walk-forward, and Monte Carlo verdicts are shown in the evaluation timeline above with their recorded UTC timestamps. OOS has not run and is not concealed here.</p>
+        <p><strong>Continuation cost:</strong> {dossier.screening.continuation_cost} Continuing permits two Model4 runs; the first covers the full training window.</p>
+        <fieldset disabled={screeningBusy}><legend>Record screening decision</legend>
+          <p>The server records the bearer principal. The token stays in this page's memory only.</p>
+          <label>Operator token<input type="password" autoComplete="off" aria-label="Screening operator token" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
+          {(["continue", "reject"] as const).map((decision) => <button key={decision} disabled={!operatorToken.trim() || screeningBusy} aria-busy={screeningBusy} onClick={async () => {
+            if (screeningBusy || !operatorToken.trim()) return;
+            setScreeningBusy(true); setScreeningError(null); setScreeningSuccess(null);
+            const result = await decideScreening(routeCandidateId, { decision }, operatorToken);
+            if (result.kind === "ok") {
+              setScreeningSuccess({ candidateId: routeCandidateId, value: result.data.disposition });
+              const refreshed = await getCandidateDossier(routeCandidateId);
+              if (refreshed.kind === "ok" && refreshed.data.candidate.candidate_id === routeCandidateId) setRefreshedDossierState({ candidateId: routeCandidateId, value: refreshed.data });
+              else if (refreshed.kind !== "ok") setScreeningError({ candidateId: routeCandidateId, value: refreshed });
+            } else setScreeningError({ candidateId: routeCandidateId, value: result });
+            setScreeningBusy(false);
+          }}>{screeningBusy ? "Recording decision..." : decision === "continue" ? "Continue screening" : "Reject screening"}</button>)}
+        </fieldset>
+        {screeningOutcome === "resumable" && <p>Screening decision recorded. The next authorized drive resumes the frozen Model4 work.</p>}
+        {screeningOutcome === "rejected" && <p>Screening decision recorded: candidate is rejected; no calibration row is created.</p>}
+        {screeningFailure && <ErrorMessage result={screeningFailure} />}
+      </section>}
+      {dossier.funnel_calibration && <section aria-labelledby="calibration-heading">
+        <h3 id="calibration-heading">Policy-scoped calibration</h3>
+        <p>GLOBAL across campaigns sharing this policy_sha256. Operator screening creates selection bias; compare M1 with Model4 while allowing for current-swap drift. Discarded candidates create no calibration row, and M1 never approves.</p>
+        <dl><dt>Status</dt><dd>{dossier.funnel_calibration.status}</dd><dt>Observations</dt><dd>{dossier.funnel_calibration.observations}</dd><dt>First passes</dt><dd>{dossier.funnel_calibration.first_passes}</dd><dt>Second passes</dt><dd>{dossier.funnel_calibration.second_passes}</dd><dt>Failures</dt><dd>{dossier.funnel_calibration.failures}</dd></dl>
+        {dossier.funnel_calibration.status === "CALIBRATING" ? <p>Not enough evidence; raw counts only.</p> : <dl>{(["first_choice_pass_rate", "second_choice_pass_rate", "no_pass_rate"] as const).map((rate) => dossier.funnel_calibration![rate] !== null && <div key={rate}><dt>{rate.replaceAll("_", " ")}</dt><dd>{dossier.funnel_calibration![rate]}</dd></div>)}</dl>}
+      </section>}
       {divergenceDetail && divergenceDetail.tick_divergences.length > 0 && <section aria-labelledby="tick-divergences-heading">
         <h3 id="tick-divergences-heading">Tick divergence history</h3>
         <p>Potentially exposed operations are conservative upper bounds, not proof that a trade was changed.</p>

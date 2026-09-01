@@ -33,6 +33,7 @@ from rtb.campaign.errors import (
     CampaignClosedError,
     CampaignLimitExceededError,
     OOSWriteOnceViolationError,
+    RobustnessConfigMismatchError,
     TickDatasetMismatchError,
 )
 from rtb.campaign.limits import CampaignUsage
@@ -49,6 +50,7 @@ from rtb.campaign.sensitivity_gate import (
 from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
+from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
@@ -58,6 +60,7 @@ from rtb.orchestrator.driver import (
     _in_sample_upper_bound,
     _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
+    _walk_forward_provenance,
     required_evaluation_windows,
     run_candidate_pipeline,
     verify_robustness_config_usable,
@@ -82,7 +85,7 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.reporting.sink import ReportWriter
 from rtb.robustness.config import MonteCarloConfig
-from rtb.robustness.engine import run_monte_carlo
+from rtb.robustness.engine import run_monte_carlo, run_monte_carlo_with_visualization
 from rtb.robustness.input import extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.grid import generate_perturbation_grid
@@ -102,6 +105,7 @@ from rtb.storage.campaigns import (
     CandidateBacktestRepository,
     CandidateRepository,
     MonteCarloResultRepository,
+    MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
     OptimizationResultRepository,
     SensitivityResultRepository,
@@ -110,6 +114,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.repositories import DealRepository, Strategy, StrategyRepository
+from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import BacktestError
 from rtb.tester.guard import approve
@@ -176,7 +181,11 @@ def conn() -> sqlite3.Connection:
 
 
 def _make_campaign(
-    conn: sqlite3.Connection, *, campaign_id: str, limits: dict[str, float | int] | None = None
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: str,
+    limits: dict[str, float | int] | None = None,
+    screening_opt_in: bool = False,
 ) -> Campaign:
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
@@ -189,6 +198,8 @@ def _make_campaign(
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        screening_opt_in=screening_opt_in,
+        execution_fidelity=ExecutionFidelityPolicy() if screening_opt_in else None,
     )
 
 
@@ -254,7 +265,7 @@ def _approved_target():
 
 def _artifacts() -> CandidateArtifacts:
     return CandidateArtifacts(
-        ex5_path=Path("fake.ex5"), symbol="EURUSD", period="M15", code_sha256="a" * 64
+        ex5_path=Path(__file__), symbol="EURUSD", period="M15", code_sha256="a" * 64
     )
 
 
@@ -579,10 +590,22 @@ def _advance_candidate(
                     config=configs.walk_forward,
                     usage=_SAFE_USAGE,
                     now_utc=now(),
+                    provenance_json=_walk_forward_provenance(
+                        approved=_approved_target(), campaign=campaign, candidate=candidate,
+                        params=json.loads(candidate.params_json), artifacts=_artifacts(),
+                        configs=configs, windows=windows,
+                    )[0],
+                    provenance_sha256=_walk_forward_provenance(
+                        approved=_approved_target(), campaign=campaign, candidate=candidate,
+                        params=json.loads(candidate.params_json), artifacts=_artifacts(),
+                        configs=configs, windows=windows,
+                    )[1],
                 )
                 base_id = CandidateBacktestRepository(conn).get(candidate.id, sensitivity_stage(0))
                 assert base_id is not None
-                mc = dataclasses.replace(configs.monte_carlo, seed=12345)
+                mc = configs.monte_carlo
+                if mc.seed is None:
+                    mc = dataclasses.replace(mc, seed=12345)
                 series = extract_pnl_series(DealRepository(conn).list_for_backtest(base_id), mc)
                 evaluate_monte_carlo_gate(
                     conn,
@@ -661,6 +684,16 @@ def _advance_candidate(
                 config=wf_config,
                 usage=_SAFE_USAGE,
                 now_utc=now(),
+                provenance_json=_walk_forward_provenance(
+                    approved=_approved_target(), campaign=campaign, candidate=candidate,
+                    params=json.loads(candidate.params_json), artifacts=_artifacts(),
+                    configs=configs, windows=windows,
+                )[0],
+                provenance_sha256=_walk_forward_provenance(
+                    approved=_approved_target(), campaign=campaign, candidate=candidate,
+                    params=json.loads(candidate.params_json), artifacts=_artifacts(),
+                    configs=configs, windows=windows,
+                )[1],
             )
         elif state is CandidateState.SENSITIVITY_PASSED:
             # Change `phase-9b-candidate-optimization`: bind the OAT grid
@@ -800,6 +833,53 @@ def _setup(
     )
     assert candidate.state == entry_state.value
     return campaign, candidate, strategy, oos_backtest_id
+
+
+def _setup_persisted_m1_robustness_for_screening(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    name: str,
+    screening_opt_in: bool,
+    legacy_execution_fidelity: bool = False,
+    profile_bound: bool = True,
+) -> tuple[Candidate, Campaign, Strategy, PipelineConfigs]:
+    """Park a profile-bound candidate after its persisted Model1 evidence."""
+
+    class StopBeforeOos(Exception):
+        pass
+
+    configs = dataclasses.replace(
+        _configs(mc_seed=12345),
+        execution_fidelity=None if legacy_execution_fidelity else ExecutionFidelityPolicy(),
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
+    )
+    campaign = _make_campaign(conn, campaign_id=f"camp_{name}", screening_opt_in=screening_opt_in)
+    strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=_stable_magic(name))
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
+    )
+
+    with monkeypatch.context() as setup_patch:
+        setup_patch.setattr(
+            f"{__name__}.record_oos_result",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(StopBeforeOos),
+        )
+        with pytest.raises(StopBeforeOos):
+            _advance_candidate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                target=CandidateState.OUT_OF_SAMPLE_PASSED,
+                configs=configs,
+            )
+
+    if profile_bound:
+        _bind_professional_profile(conn, campaign, configs=configs)
+    return CandidateRepository(conn).get(candidate.candidate_id), campaign, strategy, configs
 
 
 def _bind_professional_profile(
@@ -1056,7 +1136,7 @@ def test_profiled_oos_limit_crossed_during_sensitivity_blocks_final_producer(
             deps=deps,
             configs=configs,
         )
-    assert events == ["wfo"]
+    assert events == []
     assert len(tester.calls) == 5
     assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
     assert OOSResultRepository(conn).get(campaign.id) is None
@@ -2023,6 +2103,865 @@ def test_walk_forward_resume_keeps_evidence_time_but_logs_transition_time(
     ]
     assert len(sensitivity_entries) == 1
     assert sensitivity_entries[0].occurred_at_utc == transition_time
+
+
+def test_optimized_with_all_persisted_robustness_evidence_does_not_remeasure(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StopAfterRobustnessEvidence(Exception):
+        pass
+
+    campaign = _make_campaign(conn, campaign_id="camp_optimized_all_robustness_resume")
+    strategy = _register_strategy(
+        conn,
+        strategy_id="strat_optimized_all_robustness_resume",
+        magic=_stable_magic("optimized_all"),
+    )
+    candidate = _make_candidate(
+        conn,
+        campaign=campaign,
+        candidate_id="cand_optimized_all_robustness_resume",
+        strategy=strategy,
+    )
+
+    def stop_before_oos(*_args: object, **_kwargs: object) -> None:
+        raise StopAfterRobustnessEvidence
+
+    with monkeypatch.context() as setup_patch:
+        setup_patch.setattr(f"{__name__}.record_oos_result", stop_before_oos)
+        with pytest.raises(StopAfterRobustnessEvidence):
+            _advance_candidate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                target=CandidateState.OUT_OF_SAMPLE_PASSED,
+                configs=_configs(mc_seed=0),
+            )
+
+    candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    assert candidate.state == CandidateState.OPTIMIZED.value
+    assert SensitivityResultRepository(conn).get(candidate.id) is not None
+    assert WalkForwardResultRepository(conn).get(candidate.id) is not None
+    assert MonteCarloResultRepository(conn).get(candidate.id) is not None
+    producer_calls = {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+
+    def fail_if_remeasured(producer: str):
+        def producer_stub(*_args: object, **_kwargs: object) -> None:
+            producer_calls[producer] += 1
+            pytest.fail(f"{producer} measurement producer was re-dispatched")
+
+        return producer_stub
+
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._measure_sensitivity", fail_if_remeasured("sensitivity")
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._measure_walk_forward", fail_if_remeasured("walk_forward")
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._measure_monte_carlo", fail_if_remeasured("monte_carlo")
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.run_monte_carlo_with_visualization",
+        lambda *_args, **_kwargs: pytest.fail("persisted evidence was resampled"),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.evaluate_monte_carlo_gate",
+        lambda *_args, **_kwargs: pytest.fail("persisted evidence replayed the gate"),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.monte_carlo_criterion_from_config",
+        lambda *_args, **_kwargs: pytest.fail("persisted verdict was recomputed"),
+        raising=False,
+    )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=FakeTester([_make_profitable_report()]).deps(),
+        configs=_configs(mc_seed=0),
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert producer_calls == {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+
+
+def test_inconsistent_persisted_monte_carlo_fail_is_refused_before_model4(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A planted FAIL row is inconsistent with atomic production semantics."""
+
+    class StopBeforeOos(Exception):
+        pass
+
+    campaign = _make_campaign(conn, campaign_id="camp_persisted_mc_fail", screening_opt_in=True)
+    strategy = _register_strategy(
+        conn, strategy_id="strat_persisted_mc_fail", magic=_stable_magic("persisted_mc_fail")
+    )
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_persisted_mc_fail", strategy=strategy
+    )
+    configs = dataclasses.replace(
+        _configs(mc_seed=0),
+        execution_fidelity=ExecutionFidelityPolicy(),
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
+    )
+
+    def persist_then_interrupt(*_args: object, **kwargs: object) -> Candidate:
+        result = dataclasses.replace(kwargs["result"], dd_p90=-1.0)
+        _fresh_result, visualization = run_monte_carlo_with_visualization(
+            kwargs["series"], kwargs["config"]
+        )
+        assert visualization is not None
+        MonteCarloResultRepository(conn).insert(
+            candidate_id=candidate.id,
+            backtest_id=kwargs["backtest_id"],
+            passed=False,
+            real_max_drawdown=kwargs["real_max_drawdown"],
+            result_json=result.to_json(),
+            recorded_at_utc=kwargs["now_utc"],
+        )
+        MonteCarloVisualizationArtifactRepository(conn).insert(
+            candidate_id=candidate.id,
+            schema_version=visualization.schema_version,
+            artifact_json=visualization.to_json(),
+            artifact_sha256=visualization.sha256,
+            created_at_utc=kwargs["now_utc"],
+        )
+        return candidate
+
+    with monkeypatch.context() as setup_patch:
+        setup_patch.setattr(f"{__name__}.evaluate_monte_carlo_gate", persist_then_interrupt)
+        setup_patch.setattr(
+            f"{__name__}.record_oos_result",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(StopBeforeOos),
+        )
+        with pytest.raises(StopBeforeOos):
+            _advance_candidate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                target=CandidateState.OUT_OF_SAMPLE_PASSED,
+                configs=configs,
+                oos_report=_make_profitable_report(max_drawdown=10.0),
+            )
+
+    _bind_professional_profile(conn, campaign, configs=configs)
+    candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    assert candidate.state == CandidateState.OPTIMIZED.value
+    assert MonteCarloResultRepository(conn).get(candidate.id).passed is False
+    model4_calls: list[str] = []
+    monkeypatch.setattr(
+        "rtb.campaign.montecarlo_gate.run_monte_carlo_with_visualization",
+        lambda *_args, **_kwargs: pytest.fail("persisted evidence was resampled"),
+    )
+
+    monkeypatch.setattr(
+        f"{__name__}.evaluate_monte_carlo_gate",
+        lambda *_args, **_kwargs: pytest.fail("persisted evidence replayed the gate"),
+    )
+    with pytest.raises(InputBindingError, match="atomic gate transition is missing"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            ),
+            configs=configs,
+        )
+
+    assert (
+        CandidateRepository(conn).get(candidate.candidate_id).state
+        == CandidateState.OPTIMIZED.value
+    )
+    assert model4_calls == []
+
+
+def test_inconsistent_persisted_sensitivity_fail_is_refused_before_model4(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A persisted sensitivity FAIL requires its atomic rejection transition."""
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="persisted_sensitivity_fail", screening_opt_in=True
+    )
+    # Simulate an interrupted atomic gate write; normal production rows are
+    # immutable, so remove only the test database's update guard.
+    conn.execute("DROP TRIGGER sensitivity_results_no_update")
+    conn.execute(
+        "UPDATE sensitivity_results SET passed = 0 WHERE candidate_id = ?",
+        (candidate.id,),
+    )
+    model4_calls: list[str] = []
+
+    with pytest.raises(InputBindingError, match="atomic gate transition is missing"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            ),
+            configs=configs,
+        )
+
+    assert (
+        CandidateRepository(conn).get(candidate.candidate_id).state
+        == CandidateState.OPTIMIZED.value
+    )
+    assert model4_calls == []
+
+def test_unprofiled_screening_continue_refuses_before_model4_or_oos(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="unprofiled_continue", screening_opt_in=True, profile_bound=False
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id, campaign_id=campaign.id, decision="continue",
+        actor="operator", recorded_at_utc="2026-01-01T00:00:00Z",
+    )
+    model4_calls: list[str] = []
+    with pytest.raises(InputBindingError, match="refusing unprofiled OOS dispatch"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            ),
+        )
+    assert model4_calls == []
+    assert OOSResultRepository(conn).get(campaign.id) is None
+
+
+def test_screening_opt_out_reaches_existing_model4_producer(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="screening_opt_out", screening_opt_in=False
+    )
+
+    class StopAfterModel4(Exception):
+        pass
+
+    model4_calls: list[str] = []
+
+    def produce_model4(**_kwargs: object) -> RevalidationOutcome:
+        model4_calls.append("revalidation")
+        raise StopAfterModel4
+
+    deps = dataclasses.replace(
+        FakeTester([_make_profitable_report()]).deps(), revalidation_producer_fn=produce_model4
+    )
+    with pytest.raises(StopAfterModel4):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=deps,
+            configs=configs,
+        )
+
+    assert model4_calls == ["revalidation"]
+
+
+def test_legacy_opted_in_profile_fails_before_staged_model4_optimization(
+    conn: sqlite3.Connection,
+) -> None:
+    configs = dataclasses.replace(
+        _configs(mc_seed=12345),
+        execution_fidelity=None,
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
+    )
+    campaign = _make_campaign(
+        conn, campaign_id="camp_legacy_screening_optimization", screening_opt_in=True
+    )
+    strategy = _register_strategy(
+        conn, strategy_id="strat_legacy_screening_optimization", magic=_stable_magic("legacy_opt")
+    )
+    candidate = _make_candidate(
+        conn,
+        campaign=campaign,
+        candidate_id="cand_legacy_screening_optimization",
+        strategy=strategy,
+    )
+    candidate, _ = _advance_candidate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        target=CandidateState.BACKTESTED,
+        configs=configs,
+    )
+    _bind_professional_profile(conn, campaign, configs=configs)
+    optimization_models: list[object] = []
+
+    def staged_optimizer(**kwargs: object) -> object:
+        optimization_models.append(kwargs["execution_fidelity"])
+        pytest.fail("legacy staged optimizer dispatched before screening-compatible route check")
+
+    with pytest.raises(InputBindingError) as exc_info:
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=dataclasses.replace(FakeTester([]).deps(), optimization_fn=staged_optimizer),
+        )
+
+    assert str(exc_info.value) == "screening_opt_in requires a pinned execution fidelity policy"
+    assert (
+        CandidateRepository(conn).get(candidate.candidate_id).state
+        == CandidateState.BACKTESTED.value
+    )
+    assert optimization_models == []
+
+
+def test_unprofiled_opted_in_legacy_campaign_fails_before_optimization(
+    conn: sqlite3.Connection,
+) -> None:
+    configs = dataclasses.replace(_configs(mc_seed=12345), execution_fidelity=None)
+    conn.execute(
+        "INSERT INTO campaigns (campaign_id,spec_json,limits_json,train_start_utc,train_end_utc,"
+        "validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,state,created_at_utc,"
+        "screening_opt_in) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "camp_unprofiled_screening_legacy", "{}", json.dumps(_GENEROUS_LIMITS),
+            "2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z",
+            "2021-01-01T00:00:00Z", "2021-06-01T00:00:00Z",
+            "2021-06-01T00:00:00Z", "2022-01-01T00:00:00Z", "ACTIVE",
+            "2020-01-01T00:00:00Z", 1,
+        ),
+    )
+    campaign = CampaignRepository(conn).get("camp_unprofiled_screening_legacy")
+    strategy = _register_strategy(
+        conn, strategy_id="strat_unprofiled_screening_legacy", magic=_stable_magic("unprofiled_opt")
+    )
+    candidate = _make_candidate(
+        conn,
+        campaign=campaign,
+        candidate_id="cand_unprofiled_screening_legacy",
+        strategy=strategy,
+    )
+    candidate, _ = _advance_candidate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        target=CandidateState.BACKTESTED,
+        configs=configs,
+    )
+    optimization_calls: list[object] = []
+
+    def optimizer(**_kwargs: object) -> object:
+        optimization_calls.append("called")
+        pytest.fail("opted-in legacy campaign dispatched optimization")
+
+    with pytest.raises(InputBindingError, match="requires a pinned execution fidelity policy"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=dataclasses.replace(FakeTester([]).deps(), optimization_fn=optimizer),
+        )
+
+    assert optimization_calls == []
+
+
+def test_screening_opt_in_stops_before_any_model4_producer(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="screening_opt_in", screening_opt_in=True
+    )
+    model4_calls: list[str] = []
+
+    def produce_model4(**_kwargs: object) -> RevalidationOutcome:
+        model4_calls.append("revalidation")
+        return RevalidationOutcome("PASS", candidate.params_json, 1)
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=dataclasses.replace(
+            FakeTester([_make_profitable_report()]).deps(), revalidation_producer_fn=produce_model4
+        ),
+        configs=configs,
+    )
+
+    assert (outcome.kind, model4_calls) == (OutcomeKind.OPERATOR_DECISION_REQUIRED, [])
+
+
+def test_historical_legacy_opted_in_bypass_is_refused_before_continuation_or_model4(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn,
+        monkeypatch,
+        name="legacy_screening_continue",
+        screening_opt_in=True,
+        legacy_execution_fidelity=True,
+    )
+    model4_calls: list[str] = []
+
+    with pytest.raises(InputBindingError, match="requires a pinned execution fidelity policy"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            ),
+        )
+
+    assert model4_calls == []
+    assert (
+        CandidateRepository(conn).get(candidate.candidate_id).state
+        == CandidateState.OPTIMIZED.value
+    )
+
+
+def test_screening_continue_resumes_without_remeasuring_and_invokes_model4(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StopAfterModel4(Exception):
+        pass
+
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="screening_continue", screening_opt_in=True
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id,
+        campaign_id=campaign.id,
+        decision="continue",
+        actor="operator@example.test",
+        recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+    producer_calls = {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+
+    def fail_if_remeasured(producer: str):
+        def producer_stub(*_args: object, **_kwargs: object) -> None:
+            producer_calls[producer] += 1
+            pytest.fail(f"{producer} measurement producer was re-dispatched")
+
+        return producer_stub
+
+    for stage in producer_calls:
+        monkeypatch.setattr(f"rtb.orchestrator.driver._measure_{stage}", fail_if_remeasured(stage))
+
+    model4_parameters: list[dict[str, object]] = []
+
+    def produce_model4(*, parameters: dict[str, object], **_kwargs: object) -> RevalidationOutcome:
+        model4_parameters.append(parameters)
+        raise StopAfterModel4
+
+    fake = FakeTester([_make_profitable_report()])
+    monkeypatch.setattr(
+        "rtb.campaign.montecarlo_gate.run_monte_carlo_with_visualization",
+        lambda *_args, **_kwargs: pytest.fail("persisted evidence was resampled"),
+    )
+    # A continued screening resume consumes frozen M1 verdicts; it must not
+    # rebuild criteria, replay campaign limits, or re-enter an evidence writer/gate.
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._refresh_oos_usage",
+        lambda *_args, **_kwargs: pytest.fail("persisted evidence replayed campaign limits"),
+    )
+    for target in (
+        "persist_sensitivity_aggregate",
+        "sensitivity_criterion_from_config",
+        "evaluate_walk_forward_gate",
+        "walk_forward_criterion_from_config",
+    ):
+        monkeypatch.setattr(
+            f"rtb.orchestrator.driver.{target}",
+            lambda *_args, target=target, **_kwargs: pytest.fail(
+                f"persisted evidence replayed {target}"
+            ),
+        )
+    with pytest.raises(StopAfterModel4):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=dataclasses.replace(fake.deps(), revalidation_producer_fn=produce_model4),
+            configs=configs,
+        )
+
+    assert producer_calls == {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+    assert fake.calls == []
+    assert model4_parameters == [json.loads(candidate.params_json)]
+
+
+def test_screening_replay_refuses_substituted_ex5_before_producers_or_model4(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    artifact_path = tmp_path / "candidate.ex5"
+    artifact_path.write_bytes(b"original compiled artifact")
+    artifacts = dataclasses.replace(_artifacts(), ex5_path=artifact_path)
+    monkeypatch.setattr(f"{__name__}._artifacts", lambda: artifacts)
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="replay_ex5", screening_opt_in=True
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id, campaign_id=campaign.id, decision="continue",
+        actor="operator@example.test", recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+    artifact_path.write_bytes(b"substituted compiled artifact")
+    for target in (
+        "_measure_sensitivity", "_measure_walk_forward", "_measure_monte_carlo",
+        "persist_sensitivity_aggregate", "evaluate_walk_forward_gate",
+    ):
+        monkeypatch.setattr(
+            f"rtb.orchestrator.driver.{target}",
+            lambda *_args, target=target, **_kwargs: pytest.fail(f"replayed {target}"),
+        )
+    with pytest.raises(InputBindingError, match="provenance does not match"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, artifacts=artifacts,
+            configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: pytest.fail("Model4 replayed"),
+            ),
+        )
+    assert OOSResultRepository(conn).get(campaign.id) is None
+
+
+def test_screening_continue_refuses_mismatched_persisted_sensitivity_before_model4(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="screening_mismatched_sensitivity", screening_opt_in=True
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id,
+        campaign_id=campaign.id,
+        decision="continue",
+        actor="operator@example.test",
+        recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+    # Simulate storage corruption: write-once production data cannot normally
+    # take this path, so remove only the test database's update guard.
+    conn.execute("DROP TRIGGER sensitivity_results_no_update")
+    conn.execute(
+        "UPDATE sensitivity_results SET baseline_net_profit = baseline_net_profit + 1 "
+        "WHERE candidate_id = ?",
+        (candidate.id,),
+    )
+    model4_calls: list[str] = []
+
+    with pytest.raises(InputBindingError, match="aggregate drift"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            ),
+            configs=configs,
+        )
+
+    assert model4_calls == []
+
+
+def test_screening_reject_rejects_without_model4_oos_or_calibration(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="screening_reject", screening_opt_in=True
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id,
+        campaign_id=campaign.id,
+        decision="reject",
+        actor="operator@example.test",
+        recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+    producer_calls: list[str] = []
+
+    def unexpected_producer(name: str):
+        def producer_stub(**_kwargs: object) -> object:
+            producer_calls.append(name)
+            pytest.fail(f"{name} producer ran after screening rejection")
+
+        return producer_stub
+
+    fake = FakeTester([_make_profitable_report()])
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=dataclasses.replace(
+            fake.deps(),
+            revalidation_producer_fn=unexpected_producer("model4"),
+            final_oos_fn=unexpected_producer("oos"),
+        ),
+        configs=configs,
+    )
+
+    rejected = CandidateRepository(conn).get(candidate.candidate_id)
+    transitions = TransitionLogRepository(conn).list_for_candidate(candidate.id)
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert rejected.state == CandidateState.CANDIDATE_REJECTED.value
+    assert transitions[-1].reason == "operator:screening-rejected"
+    assert producer_calls == []
+    assert fake.calls == []
+    assert conn.execute(
+        "SELECT COUNT(*) FROM funnel_calibration_results WHERE candidate_id=?", (candidate.id,)
+    ).fetchone() == (0,)
+
+
+def test_unprofiled_screening_reject_blocks_oos(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn,
+        monkeypatch,
+        name="unprofiled_screening_reject",
+        screening_opt_in=True,
+        profile_bound=False,
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id,
+        campaign_id=campaign.id,
+        decision="reject",
+        actor="operator@example.test",
+        recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        configs=configs,
+        deps=dataclasses.replace(
+            FakeTester([_make_profitable_report()]).deps(),
+            final_oos_fn=lambda **_kwargs: pytest.fail("OOS dispatched after screening rejection"),
+        ),
+    )
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+    assert (
+        CandidateRepository(conn).get(candidate.candidate_id).state
+        == CandidateState.CANDIDATE_REJECTED.value
+    )
+
+
+def test_optimized_resume_with_persisted_robustness_evidence_refuses_config_mismatch(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class StopAfterRobustnessEvidence(Exception):
+        pass
+
+    campaign = _make_campaign(conn, campaign_id="camp_optimized_robustness_mismatch_resume")
+    strategy = _register_strategy(
+        conn,
+        strategy_id="strat_optimized_robustness_mismatch_resume",
+        magic=_stable_magic("optimized_robustness_mismatch"),
+    )
+    candidate = _make_candidate(
+        conn,
+        campaign=campaign,
+        candidate_id="cand_optimized_robustness_mismatch_resume",
+        strategy=strategy,
+    )
+
+    def stop_before_oos(*_args: object, **_kwargs: object) -> None:
+        raise StopAfterRobustnessEvidence
+
+    with monkeypatch.context() as setup_patch:
+        setup_patch.setattr(f"{__name__}.record_oos_result", stop_before_oos)
+        with pytest.raises(StopAfterRobustnessEvidence):
+            _advance_candidate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                target=CandidateState.OUT_OF_SAMPLE_PASSED,
+            )
+
+    candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    assert candidate.state == CandidateState.OPTIMIZED.value
+    assert SensitivityResultRepository(conn).get(candidate.id) is not None
+    assert WalkForwardResultRepository(conn).get(candidate.id) is not None
+    assert MonteCarloResultRepository(conn).get(candidate.id) is not None
+    producer_calls = {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+
+    def fail_if_remeasured(producer: str):
+        def producer_stub(*_args: object, **_kwargs: object) -> None:
+            producer_calls[producer] += 1
+            pytest.fail(f"{producer} measurement producer was re-dispatched")
+
+        return producer_stub
+
+    for stage in producer_calls:
+        monkeypatch.setattr(f"rtb.orchestrator.driver._measure_{stage}", fail_if_remeasured(stage))
+
+    mismatched_configs = dataclasses.replace(
+        _configs(mc_seed=12345),
+        sensitivity=SensitivityConfig(
+            perturbations=(ParameterPerturbation(name="period", step=1, n_steps=1),)
+        ),
+    )
+    model4_calls: list[str] = []
+    with pytest.raises(RobustnessConfigMismatchError):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            ),
+            configs=mismatched_configs,
+        )
+
+    assert producer_calls == {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+    assert model4_calls == []
+
+
+@pytest.mark.parametrize(
+    ("missing_stage", "table_name"),
+    (
+        ("sensitivity", "sensitivity_results"),
+        ("walk_forward", "walk_forward_results"),
+        ("monte_carlo", "monte_carlo_results"),
+    ),
+)
+def test_optimized_resume_remeasures_only_missing_robustness_evidence(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    missing_stage: str,
+    table_name: str,
+) -> None:
+    from rtb.orchestrator import driver
+
+    class StopAfterRobustnessEvidence(Exception):
+        pass
+
+    campaign = _make_campaign(conn, campaign_id=f"camp_optimized_missing_{missing_stage}_resume")
+    strategy = _register_strategy(
+        conn,
+        strategy_id=f"strat_optimized_missing_{missing_stage}_resume",
+        magic=_stable_magic(f"optimized_missing_{missing_stage}"),
+    )
+    candidate = _make_candidate(
+        conn,
+        campaign=campaign,
+        candidate_id=f"cand_optimized_missing_{missing_stage}_resume",
+        strategy=strategy,
+    )
+
+    def stop_before_oos(*_args: object, **_kwargs: object) -> None:
+        raise StopAfterRobustnessEvidence
+
+    with monkeypatch.context() as setup_patch:
+        setup_patch.setattr(f"{__name__}.record_oos_result", stop_before_oos)
+        with pytest.raises(StopAfterRobustnessEvidence):
+            _advance_candidate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                strategy=strategy,
+                target=CandidateState.OUT_OF_SAMPLE_PASSED,
+            )
+
+    candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    assert candidate.candidate_id == f"cand_optimized_missing_{missing_stage}_resume"
+    assert candidate.state == CandidateState.OPTIMIZED.value
+    evidence_repositories = {
+        "sensitivity": SensitivityResultRepository(conn),
+        "walk_forward": WalkForwardResultRepository(conn),
+        "monte_carlo": MonteCarloResultRepository(conn),
+    }
+    assert all(
+        repository.get(candidate.id) is not None for repository in evidence_repositories.values()
+    )
+    if missing_stage == "monte_carlo":
+        conn.execute("DROP TRIGGER monte_carlo_visualization_artifacts_no_delete")
+        conn.execute(
+            "DELETE FROM monte_carlo_visualization_artifacts WHERE candidate_id = ?",
+            (candidate.id,),
+        )
+    conn.execute(f"DROP TRIGGER {table_name}_no_delete")
+    conn.execute(f"DELETE FROM {table_name} WHERE candidate_id = ?", (candidate.id,))
+    assert evidence_repositories[missing_stage].get(candidate.id) is None
+    assert all(
+        repository.get(candidate.id) is not None
+        for stage, repository in evidence_repositories.items()
+        if stage != missing_stage
+    )
+
+    producer_calls = {"sensitivity": 0, "walk_forward": 0, "monte_carlo": 0}
+    original_missing_producer = getattr(driver, f"_measure_{missing_stage}")
+
+    def measure_missing(*args: object, **kwargs: object) -> object:
+        producer_calls[missing_stage] += 1
+        return original_missing_producer(*args, **kwargs)
+
+    def fail_if_remeasured(producer: str):
+        def producer_stub(*_args: object, **_kwargs: object) -> None:
+            producer_calls[producer] += 1
+            pytest.fail(f"{producer} measurement producer was re-dispatched")
+
+        return producer_stub
+
+    for stage in producer_calls:
+        monkeypatch.setattr(
+            driver,
+            f"_measure_{stage}",
+            measure_missing if stage == missing_stage else fail_if_remeasured(stage),
+        )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=FakeTester([_make_profitable_report()] * 20).deps(),
+        configs=_configs(mc_seed=12345),
+    )
+
+    assert outcome.kind is OutcomeKind.APPROVED
+    assert producer_calls == {stage: int(stage == missing_stage) for stage in producer_calls}
 
 
 def test_optimized_sensitivity_precheck_resumes_only_missing_points(
@@ -3954,3 +4893,52 @@ class TestClosedCampaignRefusedBeforeAnyBacktestIsDispatched:
         assert CandidateRepository(conn).get(candidate.candidate_id).state != (
             CandidateState.BACKTESTED.value
         )
+
+
+def test_screening_decision_concurrent_identical_requests_replay_one_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "screening-race.sqlite"
+    setup_conn = db.connect(database)
+    candidate, campaign, _strategy, _configs_for_campaign = (
+        _setup_persisted_m1_robustness_for_screening(
+            setup_conn, monkeypatch, name="screening_race", screening_opt_in=True
+        )
+    )
+    setup_conn.close()
+
+    barrier = Barrier(2)
+
+    def record() -> object:
+        conn = db.connect(database)
+        try:
+            barrier.wait()
+            return ScreeningRepository(conn).record(
+                candidate_id=candidate.id,
+                campaign_id=campaign.id,
+                decision="continue",
+                actor="operator@example.test",
+                recorded_at_utc="2020-01-03T00:00:00Z",
+            )
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first, second = tuple(executor.map(lambda _index: record(), range(2)))
+
+    assert first == second
+    verify_conn = db.connect(database)
+    try:
+        assert verify_conn.execute(
+            "SELECT COUNT(*) FROM screening_decisions WHERE candidate_id=?", (candidate.id,)
+        ).fetchone() == (1,)
+        with pytest.raises(ValueError, match="immutable"):
+            ScreeningRepository(verify_conn).record(
+                candidate_id=candidate.id,
+                campaign_id=campaign.id,
+                decision="reject",
+                actor="operator@example.test",
+                recorded_at_utc="2020-01-03T00:00:01Z",
+            )
+    finally:
+        verify_conn.close()

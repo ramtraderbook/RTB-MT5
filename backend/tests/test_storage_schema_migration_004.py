@@ -133,8 +133,9 @@ def _stage_candidate_to_sensitivity_passed(
     conn.execute(
         "INSERT INTO walk_forward_results (candidate_id, fold_windows_json, "
         "fold_metrics_json, profitable_fold_fraction, max_fold_profit_share, passed, "
-        "recorded_at_utc) VALUES (?, '[]', '[]', 1.0, 0.2, 1, '2020-01-01T00:00:00Z')",
-        (candidate.id,),
+        "provenance_json, provenance_sha256, recorded_at_utc) "
+        "VALUES (?, '[]', '[]', 1.0, 0.2, 1, '{}', ?, '2020-01-01T00:00:00Z')",
+        (candidate.id, hashlib.sha256(b"{}").hexdigest()),
     )
     conn.execute(
         "UPDATE candidates SET state = 'WALK_FORWARD_PASSED' WHERE id = ?", (candidate.id,)

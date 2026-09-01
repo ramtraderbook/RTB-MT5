@@ -113,6 +113,8 @@ def _walk_forward() -> WalkForwardResultRecord:
         profitable_fold_fraction=0.8,
         max_fold_profit_share=0.3,
         passed=True,
+        provenance_json="{}",
+        provenance_sha256=hashlib.sha256(b"{}").hexdigest(),
         recorded_at_utc="2020-01-04T00:00:00Z",
     )
 
