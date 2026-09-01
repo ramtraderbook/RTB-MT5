@@ -143,12 +143,58 @@ export interface CandidateResponse {
  * the backend model's own field order (optimization precedes OOS in the
  * pipeline, but appending kept the four pre-existing blocks' serialization
  * order stable). */
+export interface DivergenceDecisionResponse {
+  incident_id: number;
+  decision: "continue" | "reject";
+  disposition: "resumable" | "rejected";
+  actionable: boolean;
+}
+
+export interface DivergenceDecisionRequest {
+  decision: "continue" | "reject";
+  justification: string;
+}
+
+interface DivergenceIncidentBase {
+  id: number;
+  professional_attempt_id: string;
+  stage: string;
+  ordinal: number;
+  is_oos: boolean;
+  status: "pending" | "auto_continued" | "continued" | "rejected";
+  receipt_sha256: string;
+  payload_sha256: string;
+  actionable: boolean;
+  recorded_at_utc: string;
+  source_evidence: Record<string, unknown>;
+  active_facts: Record<string, unknown>[];
+  decision: Record<string, unknown> | null;
+}
+
+export interface OosDivergenceIncidentResponse extends DivergenceIncidentBase {
+  projection_kind: "oos";
+}
+
+export interface NonOosDivergenceIncidentResponse extends DivergenceIncidentBase {
+  projection_kind: "non_oos";
+  weights: {
+    net_profit_fraction: number | null;
+    gross_profit_fraction: number | null;
+    gross_loss_fraction: number | null;
+  };
+}
+
+export type DivergenceIncidentResponse =
+  | OosDivergenceIncidentResponse
+  | NonOosDivergenceIncidentResponse;
+
 export interface CandidateDetailResponse extends CandidateResponse {
   oos_result: OOSResultResponse | null;
   walk_forward_result: WalkForwardResultResponse | null;
   sensitivity_result: SensitivityResultResponse | null;
   monte_carlo_result: MonteCarloResultResponse | null;
   optimization_result: OptimizationResultResponse | null;
+  tick_divergences: DivergenceIncidentResponse[];
 }
 
 export type StageStatus = "passed" | "failed" | "inconclusive" | "unavailable" | "not_reached";

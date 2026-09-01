@@ -963,6 +963,20 @@ def _stage_artifacts(
         raise _Refusal(str(exc)) from exc
 
 
+def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -> None:
+    """Persist the authenticated, resumable divergence pause when supervised."""
+    if getattr(getattr(outcome, "kind", None), "value", None) != "OPERATOR_DECISION_REQUIRED":
+        return
+    incident_id = getattr(outcome, "divergence_incident_id", None)
+    if incident_id is None:
+        raise RuntimeError("operator decision pause has no divergence incident id")
+    from rtb.operator_jobs.progress import OperatorJobProgressRecorder
+
+    recorder = OperatorJobProgressRecorder.from_environment(conn)
+    if recorder is not None:
+        recorder.record_operator_decision_required(incident_id)
+
+
 def _close_quietly(conn: sqlite3.Connection) -> None:
     """Close `conn` so a teardown failure can never change what the
     caller observes -- mirrors `rtb.mcp.__main__._disconnect_quietly`'s
@@ -1354,6 +1368,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                 ),
                 run_pipeline_fn=run_candidate_pipeline,
             )
+            _record_operator_decision_pause(conn, outcome)
             return outcome_to_document(
                 outcome,
                 candidate_id=candidate_id,

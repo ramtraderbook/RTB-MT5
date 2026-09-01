@@ -69,6 +69,9 @@ uchar g_rtb_sha_block[64];
 int g_rtb_sha_size=0;
 ulong g_rtb_sha_total=0;
 ulong g_rtb_count=0;
+int g_rtb_daily_count=0; string g_rtb_daily_day[2048];
+double g_rtb_daily_bid_min[2048],g_rtb_daily_bid_max[2048];
+double g_rtb_daily_ask_min[2048],g_rtb_daily_ask_max[2048];
 bool g_rtb_invalid=false;
 
 uint RTBRotateRight(const uint value,const int bits)
@@ -222,7 +225,7 @@ bool RTBAttestationInit()
   {
    if(StringLen(InpAttestationAttemptId)==0 ||
       StringLen(InpAttestationReservationSha256)!=64) return false;
-   g_rtb_count=0; g_rtb_invalid=false; RTBSHA256Init();
+   g_rtb_count=0; g_rtb_daily_count=0; g_rtb_invalid=false; RTBSHA256Init();
    const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,2};
    for(int i=0;i<12;i++) RTBPushByte(header[i]);
    if(!RTBSegmentInit()) return false;
@@ -236,6 +239,26 @@ bool RTBAttestationInit()
                RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256);
    return true;
   }
+bool RTBDailyExtrema(const MqlTick &tick){MqlDateTime p;
+ if(!TimeToStruct((datetime)(tick.time_msc/1000),p)){g_rtb_invalid=true;return false;}
+ string day=StringFormat("%04d-%02d-%02d",p.year,p.mon,p.day);int index=-1;
+ for(int i=0;i<g_rtb_daily_count;i++)if(g_rtb_daily_day[i]==day){index=i;break;}
+ if(index<0){if(g_rtb_daily_count>=2048){g_rtb_invalid=true;return false;}index=g_rtb_daily_count;
+  while(index>0&&g_rtb_daily_day[index-1]>day){g_rtb_daily_day[index]=g_rtb_daily_day[index-1];
+   g_rtb_daily_bid_min[index]=g_rtb_daily_bid_min[index-1];g_rtb_daily_bid_max[index]=g_rtb_daily_bid_max[index-1];
+   g_rtb_daily_ask_min[index]=g_rtb_daily_ask_min[index-1];g_rtb_daily_ask_max[index]=g_rtb_daily_ask_max[index-1];index--;}
+  g_rtb_daily_count++;g_rtb_daily_day[index]=day;g_rtb_daily_bid_min[index]=g_rtb_daily_bid_max[index]=tick.bid;
+  g_rtb_daily_ask_min[index]=g_rtb_daily_ask_max[index]=tick.ask;return true;}
+ g_rtb_daily_bid_min[index]=MathMin(g_rtb_daily_bid_min[index],tick.bid);
+ g_rtb_daily_bid_max[index]=MathMax(g_rtb_daily_bid_max[index],tick.bid);
+ g_rtb_daily_ask_min[index]=MathMin(g_rtb_daily_ask_min[index],tick.ask);
+ g_rtb_daily_ask_max[index]=MathMax(g_rtb_daily_ask_max[index],tick.ask);return true;}
+string RTBDailyExtremaJson(){string value="[";
+ for(int i=0;i<g_rtb_daily_count;i++){if(i>0)value+=",";
+  value+=StringFormat("{\"day\":\"%s\",\"bid_min\":%.17g,\"bid_max\":%.17g,"
+  "\"ask_min\":%.17g,\"ask_max\":%.17g}",g_rtb_daily_day[i],
+  g_rtb_daily_bid_min[i],g_rtb_daily_bid_max[i],g_rtb_daily_ask_min[i],g_rtb_daily_ask_max[i]);}
+ return value+"]";}
 bool RTBAttestationTick(const MqlTick &tick)
   {
    if(g_rtb_invalid || (tick.flags&~RTB_ALLOWED_TICK_FLAG_MASK)!=0 ||
@@ -245,7 +268,7 @@ bool RTBAttestationTick(const MqlTick &tick)
      { g_rtb_invalid=true; return false; }
    RTBObserveDependencies();
    RTBPushCanonicalTick(tick);
-   if(!RTBSegmentTick(tick)) return false;
+   if(!RTBDailyExtrema(tick)||!RTBSegmentTick(tick)) return false;
    if(g_rtb_count==ULONG_MAX) { g_rtb_invalid=true; return false; }
    g_rtb_count++; return true;
   }
@@ -256,10 +279,10 @@ bool RTBAttestationEnd()
       !RTBSHA256Final(hex)) return false;
    PrintFormat("RTB_ATTEST|{\"attempt_id\":\"%s\",\"count\":%I64u,"
                "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\","
-               "\"event\":\"END\",\"observations\":%s,"
+               "\"event\":\"END\",\"daily_bid_extrema\":%s,\"observations\":%s,"
                "\"reservation_sha256\":\"%s\","
                "\"schema_version\":2}",RTBJson(InpAttestationAttemptId),
-               g_rtb_count,hex,RTBObservationJson(),InpAttestationReservationSha256);
+               g_rtb_count,hex,RTBDailyExtremaJson(),RTBObservationJson(),InpAttestationReservationSha256);
    return true;
   }
 """
@@ -267,6 +290,23 @@ bool RTBAttestationEnd()
 
 class TickAttestationError(ValueError):
     """The observed stream or its in-band identity is not decisive."""
+
+
+@dataclass(frozen=True, slots=True)
+class MarketDivergenceEvidence:
+    """Validated source/observer mismatch with bounded daily reachability only."""
+
+    source: TickStreamEvidence
+    independent: TickStreamEvidence
+    reachability: tuple[object, ...]
+
+
+class ValidMarketDivergence(TickAttestationError):
+    """A content mismatch after structural, identity, and completeness checks."""
+
+    def __init__(self, evidence: MarketDivergenceEvidence) -> None:
+        super().__init__("validated market tick divergence")
+        self.evidence = evidence
 
 
 def extract_attestation_frames(lines: Iterable[str]) -> tuple[str, ...]:
@@ -422,11 +462,23 @@ class TickRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class DailyBidExtrema:
+    """One bounded UTC-day bid/ask envelope, never retained tick payload."""
+
+    day: str
+    bid_min: float
+    bid_max: float
+    ask_min: float
+    ask_max: float
+
+
+@dataclass(frozen=True, slots=True)
 class TickStreamEvidence:
     payload: bytes | None
     count: int
     digest: str
     segment_evidence_json: str | None = None
+    daily_bid_extrema: tuple[DailyBidExtrema, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -462,6 +514,7 @@ class IndependentTickEvidenceReader:
             and hashlib.sha256(evidence.payload).hexdigest() != evidence.digest
         ):
             raise TickAttestationError("independent tick evidence payload digest differs")
+        _validate_daily_bid_extrema(evidence.daily_bid_extrema)
         return evidence
 
 
@@ -695,6 +748,13 @@ class IndependentRunObserver:
                         f"divergent_segment_count={comparison.divergent_segment_count}")
                 except ValueError:
                     diagnostic = ", segment_diagnostic=unavailable"
+            if owned_count == stream.count and "daily_bid_extrema" in end:
+                raise ValidMarketDivergence(_market_divergence_evidence(
+                    owned_count=owned_count,
+                    owned_digest=owned_digest,
+                    owned_extrema=end["daily_bid_extrema"],
+                    independent=stream,
+                ))
             raise TickAttestationError(
                 "owned MQL stream differs from CopyTicksRange "
                 f"(owned_count={owned_count}, independent_count={stream.count}, "
@@ -949,7 +1009,12 @@ def _attach_tick_segments(
     segments = build_tick_segment_evidence(
         ticks, symbol=symbol, timeframe=timeframe, start_utc=start, end_utc=end)
     return TickStreamEvidence(
-        evidence.payload, evidence.count, evidence.digest, segments.canonical_json())
+        evidence.payload,
+        evidence.count,
+        evidence.digest,
+        segments.canonical_json(),
+        evidence.daily_bid_extrema,
+    )
 
 
 def provider_inclusive_tick_bounds(
@@ -1009,7 +1074,15 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
         if retained is not None:
             retained.append(raw)
     payload = _HEADER + b"".join(retained) if retained is not None else None
-    return TickStreamEvidence(payload, len(rows), digest.hexdigest())
+    extrema = _DailyBidExtremaAccumulator()
+    for row in rows:
+        extrema.update(TickRecord(**{
+            name: row[name].item() if hasattr(row[name], "item") else row[name]
+            for name in _TICK_SOURCE_FIELDS
+        }))
+    return TickStreamEvidence(
+        payload, len(rows), digest.hexdigest(), daily_bid_extrema=extrema.evidence()
+    )
 
 
 @dataclass(slots=True)
@@ -1020,6 +1093,7 @@ class CanonicalNumpyTickAccumulator:
     _count: int = 0
     _last_time_msc: int | None = None
     _segments: Any = None
+    _extrema: Any = field(default_factory=lambda: _DailyBidExtremaAccumulator())
     on_progress: Callable[[int], None] | None = None
     progress_block_size: int = 500_000
     _reported_count: int = 0
@@ -1063,6 +1137,7 @@ class CanonicalNumpyTickAccumulator:
                     encoded = canonical_tick_stream((tick,))
                     assert encoded.payload is not None
                     self._digest.update(encoded.payload[len(_HEADER) :])
+                    self._extrema.update(tick)
                     if self._segments is not None:
                         self._segments.update(tick)
                     self._count += 1
@@ -1111,6 +1186,11 @@ class CanonicalNumpyTickAccumulator:
                 raise TickAttestationError("CopyTicksRange row is incomplete") from exc
             if self._segments is not None:
                 self._segments.update_numpy(packed, source["time_msc"])
+            for row in source:
+                self._extrema.update(TickRecord(**{
+                    name: row[name].item() if hasattr(row[name], "item") else row[name]
+                    for name in _TICK_SOURCE_FIELDS
+                }))
             self._count += len(source)
             if self._count > (1 << 64) - 1:
                 raise TickAttestationError("tick count exceeds uint64")
@@ -1124,7 +1204,9 @@ class CanonicalNumpyTickAccumulator:
             self.on_progress(self._count)
             self._reported_count = self._count
         segments = None if self._segments is None else self._segments.finish().canonical_json()
-        return TickStreamEvidence(None, self._count, self._digest.hexdigest(), segments)
+        return TickStreamEvidence(
+            None, self._count, self._digest.hexdigest(), segments, self._extrema.evidence()
+        )
 
 
 def _first_invalid_numpy_tick(source: Any, *, block_offset: int) -> tuple[int, str] | None:
@@ -1239,17 +1321,108 @@ def canonical_tick_record_bytes(tick: TickRecord) -> bytes:
     return canonical_tick_record_and_field_bytes(tick)[0]
 
 
+class _DailyBidExtremaAccumulator:
+    """Bounded day envelopes while canonical stream bytes remain the sole payload."""
+
+    def __init__(self, *, maximum_days: int = 2048) -> None:
+        self.maximum_days = maximum_days
+        self._values: dict[str, tuple[float, float]] = {}
+
+    def update(self, tick: TickRecord) -> None:
+        _record, fields = canonical_tick_record_and_field_bytes(tick)
+        instant = datetime(1970, 1, 1, tzinfo=UTC) + timedelta(
+            milliseconds=int.from_bytes(fields["time_msc"], signed=True)
+        )
+        day, bid = instant.date().isoformat(), _binary64(tick.bid, field="bid")
+        prior = self._values.get(day)
+        if prior is None:
+            if len(self._values) >= self.maximum_days:
+                raise TickAttestationError("daily tick extrema bound would be exceeded")
+            ask = _binary64(tick.ask, field="ask")
+            self._values[day] = (bid, bid, ask, ask)
+        else:
+            ask = _binary64(tick.ask, field="ask")
+            self._values[day] = (
+                min(prior[0], bid), max(prior[1], bid), min(prior[2], ask), max(prior[3], ask)
+            )
+
+    def evidence(self) -> tuple[DailyBidExtrema, ...]:
+        return tuple(DailyBidExtrema(day, *values) for day, values in sorted(self._values.items()))
+
+
+def _validate_daily_bid_extrema(values: tuple[DailyBidExtrema, ...]) -> None:
+    prior = ""
+    for value in values:
+        if (
+            not isinstance(value, DailyBidExtrema)
+            or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value.day)
+            or any(
+                isinstance(item, bool)
+                or not isinstance(item, (int, float))
+                or not math.isfinite(item)
+                for item in (value.bid_min, value.bid_max, value.ask_min, value.ask_max)
+            )
+            or value.bid_min > value.bid_max
+            or value.ask_min > value.ask_max
+            or value.day <= prior
+        ):
+            raise TickAttestationError("daily tick extrema evidence is malformed")
+        prior = value.day
+
+
+def _market_divergence_evidence(
+    *, owned_count: int, owned_digest: str, owned_extrema: object, independent: TickStreamEvidence,
+) -> MarketDivergenceEvidence:
+    """Construct the narrow deferable divergence only from complete daily envelopes."""
+    if not isinstance(owned_extrema, list):
+        raise TickAttestationError("owned daily tick extrema are absent")
+    try:
+        if any(not isinstance(item, dict) or set(item) != {
+            "day", "bid_min", "bid_max", "ask_min", "ask_max"
+        } for item in owned_extrema):
+            raise TypeError
+        source_daily = tuple(DailyBidExtrema(**item) for item in owned_extrema)
+    except (TypeError, ValueError) as exc:
+        raise TickAttestationError("owned daily tick extrema are malformed") from exc
+    _validate_daily_bid_extrema(source_daily)
+    _validate_daily_bid_extrema(independent.daily_bid_extrema)
+    if not source_daily or tuple(item.day for item in source_daily) != tuple(
+        item.day for item in independent.daily_bid_extrema
+    ):
+        raise TickAttestationError("daily tick extrema are incomplete")
+    from rtb.tester.tick_divergence import DailyReachability
+    reachability = tuple(
+        DailyReachability(
+            left.day, left.bid_min, left.bid_max, right.bid_min, right.bid_max,
+            left.ask_min, left.ask_max, right.ask_min, right.ask_max,
+        )
+        for left, right in zip(source_daily, independent.daily_bid_extrema, strict=True)
+    )
+    return MarketDivergenceEvidence(
+        TickStreamEvidence(None, owned_count, owned_digest, daily_bid_extrema=source_daily),
+        TickStreamEvidence(
+            None, independent.count, independent.digest,
+            daily_bid_extrema=independent.daily_bid_extrema,
+        ),
+        reachability,
+    )
+
+
 def canonical_tick_stream(ticks: Iterable[TickRecord]) -> TickStreamEvidence:
-    """Encode the normative header and every delivered tick without deduplication."""
+    """Encode canonical ticks and bounded UTC-day bid extrema without deduplication."""
     payload = bytearray(_HEADER)
+    extrema = _DailyBidExtremaAccumulator()
     count = 0
     for tick in ticks:
         payload.extend(canonical_tick_record_and_field_bytes(tick)[0])
+        extrema.update(tick)
         count += 1
         if count > (1 << 64) - 1:
             raise TickAttestationError("tick count exceeds uint64")
     exact = bytes(payload)
-    return TickStreamEvidence(exact, count, hashlib.sha256(exact).hexdigest())
+    return TickStreamEvidence(
+        exact, count, hashlib.sha256(exact).hexdigest(), daily_bid_extrema=extrema.evidence()
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -1351,7 +1524,7 @@ def verify_attestation_frames(
     if start["actual"] != dict(expected_actual):
         raise TickAttestationError("START observed runtime facts differ")
     if (
-        set(end) != {*common, "event", "count", "digest", "observations"}
+        set(end) != {*common, "event", "count", "digest", "daily_bid_extrema", "observations"}
         or end.get("event") != "END"
     ):
         raise TickAttestationError("END frame shape is invalid")

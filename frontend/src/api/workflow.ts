@@ -1,4 +1,6 @@
 import { apiFetch, type ApiResult } from "./client";
+import { isDivergenceDecisionResponse } from "./guards";
+import type { DivergenceDecisionRequest, DivergenceDecisionResponse } from "./types";
 
 export interface ReadinessResponse {
   candidate_state: string;
@@ -37,6 +39,21 @@ export interface OperatorJobResponse {
 }
 
 export type OperatorJobState = OperatorJobResponse["state"];
+
+export function decideTickDivergence(
+  candidateId: string,
+  incidentId: number,
+  request: DivergenceDecisionRequest,
+  operatorToken: string,
+): Promise<ApiResult<DivergenceDecisionResponse>> {
+  return apiFetch(
+    `/candidates/${encodeURIComponent(candidateId)}/tick-divergences/${incidentId}/decision`,
+    { method: "POST", headers: {
+      "Content-Type": "application/json", "Authorization": `Bearer ${operatorToken}`,
+    }, body: JSON.stringify(request) },
+    isDivergenceDecisionResponse,
+  );
+}
 
 export interface OperatorJobListItem {
   job_id: string;

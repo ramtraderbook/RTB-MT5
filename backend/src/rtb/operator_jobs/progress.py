@@ -14,6 +14,8 @@ from rtb.storage.operator_jobs import (
 JOB_ID_ENV = "RTB_OPERATOR_JOB_ID"
 JOB_OWNER_ENV = "RTB_OPERATOR_JOB_OWNER"
 
+_PAUSE_PROGRESS_UNIT = "potentially-exposed closed-bar upper-bound"
+
 
 class OperatorJobProgressRecorder:
     def __init__(self, conn: sqlite3.Connection, job_id: str) -> None:
@@ -58,6 +60,17 @@ class OperatorJobProgressRecorder:
         self._phase = phase
         self._unit = unit
         return record
+
+    def record_operator_decision_required(self, incident_id: int) -> OperatorJobProgress:
+        """Record an authenticated durable pause for a divergence decision."""
+        if isinstance(incident_id, bool) or not isinstance(incident_id, int) or incident_id < 1:
+            raise ValueError("divergence incident id must be a positive integer")
+        return self.begin(
+            activity_id=f"divergence-incident:{incident_id}",
+            phase="COMPLETE",
+            unit=_PAUSE_PROGRESS_UNIT,
+            total_units=1,
+        )
 
     def advance(
         self, completed_units: int, *, total_units: int | None = None

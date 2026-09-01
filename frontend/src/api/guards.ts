@@ -43,6 +43,7 @@ import type {
   CandidateDossierResponse,
   CandidateDetailResponse,
   CandidateResponse,
+  DivergenceDecisionResponse,
   MonteCarloVisualizationArtifact,
   MonteCarloVisualizationResponse,
   DesignDossierResponse,
@@ -132,6 +133,7 @@ const CANDIDATE_DETAIL_FIELDS: FieldSpec = {
   // nullable exactly like the four above it — a response that OMITS it is
   // a contract violation, not a candidate without optimization evidence.
   optimization_result: nullable(jsonObject),
+  tick_divergences: (value) => Array.isArray(value) && value.every(divergenceIncident),
 };
 
 const APPROVED_PACKAGE_FIELDS: FieldSpec = {
@@ -194,8 +196,53 @@ export function isCandidateResponse(value: unknown): value is CandidateResponse 
   return matchesSpec(value, CANDIDATE_FIELDS);
 }
 
+const DIVERGENCE_STATUSES = new Set(["pending", "auto_continued", "continued", "rejected"]);
+const divergenceWeights: FieldCheck = (value) => matchesSpec(value, {
+  net_profit_fraction: nullable(finiteNum),
+  gross_profit_fraction: nullable(finiteNum),
+  gross_loss_fraction: nullable(finiteNum),
+});
+const OOS_HIDDEN_RESULT_KEYS = new Set([
+  "weights", "net_profit", "gross_profit", "gross_loss",
+  "net_profit_fraction", "gross_profit_fraction", "gross_loss_fraction",
+  "net_profit_weight", "gross_profit_weight", "gross_loss_weight",
+  "performance", "performance_metrics", "result", "result_metrics",
+]);
+const divergenceIncident: FieldCheck = (value) => {
+  if (!isJsonObject(value) || !matchesSpec(value, {
+    id: integer,
+    professional_attempt_id: str,
+    stage: str,
+    ordinal: integer,
+    is_oos: bool,
+    status: (item) => typeof item === "string" && DIVERGENCE_STATUSES.has(item),
+    receipt_sha256: str,
+    payload_sha256: str,
+    actionable: bool,
+    recorded_at_utc: str,
+    source_evidence: jsonObject,
+    active_facts: (item) => Array.isArray(item) && item.every(isJsonObject),
+    decision: nullable(jsonObject),
+    projection_kind: (item) => item === "oos" || item === "non_oos",
+  })) return false;
+  if (value.projection_kind === "oos") return value.is_oos === true &&
+    !Object.keys(value).some((key) => OOS_HIDDEN_RESULT_KEYS.has(key));
+  return value.is_oos === false && divergenceWeights(value.weights);
+};
+
 export function isCandidateDetailResponse(value: unknown): value is CandidateDetailResponse {
   return matchesSpec(value, CANDIDATE_DETAIL_FIELDS);
+}
+
+export function isDivergenceDecisionResponse(value: unknown): value is DivergenceDecisionResponse {
+  if (!isJsonObject(value) || !matchesSpec(value, {
+    incident_id: integer,
+    decision: (item) => item === "continue" || item === "reject",
+    disposition: (item) => item === "resumable" || item === "rejected",
+    actionable: bool,
+  })) return false;
+  return (value.decision === "continue" && value.disposition === "resumable") ||
+    (value.decision === "reject" && value.disposition === "rejected");
 }
 
 const percentileKeys = ["p05", "p10", "p25", "p50", "p75", "p90", "p95"] as const;

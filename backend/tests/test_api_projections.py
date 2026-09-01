@@ -637,3 +637,50 @@ def test_legacy_idea_candidate_does_not_infer_generation_or_gate_success() -> No
     )
     assert dossier.timeline[0].status == "inconclusive"
     assert all(stage.status == "unavailable" for stage in dossier.timeline[1:])
+
+
+def test_divergence_projection_keeps_pending_oos_result_facts_absent() -> None:
+    from rtb.api.projections import divergence_incident
+    from rtb.storage.divergence_decisions import DivergenceIncident
+
+    incident = DivergenceIncident(
+        1, 1, "a" * 64, "final-oos", 1,
+        json.dumps({"nested": {"aggregate_performance": "must not escape"}}), "b" * 64,
+        json.dumps({
+            "net_profit_fraction": 0.5,
+            "gross_profit_fraction": 0.5,
+            "gross_loss_fraction": None,
+            "nested": {"result": "must not escape"},
+        }, separators=(",", ":")),
+        json.dumps([{
+            "divergent_day": "2026-08-20",
+            "owned_extrema": {
+                "bid_min": 1.0, "bid_max": 2.0, "ask_min": 1.1, "ask_max": 2.1,
+                "nested": {"trade_count": 99},
+            },
+            "independent_extrema": {"bid_min": 1.0, "bid_max": 2.0, "ask_min": 1.1, "ask_max": 2.1},
+            "operations": [{
+                "operation_id": "1", "reachability": "potentially_exposed",
+                "active_levels": {"entry": 1.0, "exit": None, "stop_loss": 0.9, "take_profit": 1.1,
+                                  "nested": {"verdict": "must not escape"}},
+                "nested": {"deal_count": 4},
+            }],
+            "potentially_exposed_ids": ["1"],
+            "no_exposure": False,
+            "nested": {"outcome": "must not escape"},
+        }], separators=(",", ":")),
+        True, "pending", "c" * 64, "2026-08-20T00:00:00Z",
+    )
+
+    projected = divergence_incident(incident, None).model_dump()
+    encoded = json.dumps(projected, sort_keys=True)
+
+    assert projected["projection_kind"] == "oos"
+    assert projected["actionable"] is True
+    assert "weights" not in projected
+    assert not any(
+        token in encoded for token in (
+            "net_profit", "gross_profit", "gross_loss", "weight", "aggregate_performance",
+            "trade_count", "deal_count", "outcome", "verdict", "result",
+        )
+    )

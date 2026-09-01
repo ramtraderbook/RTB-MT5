@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import json
 import sqlite3
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.api.models import DivergenceDecisionRequest, DivergenceDecisionResponse
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.pipeline_config import load_profile, profile_matches
@@ -24,12 +28,68 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
+from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 
 router = APIRouter()
 
 
 def _ps(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
+
+
+def _operator_principal(
+    authorization: str | None = Header(default=None),
+    settings: object = Depends(get_settings),
+) -> str:
+    actor = getattr(settings, "operator_decision_actor", None)
+    token = getattr(settings, "operator_decision_token", None)
+    if not isinstance(actor, str) or not actor.strip() or not isinstance(token, str) or not token:
+        raise HTTPException(
+            status_code=503, detail="operator decision authentication is unavailable"
+        )
+    if authorization is None or not hmac.compare_digest(authorization, f"Bearer {token}"):
+        raise HTTPException(status_code=401, detail="operator authentication is required")
+    return actor
+
+
+@router.post(
+    "/candidates/{candidate_id}/tick-divergences/{incident_id}/decision",
+    response_model=DivergenceDecisionResponse,
+)
+def decide_tick_divergence(
+    candidate_id: str,
+    incident_id: int,
+    request: DivergenceDecisionRequest,
+    conn: sqlite3.Connection = Depends(get_conn),
+    actor: str = Depends(_operator_principal),
+) -> DivergenceDecisionResponse:
+    """Persist a bounded operator decision; resumption remains driver-owned."""
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+    except KeyError as error:
+        raise HTTPException(status_code=404, detail="candidate not found") from error
+    repository = DivergenceDecisionRepository(conn)
+    incident = repository.get_incident_by_id(incident_id)
+    if incident is None or incident.candidate_id != candidate.id:
+        raise HTTPException(status_code=404, detail="tick divergence incident not found")
+    try:
+        decision = repository.record_decision(
+            incident_id=incident.id,
+            decision=request.decision,
+            actor=actor,
+            justification=request.justification,
+            request_identity=hashlib.sha256(
+                f"{actor}:{incident.id}".encode()
+            ).hexdigest(),
+            recorded_at_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    return DivergenceDecisionResponse(
+        incident_id=incident.id,
+        decision=decision.decision,
+        disposition="resumable" if decision.decision == "continue" else "rejected",
+    )
 
 
 _NEXT_STAGE = {

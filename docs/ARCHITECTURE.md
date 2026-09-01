@@ -200,9 +200,10 @@ design and is not an LLM authoring surface. Only the generic MCP tools named
 verification tools execute real gated work. React reads their evidence but does
 not reimplement them.
 
-The API has five sanctioned mutating POST actions: campaign creation,
-next-start binding, drive-job creation, confined bundle export, and audit
-execution, plus one read-only profile-compatibility POST. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
+The API closed mutation policy includes POST
+`/candidates/{candidate_id}/tick-divergences/{incident_id}/decision`. It records
+an audited `continue` or `reject` only; it does not drive, rerun, or alter the
+committed attempt. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
 arguments and launch existing composition roots; `rtb.api` still cannot import
 `rtb.tester`, does not run pipeline logic inside a request, and never installs a
 bundle or operates a terminal.
@@ -251,6 +252,20 @@ reference a committed `professional_stage_attempts` row whose requested and
 observed models are both 4. `rtb.fidelity` accepts only its exact canonical
 `funnel-v1` policy; the Model assignments, shortlist width, and calibration
 threshold are not tunable profile values.
+
+**Closed-bar market divergence workflow.** A valid market divergence is handled
+only for `evaluate_on=closed_bar`: if conservative analysis finds no potentially
+exposed operation records, the incident is recorded/notified and automatically
+continues. If it finds potentially exposed records, the driver pauses for an
+audited operator `continue` or `reject`; a later sanctioned drive resumes the
+exact committed attempt without rerunning it. “Potentially exposed” is a
+conservative upper bound, not proof that a result changed. Its non-OOS weights
+are fractions of net profit, gross profit, and gross loss—not operation counts.
+Invalid or incomplete divergence evidence remains a hard block, and
+`evaluate_on=tick` remains strict rather than becoming deferrable. While a final
+OOS decision is pending, the server hides performance derivations to preserve the
+write-once look; CandidateDetail shows the incident and decision surface without
+those values.
 
 Tick attestation uses schema v2. It validates raw `flags` fail-closed against
 `_ALLOWED_TICK_FLAG_MASK` but excludes flags from the identity digest. MT5 can

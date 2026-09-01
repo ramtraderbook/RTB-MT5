@@ -5,6 +5,7 @@ import {
   isAuditResultResponse,
   isCampaignResponse,
   isCandidateDetailResponse,
+  isDivergenceDecisionResponse,
   isCandidateResponse,
   isJsonObject,
   isReportResponse,
@@ -251,6 +252,32 @@ describe("response contract guards", () => {
   // Forward compatibility: a backend that ADDS a field is not breaking any
   // view, so an unknown extra key must not turn a good deploy into a
   // client-side outage.
+  describe("tick divergence projections", () => {
+    const common = {
+      id: 17, professional_attempt_id: "attempt-1", stage: "final-in-sample", ordinal: 1,
+      is_oos: true, status: "pending", receipt_sha256: "a".repeat(64), payload_sha256: "b".repeat(64),
+      actionable: true, recorded_at_utc: "2026-01-01T00:00:00Z", source_evidence: {}, active_facts: [], decision: null,
+    };
+
+    it("accepts OOS projections only when performance keys are absent", () => {
+      expect(isCandidateDetailResponse({ ...candidateDetailResponse(), tick_divergences: [{ ...common, projection_kind: "oos" }] })).toBe(true);
+      for (const key of ["weights", "net_profit", "gross_profit", "gross_loss", "net_profit_fraction", "gross_profit_fraction", "gross_loss_fraction", "net_profit_weight", "gross_profit_weight", "gross_loss_weight", "performance", "performance_metrics", "result", "result_metrics"]) {
+        expect(isCandidateDetailResponse({ ...candidateDetailResponse(), tick_divergences: [{ ...common, projection_kind: "oos", [key]: key === "weights" ? { net_profit_fraction: 0.1, gross_profit_fraction: null, gross_loss_fraction: null } : 0.1 }] })).toBe(false);
+      }
+    });
+
+    it("requires all nullable non-OOS weight fields", () => {
+      const nonOos = { ...common, is_oos: false, projection_kind: "non_oos", weights: { net_profit_fraction: 0.1, gross_profit_fraction: null, gross_loss_fraction: 0.3 } };
+      expect(isCandidateDetailResponse({ ...candidateDetailResponse(), tick_divergences: [nonOos] })).toBe(true);
+      expect(isCandidateDetailResponse({ ...candidateDetailResponse(), tick_divergences: [{ ...nonOos, weights: { net_profit_fraction: 0.1, gross_profit_fraction: null } }] })).toBe(false);
+    });
+
+    it("accepts only coherent decision responses", () => {
+      expect(isDivergenceDecisionResponse({ incident_id: 17, decision: "reject", disposition: "rejected", actionable: false })).toBe(true);
+      expect(isDivergenceDecisionResponse({ incident_id: 17, decision: "reject", disposition: "resumable", actionable: false })).toBe(false);
+    });
+  });
+
   it("accepts an unknown extra field", () => {
     expect(isCampaignResponse({ ...campaignResponse(), a_new_backend_field: 1 })).toBe(true);
   });

@@ -79,6 +79,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import os
 import socket
 import sqlite3
 from pathlib import Path
@@ -203,6 +204,31 @@ def _configure_logging() -> None:
     timestamped/leveled `StreamHandler` to the root logger, which `rtb.api`
     propagates to, without touching uvicorn's own logger configuration."""
     logging.basicConfig(level=logging.INFO)
+
+
+_OPERATOR_DECISION_ACTOR_ENV = "RTB_OPERATOR_DECISION_ACTOR"
+_OPERATOR_DECISION_TOKEN_ENV = "RTB_OPERATOR_DECISION_TOKEN"
+
+
+def _operator_decision_settings_from_environment() -> dict[str, str]:
+    """Load the optional divergence-decision principal from process secrets.
+
+    Both variables deliberately travel through the server process environment,
+    never command-line arguments (which are routinely visible to local users).
+    They are a pair: a partial or blank configuration is an operator startup
+    error rather than a deployment that appears configured but always refuses.
+    """
+    actor = os.environ.get(_OPERATOR_DECISION_ACTOR_ENV)
+    token = os.environ.get(_OPERATOR_DECISION_TOKEN_ENV)
+    if actor is None and token is None:
+        return {}
+    if not isinstance(actor, str) or not actor.strip() or not isinstance(token, str) or not token:
+        raise SystemExit(
+            "python -m rtb.api: configure both "
+            f"{_OPERATOR_DECISION_ACTOR_ENV} and {_OPERATOR_DECISION_TOKEN_ENV}, "
+            "or neither."
+        )
+    return {"operator_decision_actor": actor, "operator_decision_token": token}
 
 
 DEFAULT_PORT = 8010
@@ -415,6 +441,7 @@ def main(argv: list[str] | None = None) -> None:
     settings = ApiSettings(
         db_path=args.db,
         registry_path=args.registry,
+        **_operator_decision_settings_from_environment(),
         **({} if args.reports_root is None else {"reports_root": args.reports_root}),
     )
     # C1: fail closed on a mistyped/absent path BEFORE `create_app()` and

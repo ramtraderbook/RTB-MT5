@@ -34,7 +34,8 @@ def test_funnel_selection_is_structurally_non_decisive() -> None:
 def test_migration_058_installs_write_once_funnel_authorities() -> None:
     conn = db.connect(":memory:")
 
-    assert schema.latest_version() == 58
+    assert schema.latest_version() >= 58
+    assert 58 in dict(schema.MIGRATIONS)
     tables = {
         row[0]
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()

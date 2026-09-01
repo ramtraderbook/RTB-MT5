@@ -109,6 +109,10 @@ def _frame(event: str, **changes: object) -> str:
     payload.update(changes)
     if event == "END":
         payload.setdefault("observations", [])
+        payload.setdefault("daily_bid_extrema", [{
+            "day": "1970-01-01", "bid_min": 0.0, "bid_max": 0.0,
+            "ask_min": -0.0, "ask_max": -0.0,
+        }])
     return "RTB_ATTEST|" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
 
 
@@ -213,6 +217,74 @@ def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) 
     ]
 
 
+def test_stream_evidence_retains_only_bounded_utc_day_bid_ask_extrema() -> None:
+    start = datetime(2025, 1, 1, 1, 59, 59, tzinfo=UTC)
+    evidence = canonical_tick_stream((
+        dataclasses.replace(_tick_at(start), bid=1.2, ask=1.3),
+        dataclasses.replace(_tick_at(start + timedelta(days=1)), bid=1.1, ask=1.4),
+    ))
+
+    assert evidence.payload is not None
+    assert evidence.daily_bid_extrema == (
+        attestation.DailyBidExtrema("2025-01-01", 1.2, 1.2, 1.3, 1.3),
+        attestation.DailyBidExtrema("2025-01-02", 1.1, 1.1, 1.4, 1.4),
+    )
+
+
+
+def test_complete_content_mismatch_has_payload_free_market_divergence(tmp_path) -> None:
+    tick = dataclasses.replace(_tick_at(datetime(2025, 1, 1, tzinfo=UTC)), bid=1.2, ask=1.3)
+    journal = tmp_path / "tester.log"
+    journal.write_text(
+        _frame("START", run_inputs={
+            "window_from_utc": "2025-01-01T00:00:00+00:00",
+            "window_to_utc": "2025-01-02T00:00:00+00:00",
+        }) + "\n" + _frame(
+            "END", count=1, digest="0" * 64, observations=[],
+            daily_bid_extrema=[{
+                "day": "2025-01-01", "bid_min": 1.0, "bid_max": 1.2,
+                "ask_min": 1.1, "ask_max": 1.3,
+            }],
+        ) + "\n", encoding="utf-8",
+    )
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (dataclasses.asdict(tick),), "EURUSD", -1,
+        "a" * 64, "attempt-1", 4, (), journal_mode="replace",
+    )
+    observer.begin()
+
+    with pytest.raises(attestation.ValidMarketDivergence) as raised:
+        observer.verify()
+
+    evidence = raised.value.evidence
+    assert evidence.source.payload is None and evidence.independent.payload is None
+    assert evidence.reachability[0].envelopes() == (
+        (1.0, 1.2), (1.2, 1.2), (1.1, 1.3), (1.3, 1.3),
+    )
+
+
+@pytest.mark.parametrize("extrema", (None, [], [{"day": "2025-01-01"}]))
+def test_mismatch_without_complete_daily_extrema_remains_hard_invalid(tmp_path, extrema) -> None:
+    tick = _tick_at(datetime(2025, 1, 1, tzinfo=UTC))
+    end = {"count": 1, "digest": "0" * 64, "observations": []}
+    end["daily_bid_extrema"] = extrema
+    journal = tmp_path / "tester.log"
+    journal.write_text(
+        _frame("START", run_inputs={
+            "window_from_utc": "2025-01-01T00:00:00+00:00",
+            "window_to_utc": "2025-01-02T00:00:00+00:00",
+        }) + "\n" + _frame("END", **end) + "\n", encoding="utf-8",
+    )
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (dataclasses.asdict(tick),), "EURUSD", -1,
+        "a" * 64, "attempt-1", 4, (), journal_mode="replace",
+    )
+    observer.begin()
+
+    with pytest.raises(TickAttestationError):
+        observer.verify()
+
+
 @pytest.mark.parametrize(
     ("symbol", "owned_count", "owned_digest", "expected_delta"),
     (
@@ -238,7 +310,10 @@ def test_attestation_mismatch_reports_safe_structured_evidence(
     journal.write_text(
         start
         + "\n"
-        + _frame("END", count=owned_count, digest=reported_digest, observations=[])
+        + _frame(
+            "END", count=owned_count, digest=reported_digest, observations=[],
+            daily_bid_extrema=[dataclasses.asdict(item) for item in independent.daily_bid_extrema],
+        )
         + "\n",
         encoding="utf-8",
     )
@@ -258,12 +333,15 @@ def test_attestation_mismatch_reports_safe_structured_evidence(
     with pytest.raises(TickAttestationError) as caught:
         observer.verify()
 
-    assert str(caught.value) == (
-        "owned MQL stream differs from CopyTicksRange "
-        f"(owned_count={owned_count}, independent_count=1, "
-        f"count_delta={expected_delta}, owned_digest={reported_digest}, "
-        f"independent_digest={independent.digest})"
-    )
+    if owned_count == 1:
+        assert isinstance(caught.value, attestation.ValidMarketDivergence)
+    else:
+        assert str(caught.value) == (
+            "owned MQL stream differs from CopyTicksRange "
+            f"(owned_count={owned_count}, independent_count=1, "
+            f"count_delta={expected_delta}, owned_digest={reported_digest}, "
+            f"independent_digest={independent.digest})"
+        )
     assert all(
         field not in str(caught.value)
         for field in ("bid=", "ask=", "last=", "volume=", "volume_real=", "price=")

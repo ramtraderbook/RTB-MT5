@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -131,8 +132,42 @@ def _validate(arguments: tuple[str, ...]) -> None:
         raise ValueError("operator job arguments do not match the closed grammar")
 
 
-def _terminal_outcome(arguments: tuple[str, ...], exit_code: int | None) -> tuple[str, str | None]:
+def _terminal_outcome(
+    arguments: tuple[str, ...], exit_code: int | None, stdout: str = ""
+) -> tuple[str, str | None]:
     module = arguments[2]
+    if module == "rtb.orchestrator" and isinstance(stdout, str):
+        # The launcher prints one JSON object.  Incidental process output must
+        # retain the established exit-code classification.
+        encoded = stdout.strip()
+        try:
+            document = (
+                json.loads(encoded)
+                if encoded.startswith("{") and encoded.endswith("}")
+                else None
+            )
+        except (TypeError, ValueError):
+            document = None
+        if isinstance(document, dict) and document.get("exit_code") == exit_code:
+            incident_id = document.get("divergence_incident_id")
+            if (
+                document.get("kind") == "OPERATOR_DECISION_REQUIRED"
+                and exit_code == 0
+                and isinstance(incident_id, int)
+                and not isinstance(incident_id, bool)
+                and incident_id > 0
+            ):
+                # The child is already complete.  Persist success for this owned
+                # process while its candidate remains resumably paused.
+                return "succeeded", None
+            if (
+                document.get("kind") == "REJECTED_BY_OPERATOR"
+                and exit_code == 3
+                and isinstance(incident_id, int)
+                and not isinstance(incident_id, bool)
+                and incident_id > 0
+            ):
+                return "refused", None
     refused_code = 5 if module in {
         "rtb.orchestrator", "rtb.orchestrator.staged_execution",
     } else 3
@@ -180,7 +215,7 @@ def _finish_communicated(
             error=str(original_error),
         )
         return
-    state, result_path = _terminal_outcome(arguments, exit_code)
+    state, result_path = _terminal_outcome(arguments, exit_code, stdout)
     repository.finish(
         job_id,
         state=state,
@@ -312,10 +347,13 @@ def launch_job(db_path: Path, job_id: str, arguments: tuple[str, ...]) -> None:
             expired = threading.Event()
             stalled = threading.Event()
             watch = None
-            if job.deadline_at_utc is not None or watchdog_policy is not None:
+            if job.deadline_at_utc is not None or (
+                watchdog_policy is not None and arguments[2] != "rtb.approved"
+            ):
                 watch = threading.Thread(
-                    target=_deadline_watch,
-                    args=(db_path, job_id, owned, stop_watch, expired, stalled),
+                    target=lambda: _deadline_watch(
+                        db_path, job_id, owned, stop_watch, expired, stalled,
+                    ),
                     name=f"operator-job-deadline-{job_id}",
                 )
             with _REGISTRY_CHANGED:

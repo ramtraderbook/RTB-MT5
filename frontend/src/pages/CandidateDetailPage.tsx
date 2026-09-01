@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router-dom";
-import { useCandidateDossier } from "../api/hooks";
-import { getCandidateDossier } from "../api/candidates";
+import { useCandidate, useCandidateDossier } from "../api/hooks";
+import { getCandidate, getCandidateDossier } from "../api/candidates";
 import type { ApiResult } from "../api/client";
-import type { CandidateDossierResponse } from "../api/types";
+import type { CandidateDetailResponse, CandidateDossierResponse, DivergenceIncidentResponse } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { EvaluationDossier, MetricTable } from "../components/EvaluationDossier";
 import { Loading } from "../components/Loading";
-import { driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
+import { decideTickDivergence, driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
 
 const PRE_OOS_STATES = new Set([
   "IDEA", "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
@@ -18,6 +18,29 @@ interface RouteValue<T> {
   value: T;
 }
 
+function displayEvidence(value: unknown): string {
+  if (value === null) return "Not recorded";
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
+  return "Not recorded";
+}
+
+function exposureFacts(incident: DivergenceIncidentResponse) {
+  return incident.active_facts.flatMap((fact, factIndex) => {
+    const operations = Array.isArray(fact.operations) ? fact.operations : [];
+    return operations.map((operation, operationIndex) => {
+      const row = typeof operation === "object" && operation !== null ? operation as Record<string, unknown> : {};
+      const levels = typeof row.active_levels === "object" && row.active_levels !== null
+        ? row.active_levels as Record<string, unknown> : {};
+      return {
+        key: `${factIndex}:${operationIndex}`,
+        day: fact.divergent_day, operation: row.operation_id, entry: levels.entry, exit: levels.exit,
+        stopLoss: levels.stop_loss, takeProfit: levels.take_profit, complete: row.evidence_complete,
+        reachability: row.reachability, extrema: fact.owned_extrema, independentExtrema: fact.independent_extrema,
+      };
+    });
+  });
+}
+
 export function CandidateDetailPage() {
   const [terminal, setTerminal] = useState("research_01");
   const [profile, setProfile] = useState("config/pipeline.json");
@@ -25,6 +48,13 @@ export function CandidateDetailPage() {
   const [jobState, setJobState] = useState<RouteValue<OperatorJobResponse> | null>(null);
   const [refreshedDossierState, setRefreshedDossierState] =
     useState<RouteValue<CandidateDossierResponse> | null>(null);
+  const [refreshedCandidateState, setRefreshedCandidateState] = useState<RouteValue<CandidateDetailResponse> | null>(null);
+  const [decisionDrafts, setDecisionDrafts] = useState<Record<string, { justification: string }>>({});
+  // Deliberately in component memory only: never localStorage/sessionStorage.
+  const [operatorToken, setOperatorToken] = useState("");
+  const [decisionBusy, setDecisionBusy] = useState<string | null>(null);
+  const [decisionError, setDecisionError] = useState<RouteValue<Exclude<ApiResult<unknown>, { kind: "ok" }>> | null>(null);
+  const [decisionSuccess, setDecisionSuccess] = useState<RouteValue<"resumable" | "rejected"> | null>(null);
   const [actionErrorState, setActionErrorState] =
     useState<RouteValue<Exclude<ApiResult<unknown>, { kind: "ok" }>> | null>(null);
   const [pollFailures, setPollFailures] = useState(0);
@@ -36,6 +66,7 @@ export function CandidateDetailPage() {
   const { candidateId } = useParams<{ candidateId: string }>();
   const routeCandidateId = candidateId ?? "";
   const state = useCandidateDossier(routeCandidateId);
+  const candidateState = useCandidate(routeCandidateId);
   const readiness = readinessState?.candidateId === routeCandidateId
     ? readinessState.value : null;
   const job = jobState?.candidateId === routeCandidateId ? jobState.value : null;
@@ -44,10 +75,18 @@ export function CandidateDetailPage() {
     ? refreshedDossierState.value : null;
   const actionError = actionErrorState?.candidateId === routeCandidateId
     ? actionErrorState.value : null;
+  const refreshedCandidate = refreshedCandidateState?.candidateId === routeCandidateId && refreshedCandidateState.value.candidate_id === routeCandidateId ? refreshedCandidateState.value : null;
+  const decisionFailure = decisionError?.candidateId === routeCandidateId ? decisionError.value : null;
+  const decisionOutcome = decisionSuccess?.candidateId === routeCandidateId ? decisionSuccess.value : null;
   useEffect(() => {
     setReadinessState(null);
     setJobState(null);
     setRefreshedDossierState(null);
+    setRefreshedCandidateState(null);
+    setDecisionDrafts({});
+    setDecisionBusy(null);
+    setDecisionError(null);
+    setDecisionSuccess(null);
     setActionErrorState(null);
     setPollFailures(0);
     setPollRetry(0);
@@ -146,6 +185,7 @@ export function CandidateDetailPage() {
   if (state.loading) return <Loading />;
   if (state.kind !== "ok") return <ErrorMessage result={state} />;
   const dossier = refreshedDossier ?? state.data;
+  const divergenceDetail = refreshedCandidate ?? (!candidateState.loading && candidateState.kind === "ok" ? candidateState.data : null);
   const parameters = Object.entries(dossier.candidate.params).map(([label, value]) => {
     const scalar = typeof value === "string" || typeof value === "number" || typeof value === "boolean";
     return {
@@ -160,6 +200,39 @@ export function CandidateDetailPage() {
     <div>
       <EvaluationDossier dossier={dossier} />
       <section><h3>Candidate parameters</h3><MetricTable metrics={parameters} /></section>
+      {divergenceDetail && divergenceDetail.tick_divergences.length > 0 && <section aria-labelledby="tick-divergences-heading">
+        <h3 id="tick-divergences-heading">Tick divergence history</h3>
+        <p>Potentially exposed operations are conservative upper bounds, not proof that a trade was changed.</p>
+        {divergenceDetail.tick_divergences.map((incident) => {
+          const key = `${routeCandidateId}:${incident.id}`;
+          const draft = decisionDrafts[key] ?? { justification: "" };
+          const busy = decisionBusy === key;
+          return <article key={incident.id}>
+            <h4>Incident {incident.id}: {incident.status.replaceAll("_", " ")}</h4>
+            <p>Stage: {incident.stage}; attempt: {incident.professional_attempt_id}; recorded: {incident.recorded_at_utc}</p>
+            {incident.projection_kind === "oos" ? <p>Out-of-sample performance is write-once and intentionally hidden; no performance derivation is shown.</p> : <dl><dt>Net-profit weight</dt><dd>{displayEvidence(incident.weights.net_profit_fraction)}</dd><dt>Gross-profit weight</dt><dd>{displayEvidence(incident.weights.gross_profit_fraction)}</dd><dt>Gross-loss weight</dt><dd>{displayEvidence(incident.weights.gross_loss_fraction)}</dd></dl>}
+            {exposureFacts(incident).map((fact) => <dl key={fact.key}>
+              <dt>Operation</dt><dd>{displayEvidence(fact.operation)}</dd><dt>Day</dt><dd>{displayEvidence(fact.day)}</dd><dt>Entry</dt><dd>{displayEvidence(fact.entry)}</dd><dt>Exit</dt><dd>{displayEvidence(fact.exit)}</dd><dt>SL</dt><dd>{displayEvidence(fact.stopLoss)}</dd><dt>TP</dt><dd>{displayEvidence(fact.takeProfit)}</dd><dt>Owned extrema</dt><dd>{JSON.stringify(fact.extrema ?? {})}</dd><dt>Independent extrema</dt><dd>{JSON.stringify(fact.independentExtrema ?? {})}</dd><dt>Evidence complete</dt><dd>{displayEvidence(fact.complete)}</dd><dt>Reachability</dt><dd>{displayEvidence(fact.reachability)}</dd>
+            </dl>)}
+            {incident.decision && <p>Decision: {displayEvidence(incident.decision.decision)} by {displayEvidence(incident.decision.actor)} — {displayEvidence(incident.decision.justification)}</p>}
+            {incident.status === "auto_continued" && <p>This incident was automatically continued; no operator decision is available.</p>}
+            {incident.actionable && <fieldset disabled={busy}><legend>Record operator decision</legend>
+              <p>The server records the configured operator principal. This token is kept only until this page is closed.</p>
+              <label>Operator token<input type="password" autoComplete="off" aria-label="Operator token" value={operatorToken} onChange={(event) => setOperatorToken(event.target.value)} /></label>
+              <label>Justification<textarea aria-label={`Justification for divergence ${incident.id}`} value={draft.justification} onChange={(event) => setDecisionDrafts((drafts) => ({ ...drafts, [key]: { ...draft, justification: event.target.value } }))} /></label>
+              {(["continue", "reject"] as const).map((decision) => <button key={decision} disabled={busy || !operatorToken.trim() || !draft.justification.trim()} aria-busy={busy} onClick={async () => {
+                if (decisionBusy || !operatorToken.trim() || !draft.justification.trim()) return; setDecisionBusy(key); setDecisionError(null); setDecisionSuccess(null);
+                const result = await decideTickDivergence(routeCandidateId, incident.id, { decision, justification: draft.justification }, operatorToken);
+                if (result.kind === "ok") { setDecisionSuccess({ candidateId: routeCandidateId, value: result.data.disposition }); const refreshed = await getCandidate(routeCandidateId); if (refreshed.kind === "ok" && refreshed.data.candidate_id === routeCandidateId) setRefreshedCandidateState({ candidateId: routeCandidateId, value: refreshed.data }); else if (refreshed.kind !== "ok") setDecisionError({ candidateId: routeCandidateId, value: refreshed }); } else setDecisionError({ candidateId: routeCandidateId, value: result });
+                setDecisionBusy(null);
+              }}>{busy ? "Recording decision..." : decision === "continue" ? "Continue" : "Reject"}</button>)}
+            </fieldset>}
+          </article>;
+        })}
+        {decisionOutcome === "resumable" && <p>Decision recorded: continuation is resumable.</p>}
+        {decisionOutcome === "rejected" && <p>Decision recorded: candidate is rejected.</p>}
+        {decisionFailure && <ErrorMessage result={decisionFailure} />}
+      </section>}
       <section>
         <h3>Can I run?</h3>
         <label>Research terminal<input value={terminal} onChange={(event) => setTerminal(event.target.value)} /></label>

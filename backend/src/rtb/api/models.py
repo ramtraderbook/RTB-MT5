@@ -644,6 +644,60 @@ class CandidateResponse(BaseModel):
         )
 
 
+class DivergenceDecisionRequest(BaseModel):
+    """Authenticated, exact-idempotent operator disposition of one incident."""
+
+    model_config = _FORBID_EXTRA
+
+    decision: Literal["continue", "reject"]
+    justification: StrictStr
+
+    @field_validator("justification")
+    @classmethod
+    def _require_nonblank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
+
+
+class DivergenceDecisionResponse(BaseModel):
+    incident_id: int
+    decision: Literal["continue", "reject"]
+    disposition: Literal["resumable", "rejected"]
+    actionable: bool = False
+
+
+class DivergenceWeightsResponse(BaseModel):
+    net_profit_fraction: float | None
+    gross_profit_fraction: float | None
+    gross_loss_fraction: float | None
+
+
+class DivergenceIncidentResponse(BaseModel):
+    id: int
+    professional_attempt_id: str
+    stage: str
+    ordinal: int
+    is_oos: bool
+    status: Literal["pending", "auto_continued", "continued", "rejected"]
+    receipt_sha256: str
+    payload_sha256: str
+    actionable: bool
+    recorded_at_utc: str
+    source_evidence: dict[str, Any]
+    active_facts: list[dict[str, Any]]
+    decision: dict[str, Any] | None = None
+
+
+class OosDivergenceIncidentResponse(DivergenceIncidentResponse):
+    projection_kind: Literal["oos"] = "oos"
+
+
+class NonOosDivergenceIncidentResponse(DivergenceIncidentResponse):
+    projection_kind: Literal["non_oos"] = "non_oos"
+    weights: DivergenceWeightsResponse
+
+
 class CandidateDetailResponse(CandidateResponse):
     """`CandidateResponse` plus OOS/walk-forward/sensitivity/Monte Carlo/
     optimization evidence, each `None` when the candidate has not reached
@@ -662,6 +716,7 @@ class CandidateDetailResponse(CandidateResponse):
     sensitivity_result: SensitivityResultResponse | None = None
     monte_carlo_result: MonteCarloResultResponse | None = None
     optimization_result: OptimizationResultResponse | None = None
+    tick_divergences: list[OosDivergenceIncidentResponse | NonOosDivergenceIncidentResponse] = []
 
 
 class MonteCarloVisualizationResponse(BaseModel):

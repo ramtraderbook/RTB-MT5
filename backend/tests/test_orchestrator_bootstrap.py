@@ -938,6 +938,37 @@ class TestOutcomeToDocument:
         assert doc["retry_hint"] == "retry-may-help"
         assert doc["failure"] == outcome.failure
 
+    def test_operator_decision_required_serializes_incident_as_a_clean_pause(self) -> None:
+        outcome = PipelineOutcome(
+            kind=OutcomeKind.OPERATOR_DECISION_REQUIRED,
+            final_state="OPTIMIZED",
+            stopped_at="OPTIMIZED",
+            divergence_incident_id=17,
+        )
+
+        doc, exit_code = outcome_to_document(
+            outcome, candidate_id="c1", campaign_id="camp1", strategy=None, max_attempts=2
+        )
+
+        assert (doc["kind"], doc["divergence_incident_id"], exit_code) == (
+            "OPERATOR_DECISION_REQUIRED", 17, 0,
+        )
+
+    def test_rejected_by_operator_serializes_its_incident_as_a_normal_refusal(self) -> None:
+        outcome = PipelineOutcome(
+            kind=OutcomeKind.REJECTED_BY_OPERATOR,
+            final_state="CANDIDATE_REJECTED",
+            divergence_incident_id=17,
+        )
+
+        doc, exit_code = outcome_to_document(
+            outcome, candidate_id="c1", campaign_id="camp1", strategy=None, max_attempts=2
+        )
+
+        assert (doc["kind"], doc["divergence_incident_id"], exit_code) == (
+            "REJECTED_BY_OPERATOR", 17, 3,
+        )
+
     def test_strategy_is_narrowed_to_exactly_three_fields(self) -> None:
         strategy = Strategy(
             id=1,
@@ -994,6 +1025,8 @@ class TestBuildResultDocumentRefusedAndFailed:
             LauncherOutcomeKind.APPROVED: 0,
             LauncherOutcomeKind.FAILED: 1,
             LauncherOutcomeKind.REJECTED_BY_GATE: 3,
+            LauncherOutcomeKind.REJECTED_BY_OPERATOR: 3,
+            LauncherOutcomeKind.OPERATOR_DECISION_REQUIRED: 0,
             LauncherOutcomeKind.INCONCLUSIVE: 4,
             LauncherOutcomeKind.REFUSED: 5,
         }

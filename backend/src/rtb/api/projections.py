@@ -16,8 +16,11 @@ from rtb.api.models import (
     CandidateResponse,
     DesignDossierResponse,
     DesignLineageProjection,
+    DivergenceWeightsResponse,
     MetricProjection,
     MonteCarloVisualizationResponse,
+    NonOosDivergenceIncidentResponse,
+    OosDivergenceIncidentResponse,
     OptimizationAttemptProjection,
     OptimizationTrialProjection,
     ProfessionalDecisionSummary,
@@ -42,6 +45,7 @@ from rtb.storage.campaigns import (
     TransitionLog,
     WalkForwardResultRecord,
 )
+from rtb.storage.divergence_decisions import DivergenceDecision, DivergenceIncident
 from rtb.storage.evidence import (
     OptimizationTrialRecord,
     ProfessionalApprovalEvidenceRecord,
@@ -140,6 +144,137 @@ def monte_carlo_visualization(
 
 def _malformed_visualization(reason: str) -> MonteCarloVisualizationResponse:
     return MonteCarloVisualizationResponse(status="malformed", reason=reason)
+
+
+_OOS_PROHIBITED_RESULT_KEYS = frozenset({
+    "weight", "weights", "net_profit", "gross_profit", "gross_loss", "profit",
+    "loss", "numerator", "denominator", "fraction", "aggregate", "performance",
+    "metric", "metrics", "trade", "trades", "deal", "deals", "count", "outcome",
+    "verdict", "result",
+})
+
+
+def _assert_oos_exposure_only(value: object) -> None:
+    """Fail closed if an OOS projection contains performance-result vocabulary."""
+    if isinstance(value, dict):
+        for key, nested in value.items():
+            if (
+                not isinstance(key, str)
+                or (
+                    key not in {"stop_loss", "take_profit"}
+                    and any(word in key.casefold() for word in _OOS_PROHIBITED_RESULT_KEYS)
+                )
+            ):
+                raise ValueError("OOS divergence projection contains result-derived facts")
+            _assert_oos_exposure_only(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            _assert_oos_exposure_only(nested)
+
+
+def _oos_exposure_facts(value: object) -> list[dict[str, object]]:
+    """Return only reachability facts needed to decide an OOS divergence pause."""
+    if not isinstance(value, list):
+        raise ValueError("OOS divergence exposure is malformed")
+    projected: list[dict[str, object]] = []
+    for day in value:
+        if not isinstance(day, dict):
+            raise ValueError("OOS divergence exposure is malformed")
+        operations = day.get("operations")
+        if not isinstance(operations, list):
+            raise ValueError("OOS divergence exposure is malformed")
+        projected_operations: list[dict[str, object]] = []
+        for operation in operations:
+            if not isinstance(operation, dict):
+                raise ValueError("OOS divergence exposure is malformed")
+            levels = operation.get("active_levels")
+            if not isinstance(levels, dict):
+                raise ValueError("OOS divergence exposure is malformed")
+            projected_operations.append({
+                "operation_id": operation.get("operation_id"),
+                "opened_at_utc": operation.get("opened_at_utc"),
+                "closed_at_utc": operation.get("closed_at_utc"),
+                "active_levels": {
+                    key: levels.get(key)
+                    for key in ("entry", "exit", "stop_loss", "take_profit")
+                },
+                "evidence_complete": operation.get("evidence_complete"),
+                "reachability": operation.get("reachability"),
+            })
+        extrema = {}
+        for name in ("owned_extrema", "independent_extrema"):
+            candidate = day.get(name)
+            if not isinstance(candidate, dict):
+                raise ValueError("OOS divergence exposure is malformed")
+            extrema[name] = {
+                key: candidate.get(key)
+                for key in ("bid_min", "bid_max", "ask_min", "ask_max")
+            }
+        projected.append({
+            "divergent_day": day.get("divergent_day"),
+            **extrema,
+            "operations": projected_operations,
+            "potentially_exposed_ids": day.get("potentially_exposed_ids"),
+            "no_exposure": day.get("no_exposure"),
+        })
+    _assert_oos_exposure_only(projected)
+    return projected
+
+
+def divergence_incident(
+    incident: DivergenceIncident, decision: DivergenceDecision | None,
+) -> OosDivergenceIncidentResponse | NonOosDivergenceIncidentResponse:
+    """Project validated immutable divergence evidence without deriving facts."""
+    try:
+        source = json.loads(incident.source_evidence_json)
+        active_facts = json.loads(incident.exposure_json)
+        weights = json.loads(incident.divergence_json)
+        if (
+            not isinstance(source, dict)
+            or not isinstance(active_facts, list)
+            or not isinstance(weights, dict)
+        ):
+            raise ValueError("incident payload shape is invalid")
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("divergence incident cannot be projected") from exc
+    common = {
+        "id": incident.id,
+        "professional_attempt_id": incident.professional_attempt_id,
+        "stage": incident.stage,
+        "ordinal": incident.ordinal,
+        "is_oos": incident.is_oos,
+        "status": incident.status,
+        "receipt_sha256": incident.receipt_sha256,
+        "payload_sha256": incident.payload_sha256,
+        "actionable": incident.status == "pending",
+        "recorded_at_utc": incident.recorded_at_utc,
+        "source_evidence": source,
+        "active_facts": active_facts,
+        "decision": (
+            {
+                "decision": decision.decision,
+                "actor": decision.actor,
+                "justification": decision.justification,
+                "request_identity": decision.request_identity,
+                "decision_sha256": decision.decision_sha256,
+                "recorded_at_utc": decision.recorded_at_utc,
+            }
+            if decision is not None else None
+        ),
+    }
+    if incident.is_oos:
+        # Result evidence and weights are deliberately never projected for OOS.
+        common["source_evidence"] = {}
+        common["active_facts"] = _oos_exposure_facts(active_facts)
+        return OosDivergenceIncidentResponse(**common)
+    return NonOosDivergenceIncidentResponse(
+        **common,
+        weights=DivergenceWeightsResponse(
+            net_profit_fraction=weights.get("net_profit_fraction"),
+            gross_profit_fraction=weights.get("gross_profit_fraction"),
+            gross_loss_fraction=weights.get("gross_loss_fraction"),
+        ),
+    )
 
 
 _CANDIDATE_STAGES = (

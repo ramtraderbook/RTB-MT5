@@ -61,6 +61,26 @@ def test_environment_binding_records_completed_activities(
     ]
 
 
+def test_authenticated_pause_records_incident_and_conservative_exposure_wording(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    job = _running_job(conn)
+    monkeypatch.setenv(JOB_ID_ENV, job.id)
+    monkeypatch.setenv(JOB_OWNER_ENV, str(job.owner_name))
+
+    recorder = OperatorJobProgressRecorder.from_environment(conn)
+    assert recorder is not None
+    record = recorder.record_operator_decision_required(17)
+
+    assert (record.activity_id, record.phase, record.total_units, record.unit) == (
+        "divergence-incident:17",
+        "COMPLETE",
+        1,
+        "potentially-exposed closed-bar upper-bound",
+    )
+
 def test_environment_binding_rejects_a_foreign_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
