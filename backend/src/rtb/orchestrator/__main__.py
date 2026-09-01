@@ -240,6 +240,7 @@ import sqlite3
 import stat
 import sys
 from contextlib import ExitStack
+from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -514,6 +515,30 @@ def _build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _screening_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m rtb.orchestrator")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--screening-review", action="store_true")
+    mode.add_argument("--screening-decision", choices=("continue", "reject"))
+    parser.add_argument("--candidate-id", required=True)
+    parser.add_argument("--db", required=True)
+    parser.add_argument("--actor")
+    parser.add_argument("--report-base-url", default=_DEFAULT_REPORT_BASE_URL)
+    return parser
+
+
+def _screening_args(argv: list[str] | None) -> argparse.Namespace | None:
+    raw = sys.argv[1:] if argv is None else argv
+    if "--screening-review" not in raw and "--screening-decision" not in raw:
+        return None
+    args = _screening_parser().parse_args(raw)
+    if args.screening_decision and not args.actor:
+        _screening_parser().error("--screening-decision requires --actor")
+    if args.screening_review and args.actor:
+        _screening_parser().error("--actor is only valid with --screening-decision")
+    return args
+
+
 def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     """Parse `argv`. Argparse's own `parser.error()` raises
     `SystemExit(2)` directly -- this function does not catch it, and
@@ -521,6 +546,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     emits no stdout JSON (spec requirement "Machine-Legible Outcome
     Contract", scenario "An argument-shape error is the one documented
     stdout exception")."""
+    screening = _screening_args(argv)
+    if screening is not None:
+        return screening
     parser = _build_parser()
     args = parser.parse_args(argv)
     if args.dry_compose and not args.json:
@@ -964,17 +992,19 @@ def _stage_artifacts(
 
 
 def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -> None:
-    """Persist the authenticated, resumable divergence pause when supervised."""
+    """Record supervised divergence and screening pauses without conflating them."""
     if getattr(getattr(outcome, "kind", None), "value", None) != "OPERATOR_DECISION_REQUIRED":
         return
-    incident_id = getattr(outcome, "divergence_incident_id", None)
-    if incident_id is None:
-        raise RuntimeError("operator decision pause has no divergence incident id")
     from rtb.operator_jobs.progress import OperatorJobProgressRecorder
 
     recorder = OperatorJobProgressRecorder.from_environment(conn)
-    if recorder is not None:
+    if recorder is None:
+        return
+    incident_id = getattr(outcome, "divergence_incident_id", None)
+    if incident_id is not None:
         recorder.record_operator_decision_required(incident_id)
+    else:
+        recorder.record_screening_decision_required()
 
 
 def _close_quietly(conn: sqlite3.Connection) -> None:
@@ -1271,6 +1301,229 @@ def _dry_compose(
     }, 5 if blocked else 0
 
 
+def _as_json_value(value: object) -> object:
+    """Serialize persisted evidence without inventing a parallel projection."""
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {key: _as_json_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_as_json_value(item) for item in value]
+    return value
+
+
+def _reconstruct_in_sample_report(conn: sqlite3.Connection, candidate_id: int):
+    """Recreate the persisted in-sample report consumed by the shared summarizer."""
+    from rtb.storage.campaigns import CandidateBacktestRepository
+    from rtb.storage.repositories import (
+        BacktestOpeningRepository,
+        BacktestRepository,
+        DealRepository,
+    )
+    from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal
+
+    backtest_id = CandidateBacktestRepository(conn).get(candidate_id, "in-sample")
+    if backtest_id is None:
+        return None
+    backtest = BacktestRepository(conn).get(backtest_id)
+    if backtest.expected_payoff is None or backtest.max_drawdown is None:
+        raise ValueError("persisted in-sample report lacks required summary metrics")
+    opening = BacktestOpeningRepository(conn).get(backtest_id)
+    deals = tuple(
+        TesterDeal(
+            time=datetime.fromisoformat(deal.time_value.replace("Z", "+00:00")),
+            deal=deal.deal_ticket,
+            symbol=deal.symbol,
+            type=deal.type,
+            direction=deal.direction or "",
+            volume=deal.volume,
+            price=deal.price,
+            order=deal.order_ticket or 0,
+            commission=deal.commission,
+            swap=deal.swap,
+            profit=deal.profit,
+            balance=_required_deal_balance(deal.balance),
+            comment=deal.comment or "",
+        )
+        for deal in DealRepository(conn).list_for_backtest(backtest_id)
+    )
+    return BacktestReport(
+        metrics=BacktestMetrics(
+            total_net_profit=backtest.total_net_profit,
+            gross_profit=backtest.gross_profit,
+            gross_loss=backtest.gross_loss,
+            profit_factor=backtest.profit_factor,
+            expected_payoff=backtest.expected_payoff,
+            total_trades=backtest.total_trades,
+            max_drawdown=backtest.max_drawdown,
+            max_drawdown_percent=backtest.max_drawdown_percent,
+        ),
+        deals=deals,
+        opening_balance=None if opening is None else opening.opening_balance,
+        opening_balance_at=(
+            None
+            if opening is None
+            else datetime.fromisoformat(opening.opening_balance_at_utc.replace("Z", "+00:00"))
+        ),
+    )
+
+
+def _required_deal_balance(balance: float | None) -> float:
+    if balance is None:
+        raise ValueError("persisted in-sample deal lacks a balance")
+    return balance
+
+
+def _result_evidence(record: object, fields: tuple[str, ...]) -> dict[str, object] | None:
+    if record is None:
+        return None
+    payload = {field: getattr(record, field) for field in fields}
+    for field in tuple(payload):
+        if field.endswith("_json"):
+            payload[field.removesuffix("_json")] = json.loads(payload.pop(field))
+    return _as_json_value(payload)  # type: ignore[return-value]
+
+
+def _report_links(report_slugs: list[str], report_base_url: str) -> list[dict[str, str]]:
+    """Expose only reports actually present under the configured reports root."""
+    from rtb.reports_root import default_reports_root
+
+    root = default_reports_root()
+    links: list[dict[str, str]] = []
+    for slug in report_slugs:
+        directory = root / slug
+        if not directory.is_dir():
+            continue
+        for report in sorted(directory.glob("*.html")):
+            resolved = report.resolve()
+            links.append(
+                {
+                    "file": resolved.as_uri(),
+                    "http": f"{report_base_url.rstrip('/')}/reports/{slug}/{report.name}",
+                }
+            )
+    return links
+
+
+def _screening_review_document(
+    conn: sqlite3.Connection, candidate: Candidate, campaign: Campaign, report_base_url: str
+) -> dict[str, object]:
+    """Build a read-only review from persisted M1 evidence; never open MT5."""
+    from rtb.api.routes.campaigns import _candidate_dossier
+    from rtb.fidelity import ExecutionFidelityPolicy
+    from rtb.storage.campaigns import (
+        MonteCarloResultRepository,
+        OptimizationResultRepository,
+        SensitivityResultRepository,
+        WalkForwardResultRepository,
+    )
+    from rtb.storage.funnel import FunnelCalibrationRepository
+    from rtb.tester.performance import summarize_backtest_report
+
+    dossier = _candidate_dossier(conn, candidate, campaign).model_dump(mode="json")
+    report = _reconstruct_in_sample_report(conn, candidate.id)
+    summary = None if report is None else _as_json_value(asdict(summarize_backtest_report(report)))
+    selected = OptimizationResultRepository(conn).latest_passed(candidate.id)
+    calibration = None
+    if campaign.screening_opt_in:
+        policy = ExecutionFidelityPolicy()
+        calibration = _as_json_value(asdict(FunnelCalibrationRepository(conn).summary(policy)))
+    dossier["screening_review"] = {
+        "in_sample_performance": summary,
+        "selected_grid_point": _result_evidence(
+            selected,
+            (
+                "pass_number", "best_index", "best_params_json", "best_score", "objective_name",
+                "evaluation_from_utc", "evaluation_to_utc", "passed", "recorded_at_utc",
+            ),
+        ),
+        "robustness": {
+            "walk_forward": _result_evidence(
+                WalkForwardResultRepository(conn).get(candidate.id),
+                (
+                    "passed", "profitable_fold_fraction", "max_fold_profit_share",
+                    "fold_windows_json", "fold_metrics_json", "recorded_at_utc",
+                ),
+            ),
+            "sensitivity": _result_evidence(
+                SensitivityResultRepository(conn).get(candidate.id),
+                (
+                    "passed", "robust_point_fraction", "baseline_net_profit",
+                    "grid_points_json", "grid_metrics_json", "evaluation_from_utc",
+                        "evaluation_to_utc", "recorded_at_utc",
+                ),
+            ),
+            "monte_carlo": _result_evidence(
+                MonteCarloResultRepository(conn).get(candidate.id),
+                ("passed", "real_max_drawdown", "result_json", "recorded_at_utc"),
+            ),
+        },
+        "calibration": calibration,
+        "calibration_warnings": [
+            (
+                "Global scope: calibration aggregates all candidates under the policy, "
+                "not this campaign alone."
+            ),
+            (
+                "Operator-continuation selection bias: only candidates continued by an "
+                "operator acquire Model4 results."
+            ),
+            (
+                "No rate while CALIBRATING: counts are shown, but pass rates remain "
+                "unavailable until the policy minimum observations."
+            ),
+            "Swap drift: Model1 and Model4 runs use swap rates in force at different times.",
+        ],
+        "model4_continuation_cost": (
+            "Continuation spends one Model4 shortlist revalidation over the full training "
+            "window plus the final Model4 OOS run -- two decisive runs -- and a third if "
+            "the first shortlist member fails and the predeclared second is attempted. "
+            "M1 screening never approves."
+        ),
+        "report_links": _report_links(dossier["report_slugs"], report_base_url),
+    }
+    return dossier
+
+
+def _screening_document(args: argparse.Namespace) -> tuple[dict[str, object], int]:
+    """Read or record the shared immutable screening decision.
+
+    Bearer authentication is network-only: local CLI filesystem access makes a
+    token redundant, while the mandatory actor still provides audit attribution.
+    """
+    db_path = Path(args.db)
+    _preflight_db_path(db_path)
+    if args.screening_review:
+        uri = f"{db_path.resolve().as_uri()}?mode=ro"
+        conn = sqlite3.connect(uri, uri=True)
+        try:
+            from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+
+            candidate = CandidateRepository(conn).get(args.candidate_id)
+            campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+            return _screening_review_document(conn, candidate, campaign, args.report_base_url), 0
+        finally:
+            _close_quietly(conn)
+    conn = _connect_db(db_path)
+    try:
+        from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+        from rtb.storage.screening import ScreeningRepository
+
+        candidate = CandidateRepository(conn).get(args.candidate_id)
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+        decision = ScreeningRepository(conn).record(
+            candidate_id=candidate.id, campaign_id=campaign.id,
+            decision=args.screening_decision, actor=args.actor, recorded_at_utc=_now_utc_iso(),
+        )
+        return {
+            "candidate_id": candidate.candidate_id, "decision": decision.decision,
+            "actor": decision.actor, "recorded_at_utc": decision.recorded_at_utc,
+            "disposition": "resumable" if decision.decision == "continue" else "rejected",
+        }, 0
+    finally:
+        _close_quietly(conn)
+
+
 def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
     """Everything after argument parsing: every refusal fires here,
     funneled through the two buckets the module docstring describes.
@@ -1278,6 +1531,8 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
     this function or by `main()` -- it is the one documented stdout
     exception (spec requirement "Machine-Legible Outcome Contract")."""
     args = _parse_args(argv)
+    if getattr(args, "screening_review", False) or getattr(args, "screening_decision", None):
+        return _screening_document(args)
     workspace_root = (
         DEFAULT_WORKSPACE_ROOT
         if args.workspace_root is None

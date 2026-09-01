@@ -81,6 +81,28 @@ def test_authenticated_pause_records_incident_and_conservative_exposure_wording(
         "potentially-exposed closed-bar upper-bound",
     )
 
+
+def test_authenticated_screening_pause_has_no_divergence_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    job = _running_job(conn)
+    monkeypatch.setenv(JOB_ID_ENV, job.id)
+    monkeypatch.setenv(JOB_OWNER_ENV, str(job.owner_name))
+
+    recorder = OperatorJobProgressRecorder.from_environment(conn)
+    assert recorder is not None
+    record = recorder.record_screening_decision_required()
+
+    assert (record.activity_id, record.phase, record.total_units, record.unit) == (
+        "screening-decision",
+        "COMPLETE",
+        1,
+        "M1 screening decision required before Model4 continuation",
+    )
+
+
 def test_environment_binding_rejects_a_foreign_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
