@@ -220,6 +220,23 @@ class TestParserProducesPerDealRecordsFromRealFixture:
         assert all(deal.type != "balance" for deal in parsed.deals)
         assert [deal.deal for deal in parsed.deals] == [2, 3]
 
+    def test_real_fixture_orders_are_typed_immutable_records(self) -> None:
+        parsed = tester_report.parse_report(_REAL_REPORT)
+
+        assert parsed.orders == (
+            tester_report.TesterOrder(
+                time=datetime(2024, 1, 2, 0, 4, 0), ticket=2, symbol="EURUSD",
+                type="buy", state="filled", price=0.0, stop_loss=None, take_profit=None,
+            ),
+            tester_report.TesterOrder(
+                time=datetime(2024, 1, 2, 0, 42, 59), ticket=3, symbol="EURUSD",
+                type="sell", state="filled", price=0.0, stop_loss=None, take_profit=None,
+            ),
+        )
+        with pytest.raises(AttributeError):
+            parsed.orders[0].state = "changed"  # type: ignore[misc]
+
+
     def test_orders_table_does_not_pollute_deals_extraction(self) -> None:
         """The real fixture's second `<table>` contains an `Orders`
         section BEFORE the `Deals` marker — its two order rows (order

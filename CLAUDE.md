@@ -117,10 +117,13 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    phantom EMPTY database. Read that docstring before relying on the claim.
 ./.venv/Scripts/python.exe -m rtb.api --db research.db --init-db
 
-# 1. Web API (Phase 8a) -- the React operator surface. Five mutating POST
-#    actions are sanctioned: campaign creation, next-start binding, durable
-#    drive creation, confined approved-bundle export, and audit execution.
-#    One additional POST evaluates contextual profile compatibility read-only.
+# 1. Web API (Phase 8a) -- the React operator surface. Ten mutating POST
+#    actions are sanctioned; the closed route policy is authoritative. In addition
+#    to the established operator actions, POST
+#    /candidates/{candidate_id}/tick-divergences/{incident_id}/decision records an
+#    audited continue/reject decision only; the next sanctioned drive resumes the
+#    exact committed attempt without rerunning it. One additional POST evaluates
+#    contextual profile compatibility read-only.
 #    GETs are projections except GET /operator-jobs/{job_id}, whose documented
 #    reconcile-on-read may persist `lost` or append an active-job diagnostic
 #    before returning the projection. PUT/PATCH/DELETE are forbidden. It also
@@ -387,7 +390,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `registry` | Loads `config/terminals.yaml` into typed terminal entries. |
 | `permissions` | The `Capability` enum and `build_toolset()` — the single factory deciding what a terminal's `mode` may do. |
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
-| `storage` | The SQLite store — schema + migrations 001-057, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
+| `storage` | The SQLite store — append-only migrations, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, divergence incidents/decisions, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
 | `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
@@ -633,7 +636,8 @@ promotion lineage identity, failed-drive recovery (and 054's rowid guard on it),
 the real-tick admission policy, profile-capture deadlines, and operator job
 progress/watchdog with 057's identity guards. Migration 058 adds the closed
 execution-fidelity policy, Model1 selection-only results, decisive Model4
-revalidation attempts, and calibration outcomes. Migration 030 has no
+revalidation attempts, and calibration outcomes. The next migration records
+closed-bar divergence incidents and one audited disposition. Migration 030 has no
 legacy backfill; candidate reads never reconstruct missing visualization evidence.
 
 ### Professional evidence HMAC authority

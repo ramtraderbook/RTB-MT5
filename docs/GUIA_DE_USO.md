@@ -389,6 +389,42 @@ Un job puede estar `queued`, `running`, `succeeded`, `refused`, `failed`
 o `lost`. Son estados del trabajo, no el veredicto estadístico. El LLM debe
 consultar el expediente actualizado antes de afirmar el resultado.
 
+### Pausa por divergencia de mercado
+
+Una divergencia válida solo puede diferirse cuando `evaluate_on=closed_bar`. Si el
+análisis conservador no encuentra operaciones potencialmente expuestas, RTB-MT5
+registra y notifica el incidente y continúa automáticamente. Si las encuentra, el
+drive se pausa: en **Candidate detail** revise el incidente y registre `continue`
+o `reject` con justificación. El POST
+`/candidates/{candidate_id}/tick-divergences/{incident_id}/decision` solo conserva
+esa decisión auditada; el siguiente drive autorizado reanuda el intento ya
+confirmado, sin repetirlo.
+
+#### Configurar la decisión autenticada
+
+Antes de iniciar la API, configure el principal auditado y un secreto bearer en el
+entorno del proceso (no en argumentos):
+
+```powershell
+$env:RTB_OPERATOR_DECISION_ACTOR = "nombre-auditado-del-operador"
+$env:RTB_OPERATOR_DECISION_TOKEN = "secreto-aleatorio-largo"
+python -m rtb.api --db <ruta-a-research.db> --registry <ruta-a-terminals.yaml>
+```
+
+Ambas variables deben estar definidas y no vacías, o ninguna; una configuración
+parcial detiene el inicio. En **Candidate detail**, introduzca ese token al registrar
+la decisión. El navegador lo conserva solo en memoria mientras la página está abierta;
+no se guarda en almacenamiento del navegador. El actor se toma exclusivamente del
+entorno del servidor, nunca del cuerpo de la solicitud.
+
+«Potencialmente expuesta» es una cota superior conservadora, no prueba de que haya
+cambiado una operación o el resultado. Los pesos no-OOS son fracciones de beneficio
+neto, beneficio bruto y pérdida bruta; no cuentan operaciones. Si la evidencia es
+inválida o incompleta, el bloqueo sigue siendo duro. Con `evaluate_on=tick` la
+divergencia sigue siendo estricta, sin aplazamiento. Mientras se espera una decisión
+final OOS, el servidor oculta las derivaciones de rendimiento para proteger la única
+lectura write-once.
+
 ## 11. Comprender las pruebas
 
 | Etapa | Pregunta | No demuestra |
@@ -534,7 +570,7 @@ check_prior_attempts otra vez.
 | **Campaign detail** | Ver ventanas, límites, pin de robustez y perfil de una campaña. |
 | **Research request monitoring** | Consultar solicitudes y checkpoints MCP. |
 | **Design detail** | Revisar un diseño registrado y su linaje. |
-| **Candidate detail** | Revisar dossier, readiness, procesos y drive. |
+| **Candidate detail** | Revisar dossier, readiness, procesos, drive e incidentes de divergencia; registrar una decisión auditada si corresponde. |
 | **Reports** | Abrir informes. |
 | **Approved packages** | Preparar carpeta confinada para copia manual. |
 | **Package audits** | Consultar auditorías asociadas a un paquete aprobado. |
@@ -595,13 +631,14 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 - El drive exige candidato, base, registro, terminal, símbolo, período, pipeline
   y origen del pin de ticks; campañas con perfil exigen `true_walk_forward`.
 - `oos_spend_confirmed` es obligatorio antes de tocar OOS.
-- **No existe punto de parada de operador dentro del paso `OPTIMIZED`.** La
-  robustez Model1, la revalidación Model4 y el posible despacho OOS pertenecen a
-  una misma invocación. Puede haber un rechazo automático antes del OOS, pero
-  "corre todo lo que pase y detente justo antes del OOS" no es una petición
-  ejecutable. Toda
-  invocación sobre un candidato que aún no superó `OUT_OF_SAMPLE_PASSED`
-  **puede** consumir el examen; hay que preguntar antes, no durante.
+- No hay una pausa opcional para intercalar cambios de parámetros, ventanas, gates
+  o perfil dentro de `OPTIMIZED`: la robustez Model1, la revalidación Model4 y el
+  posible despacho OOS pertenecen a una misma invocación. La excepción operativa
+  es una divergencia válida de mercado con operaciones potencialmente expuestas:
+  se pausa para la decisión auditada descrita arriba, sin repetir el intento
+  confirmado. Toda invocación sobre un candidato que aún no superó
+  `OUT_OF_SAMPLE_PASSED` **puede** consumir el examen; hay que preguntar antes,
+  no durante.
 - La evidencia decisiva y el OOS exigen `model: 4` (ticks reales). Exploración
   y robustez corren en M1 OHLC y son **no decisivas**: no pueden aprobar nada por
   sí solas. La lista corta tiene dos posiciones ordenadas y predeclaradas; si

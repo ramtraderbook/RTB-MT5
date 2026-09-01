@@ -616,6 +616,7 @@ same mistaken belief would make a reader expect tampering to be
 detectable against a stored hash, and it is not.
 """
 
+# ruff: noqa: E501
 from __future__ import annotations
 
 import hashlib
@@ -4165,6 +4166,43 @@ WHEN NOT EXISTS(
 BEGIN SELECT RAISE(ABORT,'calibration result differs from campaign fidelity policy'); END;
 """
 
+_MIGRATION_059_DIVERGENCE_DECISIONS = """
+CREATE TABLE divergence_incidents (
+    id INTEGER PRIMARY KEY,
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    professional_attempt_id TEXT NOT NULL UNIQUE REFERENCES professional_stage_attempts(attempt_id),
+    stage TEXT NOT NULL,
+    ordinal INTEGER NOT NULL CHECK(ordinal > 0),
+    source_evidence_json TEXT NOT NULL CHECK(json_valid(source_evidence_json)),
+    receipt_sha256 TEXT NOT NULL CHECK(length(receipt_sha256)=64),
+    divergence_json TEXT NOT NULL CHECK(json_valid(divergence_json)),
+    exposure_json TEXT NOT NULL CHECK(json_valid(exposure_json)),
+    is_oos INTEGER NOT NULL CHECK(is_oos IN (0,1)),
+    status TEXT NOT NULL CHECK(status IN ('pending','auto_continued','continued','rejected')),
+    payload_sha256 TEXT NOT NULL UNIQUE
+        CHECK(length(payload_sha256)=64 AND payload_sha256 NOT GLOB '*[^0-9a-f]*'),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z'),
+    UNIQUE(candidate_id, stage, ordinal)
+) STRICT;
+CREATE TABLE divergence_decisions (
+    id INTEGER PRIMARY KEY,
+    incident_id INTEGER NOT NULL UNIQUE REFERENCES divergence_incidents(id),
+    decision TEXT NOT NULL CHECK(decision IN ('continue','reject')),
+    actor TEXT NOT NULL CHECK(length(trim(actor)) > 0),
+    justification TEXT NOT NULL CHECK(length(trim(justification)) > 0),
+    request_identity TEXT NOT NULL UNIQUE CHECK(length(trim(request_identity)) > 0),
+    decision_sha256 TEXT NOT NULL UNIQUE
+        CHECK(length(decision_sha256)=64 AND decision_sha256 NOT GLOB '*[^0-9a-f]*'),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z')
+) STRICT;
+CREATE TRIGGER divergence_incidents_no_update BEFORE UPDATE ON divergence_incidents BEGIN SELECT RAISE(ABORT,'divergence incidents are immutable'); END;
+CREATE TRIGGER divergence_incidents_no_delete BEFORE DELETE ON divergence_incidents BEGIN SELECT RAISE(ABORT,'divergence incidents are immutable'); END;
+CREATE TRIGGER divergence_incidents_no_reinsert BEFORE INSERT ON divergence_incidents WHEN EXISTS(SELECT 1 FROM divergence_incidents WHERE (NEW.id > 0 AND id=NEW.id) OR professional_attempt_id=NEW.professional_attempt_id OR (candidate_id=NEW.candidate_id AND stage=NEW.stage AND ordinal=NEW.ordinal) OR payload_sha256=NEW.payload_sha256) BEGIN SELECT RAISE(ABORT,'divergence incident identity is write-once'); END;
+CREATE TRIGGER divergence_decisions_no_update BEFORE UPDATE ON divergence_decisions BEGIN SELECT RAISE(ABORT,'divergence decisions are immutable'); END;
+CREATE TRIGGER divergence_decisions_no_delete BEFORE DELETE ON divergence_decisions BEGIN SELECT RAISE(ABORT,'divergence decisions are immutable'); END;
+CREATE TRIGGER divergence_decisions_no_reinsert BEFORE INSERT ON divergence_decisions WHEN EXISTS(SELECT 1 FROM divergence_decisions WHERE (NEW.id > 0 AND id=NEW.id) OR incident_id=NEW.incident_id OR request_identity=NEW.request_identity OR decision_sha256=NEW.decision_sha256) BEGIN SELECT RAISE(ABORT,'divergence decision identity is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4224,6 +4262,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (56, _MIGRATION_056_OPERATOR_JOB_WATCHDOG),
     (57, _MIGRATION_057_OPERATOR_WATCHDOG_IDENTITY_GUARDS),
     (58, _MIGRATION_058_EXECUTION_FIDELITY_FUNNEL),
+    (59, _MIGRATION_059_DIVERGENCE_DECISIONS),
 )
 
 

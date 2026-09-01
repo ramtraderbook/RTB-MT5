@@ -948,6 +948,8 @@ class LauncherOutcomeKind(StrEnum):
 
     APPROVED = "APPROVED"
     REJECTED_BY_GATE = "REJECTED_BY_GATE"
+    REJECTED_BY_OPERATOR = "REJECTED_BY_OPERATOR"
+    OPERATOR_DECISION_REQUIRED = "OPERATOR_DECISION_REQUIRED"
     INCONCLUSIVE = "INCONCLUSIVE"
     REFUSED = "REFUSED"
     FAILED = "FAILED"
@@ -958,6 +960,8 @@ _EXIT_CODES: Mapping[LauncherOutcomeKind, int] = MappingProxyType(
         LauncherOutcomeKind.APPROVED: 0,
         LauncherOutcomeKind.FAILED: 1,
         LauncherOutcomeKind.REJECTED_BY_GATE: 3,
+        LauncherOutcomeKind.REJECTED_BY_OPERATOR: 3,
+        LauncherOutcomeKind.OPERATOR_DECISION_REQUIRED: 0,
         LauncherOutcomeKind.INCONCLUSIVE: 4,
         LauncherOutcomeKind.REFUSED: 5,
     }
@@ -992,6 +996,7 @@ def build_result_document(
     failure: str | None = None,
     attempts: int | None = None,
     oos_backtest_id: int | None = None,
+    divergence_incident_id: int | None = None,
     strategy: Strategy | None = None,
     retry_hint: str | None = None,
 ) -> tuple[dict[str, object], int]:
@@ -1013,6 +1018,7 @@ def build_result_document(
         "failure": failure,
         "attempts": attempts,
         "oos_backtest_id": oos_backtest_id,
+        "divergence_incident_id": divergence_incident_id,
         "strategy": _strategy_summary(strategy),
     }
     if retry_hint is not None:
@@ -1051,6 +1057,7 @@ def outcome_to_document(
         failure=outcome.failure,
         attempts=outcome.attempts,
         oos_backtest_id=outcome.oos_backtest_id,
+        divergence_incident_id=outcome.divergence_incident_id,
         strategy=strategy,
         retry_hint=retry_hint,
     )

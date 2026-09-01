@@ -121,7 +121,7 @@ from pathlib import Path
 
 from rtb.tester.errors import ReportParseError
 
-__all__ = ["BacktestMetrics", "BacktestReport", "TesterDeal", "parse_report"]
+__all__ = ["BacktestMetrics", "BacktestReport", "TesterDeal", "TesterOrder", "parse_report"]
 
 _DEAL_TIME_FORMAT = "%Y.%m.%d %H:%M:%S"
 
@@ -258,6 +258,22 @@ class TesterDeal:
 
 
 @dataclass(frozen=True, slots=True)
+class TesterOrder:
+    """One Orders-table record with optional MT5 position/deal linkage."""
+
+    time: datetime
+    ticket: int
+    symbol: str
+    type: str
+    state: str
+    price: float
+    stop_loss: float | None
+    take_profit: float | None
+    position: int | None = None
+    deal: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
 class BacktestReport:
     """The complete parsed report: summary metrics plus every deal, in
     document order. The sole return type of `parse_report()`."""
@@ -266,6 +282,8 @@ class BacktestReport:
     deals: tuple[TesterDeal, ...]
     opening_balance: float | None = None
     opening_balance_at: datetime | None = None
+    orders: tuple[TesterOrder, ...] = ()
+    orders_evidence_complete: bool = False
     """The Deals table's LEADING `type="balance"` deposit row -- the
     account's starting level and the moment the test opened.
 
@@ -468,6 +486,64 @@ def _find_deals_marker(rows: list[list[str]], *, path: object) -> int:
         f"report at {path!r} has no 'Deals' section marker row; not a "
         "recognized MT5 tester report structure."
     )
+
+
+def _find_orders_marker(rows: list[list[str]]) -> int | None:
+    for index, row in enumerate(rows):
+        non_empty = [cell for cell in row if cell.strip()]
+        if len(non_empty) == 1 and non_empty[0].strip() == "Orders":
+            return index
+    return None
+
+
+def _parse_optional_ticket(value: str, *, field: str, path: object) -> int | None:
+    if not value:
+        return None
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise ReportParseError(f"report at {path!r} has an unparseable {field} {value!r}") from exc
+
+
+def _parse_orders(
+    rows: list[list[str]], *, deals_marker_index: int, path: object
+) -> tuple[TesterOrder, ...]:
+    marker = _find_orders_marker(rows[:deals_marker_index])
+    if marker is None:
+        return ()
+    if marker + 1 >= deals_marker_index:
+        raise ReportParseError(f"report at {path!r} has an Orders marker without a header")
+    header = {cell.strip().casefold(): index for index, cell in enumerate(rows[marker + 1])}
+    aliases = {"time": "open time", "ticket": "order", "stop_loss": "s / l", "take_profit": "t / p"}
+    if any(name not in header for name in (*aliases.values(), "symbol", "type", "price", "state")):
+        raise ReportParseError(f"report at {path!r} Orders header is incomplete")
+    result: list[TesterOrder] = []
+    for row in rows[marker + 2 : deals_marker_index]:
+        if not row or not row[0].strip():
+            continue
+        if len(row) != len(header):
+            raise ReportParseError(
+                f"report at {path!r} has an unrecognized Orders table row: {row!r}"
+            )
+        def cell(name: str, row: list[str] = row) -> str:
+            return row[header[aliases.get(name, name)]].strip()
+        ticket = _parse_optional_ticket(cell("ticket"), field="order ticket", path=path)
+        if ticket is None:
+            raise ReportParseError(f"report at {path!r} has an Orders row without a ticket")
+        result.append(TesterOrder(
+            time=_parse_deal_time(cell("time"), path=path), ticket=ticket,
+            symbol=cell("symbol"), type=cell("type"), state=cell("state"),
+            price=_parse_float(cell("price"), field="order price", path=path),
+            stop_loss=(None if not cell("stop_loss") else _parse_float(
+                cell("stop_loss"), field="order stop loss", path=path)),
+            take_profit=(None if not cell("take_profit") else _parse_float(
+                cell("take_profit"), field="order take profit", path=path)),
+            position=_parse_optional_ticket(cell("position"), field="order position", path=path)
+            if "position" in header else None,
+            deal=_parse_optional_ticket(cell("deal"), field="order deal", path=path)
+            if "deal" in header else None,
+        ))
+    return tuple(result)
 
 
 def _extract_metric_pairs(row: list[str]) -> dict[str, str]:
@@ -899,6 +975,7 @@ def parse_report(path: str | Path) -> BacktestReport:
 
     deals_marker_index = _find_deals_marker(rows, path=path)
     metrics = _parse_metrics(rows[:deals_marker_index], path=path)
+    orders = _parse_orders(rows, deals_marker_index=deals_marker_index, path=path)
 
     if deals_marker_index + 1 >= len(rows):
         raise ReportParseError(
@@ -954,4 +1031,6 @@ def parse_report(path: str | Path) -> BacktestReport:
         deals=tuple(deals),
         opening_balance=opening_balance,
         opening_balance_at=opening_balance_at,
+        orders=orders,
+        orders_evidence_complete=_find_orders_marker(rows[:deals_marker_index]) is not None,
     )

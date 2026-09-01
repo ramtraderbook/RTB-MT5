@@ -63,6 +63,15 @@ def test_supervised_worker_requires_exact_persisted_process_identity(monkeypatch
         staged_execution._require_supervised_binding(object(), args)
 
 
+def test_divergence_pause_and_operator_rejection_have_stable_supervisor_outcomes() -> None:
+    arguments = (sys.executable, "-m", "rtb.orchestrator")
+    pause = '{"kind":"OPERATOR_DECISION_REQUIRED","exit_code":0,"divergence_incident_id":17}'
+    rejected = '{"kind":"REJECTED_BY_OPERATOR","exit_code":3,"divergence_incident_id":17}'
+
+    assert supervisor._terminal_outcome(arguments, 0, pause) == ("succeeded", None)
+    assert supervisor._terminal_outcome(arguments, 3, rejected) == ("refused", None)
+
+
 @pytest.mark.parametrize("kind", ["drive", "staged_execution"])
 def test_deadline_watch_heartbeats_then_terminates_only_owned_tree(tmp_path, kind: str) -> None:
     path = tmp_path / "jobs.db"

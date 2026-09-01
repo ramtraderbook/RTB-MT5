@@ -25,6 +25,123 @@ class TickSegmentError(ValueError):
 
 
 @dataclass(frozen=True, slots=True)
+class DailyReachability:
+    """Bounded UTC-day extrema from the two validated streams.
+
+    This intentionally contains only extrema, never tick payloads.  It is an
+    upper-bound input: a level in either source envelope may have been
+    reachable, not proof that an operation was affected.
+    """
+
+    day: str
+    source_bid_min: float
+    source_bid_max: float
+    independent_bid_min: float
+    independent_bid_max: float
+    source_ask_min: float
+    source_ask_max: float
+    independent_ask_min: float
+    independent_ask_max: float
+
+    def envelopes(self) -> tuple[tuple[float, float], ...]:
+        values = (
+            self.source_bid_min, self.source_bid_max,
+            self.independent_bid_min, self.independent_bid_max,
+            self.source_ask_min, self.source_ask_max,
+            self.independent_ask_min, self.independent_ask_max,
+        )
+        if (not re.fullmatch(r"\d{4}-\d{2}-\d{2}", self.day)
+                or any(isinstance(value, bool) or not isinstance(value, (int, float))
+                       for value in values)
+                or self.source_bid_min > self.source_bid_max
+                or self.independent_bid_min > self.independent_bid_max
+                or self.source_ask_min > self.source_ask_max
+                or self.independent_ask_min > self.independent_ask_max):
+            raise TickSegmentError("daily reachability evidence is malformed")
+        return (
+            (self.source_bid_min, self.source_bid_max),
+            (self.independent_bid_min, self.independent_bid_max),
+            (self.source_ask_min, self.source_ask_max),
+            (self.independent_ask_min, self.independent_ask_max),
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureOperation:
+    """Canonical operation facts used only for conservative exposure analysis."""
+
+    operation_id: str
+    opened_at: datetime
+    closed_at: datetime | None
+    active_levels: tuple[float, ...]
+    evidence_complete: bool = True
+
+
+@dataclass(frozen=True, slots=True)
+class ExposureAnalysis:
+    potentially_exposed_ids: tuple[str, ...]
+    no_exposure: bool
+
+
+@dataclass(frozen=True, slots=True)
+class DivergenceWeights:
+    net_profit_numerator: float
+    gross_profit_numerator: float
+    gross_loss_numerator: float
+    net_profit_fraction: float | None
+    gross_profit_fraction: float | None
+    gross_loss_fraction: float | None
+
+
+def analyze_exposure(
+    divergent_day: str, reachability: DailyReachability, operations: Iterable[ExposureOperation],
+) -> ExposureAnalysis:
+    """Return a deterministic upper bound; missing proof is potentially exposed."""
+    envelopes = reachability.envelopes()
+    potential: list[str] = []
+    for operation in operations:
+        if not operation.operation_id or operation.opened_at.tzinfo is None:
+            raise TickSegmentError("operation exposure input is malformed")
+        if operation.closed_at is not None and operation.closed_at < operation.opened_at:
+            raise TickSegmentError("operation lifecycle is malformed")
+        # Callers pre-filter lifecycle overlap with the exact UTC interval.  A
+        # malformed/incomplete operation is never permitted to become safe.
+        levels = operation.active_levels
+        reachable = any(
+            low <= level <= high
+            for level in levels
+            for low, high in envelopes
+            if isinstance(level, (int, float))
+        )
+        if not operation.evidence_complete or not levels or reachable:
+            potential.append(operation.operation_id)
+    identifiers = tuple(dict.fromkeys(potential))
+    return ExposureAnalysis(identifiers, not identifiers)
+
+
+def calculate_divergence_weights(
+    total_net_profit: float, total_gross_profit: float, total_gross_loss: float,
+    overlapping_profits: Iterable[float],
+) -> DivergenceWeights:
+    """Conservative lifecycle attribution with unavailable zero denominators."""
+    totals = (total_net_profit, total_gross_profit, total_gross_loss)
+    profits = tuple(overlapping_profits)
+    if any(not isinstance(value, (int, float)) for value in (*totals, *profits)):
+        raise TickSegmentError("divergence weight input is malformed")
+    net = sum(profits)
+    gross_profit = sum(value for value in profits if value > 0)
+    gross_loss = abs(sum(value for value in profits if value < 0))
+    def fraction(numerator: float, denominator: float) -> float | None:
+        return None if denominator == 0 else numerator / abs(denominator)
+    return DivergenceWeights(
+        net, gross_profit, gross_loss,
+        fraction(net, total_net_profit),
+        fraction(gross_profit, total_gross_profit),
+        fraction(gross_loss, total_gross_loss),
+    )
+
+
+@dataclass(frozen=True, slots=True)
 class TickSegmentEvidence:
     start_utc: str
     end_utc: str

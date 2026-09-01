@@ -91,6 +91,7 @@ __all__ = [
     "CompileFn",
     "LogCandidateRunFn",
     "OutcomeKind",
+    "OperatorDecisionRequiredError",
     "ParseReportFn",
     "PipelineConfigs",
     "PipelineOutcome",
@@ -183,11 +184,21 @@ class AutonomousOutcome:
 
 
 class OutcomeKind(StrEnum):
-    """The three terminal outcomes `run_candidate_pipeline()` returns."""
+    """Terminal outcomes for one pipeline invocation."""
 
     APPROVED = "APPROVED"
     REJECTED_BY_GATE = "REJECTED_BY_GATE"
+    REJECTED_BY_OPERATOR = "REJECTED_BY_OPERATOR"
+    OPERATOR_DECISION_REQUIRED = "OPERATOR_DECISION_REQUIRED"
     INCONCLUSIVE = "INCONCLUSIVE"
+
+
+class OperatorDecisionRequiredError(Exception):
+    """A committed professional attempt requires an operator decision before progression."""
+
+    def __init__(self, incident_id: int) -> None:
+        self.incident_id = incident_id
+        super().__init__(f"operator decision required for market-divergence incident {incident_id}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -220,6 +231,7 @@ class PipelineOutcome:
     stopped_at: str | None = None
     failure: str | None = None
     attempts: int = 1
+    divergence_incident_id: int | None = None
 
 
 class TrueWalkForwardInconclusiveError(Exception):

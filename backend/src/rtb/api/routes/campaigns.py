@@ -78,6 +78,7 @@ from rtb.api.models import (
 from rtb.api.projections import (
     candidate_dossier,
     design_dossier,
+    divergence_incident,
     monte_carlo_visualization,
 )
 from rtb.campaign_schema import campaign_creation_schema
@@ -100,6 +101,7 @@ from rtb.storage.campaigns import (
     WalkForwardResultRepository,
     validate_campaign_declaration,
 )
+from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 from rtb.storage.repositories import BacktestRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 
@@ -448,6 +450,11 @@ def get_candidate(
     # history view; no new repository accessor was needed for this one.
     optimization = OptimizationResultRepository(conn).latest_passed(candidate.id)
 
+    divergence_repository = DivergenceDecisionRepository(conn)
+    divergences = [
+        divergence_incident(incident, divergence_repository.decision_for(incident.id))
+        for incident in divergence_repository.list_for_candidate(candidate.id)
+    ]
     base = CandidateResponse.from_candidate(candidate)
     return CandidateDetailResponse(
         **base.model_dump(),
@@ -468,6 +475,7 @@ def get_candidate(
             if optimization is not None
             else None
         ),
+        tick_divergences=divergences,
     )
 
 

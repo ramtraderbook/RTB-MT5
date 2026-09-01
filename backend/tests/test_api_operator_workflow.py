@@ -14,6 +14,7 @@ import pytest
 import yaml
 from fastapi.testclient import TestClient
 
+from rtb.api import __main__ as api_main
 from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
@@ -265,6 +266,8 @@ def _setup(
         approved_root="approved" if relative_settings else tmp_path / "approved",
         generation_root="generation" if relative_settings else tmp_path / "generation",
         pipeline_profile_root="." if relative_settings else tmp_path,
+        operator_decision_actor="authenticated-operator",
+        operator_decision_token="test-operator-token",
     )
     client = TestClient(create_app(settings), base_url="http://127.0.0.1")
     response = client.post(
@@ -1028,3 +1031,105 @@ def test_failed_drive_recovery_refuses_a_persisted_owned_tree(tmp_path: Path, mo
     assert response.status_code == 409
     assert "still active" in response.json()["detail"]
     assert launch.call_count == 1
+
+
+def test_api_entrypoint_loads_operator_decision_principal_only_from_environment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_OPERATOR_DECISION_ACTOR", "production-operator")
+    monkeypatch.setenv("RTB_OPERATOR_DECISION_TOKEN", "production-secret")
+
+    assert api_main._operator_decision_settings_from_environment() == {
+        "operator_decision_actor": "production-operator",
+        "operator_decision_token": "production-secret",
+    }
+    monkeypatch.delenv("RTB_OPERATOR_DECISION_TOKEN")
+    with pytest.raises(SystemExit, match="configure both"):
+        api_main._operator_decision_settings_from_environment()
+
+
+def test_tick_divergence_decision_is_candidate_scoped_and_exactly_idempotent(
+    tmp_path: Path,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    attempt_id = "d" * 64
+    payload = {
+        "attempt_id": attempt_id,
+        "candidate_id": 1,
+        "divergence": {
+            "net_profit_fraction": None,
+            "gross_profit_fraction": None,
+            "gross_loss_fraction": None,
+        },
+        "exposure": [{"divergent_day": "2021-06-01", "no_exposure": False}],
+        "source_evidence": {},
+        "stage": "causality",
+        "ordinal": 1,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        payload["candidate_id"] = candidate.id
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        conn.execute(
+            "INSERT INTO professional_stage_attempts "
+            "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (attempt_id, candidate.id, "causality", 1, "DISPATCHED", "{}", "now"),
+        )
+        incident_id = conn.execute(
+            "INSERT INTO divergence_incidents "
+            "(candidate_id,professional_attempt_id,stage,ordinal,source_evidence_json,"
+            "receipt_sha256,divergence_json,exposure_json,is_oos,status,"
+            "payload_sha256,recorded_at_utc) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+            (
+                candidate.id,
+                attempt_id,
+                "causality",
+                1,
+                "{}",
+                "a" * 64,
+                json.dumps(payload["divergence"], separators=(",", ":")),
+                json.dumps(payload["exposure"], separators=(",", ":")),
+                0,
+                "pending",
+                hashlib.sha256(canonical.encode()).hexdigest(),
+                "2026-08-20T00:00:00Z",
+            ),
+        ).fetchone()[0]
+        conn.commit()
+    body = {
+        "decision": "continue",
+        "justification": "reviewed conservative upper bound",
+    }
+    headers = {"Authorization": "Bearer test-operator-token"}
+    path = f"/candidates/cand-one/tick-divergences/{incident_id}/decision"
+
+    first = client.post(path, json=body, headers=headers)
+    replay = client.post(path, json=body, headers=headers)
+    conflict = client.post(path, json={**body, "decision": "reject"}, headers=headers)
+
+    assert first.status_code == replay.status_code == 200
+    assert first.json() == {
+        "incident_id": incident_id,
+        "decision": "continue",
+        "disposition": "resumable",
+        "actionable": False,
+    }
+    assert conflict.status_code == 409
+    with db.connect(database) as conn:
+        actor, request_identity = conn.execute(
+            "SELECT actor, request_identity FROM divergence_decisions WHERE incident_id=?",
+            (incident_id,),
+        ).fetchone()
+    assert actor == "authenticated-operator"
+    assert request_identity == hashlib.sha256(
+        f"authenticated-operator:{incident_id}".encode()
+    ).hexdigest()
+    assert client.post(path, json={**body, "actor": " "}, headers=headers).status_code == 422
+    assert client.post(path, json=body).status_code == 401
+    assert client.post(
+        f"/candidates/cand-one/tick-divergences/{incident_id + 1}/decision",
+        json=body, headers=headers
+    ).status_code == 404

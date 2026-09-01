@@ -172,7 +172,9 @@ from typing import TYPE_CHECKING
 
 from rtb.tester import process
 from rtb.tester.attestation import (
+    MarketDivergenceEvidence,
     TickStreamEvidence,
+    ValidMarketDivergence,
     canonical_attestation_frame,
     decode_owned_journal,
     extract_attestation_frames,
@@ -278,6 +280,7 @@ class AttestedBacktestResult:
     frames: tuple[str, ...] = ()
     diagnostic_log: bytes = b""
     observations: tuple[object, ...] = ()
+    market_divergence: MarketDivergenceEvidence | None = None
 
 
 def make_owned_process_runner(**kwargs: object) -> process.OwnedProcessRunner:
@@ -604,6 +607,7 @@ def execute_attested_diagnostic_backtest(
     tester_runner: Callable[..., Path] | None = None,
     independent_observer: object | None = None,
     attestation_attempt_id: str | None = None,
+    evaluation_mode: str = "tick",
     **kwargs: object,
 ) -> AttestedBacktestResult:
     """Capture and bind the exact log append produced by one tester runner call."""
@@ -694,6 +698,9 @@ def execute_attested_diagnostic_backtest(
     except ValueError as exc:
         raise BacktestError("diagnostic log encoding is invalid") from exc
     frames = extract_attestation_frames(lines)
+    if evaluation_mode not in {"tick", "closed_bar"}:
+        raise BacktestError("evaluation mode is invalid")
+    market_divergence = None
     if independent_observer is not None:
         observed_frames = independent_observer.frames()
         if len(observed_frames) != 2 or any(
@@ -701,7 +708,13 @@ def execute_attested_diagnostic_backtest(
         ):
             raise BacktestError("observer frames differ from attributed same-spawn append")
         frames = observed_frames
-        evidence, observations = independent_observer.verify()
+        try:
+            evidence, observations = independent_observer.verify()
+        except ValidMarketDivergence as exc:
+            if evaluation_mode != "closed_bar":
+                raise
+            market_divergence = exc.evidence
+            evidence, observations = exc.evidence.independent, ()
     else:
         if frame_verifier is None:
             raise BacktestError("diagnostic frame verifier is unavailable")
@@ -726,7 +739,7 @@ def execute_attested_diagnostic_backtest(
     )
     receipt.require_decisive()
     return AttestedBacktestResult(
-        result.report_path, receipt, frames, diagnostic_log, observations
+        result.report_path, receipt, frames, diagnostic_log, observations, market_divergence
     )
 
 

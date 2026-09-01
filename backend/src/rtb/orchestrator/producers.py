@@ -23,6 +23,7 @@ from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult
 from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, objective_from_config
+from rtb.orchestrator.models import OperatorDecisionRequiredError
 from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
@@ -37,6 +38,8 @@ from rtb.storage.campaigns import (
     CandidateCausalAuthorityRepository,
     ExecutionProfileRepository,
 )
+from rtb.storage.db import transaction
+from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 from rtb.storage.evidence import (
     FinalOosRepository,
     ProfessionalAttemptRepository,
@@ -60,7 +63,13 @@ from rtb.tester.receipt import (
     ReservationIdentity,
     TesterExecutionReceipt,
 )
-from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, parse_report
+from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, TesterOrder, parse_report
+from rtb.tester.tick_divergence import (
+    DivergenceWeights,
+    ExposureOperation,
+    analyze_exposure,
+    calculate_divergence_weights,
+)
 from rtb.walkforward.professional import (
     ForwardMetrics,
     ForwardValidationOutcome,
@@ -72,12 +81,22 @@ from rtb.walkforward.professional import (
 
 
 @dataclass(frozen=True, slots=True)
+class ProfessionalMarketDivergence:
+    """Closed-bar-only, upper-bound assessment of validated market divergence."""
+
+    evidence: object
+    exposure: tuple[dict[str, object], ...]
+    weights: DivergenceWeights
+
+
+@dataclass(frozen=True, slots=True)
 class ProfessionalBoundaryExecution:
     receipt: TesterExecutionReceipt
     net_profit: float
     total_trades: int
     diagnostic_log: bytes = b""
     report: BacktestReport | None = None
+    market_divergence: ProfessionalMarketDivergence | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +169,136 @@ def _causal_diagnostic_bundle(
     ).encode()
 
 
+def _persisted_evaluation_mode(conn, candidate) -> str:
+    """Read the candidate-bound design; runtime kwargs are not execution authority."""
+    from rtb.flow.models import StrategyDesign
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+
+    record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    if record is None:
+        raise ValueError("candidate evaluation mode authority is unavailable")
+    try:
+        return StrategyDesign.model_validate_json(record.design_json).execution.evaluate_on.value
+    except (TypeError, ValueError) as exc:
+        raise ValueError("candidate evaluation mode authority is malformed") from exc
+
+
+def _analyze_closed_bar_divergence(
+    report: BacktestReport, evidence: object,
+) -> ProfessionalMarketDivergence:
+    """Use Orders conservatively; unavailable lifecycle proof is never classified safe."""
+    reachability = getattr(evidence, "reachability", None)
+    independent = getattr(evidence, "independent", None)
+    if not isinstance(reachability, tuple) or independent is None:
+        raise ValueError("validated market divergence evidence is malformed")
+    operations = tuple(
+        ExposureOperation(
+            str(order.ticket), order.time.replace(tzinfo=UTC), None,
+            (order.price, order.stop_loss, order.take_profit),  # type: ignore[arg-type]
+            evidence_complete=False,
+        )
+        for order in report.orders
+    )
+    exposure = tuple(
+        _exposure_fact(item, operations) if report.orders_evidence_complete else {
+            **_exposure_fact(item, ()),
+            "potentially_exposed_ids": ["orders-evidence-unavailable"],
+            "no_exposure": False,
+        }
+        for item in reachability
+    )
+    exposed = {
+        identifier
+        for item in exposure
+        for identifier in item["potentially_exposed_ids"]
+    }
+    weights = calculate_divergence_weights(
+        report.metrics.total_net_profit,
+        report.metrics.gross_profit,
+        report.metrics.gross_loss,
+        (deal.profit for deal in report.deals if str(deal.order) in exposed),
+    )
+    return ProfessionalMarketDivergence(evidence, exposure, weights)
+
+
+def _exposure_fact(reachability, operations: tuple[ExposureOperation, ...]) -> dict[str, object]:
+    """Persist closed-bar reachability with only observed operation facts."""
+    day_start = datetime.fromisoformat(reachability.day).replace(tzinfo=UTC)
+    day_end = day_start + timedelta(days=1)
+    active = tuple(
+        operation
+        for operation in operations
+        if operation.opened_at < day_end
+        and (operation.closed_at is None or operation.closed_at >= day_start)
+    )
+    analysis = analyze_exposure(reachability.day, reachability, active)
+    return {
+        "divergent_day": reachability.day,
+        "owned_extrema": {
+            "bid_min": reachability.source_bid_min,
+            "bid_max": reachability.source_bid_max,
+            "ask_min": reachability.source_ask_min,
+            "ask_max": reachability.source_ask_max,
+        },
+        "independent_extrema": {
+            "bid_min": reachability.independent_bid_min,
+            "bid_max": reachability.independent_bid_max,
+            "ask_min": reachability.independent_ask_min,
+            "ask_max": reachability.independent_ask_max,
+        },
+        "operations": [
+            {
+                "operation_id": operation.operation_id,
+                "opened_at_utc": operation.opened_at.isoformat().replace("+00:00", "Z"),
+                "closed_at_utc": (
+                    operation.closed_at.isoformat().replace("+00:00", "Z")
+                    if operation.closed_at is not None else None
+                ),
+                "active_levels": {
+                    "entry": operation.active_levels[0] if operation.active_levels else None,
+                    "exit": None,
+                    "stop_loss": (
+                        operation.active_levels[1] if len(operation.active_levels) > 1 else None
+                    ),
+                    "take_profit": (
+                        operation.active_levels[2] if len(operation.active_levels) > 2 else None
+                    ),
+                },
+                "evidence_complete": operation.evidence_complete,
+                "reachability": (
+                    "potentially_exposed"
+                    if operation.operation_id in analysis.potentially_exposed_ids
+                    else "not_reachable"
+                ),
+            }
+            for operation in active
+        ],
+        "potentially_exposed_ids": list(analysis.potentially_exposed_ids),
+        "no_exposure": analysis.no_exposure,
+    }
+
+
 ProfessionalBoundary = Callable[..., ProfessionalBoundaryExecution]
+
+
+def _record_market_divergence(
+    conn, *, candidate_id: int, attempt_id: str, stage: str, ordinal: int,
+    execution: ProfessionalBoundaryExecution, recorded_at_utc: str,
+):
+    """Append a divergence incident after its professional attempt is durable."""
+    divergence = execution.market_divergence
+    if divergence is None:
+        return None
+    return DivergenceDecisionRepository(conn).record_incident(
+        candidate_id=candidate_id,
+        attempt_id=attempt_id,
+        stage=stage,
+        ordinal=ordinal,
+        source_evidence=divergence.evidence,
+        divergence=divergence.weights,
+        exposure=divergence.exposure,
+        recorded_at_utc=recorded_at_utc,
+    )
 
 
 def build_optimization_producer(
@@ -243,7 +391,7 @@ def build_optimization_producer(
                 to_date=date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1),
             )
             attempt_id, receipt, metrics = _execute_attempt(
-                attempts=attempts, boundary=boundary, approved=approved,
+                conn=conn, attempts=attempts, boundary=boundary, approved=approved,
                 artifacts=artifacts, candidate=candidate, reservation=reservation,
                 stage="optimization", ordinal=ordinal, professional_profile=profile,
                 now_fn=now_fn,
@@ -543,6 +691,9 @@ class OwnedMt5ProfessionalBoundary:
                 self.progress.advance(evidence.count, total_units=evidence.count)
             return evidence
 
+        evaluation_mode = _kwargs.get("evaluation_mode")
+        if evaluation_mode not in {"tick", "closed_bar"}:
+            raise ValueError("professional evaluation mode is invalid")
         result = execute_attested_diagnostic_backtest(
             approved,
             artifacts.ex5_path,
@@ -559,8 +710,13 @@ class OwnedMt5ProfessionalBoundary:
             log_probe=journal_path.read_bytes,
             owned_evidence_probe=owned_evidence,
             tester_runner=run_owned,
+            evaluation_mode=evaluation_mode,
         )
         report = parse_report(result.report_path)
+        divergence = (
+            _analyze_closed_bar_divergence(report, result.market_divergence)
+            if result.market_divergence is not None else None
+        )
         execution = ProfessionalBoundaryExecution(
             result.receipt,
             report.metrics.total_net_profit,
@@ -577,6 +733,7 @@ class OwnedMt5ProfessionalBoundary:
                 else result.diagnostic_log
             ),
             report,
+            divergence,
         )
         seal_execution_fn = _kwargs.get("seal_execution_fn")
         if seal_execution_fn is not None:
@@ -674,7 +831,12 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
         if not attempts.has_authority():
             raise ValueError("professional evidence authority is unavailable")
 
+        execution_for_divergence: ProfessionalBoundaryExecution | None = None
+        attempt_id_for_divergence: str | None = None
+
         def spawn(attempt_id, identity):
+            nonlocal attempt_id_for_divergence, execution_for_divergence
+            attempt_id_for_divergence = attempt_id
             execution = boundary(
                 approved=approved,
                 artifacts=artifacts,
@@ -683,9 +845,11 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
                 stage="causality",
                 ordinal=1,
                 attempt_id=attempt_id,
+                evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                 professional_profile=profile,
                 recorded_at_utc=moment,
             )
+            execution_for_divergence = execution
             return DiagnosticExecution(
                 execution.receipt,
                 execution.diagnostic_log,
@@ -695,7 +859,7 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             )
 
         moment = now_fn()
-        return run_attested_diagnostic(
+        result = run_attested_diagnostic(
             attempts=attempts,
             coordinator=coordinator,
             candidate_db_id=candidate.id,
@@ -710,6 +874,19 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             recorded_at_utc=moment,
             completed_at_fn=now_fn,
         )
+        if execution_for_divergence is not None and attempt_id_for_divergence is not None:
+            incident = _record_market_divergence(
+                conn,
+                candidate_id=candidate.id,
+                attempt_id=attempt_id_for_divergence,
+                stage="causality",
+                ordinal=1,
+                execution=execution_for_divergence,
+                recorded_at_utc=now_fn(),
+            )
+            if incident is not None and incident.status == "pending":
+                raise OperatorDecisionRequiredError(incident.id)
+        return result
 
     return produce
 
@@ -781,6 +958,8 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
             )
             observed_score: list[float | None] = []
+            execution_for_divergence: ProfessionalBoundaryExecution | None = None
+            attempt_id_for_divergence: str | None = None
             moment = now_fn()
 
             def accept(
@@ -808,6 +987,8 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 return score is not None
 
             def spawn(attempt_id, identity, *, position=position, moment=moment):
+                nonlocal attempt_id_for_divergence, execution_for_divergence
+                attempt_id_for_divergence = attempt_id
                 execution = boundary(
                     approved=approved,
                     artifacts=artifacts,
@@ -815,9 +996,11 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     stage="winner-revalidation",
                     ordinal=position,
                     attempt_id=attempt_id,
+                    evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                     professional_profile=profile,
                     recorded_at_utc=moment,
                 )
+                execution_for_divergence = execution
                 return DiagnosticExecution(
                     execution.receipt,
                     execution.diagnostic_log,
@@ -843,6 +1026,18 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 stage="winner-revalidation",
                 accept_fn=accept,
             )
+            if execution_for_divergence is not None and attempt_id_for_divergence is not None:
+                incident = _record_market_divergence(
+                    conn,
+                    candidate_id=candidate.id,
+                    attempt_id=attempt_id_for_divergence,
+                    stage="winner-revalidation",
+                    ordinal=position,
+                    execution=execution_for_divergence,
+                    recorded_at_utc=now_fn(),
+                )
+                if incident is not None and incident.status == "pending":
+                    raise OperatorDecisionRequiredError(incident.id)
             attempt_row = conn.execute(
                 "SELECT attempt_id,outcome_json,receipt_json FROM professional_stage_attempts "
                 "WHERE candidate_id=? AND stage='winner-revalidation' AND ordinal=?",
@@ -903,6 +1098,7 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
 
 def _execute_attempt(
     *,
+    conn,
     attempts,
     boundary,
     approved,
@@ -927,6 +1123,12 @@ def _execute_attempt(
         )
         receipt = TesterExecutionReceipt.from_json(saved.receipt_json or "")
         outcome = json.loads(saved.outcome_json or "{}")
+        if outcome.get("market_divergence") is True:
+            incident = DivergenceDecisionRepository(conn).get_incident(saved.attempt_id)
+            if incident is None:
+                raise ValueError("committed market divergence incident is unavailable")
+            if incident.status == "pending":
+                raise OperatorDecisionRequiredError(incident.id)
         return (
             saved.attempt_id,
             receipt,
@@ -942,6 +1144,7 @@ def _execute_attempt(
         reservation=reservation,
         stage=stage,
         ordinal=ordinal,
+        evaluation_mode=_persisted_evaluation_mode(conn, candidate),
         professional_profile=professional_profile,
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,
@@ -951,6 +1154,7 @@ def _execute_attempt(
         raise ValueError("professional boundary receipt differs from reservation")
     outcome = json.dumps(
         {
+            "market_divergence": execution.market_divergence is not None,
             "max_drawdown": (
                 execution.report.metrics.max_drawdown if execution.report is not None else None
             ),
@@ -962,14 +1166,26 @@ def _execute_attempt(
         separators=(",", ":"),
         allow_nan=False,
     )
-    saved = attempts.commit(
-        attempt.attempt_id,
-        outcome_json=outcome,
-        verdict="PASS",
-        receipt=execution.receipt,
-        committed_at_utc=now_fn(),
-        execution_claim_token=claim,
-    )
+    with transaction(conn):
+        saved = attempts.commit(
+            attempt.attempt_id,
+            outcome_json=outcome,
+            verdict="PASS",
+            receipt=execution.receipt,
+            committed_at_utc=now_fn(),
+            execution_claim_token=claim,
+        )
+        incident = _record_market_divergence(
+            conn,
+            candidate_id=candidate.id,
+            attempt_id=saved.attempt_id,
+            stage=stage,
+            ordinal=ordinal,
+            execution=execution,
+            recorded_at_utc=now_fn(),
+        )
+    if incident is not None and incident.status == "pending":
+        raise OperatorDecisionRequiredError(incident.id)
     return (
         saved.attempt_id,
         execution.receipt,
@@ -983,10 +1199,14 @@ def _report_payload(report: BacktestReport) -> dict[str, object]:
             {**dataclasses.asdict(deal), "time": deal.time.isoformat()} for deal in report.deals
         ],
         "metrics": dataclasses.asdict(report.metrics),
+        "orders": [
+            {**dataclasses.asdict(order), "time": order.time.isoformat()} for order in report.orders
+        ],
         "opening_balance": report.opening_balance,
         "opening_balance_at": (
             report.opening_balance_at.isoformat() if report.opening_balance_at else None
         ),
+        "orders_evidence_complete": report.orders_evidence_complete,
     }
 
 
@@ -999,12 +1219,18 @@ def _report_from_payload(payload: object) -> BacktestReport:
             TesterDeal(**{**item, "time": datetime.fromisoformat(item["time"])})
             for item in payload["deals"]
         )
+        orders = tuple(
+            TesterOrder(**{**item, "time": datetime.fromisoformat(item["time"])})
+            for item in payload["orders"]
+        )
         opened = payload.get("opening_balance_at")
         return BacktestReport(
             metrics,
             deals,
             payload.get("opening_balance"),
             datetime.fromisoformat(opened) if isinstance(opened, str) else None,
+            orders,
+            bool(payload["orders_evidence_complete"]),
         )
     except (KeyError, TypeError, ValueError) as exc:
         raise ValueError("final OOS attempt report is malformed") from exc
@@ -1015,6 +1241,10 @@ def _final_oos_execution_payload(execution: ProfessionalBoundaryExecution) -> st
         raise ValueError("professional final OOS execution has no parsed report")
     return json.dumps(
         {
+            "market_divergence": (
+                dataclasses.asdict(execution.market_divergence)
+                if execution.market_divergence is not None else None
+            ),
             "net_profit": execution.net_profit,
             "receipt": json.loads(execution.receipt.canonical_json()),
             "report": _report_payload(execution.report),
@@ -1033,11 +1263,20 @@ def _final_oos_execution_from_payload(payload_json: str) -> ProfessionalBoundary
             json.dumps(payload["receipt"], sort_keys=True, separators=(",", ":"))
         )
         report = _report_from_payload(payload["report"])
+        divergence_payload = payload["market_divergence"]
+        divergence = (
+            None if divergence_payload is None else ProfessionalMarketDivergence(
+                divergence_payload["evidence"],
+                tuple(divergence_payload["exposure"]),
+                divergence_payload["weights"],
+            )
+        )
         execution = ProfessionalBoundaryExecution(
             receipt,
             float(payload["net_profit"]),
             int(payload["total_trades"]),
             report=report,
+            market_divergence=divergence,
         )
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("sealed final OOS recovery is malformed") from exc
@@ -1115,6 +1354,12 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
                 outcome.get("report_sha256") != receipt.report_sha256
             ):
                 raise ValueError("committed final OOS outcome binding differs")
+            if outcome.get("market_divergence") is True:
+                incident = DivergenceDecisionRepository(conn).get_incident(saved.attempt_id)
+                if incident is None:
+                    raise ValueError("committed market divergence incident is unavailable")
+                if incident.status == "pending":
+                    raise OperatorDecisionRequiredError(incident.id)
             return _report_from_payload(outcome.get("report"))
         execution: ProfessionalBoundaryExecution | None = None
         if attempt.execution_claim_token is not None:
@@ -1172,6 +1417,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
                 reservation=reservation,
                 stage="final-oos",
                 ordinal=attempt.ordinal,
+                evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                 professional_profile=profile,
                 recorded_at_utc=now_fn(),
                 attempt_id=attempt.attempt_id,
@@ -1191,6 +1437,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
             raise ValueError("professional final OOS report differs from execution outcome")
         outcome = json.dumps(
             {
+                "market_divergence": execution.market_divergence is not None,
                 "report": _report_payload(execution.report),
                 "report_sha256": execution.receipt.report_sha256,
                 "status": "completed",
@@ -1199,18 +1446,30 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
             separators=(",", ":"),
             allow_nan=False,
         )
-        attempts.commit(
-            attempt.attempt_id,
-            outcome_json=outcome,
-            verdict="PASS",
-            receipt=execution.receipt,
-            committed_at_utc=max(
-                now_fn(),
-                execution.receipt.recorded_at_utc,
-                attempt.execution_claimed_at_utc or attempt.dispatched_at_utc,
-            ),
-            execution_claim_token=claim,
-        )
+        with transaction(conn):
+            saved = attempts.commit(
+                attempt.attempt_id,
+                outcome_json=outcome,
+                verdict="PASS",
+                receipt=execution.receipt,
+                committed_at_utc=max(
+                    now_fn(),
+                    execution.receipt.recorded_at_utc,
+                    attempt.execution_claimed_at_utc or attempt.dispatched_at_utc,
+                ),
+                execution_claim_token=claim,
+            )
+            incident = _record_market_divergence(
+                conn,
+                candidate_id=candidate.id,
+                attempt_id=saved.attempt_id,
+                stage="final-oos",
+                ordinal=attempt.ordinal,
+                execution=execution,
+                recorded_at_utc=now_fn(),
+            )
+        if incident is not None and incident.status == "pending":
+            raise OperatorDecisionRequiredError(incident.id)
         return execution.report
 
     return produce
@@ -1370,6 +1629,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 to_date=date.fromisoformat(window.train_to),
             )
             attempt_id, receipt, metrics = _execute_attempt(
+                conn=conn,
                 attempts=attempts,
                 boundary=boundary,
                 approved=approved,
@@ -1450,6 +1710,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 to_date=date.fromisoformat(window.validation_to),
             )
             attempt_id, receipt, metrics = _execute_attempt(
+                conn=conn,
                 attempts=attempts,
                 boundary=boundary,
                 approved=approved,

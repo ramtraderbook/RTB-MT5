@@ -449,6 +449,9 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
             ex5, "EURUSD", "M15", code_sha, mq5_path=mq5, design_id="design-wfo"
         ),
     }
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers._persisted_evaluation_mode", lambda *_args: "tick"
+    )
     real_append_sealed = StagedOptimizationRepository.append_sealed
     crashed_wfo_dispatch: str | None = None
 

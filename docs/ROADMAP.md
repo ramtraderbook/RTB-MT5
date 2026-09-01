@@ -22,7 +22,7 @@ file is updated as each phase's PRs land.
 | UI | Complete evaluation dossiers and Monte Carlo fan chart | `complete-ui-interpretability`, `persist-monte-carlo-fan-chart` | **Done** |
 | Operator flow | Guided campaign, readiness, durable drive/export jobs, binding and authoring handoff | `professional-operator-flow`, `operator-job-ownership-recovery` | **Done** |
 | Professional fidelity composition | Canonical profiles, receipts, causal validation, true WFO, and approval evidence | `professional-fidelity-backlog` | **Done** (standard driver and controlled vertical proof integrated) |
-| Durable execution & supervision | Pre-OOS robustness admission, staged execution jobs, drive/capture deadlines, failed-drive recovery, real-tick admission, job progress/watchdog, and execution-fidelity funnel | folderless `fix`/`feat` commits — see "Durable execution and supervision" below | **Done** (migrations 047 onward) |
+| Durable execution & supervision | Pre-OOS robustness admission, staged execution jobs, drive/capture deadlines, failed-drive recovery, real-tick admission, job progress/watchdog, execution-fidelity funnel, and closed-bar divergence decisions | folderless `fix`/`feat` commits — see "Durable execution and supervision" below | **Done** (migrations 047 onward) |
 
 ### Current migration authority
 
@@ -60,6 +60,7 @@ changes from this table.
 | 056 | `operator_job_watchdog_policies` / `operator_job_watchdog_events`: a stall is terminated only on sealed evidence. |
 | 057 | Rowid re-insert guards on both migration-056 tables. |
 | 058 | Closed `funnel-v1` execution-fidelity policy, Model1 selection-only results, decisive Model4 shortlist revalidation, and append-only calibration outcomes. |
+| 059 | Immutable closed-bar divergence incidents and audited, idempotent operator decisions. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -171,8 +172,10 @@ and `STAGED` describe external-agent continuation or pause, never a server loop.
 The separate `run_autonomous_design_pipeline()` service starts from an
 already-typed design and is not an LLM surface. Only the generic MCP
 `compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
-verification tools execute real gated work. The API has exactly five sanctioned
-mutating POST actions, plus one read-only profile-compatibility POST, and still exposes no edit/removal verb.
+verification tools execute real gated work. The closed mutation policy includes
+POST `/candidates/{candidate_id}/tick-divergences/{incident_id}/decision`, which
+persists an audited disposition only; the next sanctioned drive owns any resume.
+It still exposes no edit/removal verb.
 
 Migrations 031-032 take SQLite to schema 32. Durable operator jobs are exclusive
 by active terminal/campaign/candidate; v31 overlaps survive upgrade but block new
@@ -250,6 +253,16 @@ on the domain key admits a rowid-collision `REPLACE`.
 `campaign_robustness_configs.real_tick_admission_policy` records what coverage
 the campaign accepts, and capture refuses incomplete coverage rather than
 proceeding on a partial dataset.
+
+**Closed-bar divergence is an audited pause only when exposure is possible (059).**
+Valid closed-bar divergence with no potentially exposed operation records is
+recorded/notified and continues automatically. Potential exposure pauses for an
+audited continue/reject decision; a decision persists only, and the next
+sanctioned drive resumes the exact committed attempt without rerun. Potentially
+exposed is a conservative upper bound, not proof of a changed result. Non-OOS
+weights are net/gross-profit/gross-loss fractions, not counts. Invalid evidence
+remains a hard block and `evaluate_on=tick` remains strict. Pending final-OOS
+decisions server-hide performance derivations to protect the write-once look.
 
 **Execution fidelity became a closed funnel (058).** The current profile runs
 exploration and robustness with Model1, freezes an ordered two-point shortlist,

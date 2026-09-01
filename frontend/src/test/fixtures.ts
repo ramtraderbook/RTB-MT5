@@ -69,6 +69,7 @@ export function candidateDetailResponse(
     sensitivity_result: null,
     monte_carlo_result: null,
     optimization_result: null,
+    tick_divergences: [],
     ...overrides,
   };
 }

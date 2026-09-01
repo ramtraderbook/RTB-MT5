@@ -1,9 +1,10 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { CandidateDetailPage } from "./CandidateDetailPage";
-import { candidateResponse } from "../test/fixtures";
+import type { DivergenceIncidentResponse } from "../api/types";
+import { candidateDetailResponse, candidateResponse } from "../test/fixtures";
 
 const dossier = {
   candidate: candidateResponse({ id: 5, candidate_id: "cand-5", state: "CANDIDATE_REJECTED" }),
@@ -358,6 +359,8 @@ describe("CandidateDetailPage", () => {
       } else if (init?.method === "POST") {
         body = { job_id: "job-1", kind: "drive", state: "queued", stdout: "",
           stderr: "", error: null, result_path: null };
+      } else if (url === "/api/candidates/cand-5") {
+        body = candidateDetailResponse();
       } else {
         dossierCalls += 1;
         body = dossierCalls === 2 ? wrongDossier : dossier;
@@ -456,5 +459,122 @@ describe("CandidateDetailPage", () => {
       "/api/candidates/cand-5/drive",
       "/api/candidates/cand-6/drive",
     ]);
+  });
+
+  describe("tick divergence decisions", () => {
+    const nonOosIncident = {
+      id: 17, professional_attempt_id: "attempt-1", stage: "final-in-sample", ordinal: 1,
+      is_oos: false, status: "pending" as const, receipt_sha256: "a".repeat(64),
+      payload_sha256: "b".repeat(64), actionable: true, recorded_at_utc: "2026-01-01T00:00:00Z",
+      source_evidence: {}, projection_kind: "non_oos" as const,
+      weights: { net_profit_fraction: 0.125, gross_profit_fraction: 0.25, gross_loss_fraction: 0.5 },
+      active_facts: [{ divergent_day: "2026-01-02", owned_extrema: { high: 12 }, independent_extrema: { high: 13 }, operations: [{ operation_id: "op-7", active_levels: { entry: 10, exit: 11, stop_loss: 9, take_profit: 14 }, evidence_complete: true, reachability: "potentially_exposed" }] }],
+      decision: null,
+    };
+    const { weights: _nonOosWeights, ...oosBase } = nonOosIncident;
+    const oosIncident = {
+      ...oosBase, is_oos: true, projection_kind: "oos" as const,
+    };
+
+    function renderDivergence(incident: DivergenceIncidentResponse, postBody: unknown = { incident_id: 17, decision: "continue", disposition: "resumable", actionable: false }) {
+      const detail = candidateDetailResponse({ tick_divergences: [incident] });
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const body = init?.method === "POST" ? postBody
+          : url.endsWith("/reports") ? []
+            : url.endsWith("/monte-carlo-visualization") ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+              : url.startsWith("/api/operator-jobs?") ? { items: [], next_cursor: null }
+                : url.endsWith("/dossier") ? { ...dossier, candidate: detail }
+                  : detail;
+        return new Response(JSON.stringify(body), { status: init?.method === "POST" && postBody === "conflict" ? 409 : 200, headers: { "Content-Type": "application/json" } });
+      }));
+      return render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes></MemoryRouter>);
+    }
+
+    it("renders non-OOS potentially-exposed upper-bound evidence without calling an operation affected", async () => {
+      renderDivergence(nonOosIncident);
+      await screen.findByText("Potentially exposed operations are conservative upper bounds, not proof that a trade was changed.");
+      for (const label of ["Operation", "Day", "Entry", "Exit", "SL", "TP", "Owned extrema", "Independent extrema", "Evidence complete", "Net-profit weight", "Gross-profit weight", "Gross-loss weight"]) {
+        expect(screen.getByText(label)).toBeInTheDocument();
+      }
+      for (const value of ["op-7", "2026-01-02", "0.125", "0.25", "0.5"]) expect(screen.getByText(value)).toBeInTheDocument();
+      expect(screen.queryByText(/affected operation/i)).not.toBeInTheDocument();
+    });
+
+    it("hides all OOS performance values and labels behind the write-once explanation", async () => {
+      renderDivergence(oosIncident);
+      expect(await screen.findByText("Out-of-sample performance is write-once and intentionally hidden; no performance derivation is shown.")).toBeInTheDocument();
+      for (const hidden of ["Net-profit weight", "Gross-profit weight", "Gross-loss weight", "0.125", "0.25", "0.5"]) expect(screen.queryByText(hidden)).not.toBeInTheDocument();
+    });
+
+    it("notifies for auto-continued incidents without rendering decision controls", async () => {
+      renderDivergence({ ...nonOosIncident, status: "auto_continued" as const, actionable: false });
+      expect(await screen.findByText("This incident was automatically continued; no operator decision is available.")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Continue" })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Reject" })).not.toBeInTheDocument();
+    });
+
+    it("requires a session token and justification, sends no caller-authored identity, and reports resumability", async () => {
+      let first = true;
+      const release = { resolve: undefined as (() => void) | undefined };
+      const pending = new Promise<void>((resolve) => { release.resolve = resolve; });
+      const detail = candidateDetailResponse({ tick_divergences: [nonOosIncident] });
+      vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST") {
+          if (first) { first = false; return new Response(JSON.stringify({ detail: "decision conflict" }), { status: 409, headers: { "Content-Type": "application/json" } }); }
+          await pending;
+          return new Response(JSON.stringify({ incident_id: 17, decision: "continue", disposition: "resumable", actionable: false }), { status: 200, headers: { "Content-Type": "application/json" } });
+        }
+        const body = url.endsWith("/reports") ? [] : url.endsWith("/monte-carlo-visualization") ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." } : url.startsWith("/api/operator-jobs?") ? { items: [], next_cursor: null } : url.endsWith("/dossier") ? { ...dossier, candidate: detail } : detail;
+        return new Response(JSON.stringify(body), { status: 200, headers: { "Content-Type": "application/json" } });
+      }));
+      const user = userEvent.setup();
+      render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes></MemoryRouter>);
+      const continueButton = await screen.findByRole("button", { name: "Continue" });
+      expect(continueButton).toBeDisabled();
+      await user.type(screen.getByLabelText("Operator token"), "operator-token");
+      expect(continueButton).toBeDisabled();
+      await user.type(screen.getByLabelText("Justification for divergence 17"), "Reviewed bars");
+      await user.click(continueButton);
+      expect(await screen.findByRole("alert")).toHaveTextContent("decision conflict");
+      await user.click(continueButton);
+      expect(continueButton).toBeDisabled();
+      release.resolve?.();
+      await waitFor(() => expect(screen.getByText("Decision recorded: continuation is resumable.")).toBeInTheDocument());
+      const calls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls;
+      const posts = calls.filter((call) => (call[1] as RequestInit | undefined)?.method === "POST");
+      expect(posts).toHaveLength(2);
+      const bodies = posts.map((call) => JSON.parse((call[1] as RequestInit).body as string));
+      expect(bodies[0]).toEqual({ decision: "continue", justification: "Reviewed bars" });
+      expect(bodies[1]).toEqual(bodies[0]);
+      expect((posts[0][1] as RequestInit).headers).toEqual({
+        "Content-Type": "application/json", "Authorization": "Bearer operator-token",
+      });
+      const firstPost = calls.findIndex((call) => (call[1] as RequestInit | undefined)?.method === "POST");
+      expect(calls.slice(firstPost + 1).some((call) =>
+        call[0] === "/api/candidates/cand-5" && !(call[1] as RequestInit | undefined)?.method,
+      )).toBe(true);
+    });
+
+    it("posts the exact Reject payload", async () => {
+      renderDivergence(nonOosIncident, { incident_id: 17, decision: "reject", disposition: "rejected", actionable: false });
+      const user = userEvent.setup();
+      await user.type(await screen.findByLabelText("Operator token"), "operator-token");
+      await user.type(screen.getByLabelText("Justification for divergence 17"), "Unsafe divergence");
+      await user.click(screen.getByRole("button", { name: "Reject" }));
+      await waitFor(() => {
+        const post = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.find(
+          (call) => (call[1] as RequestInit | undefined)?.method === "POST",
+        );
+        expect(post?.[0]).toBe("/api/candidates/cand-5/tick-divergences/17/decision");
+        expect(JSON.parse((post?.[1] as RequestInit).body as string)).toEqual({
+          decision: "reject", justification: "Unsafe divergence",
+        });
+        expect((post?.[1] as RequestInit).headers).toEqual({
+          "Content-Type": "application/json", "Authorization": "Bearer operator-token",
+        });
+      });
+    });
   });
 });

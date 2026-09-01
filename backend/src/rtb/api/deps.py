@@ -156,6 +156,10 @@ class ApiSettings:
     other need one answer, and a duplicated path expression drifts.
     """
 
+    operator_decision_actor: str | None = None
+    operator_decision_token: str | None = None
+    """Explicit local-operator principal required for divergence decisions."""
+
     staging_root: str = "C:/MT5/Research-01/MQL5/Experts"
     """Where a research terminal stages generated Experts.
 

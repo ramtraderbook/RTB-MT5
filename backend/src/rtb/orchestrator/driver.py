@@ -106,6 +106,7 @@ from rtb.campaign.errors import (
     OptimizationEvidenceError,
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
+from rtb.campaign.machine import transition
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import (
@@ -159,6 +160,7 @@ from rtb.orchestrator.models import (
     NONRETRYABLE_INCONCLUSIVE,
     RETRYABLE,
     CandidateArtifacts,
+    OperatorDecisionRequiredError,
     OutcomeKind,
     PipelineConfigs,
     PipelineOutcome,
@@ -201,6 +203,7 @@ from rtb.storage.campaigns import (
     WalkForwardResultRepository,
 )
 from rtb.storage.db import transaction
+from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 from rtb.storage.evidence import (
     FinalOosRepository,
     ProfessionalApprovalEvidenceRepository,
@@ -3592,6 +3595,33 @@ def run_candidate_pipeline(
             "out of scope for rtb.orchestrator"
         )
 
+    divergence_decisions = DivergenceDecisionRepository(conn)
+    pending_divergence = divergence_decisions.pending_for_candidate(candidate.id)
+    if pending_divergence is not None:
+        return PipelineOutcome(
+            kind=OutcomeKind.OPERATOR_DECISION_REQUIRED,
+            final_state=candidate.state,
+            stopped_at=candidate.state,
+            divergence_incident_id=pending_divergence.id,
+        )
+    latest_divergence = divergence_decisions.latest_for_candidate(candidate.id)
+    if latest_divergence is not None and latest_divergence.status == "rejected":
+        rejected = transition(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            target_state=CandidateState.CANDIDATE_REJECTED,
+            now_utc=now_fn(),
+            usage=usage,
+            reason="operator:rejected-potential-market-divergence",
+        )
+        return PipelineOutcome(
+            kind=OutcomeKind.REJECTED_BY_OPERATOR,
+            final_state=rejected.state,
+            stopped_at=candidate.state,
+            divergence_incident_id=latest_divergence.id,
+        )
+
     binding = StrategyBinding(
         strategy_id=strategy.strategy_id,
         version=strategy.version,
@@ -3954,6 +3984,15 @@ def run_candidate_pipeline(
                     f"{current.candidate_id!r} at unexpected state {state.value!r} "
                     "mid-chain"
                 )
+    except OperatorDecisionRequiredError as stop:
+        final_state = candidate_repo.get(candidate.candidate_id).state
+        return PipelineOutcome(
+            kind=OutcomeKind.OPERATOR_DECISION_REQUIRED,
+            final_state=final_state,
+            oos_backtest_id=oos_backtest_id,
+            stopped_at=last_step,
+            divergence_incident_id=stop.incident_id,
+        )
     except _InconclusiveStop as stop:
         final_state = candidate_repo.get(candidate.candidate_id).state
         return PipelineOutcome(

@@ -5,9 +5,13 @@ import pytest
 
 from rtb.tester.attestation import TickRecord
 from rtb.tester.tick_divergence import (
+    DailyReachability,
+    ExposureOperation,
     TickSegmentError,
     _CommutativeDigest,
+    analyze_exposure,
     build_tick_segment_evidence,
+    calculate_divergence_weights,
     compare_tick_segment_evidence,
     parse_tick_segment_evidence_json,
 )
@@ -83,3 +87,24 @@ def test_segment_consumer_rejects_legacy_v1_schema():
     legacy = replace(evidence, schema="rtb.tick-segment-evidence/v1")
     with pytest.raises(TickSegmentError):
         parse_tick_segment_evidence_json(legacy.canonical_json())
+
+
+def test_exposure_is_an_upper_bound_and_weights_use_absolute_gross_loss():
+    day = "2023-11-06"
+    reachable = DailyReachability(
+        day, 184.643, 185.961, 184.65, 185.97, 184.65, 185.97, 184.66, 185.98,
+    )
+    safe = ExposureOperation("safe", _START, _END, (181.331, 186.055))
+    unknown = ExposureOperation("unknown", _START, _END, (), evidence_complete=False)
+    exposed = ExposureOperation("exposed", _START, _END, (185.0,))
+    analysis = analyze_exposure(day, reachable, (safe, unknown, exposed))
+    assert analysis.no_exposure is False
+    assert analysis.potentially_exposed_ids == ("unknown", "exposed")
+    weights = calculate_divergence_weights(
+        total_net_profit=10.0, total_gross_profit=8.0, total_gross_loss=-4.0,
+        overlapping_profits=(3.0, -2.0),
+    )
+    assert weights.net_profit_fraction == 0.1
+    assert weights.gross_profit_fraction == 3 / 8
+    assert weights.gross_loss_fraction == 0.5
+    assert calculate_divergence_weights(0.0, 0.0, 0.0, ()).net_profit_fraction is None
