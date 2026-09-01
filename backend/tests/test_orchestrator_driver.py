@@ -1207,6 +1207,390 @@ def test_profiled_true_wfo_fail_rejects_before_final_oos(
     assert quantity < value < threshold
 
 
+def test_profile_bound_staged_optimization_emits_selected_decisive_sidecar_before_gate(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The real legacy BACKTESTED path writes its decisive page before its gate."""
+    from backend.tests.test_professional_evidence import _receipt
+
+    from rtb.optimization.config import PromotionPolicyV1
+    from rtb.orchestrator.staged_optimization import run_staged_optimization
+    from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
+
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+    class StopAfterStagedOptimizationPage(Exception):
+        pass
+
+    campaign = _make_campaign(conn, campaign_id="camp_staged_report", screening_opt_in=False)
+    strategy = _register_strategy(conn, strategy_id="strat_staged_report", magic=970102)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_staged_report", strategy=strategy
+    )
+    configs = dataclasses.replace(
+        _configs(),
+        execution_fidelity=None,
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
+    )
+    candidate, _ = _advance_candidate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        target=CandidateState.BACKTESTED,
+        configs=configs,
+    )
+    _bind_professional_profile(conn, campaign, configs=configs)
+    reports_root = tmp_path / "reports"
+    policy = PromotionPolicyV1(
+        quantum="0.01",
+        normalization_bounds={"period": ("10", "20")},
+        plateau_radius="1",
+        plateau_epsilon="100",
+        minimum_neighbours=0,
+        shortlist_k=2,
+        minimum_k=2,
+        objective_name="mar-v1",
+    )
+
+    def produce_staged(**_kwargs: object):
+        def execute(stage: str, point: dict[str, object], dispatch: object):
+            score, metrics = {
+                10: (3, {"net_profit": 100, "max_drawdown": 50, "total_trades": 20}),
+                20: (9, {"net_profit": 400, "max_drawdown": 100, "total_trades": 45}),
+            }[point["period"]]
+            receipt = _receipt()
+            if stage == "DECISIVE_MODEL4":
+                score = metrics["net_profit"] / metrics["max_drawdown"]
+            if stage == "SCREENING_MODEL1_M1_OHLC":
+                reservation = dataclasses.replace(
+                    receipt.reservation_identity, attempt_nonce=dispatch.dispatch_id[:32]
+                )
+                receipt = dataclasses.replace(
+                    receipt,
+                    reservation_identity=reservation,
+                    post_run_evidence=dataclasses.replace(
+                        receipt.post_run_evidence,
+                        reservation_sha256=reservation.canonical_sha256(),
+                    ),
+                )
+                return (
+                    {"objective": score, "selectable": True, "metrics": metrics},
+                    json.loads(receipt.canonical_json()),
+                )
+            parameters_json = json.dumps(point, sort_keys=True, separators=(",", ":"))
+            professional_ordinal = int(json.loads(dispatch.identity_json)["professional_ordinal"])
+            reservation = dataclasses.replace(
+                receipt.reservation_identity,
+                candidate_id=candidate.candidate_id,
+                campaign_id=campaign.campaign_id,
+                requested_parameters_json=parameters_json,
+                requested_window_from_utc="2025-01-01T00:00:00Z",
+                requested_window_to_utc="2025-02-01T00:00:00Z",
+                attempt_nonce=hashlib.sha256(
+                    f"{candidate.candidate_id}:optimization:{professional_ordinal}".encode()
+                ).hexdigest()[:32],
+            )
+            receipt = dataclasses.replace(
+                receipt,
+                reservation_identity=reservation,
+                post_run_evidence=dataclasses.replace(
+                    receipt.post_run_evidence,
+                    reservation_sha256=reservation.canonical_sha256(),
+                    effective_parameters_json=parameters_json,
+                    actual_window_from_utc=reservation.requested_window_from_utc,
+                    actual_window_to_utc=reservation.requested_window_to_utc,
+                ),
+            )
+            attempts = ProfessionalAttemptRepository(conn)
+            attempt = attempts.reserve_durable(
+                candidate_id=candidate.id,
+                stage="optimization",
+                ordinal=professional_ordinal,
+                identity=reservation,
+                dispatched_at_utc="2026-08-14T00:00:00Z",
+            )
+            claim = hashlib.sha256(f"claim:{attempt.attempt_id}".encode()).hexdigest()
+            attempts.claim_execution_durable(
+                attempt.attempt_id,
+                claim_token=claim,
+                claimed_at_utc="2026-08-14T00:00:01Z",
+            )
+            attempt = attempts.commit(
+                attempt.attempt_id,
+                outcome_json=json.dumps(
+                    {**metrics, "status": "completed"}, sort_keys=True, separators=(",", ":")
+                ),
+                verdict="PASS",
+                receipt=receipt,
+                committed_at_utc="2026-08-14T00:00:03Z",
+                execution_claim_token=claim,
+            )
+            return (
+                {
+                    "attempt_id": attempt.attempt_id,
+                    "attempt_outcome_sha256": hashlib.sha256(
+                        (attempt.outcome_json or "").encode()
+                    ).hexdigest(),
+                    "metrics": metrics,
+                    "objective": score,
+                    "receipt_sha256": receipt.canonical_sha256(),
+                    "reservation_sha256": reservation.canonical_sha256(),
+                    "selectable": True,
+                },
+                json.loads(receipt.canonical_json()),
+            )
+
+        receipt = _receipt()
+        return run_staged_optimization(
+            StagedOptimizationRepository(conn),
+            candidate_id=candidate.id,
+            points=({"period": 10}, {"period": 20}),
+            policy=policy,
+            execute=execute,
+            now_fn=lambda: "2026-09-01T00:00:00Z",
+            decisive_context={
+                "profile_sha256": receipt.requested_profile_sha256,
+                "window_from_utc": "2025-01-01T00:00:00Z",
+                "window_to_utc": "2025-02-01T00:00:00Z",
+            },
+        )
+
+    def stop_at_gate(*_args: object, **_kwargs: object) -> None:
+        pages = list((reports_root / candidate.candidate_id).glob("optimization-*.html"))
+        assert len(pages) == 1
+        sidecar = json.loads(pages[0].with_suffix(".metrics.json").read_text(encoding="utf-8"))
+        assert sidecar["trade_count"] == 45
+        assert sidecar["return_to_max_drawdown"] == 4.0
+        raise StopAfterStagedOptimizationPage
+
+    monkeypatch.setattr("rtb.orchestrator.driver.evaluate_staged_optimization_gate", stop_at_gate)
+    with pytest.raises(StopAfterStagedOptimizationPage):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([]).deps(),
+                optimization_fn=produce_staged,
+                report_sink=ReportWriter(reports_root),
+            ),
+            retry_policy=RetryPolicy(max_attempts=1),
+        )
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.BACKTESTED.value
+    )
+
+
+def test_profile_bound_funnel_emits_selected_persisted_point_sidecar_before_gate(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The real BACKTESTED funnel path writes its page before its gate."""
+    from backend.tests.test_professional_evidence import _receipt
+
+    from rtb.optimization.config import PromotionPolicyV1
+    from rtb.orchestrator.staged_optimization import run_funnel_selection
+    from rtb.storage.evidence import StagedOptimizationRepository
+
+    class StopAfterFunnelPage(Exception):
+        pass
+
+    campaign = _make_campaign(conn, campaign_id="camp_funnel_report", screening_opt_in=True)
+    strategy = _register_strategy(conn, strategy_id="strat_funnel_report", magic=970101)
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_funnel_report", strategy=strategy
+    )
+    configs = dataclasses.replace(
+        _configs(),
+        execution_fidelity=ExecutionFidelityPolicy(),
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
+    )
+    candidate, _ = _advance_candidate(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        target=CandidateState.BACKTESTED,
+        configs=configs,
+    )
+    _bind_professional_profile(conn, campaign, configs=configs)
+    reports_root = tmp_path / "reports"
+    sink = ReportWriter(reports_root)
+    policy = PromotionPolicyV1(
+        quantum="0.01",
+        normalization_bounds={"period": ("10", "30")},
+        plateau_radius="1",
+        plateau_epsilon="100",
+        minimum_neighbours=0,
+        shortlist_k=2,
+        minimum_k=2,
+        objective_name="mar-v1",
+    )
+
+    def produce_funnel(**_kwargs: object):
+        def execute(stage: str, point: dict[str, object], _dispatch: object):
+            assert stage == "SCREENING_MODEL1_M1_OHLC"
+            score, metrics = {
+                10: (3, {"net_profit": 100, "max_drawdown": 50, "total_trades": 20}),
+                20: (9, {"net_profit": 400, "max_drawdown": 100, "total_trades": 45}),
+                30: (2, {"net_profit": 50, "max_drawdown": 25, "total_trades": 10}),
+            }[point["period"]]
+            receipt = _receipt()
+            reservation = dataclasses.replace(
+                receipt.reservation_identity, attempt_nonce=_dispatch.dispatch_id[:32]
+            )
+            receipt = dataclasses.replace(
+                receipt,
+                reservation_identity=reservation,
+                post_run_evidence=dataclasses.replace(
+                    receipt.post_run_evidence,
+                    reservation_sha256=reservation.canonical_sha256(),
+                ),
+            )
+            return (
+                {"objective": score, "selectable": True, "metrics": metrics},
+                json.loads(receipt.canonical_json()),
+            )
+
+        return run_funnel_selection(
+            StagedOptimizationRepository(conn),
+            candidate_id=candidate.id,
+            points=({"period": 10}, {"period": 20}, {"period": 30}),
+            policy=policy,
+            execute=execute,
+            now_fn=lambda: "2026-09-01T00:00:00Z",
+        )
+
+    def stop_at_gate(*_args: object, **_kwargs: object) -> None:
+        pages = list((reports_root / candidate.candidate_id).glob("optimization-*.html"))
+        assert len(pages) == 1
+        sidecar = json.loads(pages[0].with_suffix(".metrics.json").read_text(encoding="utf-8"))
+        assert sidecar["trade_count"] == 45
+        assert sidecar["return_to_max_drawdown"] == 4.0
+        raise StopAfterFunnelPage
+
+    monkeypatch.setattr("rtb.orchestrator.driver.evaluate_funnel_selection_gate", stop_at_gate)
+    with pytest.raises(StopAfterFunnelPage):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([]).deps(), optimization_fn=produce_funnel, report_sink=sink
+            ),
+            retry_policy=RetryPolicy(max_attempts=1),
+        )
+
+
+def test_pre_oos_sensitivity_pass_emits_once_before_walk_forward_continuation(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The initial pre-OOS measurement emits before later replay is reachable."""
+    class StopAfterPreOosSensitivity(Exception):
+        pass
+
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="pre_oos_sensitivity_report", entry_state=CandidateState.OPTIMIZED
+    )
+    reports_root = tmp_path / "reports"
+
+    class PreGateReportWriter:
+        def __init__(self) -> None:
+            self.writer = ReportWriter(reports_root)
+
+        def emit_sensitivity(self, view: object) -> object:
+            assert SensitivityResultRepository(conn).get(candidate.id) is None
+            assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+            return self.writer.emit_sensitivity(view)
+
+    def stop_at_continuation(*_args: object, **_kwargs: object) -> None:
+        pages = list((reports_root / candidate.candidate_id).glob("sensitivity-*.html"))
+        assert len(pages) == 1
+        persisted = SensitivityResultRepository(conn).get(candidate.id)
+        assert persisted is not None and persisted.passed is True
+        assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
+        raise StopAfterPreOosSensitivity
+
+    monkeypatch.setattr("rtb.orchestrator.driver._measure_walk_forward", stop_at_continuation)
+    with pytest.raises(StopAfterPreOosSensitivity):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                report_sink=PreGateReportWriter(),
+            ),
+        )
+
+
+def test_optimized_resume_reuses_persisted_sensitivity_page(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An interrupted PASS resume must not render the same evidence twice."""
+    class StopAfterPreOosSensitivity(Exception):
+        pass
+
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="resume_pre_oos_sensitivity_report", entry_state=CandidateState.OPTIMIZED
+    )
+    reports_root = tmp_path / "reports"
+    clock_tick = 0
+    sensitivity_emissions = 0
+    continuations = 0
+
+    def report_clock() -> datetime:
+        nonlocal clock_tick
+        emitted_at = datetime(2026, 1, 1) + timedelta(seconds=clock_tick)
+        clock_tick += 1
+        return emitted_at
+
+    class RecordingReportWriter:
+        def __init__(self) -> None:
+            self.writer = ReportWriter(reports_root, clock=report_clock)
+
+        def emit_sensitivity(self, view: object) -> object:
+            nonlocal sensitivity_emissions
+            sensitivity_emissions += 1
+            return self.writer.emit_sensitivity(view)
+
+    def stop_at_continuation(*_args: object, **_kwargs: object) -> None:
+        nonlocal continuations
+        continuations += 1
+        pages = list((reports_root / candidate.candidate_id).glob("sensitivity-*.html"))
+        assert len(pages) == 1
+        raise StopAfterPreOosSensitivity
+
+    monkeypatch.setattr("rtb.orchestrator.driver._measure_walk_forward", stop_at_continuation)
+    deps = dataclasses.replace(
+        FakeTester([_make_profitable_report()]).deps(), report_sink=RecordingReportWriter()
+    )
+    for _ in range(2):
+        with pytest.raises(StopAfterPreOosSensitivity):
+            _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps)
+
+    assert continuations == 2
+    assert sensitivity_emissions == 1
+    assert len(list((reports_root / candidate.candidate_id).glob("sensitivity-*.html"))) == 1
+
+
 def test_profiled_sensitivity_fail_rejects_before_causality_and_final_oos(
     conn: sqlite3.Connection,
     tmp_path: Path,

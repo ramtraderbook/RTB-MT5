@@ -45,6 +45,7 @@ from rtb.walkforward.models import WalkForwardResult
 
 __all__ = [
     "grid_from_optimization",
+    "grid_from_staged_evidence",
     "grid_from_sensitivity",
     "grid_from_unselectable_points",
     "grid_from_walk_forward",
@@ -170,6 +171,58 @@ def grid_from_optimization(
         axis_names=axes,
         selected_label=selected_label,
         unselectable_reason=unselectable_reason,
+    )
+
+
+def grid_from_staged_evidence(
+    *,
+    base_params: Mapping[str, object],
+    evidence: Sequence[Mapping[str, object]],
+    winner_ordinal: int,
+    identity: RunIdentity,
+) -> GridSummary:
+    """Build an optimization report from already-authenticated staged evidence.
+
+    The staged result is a digest-only gate input. Its authenticated plan,
+    dispatches, and outcomes retain the measured point fields this report
+    needs; callers must authenticate that chain before passing it here.
+    """
+    axes = tuple(base_params.keys())
+    points: list[GridPoint] = []
+    selected_label = None
+    for item in evidence:
+        ordinal = int(item["ordinal"])
+        selected = ordinal == winner_ordinal
+        label = f"#{ordinal}"
+        if selected:
+            selected_label = label
+        parameters = item["parameters"]
+        if not isinstance(parameters, Mapping):
+            raise ValueError("staged point parameters are malformed")
+        net_profit = float(item["net_profit"])
+        max_drawdown = float(item["max_drawdown"])
+        points.append(
+            GridPoint(
+                label=label,
+                parameters=_coordinates(parameters, axes),
+                net_profit=net_profit,
+                profit_factor=None,
+                trade_count=int(item["total_trades"]),
+                max_drawdown=max_drawdown,
+                return_to_max_drawdown=_ratio(net_profit, max_drawdown),
+                score=float(item["objective"]) if item["selectable"] is True else None,
+                selected=selected,
+            )
+        )
+    if selected_label is None:
+        raise ValueError("staged evidence does not contain the selected winner")
+    return GridSummary(
+        identity=identity,
+        kind="optimization",
+        points=tuple(points),
+        axis_names=axes,
+        selected_label=selected_label,
+        unselectable_reason=None,
     )
 
 

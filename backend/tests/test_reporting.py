@@ -1382,6 +1382,80 @@ class TestGridPointDetail:
             summary, generated_at=CLOCK
         ).replace(" ", "")
 
+    def test_staged_evidence_marks_the_winner_and_keeps_selected_metrics(self) -> None:
+        """A staged grid's sidecar must describe the selected measured point."""
+        from rtb.reporting.builders import grid_from_staged_evidence
+
+        summary = grid_from_staged_evidence(
+            base_params={"period": 10},
+            evidence=(
+                {
+                    "ordinal": 0,
+                    "parameters": {"period": 10},
+                    "net_profit": 100.0,
+                    "max_drawdown": 50.0,
+                    "total_trades": 20,
+                    "objective": 2.0,
+                    "selectable": True,
+                },
+                {
+                    "ordinal": 1,
+                    "parameters": {"period": 20},
+                    "net_profit": 300.0,
+                    "max_drawdown": 75.0,
+                    "total_trades": 40,
+                    "objective": 4.0,
+                    "selectable": True,
+                },
+            ),
+            winner_ordinal=1,
+            identity=IDENTITY,
+        )
+
+        selected = summary.selected_point
+        assert selected is not None
+        assert selected.label == "#1"
+        assert selected.parameters == (("period", "20"),)
+        assert selected.net_profit == 300.0
+        assert selected.max_drawdown == 75.0
+        assert selected.trade_count == 40
+        assert selected.score == 4.0
+        assert selected.selected is True
+
+    def test_staged_evidence_never_fabricates_a_score_for_an_unselectable_point(self) -> None:
+        from rtb.reporting.builders import grid_from_staged_evidence
+
+        summary = grid_from_staged_evidence(
+            base_params={"period": 10},
+            evidence=(
+                {
+                    "ordinal": 0,
+                    "parameters": {"period": 10},
+                    "net_profit": 0.0,
+                    "max_drawdown": 1.0,
+                    "total_trades": 20,
+                    "objective": 0.0,
+                    "selectable": False,
+                },
+                {
+                    "ordinal": 1,
+                    "parameters": {"period": 20},
+                    "net_profit": 300.0,
+                    "max_drawdown": 75.0,
+                    "total_trades": 40,
+                    "objective": 4.0,
+                    "selectable": True,
+                },
+            ),
+            winner_ordinal=1,
+            identity=IDENTITY,
+        )
+
+        assert summary.points[0].score is None
+        assert summary.selected_point is not None
+        assert summary.selected_point.label == "#1"
+        assert summary.selected_point.score == 4.0
+
     def test_the_builder_reads_detail_off_whatever_the_caller_kept(self) -> None:
         # Read by NAME, so a caller may keep anything shaped like the
         # metric table; a missing field costs that column and no other.

@@ -382,7 +382,6 @@
       columns.push({ label: F.label("index_col_search_cost"), left: true });
     }
     columns.push({ label: F.label("index_col_size") });
-    columns.push({ label: F.label("index_col_open"), left: true });
 
     var scroll = F.html("div", "scroll", section);
     var table = F.html("table", null, scroll);
@@ -412,24 +411,22 @@
          * cell inherited the numeric right alignment while the `Abrir`
          * head stayed left, and the two sat at opposite ends of the
          * column. */
-        cells.push({ text: "", className: "l" });
+        // The stage anchor is attached after the shared table renders.
         return { cells: cells };
       })
     );
 
-    /* `F.table` renders text cells; the open column needs a real anchor,
-     * so it is filled here rather than by teaching the shared table
-     * helper about links it has no other use for. Addressed as the LAST
-     * cell rather than by a literal index: the metric columns move that
-     * position, and a hardcoded one silently overwrote the trade count on
-     * exactly the groups that gained columns. */
+    /* `F.table` renders text cells; the stage cell needs a real anchor,
+     * so it is filled here rather than teaching the shared table helper
+     * about links it has no other use for. The stage cell stays before the
+     * horizontally scrolling detail columns. */
     var rows = table.querySelectorAll("tbody tr");
     reports.forEach(function (report, rowIndex) {
-      var cell = rows[rowIndex].lastElementChild;
+      var cell = rows[rowIndex].firstElementChild;
       cell.textContent = "";
       var anchor = F.html("a", null, cell);
       anchor.href = report.url;
-      anchor.textContent = F.label("index_open");
+      anchor.textContent = report.stage_base || report.stage || F.DASH;
       anchor.setAttribute("target", "_blank");
       anchor.setAttribute("rel", "noopener");
     });

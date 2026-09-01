@@ -273,6 +273,7 @@ export function CandidateDetailPage() {
       </section>}
       <section>
         <h3>Can I run?</h3>
+        {dossier.screening?.state === "not_enabled" && <p role="alert"><strong>Warning:</strong> This drive may run Model4 and spend the campaign's single OOS look without an operator checkpoint. screening_opt_in is write-once; recovery requires a NEW campaign.</p>}
         <label>Research terminal<input value={terminal} onChange={(event) => setTerminal(event.target.value)} /></label>
         <label>Pipeline profile<input value={profile} onChange={(event) => setProfile(event.target.value)} /></label>
         <button disabled={readinessBusy || driveBusy} aria-busy={readinessBusy} onClick={async () => {

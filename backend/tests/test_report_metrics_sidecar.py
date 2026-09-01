@@ -771,21 +771,20 @@ class TestThePageDrawsWhatThePayloadCarries:
         page = PAGE_JS.read_text(encoding="utf-8")
         assert "report.trade_count !== null" not in page
 
-    def test_the_open_link_is_left_aligned_like_its_heading(self) -> None:
-        # The heading declares `left: true` while the cell inherited the
-        # numeric right alignment, so the link and its own column head sat
-        # at opposite ends. Pinned on the source because there is no
-        # runner: the last cell each row pushes must carry the `l` class.
+    def test_the_stage_link_keeps_the_stage_cells_left_aligned(self) -> None:
+        # The stage column is the reachable link surface before every wide
+        # metric/search-cost column. Its cells keep the left alignment the
+        # heading already declares; the jsdom test executes the placement.
         page = PAGE_JS.read_text(encoding="utf-8")
-        assert 'cells.push({ text: "", className: "l" });' in page
+        assert '{ text: report.stage_base || report.stage || F.DASH, className: "l" }' in page
 
-    def test_the_link_cell_is_addressed_as_the_last_one(self) -> None:
-        # It used to be `children[3]`, correct only while the table had
-        # exactly four columns. With the metric columns present that index
-        # lands on the trade count, and the anchor would overwrite a
-        # measurement -- on precisely the rows this change added.
+    def test_the_link_cell_is_addressed_as_the_first_one(self) -> None:
+        # The old last-cell placement sat beyond horizontally scrolling
+        # detail columns. The executed jsdom test proves the anchor lands in
+        # the stage cell; this guard prevents restoring either old selector.
         page = PAGE_JS.read_text(encoding="utf-8")
-        assert "lastElementChild" in page
+        assert "firstElementChild" in page
+        assert "lastElementChild" not in page
         assert "children[3]" not in page
 
 

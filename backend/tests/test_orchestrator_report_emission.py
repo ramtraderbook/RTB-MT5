@@ -633,10 +633,13 @@ class TestEveryReportingStageWritesItsReport:
         assert [
             identity.stage for identity in sink.grid_identities
         ] == list(_GRID_REPORT_STAGES)
-        # ... and each robustness stage emitted its own dedicated page.
-        assert [
+        # ... and each robustness stage emitted its own dedicated page. The
+        # sensitivity page now precedes its pre-OOS gate, so report timing
+        # differs from the canonical stage ordering; sorting retains the
+        # one-for-one cardinality check without duplicating that enumeration.
+        assert sorted(
             identity.stage for identity in sink.robustness_identities
-        ] == list(_ROBUSTNESS_REPORT_STAGES)
+        ) == sorted(_ROBUSTNESS_REPORT_STAGES)
         # ... and the approval wrote the expediente, exactly once. This is
         # the LAST thing the pipeline does, so a failure here is a drive
         # that reported APPROVED and left the operator nothing to read.

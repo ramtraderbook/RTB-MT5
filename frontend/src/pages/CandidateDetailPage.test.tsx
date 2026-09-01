@@ -190,6 +190,34 @@ describe("CandidateDetailPage", () => {
     expect((post?.[1] as RequestInit).headers).toEqual({ "Content-Type": "application/json", "Authorization": "Bearer operator-token" });
   });
 
+  it("warns in drive authorization when screening was not enabled", async () => {
+    const notEnabled = {
+      ...dossier,
+      screening: {
+        state: "not_enabled" as const,
+        actionable: false,
+        decision: null,
+        recorded_at_utc: null,
+        continuation_cost: "Screening was not enabled.",
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.endsWith("/reports") ? []
+        : url.endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : url.startsWith("/api/operator-jobs?") ? { items: [], next_cursor: null } : notEnabled;
+      return new Response(JSON.stringify(body), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }));
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText(/this drive may run Model4 and spend the campaign's single OOS look/i)).toBeInTheDocument();
+    expect(screen.getByText(/screening_opt_in is write-once/i)).toBeInTheDocument();
+    expect(screen.getByText(/recovery requires a new campaign/i)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /enable screening/i })).not.toBeInTheDocument();
+  });
+
   it("encodes design lineage navigation", async () => {
     renderPage();
     expect(await screen.findByRole("link", { name: "design/one" })).toHaveAttribute("href", "/designs/design%2Fone");

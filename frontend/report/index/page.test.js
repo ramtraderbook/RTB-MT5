@@ -253,7 +253,6 @@ describe("the metric columns", () => {
       "Estancam.",
       "Ops.",
       "Tamaño",
-      "Abrir",
     ]);
     // es-AR: comma decimal, POINT thousands separator. Pinned as the
     // locale actually renders it rather than as a naive reading would
@@ -272,7 +271,7 @@ describe("the metric columns", () => {
     // page, both land here. Four columns of dashes would read as
     // "measured and empty".
     renderPage([report()]);
-    expect(headsOf()).toEqual(["Etapa", "Generado", "Tamaño", "Abrir"]);
+    expect(headsOf()).toEqual(["Etapa", "Generado", "Tamaño"]);
   });
 
   it("survive a sidecar whose trade count alone was unreadable", () => {
@@ -375,28 +374,24 @@ describe("indexed search-cost evidence", () => {
 });
 
 describe("the open link", () => {
-  it("is a real anchor in the last cell, not in a metric column", () => {
+  it("is a real anchor in the stage cell, before horizontal detail columns", () => {
     // It used to be addressed as `children[3]`, correct only while the
     // table had four columns. With the metric columns present that index
     // lands on the trade count, and the anchor would overwrite a
     // measurement.
     renderPage([report({ trade_count: 55, profit_factor: 0.6 })]);
-    const cells = document.querySelectorAll("#index-body tbody tr td");
-    const last = cells[cells.length - 1];
-    const anchor = last.querySelector("a");
+    const row = document.querySelector("#index-body tbody tr");
+    const stageCell = row.children[0];
+    const anchor = stageCell.querySelector("a");
     expect(anchor).not.toBeNull();
     expect(anchor.getAttribute("href")).toBe(
       "cand-001/in-sample-20260803-120000.html",
     );
-    expect(anchor.textContent).toBe("ver informe");
+    expect(anchor.getAttribute("target")).toBe("_blank");
+    expect(anchor.getAttribute("rel")).toBe("noopener");
+    expect(anchor.textContent).toBe("in-sample");
     // The trade count is still where it belongs.
     expect(cellsByHead()["Ops."]).toBe("55");
-  });
-
-  it("is left aligned like its own heading", () => {
-    renderPage([report()]);
-    const cells = document.querySelectorAll("#index-body tbody tr td");
-    expect(cells[cells.length - 1].className).toBe("l");
   });
 });
 

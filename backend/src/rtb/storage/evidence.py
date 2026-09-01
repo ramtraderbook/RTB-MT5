@@ -2347,7 +2347,7 @@ class StagedOptimizationRepository:
 
     def lineage_snapshot(self, candidate_id: int) -> dict[str, object] | None:
         """Revalidate and project complete categorized v2 search evidence."""
-        from rtb.campaign.staged_optimization_gate import _reconstruct
+        from rtb.campaign.staged_optimization_gate import reconstruct_staged_optimization
         from rtb.optimization.models import StagedOptimizationResult
         from rtb.tester.exploratory import (
             ExploratoryExecutionReceipt,
@@ -2390,7 +2390,7 @@ class StagedOptimizationRepository:
             ):
                 raise ValueError("staged terminal roots contradict")
             supplied = StagedOptimizationResult(**decisive_payload)
-            _reconstruct(self._conn, candidate_id, supplied)
+            reconstruct_staged_optimization(self._conn, candidate_id, supplied)
             policy, shortlist = json.loads(promotion[1]), json.loads(promotion[2])
         except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
             complete = False

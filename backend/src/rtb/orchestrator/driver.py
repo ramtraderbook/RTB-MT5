@@ -136,6 +136,8 @@ from rtb.campaign.service import record_oos_result
 from rtb.campaign.staged_optimization_gate import (
     evaluate_funnel_selection_gate,
     evaluate_staged_optimization_gate,
+    reconstruct_funnel_selection,
+    reconstruct_staged_optimization,
 )
 from rtb.campaign.states import CampaignState, CandidateState
 from rtb.campaign.walk_forward_gate import (
@@ -174,6 +176,7 @@ from rtb.orchestrator.models import (
     TrackingConfig,
     TrueWalkForwardInconclusiveError,
 )
+from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import derive_seed, extract_pnl_series
@@ -1904,6 +1907,9 @@ def _step_backtested(
         )
         return
     if isinstance(result, FunnelSelectionResult):
+        _emit_staged_optimization_grid(
+            conn, deps, result, campaign=campaign, candidate=candidate, artifacts=artifacts
+        )
         evaluate_funnel_selection_gate(
             conn,
             campaign=campaign,
@@ -1914,6 +1920,9 @@ def _step_backtested(
         )
         return
     if isinstance(result, StagedOptimizationResult):
+        _emit_staged_optimization_grid(
+            conn, deps, result, campaign=campaign, candidate=candidate, artifacts=artifacts
+        )
         evaluate_staged_optimization_gate(
             conn,
             campaign=campaign,
@@ -1995,6 +2004,81 @@ def _point_summary_collector(deps: TesterDeps) -> _PointSummaryCollector | None:
     if deps.report_sink is None:
         return None
     return _PointSummaryCollector()
+
+
+def _emit_staged_optimization_grid(
+    conn: sqlite3.Connection,
+    deps: TesterDeps,
+    result: FunnelSelectionResult | StagedOptimizationResult,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> None:
+    """Emit one grid reconstructed from authenticated staged evidence.
+
+    The staged result deliberately holds only identity and winner digests.
+    Reauthenticate it before projecting completed plan, dispatch, and outcome
+    records; reporting remains observational.
+    """
+    if deps.report_sink is None:
+        return
+    try:
+        if isinstance(result, FunnelSelectionResult):
+            reconstruct_funnel_selection(conn, candidate.id, result)
+            stage = "SCREENING_MODEL1_M1_OHLC"
+            plan = StagedOptimizationRepository(conn).get_plan(candidate.id)
+            if plan is None:
+                raise ValueError("authenticated staged plan is unavailable")
+            ordinals = range(len(json.loads(plan.plan_json)["points"]))
+        else:
+            reconstruct_staged_optimization(conn, candidate.id, result)
+            stage = "DECISIVE_MODEL4"
+            promotion = conn.execute(
+                "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=?", (candidate.id,)
+            ).fetchone()
+            if promotion is None:
+                raise ValueError("authenticated staged promotion is unavailable")
+            ordinals = tuple(point["ordinal"] for point in json.loads(promotion[0])["shortlist"])
+        repository = StagedOptimizationRepository(conn)
+        evidence: list[dict[str, object]] = []
+        for ordinal in ordinals:
+            selection = resolve_staged_attempt(
+                repository, candidate_id=candidate.id, stage=stage, ordinal=ordinal
+            )
+            if selection.outcome is None:
+                raise ValueError("authenticated staged outcome is unavailable")
+            _status, outcome_json, _receipt_json = selection.outcome
+            # Resolution returns PASS with dispatch/receipt or raises; measured-but-unselectable
+            # points remain reportable.
+            outcome = json.loads(outcome_json)
+            metrics = outcome.get("metrics", outcome)
+            if not isinstance(metrics, dict):
+                raise ValueError("authenticated staged metrics are malformed")
+            identity = json.loads(selection.dispatch.identity_json)
+            evidence.append({
+                "ordinal": ordinal,
+                "parameters": identity["parameters"],
+                "net_profit": metrics["net_profit"],
+                "max_drawdown": metrics["max_drawdown"],
+                "total_trades": metrics["total_trades"],
+                "objective": outcome["objective"],
+                "selectable": outcome["selectable"],
+            })
+        from rtb.reporting.builders import grid_from_staged_evidence
+
+        summary = grid_from_staged_evidence(
+            base_params=json.loads(result.winner_parameters_json),
+            evidence=evidence,
+            winner_ordinal=result.winner_ordinal,
+            identity=_report_identity(
+                campaign=campaign, candidate=candidate, artifacts=artifacts, stage="optimization"
+            ),
+        )
+    except Exception:
+        _LOG.exception("could not build the staged optimization grid report")
+        return
+    _emit_grid_report(deps, summary, stage="optimization")
 
 
 def _emit_optimization_grid(
@@ -2773,7 +2857,18 @@ def _step_optimized(
             )
             sensitivity_from = sensitivity_from.isoformat()
             sensitivity_to = sensitivity_to.isoformat()
+            _emit_robustness_page(
+                deps,
+                sensitivity,
+                config=configs.sensitivity,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                stage="sensitivity",
+            )
         else:
+            # Persisted evidence is the same durable measurement on resume,
+            # not a new result, so it must not emit another sensitivity page.
             sensitivity, sensitivity_from, sensitivity_to, _, sensitivity_passed = (
                 _load_persisted_sensitivity_result(
                     conn, campaign=campaign, candidate=candidate, configs=configs
@@ -2797,15 +2892,6 @@ def _step_optimized(
                     "OPTIMIZED candidate has persisted failing sensitivity evidence; "
                     "the atomic gate transition is missing"
                 )
-            _emit_robustness_page(
-                deps,
-                sensitivity,
-                config=configs.sensitivity,
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                stage="sensitivity",
-            )
             record_sensitivity_rejection(
                 conn,
                 campaign=campaign,
@@ -3299,15 +3385,9 @@ def _step_walk_forward_passed(
             conn, campaign=campaign, candidate=candidate, configs=configs
         )
     )
-    _emit_robustness_page(
-        deps,
-        result,
-        config=configs.sensitivity,
-        campaign=campaign,
-        candidate=candidate,
-        artifacts=artifacts,
-        stage="sensitivity",
-    )
+    # The pre-OOS sensitivity measurement was emitted exactly once before
+    # its gate. This later replay consumes that persisted evidence and must
+    # not emit a second sensitivity page.
     evaluate_sensitivity_gate(
         conn,
         campaign=campaign,

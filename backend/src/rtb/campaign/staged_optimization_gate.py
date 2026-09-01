@@ -30,16 +30,22 @@ from rtb.tester.receipt import TesterExecutionReceipt
 __all__ = [
     "evaluate_funnel_selection_gate",
     "evaluate_staged_optimization_gate",
+    "reconstruct_funnel_selection",
+    "reconstruct_staged_optimization",
     "require_funnel_selection_authority",
     "require_staged_decisive_authority",
 ]
 
 
-def _reconstruct_funnel_selection(
+def reconstruct_funnel_selection(
     conn: sqlite3.Connection,
     candidate_id: int,
     supplied: FunnelSelectionResult,
 ) -> tuple[dict[str, object], object]:
+    """Reauthenticate persisted evidence read-only.
+
+    Safe for pre-gate reporting because no committed gate-result rows are required.
+    """
     repository = StagedOptimizationRepository(conn)
     plan = repository.get_plan(candidate_id)
     if plan is None or plan.plan_sha256 != supplied.plan_sha256:
@@ -106,7 +112,7 @@ def require_funnel_selection_authority(
     if row is None or hashlib.sha256(row[0].encode()).hexdigest() != row[1]:
         raise ValueError("authenticated funnel selection is unavailable")
     result = FunnelSelectionResult(**json.loads(row[0]))
-    _reconstruct_funnel_selection(conn, candidate_id, result)
+    reconstruct_funnel_selection(conn, candidate_id, result)
     return result
 
 
@@ -119,7 +125,7 @@ def evaluate_funnel_selection_gate(
     usage: CampaignUsage,
     now_utc: str,
 ) -> Candidate:
-    document, promotion = _reconstruct_funnel_selection(conn, candidate.id, result)
+    document, promotion = reconstruct_funnel_selection(conn, candidate.id, result)
     new_pass = candidate.optimization_passes + 1
     enforce_campaign_limits(
         conn,
@@ -278,11 +284,15 @@ def _resolved(
     return resolved
 
 
-def _reconstruct(
+def reconstruct_staged_optimization(
     conn: sqlite3.Connection,
     candidate_id: int,
     supplied: StagedOptimizationResult,
 ) -> tuple[dict[str, object], list[dict[str, object]], int]:
+    """Reauthenticate persisted evidence read-only.
+
+    Safe for pre-gate reporting because no committed gate-result rows are required.
+    """
     repository = StagedOptimizationRepository(conn)
     plan = repository.get_plan(candidate_id)
     if plan is None or plan.plan_sha256 != supplied.plan_sha256:
@@ -365,7 +375,7 @@ def require_staged_decisive_authority(
         result = StagedOptimizationResult(**json.loads(row[0]))
     except (TypeError, ValueError, json.JSONDecodeError) as exc:
         raise ValueError("staged decisive result is malformed") from exc
-    _reconstruct(conn, candidate_id, result)
+    reconstruct_staged_optimization(conn, candidate_id, result)
     return result
 
 
@@ -378,7 +388,7 @@ def evaluate_staged_optimization_gate(
     usage: CampaignUsage,
     now_utc: str,
 ) -> Candidate:
-    document, decisive, best_index = _reconstruct(conn, candidate.id, result)
+    document, decisive, best_index = reconstruct_staged_optimization(conn, candidate.id, result)
     new_pass = candidate.optimization_passes + 1
     enforce_campaign_limits(
         conn,
