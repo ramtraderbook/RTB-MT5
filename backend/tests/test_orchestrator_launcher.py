@@ -1591,3 +1591,40 @@ class TestCampaignStatePreflight:
         assert "camp_named" in message
         assert "CAMPAIGN_REJECTED" in message
         assert "ACTIVE" in message
+
+
+def test_main_exits_cleanly_for_a_screening_pause_without_a_divergence_incident(
+    rtb_db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _campaign, candidate, workspace_root = _seeded_generated_candidate(
+        rtb_db_path, tmp_path, candidate_id="cand_screening_pause"
+    )
+    _patch_registry(monkeypatch, _registry(_terminal_config(Mode.RESEARCH, "research_01")))
+    monkeypatch.setattr(
+        orchestrator_main, "stage_candidate_artifacts", _fake_stage_candidate_artifacts
+    )
+    monkeypatch.setattr(
+        orchestrator_main,
+        "run_candidate_pipeline",
+        lambda conn, **kw: PipelineOutcome(
+            kind=OutcomeKind.OPERATOR_DECISION_REQUIRED,
+            final_state="OPTIMIZED",
+            stopped_at="screening",
+        ),
+    )
+
+    with pytest.raises(SystemExit) as excinfo:
+        orchestrator_main.main(
+            _argv(
+                candidate_id=candidate.candidate_id,
+                db_path=rtb_db_path,
+                config_path=_write_config_file(tmp_path),
+                workspace_root=workspace_root,
+            )
+        )
+
+    assert excinfo.value.code == 0
+    assert json.loads(capsys.readouterr().out)["kind"] == "OPERATOR_DECISION_REQUIRED"

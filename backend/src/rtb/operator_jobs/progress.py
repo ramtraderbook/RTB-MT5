@@ -15,6 +15,7 @@ JOB_ID_ENV = "RTB_OPERATOR_JOB_ID"
 JOB_OWNER_ENV = "RTB_OPERATOR_JOB_OWNER"
 
 _PAUSE_PROGRESS_UNIT = "potentially-exposed closed-bar upper-bound"
+_SCREENING_PAUSE_PROGRESS_UNIT = "M1 screening decision required before Model4 continuation"
 
 
 class OperatorJobProgressRecorder:
@@ -69,6 +70,15 @@ class OperatorJobProgressRecorder:
             activity_id=f"divergence-incident:{incident_id}",
             phase="COMPLETE",
             unit=_PAUSE_PROGRESS_UNIT,
+            total_units=1,
+        )
+
+    def record_screening_decision_required(self) -> OperatorJobProgress:
+        """Record an authenticated pause at the opt-in M1 screening checkpoint."""
+        return self.begin(
+            activity_id="screening-decision",
+            phase="COMPLETE",
+            unit=_SCREENING_PAUSE_PROGRESS_UNIT,
             total_units=1,
         )
 

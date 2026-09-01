@@ -74,7 +74,9 @@ A campaign may opt into screening at creation only; the default is `false` and e
 
 For profile-bound operation, screening opt-in requires the `execution_fidelity` funnel. Legacy profile-bound configurations without it are intentionally unsupported for screening: their first staged optimization is Model4, before the only valid post-Model1 checkpoint. Configure `execution_fidelity` to use the funnel; existing legacy campaigns remain opted out by default and retain their unchanged route.
 
-`continue` and `reject` are authenticated bearer-principal records only; they do not dispatch work. The next authorized drive resumes after `continue`; `reject` dispatches no Model4 work and creates no calibration row. Model4 compares with M1 under potentially current-swap-drifted conditions, so M1 evidence supports selection/discard only and never approval. Calibration is global for campaigns sharing `policy_sha256`; expose rates only when the backend projects them, and show CALIBRATING as raw counts with insufficient evidence.
+HTTP `continue` and `reject` decisions are authenticated bearer-principal records; CLI decisions require an explicit `--actor` for the same immutable audit record. Neither path dispatches work. The persisted screening pause holds the candidate before Model4 shortlist revalidation and OOS until a `continue` decision; the next authorized drive resumes from that pause, while `reject` dispatches no Model4 work and creates no calibration row. Model4 compares with M1 under potentially current-swap-drifted conditions, so M1 evidence supports selection/discard only and never approval. Calibration is global for campaigns sharing `policy_sha256`; expose rates only when the backend projects them, and show CALIBRATING as raw counts with insufficient evidence.
+
+Terminal operators use the same immutable decision record as the web route: first run `python -m rtb.orchestrator --screening-review --candidate-id <id> --db research.db`, then record exactly one decision with `python -m rtb.orchestrator --screening-decision continue --actor <operator> --candidate-id <id> --db research.db` (substitute `reject` to reject). The terminal review is read-only and prints persisted evidence, robustness verdicts, calibration warnings, continuation cost, and file/HTTP report links. CLI filesystem access makes a bearer token redundant, but `--actor` remains mandatory for the shared audit record. The existing HTTP decision route is unchanged and uses its bearer principal as actor.
 
 ## Stack
 
@@ -676,7 +678,12 @@ MCP handoff:
 
 1. Doctor's professional capture creates the immutable tester profile, creates
    the campaign, binds them, and reports the existing `campaign_id`. Use measured
-   terminal/symbol/dataset values, never copied fixture data.
+   terminal/symbol/dataset values, never copied fixture data. Pass `--screening`
+   to opt that campaign into the pre-Model4 checkpoint; the flag also pins the
+   `funnel-v1` `execution_fidelity` policy the checkpoint requires. **Decide it
+   here or not at all** — `screening_opt_in` is write-once
+   (`campaigns_screening_opt_in_immutable`), so a campaign captured without the
+   flag can never be opted in, and recovery is a new campaign.
 2. React opens that existing campaign, previews its write-once pin and binding,
    and the operator selects **Work on this campaign**. Do not create it again.
 3. The operator reopens the MCP session; open stdio sessions never change
@@ -1668,10 +1675,10 @@ taken yet, so: **any invocation on a candidate not yet past
 what this line used to claim. Past that state it cannot, because a
 completed write-once step is never re-executed.
 
-Ask BEFORE any such invocation. There is no operator checkpoint between
-Model1 robustness, Model4 shortlist revalidation, and the possible final
-OOS dispatch. The funnel can reject before OOS, but a single invocation
-that clears those gates can still spend the look.
+Ask BEFORE any such invocation. For an opted-in screening campaign, the persisted screening pause follows completed Model1 robustness and precedes
+Model4 shortlist revalidation and the possible final OOS dispatch. A
+`continue` decision lets the next authorized drive resume from that pause;
+without it, no Model4 or OOS work is dispatched. Campaigns not opted into screening retain the ordinary route, where a single invocation that clears the gates can still spend the look.
 
 #### The OOS window is PAST data. Never propose a future one.
 

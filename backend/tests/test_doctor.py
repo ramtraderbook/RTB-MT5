@@ -12,6 +12,7 @@ from rtb.doctor.service import _has_complete_profile, _has_driver_ready_campaign
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.storage import db
 from tests.test_api_campaign_create import (
+    _LIMITS,
     _ROBUSTNESS_CONFIG,
     _body,
 )
@@ -117,7 +118,7 @@ def test_doctor_reports_actionable_blockers_without_creating_database(tmp_path: 
     assert not missing_db.exists()
 
 
-def test_professional_capture_json_reports_the_created_campaign(
+def test_professional_capture_json_reports_the_created_campaign_and_screening_opt_in(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """The CLI must hand the already-created campaign to the React operator."""
@@ -187,12 +188,14 @@ def test_professional_capture_json_reports_the_created_campaign(
             str(campaign),
             "--terminal-id",
             "research_01",
+            "--screening",
             "--json",
         ],
     )
 
     assert doctor_main.main() == 0
     assert captured_requests[0].capture_wall_clock_seconds == 3600.5
+    assert captured_requests[0].screening_opt_in is True
 
     assert json.loads(capsys.readouterr().out) == {
         "blockers": [],
@@ -211,6 +214,94 @@ def test_professional_capture_json_reports_the_created_campaign(
         ],
         "ready": True,
     }
+
+
+@pytest.mark.parametrize(
+    ("screening_flag", "expected_opt_in"),
+    ((True, True), (False, False)),
+    ids=("screening", "default"),
+)
+def test_doctor_professional_capture_persists_the_screening_funnel(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    screening_flag: bool,
+    expected_opt_in: bool,
+) -> None:
+    """The doctor CLI must persist its flag, not merely forward a request."""
+    from rtb.doctor import professional_capture as capture_service
+    from rtb.fidelity import ExecutionFidelityPolicy
+    from rtb.registry import Mode, TerminalConfig
+    from rtb.storage.campaigns import CampaignRepository
+    from rtb.storage.funnel import ExecutionFidelityRepository
+    from tests.test_professional_capture_service import _seed_product_profile
+
+    db_path = tmp_path / "doctor.db"
+    conn = db.connect(db_path)
+    profile_id = _seed_product_profile(conn)
+    conn.close()
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(
+        capture_service, "capture_profile", lambda *_args, **_kwargs: profile_id
+    )
+    terminal = TerminalConfig(
+        id="research_01", path="C:/MT5/Research-01/terminal64.exe",
+        mode=Mode.RESEARCH, installed=True,
+    )
+    monkeypatch.setattr(
+        doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: terminal)
+    )
+    monkeypatch.setattr(doctor_main, "diagnose", lambda **_kwargs: {"ready": True, "blockers": []})
+
+    declarations = tmp_path / "profile.json"
+    declarations.write_text('{"model": 4, "symbol": "EURUSD"}', encoding="utf-8")
+    campaign = tmp_path / "campaign.json"
+    campaign.write_text(
+        json.dumps(
+            {
+                "campaign_id": "20260821-doctor-screening",
+                "spec": {},
+                "limits": _LIMITS,
+                "train_start_utc": "2020-01-01T00:00:00Z",
+                "train_end_utc": "2021-01-01T00:00:00Z",
+                "validation_start_utc": "2021-01-01T00:00:00Z",
+                "validation_end_utc": "2021-06-01T00:00:00Z",
+                "oos_start_utc": "2021-06-01T00:00:00Z",
+                "oos_end_utc": "2022-01-01T00:00:00Z",
+                "symbol": "EURUSD",
+                "period": "H1",
+                "real_tick_admission_policy": "real-ticks-only",
+            }
+        ),
+        encoding="utf-8",
+    )
+    pipeline = tmp_path / "pipeline.json"
+    pipeline.write_text(
+        json.dumps({**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 5}}), encoding="utf-8"
+    )
+    argv = [
+        "rtb.doctor", "--capture", str(declarations), "--capture-professional", str(campaign),
+        "--terminal-id", "research_01", "--database", str(db_path), "--pipeline",
+        str(pipeline), "--json",
+    ]
+    if screening_flag:
+        argv.append("--screening")
+    monkeypatch.setattr(sys, "argv", argv)
+
+    assert doctor_main.main() == 0
+
+    with db.connect(db_path) as verification_conn:
+        stored = CampaignRepository(verification_conn).get("20260821-doctor-screening")
+        assert bool(stored.screening_opt_in) is expected_opt_in
+        if expected_opt_in:
+            assert (
+                ExecutionFidelityRepository(verification_conn).require(stored.id).name
+                == ExecutionFidelityPolicy().name
+            )
+        else:
+            assert verification_conn.execute(
+                "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+                (stored.id,)
+            ).fetchone() is None
 
 
 def test_doctor_rejects_partial_or_malformed_profile() -> None:

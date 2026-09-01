@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign_scope import required_evaluation_windows
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.models import PipelineConfigs
 from rtb.owned_process import OwnedProcessLauncher
 from rtb.real_tick_admission import (
@@ -52,6 +53,7 @@ class ProfessionalCampaignRequest:
     period: str
     real_tick_admission_policy: str = "legacy-unspecified"
     capture_wall_clock_seconds: float = 600.0
+    screening_opt_in: bool = False
 
     def __post_init__(self) -> None:
         capture_budget_microseconds(self.capture_wall_clock_seconds)
@@ -198,6 +200,8 @@ def capture_professional_campaign(
         execution_profile_symbol=request.symbol,
         execution_profile_period=request.period,
         execution_profile_windows=windows,
+        screening_opt_in=request.screening_opt_in,
+        execution_fidelity=ExecutionFidelityPolicy() if request.screening_opt_in else None,
     )
     return ProfessionalCaptureResult(
         profile_id,

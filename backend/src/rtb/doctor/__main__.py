@@ -29,6 +29,10 @@ def main() -> int:
         help="campaign declaration JSON; requires --capture profile declarations",
     )
     parser.add_argument("--terminal-id")
+    parser.add_argument(
+        "--screening", action="store_true",
+        help="opt into the pre-Model4 screening checkpoint for professional capture",
+    )
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     profile_id = None
@@ -37,7 +41,7 @@ def main() -> int:
         if not args.capture or not args.terminal_id:
             parser.error("--capture-professional requires --capture and --terminal-id")
         campaign_payload = json.loads(args.capture_professional.read_text(encoding="utf-8"))
-        request = ProfessionalCampaignRequest(**campaign_payload)
+        request = ProfessionalCampaignRequest(**campaign_payload, screening_opt_in=args.screening)
         declarations = json.loads(args.capture.read_text(encoding="utf-8"))
         terminal = load_registry(args.registry).get(args.terminal_id)
         configs = load_pipeline_config_file(args.pipeline)
