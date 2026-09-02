@@ -242,11 +242,10 @@ worse, that every report link this project printed pointed at that other
 API, where it 404s. A wrong link is worse than no link, because it reads
 as a defect in the report rather than as a server on the wrong port.
 
-Three other places track this value and must move with it:
-`rtb.orchestrator.__main__._DEFAULT_REPORT_BASE_URL`, `rtb.mcp`'s
-`--report-base-url` default, and `frontend/vite.config.ts`'s dev-proxy
-target. The proxy in particular is load-bearing -- this repository's own
-React shell reaches the backend through it and through nothing else, so a
+The singular `rtb.reports_root.DEFAULT_REPORT_BASE_URL` authority and
+`frontend/vite.config.ts`'s dev-proxy target must track this value. The
+proxy in particular is load-bearing -- this repository's own React shell
+reaches the backend through it and through nothing else, so a
 port change made here and not there sends every request from that shell
 to whatever else happens to be listening.
 """

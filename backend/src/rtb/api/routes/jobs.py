@@ -17,25 +17,25 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
-from rtb.campaign_scope import required_evaluation_windows_for_configs
-from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
+from rtb.operator_jobs.admission import (
+    AdmissionConflictError,
+    AdmissionForbiddenError,
+    AdmissionInternalError,
+    AdmissionInvalidRequestError,
+    AdmissionNotFoundError,
+    AdmissionUnavailableError,
+    CandidateDriveRequest,
+    admit_candidate_drive,
+)
 from rtb.operator_jobs.staged import enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
 from rtb.owned_process import OwnedProcessLauncher
-from rtb.pipeline_config import load_profile, profile_matches
-from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
-    CampaignRobustnessConfigRepository,
     CandidateRepository,
-    ExecutionProfileRepository,
-)
-from rtb.storage.evidence import (
-    ProfessionalEvidenceAuthorityConfigurationError,
-    load_professional_evidence_authority,
 )
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 
@@ -43,6 +43,14 @@ router = APIRouter()
 
 _JOB_KINDS = {"drive", "export", "staged_execution"}
 _JOB_STATES = {"queued", "running", "succeeded", "refused", "failed", "lost"}
+_ADMISSION_HTTP_STATUS = {
+    AdmissionNotFoundError: 404,
+    AdmissionInvalidRequestError: 422,
+    AdmissionConflictError: 409,
+    AdmissionUnavailableError: 503,
+    AdmissionForbiddenError: 403,
+    AdmissionInternalError: 500,
+}
 
 
 class DriveRequest(BaseModel):
@@ -292,171 +300,25 @@ def drive_candidate(
     settings: object = Depends(get_settings),
 ) -> dict[str, object]:
     try:
-        candidate = CandidateRepository(conn).get(candidate_id)
-    except KeyError as error:
-        raise HTTPException(status_code=404, detail="candidate not found") from error
-    pre_oos = {"IDEA", "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED"}
-    if candidate.state in pre_oos and not request.oos_spend_confirmed:
-        raise HTTPException(
-            status_code=422,
-            detail="oos_spend_confirmed=true is required before this drive can spend OOS",
-        )
-    try:
-        terminal = registry.get(request.terminal_id)
-    except KeyError as error:
-        raise HTTPException(status_code=422, detail="unknown terminal") from error
-    if terminal.mode is not Mode.RESEARCH:
-        raise HTTPException(status_code=403, detail="drive requires a research terminal")
-    campaign_public = conn.execute(
-        "SELECT campaign_id FROM campaigns WHERE id=?", (candidate.campaign_id,)
-    ).fetchone()
-    assert campaign_public is not None
-    campaign = CampaignRepository(conn).get(str(campaign_public[0]))
-    root = Path(str(settings.pipeline_profile_root)).resolve()  # type: ignore[attr-defined]
-    profile_path = (root / request.profile).resolve()
-    if root not in profile_path.parents or not profile_path.is_file():
-        raise HTTPException(status_code=422, detail="profile is missing or outside repository")
-    record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
-    try:
-        loaded = load_profile(profile_path)
-    except Exception as error:
-        raise HTTPException(status_code=422, detail=f"invalid profile: {error}") from error
-    if record is None or not profile_matches(loaded, record):
-        raise HTTPException(status_code=422, detail="profile does not match immutable campaign pin")
-    profile_bound = (
-        ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None
-    )
-    if profile_bound and loaded.true_walk_forward is None:
-        raise HTTPException(
-            status_code=422,
-            detail="profile-bound campaign requires true_walk_forward configuration",
-        )
-    try:
-        validate_m1_capacity(
-            profile_bound=profile_bound, candidate_state=candidate.state,
-            terminal_path=terminal.path, train_start_utc=campaign.train_start_utc,
-            oos_start_utc=campaign.oos_start_utc,
-        )
-    except M1CapacityError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    if profile_bound:
-        try:
-            load_professional_evidence_authority(required=True)
-        except ProfessionalEvidenceAuthorityConfigurationError as error:
-            raise HTTPException(status_code=503, detail=str(error)) from error
-    spec = json.loads(campaign.spec_json)
-    symbol = str(spec.get("symbol") or "")
-    period = str(spec.get("timeframe") or spec.get("period") or "")
-    if not symbol or not period:
-        raise HTTPException(status_code=422, detail="campaign does not declare symbol/timeframe")
-    arguments = (
-        sys.executable,
-        "-m",
-        "rtb.orchestrator",
-        "--candidate-id",
-        candidate.candidate_id,
-        "--db",
-        str(Path(str(settings.db_path)).resolve()),
-        "--registry",
-        str(Path(str(settings.registry_path)).resolve()),  # type: ignore[attr-defined]
-        "--terminal-id",
-        terminal.id,
-        "--config",
-        str(profile_path),
-        "--symbol",
-        symbol,
-        "--period",
-        period,
-        "--tick-pin-terminal-dir",
-        str(Path(terminal.path).resolve().parent),
-    )
-    repository = OperatorJobRepository(conn)
-    intent_sha256 = _intent_sha256("drive", arguments)
-    if request.idempotency_key is not None:
-        admitted = repository.by_idempotency_key(request.idempotency_key)
-        if admitted is not None:
-            if admitted.intent_sha256 == intent_sha256:
-                return _job(admitted)
-            raise HTTPException(
-                status_code=409,
-                detail="idempotency key is already bound to a different action or subject",
-            )
-    existing = repository.active_drive(
-        terminal_id=terminal.id,
-        campaign_public_id=campaign.campaign_id,
-        candidate_public_id=candidate.candidate_id,
-    )
-    if existing is not None:
-        if (
-            existing.terminal_id == terminal.id
-            and existing.campaign_public_id == campaign.campaign_id
-            and existing.candidate_public_id == candidate.candidate_id
-            and existing.arguments == arguments
-        ):
-            return _job(existing)
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                "an active drive already owns this terminal, campaign, or candidate; "
-                "wait for it to finish before starting a different drive"
+        job = admit_candidate_drive(
+            conn,
+            candidate_id,
+            CandidateDriveRequest(
+                terminal_id=request.terminal_id,
+                profile=request.profile,
+                oos_spend_confirmed=request.oos_spend_confirmed,
+                idempotency_key=request.idempotency_key,
             ),
-        ) from None
-    try:
-        require_real_tick_admission(
-            conn, campaign.id, terminal_id=terminal.id, symbol=symbol, period=period,
-            windows=required_evaluation_windows_for_configs(
-                campaign, walk_forward=loaded.walk_forward,
-                true_walk_forward=loaded.true_walk_forward,
-            ),
+            registry=registry,
+            db_path=Path(str(settings.db_path)),
+            registry_path=Path(str(settings.registry_path)),  # type: ignore[attr-defined]
+            pipeline_profile_root=Path(str(settings.pipeline_profile_root)),  # type: ignore[attr-defined]
+            launch=launch_job,
         )
-    except (RealTickAdmissionError, TypeError, ValueError) as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    deadline_at_utc = _campaign_drive_deadline(campaign)
-    try:
-        job = repository.create(
-            kind="drive",
-            candidate_public_id=candidate.candidate_id,
-            campaign_public_id=campaign.campaign_id,
-            terminal_id=terminal.id,
-            arguments=arguments,
-            action="drive",
-            intent_sha256=intent_sha256,
-            idempotency_key=request.idempotency_key,
-            deadline_at_utc=deadline_at_utc,
-        )
-    except sqlite3.IntegrityError:
-        conn.rollback()
-        if request.idempotency_key is not None:
-            admitted = repository.by_idempotency_key(request.idempotency_key)
-            if admitted is not None:
-                if admitted.intent_sha256 == intent_sha256:
-                    return _job(admitted)
-                raise HTTPException(
-                    status_code=409,
-                    detail="idempotency key is already bound to a different action or subject",
-                ) from None
-        duplicate = repository.active_drive(
-            terminal_id=terminal.id,
-            campaign_public_id=campaign.campaign_id,
-            candidate_public_id=candidate.candidate_id,
-        )
-        if duplicate is None:
-            raise
-        if (
-            duplicate.terminal_id == terminal.id
-            and duplicate.campaign_public_id == campaign.campaign_id
-            and duplicate.candidate_public_id == candidate.candidate_id
-            and duplicate.arguments == arguments
-        ):
-            return _job(duplicate)
+    except tuple(_ADMISSION_HTTP_STATUS) as error:
         raise HTTPException(
-            status_code=409,
-            detail=(
-                "an active drive already owns this terminal, campaign, or candidate; "
-                "wait for it to finish before starting a different drive"
-            ),
-        ) from None
-    launch_job(Path(str(settings.db_path)).resolve(), job.id, arguments)  # type: ignore[attr-defined]
+            status_code=_ADMISSION_HTTP_STATUS[type(error)], detail=str(error)
+        ) from error
     return _job(job)
 
 

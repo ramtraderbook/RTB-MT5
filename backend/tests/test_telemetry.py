@@ -99,6 +99,7 @@ def test_drive_candidate_emits_typed_refusal_without_raw_failure() -> None:
         retry_policy=object(),
         tracking=None,
         tick_pin_terminal_dir=object(),
+        oos_spend_confirmed=True,
     )
     outcome = PipelineOutcome(
         kind=OutcomeKind.REJECTED_BY_GATE,

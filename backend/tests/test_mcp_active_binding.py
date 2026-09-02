@@ -510,3 +510,18 @@ class TestTheWriterCannotProduceWhatTheReaderRefuses:
 
         with pytest.raises(ActiveBindingError):
             write_binding(tmp_path / "b.json", {**_COMPLETE, "min_trades": 30.7})
+
+    def test_invalid_binding_removes_the_absent_immediate_parent(
+        self, tmp_path: Path
+    ) -> None:
+        """A failed first write must not leave an empty config directory."""
+        from rtb.research_binding import ActiveBindingError, write_binding
+
+        parent = tmp_path / "new-config"
+        path = parent / "active-research.json"
+
+        with pytest.raises(ActiveBindingError):
+            write_binding(path, {**_COMPLETE, "min_trades": "thirty"})
+
+        assert not path.exists()
+        assert not parent.exists()

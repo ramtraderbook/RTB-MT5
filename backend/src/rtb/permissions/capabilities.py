@@ -90,6 +90,19 @@ class Capability(StrEnum):
     # hardened state machine; never a terminal/order surface.
     MINT_CANDIDATE = "mint_candidate"
 
+    # Research workflow READ tools project selectable profiles, durable job
+    # progress, and persisted screening review. NON-TRADE: they only read
+    # campaign/evidence state and never reach a terminal order surface.
+    #
+    # Research workflow WRITE tools create/bind campaigns, submit durable
+    # candidate drives, and record immutable screening decisions. NON-TRADE:
+    # those writes are campaign/job records through existing authorities,
+    # never order or position mutations. READ and WRITE stay separately
+    # grantable because projection authority must not imply durable mutation,
+    # following the AUTHOR_STRATEGY/MINT_CANDIDATE trust-boundary split.
+    RESEARCH_WORKFLOW_READ = "research_workflow_read"
+    RESEARCH_WORKFLOW_WRITE = "research_workflow_write"
+
 
 _READ_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.READ_ACCOUNT, Capability.READ_HISTORY, Capability.READ_MARKET}
@@ -112,6 +125,10 @@ _GENERATION_VERIFICATION_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.VERIFY_STRATEGY, Capability.MINT_CANDIDATE}
 )
 
+_RESEARCH_WORKFLOW_CAPABILITIES: frozenset[Capability] = frozenset(
+    {Capability.RESEARCH_WORKFLOW_READ, Capability.RESEARCH_WORKFLOW_WRITE}
+)
+
 # Mode -> allowed capability set, derived structurally at construction
 # time by `rtb.permissions.factory.build_toolset`. Every `Mode` member
 # MUST have an entry here; `build_toolset` indexes this dict directly
@@ -126,6 +143,7 @@ MODE_CAPABILITIES: MappingProxyType[Mode, frozenset[Capability]] = MappingProxyT
             | _READ_CAPABILITIES
             | _GENERATION_AUTHORING_CAPABILITIES
             | _GENERATION_VERIFICATION_CAPABILITIES
+            | _RESEARCH_WORKFLOW_CAPABILITIES
         ),
         # UNCHANGED — stays read-only. Every capability above belongs to
         # `research`; `audit_readonly` has been granted exactly the three

@@ -299,15 +299,19 @@ from mcp.server.stdio import stdio_server
 
 from rtb.campaign.usage import make_usage_fn
 from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
-from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
-from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
-from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.requests import ResearchRequestContext
+from rtb.mcp.research_workflow import ResearchWorkflowContext
 from rtb.mcp.server import RtbMcpServer
+from rtb.mcp.session import (
+    LiveResearchSessionRef,
+    ResearchBindingValues,
+    ResearchSessionInfrastructure,
+    build_live_research_session,
+)
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import (
     MT5API,
@@ -318,6 +322,7 @@ from rtb.mt5client.connection import (
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.reports_root import DEFAULT_REPORT_BASE_URL
 from rtb.research_binding import (
     ActiveBindingError,
     default_binding_path,
@@ -346,7 +351,7 @@ from rtb.tester.process import owned_terminal_process
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import parse_utc_date
 
-__all__ = ["main"]
+__all__ = ["main", "make_usage_fn"]
 
 # The `rtb.mcp` logger -- every diagnostic this launcher emits directly
 # (workspace_root creation, a swallowed disconnect() failure) lands under
@@ -525,7 +530,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--registry", required=True, help="Path to config/terminals.yaml.")
     parser.add_argument(
         "--report-base-url",
-        default="http://127.0.0.1:8010",
+        default=DEFAULT_REPORT_BASE_URL,
         help=(
             "Base URL of a running `python -m rtb.api`, used to print each report's "
             "shareable http link next to its file:// path."
@@ -1481,6 +1486,7 @@ def _bootstrap(
     authoring_context: AuthoringContext | None = None
     request_context: ResearchRequestContext | None = None
     verification_context: VerificationContext | None = None
+    live_session = None
 
     if cfg.mode is Mode.RESEARCH:
         approved = _approve_or_exit(registry, args.terminal_id)
@@ -1500,9 +1506,7 @@ def _bootstrap(
         # Only the two IMMUTABLE identity values travel onward -- never
         # the `Campaign` row, whose `state` can change under a running
         # server. See `rtb.mcp.campaign_binding`'s module docstring.
-        bound_campaign = BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id)
         kernel_root, workspace_root = _resolve_research_roots(args)
-        compile_fn, smoke_fn, diagnostic_fn = _build_research_adapters(approved, args)
         # `db_connect()` runs ONLY here (follow-up round, W1) -- an
         # `audit_readonly` server never references a `sqlite3.Connection`
         # at all (its 3 read tools carry no DB context), so opening one
@@ -1510,29 +1514,48 @@ def _bootstrap(
         # database it then never read. See `_connect_db_or_exit`'s own
         # docstring and design.md Decision 5 step 9.
         conn = _connect_db_or_exit(db_path)
-        authoring_context = AuthoringContext(
-            workspace=AuthoringWorkspace(
-                conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
-            ),
-            now_fn=_now_utc_iso,
-            campaign=bound_campaign,
-        )
-        request_context = ResearchRequestContext(
+        infrastructure = ResearchSessionInfrastructure(
             conn=conn,
-            now_fn=_now_utc_iso,
-            campaign=bound_campaign,
-        )
-        verification_context = VerificationContext(
-            workspace=VerificationWorkspace(
-                conn=conn, workspace_root=workspace_root, kernel_root=kernel_root
+            approved=approved,
+            binding_path=(
+                Path(args.active_binding)
+                if args.active_binding
+                else default_binding_path(_REPO_ROOT)
             ),
-            deps=VerificationDeps(
-                compile_fn=compile_fn, smoke_fn=smoke_fn, diagnostic_backtest_fn=diagnostic_fn
-            ),
+            workspace_root=workspace_root,
+            kernel_root=kernel_root,
+            report_base_url=args.report_base_url,
+            reports_enabled=not args.no_report,
             now_fn=_now_utc_iso,
-            usage_fn=make_usage_fn(conn),
-            campaign=bound_campaign,
+            compile_factory=make_real_compile_fn,
+            smoke_factory=make_real_smoke_fn,
+            diagnostic_factory=make_real_diagnostic_fn,
         )
+        try:
+            initial_session = build_live_research_session(
+                infrastructure,
+                campaign,
+                min_trades=args.min_trades,
+                staging_root=args.staging_root,
+                startup_values=ResearchBindingValues(
+                    campaign_id=args.campaign_id,
+                    symbol=args.symbol,
+                    period=args.period,
+                    from_date=args.from_date.isoformat(),
+                    to_date=args.to_date.isoformat(),
+                    min_trades=args.min_trades,
+                    staging_root=args.staging_root,
+                ),
+            )
+        except GenerationConfigError as exc:
+            raise SystemExit(
+                f"python -m rtb.mcp: could not build the research session "
+                f"({type(exc).__name__}: {exc}) -- refusing to serve."
+            ) from exc
+        live_session = LiveResearchSessionRef(initial_session)
+        authoring_context = initial_session.authoring_context
+        request_context = initial_session.request_context
+        verification_context = initial_session.verification_context
 
     connection = _build_connection_or_exit(mt5_api_factory, cfg)
     if cfg.mode is Mode.RESEARCH:
@@ -1544,6 +1567,22 @@ def _bootstrap(
             authoring_context=authoring_context,
             request_context=request_context,
             verification_context=verification_context,
+            research_workflow_context=(
+                ResearchWorkflowContext(
+                    conn=conn,
+                    now_fn=_now_utc_iso,
+                    live_session=live_session,
+                    session_infrastructure=infrastructure,
+                    binding_path=infrastructure.binding_path,
+                    registry=registry,
+                    db_path=db_path,
+                    registry_path=Path(args.registry),
+                    pipeline_profile_root=_REPO_ROOT,
+                )
+                if cfg.mode is Mode.RESEARCH
+                else None
+            ),
+            live_session=live_session,
         )
     except BaseException:
         # Close the connect->construct window: `_guarantee_disconnect` in

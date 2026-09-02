@@ -181,9 +181,10 @@ def _guarded(handler: _Handler) -> _Handler:
     return wrapped
 
 
-def _submit_handler(ctx: ResearchRequestContext) -> _Handler:
+def _submit_handler(current_session: Callable[[], ResearchRequestContext]) -> _Handler:
     def handler(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         _require(
             arguments,
             (
@@ -222,9 +223,10 @@ def _submit_handler(ctx: ResearchRequestContext) -> _Handler:
     return _guarded(handler)
 
 
-def _get_handler(ctx: ResearchRequestContext) -> _Handler:
+def _get_handler(current_session: Callable[[], ResearchRequestContext]) -> _Handler:
     def handler(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         _require(arguments, ("campaign_id", "request_id"))
         ctx.campaign.require_row_id(arguments["campaign_id"])
         repository = ResearchRequestRepository(ctx.conn)
@@ -238,9 +240,10 @@ def _get_handler(ctx: ResearchRequestContext) -> _Handler:
     return _guarded(handler)
 
 
-def _list_handler(ctx: ResearchRequestContext) -> _Handler:
+def _list_handler(current_session: Callable[[], ResearchRequestContext]) -> _Handler:
     def handler(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         _require(arguments, ("campaign_id",))
         ctx.campaign.require_row_id(arguments["campaign_id"])
         repository = ResearchRequestRepository(ctx.conn)
@@ -258,9 +261,10 @@ def _list_handler(ctx: ResearchRequestContext) -> _Handler:
     return _guarded(handler)
 
 
-def _advance_handler(ctx: ResearchRequestContext) -> _Handler:
+def _advance_handler(current_session: Callable[[], ResearchRequestContext]) -> _Handler:
     def handler(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         _require(arguments, ("campaign_id", "request_id", "design", "idempotency_key"))
         ctx.campaign.require_row_id(arguments["campaign_id"])
         repository = ResearchRequestRepository(ctx.conn)
@@ -286,8 +290,11 @@ _CAMPAIGN = {"type": "integer", "description": "The launcher-bound campaign row 
 _REQUEST_ID = {"type": "string"}
 
 
-def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDefinition, ...]:
+def build_request_tool_definitions(
+    ctx: ResearchRequestContext | Callable[[], ResearchRequestContext],
+) -> tuple[_ToolDefinition, ...]:
     """Expand AUTHOR_STRATEGY with request lifecycle tools; no provider is called."""
+    current_session = ctx if callable(ctx) else lambda: ctx
     common = (
         "Research-only. The terminal/TUI LLM supplies typed artifacts and follows returned "
         "guidance; RTB-MT5 only validates and persists them. "
@@ -332,7 +339,7 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                     ],
                 },
             ),
-            _submit_handler(ctx),
+            _submit_handler(current_session),
         ),
         _ToolDefinition(
             types.Tool(
@@ -344,7 +351,7 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                     "required": ["campaign_id", "request_id"],
                 },
             ),
-            _get_handler(ctx),
+            _get_handler(current_session),
         ),
         _ToolDefinition(
             types.Tool(
@@ -356,7 +363,7 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                     "required": ["campaign_id"],
                 },
             ),
-            _list_handler(ctx),
+            _list_handler(current_session),
         ),
         _ToolDefinition(
             types.Tool(
@@ -377,6 +384,6 @@ def build_request_tool_definitions(ctx: ResearchRequestContext) -> tuple[_ToolDe
                     "required": ["campaign_id", "request_id", "design", "idempotency_key"],
                 },
             ),
-            _advance_handler(ctx),
+            _advance_handler(current_session),
         ),
     )

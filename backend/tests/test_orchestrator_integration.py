@@ -350,6 +350,7 @@ def _run(
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
         tracking=tracking,
+        oos_spend_confirmed=True,
     )
 
 

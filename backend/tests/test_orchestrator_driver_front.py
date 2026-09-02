@@ -314,6 +314,7 @@ def _run(
         usage=_SAFE_USAGE, now_fn=_now_fn_factory(),
         tick_pin_terminal_dir=_DECLARED_TICK_SOURCE, deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
+        oos_spend_confirmed=True,
     )
 
 

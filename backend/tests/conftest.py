@@ -220,7 +220,9 @@ def fake_mt5() -> FakeMT5:
 
 
 @pytest.fixture(autouse=True)
-def _no_machine_wide_research_binding(monkeypatch: pytest.MonkeyPatch) -> None:
+def _no_machine_wide_research_binding(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
     """Keep `config/active-research.json` out of every test.
 
     `python -m rtb.mcp` fills omitted research flags from that file at
@@ -239,7 +241,7 @@ def _no_machine_wide_research_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     calls `rtb.research_binding` directly, neither of which this
     touches.
     """
-    nowhere = Path("this-path-does-not-exist") / "active-research.json"
+    nowhere = tmp_path / "active-research.json"
 
     # The API resolves the same path for `GET /research/binding` and for
     # the activation `POST /campaigns` performs. Left on its default, a

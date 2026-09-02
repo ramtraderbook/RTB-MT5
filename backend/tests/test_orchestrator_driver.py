@@ -803,6 +803,7 @@ def _run(
         usage=_SAFE_USAGE,
         now_fn=now_fn or _now_fn_factory(),
         tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+        oos_spend_confirmed=True,
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
     )
@@ -4448,6 +4449,7 @@ class TestTickDatasetPinningSeam:
                 deps=fake.deps(),
                 retry_policy=RetryPolicy(max_attempts=1),
                 tick_pin_terminal_dir=terminal_dir,
+                oos_spend_confirmed=True,
             )
             assert outcome.kind is OutcomeKind.INCONCLUSIVE
             # `stopped_at` names the state the driver was AT when the
@@ -4487,6 +4489,7 @@ class TestTickDatasetPinningSeam:
             deps=fake.deps(),
             retry_policy=RetryPolicy(max_attempts=1),
             tick_pin_terminal_dir=terminal_dir,
+            oos_spend_confirmed=True,
         )
         assert first_outcome.kind is OutcomeKind.INCONCLUSIVE
         calls_after_first_drive = len(fake.calls)
@@ -4509,6 +4512,7 @@ class TestTickDatasetPinningSeam:
                 deps=fake.deps(),
                 retry_policy=RetryPolicy(max_attempts=1),
                 tick_pin_terminal_dir=terminal_dir,
+                oos_spend_confirmed=True,
             )
 
         reloaded = CandidateRepository(conn).get(candidate.candidate_id)

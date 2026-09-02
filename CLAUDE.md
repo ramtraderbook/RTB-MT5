@@ -409,14 +409,15 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
 | `storage` | The SQLite store — append-only migrations, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, divergence incidents/decisions, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
-| `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. |
+| `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. `candidate_states.py` is a root-level leaf and imports nothing from `rtb`; `campaign_scope.py` was already a root-level non-leaf. |
+| `campaign_creation.py` | Shared profile-bound campaign-creation authority for HTTP and MCP. It is not a root-level leaf: it imports campaign scope, fidelity, and storage authorities. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
 | `walkforward` | Walk-forward engine. |
 | `sensitivity` | Parameter-sensitivity engine. |
 | `optimization` | In-sample candidate optimization — grid, objective, runner (Phase 9b). The `OPTIMIZED` gate itself is in `campaign`. |
-| `orchestrator` | System-A candidate driver + CLI, and `run_autonomous_design_pipeline()` for an already-typed design. The programmatic service has no CLI or LLM interpretation; its deterministic generation/verification dependencies are caller-injected. |
+| `orchestrator` | System-A candidate driver + CLI, `run_autonomous_design_pipeline()` for an already-typed design, and `screening.py`'s persisted screening-review projection. The programmatic service has no CLI or LLM interpretation; its deterministic generation/verification dependencies are caller-injected. |
 | `flow` | RTB-Flow: `IDEA -> GENERATED` — contract, validator, static checks, semantic verification, minting. |
-| `mcp` | The MCP server, its stdio launcher, and the authoring/verification tool surfaces. |
+| `mcp` | The MCP server, its stdio launcher, authoring/verification surfaces, `session.py` live-session authority, and `research_workflow.py` adapters. The seven research-workflow tools are `list_selectable_execution_profiles`, `create_campaign`, `bind_campaign`, `drive_candidate`, `get_operator_job_progress`, `get_screening_review`, and `record_screening_decision`. One open session can create or switch campaigns through those tools without restart. |
 | `audit` | System B's on-demand audit (Phase 7) — PASS/FAIL/BLOCKED against the frozen envelope. |
 | `api` | FastAPI web API (Phase 8a). |
 | `tracking` | MLflow experiment tracking (Phase 8c). |
@@ -424,7 +425,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
 | `approved` | The APPROVED_FOR_DEMO export bundle composition root. Reads the database and a generation workspace, then writes one directory an operator copies into a terminal. |
 | `doctor` | Professional-readiness diagnosis and exclusive tester-profile capture composition root. |
-| `operator_jobs` | Durable drive/export admission, exclusivity, supervision, reconciliation, and explicit offline recovery. It launches only sanctioned composition roots and never owns MT5 processes discovered by inventory. |
+| `operator_jobs` | Durable drive/export admission (`admission.py`), persisted projections (`projections.py`), exclusivity, supervision, reconciliation, and explicit offline recovery. It launches only sanctioned composition roots and never owns MT5 processes discovered by inventory. |
 | `owned_process.py` | Windows suspended-process launch and machine-wide Job Object ownership. Payload execution starts only after containment and explicit inherited-handle setup succeed. |
 | `identifiers.py` | The third leaf, and the one the date-first identifier rule lives in. `validate_identifier()` is applied at exactly three production surfaces; see "Naming anything: date first". Imports nothing from `rtb`, for the reason the other two leaves do not. |
 | `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which keeps `scripts/dev.py` outside the backend composition-root count. |
@@ -1549,34 +1550,21 @@ no trial count; those pages and index rows state that the search context is
 unknown rather than assuming one. Legacy or corrupt sidecars remain listable
 with search cost unavailable.
 
-### ONE AGENT SESSION PER CAMPAIGN, and the order is load-bearing
+### One open research session can switch campaigns
 
 Finishing a campaign — approved, rejected, or simply abandoned — requires
-NO cleanup. There is nothing to stop, kill or release. What there IS, is
-an ordering rule, and getting it backwards is the one way to end up
-working against the wrong campaign:
+NO cleanup. An open research MCP session can carry the next campaign through
+the same explicit sequence:
 
-1. **Create the campaign first** (the React form, or `POST /campaigns`),
-   declaring its `symbol` and `timeframe`; creation is non-activating.
-2. **Bind it explicitly** with **Work on this campaign** or
-   `POST /campaigns/{campaign_id}/bind`.
-3. **Then open a NEW agent session.** Its MCP server reads the binding at
-   process start and comes up bound to that campaign.
-4. Work it to its outcome. When it ends, go back to step 1 for the next
-   strategy. The old session can be closed or just left; it holds nothing
-   anyone needs.
+1. Create the campaign with `create_campaign`, or select an existing campaign.
+2. Call `bind_campaign` in that open session. It derives and persists the
+   complete validated binding before publishing the in-memory authority.
+3. Work the campaign to its outcome, then repeat from step 1 without restarting.
 
-**A session already open keeps its campaign until it is reopened, and no
-command changes that.** An MCP stdio server is spawned by its CLIENT,
-which fixes the server's whole argument vector when the session opens and
-never re-reads it. Measured twice: editing the client-specific MCP
-configuration does not reach an open session, and killing the server makes the
-client respawn it from the CACHED spec — still on the old campaign. Reopening
-the session is the only remedy,
-and it is not a workaround: it is what a fresh argument vector means.
-
-It is the SESSION that matters, not the terminal window. Closing and
-reopening the CLI in the same terminal is a new session and is enough.
+A failed `bind_campaign` retains the prior campaign. **Work on this campaign**
+and `POST /campaigns/{campaign_id}/bind` still publish the next-start binding
+for operators using the React or HTTP path, but an already open research MCP
+session switches through its own `bind_campaign` tool.
 
 **Several sessions open at once is normal, not a leak.** Each agent
 session runs its own `rtb.mcp` child and reaps it on exit; measured on
@@ -1592,10 +1580,11 @@ campaign**, `POST /campaigns/{campaign_id}/bind`, or:
 ./.venv/Scripts/python.exe scripts/dev.py --bind-campaign <public-campaign-id>
 ```
 
-Only the id is supplied; the campaign supplies the rest. Then open a new session.
-`POST /campaigns` always returns `activated: false`; the later bind fails rather
-than guess missing `symbol`/`timeframe`. `GET /research/binding` reports the next
-server start's binding.
+Only the id is supplied; the campaign supplies the rest. This command updates
+the next-start binding; an open research MCP session instead calls its
+`bind_campaign` tool to switch immediately. `POST /campaigns` always returns
+`activated: false`; a later bind fails rather than guess missing
+`symbol`/`timeframe`. `GET /research/binding` reports the next-start binding.
 
 ### Default: run the whole pipeline, stop only at a real decision
 

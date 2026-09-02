@@ -49,6 +49,7 @@ _DRIVE_FLAGS = (
     "--symbol",
     "--period",
     "--tick-pin-terminal-dir",
+    "--oos-spend-confirmed",
 )
 _EXPORT_FLAGS = ("--candidate-id", "--db", "--dest", "--generation-root")
 _STAGED_FLAGS = (
@@ -113,6 +114,8 @@ def _validate(arguments: tuple[str, ...]) -> None:
             raise ValueError("operator job argument contains NUL")
         if value.startswith("-"):
             raise ValueError("operator job values cannot look like options")
+        if flag == "--oos-spend-confirmed" and value not in {"true", "false"}:
+            raise ValueError("operator job confirmation must be canonical true or false")
         if flag == "--candidate-id" and (
             value in {".", ".."} or "/" in value or "\\" in value or ".." in value
         ):

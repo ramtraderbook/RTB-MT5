@@ -127,6 +127,7 @@ def _request(tmp_path: Path) -> AutonomousRequest:
         now_fn=lambda: "2026-08-11T00:00:00Z",
         tick_pin_terminal_dir=tmp_path / "terminal",
         retry_policy=RetryPolicy(max_attempts=1),
+        oos_spend_confirmed=True,
     )
     return AutonomousRequest(
         design=_runtime_design(),
@@ -196,6 +197,7 @@ def _runtime_request(tmp_path: Path, campaign: object) -> AutonomousRequest:
         now_fn=lambda: "2026-08-11T00:00:00Z",
         tick_pin_terminal_dir=tmp_path / "terminal",
         retry_policy=RetryPolicy(max_attempts=1),
+        oos_spend_confirmed=True,
     )
     return AutonomousRequest(
         design=_runtime_design(),

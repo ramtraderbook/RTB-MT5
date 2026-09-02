@@ -509,6 +509,7 @@ class TestEveryReportingStageWritesItsReport:
                 report_sink=sink,
             ),
             retry_policy=RetryPolicy(),
+            oos_spend_confirmed=True,
         )
 
         # Precondition, never the assertion.
@@ -575,6 +576,7 @@ class TestEveryReportingStageWritesItsReport:
                 report_sink=sink,
             ),
             retry_policy=RetryPolicy(),
+            oos_spend_confirmed=True,
         )
 
         assert outcome.kind is OutcomeKind.APPROVED
@@ -617,6 +619,7 @@ class TestEveryReportingStageWritesItsReport:
                 report_sink=sink,
             ),
             retry_policy=RetryPolicy(),
+            oos_spend_confirmed=True,
         )
 
         # The pipeline itself succeeding is the PRECONDITION, never the
@@ -721,6 +724,7 @@ class TestEveryReportingStageWritesItsReport:
                 run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn
             ),
             retry_policy=RetryPolicy(),
+            oos_spend_confirmed=True,
         )
 
         assert outcome.kind is OutcomeKind.APPROVED
