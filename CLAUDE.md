@@ -266,9 +266,12 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    own docstring records as a first version's error: the campaign
 #    window contract explicitly ALLOWS `train_end_utc == oos_start_utc`,
 #    and an unclamped `to_date` then landed on the FIRST out-of-sample
-#    day. Then reconnect the MCP
-#    (`/mcp`, or a new session). The server reads the file at process
-#    start, so a respawn picks up the new campaign with no file editing.
+#    day. A NEW server start picks the campaign up from that file with
+#    no editing, since the server reads it at process start. An ALREADY
+#    OPEN research session needs no restart: its own `bind_campaign`
+#    tool switches campaign in place, deriving the same window through
+#    the same `binding_for_campaign()` rule. The file still decides
+#    what the NEXT start binds to.
 #
 #    A research terminal with neither a flag nor a file entry still
 #    exits 2 naming what is missing. `--no-active-binding` ignores the
@@ -687,8 +690,9 @@ MCP handoff:
    flag can never be opted in, and recovery is a new campaign.
 2. React opens that existing campaign, previews its write-once pin and binding,
    and the operator selects **Work on this campaign**. Do not create it again.
-3. The operator reopens the MCP session; open stdio sessions never change
-   campaign in place. Any compatible terminal/TUI LLM can submit typed requests,
+3. The session binds that campaign with its own `bind_campaign` tool: an
+   open research session switches campaign in place and needs no restart.
+   Any compatible terminal/TUI LLM can submit typed requests,
    inspect or advance their checkpoints, perform prior-attempt checks, author,
    compile, verify, and mint through MCP. `AUTOMATIC` continuation is agent
    behavior; `STAGED` pauses the agent after each durable checkpoint. React
@@ -1249,12 +1253,12 @@ That shares the binding rule rather than copying it, validates the
 campaign against the database read-only, and derives the evidence window
 from the campaign's own TRAINING period with `to_date` CLAMPED to
 `min(train_end, oos_start - 1 day)` -- see entry 2 above for why the
-clamp rather than a copy. Then reconnect the MCP (`/mcp`, or a new
-session; see entry 2 for why an open session cannot be rebound).
+clamp rather than a copy. That writes the binding a NEW server start
+will read. A session already open needs no restart: `bind_campaign`
+switches it in place through the same derivation.
 
-Better still, follow the ordering the workflow section states: create
-the campaign FIRST, then open the agent session. A session that outlives
-the campaign switch is the case with no in-session remedy.
+This script stays the route for an operator who is not inside a research
+session -- before the first one opens, or from a plain shell.
 
 Two orderings inside those handlers are load-bearing and pinned. A
 MISSING argument still outranks the shape check, so a call that is both
