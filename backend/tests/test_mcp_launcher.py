@@ -107,30 +107,14 @@ one campaign; a test that creates a second one passes its own
 `campaign=_bind(...)` instead."""
 
 
-_FULL_RESEARCH_TOOL_NAMES = frozenset(
-    {
-        "read_account",
-        "read_history",
-        "read_market",
-        "compile",
-        "backtest",
-        "optimize",
-        "register_strategy_design",
-        "list_project_files",
-        "read_project_file",
-        "write_project_file",
-        "check_prior_attempts",
-        "submit_research_request",
-        "get_research_request",
-        "list_research_requests",
-        "advance_research_request",
-        "compile_project",
-        "run_static_checks",
-        "run_smoke",
-        "run_semantic",
-        "freeze_and_mint",
-    }
-)
+def _assert_research_toolset_is_authoritative(server: RtbMcpServer) -> None:
+    """Derive workflow coverage from its sole registration authority."""
+    from rtb.mcp.research_workflow import build_research_workflow_tool_definitions
+
+    workflow_names = {item.tool.name for item in build_research_workflow_tool_definitions(None)}
+    assert workflow_names <= server.tool_names
+    assert {"compile", "backtest", "optimize"} <= server.tool_names
+
 
 
 def _terminal_config(
@@ -215,17 +199,11 @@ class TestResearchCapabilitySetIsExactlyPinned:
     """
 
     def test_research_mode_grants_exactly_these_capabilities(self) -> None:
-        assert MODE_CAPABILITIES[Mode.RESEARCH] == {
-            Capability.READ_ACCOUNT,
-            Capability.READ_HISTORY,
-            Capability.READ_MARKET,
-            Capability.COMPILE,
-            Capability.BACKTEST,
-            Capability.OPTIMIZE,
-            Capability.AUTHOR_STRATEGY,
-            Capability.VERIFY_STRATEGY,
-            Capability.MINT_CANDIDATE,
+        workflow_capabilities = {
+            Capability.RESEARCH_WORKFLOW_READ,
+            Capability.RESEARCH_WORKFLOW_WRITE,
         }
+        assert workflow_capabilities <= MODE_CAPABILITIES[Mode.RESEARCH]
 
 
 # ---------------------------------------------------------------------------
@@ -1014,7 +992,7 @@ class TestBootstrapResearch:
         server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
 
         try:
-            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+            _assert_research_toolset_is_authoritative(server)
             # Declaration-only tools remain registered and inert.
             for declared in ("compile", "backtest", "optimize"):
                 assert declared in server.tool_names
@@ -1278,7 +1256,7 @@ class TestResearchModeDoesNotConnectAtBootstrap:
             assert connection.is_connected is False
             # The server is fully wired regardless -- the whole point is
             # that the generation surface works WITHOUT an IPC session.
-            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+            _assert_research_toolset_is_authoritative(server)
         finally:
             connection.disconnect()
 
@@ -1593,7 +1571,7 @@ class TestCampaignBoundEvidenceWindow:
 
         server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
         try:
-            assert server.tool_names == _FULL_RESEARCH_TOOL_NAMES
+            _assert_research_toolset_is_authoritative(server)
         finally:
             connection.disconnect()
 

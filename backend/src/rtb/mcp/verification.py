@@ -267,11 +267,14 @@ def _map_database_error(handler: _VerificationToolHandler) -> _VerificationToolH
     return wrapped
 
 
-def _make_compile_handler(ctx: VerificationContext) -> _VerificationToolHandler:
+def _make_compile_handler(
+    current_session: Callable[[], VerificationContext],
+) -> _VerificationToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection  # verify/mint handlers never touch the MT5 connection
+        ctx = current_session()
         try:
             # PRESENCE first, then the campaign binding, both BEFORE
             # the delegated call. With a single required argument the
@@ -296,11 +299,14 @@ def _make_compile_handler(ctx: VerificationContext) -> _VerificationToolHandler:
     return _handler
 
 
-def _make_static_handler(ctx: VerificationContext) -> _VerificationToolHandler:
+def _make_static_handler(
+    current_session: Callable[[], VerificationContext],
+) -> _VerificationToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first, then the campaign binding, both BEFORE
             # the delegated call. With a single required argument the
@@ -325,11 +331,14 @@ def _make_static_handler(ctx: VerificationContext) -> _VerificationToolHandler:
     return _handler
 
 
-def _make_smoke_handler(ctx: VerificationContext) -> _VerificationToolHandler:
+def _make_smoke_handler(
+    current_session: Callable[[], VerificationContext],
+) -> _VerificationToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first, then the campaign binding, both BEFORE
             # the delegated call. With a single required argument the
@@ -354,11 +363,14 @@ def _make_smoke_handler(ctx: VerificationContext) -> _VerificationToolHandler:
     return _handler
 
 
-def _make_semantic_handler(ctx: VerificationContext) -> _VerificationToolHandler:
+def _make_semantic_handler(
+    current_session: Callable[[], VerificationContext],
+) -> _VerificationToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first, then the campaign binding, both BEFORE
             # the delegated call. With a single required argument the
@@ -383,11 +395,14 @@ def _make_semantic_handler(ctx: VerificationContext) -> _VerificationToolHandler
     return _handler
 
 
-def _make_freeze_and_mint_handler(ctx: VerificationContext) -> _VerificationToolHandler:
+def _make_freeze_and_mint_handler(
+    current_session: Callable[[], VerificationContext],
+) -> _VerificationToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first, in the same order the delegated call's own
             # kwargs read them -- so a missing argument is always
@@ -578,34 +593,37 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
 
 
 def build_verify_tool_definitions(
-    ctx: VerificationContext,
+    ctx: VerificationContext | Callable[[], VerificationContext],
 ) -> tuple[_VerificationToolDefinition, ...]:
     """Build the four `VERIFY_STRATEGY` tool definitions -- schema +
     handler closure -- for one MCP server's `verification_context`."""
+    current_session = ctx if callable(ctx) else lambda: ctx
     return (
         _VerificationToolDefinition(
-            tool=_COMPILE_TOOL, handler=_map_database_error(_make_compile_handler(ctx))
+            tool=_COMPILE_TOOL, handler=_map_database_error(_make_compile_handler(current_session))
         ),
         _VerificationToolDefinition(
-            tool=_STATIC_TOOL, handler=_map_database_error(_make_static_handler(ctx))
+            tool=_STATIC_TOOL, handler=_map_database_error(_make_static_handler(current_session))
         ),
         _VerificationToolDefinition(
-            tool=_SMOKE_TOOL, handler=_map_database_error(_make_smoke_handler(ctx))
+            tool=_SMOKE_TOOL, handler=_map_database_error(_make_smoke_handler(current_session))
         ),
         _VerificationToolDefinition(
-            tool=_SEMANTIC_TOOL, handler=_map_database_error(_make_semantic_handler(ctx))
+            tool=_SEMANTIC_TOOL,
+            handler=_map_database_error(_make_semantic_handler(current_session))
         ),
     )
 
 
 def build_mint_tool_definitions(
-    ctx: VerificationContext,
+    ctx: VerificationContext | Callable[[], VerificationContext],
 ) -> tuple[_VerificationToolDefinition, ...]:
     """Build the single `MINT_CANDIDATE` tool definition -- schema +
     handler closure -- for one MCP server's `verification_context`."""
+    current_session = ctx if callable(ctx) else lambda: ctx
     return (
         _VerificationToolDefinition(
             tool=_FREEZE_AND_MINT_TOOL,
-            handler=_map_database_error(_make_freeze_and_mint_handler(ctx)),
+            handler=_map_database_error(_make_freeze_and_mint_handler(current_session)),
         ),
     )

@@ -423,6 +423,7 @@ def write_binding(path: Path, values: dict[str, object]) -> None:
     bytes. It is removed on EVERY failure, so a failed activation leaves
     no litter beside the file the server reads.
     """
+    parent_existed = path.parent.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
     document = json.dumps(values, indent=2, sort_keys=True) + chr(10)
     temporary = path.with_name(f"{path.name}.{os.getpid()}.{uuid4().hex}.tmp")
@@ -434,4 +435,9 @@ def write_binding(path: Path, values: dict[str, object]) -> None:
         temporary.replace(path)
     except BaseException:
         temporary.unlink(missing_ok=True)
+        if not parent_existed:
+            try:
+                path.parent.rmdir()
+            except OSError:
+                pass
         raise

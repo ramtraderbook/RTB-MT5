@@ -373,10 +373,9 @@ class TestTheDefaultPort:
     printed pointed at that other API, where it 404s. A wrong link reads
     as a defect in the report rather than as a server on the wrong port.
 
-    Pinned rather than left to a comment because the value is duplicated
-    across four places by necessity -- the API root, the two composition
-    roots that compose report URLs, and the Vite dev-proxy that is the
-    ONLY way this repository's own React shell reaches the backend.
+    Pinned rather than left to a comment because the API root, the singular
+    report-base authority, and the Vite dev-proxy must agree. The proxy is
+    the ONLY way this repository's own React shell reaches the backend.
     """
 
     def test_the_api_does_not_default_to_port_8000(self) -> None:
@@ -390,9 +389,9 @@ class TestTheDefaultPort:
         # link that 404s against whatever else is there -- the exact
         # failure this default exists to avoid.
         from rtb.api.__main__ import DEFAULT_PORT
-        from rtb.orchestrator.__main__ import _DEFAULT_REPORT_BASE_URL
+        from rtb.reports_root import DEFAULT_REPORT_BASE_URL
 
-        assert _DEFAULT_REPORT_BASE_URL.endswith(f":{DEFAULT_PORT}")
+        assert DEFAULT_REPORT_BASE_URL.endswith(f":{DEFAULT_PORT}")
 
     def test_the_vite_dev_proxy_tracks_the_api_port(self) -> None:
         # The shell reaches the backend through this proxy and through

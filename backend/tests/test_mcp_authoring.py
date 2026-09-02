@@ -28,6 +28,7 @@ from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
+from rtb.mcp.research_workflow import build_research_workflow_tool_definitions
 from rtb.mcp.server import AuthoringContextMissingError, RtbMcpServer
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection
@@ -256,7 +257,10 @@ class TestResearchServerRegistersAuthoringTools:
             cfg, _connected(fake_mt5), authoring_context=ctx, verification_context=vctx
         )
 
-        assert server.tool_names == _KNOWN_RESEARCH_TOOL_NAMES
+        workflow_tool_names = frozenset(
+            definition.tool.name for definition in build_research_workflow_tool_definitions(None)
+        )
+        assert server.tool_names == _KNOWN_RESEARCH_TOOL_NAMES | workflow_tool_names
 
 
 class TestFailClosedWithoutAuthoringContext:

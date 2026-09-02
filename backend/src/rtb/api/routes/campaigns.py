@@ -42,7 +42,6 @@ import hashlib
 import json
 import logging
 import sqlite3
-from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -80,6 +79,11 @@ from rtb.api.projections import (
     design_dossier,
     divergence_incident,
     monte_carlo_visualization,
+)
+from rtb.campaign_creation import (
+    CampaignCreationError,
+    CampaignCreationRequest,
+    create_profile_bound_campaign,
 )
 from rtb.campaign_schema import campaign_creation_schema
 from rtb.campaign_scope import required_evaluation_windows_for_configs
@@ -174,73 +178,35 @@ def create_campaign(
         after `create()` has already rejected every input-shaped fault
         above."""
     try:
-        campaign_spec = _spec_with_instrument(request)
-        validate_campaign_declaration(
-            limits=request.limits,
-            train_start_utc=request.train_start_utc,
-            train_end_utc=request.train_end_utc,
-            validation_start_utc=request.validation_start_utc,
-            validation_end_utc=request.validation_end_utc,
-            oos_start_utc=request.oos_start_utc,
-            oos_end_utc=request.oos_end_utc,
-        )
-        scope_campaign = Campaign(
-            0,
-            request.campaign_id,
-            json.dumps(campaign_spec, sort_keys=True),
-            json.dumps(request.limits, sort_keys=True),
-            request.train_start_utc,
-            request.train_end_utc,
-            request.validation_start_utc,
-            request.validation_end_utc,
-            request.oos_start_utc,
-            request.oos_end_utc,
-            "ACTIVE",
-            "",
-        )
-        profile_windows = required_evaluation_windows_for_configs(
-            scope_campaign,
-            walk_forward=request.robustness_config.walk_forward.to_config(),
-            true_walk_forward=request.robustness_config.true_walk_forward.to_config(),
-        )
-        campaign = CampaignRepository(conn).create(
-            campaign_id=request.campaign_id,
-            spec_json=json.dumps(campaign_spec, sort_keys=True),
-            limits=request.limits,
-            train_start_utc=request.train_start_utc,
-            train_end_utc=request.train_end_utc,
-            validation_start_utc=request.validation_start_utc,
-            validation_end_utc=request.validation_end_utc,
-            oos_start_utc=request.oos_start_utc,
-            oos_end_utc=request.oos_end_utc,
-            created_at_utc=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-            robustness_config=request.robustness_config.to_canonical_json(
-                real_tick_admission_policy=request.real_tick_admission_policy
+        campaign = create_profile_bound_campaign(
+            conn,
+            CampaignCreationRequest(
+                campaign_id=request.campaign_id,
+                spec=request.spec,
+                limits=request.limits,
+                train_start_utc=request.train_start_utc,
+                train_end_utc=request.train_end_utc,
+                validation_start_utc=request.validation_start_utc,
+                validation_end_utc=request.validation_end_utc,
+                oos_start_utc=request.oos_start_utc,
+                oos_end_utc=request.oos_end_utc,
+                robustness_config=request.robustness_config,
+                execution_profile_id=request.execution_profile_id,
+                screening_opt_in=request.screening_opt_in,
+                real_tick_admission_policy=request.real_tick_admission_policy,
+                execution_fidelity=request.execution_fidelity,
+                symbol=request.symbol,
+                timeframe=request.timeframe,
             ),
-            selectable_execution_profile_id=request.execution_profile_id,
-            execution_profile_symbol=(
-                str(campaign_spec["symbol"]) if campaign_spec.get("symbol") is not None else None
-            ),
-            execution_profile_period=(
-                str(campaign_spec["timeframe"])
-                if campaign_spec.get("timeframe") is not None
-                else None
-            ),
-            execution_profile_windows=profile_windows,
-            screening_opt_in=request.screening_opt_in,
-            execution_fidelity=request.to_execution_fidelity_policy(),
         )
     except ExecutionProfileSelectionError as exc:
         raise HTTPException(
             status_code=422,
             detail="execution_profile_id must name a stored READY profile",
         ) from exc
+    except CampaignCreationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except sqlite3.IntegrityError as exc:
-        # Server-side only -- the client-facing 409 detail stays the
-        # generic literal below, but the real constraint text is what an
-        # operator needs to tell a genuine duplicate `campaign_id` apart
-        # from any other `sqlite3.IntegrityError` (e.g. a write-once
-        # trigger abort) this call could otherwise also raise.
         logger.warning(
             "POST /campaigns campaign_id=%r -> 409 IntegrityError: %s",
             request.campaign_id,
@@ -269,40 +235,6 @@ def create_campaign(
         real_tick_admission_policy=request.real_tick_admission_policy)
 
 
-def _spec_with_instrument(request: CampaignCreateRequest) -> dict[str, object]:
-    """The declared spec, with `symbol`/`timeframe` folded in when the
-    request named them separately.
-
-    MERGED RATHER THAN STORED APART, because `spec` is where every
-    campaign already on this machine carries them and a second home would
-    make two places to look. The explicit field WINS over a colliding key
-    in the free-form spec: it is the one the form presents and the one a
-    reader would assume authoritative.
-    """
-    spec = dict(request.spec)
-    for field, value in (("symbol", request.symbol), ("timeframe", request.timeframe)):
-        if not value:
-            continue
-        declared = spec.get(field)
-        if declared is not None and declared != value:
-            # REFUSED, NOT RESOLVED. `spec_json` is write-once and there
-            # is no rename path anywhere in `rtb.storage`, so silently
-            # keeping one of two contradicting declarations records a
-            # disagreement permanently. `python -m rtb.reporting
-            # robustness` sets the precedent this follows: it refuses
-            # rather than renders when two records of the same fact
-            # disagree. Nothing legitimate is lost -- an honest request
-            # has the two agreeing or names the field once.
-            raise HTTPException(
-                status_code=422,
-                detail=(
-                    f"{field} is declared twice and the two disagree: "
-                    f"{field}={value!r} and spec[{field!r}]={declared!r}. "
-                    "spec_json is write-once, so name it once."
-                ),
-            )
-        spec[field] = value
-    return spec
 
 
 @router.get("/execution-profiles", response_model=list[StoredExecutionProfileResponse])

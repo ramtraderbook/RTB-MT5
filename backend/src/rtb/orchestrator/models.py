@@ -137,6 +137,7 @@ class CandidateDriveInput:
     now_fn: Callable[[], str]
     tick_pin_terminal_dir: Path
     retry_policy: RetryPolicy
+    oos_spend_confirmed: bool
     tracking: TrackingConfig | None = None
     strategy_version: int = 1
     magic_number: int | None = None

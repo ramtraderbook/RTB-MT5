@@ -218,11 +218,14 @@ def _map_database_error(handler: _AuthoringToolHandler) -> _AuthoringToolHandler
     return wrapped
 
 
-def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+def _make_register_handler(
+    current_session: Callable[[], AuthoringContext],
+) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection  # authoring handlers never touch the MT5 connection
+        ctx = current_session()
         try:
             # PRESENCE first, in the same order the delegated call's own
             # kwargs read them -- so a missing argument is always
@@ -275,11 +278,12 @@ def _make_register_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     return _handler
 
 
-def _make_list_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+def _make_list_handler(current_session: Callable[[], AuthoringContext]) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first. With a single required argument this
             # changes no outcome -- the binding check's own
@@ -304,11 +308,12 @@ def _make_list_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     return _handler
 
 
-def _make_read_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+def _make_read_handler(current_session: Callable[[], AuthoringContext]) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first, in the same order the delegated call's own
             # kwargs read them, so a missing argument is never masked by
@@ -333,11 +338,12 @@ def _make_read_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     return _handler
 
 
-def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+def _make_write_handler(current_session: Callable[[], AuthoringContext]) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection
+        ctx = current_session()
         try:
             # PRESENCE first, in the same order the delegated call's own
             # kwargs read them, so a missing argument is never masked by
@@ -368,13 +374,13 @@ def _make_write_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
     return _handler
 
 
-def _make_check_handler(ctx: AuthoringContext) -> _AuthoringToolHandler:
+def _make_check_handler(workspace: AuthoringWorkspace) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection  # authoring handlers never touch the MT5 connection
         try:
-            result = check_prior_attempts(ctx.workspace, design=arguments["design"])
+            result = check_prior_attempts(workspace, design=arguments["design"])
         except KeyError as exc:
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
@@ -558,7 +564,9 @@ _CHECK_TOOL = types.Tool(
 
 
 def build_authoring_tool_definitions(
-    ctx: AuthoringContext,
+    ctx: AuthoringContext | Callable[[], AuthoringContext],
+    *,
+    prior_attempts_workspace: AuthoringWorkspace | None = None,
 ) -> tuple[_AuthoringToolDefinition, ...]:
     """Build the five `AUTHOR_STRATEGY` tool definitions -- schema +
     handler closure -- for one MCP server's `authoring_context`. Every
@@ -569,20 +577,23 @@ def build_authoring_tool_definitions(
     this SAME `AUTHOR_STRATEGY` capability; no new `Capability` member is
     introduced (`rtb.permissions.capabilities`/`rtb.permissions.factory`
     are untouched)."""
+    current_session = ctx if callable(ctx) else lambda: ctx
+    workspace = prior_attempts_workspace or current_session().workspace
     return (
         _AuthoringToolDefinition(
-            tool=_REGISTER_TOOL, handler=_map_database_error(_make_register_handler(ctx))
+            tool=_REGISTER_TOOL,
+            handler=_map_database_error(_make_register_handler(current_session))
         ),
         _AuthoringToolDefinition(
-            tool=_LIST_TOOL, handler=_map_database_error(_make_list_handler(ctx))
+            tool=_LIST_TOOL, handler=_map_database_error(_make_list_handler(current_session))
         ),
         _AuthoringToolDefinition(
-            tool=_READ_TOOL, handler=_map_database_error(_make_read_handler(ctx))
+            tool=_READ_TOOL, handler=_map_database_error(_make_read_handler(current_session))
         ),
         _AuthoringToolDefinition(
-            tool=_WRITE_TOOL, handler=_map_database_error(_make_write_handler(ctx))
+            tool=_WRITE_TOOL, handler=_map_database_error(_make_write_handler(current_session))
         ),
         _AuthoringToolDefinition(
-            tool=_CHECK_TOOL, handler=_map_database_error(_make_check_handler(ctx))
+            tool=_CHECK_TOOL, handler=_map_database_error(_make_check_handler(workspace))
         ),
     )

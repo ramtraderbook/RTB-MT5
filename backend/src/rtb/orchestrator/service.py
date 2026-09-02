@@ -136,6 +136,7 @@ def drive_candidate(
                 retry_policy=drive.retry_policy,
                 tracking=drive.tracking,
                 tick_pin_terminal_dir=drive.tick_pin_terminal_dir,
+                oos_spend_confirmed=drive.oos_spend_confirmed,
             )
         except Exception:
             emit_safely(

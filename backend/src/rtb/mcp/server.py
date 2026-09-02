@@ -118,6 +118,12 @@ from mcp.server.lowlevel import Server
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.requests import ResearchRequestContext, build_request_tool_definitions
+from rtb.mcp.research_workflow import (
+    ResearchWorkflowContext,
+    ResearchWorkflowContextMissingError,
+    build_research_workflow_tool_definitions,
+)
+from rtb.mcp.session import LiveResearchSession, LiveResearchSessionRef
 from rtb.mcp.verification import (
     VerificationContext,
     build_mint_tool_definitions,
@@ -133,6 +139,7 @@ __all__ = [
     "AuthoringContextMissingError",
     "InvalidArgumentsError",
     "RtbMcpServer",
+    "ResearchWorkflowContextMissingError",
     "ToolNotFoundError",
     "VerificationContextMissingError",
 ]
@@ -446,9 +453,12 @@ class RtbMcpServer:
         authoring_context: AuthoringContext | None = None,
         request_context: ResearchRequestContext | None = None,
         verification_context: VerificationContext | None = None,
+        research_workflow_context: ResearchWorkflowContext | None = None,
+        live_session: LiveResearchSessionRef[LiveResearchSession] | None = None,
     ) -> None:
         self._cfg = cfg
         self._connection = connection
+        self._live_session = live_session
         toolset = build_toolset(cfg)
 
         if toolset.has(Capability.AUTHOR_STRATEGY) and authoring_context is None:
@@ -467,29 +477,67 @@ class RtbMcpServer:
                 "construct a server that would silently drop its verify/mint tools."
             )
 
+        if (
+            toolset.has(Capability.RESEARCH_WORKFLOW_READ)
+            or toolset.has(Capability.RESEARCH_WORKFLOW_WRITE)
+        ) and research_workflow_context is None:
+            if authoring_context is None:
+                raise ResearchWorkflowContextMissingError(
+                    "research workflow capabilities require their shared context"
+                )
+            research_workflow_context = ResearchWorkflowContext(
+                conn=authoring_context.workspace.conn,
+                now_fn=authoring_context.now_fn,
+            )
+
+        workflow_definitions = build_research_workflow_tool_definitions(research_workflow_context)
+        if live_session is not None:
+            current_authoring_context = lambda: live_session.current().authoring_context  # noqa: E731
+            current_request_context = lambda: live_session.current().request_context  # noqa: E731
+            current_verification_context = lambda: live_session.current().verification_context  # noqa: E731
+        else:
+            current_authoring_context = lambda: authoring_context  # type: ignore[return-value]  # noqa: E731
+            current_request_context = lambda: request_context  # type: ignore[return-value]  # noqa: E731
+            current_verification_context = lambda: verification_context  # type: ignore[return-value]  # noqa: E731
         tool_definitions: dict[str, _ToolDefinition] = {}
         for capability in toolset.capabilities:
             if capability is Capability.AUTHOR_STRATEGY:
-                # `authoring_context` is guaranteed not-None here — the
-                # fail-closed check above already raised otherwise.
-                for definition in build_authoring_tool_definitions(authoring_context):  # type: ignore[arg-type]
+                # The resolver is first called by handlers while dispatch owns its lock.
+                for definition in build_authoring_tool_definitions(
+                    current_authoring_context,
+                    prior_attempts_workspace=authoring_context.workspace,  # type: ignore[union-attr]
+                ):
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
                 resolved_request_context = request_context or ResearchRequestContext(
                     conn=authoring_context.workspace.conn,  # type: ignore[union-attr]
                     now_fn=authoring_context.now_fn,  # type: ignore[union-attr]
                     campaign=authoring_context.campaign,  # type: ignore[union-attr]
                 )
-                for definition in build_request_tool_definitions(resolved_request_context):
+                request_resolver = (
+                    current_request_context
+                    if live_session is not None
+                    else resolved_request_context
+                )
+                for definition in build_request_tool_definitions(request_resolver):
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
                 continue
             if capability is Capability.VERIFY_STRATEGY:
-                # `verification_context` is guaranteed not-None here —
-                # the fail-closed check above already raised otherwise.
-                for definition in build_verify_tool_definitions(verification_context):  # type: ignore[arg-type]
+                for definition in build_verify_tool_definitions(current_verification_context):
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
                 continue
             if capability is Capability.MINT_CANDIDATE:
-                for definition in build_mint_tool_definitions(verification_context):  # type: ignore[arg-type]
+                for definition in build_mint_tool_definitions(current_verification_context):
+                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                continue
+            if capability in {
+                Capability.RESEARCH_WORKFLOW_READ, Capability.RESEARCH_WORKFLOW_WRITE,
+            }:
+                definitions = (
+                    workflow_definitions[:1]
+                    if capability is Capability.RESEARCH_WORKFLOW_READ
+                    else workflow_definitions[1:]
+                )
+                for definition in definitions:
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
                 continue
             definition = _CAPABILITY_TOOL_DEFINITIONS[capability]

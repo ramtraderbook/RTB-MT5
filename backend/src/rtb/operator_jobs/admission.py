@@ -1,0 +1,210 @@
+"""Shared durable candidate-drive admission used by HTTP and research MCP."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import sqlite3
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+
+from rtb.campaign_scope import required_evaluation_windows_for_configs
+from rtb.candidate_states import CandidateState, candidate_states_requiring_oos_confirmation
+from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
+from rtb.pipeline_config import load_profile, profile_matches
+from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
+from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
+from rtb.registry.loader import TerminalRegistry
+from rtb.registry.models import Mode
+from rtb.storage.campaigns import (
+    Campaign,
+    CampaignRepository,
+    CampaignRobustnessConfigRepository,
+    CandidateRepository,
+    ExecutionProfileRepository,
+)
+from rtb.storage.evidence import (
+    ProfessionalEvidenceAuthorityConfigurationError,
+    load_professional_evidence_authority,
+)
+from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+
+
+class OperatorJobAdmissionError(Exception):
+    """Base class for candidate-drive admission failures."""
+
+
+class AdmissionInternalError(OperatorJobAdmissionError):
+    """The admission authority cannot satisfy its own invariant."""
+
+
+class AdmissionNotFoundError(OperatorJobAdmissionError):
+    """The requested admission subject does not exist."""
+
+
+class AdmissionInvalidRequestError(OperatorJobAdmissionError):
+    """The requested admission cannot be validated."""
+
+
+class AdmissionConflictError(OperatorJobAdmissionError):
+    """The requested admission conflicts with durable state."""
+
+
+class AdmissionUnavailableError(OperatorJobAdmissionError):
+    """A required admission dependency is unavailable."""
+
+
+class AdmissionForbiddenError(OperatorJobAdmissionError):
+    """The requested admission is not permitted."""
+
+
+@dataclass(frozen=True, slots=True)
+class CandidateDriveRequest:
+    terminal_id: str
+    profile: str
+    oos_spend_confirmed: bool
+    idempotency_key: str | None = None
+
+
+def _intent_sha256(arguments: tuple[str, ...]) -> str:
+    payload = json.dumps({"action": "drive", "arguments": arguments}, sort_keys=True, separators=(",", ":"))  # noqa: E501
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _deadline(campaign: Campaign) -> str:
+    try:
+        created = datetime.fromisoformat(campaign.created_at_utc[:-1] + "+00:00")
+        seconds = float(campaign.limits["max_campaign_runtime_seconds"])
+        if not campaign.created_at_utc.endswith("Z") or created.tzinfo != UTC or not math.isfinite(seconds) or seconds <= 0:  # noqa: E501
+            raise ValueError
+        deadline = created + timedelta(seconds=seconds)
+    except (KeyError, TypeError, ValueError, OverflowError) as error:
+        raise AdmissionInternalError("campaign runtime deadline is invalid") from error
+    if deadline <= datetime.now(UTC):
+        raise AdmissionInvalidRequestError("campaign runtime deadline has elapsed")
+    return deadline.isoformat().replace("+00:00", "Z")
+
+
+def _require_detached_terminal(path: str) -> None:
+    """Fail closed before persistence; inventory is read-only and never signals a process."""
+    try:
+        attached = any(same_executable(item.executable_path, path) for item in list_terminal_processes())  # noqa: E501
+    except ProcessInventoryError as error:
+        raise AdmissionUnavailableError(f"terminal inventory unavailable: {error}") from error
+    if attached:
+        raise AdmissionConflictError(
+            "selected terminal is already attached; close it yourself before driving"
+        )
+
+
+def admit_candidate_drive(
+    conn: sqlite3.Connection,
+    candidate_id: str,
+    request: CandidateDriveRequest,
+    *,
+    registry: TerminalRegistry,
+    db_path: Path,
+    registry_path: Path,
+    pipeline_profile_root: Path,
+    launch: Callable[[Path, str, tuple[str, ...]], None],
+) -> OperatorJob:
+    """Validate every guard, persist one job, then use only the injected supervisor."""
+    try:
+        candidate = CandidateRepository(conn).get(candidate_id)
+    except KeyError as error:
+        raise AdmissionNotFoundError("candidate not found") from error
+    if CandidateState(candidate.state) in candidate_states_requiring_oos_confirmation() and not request.oos_spend_confirmed:  # noqa: E501
+        raise AdmissionInvalidRequestError(
+            "oos_spend_confirmed=true is required before this drive can spend OOS"
+        )
+    try:
+        terminal = registry.get(request.terminal_id)
+    except KeyError as error:
+        raise AdmissionInvalidRequestError("unknown terminal") from error
+    if terminal.mode is not Mode.RESEARCH:
+        raise AdmissionForbiddenError("drive requires a research terminal")
+    campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    root = pipeline_profile_root.resolve()
+    profile_path = (root / request.profile).resolve()
+    if root not in profile_path.parents or not profile_path.is_file():
+        raise AdmissionInvalidRequestError("profile is missing or outside repository")
+    record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    try:
+        loaded = load_profile(profile_path)
+    except Exception as error:
+        raise AdmissionInvalidRequestError(f"invalid profile: {error}") from error
+    if record is None or not profile_matches(loaded, record):
+        raise AdmissionInvalidRequestError("profile does not match immutable campaign pin")
+    profile_bound = ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None  # noqa: E501
+    if profile_bound and loaded.true_walk_forward is None:
+        raise AdmissionInvalidRequestError(
+            "profile-bound campaign requires true_walk_forward configuration"
+        )
+    try:
+        validate_m1_capacity(profile_bound=profile_bound, candidate_state=candidate.state, terminal_path=terminal.path, train_start_utc=campaign.train_start_utc, oos_start_utc=campaign.oos_start_utc)  # noqa: E501
+    except M1CapacityError as error:
+        raise AdmissionInvalidRequestError(str(error)) from error
+    if profile_bound:
+        try:
+            load_professional_evidence_authority(required=True)
+        except ProfessionalEvidenceAuthorityConfigurationError as error:
+            raise AdmissionUnavailableError(str(error)) from error
+    spec = json.loads(campaign.spec_json)
+    symbol, period = str(spec.get("symbol") or ""), str(spec.get("timeframe") or spec.get("period") or "")  # noqa: E501
+    if not symbol or not period:
+        raise AdmissionInvalidRequestError("campaign does not declare symbol/timeframe")
+    arguments = (sys.executable, "-m", "rtb.orchestrator", "--candidate-id", candidate.candidate_id, "--db", str(db_path.resolve()), "--registry", str(registry_path.resolve()), "--terminal-id", terminal.id, "--config", str(profile_path), "--symbol", symbol, "--period", period, "--tick-pin-terminal-dir", str(Path(terminal.path).resolve().parent), "--oos-spend-confirmed", "true" if request.oos_spend_confirmed else "false")  # noqa: E501
+    repository = OperatorJobRepository(conn)
+    intent = _intent_sha256(arguments)
+    if request.idempotency_key is not None:
+        admitted = repository.by_idempotency_key(request.idempotency_key)
+        if admitted is not None:
+            if admitted.intent_sha256 == intent:
+                return admitted
+            raise AdmissionConflictError(
+                "idempotency key is already bound to a different action or subject"
+            )
+    existing = repository.active_drive(terminal_id=terminal.id, campaign_public_id=campaign.campaign_id, candidate_public_id=candidate.candidate_id)  # noqa: E501
+    if existing is not None:
+        if existing.arguments == arguments:
+            return existing
+        raise AdmissionConflictError(
+            "an active drive already owns this terminal, campaign, or candidate; "
+            "wait for it to finish before starting a different drive"
+        )
+    try:
+        require_real_tick_admission(conn, campaign.id, terminal_id=terminal.id, symbol=symbol, period=period, windows=required_evaluation_windows_for_configs(campaign, walk_forward=loaded.walk_forward, true_walk_forward=loaded.true_walk_forward))  # noqa: E501
+    except (RealTickAdmissionError, TypeError, ValueError) as error:
+        raise AdmissionInvalidRequestError(str(error)) from error
+    deadline = _deadline(campaign)
+    _require_detached_terminal(terminal.path)
+    try:
+        job = repository.create(kind="drive", candidate_public_id=candidate.candidate_id, campaign_public_id=campaign.campaign_id, terminal_id=terminal.id, arguments=arguments, action="drive", intent_sha256=intent, idempotency_key=request.idempotency_key, deadline_at_utc=deadline)  # noqa: E501
+    except sqlite3.IntegrityError:
+        conn.rollback()
+        duplicate = repository.by_idempotency_key(request.idempotency_key) if request.idempotency_key else repository.active_drive(terminal_id=terminal.id, campaign_public_id=campaign.campaign_id, candidate_public_id=candidate.candidate_id)  # noqa: E501
+        if duplicate is not None and duplicate.intent_sha256 == intent:
+            return duplicate
+        raise AdmissionConflictError(
+            "an active drive already owns this terminal, campaign, or candidate; "
+            "wait for it to finish before starting a different drive"
+        ) from None
+    launch(db_path.resolve(), job.id, arguments)
+    return job
+
+
+__all__ = [
+    "AdmissionConflictError",
+    "AdmissionForbiddenError",
+    "AdmissionInternalError",
+    "AdmissionInvalidRequestError",
+    "AdmissionNotFoundError",
+    "AdmissionUnavailableError",
+    "CandidateDriveRequest",
+    "OperatorJobAdmissionError",
+    "admit_candidate_drive",
+]

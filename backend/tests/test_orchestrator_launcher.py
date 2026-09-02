@@ -239,6 +239,7 @@ def _argv(
         argv += ["--workspace-root", str(workspace_root)]
     if tick_pin_terminal_dir is not None:
         argv += ["--tick-pin-terminal-dir", str(tick_pin_terminal_dir)]
+    argv += ["--oos-spend-confirmed", "true"]
     if extra:
         argv += extra
     return argv
@@ -1530,6 +1531,8 @@ class TestSafetyNoNewCapability:
             Capability.AUTHOR_STRATEGY,
             Capability.VERIFY_STRATEGY,
             Capability.MINT_CANDIDATE,
+            Capability.RESEARCH_WORKFLOW_READ,
+            Capability.RESEARCH_WORKFLOW_WRITE,
         }
 
     def test_audit_readonly_capability_set_is_exactly_pinned(self) -> None:

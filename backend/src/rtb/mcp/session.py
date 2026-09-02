@@ -1,0 +1,220 @@
+"""Immutable, publish-once-at-a-time authority for a research MCP session."""
+
+from __future__ import annotations
+
+import sqlite3
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import TypeVar
+
+from rtb.campaign.usage import make_usage_fn
+from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
+from rtb.flow.authoring import AuthoringWorkspace
+from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
+from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.campaign_binding import BoundCampaign
+from rtb.mcp.requests import ResearchRequestContext
+from rtb.mcp.verification import VerificationContext
+from rtb.research_binding import binding_for_campaign
+from rtb.storage.campaigns import Campaign
+from rtb.tester.guard import ApprovedTarget
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchSessionInfrastructure:
+    """Process-lifetime dependencies that are deliberately never rebound."""
+
+    conn: sqlite3.Connection
+    approved: ApprovedTarget
+    binding_path: Path
+    workspace_root: Path
+    kernel_root: Path
+    report_base_url: str
+    reports_enabled: bool
+    now_fn: Callable[[], str]
+    compile_factory: Callable[..., CompileProjectFn] = make_real_compile_fn
+    smoke_factory: Callable[..., SmokeBacktestFn] = make_real_smoke_fn
+    diagnostic_factory: Callable[..., DiagnosticBacktestFn] = make_real_diagnostic_fn
+
+
+@dataclass(frozen=True, slots=True)
+class ResearchBindingValues:
+    """Validated values derived exclusively from one campaign binding."""
+
+    campaign_id: str
+    symbol: str
+    period: str
+    from_date: str
+    to_date: str
+    min_trades: int
+    staging_root: str
+
+    def as_file_values(self) -> dict[str, object]:
+        return {
+            "campaign_id": self.campaign_id,
+            "symbol": self.symbol,
+            "period": self.period,
+            "from_date": self.from_date,
+            "to_date": self.to_date,
+            "min_trades": self.min_trades,
+            "staging_root": self.staging_root,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class LiveResearchSession:
+    """All campaign-coupled authority that must change as one bundle."""
+
+    binding: BoundCampaign
+    values: ResearchBindingValues
+    authoring_context: AuthoringContext
+    request_context: ResearchRequestContext
+    verification_context: VerificationContext
+    compile_fn: CompileProjectFn
+    smoke_fn: SmokeBacktestFn
+    diagnostic_fn: DiagnosticBacktestFn
+    verification_deps: VerificationDeps
+    report_sink: object | None
+    run_identity: object | None
+
+
+T = TypeVar("T")
+
+
+class LiveResearchSessionRef[T]:
+    """The only mutable live-session location; publication is one assignment."""
+
+    def __init__(self, initial: T) -> None:
+        self._current = initial
+
+    def current(self) -> T:
+        return self._current
+
+    def publish(self, candidate: T) -> None:
+        self._current = candidate
+
+
+def persist_then_publish[T](
+    reference: LiveResearchSessionRef[T], path: Path, candidate: T
+) -> None:
+    """Persist a complete binding before the sole non-failing publication."""
+    values = candidate.values if isinstance(candidate, LiveResearchSession) else candidate
+    if not isinstance(values, ResearchBindingValues):
+        raise TypeError("candidate must carry ResearchBindingValues")
+    from rtb.research_binding import write_binding
+
+    write_binding(path, values.as_file_values())
+    reference.publish(candidate)
+
+
+def build_live_research_session(
+    infrastructure: ResearchSessionInfrastructure,
+    campaign: Campaign,
+    *,
+    min_trades: int,
+    staging_root: str,
+    startup_values: ResearchBindingValues | None = None,
+) -> LiveResearchSession:
+    """Construct a complete validated bundle before anything can publish it."""
+    if startup_values is None:
+        file_values = binding_for_campaign(
+            campaign_id=campaign.campaign_id,
+            spec_json=campaign.spec_json,
+            train_start_utc=campaign.train_start_utc,
+            train_end_utc=campaign.train_end_utc,
+            oos_start_utc=campaign.oos_start_utc,
+            staging_root=staging_root,
+            min_trades=min_trades,
+        )
+        values = ResearchBindingValues(
+            campaign_id=str(file_values["campaign_id"]),
+            symbol=str(file_values["symbol"]),
+            period=str(file_values["period"]),
+            from_date=str(file_values["from_date"]),
+            to_date=str(file_values["to_date"]),
+            min_trades=int(file_values["min_trades"]),
+            staging_root=str(file_values["staging_root"]),
+        )
+    else:
+        values = startup_values
+    # binding_for_campaign validates this too; retain an explicit complete-bundle
+    # guard so malformed future carrier construction cannot bypass the window law.
+    if date.fromisoformat(values.to_date) < date.fromisoformat(values.from_date):
+        raise ValueError("campaign binding leaves an empty evidence window")
+
+    report_sink: object | None = None
+    run_identity: object | None = None
+    if infrastructure.reports_enabled:
+        from rtb.reporting import ReportWriter, RunIdentity
+        from rtb.reporting.assets import load_page_assets
+
+        load_page_assets("backtest")
+        report_sink = ReportWriter(public_base_url=infrastructure.report_base_url)
+        run_identity = RunIdentity(
+            symbol=values.symbol,
+            period=values.period,
+            campaign_id=values.campaign_id,
+            window_from=values.from_date,
+            window_to=values.to_date,
+        )
+
+    compile_fn = infrastructure.compile_factory(infrastructure.approved, values.staging_root)
+    smoke_fn = infrastructure.smoke_factory(
+        infrastructure.approved,
+        symbol=values.symbol,
+        period=values.period,
+        from_date=date.fromisoformat(values.from_date),
+        to_date=date.fromisoformat(values.to_date),
+        min_trades=values.min_trades,
+        report_sink=report_sink,
+        report_identity=run_identity,
+    )
+    diagnostic_fn = infrastructure.diagnostic_factory(
+        infrastructure.approved,
+        symbol=values.symbol,
+        period=values.period,
+        from_date=date.fromisoformat(values.from_date),
+        to_date=date.fromisoformat(values.to_date),
+        report_sink=report_sink,
+        report_identity=run_identity,
+    )
+    binding = BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id)
+    deps = VerificationDeps(
+        compile_fn=compile_fn, smoke_fn=smoke_fn, diagnostic_backtest_fn=diagnostic_fn
+    )
+    return LiveResearchSession(
+        binding=binding,
+        values=values,
+        authoring_context=AuthoringContext(
+            workspace=AuthoringWorkspace(
+                conn=infrastructure.conn,
+                workspace_root=infrastructure.workspace_root,
+                kernel_root=infrastructure.kernel_root,
+            ),
+            now_fn=infrastructure.now_fn,
+            campaign=binding,
+        ),
+        request_context=ResearchRequestContext(
+            conn=infrastructure.conn, now_fn=infrastructure.now_fn, campaign=binding
+        ),
+        verification_context=VerificationContext(
+            workspace=VerificationWorkspace(
+                conn=infrastructure.conn,
+                workspace_root=infrastructure.workspace_root,
+                kernel_root=infrastructure.kernel_root,
+            ),
+            deps=deps,
+            now_fn=infrastructure.now_fn,
+            usage_fn=make_usage_fn(infrastructure.conn),
+            campaign=binding,
+        ),
+        compile_fn=compile_fn,
+        smoke_fn=smoke_fn,
+        diagnostic_fn=diagnostic_fn,
+        verification_deps=deps,
+        report_sink=report_sink,
+        run_identity=run_identity,
+    )

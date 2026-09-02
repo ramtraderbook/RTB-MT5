@@ -35,6 +35,7 @@ import re
 from pathlib import Path
 
 __all__ = [
+    "DEFAULT_REPORT_BASE_URL",
     "METRICS_SUFFIX",
     "METRIC_FIELDS",
     "SEARCH_COST_FIELDS",
@@ -65,6 +66,9 @@ __all__ = [
 described a public surface narrower than the one two packages depend on.
 Adding four more names to an already-wrong list would have deepened the
 gap."""
+
+DEFAULT_REPORT_BASE_URL = "http://127.0.0.1:8010"
+"""The single default HTTP authority for persisted report links."""
 
 REPORTS_DIRECTORY_NAME = "reports"
 

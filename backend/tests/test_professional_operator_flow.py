@@ -90,6 +90,8 @@ def _drive_arguments(tmp_path: Path) -> tuple[str, ...]:
         "H1",
         "--tick-pin-terminal-dir",
         str(tmp_path.resolve()),
+        "--oos-spend-confirmed",
+        "true",
     )
 
 

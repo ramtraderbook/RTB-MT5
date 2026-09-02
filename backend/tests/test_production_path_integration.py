@@ -75,6 +75,8 @@ test files, per this codebase's own established convention (see
 runs in the default suite, in about a second.
 """
 
+# ruff: noqa: E501
+
 from __future__ import annotations
 
 import base64
@@ -1794,7 +1796,12 @@ def _write_config_file(
 
 
 def _orchestrator_argv(
-    *, candidate_id: str, db_path: Path, config_path: Path, workspace_root: Path
+    *,
+    candidate_id: str,
+    db_path: Path,
+    config_path: Path,
+    workspace_root: Path,
+    oos_spend_confirmed: bool,
 ) -> list[str]:
     return [
         "--candidate-id", candidate_id,
@@ -1807,6 +1814,8 @@ def _orchestrator_argv(
         "--workspace-root", str(workspace_root),
         "--tick-pin-terminal-dir",
         str(Path(__file__).parent / "fixtures" / "tick_terminal"),
+        "--oos-spend-confirmed",
+        "true" if oos_spend_confirmed else "false",
     ]
 
 
@@ -1986,6 +1995,7 @@ class TestTheWholeProductionPath:
                 db_path=rtb_db_path,
                 config_path=config_path,
                 workspace_root=workspace_root,
+                oos_spend_confirmed=True,
             )
         )
 
@@ -2075,6 +2085,7 @@ class TestTheWholeProductionPath:
                 db_path=rtb_db_path,
                 config_path=config_path,
                 workspace_root=workspace_root,
+                oos_spend_confirmed=True,
             )
         )
 
@@ -2635,6 +2646,134 @@ def test_profile_bound_mcp_candidate_proves_owned_research_infrastructure(
 
 
 # ---------------------------------------------------------------------------
+# One-session final acceptance: profile creation, same-server bind, durable pause, decision.
+@pytest.mark.parametrize("decision", ("continue", "reject"))
+def test_one_session_screening_acceptance_dispatches_the_real_server(
+    fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, decision: str,
+) -> None:
+    """No flow helper is called: the open server owns every MCP action."""
+    from rtb.fidelity import ExecutionFidelityPolicy
+    from rtb.storage.screening import ScreeningRepository
+
+    config_path = _write_config_file(tmp_path, professional=True)
+    seed = _capture_professional_campaign(
+        rtb_db_path, campaign_id=f"20180101-seed-{decision}", config_path=config_path,
+        monkeypatch=monkeypatch, scope_year=2018,
+    )
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    server, connection = _bootstrap_research_server(
+        monkeypatch, db_path=rtb_db_path, workspace_root=tmp_path / "generation",
+        fake_mt5=fake_mt5, campaign_id=seed.campaign_id,
+    )
+    import rtb.campaign_creation as campaign_creation
+    import rtb.mcp.research_workflow as workflow
+    import rtb.operator_jobs.admission as admission
+    class _CampaignClock(datetime):
+        @classmethod
+        def now(cls, _tz=None):
+            return cls.fromisoformat(_CAMPAIGN_CREATED_AT.replace("Z", "+00:00"))
+    monkeypatch.setattr(campaign_creation, "datetime", _CampaignClock)
+    config = json.loads(config_path.read_text())
+    config["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    config["optimization"]["promotion_shortlist_k"] = 2
+    config_path.write_text(json.dumps(config), encoding="utf-8")
+    profile = tmp_path / "profile.json"
+    profile.write_text(config_path.read_text(), encoding="utf-8")
+    # These are the isolated durable-admission seams; no subprocess is launched.
+    context = next(cell.cell_contents for cell in server._tool_definitions["drive_candidate"].handler.__closure__  # type: ignore[attr-defined]
+                   if type(cell.cell_contents).__name__ == "ResearchWorkflowContext")
+    object.__setattr__(context, "pipeline_profile_root", tmp_path)
+    object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
+    monkeypatch.setattr(workflow, "launch_job", lambda *_args: None)
+    monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
+    _patch_orchestrator_boundaries(
+        monkeypatch, tester=_full_chain_tester(professional=True), compiler=FakeCompiler([Path("fake.ex5")]),
+        professional_tmp_path=tmp_path,
+    )
+    results: dict[str, dict[str, object]] = {}
+    try:
+        raw = json.loads(config_path.read_text())
+        body = {
+            "symbol": _SYMBOL, "timeframe": _PERIOD, "limits": _LIMITS,
+            "train_start_utc": "2018-01-01T00:00:00Z", "train_end_utc": "2019-01-01T00:00:00Z",
+            "validation_start_utc": "2019-01-01T00:00:00Z", "validation_end_utc": "2019-06-01T00:00:00Z",
+            "oos_start_utc": "2019-06-01T00:00:00Z", "oos_end_utc": "2020-01-01T00:00:00Z",
+            "robustness_config": {key: raw[key] for key in (
+                "walk_forward", "sensitivity", "monte_carlo", "optimization", "true_walk_forward")},
+        }
+        results["list_selectable_execution_profiles"] = _payload(server.dispatch(
+            "list_selectable_execution_profiles", body))
+        profile_id = results["list_selectable_execution_profiles"][0]["id"]  # type: ignore[index]
+        campaign_id = f"20200101-one-session-{decision}"
+        results["create_campaign"] = _payload(server.dispatch("create_campaign", {
+            **body, "campaign_id": campaign_id, "spec": {"symbol": _SYMBOL, "timeframe": _PERIOD},
+            "execution_profile_id": profile_id, "screening_opt_in": True,
+            "real_tick_admission_policy": "real-ticks-only",
+            "execution_fidelity": json.loads(ExecutionFidelityPolicy().canonical_json()),
+        }))
+        results["bind_campaign"] = _payload(server.dispatch("bind_campaign", {"campaign_id": campaign_id}))
+        with db.connect(rtb_db_path) as conn:
+            campaign = CampaignRepository(conn).get(campaign_id)
+        results.update(_walk_authoring_to_mint(
+            server, design=_design(strategy_id=f"one-session-{decision}"),
+            design_id=f"20200101-design-{decision}", campaign=campaign,
+            candidate_id=f"20200101-candidate-{decision}",
+            source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
+        ))
+        candidate_id = str(results["freeze_and_mint"]["candidate_id"])
+        results["drive_candidate"] = _payload(server.dispatch("drive_candidate", {
+            "candidate_id": candidate_id, "terminal_id": "research_01", "profile": profile.name,
+            "oos_spend_confirmed": True,
+        }))
+        document, _ = orchestrator_main._drive(_orchestrator_argv(
+            candidate_id=candidate_id, db_path=rtb_db_path, config_path=config_path,
+            workspace_root=tmp_path / "generation", oos_spend_confirmed=True,
+        ))
+        assert document["kind"] == "OPERATOR_DECISION_REQUIRED"
+        results["get_operator_job_progress"] = _payload(server.dispatch(
+            "get_operator_job_progress", {"job_id": results["drive_candidate"]["job_id"]}))
+        with db.connect(rtb_db_path) as conn:
+            candidate = CandidateRepository(conn).get(candidate_id)
+            evidence = (
+                "SELECT COUNT(*) FROM candidate_backtests WHERE candidate_id=? AND stage='in-sample'",
+                "SELECT COUNT(*) FROM optimization_results WHERE candidate_id=?",
+                "SELECT COUNT(*) FROM sensitivity_results WHERE candidate_id=?",
+                "SELECT COUNT(*) FROM walk_forward_results WHERE candidate_id=?",
+                "SELECT COUNT(*) FROM monte_carlo_results WHERE candidate_id=?",
+            )
+            assert all(conn.execute(query, (candidate.id,)).fetchone()[0] > 0 for query in evidence)
+            forbidden = (
+                "decisive_revalidation_attempts", "final_oos_owners", "final_oos_bindings", "oos_dispatch_owners",
+                "oos_results", "funnel_calibration_results",
+            )
+            before = tuple(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE candidate_id=?", (candidate.id,)).fetchone()[0] for table in forbidden)
+            jobs = conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0]
+            assert before == (0,) * len(before)
+        results["get_screening_review"] = _payload(server.dispatch("get_screening_review", {"candidate_id": candidate_id}))
+        results["record_screening_decision"] = _payload(server.dispatch("record_screening_decision", {
+            "candidate_id": candidate_id, "decision": decision, "actor": "human-operator"}))
+        with db.connect(rtb_db_path) as conn:
+            assert ScreeningRepository(conn).get(candidate.id).decision == decision  # type: ignore[union-attr]
+            assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == jobs
+            assert tuple(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE candidate_id=?", (candidate.id,)).fetchone()[0] for table in forbidden) == before
+        if decision == "reject":
+            later, _ = orchestrator_main._drive(_orchestrator_argv(
+                candidate_id=candidate_id, db_path=rtb_db_path, config_path=config_path,
+                workspace_root=tmp_path / "generation", oos_spend_confirmed=True,
+            ))
+            assert later["kind"] == "REJECTED_BY_GATE"
+        else:
+            assert document["final_state"] == CandidateState.OPTIMIZED.value
+        for name in ("compile", "backtest", "optimize"):
+            results[name] = _payload(server.dispatch(name, {}))
+            assert results[name]["status"] == "not_implemented"
+        for name in ("read_account", "read_history", "read_market"):
+            results[name] = _payload(server.dispatch(name, {}))
+        assert set(results) == server.tool_names
+    finally:
+        connection.disconnect()
+
+
 # Stage 3 -- the composition invariants that catch the CLASS
 # ---------------------------------------------------------------------------
 
@@ -2667,31 +2806,38 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
                 campaign=campaign,
                 candidate_id="20260804-cand-tool-surface",
             )
-            # The 3 read tools. These are what ATTACH the IPC session in
-            # research mode (`_handle_read_*` -> `ensure_connected()`),
-            # which is the residual `rtb/mcp/__main__.py`'s Decision 8
-            # discloses rather than eliminates -- so they are dispatched
-            # here, in the reachability test, and deliberately NOT in the
-            # mint walk above.
-            for read_tool in ("read_account", "read_history", "read_market"):
-                results[read_tool] = _payload(server.dispatch(read_tool, {}))
-            # The 3 declaration-only tools. `rtb.mcp.server.
-            # _declaration_only_handler`'s own docstring records this as a
-            # STANDING architectural decision, not unfinished wiring:
-            # research compile/backtest/optimize execution belongs to
-            # `rtb.orchestrator.driver`, and spec `terminal-permissions`
-            # (requirement "`research` Mode Declares Compile/Backtest/
-            # Optimize, No Execution") REQUIRES them registered. They are
-            # asserted to return their documented payload rather than
-            # excluded from the reachability sweep in silence.
-            for declared in ("compile", "backtest", "optimize"):
-                results[declared] = _payload(server.dispatch(declared, {}))
-                assert results[declared]["status"] == "not_implemented"
+            # Derive the full sweep from the composed server, never from a
+            # copied registration list.  The known read and declaration-only
+            # contracts still receive their stronger payload assertions.
+            declaration_only = frozenset({"compile", "backtest", "optimize"})
+            for tool_name in server.tool_names:
+                if tool_name in results:
+                    continue
+                results[tool_name] = _payload(server.dispatch(tool_name, {}))
+                if tool_name in declaration_only:
+                    assert results[tool_name]["status"] == "not_implemented"
         finally:
             connection.disconnect()
 
         for name, payload in results.items():
-            _assert_no_error(name, payload)
+            if name in {
+                "list_selectable_execution_profiles",
+                "create_campaign",
+                "bind_campaign",
+                "drive_candidate",
+                "get_operator_job_progress",
+                "get_screening_review",
+                "record_screening_decision",
+            }:
+                # Empty arguments must reach each production handler.  Some
+                # read projections are valid when empty; mutations refuse via
+                # their own required-input contract.  The complete successful
+                # workflow dispatch is proved separately above.
+                assert payload["ok"] in {True, False}
+                if payload["ok"] is False:
+                    assert payload["status"] == "error"
+            else:
+                _assert_no_error(name, payload)
         assert set(results) == server.tool_names
 
 

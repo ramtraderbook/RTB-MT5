@@ -1204,3 +1204,45 @@ def test_screening_decision_persists_only_server_owned_idempotent_checkpoint_act
     with db.connect(database) as conn:
         assert conn.execute("SELECT COUNT(*) FROM screening_decisions").fetchone()[0] == 0
         assert CandidateRepository(conn).get("cand-one").state == "IDEA"
+
+
+def test_drive_attached_or_inventory_failure_refuses_before_persist_or_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The durable admission inventory is read-only and precedes job creation."""
+    from rtb.operator_jobs import admission
+    from rtb.process_inventory import ProcessInfo, ProcessInventoryError
+
+    for index, inventory in enumerate((
+        lambda terminal: (ProcessInfo(71, str(terminal), "terminal64.exe", "now"),),
+        lambda _terminal: (_ for _ in ()).throw(ProcessInventoryError("unavailable")),
+    )):
+        root = tmp_path / str(index)
+        root.mkdir()
+        client, database, settings = _setup(root)
+        terminal_path = yaml.safe_load(
+            Path(settings.registry_path).read_text()
+        )["terminals"][0]["path"]
+        calls: list[object] = []
+
+        def read_inventory(
+            calls: list[object] = calls, inventory: object = inventory,
+            terminal_path: str = terminal_path,
+        ) -> object:
+            calls.append("read")
+            return inventory(terminal_path)  # type: ignore[operator]
+
+        monkeypatch.setattr(admission, "list_terminal_processes", read_inventory)
+        launch = Mock()
+        monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+        response = client.post("/candidates/cand-one/drive", json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        })
+
+        assert response.status_code in {409, 503}
+        assert calls == ["read"]
+        launch.assert_not_called()
+        with db.connect(database) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0

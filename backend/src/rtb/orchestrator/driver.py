@@ -139,7 +139,11 @@ from rtb.campaign.staged_optimization_gate import (
     reconstruct_funnel_selection,
     reconstruct_staged_optimization,
 )
-from rtb.campaign.states import CampaignState, CandidateState
+from rtb.campaign.states import (
+    CampaignState,
+    CandidateState,
+    candidate_states_requiring_oos_confirmation,
+)
 from rtb.campaign.walk_forward_gate import (
     _validate_fold_confinement,
     _validate_walk_forward_aggregates,
@@ -2768,6 +2772,7 @@ def _step_optimized(
     usage: CampaignUsage,
     now_fn: Callable[[], str],
     deps: TesterDeps,
+    oos_spend_confirmed: bool,
 ) -> int:
     """Drive `OPTIMIZED -> OUT_OF_SAMPLE_PASSED | CANDIDATE_REJECTED`.
 
@@ -2820,6 +2825,10 @@ def _step_optimized(
     the locked OOS run again. A different backtest can never replace the
     association, so an in-sample run cannot be mistaken for OOS evidence.
     """
+    if not oos_spend_confirmed:
+        raise InputBindingError(
+            "oos_spend_confirmed=True is required before Model4 revalidation or OOS"
+        )
     _refuse_if_campaign_closed(
         conn, campaign=campaign, dispatch="the campaign's locked out-of-sample backtest"
     )
@@ -3858,6 +3867,7 @@ def run_candidate_pipeline(
     usage: CampaignUsage,
     now_fn: Callable[[], str],
     tick_pin_terminal_dir: Path,
+    oos_spend_confirmed: bool,
     retry_policy: RetryPolicy = _DEFAULT_RETRY_POLICY,
     deps: TesterDeps = _DEFAULT_TESTER_DEPS,
     tracking: TrackingConfig | None = None,
@@ -3925,6 +3935,14 @@ def run_candidate_pipeline(
             f"{sorted(state.value for state in _ENTRY_STATES)} may be driven "
             "by this driver -- candidate generation/compilation truthing is "
             "out of scope for rtb.orchestrator"
+        )
+
+    if (
+        entry_state in candidate_states_requiring_oos_confirmation()
+        and not oos_spend_confirmed
+    ):
+        raise InputBindingError(
+            "oos_spend_confirmed=True is required before this drive can spend OOS"
         )
 
     if campaign.screening_opt_in:
@@ -4261,6 +4279,7 @@ def run_candidate_pipeline(
                             usage=fresh_usage,
                             now_fn=now_fn,
                             deps=deps,
+                            oos_spend_confirmed=oos_spend_confirmed,
                         ),
                         retry_policy,
                     )

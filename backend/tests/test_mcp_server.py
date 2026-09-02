@@ -29,6 +29,7 @@ from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
+from rtb.mcp.research_workflow import build_research_workflow_tool_definitions
 from rtb.mcp.server import (
     _CAPABILITY_TOOL_DEFINITIONS,
     InvalidArgumentsError,
@@ -309,7 +310,13 @@ class TestNoGenericDispatchEntryPoint:
             "run_smoke",
             "run_semantic",
             "freeze_and_mint",
+            "list_selectable_execution_profiles",
+            "create_campaign",
+            "bind_campaign",
         }
+        known_tool_names.update(
+            item.tool.name for item in build_research_workflow_tool_definitions(None)
+        )
         for mode, terminal_id in (
             (Mode.RESEARCH, "research_01"),
             (Mode.AUDIT_READONLY, "darwinex_demo"),
@@ -397,7 +404,7 @@ class TestResearchServerRegistersDeclarationOnlyToolsButNoTrade:
             verification_context=verification_context,
         )
 
-        assert server.tool_names == {
+        expected = {
             "read_account",
             "read_history",
             "read_market",
@@ -418,7 +425,14 @@ class TestResearchServerRegistersDeclarationOnlyToolsButNoTrade:
             "run_smoke",
             "run_semantic",
             "freeze_and_mint",
+            "list_selectable_execution_profiles",
+            "create_campaign",
+            "bind_campaign",
         }
+        expected.update(
+            item.tool.name for item in build_research_workflow_tool_definitions(None)
+        )
+        assert server.tool_names == expected
 
     def test_declaration_only_tools_return_not_implemented_and_do_not_execute(
         self, fake_mt5, authoring_context, verification_context
