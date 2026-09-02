@@ -19,6 +19,7 @@ from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
+from rtb.operator_jobs.progress import claim_attribution_from_environment
 from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult
@@ -1137,7 +1138,11 @@ def _execute_attempt(
     if attempt.execution_claim_token is not None:
         raise ValueError("claimed-uncommitted professional execution requires recovery")
     claim = secrets.token_hex(32)
-    attempts.claim_execution_durable(attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn())
+    job_id, owner_name = claim_attribution_from_environment()
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token=claim, claimed_at_utc=now_fn(),
+        operator_job_id=job_id, owner_name=owner_name,
+    )
     execution = boundary(
         approved=approved,
         artifacts=artifacts,
@@ -1398,10 +1403,13 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
                 reservation = replacement_identity
         if execution is None:
             claim = secrets.token_hex(32)
+            job_id, owner_name = claim_attribution_from_environment()
             attempt = attempts.claim_execution_durable(
                 attempt.attempt_id,
                 claim_token=claim,
                 claimed_at_utc=now_fn(),
+                operator_job_id=job_id,
+                owner_name=owner_name,
             )
 
             def seal_execution(value: ProfessionalBoundaryExecution) -> None:

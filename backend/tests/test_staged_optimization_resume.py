@@ -607,10 +607,10 @@ def test_staged_abandonment_refuses_unclaimed_or_professionally_started_attempt(
     attempts = ProfessionalAttemptRepository(professional_conn)
     attempt = attempts.reserve_durable(
         candidate_id=1, stage="optimization", ordinal=1,
-        identity=reservation, dispatched_at_utc="now",
+        identity=reservation, dispatched_at_utc="2026-08-14T00:00:00Z",
     )
     attempts.claim_execution_durable(
-        attempt.attempt_id, claim_token="e" * 64, claimed_at_utc="now",
+        attempt.attempt_id, claim_token="e" * 64, claimed_at_utc="2026-08-14T00:00:01Z",
     )
     replacement = professional_repo.abandon_and_replace(
         decisive.dispatch_id, _abandonment_proof(decisive.dispatch_id), "later",

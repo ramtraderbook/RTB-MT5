@@ -665,3 +665,29 @@ def test_recovery_rolls_back_if_hardlink_appears_before_ddl(
         assert {"owner_kind", "owner_name"}.isdisjoint(columns)
     finally:
         conn.close()
+
+
+def test_hidden_owner_mode_requires_existing_file_and_calls_owner_once(
+    tmp_path: Path, monkeypatch
+) -> None:
+    path = tmp_path / "existing.db"
+    path.write_bytes(b"db")
+    calls: list[tuple[Path, str]] = []
+    monkeypatch.setattr(
+        api_main,
+        "run_owned_job",
+        lambda db_path, job_id, handoff_token: calls.append((db_path, job_id, handoff_token)),
+    )
+
+    api_main.main([
+        "--db", str(path), "--own-operator-job", "job-1", "--owner-handoff-token", "a" * 64,
+    ])
+
+    assert calls == [(path.resolve(), "job-1", "a" * 64)]
+    with pytest.raises(SystemExit):
+        api_main.main(["--db", str(path), "--own-operator-job", "job-1"])
+    with pytest.raises(SystemExit, match="existing regular file"):
+        api_main.main([
+            "--db", str(tmp_path / "missing.db"), "--own-operator-job", "job-1",
+            "--owner-handoff-token", "a" * 64,
+        ])

@@ -4259,6 +4259,90 @@ BEGIN SELECT RAISE(ABORT,'campaign screening opt-in is immutable'); END;
 
 """
 
+_MIGRATION_061_PROFESSIONAL_CLAIM_RELEASE = """
+CREATE TABLE professional_execution_claim_epochs (
+    epoch_id TEXT PRIMARY KEY CHECK(length(epoch_id)=64 AND epoch_id NOT GLOB '*[^0-9a-f]*'),
+    attempt_id TEXT NOT NULL REFERENCES professional_stage_attempts(attempt_id),
+    claim_sha256 TEXT NOT NULL CHECK(length(claim_sha256)=64 AND claim_sha256 NOT GLOB '*[^0-9a-f]*'),
+    claimed_at_utc TEXT NOT NULL CHECK(claimed_at_utc GLOB '????-??-??T??:??:??*Z'),
+    attribution_kind TEXT NOT NULL CHECK(attribution_kind IN ('operator_job','direct_cli')),
+    UNIQUE(attempt_id, claim_sha256)
+) STRICT;
+CREATE TRIGGER professional_execution_claim_epochs_no_reinsert BEFORE INSERT ON professional_execution_claim_epochs
+WHEN EXISTS(SELECT 1 FROM professional_execution_claim_epochs WHERE epoch_id=NEW.epoch_id OR (attempt_id=NEW.attempt_id AND claim_sha256=NEW.claim_sha256)) OR (NEW.rowid>0 AND EXISTS(SELECT 1 FROM professional_execution_claim_epochs WHERE rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'professional claim epochs are write-once'); END;
+CREATE TRIGGER professional_execution_claim_epochs_no_update BEFORE UPDATE ON professional_execution_claim_epochs BEGIN SELECT RAISE(ABORT,'professional claim epochs are immutable'); END;
+CREATE TRIGGER professional_execution_claim_epochs_no_delete BEFORE DELETE ON professional_execution_claim_epochs BEGIN SELECT RAISE(ABORT,'professional claim epochs are immutable'); END;
+CREATE TRIGGER professional_execution_claim_epochs_require_exact_claim BEFORE INSERT ON professional_execution_claim_epochs
+WHEN NOT EXISTS(SELECT 1 FROM professional_stage_attempts a WHERE a.attempt_id=NEW.attempt_id AND a.execution_claim_token IS NOT NULL AND rtb_sha256(a.execution_claim_token)=NEW.claim_sha256 AND a.execution_claimed_at_utc=NEW.claimed_at_utc)
+BEGIN SELECT RAISE(ABORT,'professional claim epoch requires the exact claim'); END;
+CREATE TABLE professional_execution_claim_bindings (
+    binding_id TEXT PRIMARY KEY CHECK(length(binding_id)=64 AND binding_id NOT GLOB '*[^0-9a-f]*'),
+    attempt_id TEXT NOT NULL REFERENCES professional_stage_attempts(attempt_id),
+    operator_job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    owner_name TEXT NOT NULL CHECK(length(trim(owner_name))>0),
+    claim_sha256 TEXT NOT NULL CHECK(length(claim_sha256)=64 AND claim_sha256 NOT GLOB '*[^0-9a-f]*'),
+    claimed_at_utc TEXT NOT NULL CHECK(claimed_at_utc GLOB '????-??-??T??:??:??*Z'),
+    UNIQUE(attempt_id, claim_sha256)
+) STRICT;
+CREATE TRIGGER professional_execution_claim_bindings_no_reinsert BEFORE INSERT ON professional_execution_claim_bindings
+WHEN EXISTS(SELECT 1 FROM professional_execution_claim_bindings WHERE binding_id=NEW.binding_id OR (attempt_id=NEW.attempt_id AND claim_sha256=NEW.claim_sha256)) OR (NEW.rowid>0 AND EXISTS(SELECT 1 FROM professional_execution_claim_bindings WHERE rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'professional claim bindings are write-once'); END;
+CREATE TRIGGER professional_execution_claim_bindings_no_update BEFORE UPDATE ON professional_execution_claim_bindings BEGIN SELECT RAISE(ABORT,'professional claim bindings are immutable'); END;
+CREATE TRIGGER professional_execution_claim_bindings_no_delete BEFORE DELETE ON professional_execution_claim_bindings BEGIN SELECT RAISE(ABORT,'professional claim bindings are immutable'); END;
+CREATE TRIGGER professional_execution_claim_bindings_require_running_job BEFORE INSERT ON professional_execution_claim_bindings
+WHEN NOT EXISTS(SELECT 1 FROM operator_jobs j JOIN professional_stage_attempts a ON a.attempt_id=NEW.attempt_id JOIN candidates c ON c.id=a.candidate_id WHERE j.id=NEW.operator_job_id AND j.state='running' AND j.kind='drive' AND j.owner_kind='windows-job' AND j.owner_name=NEW.owner_name AND j.candidate_public_id=c.candidate_id AND a.execution_claim_token IS NOT NULL AND rtb_sha256(a.execution_claim_token)=NEW.claim_sha256 AND a.execution_claimed_at_utc=NEW.claimed_at_utc)
+OR NOT EXISTS(SELECT 1 FROM professional_execution_claim_epochs e WHERE e.attempt_id=NEW.attempt_id AND e.claim_sha256=NEW.claim_sha256 AND e.claimed_at_utc=NEW.claimed_at_utc AND e.attribution_kind='operator_job')
+BEGIN SELECT RAISE(ABORT,'professional claim binding requires the running attributed owner job'); END;
+CREATE TABLE professional_claim_releases (
+    release_id TEXT PRIMARY KEY CHECK(length(release_id)=64 AND release_id NOT GLOB '*[^0-9a-f]*'),
+    attempt_id TEXT NOT NULL REFERENCES professional_stage_attempts(attempt_id), operator_job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    authority_id TEXT NOT NULL REFERENCES operator_job_tree_end_authorities(authority_id),
+    actor TEXT NOT NULL CHECK(length(trim(actor))>0), idempotency_key TEXT NOT NULL UNIQUE CHECK(length(trim(idempotency_key))>0),
+    claim_token TEXT NOT NULL CHECK(length(claim_token)=64 AND claim_token NOT GLOB '*[^0-9a-f]*'),
+    claim_sha256 TEXT NOT NULL CHECK(length(claim_sha256)=64 AND claim_sha256 NOT GLOB '*[^0-9a-f]*' AND claim_sha256=rtb_sha256(claim_token)),
+    proof_kind TEXT NOT NULL CHECK(proof_kind IN ('bound_windows_job_owner_absent_kill_on_close','legacy_windows_job_owner_absent_kill_on_close')),
+    proof_json TEXT NOT NULL CHECK(json_valid(proof_json)), proof_sha256 TEXT NOT NULL CHECK(length(proof_sha256)=64 AND proof_sha256 NOT GLOB '*[^0-9a-f]*' AND proof_sha256=rtb_sha256(proof_json)),
+    owner_name TEXT NOT NULL, claimed_at_utc TEXT NOT NULL CHECK(claimed_at_utc GLOB '????-??-??T??:??:??*Z'), released_at_utc TEXT NOT NULL CHECK(released_at_utc GLOB '????-??-??T??:??:??*Z'), UNIQUE(attempt_id, claim_token)
+) STRICT;
+CREATE TRIGGER professional_claim_releases_no_reinsert BEFORE INSERT ON professional_claim_releases
+WHEN EXISTS(SELECT 1 FROM professional_claim_releases WHERE release_id=NEW.release_id OR idempotency_key=NEW.idempotency_key OR (attempt_id=NEW.attempt_id AND claim_token=NEW.claim_token)) OR (NEW.rowid>0 AND EXISTS(SELECT 1 FROM professional_claim_releases WHERE rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'professional claim releases are write-once'); END;
+CREATE TRIGGER professional_claim_releases_no_update BEFORE UPDATE ON professional_claim_releases BEGIN SELECT RAISE(ABORT,'professional claim releases are immutable'); END;
+CREATE TRIGGER professional_claim_releases_no_delete BEFORE DELETE ON professional_claim_releases BEGIN SELECT RAISE(ABORT,'professional claim releases are immutable'); END;
+    CREATE TABLE operator_job_owner_handoffs (
+        operator_job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+        token_sha256 TEXT NOT NULL CHECK(length(token_sha256)=64 AND token_sha256 NOT GLOB '*[^0-9a-f]*'),
+        acknowledged_at_utc TEXT NOT NULL CHECK(acknowledged_at_utc GLOB '????-??-??T??:??:??*Z')
+    ) STRICT;
+    CREATE TRIGGER operator_job_owner_handoffs_no_reinsert BEFORE INSERT ON operator_job_owner_handoffs
+    WHEN EXISTS(SELECT 1 FROM operator_job_owner_handoffs WHERE operator_job_id=NEW.operator_job_id OR token_sha256=NEW.token_sha256) OR (NEW.rowid>0 AND EXISTS(SELECT 1 FROM operator_job_owner_handoffs WHERE rowid=NEW.rowid))
+    BEGIN SELECT RAISE(ABORT,'operator job owner handoffs are write-once'); END;
+    CREATE TRIGGER operator_job_owner_handoffs_no_update BEFORE UPDATE ON operator_job_owner_handoffs BEGIN SELECT RAISE(ABORT,'operator job owner handoffs are immutable'); END;
+    CREATE TRIGGER operator_job_owner_handoffs_no_delete BEFORE DELETE ON operator_job_owner_handoffs BEGIN SELECT RAISE(ABORT,'operator job owner handoffs are immutable'); END;
+    CREATE TABLE operator_job_tree_end_authorities (
+        authority_id TEXT PRIMARY KEY CHECK(length(authority_id)=64 AND authority_id NOT GLOB '*[^0-9a-f]*'),
+        operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+        owner_name TEXT NOT NULL CHECK(length(trim(owner_name))>0),
+        proof_kind TEXT NOT NULL CHECK(proof_kind IN ('windows_job_owner_absent_kill_on_close')),
+        source TEXT NOT NULL CHECK(source IN ('reconcile','restart_reconcile','legacy_release')),
+        proof_json TEXT NOT NULL CHECK(json_valid(proof_json)),
+        proof_sha256 TEXT NOT NULL UNIQUE CHECK(length(proof_sha256)=64 AND proof_sha256 NOT GLOB '*[^0-9a-f]*' AND proof_sha256=rtb_sha256(proof_json)),
+        observed_at_utc TEXT NOT NULL CHECK(observed_at_utc GLOB '????-??-??T??:??:??*Z')
+    ) STRICT;
+    CREATE TRIGGER operator_job_tree_end_authorities_no_reinsert BEFORE INSERT ON operator_job_tree_end_authorities
+    WHEN EXISTS(SELECT 1 FROM operator_job_tree_end_authorities WHERE authority_id=NEW.authority_id OR operator_job_id=NEW.operator_job_id OR proof_sha256=NEW.proof_sha256) OR (NEW.rowid>0 AND EXISTS(SELECT 1 FROM operator_job_tree_end_authorities WHERE rowid=NEW.rowid))
+    BEGIN SELECT RAISE(ABORT,'operator job tree-end authorities are write-once'); END;
+    CREATE TRIGGER operator_job_tree_end_authorities_no_update BEFORE UPDATE ON operator_job_tree_end_authorities BEGIN SELECT RAISE(ABORT,'operator job tree-end authorities are immutable'); END;
+    CREATE TRIGGER operator_job_tree_end_authorities_no_delete BEFORE DELETE ON operator_job_tree_end_authorities BEGIN SELECT RAISE(ABORT,'operator job tree-end authorities are immutable'); END;
+DROP TRIGGER professional_stage_attempts_commit_once;
+CREATE TRIGGER professional_stage_attempts_commit_once BEFORE UPDATE ON professional_stage_attempts WHEN NOT (
+(OLD.state='DISPATCHED' AND NEW.state='DISPATCHED' AND OLD.attempt_id=NEW.attempt_id AND OLD.candidate_id=NEW.candidate_id AND OLD.stage=NEW.stage AND OLD.ordinal=NEW.ordinal AND OLD.identity_json=NEW.identity_json AND OLD.dispatched_at_utc=NEW.dispatched_at_utc AND OLD.outcome_json IS NULL AND NEW.outcome_json IS NULL AND OLD.receipt_json IS NULL AND NEW.receipt_json IS NULL AND OLD.receipt_sha256 IS NULL AND NEW.receipt_sha256 IS NULL AND OLD.verdict IS NULL AND NEW.verdict IS NULL AND OLD.committed_at_utc IS NULL AND NEW.committed_at_utc IS NULL AND OLD.execution_claim_token IS NULL AND NEW.execution_claim_token IS NOT NULL AND length(NEW.execution_claim_token)=64 AND NEW.execution_claim_token NOT GLOB '*[^0-9a-f]*' AND OLD.execution_claimed_at_utc IS NULL AND NEW.execution_claimed_at_utc IS NOT NULL)
+OR (OLD.state='DISPATCHED' AND NEW.state='DISPATCHED' AND OLD.attempt_id=NEW.attempt_id AND OLD.candidate_id=NEW.candidate_id AND OLD.stage=NEW.stage AND OLD.ordinal=NEW.ordinal AND OLD.identity_json=NEW.identity_json AND OLD.dispatched_at_utc=NEW.dispatched_at_utc AND OLD.outcome_json IS NULL AND NEW.outcome_json IS NULL AND OLD.receipt_json IS NULL AND NEW.receipt_json IS NULL AND OLD.receipt_sha256 IS NULL AND NEW.receipt_sha256 IS NULL AND OLD.verdict IS NULL AND NEW.verdict IS NULL AND OLD.committed_at_utc IS NULL AND NEW.committed_at_utc IS NULL AND OLD.execution_claim_token IS NOT NULL AND NEW.execution_claim_token IS NULL AND OLD.execution_claimed_at_utc IS NOT NULL AND NEW.execution_claimed_at_utc IS NULL AND EXISTS(SELECT 1 FROM professional_claim_releases r WHERE r.attempt_id=OLD.attempt_id AND r.claim_token=OLD.execution_claim_token))
+OR (OLD.state='DISPATCHED' AND NEW.state='COMMITTED' AND OLD.attempt_id=NEW.attempt_id AND OLD.candidate_id=NEW.candidate_id AND OLD.stage=NEW.stage AND OLD.ordinal=NEW.ordinal AND OLD.identity_json=NEW.identity_json AND OLD.dispatched_at_utc=NEW.dispatched_at_utc AND OLD.execution_claim_token IS NOT NULL AND NEW.execution_claim_token=OLD.execution_claim_token AND OLD.execution_claimed_at_utc IS NOT NULL AND NEW.execution_claimed_at_utc=OLD.execution_claimed_at_utc AND NEW.outcome_json IS NOT NULL AND NEW.verdict IS NOT NULL AND NEW.committed_at_utc IS NOT NULL AND (NEW.verdict!='PASS' OR (NEW.receipt_json IS NOT NULL AND NEW.receipt_sha256 IS NOT NULL)))
+) BEGIN SELECT RAISE(ABORT,'professional attempt transition is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4320,6 +4404,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (58, _MIGRATION_058_EXECUTION_FIDELITY_FUNNEL),
     (59, _MIGRATION_059_DIVERGENCE_DECISIONS),
     (60, _MIGRATION_060_SCREENING_CHECKPOINT),
+        (61, _MIGRATION_061_PROFESSIONAL_CLAIM_RELEASE),
 )
 
 

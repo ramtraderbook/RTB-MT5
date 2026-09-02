@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from rtb.storage import db
-from rtb.storage.schema import apply_migrations, current_version, latest_version
+from rtb.storage.schema import apply_migrations, current_version
 
 
 def _campaign(conn: sqlite3.Connection, campaign_id: str) -> None:
@@ -77,9 +77,9 @@ def _eligible_candidate(conn: sqlite3.Connection, campaign_id: int, candidate_id
 
 def test_migration_060_clean_schema_has_immutable_opt_in_and_screening_table() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=60)
 
-    assert current_version(conn) == latest_version() == 60
+    assert current_version(conn) == 60
     _campaign(conn, "campaign-clean")
     with pytest.raises(sqlite3.IntegrityError, match="screening opt-in is immutable"):
         conn.execute("UPDATE campaigns SET screening_opt_in=0 WHERE campaign_id='campaign-clean'")
@@ -90,7 +90,7 @@ def test_migration_060_clean_schema_has_immutable_opt_in_and_screening_table() -
 
 def test_migration_060_requires_json_valid_hash_bound_walk_forward_provenance() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=60)
     with pytest.raises(sqlite3.IntegrityError, match="walk-forward provenance"):
         conn.execute(
             "INSERT INTO walk_forward_results (candidate_id,fold_windows_json,fold_metrics_json,"
@@ -133,7 +133,7 @@ def test_migration_060_unregistered_external_connection_fails_closed(tmp_path: P
 
 def test_migration_060_screening_ids_are_positive_and_replace_resistant() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=60)
     _campaign(conn, "campaign-screening-ids")
     campaign_id = conn.execute(
         "SELECT id FROM campaigns WHERE campaign_id='campaign-screening-ids'"
@@ -179,7 +179,7 @@ def test_migration_060_upgrades_v59_with_default_opt_out_and_write_once_guards()
         "'2020-04-01T00:00:00Z','ACTIVE','2020-01-01T00:00:00Z')"
     )
     conn.commit()
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=60)
 
     assert current_version(conn) == 60
     assert conn.execute(

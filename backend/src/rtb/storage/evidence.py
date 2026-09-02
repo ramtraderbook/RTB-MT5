@@ -371,6 +371,7 @@ class ProfessionalAttemptRepository:
         )
     def claim_execution_durable(
         self, attempt_id: str, *, claim_token: str, claimed_at_utc: str,
+        operator_job_id: str | None = None, owner_name: str | None = None,
     ) -> ProfessionalAttemptRecord:
         """Atomically claim the one allowed tester execution for an attempt.
 
@@ -384,6 +385,12 @@ class ProfessionalAttemptRepository:
             )
         if len(claim_token) != 64 or any(char not in "0123456789abcdef" for char in claim_token):
             raise ValueError("professional execution claim token must be lowercase SHA-256 hex")
+        if (operator_job_id is None) != (owner_name is None) or (
+            operator_job_id is not None and (not operator_job_id or not owner_name)
+        ):
+            raise ValueError("operator job attribution requires both job id and owner name")
+        if parse_canonical_utc(claimed_at_utc).strftime(CANONICAL_UTC_FORMAT) != claimed_at_utc:
+            raise ValueError("professional execution claim timestamp must be canonical UTC")
         with transaction(self._conn):
             cursor = self._conn.execute(
                 "UPDATE professional_stage_attempts SET execution_claim_token=?,"
@@ -393,6 +400,29 @@ class ProfessionalAttemptRepository:
             )
             if cursor.rowcount != 1:
                 raise ValueError("professional execution claim is already owned or absent")
+            claim_sha256 = hashlib.sha256(claim_token.encode()).hexdigest()
+            attribution_kind = "operator_job" if operator_job_id is not None else "direct_cli"
+            epoch_id = hashlib.sha256(
+                f"{attempt_id}\0{claim_sha256}\0{claimed_at_utc}\0{attribution_kind}".encode()
+            ).hexdigest()
+            self._conn.execute(
+                "INSERT INTO professional_execution_claim_epochs "
+                "(epoch_id,attempt_id,claim_sha256,claimed_at_utc,attribution_kind) "
+                "VALUES (?,?,?,?,?)",
+                (epoch_id, attempt_id, claim_sha256, claimed_at_utc, attribution_kind),
+            )
+            if operator_job_id is not None:
+                binding_id = hashlib.sha256(
+                    f"{attempt_id}\0{operator_job_id}\0{owner_name}\0{claim_token}\0{claimed_at_utc}".encode()
+                ).hexdigest()
+                self._conn.execute(
+                    "INSERT INTO professional_execution_claim_bindings "
+                    "(binding_id,attempt_id,operator_job_id,owner_name,claim_sha256,"
+                    "claimed_at_utc) "
+                    "VALUES (?,?,?,?,?,?)",
+                    (binding_id, attempt_id, operator_job_id, owner_name,
+                     claim_sha256, claimed_at_utc),
+                )
         return self.get(attempt_id)  # type: ignore[return-value]
     def commit(
         self, attempt_id: str, *, outcome_json: str, verdict: str, receipt: ReceiptLike | None,

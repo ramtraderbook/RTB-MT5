@@ -18,6 +18,17 @@ _PAUSE_PROGRESS_UNIT = "potentially-exposed closed-bar upper-bound"
 _SCREENING_PAUSE_PROGRESS_UNIT = "M1 screening decision required before Model4 continuation"
 
 
+def claim_attribution_from_environment() -> tuple[str | None, str | None]:
+    """Return complete supervised-job attribution, or direct-CLI absence."""
+    job_id = os.environ.get(JOB_ID_ENV)
+    owner_name = os.environ.get(JOB_OWNER_ENV)
+    if job_id is None and owner_name is None:
+        return None, None
+    if not job_id or not owner_name:
+        raise RuntimeError("operator job claim attribution is incomplete")
+    return job_id, owner_name
+
+
 class OperatorJobProgressRecorder:
     def __init__(self, conn: sqlite3.Connection, job_id: str) -> None:
         self._repository = OperatorJobProgressRepository(conn)
@@ -30,12 +41,9 @@ class OperatorJobProgressRecorder:
     def from_environment(
         cls, conn: sqlite3.Connection
     ) -> OperatorJobProgressRecorder | None:
-        job_id = os.environ.get(JOB_ID_ENV)
-        owner = os.environ.get(JOB_OWNER_ENV)
-        if job_id is None and owner is None:
+        job_id, owner = claim_attribution_from_environment()
+        if job_id is None:
             return None
-        if not job_id or not owner:
-            raise RuntimeError("operator job progress binding is incomplete")
         job = OperatorJobRepository(conn).get(job_id)
         if job.state != "running" or job.owner_name != owner:
             raise RuntimeError("operator job progress binding is not authenticated")
@@ -97,4 +105,7 @@ class OperatorJobProgressRecorder:
         )
 
 
-__all__ = ["JOB_ID_ENV", "JOB_OWNER_ENV", "OperatorJobProgressRecorder"]
+__all__ = [
+    "JOB_ID_ENV", "JOB_OWNER_ENV", "OperatorJobProgressRecorder",
+    "claim_attribution_from_environment",
+]

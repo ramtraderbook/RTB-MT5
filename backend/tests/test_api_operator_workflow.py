@@ -7,7 +7,7 @@ import json
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import Mock
 
 import pytest
@@ -19,7 +19,6 @@ from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.fidelity import ExecutionFidelityPolicy
-from rtb.owned_process import OwnedProcessMetadata
 from rtb.process_inventory import ProcessInfo
 from rtb.storage import db
 from rtb.storage.campaigns import (
@@ -656,60 +655,61 @@ def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
 ) -> None:
     client, database, _settings = _setup(tmp_path)
     launch_entered = Event()
-    allow_owner_creation = Event()
+    allow_handoff = Event()
     launch_finished = Event()
 
-    class PausedOwned:
-        metadata = OwnedProcessMetadata(73, "created", "python.exe", "rtb.orchestrator")
-        termination_requested = False
-        termination_forces_lost = False
-        termination_diagnostic = None
-
-        def resume(self) -> None:
-            return None
-
-        def communicate_tree(self) -> tuple[int, str, str]:
-            return 0, "complete", ""
-
-        def terminate_tree(self) -> None:
-            return None
-
-        def request_termination(self) -> None:
-            self.termination_requested = True
-
-        def close(self) -> None:
+    def paused_handoff(_self, db_path: Path, job_id: str, token: str) -> None:
+        launch_entered.set()
+        assert allow_handoff.wait(5)
+        conn = db.connect(db_path)
+        try:
+            repository = OperatorJobRepository(conn)
+            assert repository.acknowledge_owner_handoff(job_id, token)
+            repository.finish(job_id, state="succeeded", exit_code=0, stdout="complete", stderr="")
+        finally:
+            conn.close()
             launch_finished.set()
 
-    class PausedLauncher:
-        def start(self, _name: str, _arguments: tuple[str, ...], **_kwargs) -> PausedOwned:
-            launch_entered.set()
-            assert allow_owner_creation.wait(5)
-            return PausedOwned()
-
-    monkeypatch.setattr("rtb.operator_jobs.supervisor.OwnedProcessLauncher", PausedLauncher)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.DetachedOwnerLauncher.handoff", paused_handoff
+    )
     request = {
         "terminal_id": "research_01",
         "profile": "config/pipeline.json",
         "oos_spend_confirmed": True,
     }
 
-    first = client.post("/candidates/cand-one/drive", json=request)
-    assert first.status_code == 202
+    response: dict[str, object] = {}
+
+    def post_drive() -> None:
+        response["first"] = client.post("/candidates/cand-one/drive", json=request)
+
+    requester = Thread(target=post_drive)
+    requester.start()
     assert launch_entered.wait(5)
+    conn = db.connect(database)
     try:
-        observed = client.get(f"/operator-jobs/{first.json()['job_id']}")
+        job_id = OperatorJobRepository(conn).active()[0].id
+    finally:
+        conn.close()
+    try:
+        observed = client.get(f"/operator-jobs/{job_id}")
         duplicate = client.post("/candidates/cand-one/drive", json=request)
 
         assert observed.status_code == 200
         assert observed.json()["state"] == "queued"
         assert duplicate.status_code == 202
-        assert duplicate.json()["job_id"] == first.json()["job_id"]
+        assert duplicate.json()["job_id"] == job_id
     finally:
-        allow_owner_creation.set()
+        allow_handoff.set()
+    requester.join(5)
+    assert not requester.is_alive()
+    first = response["first"]
+    assert first.status_code == 202
     assert launch_finished.wait(5)
     conn = db.connect(database)
     try:
-        assert OperatorJobRepository(conn).get(first.json()["job_id"]).state == "succeeded"
+        assert OperatorJobRepository(conn).get(job_id).state == "succeeded"
     finally:
         conn.close()
 

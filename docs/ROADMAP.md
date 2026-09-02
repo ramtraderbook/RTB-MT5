@@ -68,6 +68,7 @@ legacy-compatible path and omit this policy.
 | 058 | Closed `funnel-v1` execution-fidelity policy, Model1 selection-only results, decisive Model4 shortlist revalidation, and append-only calibration outcomes. |
 | 059 | Immutable closed-bar divergence incidents and audited, idempotent operator decisions. |
 | 060 | Opt-in pre-Model4 screening checkpoint with audited operator decisions. |
+| 061 | Detached owner containment, immutable professional claim-release binding, and per-claim epoch attribution. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -270,6 +271,8 @@ exposed is a conservative upper bound, not proof of a changed result. Non-OOS
 weights are net/gross-profit/gross-loss fractions, not counts. Invalid evidence
 remains a hard block and `evaluate_on=tick` remains strict. Pending final-OOS
 decisions server-hide performance derivations to protect the write-once look.
+
+**Detached-owner claim release.** The detached per-job owner, not its requester, holds containment; requester exit never kills it. If the owner dies, Job close kills the tree and the result is `lost`, because in-memory evidence cannot be reconstructed. Migration 061 records an immutable epoch for every acquired claim: operator-job epochs require their exact binding and tree-end authority; direct-CLI epochs remain reboot-offline-only. Only fixtures genuinely predating the epoch table may use strict legacy attribution; migration timestamps are never epoch authority. The research-only audited MCP claim-release operation consumes only exact owner-absent kill-on-close proof: never timeout, force, or PID evidence. It keeps the attempt `DISPATCHED` and evidence-free while clearing the same exact claim fields under immutable authority. This is neither existing POST recovery nor offline recovery, which do not carry that bound proof. Regression note: requester-side timeout once raced a late detached owner into launching after durable failure; admission now rechecks the queued authority before payload creation.
 
 **Pre-Model4 screening is an explicit opt-in (060).** Existing campaigns retain their flow because `screening_opt_in` defaults false. An opted-in checkpoint persists after all M1 in-sample robustness and before Model4: an authenticated operator `continue`/`reject` records only a decision, and the next authorized drive resumes. Robustness replay reuses persisted evidence idempotently. Rejection creates neither Model4 work nor a calibration row; M1 supports selection/discard only, never approval. Policy-scoped calibration is global across matching `policy_sha256` campaigns, has operator-selection bias, compares M1 and Model4 under possible current-swap drift, and reports rates only once the backend supplies enough evidence.
 
