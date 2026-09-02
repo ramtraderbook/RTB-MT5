@@ -4,7 +4,7 @@
 
 ### Requirement: Bounded MCP Assistance
 
-The system SHALL explain binding, reopened MCP sessions, readiness, prior attempts, ambiguities, deterministic validation, and the external agent's next MCP action. Only research MCP MAY persist typed requests or authoring artifacts. API and React MUST remain read-only for requests and MUST NOT interpret instructions, author MQL5, mint candidates, or bypass gates.
+The system SHALL explain startup binding, in-session MCP rebinding with `bind_campaign`, readiness, prior attempts, ambiguities, deterministic validation, and the external agent's next MCP action. Only research MCP MAY persist typed requests or authoring artifacts. API and React MUST remain read-only for requests and MUST NOT interpret instructions, author MQL5, mint candidates, or bypass gates.
 
 (Previously: assistance could create typed requests outside the MCP authority.)
 

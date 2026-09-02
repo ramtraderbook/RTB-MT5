@@ -180,18 +180,19 @@ fix rounds: the endpoint above, plus the React shell over it.
 React now supplies one operator path without becoming a second author:
 
 ```text
-guided campaign -> next-start MCP binding -> MCP author/verify/mint
--> readiness -> durable drive -> terminal verdict
+guided campaign -> next-start binding -> in-session MCP bind_campaign
+-> MCP author/verify/mint -> readiness -> durable drive -> terminal verdict
 -> [only with complete professional evidence] confined export -> manual demo -> audit
 ```
 
 The backend remains authoritative for campaign validation and returns the
-creation schema used by React. Binding changes only
-`config/active-research.json`; an open MCP stdio session cannot change and the
-operator must reopen it. React never authors. It only reads persisted request
-checkpoints, ambiguities, evidence, and lineage. In this interactive flow, any
-compatible terminal/TUI LLM submits and advances typed requests, then performs
-authoring, compile, static/smoke/semantic verification, and minting through MCP.
+creation schema used by React. React/HTTP binding changes only
+`config/active-research.json`, the next-start binding; an open research MCP
+session switches immediately through its own `bind_campaign` tool and confirms
+the binding. React never authors. It only reads persisted request checkpoints,
+ambiguities, evidence, and lineage. In this interactive flow, any compatible
+terminal/TUI LLM submits and advances typed requests, then performs authoring,
+compile, static/smoke/semantic verification, and minting through MCP.
 `AUTOMATIC` means that external agent continues until a durable stop; `STAGED`
 means it pauses after each committed checkpoint. The server never sequences
 those calls. `run_autonomous_design_pipeline()` begins from an already-typed
@@ -201,16 +202,16 @@ verification tools execute real gated work. React reads their evidence but does
 not reimplement them.
 
 The API closed mutation policy includes POST
-`/candidates/{candidate_id}/tick-divergences/{incident_id}/decision`. It records
-an audited `continue` or `reject` only; it does not drive, rerun, or alter the
-committed attempt. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
+`/candidates/{candidate_id}/tick-divergences/{incident_id}/decision`. It requires
+scoped bearer-principal authentication and records an audited `continue` or
+`reject` only; it does not drive, rerun, or alter the committed attempt. There is no PUT/PATCH/DELETE surface. Drive/export accept closed
 arguments and launch existing composition roots; `rtb.api` still cannot import
 `rtb.tester`, does not run pipeline logic inside a request, and never installs a
 bundle or operates a terminal.
 
 #### Pre-Model4 screening checkpoint
 
-Campaign creation may explicitly opt into a pre-Model4 checkpoint; it is off by default. The persisted order is full in-sample M1, selected optimization point, M1 sensitivity/classic walk-forward/Monte Carlo, then the authenticated operator `continue` or `reject`. This replay is idempotent: a subsequent authorized drive reuses persisted robustness evidence rather than rerunning it. `continue` only permits the frozen Model4 shortlist; `reject` dispatches no Model4 run and creates no calibration row. M1 supports selection or discard and never approval. Calibration is global by `policy_sha256`; it compares M1 with Model4 subject to current-swap drift and exposes rates only when the backend has sufficient evidence.
+Campaign creation may explicitly opt into a pre-Model4 checkpoint; it is off by default. The persisted order is full in-sample M1, selected optimization point, M1 sensitivity/classic walk-forward/Monte Carlo, then the scoped bearer-principal-authenticated operator `continue` or `reject`. This replay is idempotent: a subsequent authorized drive reuses persisted robustness evidence rather than rerunning it. `continue` only permits the frozen Model4 shortlist; `reject` dispatches no Model4 run and creates no calibration row. M1 supports selection or discard and never approval. Calibration is global by `policy_sha256`; it compares M1 with Model4 subject to current-swap drift and exposes rates only when the backend has sufficient evidence.
 
 #### Professional evidence composition
 

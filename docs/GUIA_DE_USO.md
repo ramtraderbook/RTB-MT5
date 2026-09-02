@@ -25,7 +25,8 @@ permite observar el estado.
 6. Autorice la preparación del pipeline, el perfil real y la campaña. El LLM
    crea los archivos, los valida y ejecuta Doctor.
 7. Abra en React la campaña creada y pulse **Work on this campaign**.
-8. Reinicie la sesión TUI para vincular MCP a esa campaña.
+8. En la sesión MCP abierta, pida al LLM que llame a `bind_campaign` y confirme
+   el binding de esa campaña.
 9. Pida al LLM un candidato `GENERATED`, sin consumir OOS.
 10. Revise la evidencia previa y decida si autoriza el único uso de OOS.
 11. El LLM conduce el pipeline hasta rechazo, inconclusión o aprobación.
@@ -316,11 +317,14 @@ la campaña. `READY` confirma infraestructura y dataset; no rentabilidad.
 
 1. Abra **Campaigns** y busque el `campaign_id` devuelto por Doctor.
 2. Revise fechas, límites, ejes, robustez y perfil.
-3. Pulse **Work on this campaign**.
-4. Cierre la sesión TUI y abra una nueva en el proyecto.
+3. Pulse **Work on this campaign** para publicar el binding del próximo inicio.
+4. En la sesión MCP abierta, pida al LLM que llame a `bind_campaign` con ese
+   `campaign_id`.
 5. Pida al LLM que confirme la campaña antes de trabajar.
 
-Una sesión MCP abierta no cambia de campaña en caliente.
+`bind_campaign` cambia la campaña de una sesión MCP abierta sin reiniciarla. Si
+no hay una sesión abierta, reinicie la TUI para aplicar el binding persistido del
+próximo inicio.
 
 ```text
 Trabaja exclusivamente sobre <campaign-id>. Verifica el binding antes de crear
@@ -623,7 +627,7 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 
 | Señal | Acción segura |
 |---|---|
-| Campaña equivocada | Volver a **Work on this campaign** y abrir otra sesión TUI. |
+| Campaña equivocada | Pulse **Work on this campaign**, llame a `bind_campaign` en la sesión MCP abierta y confirme el binding; reinicie la TUI solo si debe aplicar el binding persistido del próximo inicio. |
 | Pipeline inexistente | Crear y validar uno real; no usar un nombre de ejemplo. |
 | Perfil o ticks cambiaron | Investigar; no omitir el pin ni forzar. |
 | MT5 es un proceso ajeno | Cerrar la instancia y dejar que el runner abra la suya. |
@@ -667,7 +671,7 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 
 ```text
 Hipótesis -> memoria -> campaña/perfil/pipeline -> Doctor
--> React prepara binding -> nueva TUI -> MCP crea candidato
+-> React prepara binding -> MCP `bind_campaign` -> MCP crea candidato
 -> revisión humana -> autorización OOS -> gates
 -> rechazo, inconclusión o aprobación limitada a demo
 -> cierre auditable

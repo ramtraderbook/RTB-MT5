@@ -76,7 +76,7 @@ pre-ownership shutdown or restart reconciliation after kill-on-close.
 
 ### Requirement: Ownership Does Not Broaden Authority
 
-The owner MUST launch only sanctioned roots. Five roots, no orders, OOS confirmation, and terminal guards MUST remain.
+The owner MUST launch only sanctioned roots. Six roots, no orders, OOS confirmation, and terminal guards MUST remain.
 
 #### Scenario: Structural invariants are scanned
 - GIVEN the change

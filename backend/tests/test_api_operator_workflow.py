@@ -829,7 +829,7 @@ def test_authoring_brief_is_bounded_and_writes_no_candidate_or_mql5(tmp_path: Pa
     assert response.status_code == 200
     assert "check_prior_attempts" in response.json()["brief"]
     missing = [item["label"] for item in response.json()["checklist"] if not item["complete"]]
-    assert "Agent MCP session was reopened after binding" in missing
+    assert "Agent MCP session confirmed this campaign with bind_campaign" in missing
     assert response.json()["creates_candidate"] is False
     assert response.json()["authors_mql5"] is False
     conn = db.connect(database)

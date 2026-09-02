@@ -35,9 +35,8 @@ npm run build    # TypeScript project build + Vite bundle
 npm run preview
 ```
 
-Release evidence for this revision (2026-08-15): 392 tests passed across 38
-files; lint, build, and 2 Playwright journeys passed. Rerun the commands after a
-change.
+Latest recorded evidence (canonical 2026-08-20 baseline): 398 tests passed;
+lint, build, and 3 Playwright journeys passed. Rerun the commands after a change.
 
 ## Network boundary
 
@@ -69,14 +68,15 @@ API default, Vite proxy, orchestrator report URL, and MCP report URL together.
 
 ## Happy path
 
-`Campaigns -> Create campaign -> reopen MCP -> MCP author/verify/mint ->
-Candidate -> Check readiness -> Drive pipeline -> Approved packages ->
-Prepare folder for terminal -> manual demo copy -> Run audit`.
+`Campaigns -> Create campaign -> Work on this campaign -> live MCP
+bind_campaign (or restart for the persisted next-start binding) -> MCP
+author/verify/mint -> Candidate -> Check readiness -> Drive pipeline -> Approved
+packages -> Prepare folder for terminal -> manual demo copy -> Run audit`.
 
-The UI calls only the five sanctioned mutations: `POST /campaigns`,
-`POST /campaigns/{campaign_id}/bind`, `POST /candidates/{candidate_id}/drive`,
-`POST /approved-packages/{approved_package_id}/export`, and
-`POST /audits/run`. Every other browser request returns a projection, but
+The UI uses its bounded operator actions; it does not use every backend mutation
+route. The backend's closed policy has 11 sanctioned mutation routes plus one
+read-only compatibility POST; `backend/src/rtb/api/route_policy.py` is the
+authority. Other browser requests return projections, but
 `GET /operator-jobs/{job_id}` first performs the backend's documented
 reconcile-on-read and may persist `lost` or append an active-job diagnostic.
 

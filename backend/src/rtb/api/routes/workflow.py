@@ -387,7 +387,10 @@ def authoring_guidance(
         "binding_matches": bound,
         "checklist": [
             {"label": "Next-start binding matches this campaign", "complete": bound},
-            {"label": "Agent MCP session was reopened after binding", "complete": False},
+            {
+                "label": "Agent MCP session confirmed this campaign with bind_campaign",
+                "complete": False,
+            },
             {"label": "Candidate readiness confirms a clear research terminal", "complete": False},
             {"label": "Call check_prior_attempts before registering", "complete": False},
             {

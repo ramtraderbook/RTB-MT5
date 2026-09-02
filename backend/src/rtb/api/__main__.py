@@ -6,7 +6,7 @@ starts a plain `uvicorn` server.
 decision "Entrypoint (Q5)"): a single-user local tool has no reason to
 ever listen on a non-loopback interface, and making the host
 non-configurable enforces that structurally rather than by convention
-(spec `web-api`, requirement "Loopback Binding, No Authentication").
+(spec `web-api`, requirement "Loopback Binding and Scoped Operator-Decision Authentication").
 
 Bugfix, `phase-8-consolidated-audit` C1: `main()` now validates
 `--db`/`--registry` via `ApiSettings.validate_paths()` BEFORE building

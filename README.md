@@ -81,8 +81,9 @@ key repairs historical evidence.
 2. Open **Campaigns** in React, find that `campaign_id`, review its immutable
    limits, robustness axes, historical OOS window, and profile, then select
    **Work on this campaign**. Do not create the campaign again in React.
-3. Reopen the MCP client session. The binding written by **Work on this
-   campaign** applies only to the next MCP start.
+3. In an already-open research MCP session, call its `bind_campaign` tool to
+   switch immediately, then confirm the binding. **Work on this campaign**
+   publishes the next-start binding for React/HTTP operators.
 4. Use the MCP session for authorship: check prior attempts, author, compile,
    run static/smoke/semantic verification, then mint one `GENERATED` candidate.
 5. In the candidate dossier, select the research terminal/profile, check
@@ -113,11 +114,12 @@ themselves. The programmatic `run_autonomous_design_pipeline()` accepts an
 already-typed design and deterministic generation dependencies; it is not an
 LLM or natural-language authoring surface. Only the generic MCP tools named
 `compile`/`backtest`/`optimize` are declaration-only; the specific authoring
-verification tools execute real gated work. The API has five sanctioned mutating
-POST actions: campaign creation, next-start binding, drive-job creation, confined
-approved-bundle export, and audit execution. One additional POST evaluates
-profile compatibility without mutation. It exposes no PUT/PATCH/DELETE route and
-never installs a bundle or operates MT5.
+verification tools execute real gated work. The API has a closed policy of 11
+sanctioned mutation routes, covering campaign/binding, operator decisions, staged
+execution, research requests, recovery, export, and audit; one additional POST is
+read-only compatibility evaluation. `backend/src/rtb/api/route_policy.py` is the
+authority. It exposes no PUT/PATCH/DELETE route and never installs a bundle or
+operates MT5.
 
 For terminal registration, candidate execution, UI interpretation, resume
 semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md).

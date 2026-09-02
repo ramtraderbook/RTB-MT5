@@ -27,23 +27,27 @@ was chosen, and what would reopen it.
 
 ## 1. Pagination on the web API's list endpoints
 
-**Not built.** The v1 list endpoints return complete result sets. No
-`limit`, `offset`, `page`, or cursor parameter exists on any of them.
+**Not built for campaign, candidate, package, and audit lists.** Those v1
+list endpoints return complete result sets. No `limit`, `offset`, `page`, or
+cursor parameter exists on them. `GET /operator-jobs` is the exception: it
+uses keyset pagination and supports `state` and `candidate` filtering.
 
 **Where the behavior lives.** `backend/src/rtb/api/routes/campaigns.py`
 (`list_campaigns`, `list_campaign_candidates`) and
 `backend/src/rtb/api/routes/packages.py` (`list_approved_packages`,
-`list_audits_for_package`, `list_audit_results`). Each handler declares
-only its dependencies and, where applicable, a path parameter.
+`list_audits_for_package`, `list_audit_results`) declare only dependencies
+and, where applicable, a path parameter. `backend/src/rtb/api/routes/jobs.py`
+(`list_operator_jobs`) owns the paginated and filtered exception.
 
 **Why deliberate.** The API is single-user, loopback-bound, and reads a
 small local SQLite database. Pagination would add a protocol surface,
 an ordering contract, and a stability guarantee across pages — for a
 consumer (`frontend/`) that renders whole lists anyway.
 
-**What would reopen it.** A list growing past what one response and one
-render can carry comfortably — realistically, a campaign with thousands of
-candidates — or a second consumer that cannot hold a full result set.
+**What would reopen it.** A campaign, candidate, package, or audit list growing
+past what one response and one render can carry comfortably — realistically, a
+campaign with thousands of candidates — or a second consumer that cannot hold a
+full result set.
 
 **Also declared in.** `openspec/specs/storage-list-queries/spec.md`,
 scenario "No pagination or filtering required in v1" (repository layer);

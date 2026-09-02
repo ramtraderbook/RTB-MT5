@@ -26,7 +26,9 @@ context: |
   already-typed design and is not an LLM authoring surface. Only the generic MCP
   `compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
   verification tools execute real gated work.
-  The API has exactly five sanctioned POST actions and no edit/removal verbs.
+  The API has 11 sanctioned mutation routes plus one read-only compatibility POST;
+  no PUT/PATCH/DELETE; scoped bearer-principal auth applies only to audited
+  divergence/screening decisions.
   Migrations 031-032 provide durable exclusive operator jobs. Windows payloads
   start suspended inside machine-wide kill-on-close Job Objects; explicit
   offline recovery rechecks version/schema under BEGIN EXCLUSIVE and refuses

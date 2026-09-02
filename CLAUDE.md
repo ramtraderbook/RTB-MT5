@@ -412,7 +412,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `tester` | Strategy Tester runner: compile, backtest, report parsing, process/launch guard, tick-data snapshots. `performance.py` adapts a parsed report into the operator metric table. |
 | `storage` | The SQLite store — append-only migrations, attestation ledger, rowid audit, opening backfill, immutable research evidence, Monte Carlo visualization artifacts, request checkpoints, divergence incidents/decisions, and repositories. `attempt_memory.py` is the strategy attempt memory: read-only and coverage-only, with a source-text scan over its executable code as the guard — one guard, not a structural guarantee, as its own docstring is careful to say. |
 | `analytics` | Deterministic deal analytics, baselines, and position pairing. `performance.py` is the operator metric table (`PerformanceSummary`); it takes primitives, never models, so it never imports `rtb.tester`. `sharpe.py` adds the Sharpe family and the multiple-testing correction — the one place a search COUNT changes a number. |
-| `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates AND `optimization_gate.py`. A gate lives here, never in the engine package it scores. `candidate_states.py` is a root-level leaf and imports nothing from `rtb`; `campaign_scope.py` was already a root-level non-leaf. |
+| `campaign` | State machine, campaign limits/usage, approval-gate freezing, manifests, and EVERY gate module — the three robustness gates plus `optimization_gate.py` and `staged_optimization_gate.py`. A gate lives here, never in the engine package it scores. `candidate_states.py` is a root-level leaf and imports nothing from `rtb`; `campaign_scope.py` was already a root-level non-leaf. |
 | `campaign_creation.py` | Shared profile-bound campaign-creation authority for HTTP and MCP. It is not a root-level leaf: it imports campaign scope, fidelity, and storage authorities. |
 | `robustness` | The Monte Carlo engine and its shared config/input models. |
 | `walkforward` | Walk-forward engine. |
@@ -657,8 +657,9 @@ promotion lineage identity, failed-drive recovery (and 054's rowid guard on it),
 the real-tick admission policy, profile-capture deadlines, and operator job
 progress/watchdog with 057's identity guards. Migration 058 adds the closed
 execution-fidelity policy, Model1 selection-only results, decisive Model4
-revalidation attempts, and calibration outcomes. The next migration records
-closed-bar divergence incidents and one audited disposition. Migration 030 has no
+revalidation attempts, and calibration outcomes. Migration 059 records closed-bar
+divergence incidents and one audited disposition; migration 060 adds the opt-in
+screening checkpoint. Migration 030 has no
 legacy backfill; candidate reads never reconstruct missing visualization evidence.
 
 ### Professional evidence HMAC authority
@@ -1226,17 +1227,13 @@ refuses the new campaign with `CampaignBindingError`.
 That refusal is correct and says exactly what happened; what it cannot
 say is that the campaign was created by a path which never activates.
 
-Keep the two failure modes apart, because a session that hits both will
-blame the wrong one. THE BINDING FILE decides which campaign the next
-server start uses; THE OPEN SESSION decides whether a new start happens
-at all. Measured, one session, two campaigns created via the repository:
-both were refused, and neither refusal was fixed by writing the binding
--- the file was correct for the second one (hand-written, and the
-launcher was verified to accept it standalone) and the refusal persisted
-anyway, because the client was still serving the argument vector it
-cached when the session opened. The activation gap costs you a WRONG
-campaign; the open session costs you ANY campaign change. Fixing only
-the first and expecting the session to follow is the trap.
+Keep the two binding scopes apart. THE BINDING FILE decides which campaign
+the next server start uses; React/HTTP publishes only that file. An OPEN
+research MCP SESSION switches immediately through its own `bind_campaign`
+tool, which derives and persists the complete binding before publishing the
+in-memory authority. A failed `bind_campaign` retains the prior campaign.
+Confirm the binding after either path; restarting is only the fallback for
+applying the persisted next-start binding.
 
 If you create a campaign in process, bind it explicitly and do NOT
 hand-write the JSON:

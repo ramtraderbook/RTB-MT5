@@ -67,6 +67,7 @@ legacy-compatible path and omit this policy.
 | 057 | Rowid re-insert guards on both migration-056 tables. |
 | 058 | Closed `funnel-v1` execution-fidelity policy, Model1 selection-only results, decisive Model4 shortlist revalidation, and append-only calibration outcomes. |
 | 059 | Immutable closed-bar divergence incidents and audited, idempotent operator decisions. |
+| 060 | Opt-in pre-Model4 screening checkpoint with audited operator decisions. |
 
 > **"Gated" and "unexecuted" are two different words.** The original eight
 > `mt5live`/`real_terminal` tests ran green against real terminals by
@@ -740,8 +741,8 @@ exploration `openspec/changes/archive/2026-07-27-phase-8-frontend/explore.md`):
 ### Phase 8a — Web API  ✅
 
 Tracked as SDD change `phase-8a-web-api`. A local, single-user FastAPI
-backend (`rtb.api`, bound `127.0.0.1`, no auth) over the Phases 1-7
-storage/analytics: read endpoints (list campaigns; campaign + candidate
+backend (`rtb.api`, bound `127.0.0.1`, no auth for its ordinary local
+projections) over the Phases 1-7 storage/analytics: read endpoints (list campaigns; campaign + candidate
 detail with the full robustness-evidence chain; list approved packages;
 list/get stored audit results) plus ONE fail-closed audit-EXECUTION
 endpoint `POST /audits/run` that runs `run_audit()` against a
@@ -750,7 +751,9 @@ guaranteed disconnect, process-serialized MT5 access). Added four additive
 read-only `list_*` repository methods + `ApprovedPackageRepository.exists`
 (no schema change). HTTP taxonomy: BLOCKED verdict → 200 (the audit ran);
 unknown id → 404; wrong-mode terminal → 403; malformed input → 422 with no
-row written; connection failure → 503. The safety invariant is unchanged
+row written; connection failure → 503. Later divergence and screening decision
+endpoints introduced scoped bearer authentication; ordinary local projections
+remain unauthenticated. The safety invariant is unchanged
 and now GENUINELY structural for the web layer: no trade surface, no
 `Capability`/`MODE_CAPABILITIES` change, and `rtb.api` never imports
 `rtb.tester` — enforced by lazily re-exporting `rtb.storage.ingest`

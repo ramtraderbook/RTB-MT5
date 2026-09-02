@@ -12,8 +12,8 @@ and killing the server brings it back from the cached spec, still on the
 old campaign -- both measured. Switching campaigns meant editing JSON
 and restarting every agent session.
 
-`rtb.research_binding` moved that decision into
-`config/active-research.json`, which the server reads at process start.
+`rtb.research_binding` moved the next-start default into
+`config/active-research.json`.
 These routes let the operator make it from the shell they are already
 in, on the campaign they are already looking at, instead of composing a
 command with a symbol and a timeframe the campaign row already carries.
@@ -29,17 +29,15 @@ reports path from for the same reason. `rtb.api` never imports
 
 The POST route writes the same leaf-owned binding used by campaign creation and
 `scripts/dev.py --bind-campaign`; it does not implement a second binding rule.
-It exists for the explicit older-campaign workflow and is one of exactly five
-sanctioned API mutations. Its response distinguishes the file's campaign from
-the open session, because an already-running MCP process cannot be rebound.
+It exists for the explicit older-campaign workflow. Its response distinguishes
+the file's campaign from an open session: the API does not live-rebind that
+session, but its own `bind_campaign` tool can switch it.
 
 ## What this does NOT do
 
-It starts, stops and signals nothing. A server already running keeps its
-binding until its client respawns it, and this says so in the response
-rather than implying the change took effect -- an operator who presses a
-button and is told "done" while the server carries on unchanged is worse
-off than one who was never offered the button.
+It starts, stops and signals nothing. The response says the file is ready for
+the next start rather than implying the change took effect in an open
+session; that session must use its own `bind_campaign` tool to switch.
 
 It also grants nothing. The binding is a set of DEFAULTS the launcher
 may use for flags an invocation omits; every refusal `python -m rtb.mcp`

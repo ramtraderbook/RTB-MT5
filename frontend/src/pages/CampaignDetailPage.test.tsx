@@ -56,7 +56,7 @@ describe("CampaignDetailPage", () => {
                 brief: "Use MCP and check_prior_attempts." }
             : url.endsWith("/authoring-guidance")
               ? { binding_matches: true, checklist: [
-                  { label: "Agent MCP session was reopened after binding", complete: false },
+                  { label: "Agent MCP session confirmed this campaign with bind_campaign", complete: false },
                 ], recipes: [{ id: "rsi2", summary: "RSI2" }], brief: null }
               : init?.method === "POST"
                 ? { file_campaign_id: "camp-1", ready_for_next_start: true,

@@ -1,11 +1,10 @@
 """Local FastAPI operator API (`rtb.api`), bound to loopback only.
 
-It exposes read projections plus exactly six sanctioned mutations: campaign
-creation, next-start campaign binding, candidate drive-job creation, confined
-approved-bundle export, failed-drive replacement, and read-only audit execution.
-None edits write-once research evidence or adds a trade/order surface. It binds to `127.0.0.1` only
-and has no authentication (spec `web-api`, requirement "Loopback Binding, No
-Authentication").
+It exposes read projections plus the 11 sanctioned mutation routes and one
+read-only compatibility POST defined by `rtb.api.route_policy`; none edits
+write-once research evidence or adds a trade/order surface. Ordinary loopback
+projections are unauthenticated, while divergence and screening decision POSTs
+use scoped bearer-principal authentication.
 
 This package MUST NEVER import `rtb.tester` (the sole process-launch
 surface), `rtb.mcp`, or `rtb.permissions`, MUST NOT define/import/expose

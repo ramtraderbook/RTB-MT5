@@ -4,19 +4,26 @@
 
 A local, loopback-only FastAPI backend (`rtb.api`) exposing campaign,
 candidate, evidence, approved-package, report, binding, readiness, job, and
-audit projections to one operator. Its mutation boundary contains exactly five
-sanctioned POST actions: `/campaigns`, `/campaigns/{campaign_id}/bind`,
-`/candidates/{candidate_id}/drive`,
-`/approved-packages/{approved_package_id}/export`, and `/audits/run`. None edits
-write-once research evidence or exposes a trade/order-mutation surface.
+audit projections to one operator. Its mutation boundary contains exactly 11
+sanctioned POST actions: `/audits/run`, `/campaigns`,
+`/campaigns/{campaign_id}/bind`, `/candidates/{candidate_id}/drive`,
+`/candidates/{candidate_id}/tick-divergences/{incident_id}/decision`,
+`/candidates/{candidate_id}/screening/decision`,
+`/candidates/{candidate_id}/staged-executions`,
+`/approved-packages/{approved_package_id}/export`,
+`/campaigns/{campaign_id}/research-requests`,
+`/research-requests/{request_id}/advance`, and `/operator-jobs/{job_id}/recover`.
+`/execution-profiles/compatibility` is one read-only compatibility POST. None
+edits write-once research evidence or exposes a trade/order-mutation surface.
 
 ## Requirements
 
-### Requirement: Loopback Binding, No Authentication
+### Requirement: Loopback Binding and Scoped Operator-Decision Authentication
 
-The server MUST bind to `127.0.0.1` only and MUST NOT implement or require
-any authentication/session mechanism. This is an explicit decision for a
-single-user local tool, not a silent default.
+The server MUST bind to `127.0.0.1` only. Loopback projections remain
+unauthenticated for the single-user local tool. The two audited operator-decision
+POSTs — divergence and screening decisions — MUST require configured
+bearer-principal authentication and fail closed when it is unavailable or invalid.
 
 #### Scenario: Server binds to loopback only
 
@@ -24,16 +31,25 @@ single-user local tool, not a silent default.
 - WHEN its listening socket is inspected
 - THEN it is bound to `127.0.0.1` and not to `0.0.0.0` or any other interface
 
-#### Scenario: No auth mechanism gates requests
+#### Scenario: Loopback projections need no authentication
 
 - GIVEN a request with no credentials, token, or session cookie
-- WHEN it hits any endpoint
-- THEN it is processed the same as an authenticated request would be — no
-  auth layer exists to reject it
+- WHEN it hits a loopback projection endpoint
+- THEN it is processed without an authentication requirement
+
+#### Scenario: Operator decisions fail closed without configured bearer principal
+
+- GIVEN the operator decision actor/token is absent, or a bearer token is missing or invalid
+- WHEN a divergence or screening decision POST is called
+- THEN it is rejected and no decision is persisted
 
 ### Requirement: Read Endpoints Are Projection-Oriented With One Reconciliation Exception
 
-Read endpoints MUST NOT mutate research evidence, pins, frozen rows, or baselines. `GET /operator-jobs/{job_id}` MAY reconcile owned-process evidence. Sanctioned POST actions SHALL be limited to campaign creation, natural-language request creation/advance, audit execution, next-start binding, candidate drive, and confined bundle export. Costly actions MUST accept bounded idempotency and return persisted target attribution.
+Read endpoints MUST NOT mutate research evidence, pins, frozen rows, or baselines. `GET /operator-jobs/{job_id}` MAY reconcile owned-process evidence. Sanctioned POST actions SHALL be limited to campaign/binding, divergence and
+screening decisions, staged execution, research requests, failed-job recovery,
+confined bundle export, and audit execution, as enumerated by
+`rtb.api.route_policy`. Costly actions MUST accept bounded idempotency and return
+persisted target attribution.
 
 (Previously: natural-language request actions and uniform idempotent attribution were absent.)
 
@@ -247,9 +263,9 @@ change MUST result from the move.
 ### Requirement: Declared v1 Scope Boundaries
 
 Three omissions in the v1 local API are settled decisions rather than
-gaps: list endpoints are unpaginated, the `Host` allow-list carries no
-IPv6 loopback entry, and 5xx log records identify the request but not the
-terminal behind it. Each MUST be recorded in `docs/NON-GOALS.md` together
+gaps: campaign, candidate, package, and audit list endpoints are unpaginated,
+the `Host` allow-list carries no IPv6 loopback entry, and 5xx log records identify
+the request but not the terminal behind it. Each MUST be recorded in `docs/NON-GOALS.md` together
 with its rationale, its evidence in the source, and the condition that
 would reverse it. A change that implements any of the three MUST retire
 that entry in the same commit.
@@ -273,12 +289,14 @@ family, and so does an IPv4 literal (`Host: 127.0.0.1:8000`, which
 extracts cleanly to a listed value); it is specifically the bracketed
 IPv6 literal that is rejected.
 
-#### Scenario: List endpoints return complete result sets
+#### Scenario: Campaign, candidate, package, and audit lists return complete result sets
 
 - GIVEN the single-user, loopback-bound API over a small local database
-- WHEN any list endpoint is called (`/campaigns`, a campaign's candidates, approved packages, audits for a package, audit results)
+- WHEN a campaign, candidate, package, or audit list endpoint is called
 - THEN it returns the complete result set
 - AND no `limit`, `offset`, `page`, or cursor parameter is accepted or required
+- AND `GET /operator-jobs` remains the exception with keyset pagination and
+  `state`/`candidate` filtering
 
 #### Scenario: The Host allow-list omits the IPv6 loopback literal
 

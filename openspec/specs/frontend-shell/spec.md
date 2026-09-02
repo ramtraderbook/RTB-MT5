@@ -3,11 +3,12 @@
 ## Purpose
 
 React views (`frontend/src/pages/`, `frontend/src/components/`) that provide the
-single human operator path over persisted projections and five closed actions:
-guided campaign creation, next-start binding, readiness and durable drive,
-confined approved export, and on-demand audit. React never authors. In the
-interactive human/operator flow, MCP performs real authoring, verification, and
-minting. The separate provider-neutral autonomous service is a programmatic
+single human operator path over persisted projections and its bounded operator
+actions: guided campaign creation, next-start binding, readiness and durable
+drive, confined approved export, and on-demand audit. The backend route policy
+is closed and authoritative; React does not use every backend mutation route.
+React never authors. In the interactive human/operator flow, MCP performs real
+authoring, verification, and minting. The separate provider-neutral autonomous service is a programmatic
 surface with caller-injected dependencies and no CLI. Only the generic MCP
 `compile`/`backtest`/`optimize` tools are declaration-only; specific authoring
 verification tools execute real gated work.

@@ -1,9 +1,10 @@
 """FastAPI app factory for the local operator API (`rtb.api`).
 
-The API exposes read projections plus exactly six sanctioned mutations:
-campaign creation, next-start campaign binding, candidate drive-job creation,
-confined approved-bundle export, failed-drive replacement, and read-only audit execution. None edits
-write-once research evidence or adds a trade/order surface. `rtb.api` never imports
+The API exposes read projections plus the sanctioned mutation routes and
+read-only compatibility POST defined by `rtb.api.route_policy`; none edits
+write-once research evidence or adds a trade/order surface. Ordinary loopback
+projections are unauthenticated, while divergence and screening decision POSTs
+use scoped bearer-principal authentication. `rtb.api` never imports
 `rtb.tester`, `rtb.mcp`, or `rtb.permissions` (spec `web-api`,
 `terminal-permissions`) -- see
 `backend/tests/test_permissions.py::TestApiModuleCoveredByStructuralScan`
