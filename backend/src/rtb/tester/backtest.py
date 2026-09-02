@@ -170,6 +170,7 @@ from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from rtb.operator_jobs.progress import claim_attribution_from_environment
 from rtb.tester import process
 from rtb.tester.attestation import (
     MarketDivergenceEvidence,
@@ -809,10 +810,13 @@ def run_attested_backtest(
         raise BacktestError("professional attempt is not an exact dispatched reservation")
     claim = secrets.token_hex(32)
     try:
+        job_id, owner_name = claim_attribution_from_environment()
         attempt_repository.claim_execution_durable(
             attempt.attempt_id,
             claim_token=claim,
             claimed_at_utc=_utc_now(),
+            operator_job_id=job_id,
+            owner_name=owner_name,
         )
     except ValueError as exc:
         raise BacktestError("professional execution claim is already owned") from exc

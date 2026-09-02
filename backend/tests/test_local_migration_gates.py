@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from rtb.storage import db
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.rowid_audit import audit_non_positive_rowids
 from rtb.storage.schema import (
@@ -47,7 +48,7 @@ def _initialize_with_cli(path: Path) -> None:
 
 
 def _attested_schema_hash(path: Path) -> str:
-    conn = sqlite3.connect(path)
+    conn = db.connect(path)
     try:
         assert current_version(conn) == latest_version()
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)

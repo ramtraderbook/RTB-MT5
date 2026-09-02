@@ -19,6 +19,7 @@ from rtb.causality.models import (
 )
 from rtb.causality.storage import CausalityEvidenceRecord, CausalityEvidenceRepository
 from rtb.causality.validator import validate_professional_causality
+from rtb.operator_jobs.progress import claim_attribution_from_environment
 from rtb.storage.campaigns import CandidateCausalAuthority
 from rtb.storage.evidence import (
     EvidenceAuthority,
@@ -217,8 +218,10 @@ def run_attested_diagnostic(
         return saved
     claim = secrets.token_hex(32)
     try:
+        job_id, owner_name = claim_attribution_from_environment()
         attempts.claim_execution_durable(
             attempt.attempt_id, claim_token=claim, claimed_at_utc=claimed_at_utc,
+            operator_job_id=job_id, owner_name=owner_name,
         )
     except ValueError as exc:
         raise ValueError("diagnostic execution claim is already owned") from exc

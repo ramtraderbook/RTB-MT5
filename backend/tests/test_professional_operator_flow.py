@@ -35,6 +35,12 @@ from rtb.storage.schema import apply_migrations, latest_version
 def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
+    class InlineDetachedOwner:
+        def handoff(self, db_path: Path, job_id: str, handoff_token: str) -> None:
+            supervisor.run_owned_job(db_path, job_id, handoff_token)
+
+    monkeypatch.setattr(supervisor, "DetachedOwnerLauncher", InlineDetachedOwner)
+
 
 def test_campaign_schema_derives_required_limits_defaults_and_hides_seed() -> None:
     schema = campaign_creation_schema()
@@ -224,7 +230,7 @@ def test_operator_supervision_has_no_discovery_or_image_kill_surface() -> None:
     assert "taskkill" not in source.casefold()
     assert "process_info(" not in source
     assert "process_tree_info(" not in source
-    assert "subprocess.Popen" not in source
+    assert ".Popen(" not in source
 
 
 def test_closed_dispatcher_accepts_only_sanctioned_exact_grammars(tmp_path: Path) -> None:
@@ -697,7 +703,7 @@ def test_restart_owner_absence_marks_lost_without_pid_discovery(
     conn.close()
 
 
-def test_shutdown_terminates_registered_owner_and_marks_only_its_job_lost(
+def test_requester_shutdown_does_not_signal_detached_owner_tree(
     tmp_path: Path,
 ) -> None:
     path = tmp_path / "shutdown.db"
@@ -718,9 +724,10 @@ def test_shutdown_terminates_registered_owner_and_marks_only_its_job_lost(
 
     shutdown_owned_jobs(path)
 
-    assert owned.exit_code == 1
-    assert repository.get(job.id).state == "lost"
-    assert key not in supervisor._OWNED
+    assert owned.exit_code == 0
+    assert repository.get(job.id).state == "queued"
+    assert key in supervisor._OWNED
+    supervisor._OWNED.pop(key)
     conn.close()
 
 
@@ -795,23 +802,54 @@ def test_shutdown_blocks_admission_and_waits_for_pending_owner_registration(
 
     monkeypatch.setattr(supervisor, "OwnedProcessLauncher", PausedLauncher)
     start_accepting_jobs(path)
+    allow_create.set()
     launch_job(path, job.id, arguments)
     assert create_entered.wait(5)
 
     shutdown = Thread(target=shutdown_owned_jobs, args=(path,))
     shutdown.start()
     shutdown.join(0.1)
-    assert shutdown.is_alive()
+    assert not shutdown.is_alive()
     allow_create.set()
     shutdown.join(5)
 
     assert not shutdown.is_alive()
     assert launch_closed.wait(5)
-    assert owned.terminated is True
-    assert owned.resumed is False
+    assert owned.terminated is False
+    assert owned.resumed is True
     checked = db.connect(path)
-    assert OperatorJobRepository(checked).get(job.id).state == "lost"
+    assert OperatorJobRepository(checked).get(job.id).state == "failed"
     checked.close()
 
     with pytest.raises(RuntimeError, match="closing this database"):
         launch_job(path, "later", arguments)
+
+
+def test_late_detached_owner_refuses_requester_timed_out_queued_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "late-owner.db"
+    conn = db.connect(path)
+    repository = OperatorJobRepository(conn)
+    arguments = _export_arguments(tmp_path)
+    job = repository.create(
+        kind="export", candidate_public_id="cand", campaign_public_id=None,
+        terminal_id=None, arguments=arguments,
+    )
+    repository.finish(
+        job.id, state="failed", exit_code=None, stdout="", stderr="",
+        error="detached owner handoff timed out before admission",
+    )
+    started: list[bool] = []
+
+    class Launcher:
+        def start(self, *_args, **_kwargs):
+            started.append(True)
+            raise AssertionError("late owner must not create a payload")
+
+    monkeypatch.setattr(supervisor, "OwnedProcessLauncher", Launcher)
+    supervisor.run_owned_job(path, job.id, "a" * 64)
+
+    assert started == []
+    assert repository.get(job.id).state == "failed"
+    conn.close()

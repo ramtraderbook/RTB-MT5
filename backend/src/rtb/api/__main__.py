@@ -89,6 +89,7 @@ import uvicorn
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError
 from rtb.operator_jobs.recovery import recover_legacy_jobs
+from rtb.operator_jobs.supervisor import run_owned_job
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import OperatorJobRecoveryError, SchemaDowngradeError, StorageError
 from rtb.storage.schema import current_version, latest_version
@@ -290,6 +291,10 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     maintenance.add_argument(
+        "--own-operator-job", default=None, metavar="JOB_ID", help=argparse.SUPPRESS,
+    )
+    parser.add_argument("--owner-handoff-token", default=None, help=argparse.SUPPRESS)
+    maintenance.add_argument(
         "--recover-operator-jobs",
         action="store_true",
         help=(
@@ -298,7 +303,16 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         ),
     )
     args = parser.parse_args(argv)
-    if not args.init_db and not args.recover_operator_jobs and args.registry is None:
+    if args.own_operator_job and args.owner_handoff_token is None:
+        parser.error("--owner-handoff-token is required with --own-operator-job")
+    if args.owner_handoff_token is not None and not args.own_operator_job:
+        parser.error("--owner-handoff-token requires --own-operator-job")
+    if (
+        not args.init_db
+        and not args.recover_operator_jobs
+        and not args.own_operator_job
+        and args.registry is None
+    ):
         parser.error(
             "--registry is required (omit it only for --init-db or --recover-operator-jobs)"
         )
@@ -426,6 +440,12 @@ def main(argv: list[str] | None = None) -> None:
     # `create_app()` or `uvicorn.run()`.
     if args.init_db:
         _init_db(args.db)
+        return
+    if args.own_operator_job:
+        path = Path(args.db).resolve()
+        if not path.is_file():
+            raise SystemExit(f"python -m rtb.api: --db '{path}' is not an existing regular file")
+        run_owned_job(path, args.own_operator_job, args.owner_handoff_token)
         return
     if args.recover_operator_jobs:
         path = Path(args.db).resolve()

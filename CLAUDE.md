@@ -420,7 +420,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `optimization` | In-sample candidate optimization — grid, objective, runner (Phase 9b). The `OPTIMIZED` gate itself is in `campaign`. |
 | `orchestrator` | System-A candidate driver + CLI, `run_autonomous_design_pipeline()` for an already-typed design, and `screening.py`'s persisted screening-review projection. The programmatic service has no CLI or LLM interpretation; its deterministic generation/verification dependencies are caller-injected. |
 | `flow` | RTB-Flow: `IDEA -> GENERATED` — contract, validator, static checks, semantic verification, minting. |
-| `mcp` | The MCP server, its stdio launcher, authoring/verification surfaces, `session.py` live-session authority, and `research_workflow.py` adapters. The seven research-workflow tools are `list_selectable_execution_profiles`, `create_campaign`, `bind_campaign`, `drive_candidate`, `get_operator_job_progress`, `get_screening_review`, and `record_screening_decision`. One open session can create or switch campaigns through those tools without restart. |
+| `mcp` | The MCP server, its stdio launcher, authoring/verification surfaces, `session.py` live-session authority, and `research_workflow.py` adapters. The seven research-workflow tools are `list_selectable_execution_profiles`, `create_campaign`, `bind_campaign`, `drive_candidate`, `get_operator_job_progress`, `get_screening_review`, and `record_screening_decision`; research additionally exposes audited `release_professional_attempt_claim`. That release consumes only exact owner-absent kill-on-close proof (never timeout, force, or PID), leaves the attempt `DISPATCHED` and evidence-free, and clears only the same exact claim fields under immutable authority. It is not POST recovery or offline recovery: neither has this bound execution-claim proof. One open session can create or switch campaigns through those tools without restart. |
 | `audit` | System B's on-demand audit (Phase 7) — PASS/FAIL/BLOCKED against the frozen envelope. |
 | `api` | FastAPI web API (Phase 8a). |
 | `tracking` | MLflow experiment tracking (Phase 8c). |
@@ -428,7 +428,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `reporting` | The operator report: the CLI metric block, the self-contained HTML page for one backtest, and the ONE aggregate page for a whole structure of backtests. Imports `rtb.tester` + `rtb.analytics`, so **`rtb.api` may never import it** — serve the written file instead. |
 | `approved` | The APPROVED_FOR_DEMO export bundle composition root. Reads the database and a generation workspace, then writes one directory an operator copies into a terminal. |
 | `doctor` | Professional-readiness diagnosis and exclusive tester-profile capture composition root. |
-| `operator_jobs` | Durable drive/export admission (`admission.py`), persisted projections (`projections.py`), exclusivity, supervision, reconciliation, and explicit offline recovery. It launches only sanctioned composition roots and never owns MT5 processes discovered by inventory. |
+| `operator_jobs` | Durable drive/export admission (`admission.py`), persisted projections (`projections.py`), exclusivity, supervision, reconciliation, and explicit offline recovery. A detached per-job owner is the containment holder: requester exit never kills it; if that owner dies, Job close kills its tree and the result is `lost` because in-memory evidence cannot be reconstructed. It launches only sanctioned composition roots and never owns MT5 processes discovered by inventory. |
 | `owned_process.py` | Windows suspended-process launch and machine-wide Job Object ownership. Payload execution starts only after containment and explicit inherited-handle setup succeed. |
 | `identifiers.py` | The third leaf, and the one the date-first identifier rule lives in. `validate_identifier()` is applied at exactly three production surfaces; see "Naming anything: date first". Imports nothing from `rtb`, for the reason the other two leaves do not. |
 | `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which keeps `scripts/dev.py` outside the backend composition-root count. |
@@ -730,7 +730,12 @@ new terminal/campaign/candidate overlaps transactionally. Explicit offline
 recovery (`python -m rtb.api --db <path> --recover-operator-jobs`) requires a
 verified reboot boundary, refuses live/ambiguous evidence, binds preparation to
 `user_version` plus the canonical schema hash inside `BEGIN EXCLUSIVE`, and
-never signals a discovered PID. Recovery revalidates link count after mutex and
+never signals a discovered PID. Direct CLI execution claims without an
+operator-job environment remain permitted, but have no live owner binding and
+recover only through this reboot-bound offline authority. Migration 061 records an
+immutable attribution epoch for every claim: direct CLI claims are reboot-offline-only,
+operator-job claims require their exact binding and named Windows Job authority, and
+only a claim with no epoch or binding is strict legacy; timestamps never classify it. Recovery revalidates link count after mutex and
 inventory boundaries, immediately before connect, and again inside
 `BEGIN EXCLUSIVE` before DDL. Physical inode identity safely unifies the mutex,
 but SQLite derives WAL/SHM sidecars from the opened path, so a filesystem race

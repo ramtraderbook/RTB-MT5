@@ -2769,6 +2769,10 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
             assert results[name]["status"] == "not_implemented"
         for name in ("read_account", "read_history", "read_market"):
             results[name] = _payload(server.dispatch(name, {}))
+        results["release_professional_attempt_claim"] = _payload(
+            server.dispatch("release_professional_attempt_claim", {})
+        )
+        assert results["release_professional_attempt_claim"]["status"] == "error"
         assert set(results) == server.tool_names
     finally:
         connection.disconnect()
@@ -2828,6 +2832,7 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
                 "get_operator_job_progress",
                 "get_screening_review",
                 "record_screening_decision",
+                "release_professional_attempt_claim",
             }:
                 # Empty arguments must reach each production handler.  Some
                 # read projections are valid when empty; mutations refuse via

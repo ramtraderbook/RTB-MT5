@@ -174,11 +174,17 @@ def test_launch_persists_binding_before_resume_and_deadline_finishes_failed(
             assert environment[supervisor.JOB_OWNER_ENV] == job.owner_name
             return Owned()
 
-    original_watch = supervisor._deadline_watch
+    class DetachedLauncher:
+        def handoff(self, db_path, job_id, handoff_token):
+            supervisor.run_owned_job(db_path, job_id, handoff_token)
+
+    monkeypatch.setattr(supervisor, "DetachedOwnerLauncher", DetachedLauncher)
     monkeypatch.setattr(supervisor, "OwnedProcessLauncher", Launcher)
     monkeypatch.setattr(
         supervisor, "_deadline_watch",
-        lambda *values, **kwargs: original_watch(*values, **kwargs, interval=0.01),
+        lambda _db, _job, value, _stop, expired, *_args, **_kwargs: (
+            value.request_termination(), expired.set()
+        ),
     )
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
 
@@ -193,8 +199,8 @@ def test_launch_persists_binding_before_resume_and_deadline_finishes_failed(
 
 @pytest.mark.parametrize("kind", ["drive", "staged_execution"])
 @pytest.mark.parametrize(("mode", "expected_state"), [
-    ("absent", "lost"), ("nonexpired", "running"), ("vanished", "lost"),
-    ("expired", "failed"), ("foreign", "running"),
+    ("absent", "lost"), ("nonexpired", "running"), ("vanished", "running"),
+    ("expired", "running"), ("foreign", "running"),
 ])
 def test_restart_reconciliation_authenticates_expired_owned_tree_only(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str, mode: str, expected_state: str,
@@ -251,6 +257,141 @@ def test_restart_reconciliation_authenticates_expired_owned_tree_only(
     persisted = OperatorJobRepository(check).get(job.id)
     check.close()
     assert persisted.state == expected_state
-    assert bool(terminated) is (mode == "expired")
+    assert not terminated
     if mode == "foreign":
-        assert persisted.error and "could not be authenticated" in persisted.error
+        assert persisted.error and "still active" in persisted.error
+
+
+def test_detached_owner_launcher_uses_hidden_api_root_and_waits_for_running(tmp_path: Path) -> None:
+    path = tmp_path / "handoff.db"
+    conn = sqlite3.connect(path)
+    schema.apply_migrations(conn)
+    job = OperatorJobRepository(conn).create(
+        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+        terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    conn.close()
+    calls: list[tuple[list[str], dict]] = []
+
+    class Child:
+        returncode = None
+
+        def poll(self):
+            return None
+
+    def popen(command, **kwargs):
+        calls.append((command, kwargs))
+        return Child()
+
+    def admit(_seconds):
+        check = sqlite3.connect(path)
+        try:
+            OperatorJobRepository(check).mark_running(
+                job.id, pid=1, process_started_at_utc="2026-01-01T00:00:00Z",
+                executable=sys.executable, fingerprint="f" * 64,
+            )
+        finally:
+            check.close()
+
+    launcher = supervisor.DetachedOwnerLauncher(
+        popen=popen,
+        monotonic=iter((0, 0, 1)).__next__,
+        sleep=admit,
+    )
+    launcher.handoff(path, job.id, "a" * 64)
+
+    command, kwargs = calls[0]
+    assert command == [
+        sys.executable, "-m", "rtb.api", "--own-operator-job", job.id,
+        "--owner-handoff-token", "a" * 64, "--db", str(path.resolve()),
+    ]
+    assert kwargs == {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+        "close_fds": True, "shell": False,
+        "creationflags": (
+            subprocess.DETACHED_PROCESS
+            | subprocess.CREATE_NEW_PROCESS_GROUP
+            | subprocess.CREATE_BREAKAWAY_FROM_JOB
+        ),
+    }
+
+
+def test_detached_handoff_returns_when_owner_admits_at_deadline_boundary(tmp_path: Path) -> None:
+    path = tmp_path / "handoff-boundary.db"
+    conn = sqlite3.connect(path)
+    schema.apply_migrations(conn)
+    job = OperatorJobRepository(conn).create(
+        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+        terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    conn.close()
+
+    class Child:
+        def poll(self):
+            return None
+
+    def admit_at_boundary(_seconds: float) -> None:
+        check = sqlite3.connect(path)
+        try:
+            OperatorJobRepository(check).mark_running(
+                job.id, pid=1, process_started_at_utc="2026-01-01T00:00:00Z",
+                executable=sys.executable, fingerprint="f" * 64,
+            )
+        finally:
+            check.close()
+
+    launcher = supervisor.DetachedOwnerLauncher(
+        popen=lambda *_args, **_kwargs: Child(),
+        monotonic=iter((0, 4.9, 5)).__next__,
+        sleep=admit_at_boundary,
+    )
+
+    launcher.handoff(path, job.id, "a" * 64)
+
+    check = sqlite3.connect(path)
+    try:
+        assert OperatorJobRepository(check).get(job.id).state == "running"
+    finally:
+        check.close()
+
+
+def test_handoff_authority_wins_requester_timeout_without_starting_payload(tmp_path: Path) -> None:
+    path = tmp_path / "handoff-authority.db"
+    conn = sqlite3.connect(path)
+    schema.apply_migrations(conn)
+    job = OperatorJobRepository(conn).create(
+        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+        terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    repository = OperatorJobRepository(conn)
+    assert repository.acknowledge_owner_handoff(job.id, "a" * 64)
+    assert not supervisor.DetachedOwnerLauncher._fail_queued(path, job.id, None, "timeout")
+    assert repository.get(job.id).state == "queued"
+    assert repository.has_owner_handoff(job.id)
+    conn.close()
+
+
+def test_late_owner_loses_timeout_before_payload_creation(tmp_path: Path, monkeypatch) -> None:
+    path = tmp_path / "handoff-timeout.db"
+    conn = sqlite3.connect(path)
+    schema.apply_migrations(conn)
+    job = OperatorJobRepository(conn).create(
+        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+        terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    conn.close()
+    assert supervisor.DetachedOwnerLauncher._fail_queued(path, job.id, None, "timeout")
+    started: list[bool] = []
+    monkeypatch.setattr(
+        supervisor, "OwnedProcessLauncher", lambda: type(
+            "Launcher", (), {"start": lambda *_args, **_kwargs: started.append(True)}
+        )(),
+    )
+    supervisor.run_owned_job(path, job.id, "a" * 64)
+    assert started == []

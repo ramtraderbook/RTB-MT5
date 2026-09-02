@@ -117,6 +117,10 @@ from mcp.server.lowlevel import Server
 
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
+from rtb.mcp.professional_claim_recovery import (
+    ProfessionalClaimRecoveryContext,
+    build_professional_claim_recovery_tool,
+)
 from rtb.mcp.requests import ResearchRequestContext, build_request_tool_definitions
 from rtb.mcp.research_workflow import (
     ResearchWorkflowContext,
@@ -454,6 +458,7 @@ class RtbMcpServer:
         request_context: ResearchRequestContext | None = None,
         verification_context: VerificationContext | None = None,
         research_workflow_context: ResearchWorkflowContext | None = None,
+        professional_claim_recovery_context: ProfessionalClaimRecoveryContext | None = None,
         live_session: LiveResearchSessionRef[LiveResearchSession] | None = None,
     ) -> None:
         self._cfg = cfg
@@ -542,6 +547,14 @@ class RtbMcpServer:
                 continue
             definition = _CAPABILITY_TOOL_DEFINITIONS[capability]
             tool_definitions[definition.tool.name] = definition
+        if (
+                professional_claim_recovery_context is not None
+                and toolset.has(Capability.RESEARCH_WORKFLOW_WRITE)
+            ):
+            tool, handler = build_professional_claim_recovery_tool(
+                professional_claim_recovery_context
+            )
+            tool_definitions[tool.name] = _ToolDefinition(tool, handler)
         self._tool_definitions: dict[str, _ToolDefinition] = tool_definitions
         self._dispatch_lock = threading.Lock()
 

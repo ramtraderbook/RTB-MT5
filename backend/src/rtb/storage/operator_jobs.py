@@ -8,6 +8,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from uuid import uuid4
 
@@ -115,6 +116,26 @@ def _utc(value: str) -> datetime:
     if parsed.tzinfo != UTC:
         raise ValueError("operator job timestamp must be canonical UTC")
     return parsed
+
+
+class TreeEndAuthoritySource(StrEnum):
+    RECONCILE = "reconcile"
+    RESTART_RECONCILE = "restart_reconcile"
+
+
+_OWNER_ABSENT_DIAGNOSTICS = {
+    TreeEndAuthoritySource.RECONCILE: "persisted owner is absent; kill-on-close ended its tree",
+    TreeEndAuthoritySource.RESTART_RECONCILE: (
+        "persisted owner is absent after restart; kill-on-close ended its tree"
+    ),
+}
+_CANONICAL_OWNER_ABSENT_DIAGNOSTICS = frozenset(_OWNER_ABSENT_DIAGNOSTICS.values())
+
+
+def _owner_absent_diagnostic(source: TreeEndAuthoritySource) -> str:
+    if not isinstance(source, TreeEndAuthoritySource):
+        raise ValueError("unsupported tree-end authority source")
+    return _OWNER_ABSENT_DIAGNOSTICS[source]
 
 
 class OperatorJobRepository:
@@ -331,6 +352,34 @@ class OperatorJobRepository:
     def queued(self) -> tuple[OperatorJob, ...]:
         return tuple(job for job in self.active() if job.state == "queued")
 
+    def has_owner_handoff(self, job_id: str) -> bool:
+        """Whether a detached owner durably accepted queued-job authority."""
+        return self.conn.execute(
+            "SELECT 1 FROM operator_job_owner_handoffs WHERE operator_job_id=?", (job_id,)
+        ).fetchone() is not None
+
+    def acknowledge_owner_handoff(self, job_id: str, token: str) -> bool:
+        """Append owner authority only while the job remains queued.
+
+        This short transaction ends before any Windows Job or child payload is created.
+        """
+        if not isinstance(token, str) or len(token) != 64 or any(
+            character not in "0123456789abcdef" for character in token
+        ):
+            return False
+        acknowledged_at = _now()
+        digest = hashlib.sha256(token.encode()).hexdigest()
+        with transaction(self.conn):
+            cursor = self.conn.execute(
+                "INSERT INTO operator_job_owner_handoffs "
+                "(operator_job_id,token_sha256,acknowledged_at_utc) "
+                "SELECT id,?,? FROM operator_jobs WHERE id=? AND state='queued'",
+                (digest, acknowledged_at, job_id),
+            )
+            if cursor.rowcount != 1:
+                return False
+        return True
+
     def mark_running(
         self,
         job_id: str,
@@ -400,6 +449,70 @@ class OperatorJobRepository:
 
     def mark_lost(self, job_id: str, *, error: str) -> None:
         self.finish(job_id, state="lost", exit_code=None, stdout="", stderr="", error=error)
+
+    @staticmethod
+    def _tree_end_proof(job: OperatorJob, diagnostic: str) -> tuple[str, str, str]:
+        proof = json.dumps(
+            {"diagnostic": diagnostic, "operator_job_id": job.id, "owner_name": job.owner_name},
+            sort_keys=True, separators=(",", ":"),
+        )
+        digest = hashlib.sha256(proof.encode()).hexdigest()
+        authority_id = hashlib.sha256(
+            f"{job.id}\0{job.owner_name}\0{digest}".encode()
+        ).hexdigest()
+        return authority_id, proof, digest
+
+    def _insert_tree_end_authority(
+        self, job: OperatorJob, *, source: str, diagnostic: str, observed_at: str,
+    ) -> None:
+        authority_id, proof, digest = self._tree_end_proof(job, diagnostic)
+        self.conn.execute(
+            "INSERT INTO operator_job_tree_end_authorities "
+            "(authority_id,operator_job_id,owner_name,proof_kind,source,proof_json,"
+            "proof_sha256,observed_at_utc) VALUES "
+            "(?,?,?,'windows_job_owner_absent_kill_on_close',?,?,?,?)",
+            (authority_id, job.id, job.owner_name, source, proof, digest, observed_at),
+        )
+
+    def record_legacy_tree_end_authority(self, job_id: str) -> None:
+        """Append legacy proof only for an already-persisted canonical diagnostic."""
+        with transaction(self.conn):
+            job = self.get(job_id)
+            if (
+                job.state != "lost" or job.kind != "drive" or job.owner_kind != "windows-job"
+                or not job.owner_name or job.error not in _CANONICAL_OWNER_ABSENT_DIAGNOSTICS
+            ):
+                raise RuntimeError(
+                    "legacy tree-end authority requires canonical lost drive evidence"
+                )
+            self._insert_tree_end_authority(
+                job, source="legacy_release", diagnostic=job.error, observed_at=_now()
+            )
+
+    def mark_lost_with_tree_end_authority(
+        self, job_id: str, *, source: TreeEndAuthoritySource,
+    ) -> None:
+        """Atomically record source-defined absence proof and terminal loss."""
+        diagnostic = _owner_absent_diagnostic(source)
+        with transaction(self.conn):
+            job = self.get(job_id)
+            if (
+                job.state not in {"queued", "running"} or job.kind != "drive"
+                or job.owner_kind != "windows-job" or not job.owner_name
+            ):
+                raise RuntimeError("tree-end authority requires an active owned drive job")
+            observed_at = _now()
+            self._insert_tree_end_authority(
+                job, source=source.value, diagnostic=diagnostic, observed_at=observed_at
+            )
+            cursor = self.conn.execute(
+                "UPDATE operator_jobs SET state='lost',exit_code=NULL,stdout='',stderr='',error=?,"
+                "finished_at_utc=? WHERE id=? AND state IN ('queued','running')",
+                (diagnostic, observed_at, job_id),
+            )
+            if cursor.rowcount != 1:
+                raise RuntimeError(f"operator job {job_id!r} is no longer active")
+        self.emit_terminal_notification(job_id)
 
     def record_active_error(self, job_id: str, *, error: str) -> None:
         self.conn.execute(
@@ -503,4 +616,5 @@ __all__ = [
     "OperatorJobProgress",
     "OperatorJobProgressRepository",
     "OperatorJobRepository",
+    "TreeEndAuthoritySource",
 ]

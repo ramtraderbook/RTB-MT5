@@ -303,6 +303,7 @@ from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestF
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.mcp.authoring import AuthoringContext
+from rtb.mcp.professional_claim_recovery import ProfessionalClaimRecoveryContext
 from rtb.mcp.requests import ResearchRequestContext
 from rtb.mcp.research_workflow import ResearchWorkflowContext
 from rtb.mcp.server import RtbMcpServer
@@ -320,6 +321,7 @@ from rtb.mt5client.connection import (
     build_terminal_not_installed_message,
 )
 from rtb.mt5client.types import TerminalConnectionConfig
+from rtb.owned_process import OwnedProcessLauncher
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.reports_root import DEFAULT_REPORT_BASE_URL
@@ -1581,6 +1583,15 @@ def _bootstrap(
                 )
                 if cfg.mode is Mode.RESEARCH
                 else None
+            ),
+            professional_claim_recovery_context=(
+                ProfessionalClaimRecoveryContext(
+                    conn=conn,
+                        owner_exists=lambda owner: (
+                            OwnedProcessLauncher().owner_exists(owner)
+                        ),
+                    now_fn=_now_utc_iso,
+                ) if cfg.mode is Mode.RESEARCH else None
             ),
             live_session=live_session,
         )
