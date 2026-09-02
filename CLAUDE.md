@@ -1178,6 +1178,36 @@ This section governs HOW a session drives work for the operator, not what
 the code does. It is binding on any Claude Code session in this
 repository.
 
+### An operations session must not edit the program
+
+A session DRIVING a campaign and a session CHANGING the code are different
+jobs, and the first one editing source while a pipeline runs is how a
+"fix" lands with no review and no test. `.claude/operations.settings.json`
+is the guard rail; activate it per session:
+
+```bash
+claude --settings .claude/operations.settings.json
+```
+
+It denies writes to `backend/src/`, `backend/tests/`, `backend/mql5/`,
+`frontend/`, `scripts/`, `openspec/` and the root config files, plus every
+git/gh mutation, `sqlite3`, and process-killing commands. `config/` and
+`backend/var/` stay writable -- the binding, the pipeline profiles, the
+generation workspaces and the reports all live there and the flow needs
+them.
+
+IT IS A GUARD RAIL, NOT A SANDBOX, and the difference is worth stating
+because this file's own history is full of comments that overclaimed
+protection. A session may run the venv interpreter (it needs to, to read
+the database), and an interpreter can write anywhere. The rules stop the
+obvious and the accidental path; they do not stop a determined one.
+`sandbox.filesystem.denyWrite` is the OS-enforced version if that is ever
+worth its cost.
+
+The MCP surface is already confined independently: `write_project_file`
+resolves under the design's own generation workspace and cannot reach the
+program at all. What this file constrains is the SESSION around it.
+
 ### Naming anything: date first
 
 **Every public identifier a human chooses** — `campaign_id`, `design_id`

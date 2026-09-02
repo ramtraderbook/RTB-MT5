@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "deny": [
+      "Edit(backend/src/**)",
+      "Write(backend/src/**)",
+      "Edit(backend/tests/**)",
+      "Write(backend/tests/**)",
+      "Edit(backend/mql5/**)",
+      "Write(backend/mql5/**)",
+      "Edit(frontend/**)",
+      "Write(frontend/**)",
+      "Edit(scripts/**)",
+      "Write(scripts/**)",
+      "Edit(openspec/**)",
+      "Write(openspec/**)",
+      "Edit(CLAUDE.md)",
+      "Write(CLAUDE.md)",
+      "Edit(pyproject.toml)",
+      "Write(pyproject.toml)",
+      "Edit(uv.lock)",
+      "Write(uv.lock)",
+      "Edit(.gitignore)",
+      "Write(.gitignore)",
+      "Bash(git commit *)",
+      "Bash(git push *)",
+      "Bash(git merge *)",
+      "Bash(git rebase *)",
+      "Bash(git reset *)",
+      "Bash(git checkout *)",
+      "Bash(git restore *)",
+      "Bash(git cherry-pick *)",
+      "Bash(git revert *)",
+      "Bash(git tag *)",
+      "Bash(gh pr create *)",
+      "Bash(gh pr merge *)",
+      "Bash(sqlite3 *)",
+      "Bash(taskkill *)",
+      "Bash(Stop-Process *)"
+    ]
+  }
+}
