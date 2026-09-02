@@ -469,10 +469,8 @@ def _parsed_flag_values(args: argparse.Namespace) -> Mapping[str, object]:
 
 
 def _now_utc_iso() -> str:
-    """The wall clock every `now_fn` context field uses in production --
-    a fixed fake in tests, this in production (mirrors `rtb.audit.runner`
-    / `rtb.mcp.server` test fixtures' own ISO-8601 UTC convention)."""
-    return datetime.now(UTC).isoformat()
+    """Return the production clock in canonical UTC ISO-8601 form."""
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _derive_portable(mode: Mode) -> bool:

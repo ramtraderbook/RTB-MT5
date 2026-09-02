@@ -1,0 +1,185 @@
+from __future__ import annotations
+
+import json
+import sys
+from datetime import UTC, datetime
+from pathlib import Path
+
+import rtb.mcp.__main__ as mcp_main
+from rtb.storage import db
+from rtb.storage.evidence import ProfessionalAttemptRepository
+from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.storage.schema import apply_migrations
+from rtb.tester.receipt import ReservationIdentity
+
+
+def _reservation() -> ReservationIdentity:
+    return ReservationIdentity(
+        candidate_id="cand-1",
+        campaign_id="camp-1",
+        design_sha256="d" * 64,
+        code_sha256="c" * 64,
+        campaign_profile_sha256="b" * 64,
+        requested_profile_sha256="e" * 64,
+        causal_authority_sha256="a" * 64,
+        terminal_id="research_01",
+        terminal_build=6000,
+        dataset_sha256="f" * 64,
+        model=4,
+        requested_period="H1",
+        requested_parameters_json="{}",
+        requested_window_from_utc="2026-08-14T00:00:00Z",
+        requested_window_to_utc="2026-08-15T00:00:00Z",
+    )
+
+
+def _drive_arguments(path: Path) -> tuple[str, ...]:
+    return (
+        sys.executable,
+        "-m",
+        "rtb.orchestrator",
+        "--candidate-id",
+        "cand-1",
+        "--db",
+        str(path.resolve()),
+        "--registry",
+        str((path.parent / "terminals.yaml").resolve()),
+        "--terminal-id",
+        "research_01",
+        "--config",
+        str((path.parent / "pipeline.json").resolve()),
+        "--symbol",
+        "EURUSD",
+        "--period",
+        "H1",
+        "--tick-pin-terminal-dir",
+        str(path.parent.resolve()),
+        "--oos-spend-confirmed",
+        "true",
+    )
+
+
+def _research_argv(db_path: Path, registry_path: Path, workspace_root: Path) -> list[str]:
+    return [
+        "--terminal-id", "research_01",
+        "--db", str(db_path),
+        "--registry", str(registry_path),
+        "--no-active-binding",
+        "--campaign-id", "camp-1",
+        "--symbol", "EURUSD",
+        "--period", "H1",
+        "--from-date", "2024-04-02",
+        "--to-date", "2024-04-03",
+        "--min-trades", "1",
+        "--staging-root", "C:/MT5/Research-01/staging",
+        "--workspace-root", str(workspace_root),
+    ]
+
+
+def test_now_utc_iso_is_canonical_utc() -> None:
+    timestamp = mcp_main._now_utc_iso()
+
+    assert timestamp.endswith("Z")
+    assert datetime.fromisoformat(timestamp.replace("Z", "+00:00")).tzinfo is UTC
+
+
+def test_now_utc_iso_preserves_microseconds(monkeypatch) -> None:
+    instant = datetime(2026, 8, 14, 12, 34, 56, 123456, tzinfo=UTC)
+
+    class FixedDatetime:
+        @staticmethod
+        def now(tz):
+            assert tz is UTC
+            return instant
+
+    monkeypatch.setattr(mcp_main, "datetime", FixedDatetime)
+
+    assert mcp_main._now_utc_iso() == "2026-08-14T12:34:56.123456Z"
+
+
+def test_bootstrap_release_professional_attempt_claim_uses_canonical_timestamp(
+    tmp_path: Path, fake_mt5
+) -> None:
+    db_path = tmp_path / "release.db"
+    conn = db.connect(db_path)
+    apply_migrations(conn)
+    conn.execute(
+        "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (1,'camp-1','{}','{\"max_candidates\":10}',"
+        "'2024-01-01','2024-02-01','2024-02-01','2024-03-01',"
+        "'2024-03-01','2024-04-01','ACTIVE','2024-01-01T00:00:00Z')"
+    )
+    conn.execute(
+        "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (1,1,'cand-1','IDEA','{}',1,0,1,1.0,'2024-01-01T00:00:00Z')"
+    )
+    attempts = ProfessionalAttemptRepository(conn)
+    jobs = OperatorJobRepository(conn)
+    attempt = attempts.reserve_durable(
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_reservation(),
+        dispatched_at_utc="2020-08-13T23:59:59Z",
+    )
+    job = jobs.create(
+        kind="drive",
+        candidate_public_id="cand-1",
+        campaign_public_id="camp-1",
+        terminal_id="research_01",
+        arguments=_drive_arguments(db_path),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    jobs.mark_running(
+        job.id,
+        pid=41,
+        process_started_at_utc="2020-08-14T00:00:00Z",
+        executable=sys.executable,
+        fingerprint="f" * 64,
+    )
+    jobs.finish(
+        job.id,
+        state="lost",
+        exit_code=1,
+        stdout="",
+        stderr="",
+        error="persisted owner is absent; kill-on-close ended its tree",
+    )
+    attempts._conn.execute(
+        "UPDATE professional_stage_attempts SET execution_claim_token=?,"
+        "execution_claimed_at_utc=? WHERE attempt_id=?",
+        ("c" * 64, "2020-08-14T00:00:01Z", attempt.attempt_id),
+    )
+    conn.execute(
+        "UPDATE operator_jobs SET finished_at_utc='2020-08-14T00:00:02.123456Z' WHERE id=?",
+        (job.id,),
+    )
+    conn.commit()
+    registry_path = tmp_path / "terminals.yaml"
+    registry_path.write_text(
+        "terminals:\n"
+        "  - id: research_01\n"
+        "    path: C:/MT5/Research-01/terminal64.exe\n"
+        "    mode: research\n"
+        "    installed: true\n",
+        encoding="utf-8",
+    )
+
+    server, connection = mcp_main._bootstrap(
+        _research_argv(db_path, registry_path, tmp_path / "workspace"),
+        mt5_api_factory=lambda: fake_mt5,
+    )
+    try:
+        payload = json.loads(server.dispatch("release_professional_attempt_claim", {
+            "attempt_id": attempt.attempt_id,
+            "operator_job_id": job.id,
+            "actor": "operator@example.test",
+            "idempotency_key": "release-1",
+        })[0].text)
+    finally:
+        connection.disconnect()
+
+    assert payload["status"] == "released", payload["message"]
+    assert payload["released_at_utc"].endswith("Z")
