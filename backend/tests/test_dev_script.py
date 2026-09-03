@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import subprocess
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -50,6 +51,47 @@ def test_api_launch_is_provider_free(monkeypatch) -> None:
     argv, _kwargs = launched[0]
     assert "--research-composition" not in argv
     assert "--read-only" not in argv
+
+
+def test_serving_api_command_requires_exact_non_path_tokens(monkeypatch) -> None:
+    module = _module()
+    serving = module._api_command()
+    case_distinct_option = [*serving]
+    case_distinct_option[3] = "--DB"
+    monkeypatch.setattr(
+        module,
+        "_command_tokens",
+        lambda command: serving if command == "serving" else case_distinct_option,
+    )
+    monkeypatch.setattr(module, "os_path_norm", str.lower)
+
+    assert module._is_serving_api_command("serving")
+    assert not module._is_serving_api_command("case-distinct-option")
+
+
+def test_running_selects_only_the_exact_serving_api_command(monkeypatch) -> None:
+    module = _module()
+    serving = module._api_command()
+    detached = [
+        sys.executable, "-m", "rtb.api", "--own-operator-job", "a" * 32,
+        "--owner-handoff-token", "b" * 64, "--db", str(module.REPO_ROOT / "research.db"),
+    ]
+    hypothetical_owner = [
+        str(module.VENV_PYTHON), "-m", "rtb.api", "--future-owner", "a" * 32,
+        "--db", "research.db",
+    ]
+    monkeypatch.setattr(module, "os_pid", lambda: 999)
+    monkeypatch.setattr(
+        module,
+        "_powershell",
+        lambda _script: json.dumps([
+            {"ProcessId": 41, "CommandLine": subprocess.list2cmdline(serving)},
+            {"ProcessId": 42, "CommandLine": subprocess.list2cmdline(detached)},
+            {"ProcessId": 43, "CommandLine": subprocess.list2cmdline(hypothetical_owner)},
+        ]),
+    )
+
+    assert [(process.pid, process.kind) for process in module._running()] == [(41, "api")]
 
 
 def test_running_matches_vite_server_but_not_vitest(monkeypatch) -> None:

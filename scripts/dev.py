@@ -19,8 +19,8 @@ IT NEVER KILLS BY PORT. A process holding 8010 could be anything, and
 something that was not ours. Instead it matches on the process's own
 COMMAND LINE, anchored to THIS REPOSITORY's path:
 
-- the API: a `python.exe` whose command line names this repo's `.venv`
-  and the `rtb.api` module;
+- the API: the exact serving command this script launches: this repo's
+  `.venv` Python, `-m rtb.api`, and its serving `--db`/`--registry` values;
 - the React shell: Vite's `node.exe` child whose command line names this
   repo's `frontend` directory and Vite's package entry point.
 
@@ -47,6 +47,7 @@ held.
 from __future__ import annotations
 
 import argparse
+import ctypes
 import json
 import shutil
 import sqlite3
@@ -91,6 +92,50 @@ def _powershell(script: str) -> str:
     return completed.stdout
 
 
+def _api_command() -> list[str]:
+    """The one serving API command this launcher is allowed to replace."""
+    return [
+        str(VENV_PYTHON), "-m", "rtb.api", "--db", "research.db",
+        "--registry", "config/terminals.yaml",
+    ]
+
+
+def _command_tokens(command: str) -> list[str]:
+    """Use Windows' argv parser, the same grammar used to start the process."""
+    if not command:
+        return []
+    argc = ctypes.c_int()
+    parser = ctypes.windll.shell32.CommandLineToArgvW
+    parser.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_int)]
+    parser.restype = ctypes.POINTER(ctypes.c_wchar_p)
+    argv = parser(command, ctypes.byref(argc))
+    if not argv:
+        return []
+    try:
+        return [argv[index] for index in range(argc.value)]
+    finally:
+        ctypes.windll.kernel32.LocalFree(ctypes.cast(argv, ctypes.c_void_p))
+
+
+def _is_serving_api_command(command: str) -> bool:
+    tokens = _command_tokens(command)
+    expected = _api_command()
+    return (
+        len(tokens) == len(expected)
+        and os_path_norm(tokens[0]) == os_path_norm(expected[0])
+        and all(
+            actual == wanted
+            for actual, wanted in zip(tokens[1:], expected[1:], strict=True)
+        )
+    )
+
+
+def os_path_norm(value: str) -> str:
+    import os
+
+    return os.path.normcase(os.path.normpath(value))
+
+
 def _running() -> list[Process]:
     """Every process of ours, identified by command line.
 
@@ -111,7 +156,6 @@ def _running() -> list[Process]:
     if isinstance(rows, dict):  # PowerShell emits a bare object for one row
         rows = [rows]
 
-    root = str(REPO_ROOT).lower()
     frontend = str(FRONTEND).lower()
     found: list[Process] = []
     for row in rows:
@@ -120,7 +164,7 @@ def _running() -> list[Process]:
         pid = int(row.get("ProcessId") or 0)
         if not pid or pid == os_pid():
             continue
-        if root in low and "rtb.api" in low:
+        if _is_serving_api_command(command):
             found.append(Process(pid=pid, kind="api", command=command))
         elif frontend in low and "/vite/bin/vite.js" in low.replace("\\", "/"):
             found.append(Process(pid=pid, kind="web", command=command))
@@ -189,15 +233,7 @@ def _report(processes: list[Process]) -> None:
 def _launch(kind: str) -> subprocess.Popen[bytes]:
     if kind == "api":
         return subprocess.Popen(
-            [
-                str(VENV_PYTHON),
-                "-m",
-                "rtb.api",
-                "--db",
-                "research.db",
-                "--registry",
-                "config/terminals.yaml",
-            ],
+            _api_command(),
             cwd=str(REPO_ROOT),
         )
     return subprocess.Popen(

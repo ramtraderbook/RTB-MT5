@@ -13,6 +13,7 @@ import time
 from datetime import UTC, datetime
 from pathlib import Path
 
+from rtb.operator_jobs.diagnostics import record_event, record_exception
 from rtb.operator_jobs.mutex import database_identity
 from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
 from rtb.operator_jobs.watchdog import (
@@ -495,6 +496,7 @@ def run_owned_job(
                 lost_default="API shutdown closed the owned Windows Job",
             )
     except Exception as error:
+        record_exception(db_path, job_id, "owner_exception", error)
         if repository is None:
             return
         if repository.get(job_id).state not in {"queued", "running"}:
@@ -625,6 +627,9 @@ def _reconcile_owned_job(
 ) -> None:
     """Reconciliation observes the named Job only; it never signals a PID."""
     if not job.owner_name or not launcher.owner_exists(job.owner_name):
+        row = repository.conn.execute("PRAGMA database_list").fetchone()
+        record_event(Path(str(row[2])) if row and row[2] else Path(":memory:"), job.id,
+                     "owner_absent_on_reconcile")
         if job.kind == "drive":
             repository.mark_lost_with_tree_end_authority(job.id, source=authority_source)
         else:

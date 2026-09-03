@@ -88,6 +88,7 @@ import uvicorn
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError
+from rtb.operator_jobs.diagnostics import record_exception
 from rtb.operator_jobs.recovery import recover_legacy_jobs
 from rtb.operator_jobs.supervisor import run_owned_job
 from rtb.storage.db import connect as db_connect
@@ -445,7 +446,12 @@ def main(argv: list[str] | None = None) -> None:
         path = Path(args.db).resolve()
         if not path.is_file():
             raise SystemExit(f"python -m rtb.api: --db '{path}' is not an existing regular file")
-        run_owned_job(path, args.own_operator_job, args.owner_handoff_token)
+        try:
+            run_owned_job(path, args.own_operator_job, args.owner_handoff_token)
+        except Exception as error:
+            # Normal SystemExit is an intentional CLI outcome, not owner death.
+            record_exception(path, args.own_operator_job, "owner_exception", error)
+            raise
         return
     if args.recover_operator_jobs:
         path = Path(args.db).resolve()

@@ -183,6 +183,12 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    imports nothing from `rtb`) so `--bind-campaign` shares the binding
 #    rule instead of copying it -- a copy that had already drifted.
 #
+#    Its API identity is positive, not a broad `rtb.api` match: only this
+#    checkout's venv Python with the exact serving `-m rtb.api --db
+#    research.db --registry config/terminals.yaml` command is replaceable.
+#    Detached operator-job owners have a different command contract and
+#    are never selected, including a future differently named owner mode.
+#
 #    THE REACT SHELL IS PINNED TO 5183, not vite's 5173 default, for the
 #    same reason the API sits on 8010 -- RTB-Flow-v1.0 already holds 5173
 #    on this machine, and left on the default vite silently
@@ -709,7 +715,19 @@ MCP handoff:
 7. The human copies to demo and uses `POST /audits/run` for read-only audits.
 
 `rtb.api` never imports `rtb.tester` and launches only the closed orchestrator
-and approved composition roots. On Windows, each payload is created suspended,
+and approved composition roots. Owner Python exceptions and reconciliation's
+observation that a named owner is absent are recorded best-effort beside the
+database in `<db>.operator-job-diagnostics/`: bounded per-job JSON with only
+structural schema/timestamp/job/event, exception module/type, and traceback
+filename/function/line fields. It never serializes exception messages, argv,
+environment, output, source, locals, or tokens; this allowlist construction
+keeps professional-evidence and arbitrary environment secrets out. An absent
+event is observation, not cause: forced/native termination cannot run owner
+cleanup and leaves only absence evidence. Reconciliation is request-driven:
+startup reconciles once and detail GET reconciles; list polling and MCP progress
+are SELECT-only, with no background loop or periodic owner probes.
+
+On Windows, each payload is created suspended,
 given only explicit stdout/stderr handles, and assigned to a named machine-wide
 kill-on-close Job Object whose IO completion port was associated while empty;
 only then is it resumed. The owner retains verified observation handles for
