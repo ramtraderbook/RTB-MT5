@@ -156,6 +156,7 @@ def seal_post_run_artifacts(
     owner_name: str,
     journal_path: str | Path,
     report_path: str | Path,
+    logical_journal_append: bytes | None = None,
 ) -> PostRunArtifactEvidence:
     if owner_name != origin.owner_name or str(Path(journal_path).absolute()) != origin.journal_path:
         raise ValueError("post-run artifacts do not belong to spawn owner")
@@ -170,6 +171,10 @@ def seal_post_run_artifacts(
         before = journal[: origin.journal_before_size]
         if hashlib.sha256(before).hexdigest() != origin.journal_before_sha256:
             raise ValueError("owned journal prefix was rewritten")
+    if logical_journal_append is not None:
+        if not isinstance(logical_journal_append, bytes):
+            raise ValueError("logical journal append is invalid")
+        journal = before + logical_journal_append
     report = Path(report_path).read_bytes()
     if not report:
         raise ValueError("owned process report is absent")
@@ -532,7 +537,12 @@ class OwnedProcess:
         return self._termination_requested.is_set()
 
     def seal_artifacts(
-        self, origin: SpawnOriginIdentity, *, journal_path: str | Path, report_path: str | Path
+        self,
+        origin: SpawnOriginIdentity,
+        *,
+        journal_path: str | Path,
+        report_path: str | Path,
+        logical_journal_append: bytes | None = None,
     ) -> PostRunArtifactEvidence:
         """Seal only after this exact Job-owned process tree completed."""
         with self._state_lock:
@@ -543,6 +553,7 @@ class OwnedProcess:
             owner_name=self.owner_name,
             journal_path=journal_path,
             report_path=report_path,
+            logical_journal_append=logical_journal_append,
         )
 
     @property

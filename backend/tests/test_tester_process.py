@@ -70,6 +70,7 @@ running on this machine at test time.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import os
 import subprocess
@@ -96,6 +97,7 @@ from rtb.tester.errors import (
 )
 from rtb.tester.exploratory import canonical_m1_ohlc_identity
 from rtb.tester.guard import ApprovedTarget
+from rtb.tester.journal import RotatingJournal
 from rtb.tester.tick_divergence import (
     build_tick_segment_evidence,
     parse_tick_segment_evidence_json,
@@ -819,6 +821,70 @@ def test_m1_identity_reader_retries_and_reports_sanitized_chunk_context() -> Non
     assert "2020-01-02T00:00:00Z" in message
     assert "secret" not in message and "C:/Users" not in message
     assert "2026" not in message and "123456789" not in message
+
+
+def test_owned_runner_seals_a_host_local_rotated_journal_logical_append(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rtb.owned_process import (
+        OwnedProcessMetadata,
+        seal_post_run_artifacts,
+        snapshot_spawn_origin,
+    )
+
+    first, second = (datetime(2026, 8, day).date() for day in (19, 20))
+    current = [first]
+    journals = {first: tmp_path / "20260819.log", second: tmp_path / "20260820.log"}
+    journals[first].write_bytes(b"before\n")
+    report = tmp_path / "report.htm"
+    report.write_bytes(b"report")
+    seen: list[bytes] = []
+
+    class Owned:
+        def resume(self): pass
+
+        def communicate_tree(self, **_kwargs):
+            return 0, "", ""
+
+        def close(self):
+            current[0] = second
+            journals[second].write_bytes(b"seal\n")
+
+        def seal_artifacts(self, origin, **kwargs):
+            return seal_post_run_artifacts(origin, owner_name="owner", **kwargs)
+
+    class Launcher:
+        def start_attested(self, *_args, **kwargs):
+            assert kwargs["journal_path"] == journals[first]
+            origin = snapshot_spawn_origin(
+                owner_name="owner",
+                metadata=OwnedProcessMetadata(1, "2026-08-19T00:00:00Z", "terminal64.exe", ""),
+                terminal_data_dir=tmp_path,
+                lease_sha256="b" * 64,
+                journal_path=journals[first],
+                report_path=report,
+            )
+            return Owned(), origin
+
+    monkeypatch.setattr(
+        "rtb.owned_process.owned_artifact_composite_sha256", lambda *_args: "a" * 64
+    )
+    journal = RotatingJournal(journals.__getitem__, local_date=lambda: current[0])
+    runner = process.OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+        journal_path=journals[first], report_path=report, launcher=Launcher(),
+        journal_reader=journal,
+        journal_ready=lambda appended: seen.append(appended) or appended == b"seal\n",
+        journal_wait_seconds=1.0,
+    )
+    runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+
+    assert seen == [b"seal\n"]
+    assert runner.artifact_evidence.journal_append_sha256 == hashlib.sha256(b"seal\n").hexdigest()
+    assert runner.artifact_evidence.journal_after_sha256 == hashlib.sha256(
+        b"before\nseal\n"
+    ).hexdigest()
+    assert runner.artifact_evidence.journal_after_size == len(b"before\nseal\n")
 
 
 def test_owned_runner_waits_for_required_journal_replacement_before_sealing(

@@ -117,6 +117,24 @@ def _professional_journal_date_stamp(observed_at: datetime | None = None) -> str
     return f"{local_time:%Y%m%d}"
 
 
+def _professional_rotating_journal(
+    terminal_data_dir: Path,
+    *,
+    local_date_provider: Callable[[], date] | None = None,
+    path_resolver: Callable[[date], Path] | None = None,
+):
+    """Create the one host-local journal reader shared by a professional run."""
+    from rtb.tester.journal import RotatingJournal
+
+    return RotatingJournal(
+        path_resolver or (
+            lambda day: _professional_journal_path(terminal_data_dir, f"{day:%Y%m%d}")
+        ),
+        local_date_provider or (lambda: datetime.now().astimezone().date()),
+        journal_mode="replace",
+    )
+
+
 def _causal_diagnostic_bundle(
     *,
     attempt_id: str,
@@ -603,6 +621,7 @@ class OwnedMt5ProfessionalBoundary:
         _probes, manifest = parse_mql_dependency_plan(
             artifacts.mq5_path.read_text(encoding="utf-8")
         )
+        journal = _professional_rotating_journal(self.terminal_data_dir)
         journal_path = _professional_journal_path(
             self.terminal_data_dir, _professional_journal_date_stamp()
         )
@@ -623,9 +642,10 @@ class OwnedMt5ProfessionalBoundary:
             journal_ready=journal_ready,
             journal_wait_seconds=15.0,
             journal_mode="replace",
+            journal_reader=journal,
         )
         observer = IndependentRunObserver(
-            journal_path,
+            journal,
             self.copy_ticks_range,
             profile.symbol,
             -1,
@@ -708,7 +728,7 @@ class OwnedMt5ProfessionalBoundary:
             frame_verifier=None,
             independent_observer=observer,
             attestation_attempt_id=attempt_id,
-            log_probe=journal_path.read_bytes,
+            log_probe=journal.read_bytes,
             owned_evidence_probe=owned_evidence,
             tester_runner=run_owned,
             evaluation_mode=evaluation_mode,

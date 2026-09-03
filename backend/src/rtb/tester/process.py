@@ -208,6 +208,7 @@ from rtb.tester.errors import (
 )
 from rtb.tester.exploratory import M1OhlcDatasetIdentity, M1OhlcIdentityAccumulator
 from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, ApprovedTarget, resolve_research_prefix
+from rtb.tester.journal import JournalAppendReader
 from rtb.tester.provider_diagnostics import (
     DEFAULT_MARKET_DATA_RETRY_POLICY,
     MarketDataAcquisitionError,
@@ -357,6 +358,7 @@ class OwnedProcessRunner:
         journal_ready: Callable[[bytes], bool] | None = None,
         journal_wait_seconds: float = 5.0,
         journal_mode: str = "append",
+        journal_reader: JournalAppendReader | None = None,
     ) -> None:
         from rtb.owned_process import OwnedProcessLauncher
 
@@ -368,6 +370,7 @@ class OwnedProcessRunner:
         self.launcher = launcher or OwnedProcessLauncher()
         self.journal_ready = journal_ready
         self.journal_wait_seconds = journal_wait_seconds
+        self.journal_reader = journal_reader
         if journal_mode not in {"append", "replace"}:
             raise ProcessLaunchError("owned journal mode must be append or replace")
         self.journal_mode = journal_mode
@@ -380,6 +383,9 @@ class OwnedProcessRunner:
         from rtb.owned_process import owned_artifact_composite_sha256
 
         report_path = self.report_path or self._report_path_from_command(command)
+        if self.journal_reader is not None:
+            self.journal_reader.begin()
+            self.journal_path = self.journal_reader.initial_path
 
         owned, origin = self.launcher.start_attested(
             self.owner_name,
@@ -415,16 +421,19 @@ class OwnedProcessRunner:
                     )
                 deadline = time.monotonic() + self.journal_wait_seconds
                 while True:
-                    current = (
-                        self.journal_path.read_bytes()
-                        if self.journal_path.exists()
-                        else b""
-                    )
-                    appended = (
-                        current
-                        if self.journal_mode == "replace"
-                        else current[origin.journal_before_size :]
-                    )
+                    if self.journal_reader is not None:
+                        appended = self.journal_reader.read_bytes()
+                    else:
+                        current = (
+                            self.journal_path.read_bytes()
+                            if self.journal_path.exists()
+                            else b""
+                        )
+                        appended = (
+                            current
+                            if self.journal_mode == "replace"
+                            else current[origin.journal_before_size :]
+                        )
                     if self.journal_ready(appended):
                         break
                     if time.monotonic() >= deadline:
@@ -436,6 +445,9 @@ class OwnedProcessRunner:
                 origin,
                 journal_path=self.journal_path,
                 report_path=report_path,
+                logical_journal_append=(
+                    self.journal_reader.read_bytes() if self.journal_reader is not None else None
+                ),
             )
             self.origin = origin
             self.artifact_evidence = evidence

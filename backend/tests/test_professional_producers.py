@@ -5,6 +5,8 @@ import hashlib
 import json
 from argparse import Namespace
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -155,6 +157,67 @@ def test_professional_journal_is_the_local_tester_agent_log(tmp_path) -> None:
     assert _professional_journal_path(tmp_path, "20260819") == (
         tmp_path / "Tester" / "Agent-127.0.0.1-3000" / "logs" / "20260819.log"
     )
+
+
+def test_professional_boundary_shares_rotating_journal_with_observer(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rtb.tester.journal import RotatingJournal
+
+    source = tmp_path / "candidate.mq5"
+    source.write_text("// instrumented", encoding="utf-8")
+    captured: dict[str, object] = {}
+
+    def observer(journal, *_args, **kwargs):
+        captured["observer_journal"] = journal
+        captured["observer_mode"] = kwargs["journal_mode"]
+        return object()
+
+    def runner(**kwargs):
+        captured["runner_journal"] = kwargs["journal_reader"]
+        captured["runner_mode"] = kwargs["journal_mode"]
+        captured["journal_ready"] = kwargs["journal_ready"]
+        return object()
+
+    def execute(*_args, **kwargs):
+        assert kwargs["independent_observer"] is not None
+        captured["log_probe"] = kwargs["log_probe"]
+        raise RuntimeError("stop after observer construction")
+
+    monkeypatch.setattr("rtb.tester.attestation.parse_mql_dependency_plan", lambda _text: ((), ()))
+    monkeypatch.setattr("rtb.tester.attestation.IndependentRunObserver", observer)
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
+    monkeypatch.setattr("rtb.orchestrator.producers.execute_attested_diagnostic_backtest", execute)
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.EffectiveTesterConfiguration.from_profile",
+        lambda _profile: object(),
+    )
+    profile = SimpleNamespace(
+        require_professional_decisive=lambda: None, symbol="EURUSD", model=4,
+    )
+    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path))
+    reservation = SimpleNamespace(
+        canonical_sha256=lambda: "a" * 64,
+        requested_period="M1",
+        requested_parameters_json="{}",
+        requested_window_from_utc="2026-08-19T00:00:00Z",
+        requested_window_to_utc="2026-08-20T00:00:00Z",
+    )
+
+    with pytest.raises(RuntimeError, match="stop after observer construction"):
+        OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)(
+            approved=object(), artifacts=artifacts, reservation=reservation,
+            stage="oos", ordinal=1, professional_profile=profile,
+            attempt_id="attempt-1", evaluation_mode="tick",
+        )
+
+    journal = captured["observer_journal"]
+    assert isinstance(journal, RotatingJournal)
+    assert journal.journal_mode == "replace"
+    assert captured["runner_journal"] is journal
+    assert captured["runner_mode"] == captured["observer_mode"] == "replace"
+    assert captured["journal_ready"](b"") is False
+    assert captured["log_probe"].__self__ is journal
 
 
 def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(

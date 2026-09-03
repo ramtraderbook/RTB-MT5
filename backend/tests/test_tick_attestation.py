@@ -30,6 +30,7 @@ from rtb.tester.attestation import (
     provider_inclusive_tick_bounds,
     verify_attestation_frames,
 )
+from rtb.tester.journal import RotatingJournal
 from rtb.tester.receipt import EffectiveRunInputs
 from rtb.tester.tick_divergence import (
     CanonicalTickSegmentAccumulator,
@@ -148,6 +149,70 @@ def test_v2_digest_differs_from_v1_and_consumer_rejects_legacy_frames() -> None:
             requested_model=4,
             expected_observations=(),
         )
+
+
+def test_rotating_journal_reads_same_day_append_and_zero_based_midnight_files(tmp_path) -> None:
+    first, second = (datetime(2026, 8, day).date() for day in (19, 20))
+    days = iter((first, first, second, second))
+    paths = {first: tmp_path / "20260819.log", second: tmp_path / "20260820.log"}
+    paths[first].write_bytes(b"before\n")
+    journal = RotatingJournal(paths.__getitem__, local_date=lambda: next(days))
+
+    journal.begin()
+    paths[first].write_bytes(b"before\nsame-day\n")
+    assert journal.read_bytes() == b"same-day\n"
+    paths[second].write_bytes(b"midnight\n")
+    assert journal.read_bytes() == b"same-day\nmidnight\n"
+
+
+def test_rotating_journal_replace_reads_full_same_day_replacement(tmp_path) -> None:
+    first, second = (datetime(2026, 8, day).date() for day in (19, 20))
+    current = [first]
+    paths = {first: tmp_path / "20260819.log", second: tmp_path / "20260820.log"}
+    paths[first].write_bytes(b"preexisting\n")
+    journal = RotatingJournal(
+        paths.__getitem__, local_date=lambda: current[0], journal_mode="replace"
+    )
+
+    journal.begin()
+    paths[first].write_bytes(b"RTB_ATTEST|START\nRTB_ATTEST|END\n")
+
+    assert journal.read_bytes() == b"RTB_ATTEST|START\nRTB_ATTEST|END\n"
+    current[0] = second
+    paths[second].write_bytes(b"midnight\n")
+    assert journal.read_bytes() == b"RTB_ATTEST|START\nRTB_ATTEST|END\nmidnight\n"
+    current[0] = first
+    with pytest.raises(ValueError, match="date moved backwards"):
+        journal.read_bytes()
+
+
+def test_independent_observer_uses_rotating_journal_and_rejects_foreign_seals(tmp_path) -> None:
+    first, second, third = (datetime(2026, 8, day).date() for day in (19, 20, 21))
+    current = [first]
+    paths = {day: tmp_path / f"{day:%Y%m%d}.log" for day in (first, second, third)}
+    journal = RotatingJournal(paths.__getitem__, local_date=lambda: current[0])
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (), "EURUSD", -1, "a" * 64, "attempt-1", 4, ()
+    )
+    observer.begin()
+    paths[first].write_text(_frame("START") + "\n", encoding="utf-8")
+    current[0] = second
+    paths[second].write_text(
+        _frame("END", observations=[]) + "\n"
+        + _frame("START", attempt_id="foreign") + "\n"
+        + _frame("END", attempt_id="foreign", observations=[]) + "\n",
+        encoding="utf-8",
+    )
+    current[0] = third
+    paths[third].write_text("later\n", encoding="utf-8")
+
+    assert observer.frames() == (_frame("START"), _frame("END", observations=[]))
+    assert not journal_attestation_ready(
+        (_frame("START", attempt_id="foreign") + "\n"
+         + _frame("END", attempt_id="foreign", observations=[]) + "\n").encode(),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+    )
 
 
 def test_independent_observer_uses_owned_journal_and_copy_ticks_range(tmp_path) -> None:

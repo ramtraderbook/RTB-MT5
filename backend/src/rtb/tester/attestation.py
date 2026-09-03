@@ -12,10 +12,12 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
+from rtb.tester.journal import JournalAppendReader
 
 _HEADER = b"RTBTICK\0" + struct.pack(">I", 2)
 _DOMAIN = "rtb.tester.attestation"
@@ -574,7 +576,7 @@ class MqlDependencyProbe:
 class IndependentRunObserver:
     """Read same-spawn journal frames and independently reproduce delivered ticks."""
 
-    journal_path: Any
+    journal_path: Path | JournalAppendReader
     copy_ticks_range: Any
     symbol: str
     selection_flags: int
@@ -591,17 +593,23 @@ class IndependentRunObserver:
     _progress_ordinal: int = 0
 
     def begin(self, baseline: bytes | None = None) -> None:
+        if self.journal_mode not in {"append", "replace"}:
+            raise TickAttestationError("same-spawn journal mode is invalid")
+        if isinstance(self.journal_path, JournalAppendReader):
+            self.journal_path.begin()
+            self.before = b""
+            return
         if self.journal_mode == "replace":
             self.before = b""
             return
-        if self.journal_mode != "append":
-            raise TickAttestationError("same-spawn journal mode is invalid")
         path = self.journal_path
         self.before = (
             baseline if baseline is not None else (path.read_bytes() if path.exists() else b"")
         )
 
     def append_bytes(self) -> bytes:
+        if isinstance(self.journal_path, JournalAppendReader):
+            return self.journal_path.read_bytes()
         after = self.journal_path.read_bytes()
         if not after.startswith(self.before):
             raise TickAttestationError("same-spawn journal prefix was rewritten")
