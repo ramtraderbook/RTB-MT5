@@ -98,7 +98,7 @@ def test_now_utc_iso_preserves_microseconds(monkeypatch) -> None:
 
 
 def test_bootstrap_release_professional_attempt_claim_uses_canonical_timestamp(
-    tmp_path: Path, fake_mt5
+    tmp_path: Path, fake_mt5, monkeypatch
 ) -> None:
     db_path = tmp_path / "release.db"
     conn = db.connect(db_path)
@@ -117,13 +117,9 @@ def test_bootstrap_release_professional_attempt_claim_uses_canonical_timestamp(
     )
     attempts = ProfessionalAttemptRepository(conn)
     jobs = OperatorJobRepository(conn)
-    attempt = attempts.reserve_durable(
-        candidate_id=1,
-        stage="optimization",
-        ordinal=1,
-        identity=_reservation(),
-        dispatched_at_utc="2020-08-13T23:59:59Z",
-    )
+    started_at = "2026-09-02T14:31:32.198288Z"
+    dispatched_at = claimed_at = "2026-09-02T14:31:33Z"
+    finished_at = "2026-09-02T15:01:19.526067Z"
     job = jobs.create(
         kind="drive",
         candidate_public_id="cand-1",
@@ -135,10 +131,24 @@ def test_bootstrap_release_professional_attempt_claim_uses_canonical_timestamp(
     jobs.mark_running(
         job.id,
         pid=41,
-        process_started_at_utc="2020-08-14T00:00:00Z",
+        process_started_at_utc=started_at,
         executable=sys.executable,
         fingerprint="f" * 64,
     )
+    attempt = attempts.reserve_durable(
+        candidate_id=1,
+        stage="optimization",
+        ordinal=1,
+        identity=_reservation(),
+        dispatched_at_utc=dispatched_at,
+    )
+    attempts._conn.execute(
+        "UPDATE professional_stage_attempts SET execution_claim_token=?,"
+        "execution_claimed_at_utc=? WHERE attempt_id=?",
+        ("c" * 64, claimed_at, attempt.attempt_id),
+    )
+    conn.commit()
+    monkeypatch.setattr("rtb.storage.operator_jobs._now", lambda: finished_at)
     jobs.finish(
         job.id,
         state="lost",
@@ -147,16 +157,6 @@ def test_bootstrap_release_professional_attempt_claim_uses_canonical_timestamp(
         stderr="",
         error="persisted owner is absent; kill-on-close ended its tree",
     )
-    attempts._conn.execute(
-        "UPDATE professional_stage_attempts SET execution_claim_token=?,"
-        "execution_claimed_at_utc=? WHERE attempt_id=?",
-        ("c" * 64, "2020-08-14T00:00:01Z", attempt.attempt_id),
-    )
-    conn.execute(
-        "UPDATE operator_jobs SET finished_at_utc='2020-08-14T00:00:02.123456Z' WHERE id=?",
-        (job.id,),
-    )
-    conn.commit()
     registry_path = tmp_path / "terminals.yaml"
     registry_path.write_text(
         "terminals:\n"
@@ -182,4 +182,11 @@ def test_bootstrap_release_professional_attempt_claim_uses_canonical_timestamp(
         connection.disconnect()
 
     assert payload["status"] == "released", payload["message"]
-    assert payload["released_at_utc"].endswith("Z")
+    released_at = payload["released_at_utc"]
+    assert released_at.endswith("Z")
+    parsed_release = datetime.fromisoformat(released_at)
+    assert parsed_release.tzinfo is UTC
+    assert parsed_release > datetime.fromisoformat(finished_at)
+    fractional_seconds = released_at.removesuffix("Z").partition(".")[2]
+    assert len(fractional_seconds) == 6
+    assert fractional_seconds.isdigit()

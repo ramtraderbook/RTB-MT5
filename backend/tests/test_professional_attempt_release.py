@@ -6,6 +6,7 @@ import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
@@ -13,7 +14,7 @@ from rtb.operator_jobs import supervisor
 from rtb.owned_process import OwnedProcessMetadata
 from rtb.storage import db
 from rtb.storage.evidence import ProfessionalAttemptRepository
-from rtb.storage.operator_jobs import OperatorJobRepository, TreeEndAuthoritySource
+from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository, TreeEndAuthoritySource
 from rtb.storage.schema import apply_migrations
 from rtb.tester.receipt import ReservationIdentity
 
@@ -85,23 +86,46 @@ def _repositories(tmp_path: Path):
     return conn, ProfessionalAttemptRepository(conn), OperatorJobRepository(conn)
 
 
-def _claimed_attempt(repository: ProfessionalAttemptRepository) -> tuple[str, str]:
+_STARTED_AT = "2026-09-02T14:31:32.198288Z"
+_DISPATCHED_AT = _CLAIMED_AT = "2026-09-02T14:31:33Z"
+_FINISHED_AT = "2026-09-02T15:01:19.526067Z"
+
+
+def _finish_terminal_drive(repository: OperatorJobRepository, job_id: str, *, state: str) -> None:
+    with patch("rtb.storage.operator_jobs._now", return_value=_FINISHED_AT):
+        repository.finish(
+            job_id,
+            state=state,
+            exit_code=1,
+            stdout="",
+            stderr="",
+            error=_OWNER_ABSENT_DIAGNOSTIC if state == "lost" else None,
+        )
+
+
+def _claimed_attempt(
+    repository: ProfessionalAttemptRepository, jobs: OperatorJobRepository, path: Path,
+    *, state: str = "lost",
+) -> tuple[str, str, OperatorJob]:
+    job = _terminal_drive(jobs, path, state="running")
     attempt = repository.reserve_durable(
         candidate_id=1,
         stage="optimization",
         ordinal=1,
         identity=_reservation(),
-        dispatched_at_utc="2020-08-13T23:59:59Z",
+        dispatched_at_utc=_DISPATCHED_AT,
     )
     claim = "c" * 64
     # This fixture models a genuine pre-061 claim: its historical claim has no epoch.
     repository._conn.execute(
         "UPDATE professional_stage_attempts SET execution_claim_token=?,"
         "execution_claimed_at_utc=? WHERE attempt_id=?",
-        (claim, "2020-08-14T00:00:01Z", attempt.attempt_id),
+        (claim, _CLAIMED_AT, attempt.attempt_id),
     )
     repository._conn.commit()
-    return attempt.attempt_id, claim
+    if state != "running":
+        _finish_terminal_drive(jobs, job.id, state=state)
+    return attempt.attempt_id, claim, jobs.get(job.id)
 
 
 def _terminal_drive(repository: OperatorJobRepository, path: Path, *, state: str = "lost"):
@@ -116,19 +140,12 @@ def _terminal_drive(repository: OperatorJobRepository, path: Path, *, state: str
     repository.mark_running(
         job.id,
         pid=41,
-        process_started_at_utc="2020-08-14T00:00:00Z",
+        process_started_at_utc=_STARTED_AT,
         executable=sys.executable,
         fingerprint="f" * 64,
     )
     if state != "running":
-        repository.finish(
-            job.id,
-            state=state,
-            exit_code=1,
-            stdout="",
-            stderr="",
-            error=_OWNER_ABSENT_DIAGNOSTIC if state == "lost" else None,
-        )
+        _finish_terminal_drive(repository, job.id, state=state)
     return repository.get(job.id)
 
 
@@ -147,14 +164,13 @@ def _release_arguments(attempt_id: str, operator_job_id: str, *, key: str = "rel
         "actor": "operator@example.test",
         "idempotency_key": key,
         "owner_exists": lambda _owner_name: False,
-        "now_fn": lambda: datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+        "now_fn": lambda: "2026-09-02T15:01:20Z",
     }
 
 
 def test_proven_dead_terminal_drive_releases_claim_and_allows_reclaim(tmp_path: Path) -> None:
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path)
+    attempt_id, claim, job = _claimed_attempt(attempts, jobs, tmp_path)
 
     released = _release(conn, **_release_arguments(attempt_id, job.id))
 
@@ -192,8 +208,7 @@ def test_proven_dead_terminal_drive_releases_claim_and_allows_reclaim(tmp_path: 
 
 def test_running_job_refuses_release_without_mutating_claim(tmp_path: Path) -> None:
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path, state="running")
+    attempt_id, claim, job = _claimed_attempt(attempts, jobs, tmp_path, state="running")
 
     with pytest.raises(ValueError, match="terminal|running|proof"):
         _release(conn, **_release_arguments(attempt_id, job.id))
@@ -203,8 +218,7 @@ def test_running_job_refuses_release_without_mutating_claim(tmp_path: Path) -> N
 
 def test_committed_attempt_refuses_release(tmp_path: Path) -> None:
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path)
+    attempt_id, claim, job = _claimed_attempt(attempts, jobs, tmp_path)
     conn.execute("DROP TRIGGER professional_stage_attempts_commit_once")
     conn.execute(
         "UPDATE professional_stage_attempts SET state='COMMITTED',outcome_json='{}',"
@@ -223,8 +237,7 @@ def test_release_audit_is_immutable_and_idempotent_without_clearing_a_later_clai
     tmp_path: Path,
 ) -> None:
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, _claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path)
+    attempt_id, _claim, job = _claimed_attempt(attempts, jobs, tmp_path)
     arguments = _release_arguments(attempt_id, job.id)
 
     first = _release(conn, **arguments)
@@ -259,8 +272,7 @@ def test_release_audit_is_immutable_and_idempotent_without_clearing_a_later_clai
 
 def test_generic_indeterminate_lost_refuses_release(tmp_path: Path) -> None:
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path)
+    attempt_id, claim, job = _claimed_attempt(attempts, jobs, tmp_path)
     conn.execute(
         "UPDATE operator_jobs SET error=? WHERE id=?",
         ("indeterminate: accounting mismatch", job.id),
@@ -275,8 +287,7 @@ def test_generic_indeterminate_lost_refuses_release(tmp_path: Path) -> None:
 
 def test_legacy_restart_owner_absence_diagnostic_mints_canonical_authority(tmp_path: Path) -> None:
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, _claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path)
+    attempt_id, _claim, job = _claimed_attempt(attempts, jobs, tmp_path)
     conn.execute(
         "UPDATE operator_jobs SET error=? WHERE id=?",
         ("persisted owner is absent after restart; kill-on-close ended its tree", job.id),
@@ -438,8 +449,7 @@ def test_mcp_registers_and_dispatches_professional_claim_release(tmp_path: Path,
     authoring_context = authoring_context.__wrapped__(tmp_path)
     verification_context = verification_context.__wrapped__(tmp_path)
     conn, attempts, jobs = _repositories(tmp_path)
-    attempt_id, _claim = _claimed_attempt(attempts)
-    job = _terminal_drive(jobs, tmp_path)
+    attempt_id, _claim, job = _claimed_attempt(attempts, jobs, tmp_path)
     connection = MT5Connection(
         api=fake_mt5,
         cfg=TerminalConnectionConfig(path=None, installed=True),
@@ -487,10 +497,6 @@ def test_mcp_registers_and_dispatches_professional_claim_release(tmp_path: Path,
 def _post_migration_claimed_job(
     conn, attempts, jobs, path: Path, *, claimed_at: str, operator_bound: bool = False,
 ):
-    attempt = attempts.reserve_durable(
-        candidate_id=1, stage="optimization", ordinal=2, identity=_reservation(),
-        dispatched_at_utc="2020-08-13T23:59:59Z",
-    )
     job = jobs.create(
         kind="drive", candidate_public_id="cand-1", campaign_public_id="camp-1",
         terminal_id="research_01", arguments=_drive_arguments(path),
@@ -499,6 +505,10 @@ def _post_migration_claimed_job(
     jobs.mark_running(
         job.id, pid=42, process_started_at_utc=claimed_at, executable=sys.executable,
         fingerprint="f" * 64,
+    )
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=2, identity=_reservation(),
+        dispatched_at_utc=claimed_at,
     )
     attempts.claim_execution_durable(
         attempt.attempt_id, claim_token="d" * 64, claimed_at_utc=claimed_at,
@@ -516,7 +526,8 @@ def test_post_061_direct_cli_claim_refuses_mcp_release(
     attempt_id, job = _post_migration_claimed_job(
         conn, attempts, jobs, tmp_path, claimed_at=claimed_at,
     )
-    jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
+    with patch("rtb.storage.operator_jobs._now", return_value=_FINISHED_AT):
+        jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
 
     with pytest.raises(ValueError, match="direct CLI claim is reboot-offline-only"):
         _release(conn, **_release_arguments(attempt_id, job.id))
@@ -528,8 +539,49 @@ def test_operator_bound_post_061_claim_releases(tmp_path: Path) -> None:
         conn, attempts, jobs, tmp_path, claimed_at="2020-08-14T00:00:01Z",
         operator_bound=True,
     )
-    jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
+    with patch("rtb.storage.operator_jobs._now", return_value=_FINISHED_AT):
+        jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
 
     released = _release(conn, **_release_arguments(attempt_id, job.id))
 
     assert released.proof_kind == "bound_windows_job_owner_absent_kill_on_close"
+
+
+def test_candidate_22_release_preserves_real_lifecycle_causal_order(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    conn, attempts, jobs = _repositories(tmp_path)
+    started_at = "2026-09-02T14:31:32.198288Z"
+    dispatched_at = claimed_at = "2026-09-02T14:31:33Z"
+    finished_at = "2026-09-02T15:01:19.526067Z"
+    released_at = "2026-09-02T15:01:20Z"
+    job = jobs.create(
+        kind="drive", candidate_public_id="cand-1", campaign_public_id="camp-1",
+        terminal_id="research_01", arguments=_drive_arguments(tmp_path),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    jobs.mark_running(
+        job.id, pid=42, process_started_at_utc=started_at, executable=sys.executable,
+        fingerprint="f" * 64,
+    )
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=2, identity=_reservation(),
+        dispatched_at_utc=dispatched_at,
+    )
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token="d" * 64, claimed_at_utc=claimed_at,
+        operator_job_id=job.id, owner_name=job.owner_name,
+    )
+    monkeypatch.setattr("rtb.storage.operator_jobs._now", lambda: finished_at)
+    jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
+
+    assert started_at <= dispatched_at <= claimed_at <= finished_at <= released_at
+    arguments = _release_arguments(attempt.attempt_id, job.id, key="candidate-22-release")
+    arguments["now_fn"] = lambda: released_at
+    released = _release(conn, **arguments)
+
+    assert released.proof_kind == "bound_windows_job_owner_absent_kill_on_close"
+    current = attempts.get(attempt.attempt_id)
+    assert current is not None
+    assert current.execution_claim_token is None
+    assert current.execution_claimed_at_utc is None

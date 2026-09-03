@@ -140,7 +140,7 @@ def release_execution_claim_for_proven_dead_operator_job(
         _started, start_time = _canonical_timestamp(started, "job start timestamp")
         _finished, finish_time = _canonical_timestamp(finished, "job finish timestamp")
         released_at, release_time = _canonical_timestamp(now_fn(), "release timestamp")
-        if not dispatched_time <= start_time <= claim_time <= finish_time <= release_time:
+        if not start_time <= dispatched_time <= claim_time <= finish_time <= release_time:
             raise ValueError(
                 "attempt/job/release timestamps are outside the strict lifecycle interval"
             )
