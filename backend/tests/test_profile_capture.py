@@ -373,7 +373,7 @@ def test_profile_observer_reverifies_lease_immediately_after_initialize(
     assert calls == ["initialize", "verify", "shutdown"]
 
 
-@pytest.mark.parametrize("defect", ["second_unowned", "unowned", "changed", "malformed", "error"])
+@pytest.mark.parametrize("defect", ["second_owned", "unowned", "changed", "malformed", "error"])
 def test_profile_worker_rejects_unbound_observation_before_dataset_or_persistence(
     defect: str,
 ) -> None:
@@ -392,14 +392,15 @@ def test_profile_worker_rejects_unbound_observation_before_dataset_or_persistenc
     class ProfileWorker(Owned):
         alive = False
         def resume(self): self.alive = True
-        def authenticates_pid(self, pid): return pid == 42 and defect != "unowned"
+        def authenticates_pid(self, pid):
+            return (pid == 42 and defect != "unowned") or (pid == 43 and defect == "second_owned")
         def stdout_snapshot(self): return output
 
     worker = ProfileWorker()
     def inventory():
         if not worker.alive:
             return ()
-        return (terminal, second) if defect == "second_unowned" else (terminal,)
+        return (terminal, second) if defect == "second_owned" else (terminal,)
 
     conn = db.connect(":memory:")
     with pytest.raises(CaptureBlocked):
@@ -919,3 +920,52 @@ def test_raw_replace_is_blocked_and_broker_suffix_uses_base_symbol() -> None:
                      "execution_profile_supersessions WHERE old_profile_id=? AND new_profile_id=?",
                      (profile_id, corrected))
     assert _symbol_suffix("EURUSD.a", "EURUSD") == ".a"
+
+
+@pytest.mark.parametrize("foreign_first", [False, True])
+@pytest.mark.parametrize("defect", [None, "foreign_only", "two_owned", "recycled_pid", "malformed"])
+def test_profile_parent_selects_reported_job_identity(foreign_first, defect):
+    terminal = ProcessInfo(42, _terminal().path, "terminal /portable", "original", 41)
+    foreign = ProcessInfo(43, _terminal().path, "terminal /portable", "foreign", 41)
+    payload = {"observed": _payload()[0], "terminal_pid": 42,
+               "terminal_fingerprint": process_fingerprint(terminal)}
+    if defect == "malformed":
+        payload["terminal_pid"] = True
+    if defect == "recycled_pid":
+        terminal = ProcessInfo(42, _terminal().path, "terminal /portable", "reused", 41)
+    candidates = (foreign, terminal) if foreign_first else (terminal, foreign)
+    if defect == "foreign_only":
+        candidates = (foreign,)
+
+    class Worker(Owned):
+        def stdout_snapshot(self): return json.dumps(payload) + "\n"
+        def authenticates_pid(self, pid): return pid == 42 or defect == "two_owned"
+
+    worker = Worker()
+    def read():
+        return profile_probe._read_profile_worker(
+            None, "unused", "2099-01-01T00:00:00Z", _terminal().path,
+            worker, lambda: candidates,
+        )
+    if defect is not None:
+        with pytest.raises(CaptureBlocked):
+            read()
+    else:
+        observed, leased = read()
+        assert observed == payload["observed"] and leased == terminal
+
+
+@pytest.mark.parametrize("foreign_first", [False, True])
+def test_profile_child_refuses_unattributable_same_path_observations(
+    monkeypatch, capsys, foreign_first,
+):
+    owned = ProcessInfo(42, _terminal().path, "terminal /portable", "original", 41)
+    foreign = ProcessInfo(43, _terminal().path, "terminal /portable", "foreign", 99)
+    candidates = (foreign, owned) if foreign_first else (owned, foreign)
+    monkeypatch.setattr(profile_probe, "list_terminal_processes", lambda: candidates)
+    def observe(_path, _symbol, _base_symbol, *, after_initialize):
+        after_initialize()
+        pytest.fail("ambiguous SDK observation must not be attributed by assumption")
+    monkeypatch.setattr(profile_probe, "_observe_terminal", observe)
+    assert profile_probe._child(_terminal().path, "EURUSD", "EURUSD") == 2
+    assert "one observable terminal identity" in json.loads(capsys.readouterr().out)["error"]

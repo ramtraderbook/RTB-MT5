@@ -554,8 +554,10 @@ def _read_profile_worker(conn, operation_id, deadline_text, path, owned, invento
             or type(payload["terminal_pid"]) is not int
         ):
             raise ValueError("profile worker envelope")
-        matches = tuple(item for item in inventory() if same_executable(item.executable_path, path))
-        if (len(matches) != 1 or matches[0].pid != payload["terminal_pid"]
+        matches = tuple(item for item in inventory()
+                        if same_executable(item.executable_path, path)
+                        and item.pid == payload["terminal_pid"])
+        if (len(matches) != 1
                 or process_fingerprint(matches[0]) != payload["terminal_fingerprint"]):
             raise CaptureBlocked("owned profile worker terminal identity differs")
         leased = matches[0]

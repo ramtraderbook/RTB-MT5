@@ -369,14 +369,6 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         (process.ProcessInfo(
             12, "C:/MT5/Research-01/terminal64.exe", "terminal", "later", 10,
         ),),
-        (
-            process.ProcessInfo(
-                11, "C:/MT5/Research-01/terminal64.exe", "terminal", "original", 10,
-            ),
-            process.ProcessInfo(
-                12, "C:/MT5/Research-01/terminal64.exe", "terminal", "foreign", 10,
-            ),
-        ),
         (process.ProcessInfo(
             11, "C:/MT5/Research-01/terminal64.exe", "terminal", "reused", 10,
         ),),
@@ -3713,19 +3705,21 @@ class TestOwnedTerminalProcess:
 
         assert "private provider detail" not in str(caught.value)
 
-    def test_foreign_replacement_is_refused_without_fallback_signal(
+    def test_foreign_same_path_is_ignored_without_pid_signal(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         owned = _FakeOwnedTerminal()
         foreign = _owned_process_info(pid=9999, parent_pid=4242)
         monkeypatch.setattr(process, "list_terminal_processes", lambda: (foreign,))
 
-        with pytest.raises(ProcessLaunchError, match="foreign replacement identity"):
-            process._close_owned_terminal_session(
-                _approved().path, root_pid=4242, timeout=1.0, owned=owned
-            )
-
-        assert "terminate" not in owned.calls
+        monkeypatch.setattr(
+            process, "_request_main_window_close",
+            lambda _pid: pytest.fail("foreign terminal must never receive a close request"),
+        )
+        process._close_owned_terminal_session(
+            _approved().path, root_pid=4242, timeout=1.0, owned=owned
+        )
+        assert owned.calls[-2:] == ["terminate", "communicate"]
 
     def test_reused_pid_identity_is_refused_without_fallback_signal(
         self, monkeypatch: pytest.MonkeyPatch
@@ -3846,3 +3840,96 @@ class TestProfessionalEvidenceKeyIsolation:
         assert isinstance(child_env, dict)
         assert "RTB_PROFESSIONAL_EVIDENCE_KEY" not in child_env
         assert child_env["RTB_TESTER_ENV_SENTINEL"] == "preserved"
+
+
+@pytest.mark.parametrize("phase", ["readiness", "lease"])
+@pytest.mark.parametrize("foreign_first", [False, True])
+def test_job_membership_selects_terminal_among_same_path_processes(phase, foreign_first):
+    """Exercise native Job observation logic through the existing offline OS adapter."""
+    from rtb.owned_process import JobMessage
+    from tests.test_owned_process import Adapter, _owned
+
+    adapter = Adapter(messages=[JobMessage("new", 1), JobMessage("new", 2)],
+                      codes={"process": None})
+    owned = _owned(adapter)
+    terminal = _owned_process_info(pid=2)
+    foreign = _owned_process_info(pid=3, parent_pid=1)
+    inventory = (foreign, terminal) if foreign_first else (terminal, foreign)
+    owned.resume()
+    try:
+        if phase == "readiness":
+            assert process.require_owned_terminal_ready(
+                terminal.executable_path, owned, timeout=1.0,
+                inventory=lambda: inventory, sleep=lambda _seconds: None,
+            ) == terminal
+        else:
+            process.require_owned_terminal_lease(
+                terminal.executable_path, terminal, owned, inventory=lambda: inventory,
+            )
+        assert owned.authenticates_pid(2) and not owned.authenticates_pid(3)
+        assert "open-3" not in adapter.events
+    finally:
+        owned.close()
+
+
+@pytest.mark.parametrize("phase", ["readiness", "lease"])
+@pytest.mark.parametrize("defect", ["foreign-only", "two-owned", "recycled-pid"])
+def test_job_membership_selection_remains_fail_closed(phase, defect):
+    from rtb.owned_process import JobMessage
+    from tests.test_owned_process import Adapter, _owned
+
+    messages = [JobMessage("new", 1), JobMessage("new", 2)]
+    if defect == "two-owned":
+        messages.append(JobMessage("new", 3))
+    adapter = Adapter(messages=messages, codes={"process": None})
+    owned = _owned(adapter)
+    original = _owned_process_info(pid=2)
+    foreign = _owned_process_info(pid=4)
+    changed = _owned_process_info(pid=2, started="2025-01-02T00:00:00Z")
+    observed = {
+        "foreign-only": (foreign,),
+        "two-owned": (original, _owned_process_info(pid=3), foreign),
+        "recycled-pid": (changed, foreign),
+    }[defect]
+    snapshots = iter(((original, foreign), observed)) if defect == "recycled-pid" else None
+    owned.resume()
+    try:
+        with pytest.raises(ProcessLaunchError):
+            if phase == "readiness":
+                process.require_owned_terminal_ready(
+                    original.executable_path, owned, timeout=1.0,
+                    inventory=lambda: next(snapshots) if snapshots is not None else observed,
+                    sleep=lambda _seconds: None,
+                )
+            else:
+                process.require_owned_terminal_lease(
+                    original.executable_path, original, owned, inventory=lambda: observed,
+                )
+        assert "open-4" not in adapter.events
+    finally:
+        owned.close()
+
+
+@pytest.mark.parametrize("foreign_first", [False, True])
+def test_job_membership_cleanup_preserves_foreign_same_path(monkeypatch, foreign_first):
+    owned = _FakeOwnedTerminal()
+    terminal = _owned_process_info()
+    foreign = _owned_process_info(pid=9999, parent_pid=4242)
+    closed = []
+
+    def inventory():
+        if closed:
+            return (foreign,)
+        return (foreign, terminal) if foreign_first else (terminal, foreign)
+
+    monkeypatch.setattr(process, "list_terminal_processes", inventory)
+    monkeypatch.setattr(
+        process, "_request_main_window_close", lambda pid: closed.append(pid) or True,
+    )
+    monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+    process._close_owned_terminal_session(
+        terminal.executable_path, root_pid=4242, timeout=1.0, owned=owned,
+    )
+    assert closed == [terminal.pid]
+    assert inventory() == (foreign,)
+    assert owned.calls[-2:] == ["terminate", "communicate"]

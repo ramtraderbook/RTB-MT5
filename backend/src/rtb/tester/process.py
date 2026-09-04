@@ -1797,17 +1797,19 @@ def require_owned_terminal_ready(
             )
         except Exception as error:
             raise ProcessLaunchError("owned terminal readiness inventory failed") from error
-        if len(matches) > 1:
-            raise ProcessLaunchError("owned terminal readiness observed multiple identities")
-        if matches:
-            current = matches[0]
-            try:
-                authenticated = authenticates_pid(current.pid)
-            except Exception as error:
-                raise ProcessLaunchError(
-                    "owned terminal readiness authentication failed"
-                ) from error
-            if not current.started_at_utc or not authenticated:
+        try:
+            owned_matches = tuple(item for item in matches if authenticates_pid(item.pid))
+        except Exception as error:
+            raise ProcessLaunchError("owned terminal readiness authentication failed") from error
+        # Executable identity scopes the resource; only this Job grants authority.
+        # Multiple terminals inside the same Job still make path-based IPC ambiguous.
+        if len(owned_matches) > 1:
+            raise ProcessLaunchError("owned terminal readiness observed multiple identities in Job")
+        if matches and not owned_matches:
+            raise ProcessLaunchError("owned terminal readiness refused an unauthenticated identity")
+        if owned_matches:
+            current = owned_matches[0]
+            if not current.started_at_utc:
                 raise ProcessLaunchError(
                     "owned terminal readiness refused an unauthenticated identity"
                 )
@@ -1851,13 +1853,14 @@ def require_owned_terminal_lease(
         poll()
         matches = tuple(item for item in inventory()
                         if same_executable(item.executable_path, executable))
+        owned_matches = tuple(item for item in matches if authenticates_pid(item.pid))
         if not matches:
             check = "inventory_empty"
-        elif len(matches) != 1:
-            check = "inventory_ambiguous"
-        elif not authenticates_pid(matches[0].pid):
+        elif not owned_matches:
             check = "job_authentication"
-        elif process_fingerprint(matches[0]) != process_fingerprint(leased):
+        elif len(owned_matches) != 1:
+            check = "inventory_ambiguous"
+        elif process_fingerprint(owned_matches[0]) != process_fingerprint(leased):
             check = "fingerprint_changed"
         else:
             return
@@ -1867,6 +1870,7 @@ def require_owned_terminal_lease(
     raise ProcessLaunchError(
         "owned terminal lease lost authenticated identity: "
         f"check={check}; leased_pid={leased.pid}; matches={len(matches)}; "
+        f"owned_matches={len(owned_matches)}; "
         f"observed_pids={','.join(str(item.pid) for item in matches[:8])}"
     )
 
@@ -2220,8 +2224,10 @@ def read_owned_m1_identity(
 def _close_owned_terminal_session(
     executable: str, *, root_pid: int, timeout: float, owned: object
 ) -> None:
-    """Gracefully close, then authenticate and terminate only the owned Job tree."""
-    if getattr(getattr(owned, "metadata", None), "pid", None) != root_pid:
+    """Close only Job-owned identities; foreign same-path processes are not ours."""
+    authenticates_pid = getattr(owned, "authenticates_pid", None)
+    if (getattr(getattr(owned, "metadata", None), "pid", None) != root_pid
+            or not callable(authenticates_pid)):
         raise ProcessLaunchError("owned terminal cleanup authority does not match root identity")
     deadline = time.monotonic() + timeout
     requested: set[int] = set()
@@ -2233,6 +2239,7 @@ def _close_owned_terminal_session(
                 item
                 for item in list_terminal_processes()
                 if same_executable(item.executable_path, executable)
+                and authenticates_pid(item.pid)
             )
         except Exception as exc:
             raise ProcessLaunchError(
@@ -2250,7 +2257,6 @@ def _close_owned_terminal_session(
         if not matches:
             break
         for item in matches:
-            authenticates_pid = getattr(owned, "authenticates_pid", None)
             if (
                 not item.started_at_utc
                 or not callable(authenticates_pid)
@@ -2292,7 +2298,7 @@ def _close_owned_terminal_session(
         )
     if exact_matches("final"):
         raise ProcessLaunchError(
-            "owned terminal cleanup could not prove exact executable absence"
+            "owned terminal cleanup could not prove exact executable absence within owned Job"
         )
 
 
