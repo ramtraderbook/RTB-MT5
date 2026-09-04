@@ -324,6 +324,19 @@ class TestBadFixturesFireExactCodes:
         assert StaticCheckCode.HANDLE_NOT_RELEASED in codes
 
 
+def test_attestation_result_statement_position_is_rejected() -> None:
+    source = _read_fixture("good.mq5").replace(
+        "SStrategyContext g_ctx;",
+        "SStrategyContext g_ctx;\nRTBAttestationEnd();",
+    )
+
+    report = run_static_checks(source, _ONE_PARAM_DESIGN)
+
+    assert StaticCheckCode.ATTESTATION_RESULT_UNCHECKED in {
+        finding.code for finding in report.findings
+    }
+
+
 class TestTokenizerHandlesEscapesAndCommentLikeStrings:
     """task 1 remediation: the single-pass tokenizer must not be
     fooled by an escaped quote inside a string, or by string CONTENT

@@ -84,13 +84,16 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
+import tempfile
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from enum import StrEnum
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -146,21 +149,37 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
-from rtb.storage.evidence import ProfessionalAttemptRepository
+from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.attestation import (
+    _MT5_PERIOD_CODES,
     DependencyObservation,
+    IndependentTickEvidenceReader,
     TickRecord,
+    TickStreamEvidence,
+    _parse_owned_tick_segments,
+    canonical_attestation_frame,
     canonical_tick_stream,
+    decode_owned_journal,
+    extract_attestation_frames,
+    reconstruct_owned_attestation,
+    verify_attestation_frames,
 )
 from rtb.tester.errors import ProcessLaunchError
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
+from rtb.tester.journal import RotatingJournal
 from rtb.tester.professional_profile import canonical_symbol_contract_sha256
-from rtb.tester.profile_probe import CaptureBlocked, profile_capture_status
+from rtb.tester.profile_probe import (
+    CaptureBlocked,
+    capture_evaluation_manifest_owned,
+    profile_capture_status,
+)
+from rtb.tester.receipt import EffectiveRunInputs
+from rtb.tester.receipt import TesterExecutionReceipt as _TesterExecutionReceipt
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
-from rtb.tester.tick_divergence import build_tick_segment_evidence
+from rtb.tester.tick_divergence import build_tick_segment_evidence, parse_tick_segment_evidence_json
 from rtb.tester.tickdata import (
     CoverageChunk,
     CoverageWindow,
@@ -1030,6 +1049,48 @@ def _technical_control_design(*, strategy_id: str) -> StrategyDesign:
     )
 
 
+def _technical_control_semantic_diagnostic_log() -> str:
+    """Deterministic fake authoring-semantic evidence for the control."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;ma_cross_up=1.0;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;ma_cross_up=1.0;end=1",
+        )
+    )
+
+
+def test_technical_control_fake_semantic_evidence_verifies_and_reaches_mint_floor() -> None:
+    """Keep the receipt acceptance fake aligned to its control example."""
+    from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
+    from rtb.flow.semantics import (
+        MINIMUM_VERIFIED_MATCHING_BARS,
+        SemanticOutcome,
+        evaluate_semantics,
+        reaches_the_evidence_floor,
+        verified_example_match_counts,
+    )
+
+    design = _technical_control_design(strategy_id="technical-control-semantic-pin")
+    records = extract_signal_evals(parse_diagnostic_log(
+        _technical_control_semantic_diagnostic_log(),
+        expected_kernel_version=_KERNEL_VERSION,
+    ))
+    evaluation = evaluate_semantics(design, records)
+
+    assert [record.conditions for record in records] == [
+        {"ma_cross_up": 1.0}, {"ma_cross_up": 1.0},
+    ]
+    assert evaluation.outcome is SemanticOutcome.VERIFIED
+    assert evaluation.example_verdicts["technical-control-long"].value == "VERIFIED"
+    assert (
+        verified_example_match_counts(evaluation)["technical-control-long"]
+        >= MINIMUM_VERIFIED_MATCHING_BARS
+    )
+    assert reaches_the_evidence_floor(evaluation)
+
+
 def test_live_technical_control_is_frozen_and_static_check_clean() -> None:
     from rtb.tester.attestation import parse_mql_dependency_plan
 
@@ -1143,7 +1204,7 @@ def _install_owned_mt5_edges(
         )
         common = {"attempt_id": attempt, "domain": "rtb.tester.attestation",
                   "reservation_sha256": "0" * 64 if state["mode"] == "authority"
-                  else reservation, "schema_version": 1}
+                  else reservation, "schema_version": 2}
         actual_inputs = {key: value for key, value in inputs.items()
                          if not key.startswith("InpAttestation")}
         start = {**common, "event": "START", "actual": {
@@ -1154,7 +1215,12 @@ def _install_owned_mt5_edges(
         end = {**common, "event": "END",
                "count": evidence.count + (state["mode"] == "count"),
                "digest": owned_evidence.digest,
-               "observations": [observation.canonical_payload()]}
+               "observations": [observation.canonical_payload()],
+               "daily_bid_extrema": [
+                   {"day": item.day, "bid_min": item.bid_min, "bid_max": item.bid_max,
+                    "ask_min": item.ask_min, "ask_max": item.ask_max}
+                   for item in owned_evidence.daily_bid_extrema
+               ]}
         segments = build_tick_segment_evidence(
             owned_rows, symbol=kwargs["symbol"], timeframe=kwargs["period"],
             start_utc=datetime.fromisoformat(start_utc.replace("Z", "+00:00")),
@@ -1171,8 +1237,14 @@ def _install_owned_mt5_edges(
             runner.journal_wait_seconds = 0.01
         adapter = adapters[-1]
         def publish():
+            capability = "RTB_ATTEST_DIAG|" + json.dumps({
+                "schema": "rtb.attest-diag/v1", "event": "CAPABILITY",
+                "attempt_id": attempt, "reservation_sha256": reservation,
+            }, sort_keys=True, separators=(",", ":"))
+            capability += " " * (4000 - len(capability))
+            assert len(capability) == 4000
             origin_report.write_bytes(_owned_report_bytes(kwargs["symbol"]))
-            runner.journal_path.write_bytes(appended)
+            runner.journal_path.write_bytes((capability + "\n").encode() + appended)
         adapter.publish = publish
         result = runner.run(("terminal64.exe",), cwd=work, timeout=1.0)
         assert result.exit_code == 0 and result.timed_out is False
@@ -1223,12 +1295,9 @@ def _professional_process_boundary(
         )}
         if kwargs["stage"] == "causality":
             refusals = (
-                ("order", r"classification=ORDER.*first_divergent_segment=0.*"
-                          r"divergent_segment_count=1"),
-                ("content", r"classification=CONTENT.*differing_fields=\['bid'\].*"
-                            r"first_divergent_segment=0"),
-                ("distributed", r"classification=CONTENT.*differing_fields=\['bid'\].*"
-                                r"divergent_segment_count=2"),
+                ("order", "validated market tick divergence"),
+                ("content", "validated market tick divergence"),
+                ("distributed", "validated market tick divergence"),
                 ("count", r"count_delta=\+1"),
                 ("identity", "observed terminal facts differ"),
                 ("authority", "required sealed evidence"),
@@ -1742,6 +1811,272 @@ class TestStageOneAuthoringThroughMint:
 # ---------------------------------------------------------------------------
 
 
+def _receipt_acceptance_manifest_callback(
+    conn: sqlite3.Connection, terminal: TerminalConfig, *, start_utc: str, end_utc: str,
+    launcher: OwnedProcessLauncher,
+):
+    """Use the production owned V3 worker and the capture's original authority."""
+    def scoped_manifest(operation_id: str, deadline_utc: str) -> str:
+        snapshot = capture_evaluation_manifest_owned(
+            conn, operation_id, deadline_utc,
+            terminal, symbol=_SYMBOL, period=_PERIOD, windows=((start_utc, end_utc),),
+            launcher=launcher,
+        )
+        manifest = parse_evaluation_dataset_manifest(snapshot, decisive=True)
+        if not isinstance(manifest, EvaluationDatasetManifestV3):
+            raise CaptureBlocked("receipt acceptance requires a canonical V3 evaluation manifest")
+        return snapshot
+    return scoped_manifest
+
+
+def test_receipt_acceptance_manifest_callback_delegates_to_v3_capture(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The receipt path cannot substitute its own V2 tick observation."""
+    window = ("2020-01-02T00:00:00Z", "2020-01-03T00:00:00Z")
+    v3_snapshot = canonical_evaluation_manifest_json(EvaluationDatasetManifestV3(
+        3, "research_01", 5370, 4, _SYMBOL.casefold(), "a" * 64, _PERIOD,
+        (DatasetWindow(*window, 1, "b" * 64),),
+        RealTickCoverage(1, (
+            CoverageWindow(*window, 1, 1, (), (CoverageChunk(*window, 1, 1, 1, "b" * 64),)),
+        )),
+    ))
+    calls: list[tuple[object, ...]] = []
+
+    def capture(conn, operation, deadline, terminal, *, symbol, period, windows, launcher) -> str:
+        calls.append((conn, operation, deadline, terminal, symbol, period, windows, launcher))
+        return v3_snapshot
+
+    monkeypatch.setitem(globals(), "capture_evaluation_manifest_owned", capture)
+    terminal = _terminal_config()
+    conn, launcher = object(), object()
+    callback = _receipt_acceptance_manifest_callback(
+        conn, terminal, start_utc=window[0], end_utc=window[1], launcher=launcher,
+    )
+    assert callback("exact-operation", "exact-deadline") == v3_snapshot
+    assert calls == [(conn, "exact-operation", "exact-deadline", terminal,
+                      _SYMBOL, _PERIOD, (window,), launcher)]
+
+    v2_payload = json.loads(v3_snapshot)
+    v2_payload["manifest_version"] = 2
+    v2_payload.pop("real_tick_coverage")
+    monkeypatch.setitem(
+        globals(),
+        "capture_evaluation_manifest_owned",
+        lambda *_args, **_kwargs: json.dumps(v2_payload, sort_keys=True, separators=(",", ":")),
+    )
+    with pytest.raises(CaptureBlocked, match="canonical V3"):
+        callback("exact-operation", "exact-deadline")
+
+
+def _professional_receipt_acceptance_dates() -> tuple[date, date]:
+    """Read the deliberately fixed, completed Model4 acceptance interval.
+
+    This is intentionally separate from the broad live-E2E switch: no wall
+    clock-derived window is ever a valid substitute for an operator-selected
+    historical interval.
+    """
+    names = (
+        "RTB_PROFESSIONAL_RECEIPT_FROM_DATE",
+        "RTB_PROFESSIONAL_RECEIPT_TO_DATE",
+    )
+    missing = [name for name in names if not os.environ.get(name)]
+    if missing:
+        raise ValueError(
+            "real receipt acceptance requires " + ", ".join(missing)
+            + " as explicit YYYY-MM-DD completed historical weekday dates"
+        )
+    try:
+        from_date, to_date = (date.fromisoformat(os.environ[name]) for name in names)
+    except ValueError as exc:
+        raise ValueError(
+            "real receipt acceptance dates must be explicit YYYY-MM-DD values"
+        ) from exc
+    if from_date > to_date:
+        raise ValueError("real receipt acceptance FROM_DATE must not follow TO_DATE")
+    if to_date >= date.today():
+        raise ValueError(
+            "real receipt acceptance dates must be completed historical dates; "
+            "today and future dates are forbidden"
+        )
+    calendar_days = (to_date - from_date).days + 1
+    weekdays = sum(
+        day.weekday() < 5
+        for day in (from_date + timedelta(days=index) for index in range(calendar_days))
+    )
+    if (
+        not 28 <= calendar_days <= 35
+        or weekdays < 20
+        or from_date.weekday() >= 5
+        or to_date.weekday() >= 5
+    ):
+        raise ValueError(
+            "real receipt acceptance requires a 28-35 calendar-day completed historical "
+            "weekday-endpoint interval with at least 20 weekdays "
+            "(RTB_PROFESSIONAL_RECEIPT_FROM_DATE..TO_DATE)"
+        )
+    return from_date, to_date
+
+
+def _receipt_acceptance_owned_segments(journal_bytes, receipt, *, attempt_id, reservation_sha256,
+                                       start_utc, end_utc):
+    owned_segments = _parse_owned_tick_segments(
+        journal_bytes, attempt_id=attempt_id, reservation_sha256=reservation_sha256,
+        symbol=receipt.effective.symbol, timeframe=receipt.post_run_evidence.actual_period,
+        start=datetime.fromisoformat(start_utc.replace("Z", "+00:00")),
+        end=datetime.fromisoformat(end_utc.replace("Z", "+00:00")),
+    )
+    assert owned_segments.symbol == receipt.effective.symbol
+    assert owned_segments.timeframe == receipt.post_run_evidence.actual_period
+    return owned_segments
+
+
+def test_receipt_acceptance_owned_segments_uses_observed_period() -> None:
+    from tests.test_professional_evidence import _receipt
+
+    receipt = _receipt()
+    receipt = replace(receipt, post_run_evidence=replace(
+        receipt.post_run_evidence, actual_period="M15",
+    ))
+    start_utc, end_utc = "2020-01-02T00:00:00Z", "2020-01-04T00:00:00Z"
+    expected = build_tick_segment_evidence(
+        _window_ticks(start_utc), symbol=receipt.effective.symbol, timeframe="M15",
+        start_utc=datetime.fromisoformat(start_utc.replace("Z", "+00:00")),
+        end_utc=datetime.fromisoformat(end_utc.replace("Z", "+00:00")),
+    )
+    journal = _segment_journal(expected, "attempt", "a" * 64)
+    actual = _receipt_acceptance_owned_segments(
+        journal, receipt, attempt_id="attempt", reservation_sha256="a" * 64,
+        start_utc=start_utc, end_utc=end_utc,
+    )
+    assert actual == expected
+    # The observed scope, not the requested period, binds the journal frames.
+    from rtb.tester.attestation import TickAttestationError
+
+    mismatched = replace(receipt, post_run_evidence=replace(
+        receipt.post_run_evidence, actual_period="H1",
+    ))
+    with pytest.raises(TickAttestationError, match="scope or END differs"):
+        _receipt_acceptance_owned_segments(
+            journal, mismatched, attempt_id="attempt", reservation_sha256="a" * 64,
+            start_utc=start_utc, end_utc=end_utc,
+        )
+
+
+def _verify_receipt_acceptance_tick_tail(
+    journal_bytes: bytes, receipt: _TesterExecutionReceipt, *, attempt_id: str,
+    independent_reader: IndependentTickEvidenceReader,
+) -> TickStreamEvidence:
+    """Check a committed receipt's final tail without materializing tick rows.
+
+    The caller authenticates the receipt. Its signed journal/frame hashes bind
+    sessions and dependency observations; those are not independently recaptured.
+    The explicit reader independently supplies streaming tick evidence in live use.
+    """
+    receipt.require_decisive()
+    reservation = receipt.reservation_identity
+    post_run = receipt.post_run_evidence
+    assert reservation is not None and post_run is not None
+    from rtb.owned_process import PostRunArtifactEvidence
+
+    artifacts = PostRunArtifactEvidence(**json.loads(post_run.artifact_evidence_json))
+    assert hashlib.sha256(journal_bytes).hexdigest() == artifacts.journal_append_sha256
+    start_utc, end_utc = (reservation.requested_window_from_utc,
+                          reservation.requested_window_to_utc)
+    owned_segments = _receipt_acceptance_owned_segments(
+        journal_bytes, receipt, attempt_id=attempt_id,
+        reservation_sha256=reservation.canonical_sha256(),
+        start_utc=start_utc, end_utc=end_utc,
+    )
+    logical_frames = reconstruct_owned_attestation(
+        journal_bytes, attempt_id=attempt_id,
+        reservation_sha256=reservation.canonical_sha256(),
+    )
+    logical_start, logical_end = (
+        canonical_attestation_frame(frame).payload for frame in logical_frames
+    )
+    assert (logical_start["event"], logical_end["event"]) == ("START", "END")
+    assert logical_end["daily_bid_extrema"]
+    assert post_run.frame_sha256 == hashlib.sha256(
+        ("\n".join(logical_frames)).encode()
+    ).hexdigest()
+    actual = logical_start["actual"]
+    assert isinstance(actual, dict)
+    # These facts have a separate persisted receipt source, unlike sessions and
+    # observations (which are authenticated only by the journal/frame hashes).
+    assert actual["symbol"] == receipt.effective.symbol
+    assert actual["terminal_build"] == post_run.terminal_build
+    assert actual["period"] == _MT5_PERIOD_CODES[post_run.actual_period]
+    assert actual["inputs"] == json.loads(post_run.effective_parameters_json)
+    observations = logical_end["observations"]
+    assert isinstance(observations, list)
+    verified = verify_attestation_frames(
+        logical_frames, attempt_id=attempt_id,
+        reservation_sha256=reservation.canonical_sha256(),
+        expected_stream=independent_reader,
+        expected_inputs=EffectiveRunInputs(
+            post_run.actual_period, post_run.effective_parameters_json, start_utc, end_utc,
+        ),
+        expected_actual=actual, requested_model=reservation.model,
+        expected_observations=tuple(
+            DependencyObservation(**item) for item in observations
+        ),
+    )
+    assert (verified.count, verified.digest) == (
+        post_run.delivered_stream_count, post_run.delivered_stream_sha256,
+    )
+    assert verified.segment_evidence_json is not None
+    assert parse_tick_segment_evidence_json(verified.segment_evidence_json) == owned_segments
+    return verified
+
+
+def _professional_receipt_tester_timeout_seconds(from_date: date, to_date: date) -> float:
+    """Use 180 + 20 * inclusive calendar days; 30 days receives 780 seconds."""
+    return float(180 + 20 * ((to_date - from_date).days + 1))
+
+
+@pytest.mark.parametrize(
+    ("from_date", "to_date", "message"),
+    [
+        (None, None, "requires"),
+        ("not-a-date", "2020-01-02", "YYYY-MM-DD"),
+        ("2020-01-03", "2020-01-02", "must not follow"),
+        ("2020-01-02", "2020-01-06", "28-35 calendar-day"),
+        ("2020-01-02", "2020-02-07", "28-35 calendar-day"),
+        ("2020-01-04", "2020-01-31", "weekday-endpoint"),
+        ("2020-01-02", "2020-02-01", "weekday-endpoint"),
+        (date.today().isoformat(), (date.today() + timedelta(days=29)).isoformat(), "today and future"),
+        ((date.today() + timedelta(days=1)).isoformat(), (date.today() + timedelta(days=30)).isoformat(), "today and future"),
+    ],
+)
+def test_professional_receipt_acceptance_dates_fail_closed(
+    monkeypatch: pytest.MonkeyPatch,
+    from_date: str | None,
+    to_date: str | None,
+    message: str,
+) -> None:
+    for name, value in (
+        ("RTB_PROFESSIONAL_RECEIPT_FROM_DATE", from_date),
+        ("RTB_PROFESSIONAL_RECEIPT_TO_DATE", to_date),
+    ):
+        if value is None:
+            monkeypatch.delenv(name, raising=False)
+        else:
+            monkeypatch.setenv(name, value)
+    with pytest.raises(ValueError, match=message):
+        _professional_receipt_acceptance_dates()
+
+
+def test_professional_receipt_acceptance_dates_accept_exact_30_day_interval(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_RECEIPT_FROM_DATE", "2020-01-02")
+    monkeypatch.setenv("RTB_PROFESSIONAL_RECEIPT_TO_DATE", "2020-01-31")
+    selected = _professional_receipt_acceptance_dates()
+    assert selected == (date(2020, 1, 2), date(2020, 1, 31))
+    assert _professional_receipt_tester_timeout_seconds(*selected) == 780.0
+
+
 def _write_config_file(
     tmp_path: Path, *, professional: bool = False, live_minimal: bool = False,
     rare_signal_horizon: bool = False,
@@ -1790,7 +2125,8 @@ def _write_config_file(
             validation_days=_LIVE_VALIDATION_DAYS,
             step_days=_LIVE_VALIDATION_DAYS,
         )
-    path = tmp_path / "config.json"
+    path = tmp_path / "config" / "pipeline.json"
+    path.parent.mkdir()
     path.write_text(json.dumps(body), encoding="utf-8")
     return path
 
@@ -1817,6 +2153,32 @@ def _orchestrator_argv(
         "--oos-spend-confirmed",
         "true" if oos_spend_confirmed else "false",
     ]
+
+
+def test_artifact_composition_resolves_jobs_root_from_config_not_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config_path = _write_config_file(tmp_path)
+    workspace_root = tmp_path / "generation"
+    experts = workspace_root / "design-1" / "Experts"
+    experts.mkdir(parents=True)
+    (experts / "strategy-1.mq5").write_text("// source", encoding="utf-8")
+    cwd = tmp_path / "backend"
+    cwd.mkdir()
+    monkeypatch.chdir(cwd)
+    args = SimpleNamespace(config=str(config_path), symbol=_SYMBOL, period=_PERIOD)
+    design = SimpleNamespace(
+        design_id="design-1",
+        design_json=json.dumps({"strategy_id": "strategy-1"}),
+        code_sha256="abc123",
+    )
+    candidate = SimpleNamespace(state=CandidateState.GENERATED.value)
+
+    artifacts = orchestrator_main._compose_artifacts(
+        args, design, candidate, workspace_root=workspace_root
+    )
+
+    assert artifacts.jobs_cwd == (tmp_path / "backend" / "var" / "tester_jobs").resolve()
 
 
 def _counting_now_fn(start: str = _ORCHESTRATOR_NOW_BASE):
@@ -2155,23 +2517,520 @@ class TestTheWholeProductionPath:
         ]
 
 
+def _set_clone_max_bars(clone_root: Path) -> None:
+    """Set the cloned terminal chart cap without ever opening source Config."""
+    common_ini = clone_root / "Config" / "common.ini"
+    common_text = common_ini.read_bytes().decode("utf-16")
+    matches = tuple(re.finditer(r"(?m)^MaxBars=(.*?)(?=\r?$)", common_text))
+    if len(matches) != 1:
+        raise ValueError("clone common.ini must contain exactly one MaxBars setting")
+    match = matches[0]
+    value = match.group(1)
+    if re.fullmatch(r"[0-9]+", value) is None:
+        raise ValueError("clone MaxBars setting must be a decimal integer")
+    if int(value) <= 0:
+        raise ValueError("clone MaxBars setting must be positive")
+    common_ini.write_bytes(
+        (common_text[:match.start()] + "MaxBars=5000000" + common_text[match.end():]).encode("utf-16")
+    )
+
+
+@pytest.mark.parametrize("source_value", ("100000", "5000000", "250000"))
+def test_clone_max_bars_override_accepts_positive_source_values(
+    tmp_path: Path, source_value: str,
+) -> None:
+    source_config = tmp_path / "source" / "Config"
+    source_config.mkdir(parents=True)
+    source_ini = source_config / "common.ini"
+    source_ini.write_bytes(
+        f"Other=unchanged\r\nMaxBars={source_value}\r\nLast=unchanged\r\n".encode("utf-16")
+    )
+    source_bytes = source_ini.read_bytes()
+    clone_root = tmp_path / "clone"
+    shutil.copytree(source_config, clone_root / "Config")
+    clone_ini = clone_root / "Config" / "common.ini"
+    clone_before = clone_ini.read_bytes()
+
+    _set_clone_max_bars(clone_root)
+
+    assert source_ini.read_bytes() == source_bytes
+    assert clone_ini.read_bytes().decode("utf-16") == (
+        "Other=unchanged\r\nMaxBars=5000000\r\nLast=unchanged\r\n"
+    )
+    if source_value == "5000000":
+        assert clone_ini.read_bytes() == clone_before
+    else:
+        assert clone_ini.read_bytes() != clone_before
+
+
+@pytest.mark.parametrize(
+    ("common_text", "message"),
+    (
+        ("Other=unchanged\n", "exactly one"),
+        ("MaxBars=1\nMaxBars=2\n", "exactly one"),
+        ("MaxBars=not-a-number\n", "decimal"),
+        ("MaxBars=0\n", "positive"),
+    ),
+)
+def test_clone_max_bars_override_refuses_invalid_settings(
+    tmp_path: Path, common_text: str, message: str,
+) -> None:
+    source_config = tmp_path / "source" / "Config"
+    source_config.mkdir(parents=True)
+    source_ini = source_config / "common.ini"
+    source_ini.write_bytes(common_text.encode("utf-16"))
+    source_bytes = source_ini.read_bytes()
+    clone_root = tmp_path / "clone"
+    shutil.copytree(source_config, clone_root / "Config")
+    clone_ini = clone_root / "Config" / "common.ini"
+    clone_bytes = clone_ini.read_bytes()
+
+    with pytest.raises(ValueError, match=message):
+        _set_clone_max_bars(clone_root)
+
+    assert source_ini.read_bytes() == source_bytes
+    assert clone_ini.read_bytes() == clone_bytes
+
+
+def test_preserve_agent_journals_keeps_raw_utf16_logs_and_matching_diagnostics(
+    tmp_path: Path,
+) -> None:
+    clone_root = tmp_path / "Research-Phase5-fixture"
+    logs = clone_root / "Tester" / "Agent-127.0.0.1-3000" / "logs"
+    logs.mkdir(parents=True)
+    matching = (
+        'decorated RTB_ATTEST_DIAG|{"attempt_id":"attempt-1",'
+        '"reservation_sha256":"' + "a" * 64 + '","event":"END_FAILED"}'
+    )
+    foreign = (
+        'decorated RTB_ATTEST_DIAG|{"attempt_id":"foreign",'
+        '"reservation_sha256":"' + "a" * 64 + '","event":"END_FAILED"}'
+    )
+    raw = (matching + "\r\n" + foreign + "\r\n").encode("utf-16")
+    source = logs / "20200131.log"
+    source.write_bytes(raw)
+
+    preserved = _preserve_agent_journals(
+        clone_root, tmp_path, attempt_id="attempt-1", reservation_sha256="a" * 64,
+    )
+
+    copied = preserved / "Tester" / "Agent-127.0.0.1-3000" / "logs" / source.name
+    assert copied.read_bytes() == raw
+    extracted = (preserved / "RTB_ATTEST_DIAG.log").read_text(encoding="utf-8").splitlines()
+    assert extracted == [matching[matching.find("RTB_ATTEST_DIAG|"):]]
+
+
+def test_stable_database_backup_includes_wal_and_survives_source_root_deletion(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source_root = tmp_path / "pytest-123"
+    source_root.mkdir()
+    source = source_root / "rtb.db"
+    connection = sqlite3.connect(source)
+    connection.execute("PRAGMA journal_mode=WAL")
+    connection.execute(
+        "CREATE TABLE professional_stage_attempts ("
+        "attempt_id TEXT,state TEXT,verdict TEXT,receipt_sha256 TEXT,"
+        "committed_at_utc TEXT,outcome_json TEXT,receipt_json TEXT)"
+    )
+    expected = (
+        "attempt-1", "COMMITTED", "PASS", "a" * 64,
+        "2026-09-04T16:50:00Z", '{"status":"completed"}', '{"schema_version":6}',
+    )
+    connection.execute(
+        "INSERT INTO professional_stage_attempts VALUES (?,?,?,?,?,?,?)", expected,
+    )
+    connection.commit()
+    stable_root = tmp_path / "stable-evidence"
+    monkeypatch.setattr(os, "replace", lambda *_args: pytest.fail("backup must not replace files"))
+
+    preserved = _preserve_sqlite_database(source, stable_root)
+    with closing(sqlite3.connect(f"file:{preserved.as_posix()}?mode=ro", uri=True)) as audit:
+        assert audit.execute("SELECT * FROM professional_stage_attempts").fetchone() == expected
+        assert _preserve_sqlite_database(source, stable_root) == preserved
+
+    connection.close()
+    shutil.rmtree(source_root)
+    assert preserved == stable_root / "rtb.db"
+    with closing(sqlite3.connect(f"file:{preserved.as_posix()}?mode=ro", uri=True)) as audit:
+        assert audit.execute("SELECT * FROM professional_stage_attempts").fetchone() == expected
+
+
+def test_sealed_report_is_captured_then_published_only_for_a_committed_receipt(
+    tmp_path: Path,
+) -> None:
+    jobs_cwd = tmp_path / "tester-jobs"
+    source = jobs_cwd / "professional" / "attempt-1" / "report.htm"
+    source.parent.mkdir(parents=True)
+    raw = b"sealed report"
+    source.write_bytes(raw)
+    capture_root = tmp_path / "private-capture"
+    expected_sha256 = hashlib.sha256(raw).hexdigest()
+
+    captured = _capture_sealed_report(source, capture_root, expected_sha256=expected_sha256)
+
+    assert captured.is_relative_to(capture_root)
+    assert not captured.is_relative_to(jobs_cwd)
+    assert captured.read_bytes() == raw
+    assert not source.exists()
+    assert not (jobs_cwd / "report.htm").exists()
+
+    with pytest.raises(ReceiptArtifactPreservationError) as refused:
+        _publish_captured_report(
+            captured, jobs_cwd, receipt_committed=False, expected_sha256=expected_sha256,
+        )
+    assert refused.value.check is ReceiptArtifactPreservationCheck.REPORT_PUBLICATION
+    assert refused.value.receipt_committed is False
+    assert not (jobs_cwd / "report.htm").exists()
+
+    published = _publish_captured_report(
+        captured, jobs_cwd, receipt_committed=True, expected_sha256=expected_sha256,
+    )
+    assert published == jobs_cwd / "report.htm"
+    assert published.read_bytes() == raw
+    assert not captured.exists()
+    assert list(jobs_cwd.glob(".report-*.tmp")) == []
+
+
+def test_report_capture_and_publication_failures_have_closed_reasons(
+    tmp_path: Path,
+) -> None:
+    expected_sha256 = hashlib.sha256(b"sealed report").hexdigest()
+    with pytest.raises(ReceiptArtifactPreservationError) as capture_failure:
+        _capture_sealed_report(
+            tmp_path / "missing.htm", tmp_path / "capture", expected_sha256=expected_sha256,
+        )
+    assert capture_failure.value.check is ReceiptArtifactPreservationCheck.REPORT_CAPTURE
+    assert capture_failure.value.receipt_committed is False
+    assert "missing.htm" not in str(capture_failure.value)
+
+    with pytest.raises(ReceiptArtifactPreservationError) as publication_failure:
+        _publish_captured_report(
+            tmp_path / "missing.capture",
+            tmp_path / "tester-jobs",
+            receipt_committed=True,
+            expected_sha256=expected_sha256,
+        )
+    assert publication_failure.value.check is ReceiptArtifactPreservationCheck.REPORT_PUBLICATION
+    assert publication_failure.value.receipt_committed is True
+    assert "missing.capture" not in str(publication_failure.value)
+
+
+def test_database_preservation_failure_has_its_own_closed_reason(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        f"{__name__}._preserve_sqlite_database",
+        lambda *_args: (_ for _ in ()).throw(sqlite3.OperationalError("private detail")),
+    )
+
+    with pytest.raises(
+        ReceiptArtifactPreservationError,
+        match=(
+            r"code=ARTIFACT_PRESERVATION; check=DATABASE_BACKUP; "
+            r"receipt_committed=true"
+        ),
+    ) as failure:
+        _preserve_receipt_database(tmp_path / "source.db", tmp_path, receipt_committed=True)
+
+    assert failure.value.check is ReceiptArtifactPreservationCheck.DATABASE_BACKUP
+    assert failure.value.receipt_committed is True
+    assert "private detail" not in str(failure.value)
+
+
+def test_stable_journal_preservation_survives_numbered_pytest_source_root_deletion(
+    tmp_path: Path,
+) -> None:
+    source_root = tmp_path / "pytest-123" / "Research-Phase5-fixture"
+    logs = source_root / "Tester" / "Agent-127.0.0.1-3000" / "logs"
+    logs.mkdir(parents=True)
+    raw = b"raw Agent journal"
+    source = logs / "20200131.log"
+    source.write_bytes(raw)
+    stable_destination = tmp_path.parent / "stable-professional-evidence"
+
+    preserved = _preserve_agent_journals(
+        source_root, tmp_path, preservation_destination=stable_destination,
+    )
+    shutil.rmtree(source_root.parent)
+
+    assert not source_root.exists()
+    assert preserved.is_relative_to(stable_destination)
+    assert (
+        preserved / "Tester" / "Agent-127.0.0.1-3000" / "logs" / source.name
+    ).read_bytes() == raw
+
+
+def test_live_receipt_gate_uses_one_os_temp_destination_for_manual_and_finalizer_preservation() -> None:
+    import ast
+
+    module = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    gate = next(
+        node for node in module.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "test_professional_receipt_acceptance_persists_one_sealed_model4_receipt"
+    )
+    assignments = [
+        node for node in ast.walk(gate)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "stable_evidence_root"
+                for target in node.targets)
+    ]
+    assert len(assignments) == 1
+    assignment = assignments[0]
+    assert isinstance(assignment.value, ast.Call)
+    assert isinstance(assignment.value.func, ast.Name) and assignment.value.func.id == "Path"
+    mkdtemp, = assignment.value.args
+    assert isinstance(mkdtemp, ast.Call)
+    assert isinstance(mkdtemp.func, ast.Attribute)
+    assert isinstance(mkdtemp.func.value, ast.Name) and mkdtemp.func.value.id == "tempfile"
+    assert mkdtemp.func.attr == "mkdtemp"
+    assert all(
+        not (isinstance(node, ast.Name) and node.id == "tmp_path")
+        for node in ast.walk(assignment.value)
+    )
+    destinations = [
+        keyword.value for call in ast.walk(gate) if isinstance(call, ast.Call)
+        for keyword in call.keywords if keyword.arg == "preservation_destination"
+    ]
+    assert len(destinations) == 2
+    assert all(isinstance(value, ast.Name) and value.id == "stable_evidence_root"
+               for value in destinations)
+    database_copies = [
+        call for call in ast.walk(gate)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "_preserve_receipt_database"
+    ]
+    assert len(database_copies) == 2
+    assert all(
+        isinstance(call.args[0], ast.Name) and call.args[0].id == "rtb_db_path"
+        and isinstance(call.args[1], ast.Name) and call.args[1].id == "stable_evidence_root"
+        for call in database_copies
+    )
+    assert any(
+        isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Attribute)
+        and call.func.attr == "addfinalizer"
+        and len(call.args) == 1
+        and isinstance(call.args[0], ast.Name)
+        and call.args[0].id == "preserve_receipt_database"
+        for call in ast.walk(gate)
+    )
+    committed_assignment = next(
+        node for node in ast.walk(gate)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "receipt_committed"
+                for target in node.targets)
+        and isinstance(node.value, ast.Constant)
+        and node.value.value is True
+    )
+    report_capture = next(
+        call for call in ast.walk(gate)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "_capture_sealed_report"
+    )
+    report_publication = next(
+        call for call in ast.walk(gate)
+        if isinstance(call, ast.Call)
+        and isinstance(call.func, ast.Name)
+        and call.func.id == "_publish_captured_report"
+    )
+    assert report_capture.lineno < committed_assignment.lineno < report_publication.lineno
+
+
+def test_preserve_agent_journals_copy_failure_leaves_clone_for_evidence(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone_root = tmp_path / "Research-Phase5-fixture"
+    logs = clone_root / "Tester" / "Agent-127.0.0.1-3000" / "logs"
+    logs.mkdir(parents=True)
+    source = logs / "20200131.log"
+    source.write_bytes(b"raw journal")
+    monkeypatch.setattr("shutil.copy2", lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("copy failed")))
+
+    with pytest.raises(OSError, match="copy failed"):
+        _preserve_agent_journals(clone_root, tmp_path)
+
+    assert source.read_bytes() == b"raw journal"
+
+
+class ReceiptArtifactPreservationCheck(StrEnum):
+    REPORT_CAPTURE = "REPORT_CAPTURE"
+    REPORT_PUBLICATION = "REPORT_PUBLICATION"
+    DATABASE_BACKUP = "DATABASE_BACKUP"
+
+
+class ReceiptArtifactPreservationError(RuntimeError):
+    code = "ARTIFACT_PRESERVATION"
+
+    def __init__(
+        self, check: ReceiptArtifactPreservationCheck, *, receipt_committed: bool,
+    ) -> None:
+        self.check = check
+        self.receipt_committed = receipt_committed
+        committed = str(receipt_committed).lower()
+        super().__init__(
+            f"receipt artifact preservation failed: code={self.code}; "
+            f"check={check.value}; receipt_committed={committed}"
+        )
+
+
+def _preserve_sqlite_database(source: Path, evidence_root: Path) -> Path:
+    """Use SQLite's online backup API directly so committed WAL state is included."""
+    evidence_root.mkdir(parents=True, exist_ok=True)
+    target = evidence_root / "rtb.db"
+    source_uri = f"file:{source.resolve().as_posix()}?mode=ro"
+    with closing(sqlite3.connect(source_uri, uri=True)) as source_connection:
+        with closing(sqlite3.connect(target)) as target_connection:
+            source_connection.backup(target_connection)
+    return target
+
+
+def _preserve_receipt_database(
+    source: Path, evidence_root: Path, *, receipt_committed: bool,
+) -> Path:
+    try:
+        return _preserve_sqlite_database(source, evidence_root)
+    except (OSError, sqlite3.Error) as exc:
+        raise ReceiptArtifactPreservationError(
+            ReceiptArtifactPreservationCheck.DATABASE_BACKUP,
+            receipt_committed=receipt_committed,
+        ) from exc
+
+
+def _capture_sealed_report(
+    source: Path, capture_root: Path, *, expected_sha256: str,
+) -> Path:
+    target = capture_root / "report.htm.capture"
+    try:
+        raw = source.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise OSError("sealed report digest mismatch")
+        capture_root.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(raw)
+        if hashlib.sha256(target.read_bytes()).hexdigest() != expected_sha256:
+            raise OSError("captured report digest mismatch")
+        source.unlink()
+    except OSError as exc:
+        try:
+            target.unlink(missing_ok=True)
+            source.unlink(missing_ok=True)
+        except OSError as cleanup_exc:
+            raise ReceiptArtifactPreservationError(
+                ReceiptArtifactPreservationCheck.REPORT_CAPTURE,
+                receipt_committed=False,
+            ) from cleanup_exc
+        raise ReceiptArtifactPreservationError(
+            ReceiptArtifactPreservationCheck.REPORT_CAPTURE,
+            receipt_committed=False,
+        ) from exc
+    return target
+
+
+def _publish_captured_report(
+    captured: Path,
+    jobs_cwd: Path,
+    *,
+    receipt_committed: bool,
+    expected_sha256: str,
+) -> Path:
+    if not receipt_committed:
+        raise ReceiptArtifactPreservationError(
+            ReceiptArtifactPreservationCheck.REPORT_PUBLICATION,
+            receipt_committed=False,
+        )
+    target = jobs_cwd / "report.htm"
+    temporary = jobs_cwd / f".report-{uuid.uuid4().hex}.tmp"
+    try:
+        raw = captured.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != expected_sha256:
+            raise OSError("captured report digest mismatch")
+        jobs_cwd.mkdir(parents=True, exist_ok=True)
+        temporary.write_bytes(raw)
+        if hashlib.sha256(temporary.read_bytes()).hexdigest() != expected_sha256:
+            raise OSError("published report digest mismatch")
+        os.replace(temporary, target)
+        captured.unlink()
+    except OSError as exc:
+        try:
+            temporary.unlink(missing_ok=True)
+            target.unlink(missing_ok=True)
+        except OSError as cleanup_exc:
+            raise ReceiptArtifactPreservationError(
+                ReceiptArtifactPreservationCheck.REPORT_PUBLICATION,
+                receipt_committed=True,
+            ) from cleanup_exc
+        raise ReceiptArtifactPreservationError(
+            ReceiptArtifactPreservationCheck.REPORT_PUBLICATION,
+            receipt_committed=True,
+        ) from exc
+    return target
+
+
+def _preserve_agent_journals(
+    clone_root: Path,
+    tmp_path: Path,
+    *,
+    preservation_destination: Path | None = None,
+    attempt_id: str | None = None,
+    reservation_sha256: str | None = None,
+) -> Path:
+    """Copy raw Agent journals before clone cleanup; DIAG extraction is supplementary."""
+    evidence_root = preservation_destination or tmp_path
+    preserved_root = evidence_root / "preserved-agent-journals" / clone_root.name
+    diagnostic_frames: list[str] = []
+    for source in clone_root.glob("Tester/Agent-*/logs/*.log"):
+        destination = preserved_root / source.relative_to(clone_root)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, destination)
+        if attempt_id is None or reservation_sha256 is None:
+            continue
+        for line in decode_owned_journal(source.read_bytes()).splitlines():
+            index = line.find("RTB_ATTEST_DIAG|")
+            if index < 0:
+                continue
+            frame = line[index:]
+            try:
+                payload = json.loads(frame.removeprefix("RTB_ATTEST_DIAG|").rstrip())
+            except json.JSONDecodeError:
+                continue
+            if (payload.get("attempt_id"), payload.get("reservation_sha256")) == (
+                attempt_id,
+                reservation_sha256,
+            ):
+                diagnostic_frames.append(frame)
+    if attempt_id is not None and reservation_sha256 is not None:
+        preserved_root.mkdir(parents=True, exist_ok=True)
+        (preserved_root / "RTB_ATTEST_DIAG.log").write_text(
+            "\n".join(diagnostic_frames) + ("\n" if diagnostic_frames else ""),
+            encoding="utf-8",
+        )
+    return preserved_root
+
+
 @contextmanager
-def _isolated_live_terminal(source_root: Path, tmp_path: Path):
-    """Clone Research-01 into a network-blocked, immutable-cache test install."""
+def _isolated_live_terminal(
+    source_root: Path, tmp_path: Path, *, enable_offline_firewall: bool = True,
+    preservation_destination: Path | None = None,
+):
+    """Clone Research-01 with optional offline isolation and immutable caches."""
     clone_root = Path("C:/MT5") / f"Research-Phase5-{os.getpid()}-{uuid.uuid4().hex[:8]}"
     rule_name = f"RTB Phase5 offline {uuid.uuid4().hex}"
     assert clone_root.parent == Path("C:/MT5")
     assert clone_root.name.startswith("Research-Phase5-")
-    subprocess.run(
-        [
-            "netsh", "advfirewall", "firewall", "add", "rule",
-            f"name={rule_name}", "dir=out", "action=block",
-            f"program={clone_root / 'terminal64.exe'}", "enable=yes",
-        ],
-        check=True,
-        capture_output=True,
-        text=True,
-    )
+    if enable_offline_firewall:
+        subprocess.run(
+            [
+                "netsh", "advfirewall", "firewall", "add", "rule",
+                f"name={rule_name}", "dir=out", "action=block",
+                f"program={clone_root / 'terminal64.exe'}", "enable=yes",
+            ],
+            check=True,
+            capture_output=True,
+            text=True,
+        )
     try:
         clone_root.mkdir()
         for name in ("terminal64.exe", "MetaEditor64.exe", "metatester64.exe"):
@@ -2179,16 +3038,9 @@ def _isolated_live_terminal(source_root: Path, tmp_path: Path):
         for name in ("MQL5", "Profiles"):
             shutil.copytree(source_root / name, clone_root / name)
         shutil.copytree(source_root / "Config", clone_root / "Config")
-        common_ini = clone_root / "Config" / "common.ini"
-        common_text = common_ini.read_text(encoding="utf-16")
-        marker = "MaxBars=100000"
-        assert common_text.count(marker) == 1
-        # The source terminal's chart cap is smaller than this frozen campaign;
-        # enlarge only this disposable clone before profile capture/pinning.
-        common_ini.write_text(
-            common_text.replace(marker, "MaxBars=5000000"),
-            encoding="utf-16",
-        )
+        # The source terminal's chart cap may already be sufficient; enforce
+        # the frozen campaign cap only in this disposable clone.
+        _set_clone_max_bars(clone_root)
         server = source_root / "Bases" / "Darwinex-Demo"
         clone_server = clone_root / "Bases" / "Darwinex-Demo"
         (clone_server / "history").mkdir(parents=True)
@@ -2278,22 +3130,675 @@ def _isolated_live_terminal(source_root: Path, tmp_path: Path):
         except Exception as exc:
             cleanup_error = exc
         finally:
-            subprocess.run(
-                [
-                    "netsh", "advfirewall", "firewall", "delete", "rule",
-                    f"name={rule_name}",
-                ],
-                check=False,
-                capture_output=True,
-                text=True,
-            )
-        if cleanup_error is None and clone_root.exists():
+            if enable_offline_firewall:
+                try:
+                    subprocess.run(
+                        [
+                            "netsh", "advfirewall", "firewall", "delete", "rule",
+                            f"name={rule_name}",
+                        ],
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                    )
+                except Exception as exc:
+                    if cleanup_error is None:
+                        cleanup_error = exc
+                    else:
+                        cleanup_error = RuntimeError(
+                            f"{cleanup_error}; additionally failed to delete "
+                            f"offline firewall rule {rule_name}: {exc}"
+                        )
+        preservation_error: Exception | None = None
+        if clone_root.exists():
+            try:
+                _preserve_agent_journals(
+                    clone_root, tmp_path, preservation_destination=preservation_destination,
+                )
+            except Exception as exc:
+                preservation_error = exc
+        if cleanup_error is None and preservation_error is None and clone_root.exists():
             for path in clone_root.rglob("*"):
                 if path.is_file():
                     path.chmod(path.stat().st_mode | 0o200)
             shutil.rmtree(clone_root)
+        if preservation_error is not None:
+            if cleanup_error is not None:
+                raise preservation_error from cleanup_error
+            raise preservation_error
         if cleanup_error is not None:
             raise cleanup_error
+
+
+def test_live_receipt_gate_forwards_one_orchestrator_now_to_all_evidence_timestamps() -> None:
+    import ast
+
+    module = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    gate = next(
+        node for node in module.body
+        if isinstance(node, ast.FunctionDef)
+        and node.name == "test_professional_receipt_acceptance_persists_one_sealed_model4_receipt"
+    )
+    now_assignments = [
+        node for node in ast.walk(gate)
+        if isinstance(node, ast.Assign)
+        and any(isinstance(target, ast.Name) and target.id == "now" for target in node.targets)
+    ]
+    assert len(now_assignments) == 1
+    now_call = now_assignments[0].value
+    assert isinstance(now_call, ast.Call)
+    assert isinstance(now_call.func, ast.Attribute)
+    assert isinstance(now_call.func.value, ast.Name)
+    assert (now_call.func.value.id, now_call.func.attr) == ("orchestrator_main", "_now_utc_iso")
+    diagnostic_calls = [
+        node for node in ast.walk(gate)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "run_attested_diagnostic"
+    ]
+    call, = diagnostic_calls
+    timestamps = {
+        keyword.arg: keyword.value for keyword in call.keywords
+        if keyword.arg in {
+            "dispatched_at_utc", "claimed_at_utc", "committed_at_utc", "recorded_at_utc",
+        }
+    }
+    assert set(timestamps) == {
+        "dispatched_at_utc", "claimed_at_utc", "committed_at_utc", "recorded_at_utc",
+    }
+    assert all(isinstance(value, ast.Name) and value.id == "now" for value in timestamps.values())
+    completed_at_fns = [
+        keyword.value for keyword in call.keywords if keyword.arg == "completed_at_fn"
+    ]
+    completed_at_fn, = completed_at_fns
+    assert isinstance(completed_at_fn, ast.Attribute)
+    assert isinstance(completed_at_fn.value, ast.Name)
+    assert (completed_at_fn.value.id, completed_at_fn.attr) == (
+        "orchestrator_main", "_now_utc_iso",
+    )
+    boundary_times = [
+        keyword.value for node in ast.walk(gate) if isinstance(node, ast.Call)
+        for keyword in node.keywords if keyword.arg == "recorded_at_utc"
+        and isinstance(keyword.value, ast.Name) and keyword.value.id == "now"
+    ]
+    assert len(boundary_times) >= 2
+
+
+def test_live_terminal_isolation_firewall_modes_are_explicit() -> None:
+    """Compile-only avoids netsh; receipt and infrastructure keep the safe default."""
+    import ast
+
+    module = ast.parse(Path(__file__).read_text(encoding="utf-8"))
+    functions = {
+        node.name: node
+        for node in module.body
+        if isinstance(node, ast.FunctionDef)
+    }
+    helper = functions["_isolated_live_terminal"]
+    assert [argument.arg for argument in helper.args.kwonlyargs] == [
+            "enable_offline_firewall", "preservation_destination",
+        ]
+    assert isinstance(helper.args.kw_defaults[0], ast.Constant)
+    assert helper.args.kw_defaults[0].value is True
+
+    def isolation_calls(function_name: str) -> list[ast.Call]:
+        return [
+            node
+            for node in ast.walk(functions[function_name])
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_isolated_live_terminal"
+        ]
+
+    compile_call, = isolation_calls("test_instrumented_attestation_source_compiles_in_real_metaeditor")
+    assert [(keyword.arg, getattr(keyword.value, "value", None)) for keyword in compile_call.keywords] == [
+        ("enable_offline_firewall", False)
+    ]
+    for function_name in (
+        "test_professional_receipt_acceptance_persists_one_sealed_model4_receipt",
+        "test_profile_bound_mcp_candidate_proves_owned_research_infrastructure",
+    ):
+        call, = isolation_calls(function_name)
+        if function_name == "test_professional_receipt_acceptance_persists_one_sealed_model4_receipt":
+            assert [keyword.arg for keyword in call.keywords] == ["preservation_destination"]
+        else:
+            assert not call.keywords
+
+    helper_source = ast.get_source_segment(
+        Path(__file__).read_text(encoding="utf-8"), helper
+    )
+    assert "if enable_offline_firewall:" in helper_source
+    assert helper_source.count('"netsh", "advfirewall", "firewall"') == 2
+    assert "\"delete\", \"rule\"" in helper_source
+    assert "check=True" in helper_source
+
+
+@pytest.mark.real_terminal
+def test_instrumented_attestation_source_compiles_in_real_metaeditor(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Compile only: no tester, database, receipt, campaign, or OOS work."""
+    if os.environ.get("RTB_PROFESSIONAL_COMPILE_ACCEPTANCE_OPT_IN") != "1":
+        pytest.skip("RTB_PROFESSIONAL_COMPILE_ACCEPTANCE_OPT_IN=1 is required")
+
+    from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+    from rtb.registry.loader import load_registry
+    from rtb.tester.attestation import instrument_mql_lifecycle, parse_mql_dependency_plan
+    from rtb.tester.compile import compile_ea
+    from rtb.tester.guard import approve
+
+    source_registry = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+    source_terminal = load_registry(source_registry).get("research_01")
+    source_root = Path(source_terminal.path).parent
+    assert source_terminal.installed and source_root == Path("C:/MT5/Research-01")
+
+    cleanup = ExitStack()
+    request.addfinalizer(cleanup.close)
+    terminal_root, registry_path = cleanup.enter_context(
+        _isolated_live_terminal(source_root, tmp_path, enable_offline_firewall=False)
+    )
+    registry = load_registry(registry_path)
+    approved = approve(registry, "research_01")
+    authored_source = _TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8")
+    probes, _manifest = parse_mql_dependency_plan(authored_source)
+    instrumented_source = instrument_mql_lifecycle(
+        authored_source,
+        generation_input_sha256=hashlib.sha256(authored_source.encode()).hexdigest(),
+        inputs={"FastPeriod": "int"},
+        dependencies=probes,
+    )
+
+    project_root = terminal_root / "MQL5" / "Experts" / "rtb-generation" / "attestation-compile-gate"
+    source_path = project_root / "Experts" / "technical_control_m15.mq5"
+    source_path.parent.mkdir(parents=True)
+    shutil.copytree(DEFAULT_KERNEL_ROOT, project_root / "Include" / "RTB")
+    source_path.write_text(instrumented_source, encoding="utf-8", newline="\n")
+    ex5_path = source_path.with_suffix(".ex5")
+    assert not ex5_path.exists(), "the compile gate requires a fresh output artifact"
+
+    compiled_path = compile_ea(
+        approved,
+        source_path,
+        jobs_root=tmp_path / "compile-jobs",
+        cwd=tmp_path / "compile-jobs",
+    )
+
+    compile_logs = tuple((tmp_path / "compile-jobs").rglob("compile.log"))
+    assert len(compile_logs) == 1
+    assert "Result: 0 errors" in compile_logs[0].read_text(encoding="utf-16-le")
+    compile_receipt = {
+        "source_sha256": hashlib.sha256(source_path.read_bytes()).hexdigest(),
+        "ex5_sha256": hashlib.sha256(ex5_path.read_bytes()).hexdigest(),
+    }
+    assert source_path.read_text(encoding="utf-8") == instrumented_source
+    assert compiled_path == ex5_path and ex5_path.is_file() and ex5_path.stat().st_size > 0
+    assert compile_receipt == {
+        "source_sha256": hashlib.sha256(instrumented_source.encode()).hexdigest(),
+        "ex5_sha256": hashlib.sha256(compiled_path.read_bytes()).hexdigest(),
+    }
+
+
+@pytest.mark.real_terminal
+def test_professional_receipt_acceptance_persists_one_sealed_model4_receipt(
+    rtb_db_path: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """One direct, owned Model4 causality run seals a decisive PASS receipt."""
+    if os.environ.get("RTB_PROFESSIONAL_RECEIPT_ACCEPTANCE_OPT_IN") != "1":
+        pytest.skip("RTB_PROFESSIONAL_RECEIPT_ACCEPTANCE_OPT_IN=1 is required")
+
+    from rtb.causality.storage import CausalityEvidenceRepository
+    from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
+    from rtb.orchestrator.bootstrap import compose_candidate_artifacts, stage_candidate_artifacts
+    from rtb.orchestrator.producers import _reservation
+    from rtb.orchestrator.professional import (
+        DiagnosticExecution,
+        ProfessionalEvidenceCoordinator,
+        run_attested_diagnostic,
+    )
+    from rtb.registry.loader import load_registry
+    from rtb.storage.campaigns import OOSResultRepository
+    from rtb.storage.evidence import load_professional_evidence_authority
+    from rtb.tester.guard import approve
+    from rtb.tester.process import copy_ticks_range_chunked
+    from rtb.tester.profile_probe import capture_profile
+    from rtb.tester.receipt import TesterExecutionReceipt
+
+    from_date, selected_to_date = _professional_receipt_acceptance_dates()
+    # Tester reservations use an exclusive UTC endpoint while preserving the
+    # operator-selected completed weekday-endpoint interval. Reservations use
+    # the following midnight as their exclusive UTC endpoint.
+    to_date = selected_to_date + timedelta(days=1)
+    tester_timeout_seconds = _professional_receipt_tester_timeout_seconds(
+        from_date, selected_to_date,
+    )
+    date_prefix = from_date.strftime("%Y%m%d")
+    source_registry = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+    source_terminal = load_registry(source_registry).get("research_01")
+    source_root = Path(source_terminal.path).parent
+    assert source_terminal.installed and source_root == Path("C:/MT5/Research-01")
+
+    stable_evidence_root = Path(tempfile.mkdtemp(prefix="rtb-professional-receipt-evidence-"))
+    print(f"professional receipt evidence root: {stable_evidence_root}")
+    receipt_committed = False
+    captured_report_path: Path | None = None
+
+    def preserve_receipt_database() -> None:
+        _preserve_receipt_database(
+            rtb_db_path,
+            stable_evidence_root,
+            receipt_committed=receipt_committed,
+        )
+
+    request.addfinalizer(preserve_receipt_database)
+
+    def discard_unpublished_report_capture() -> None:
+        if captured_report_path is None:
+            return
+        try:
+            captured_report_path.unlink(missing_ok=True)
+        except OSError as exc:
+            raise ReceiptArtifactPreservationError(
+                ReceiptArtifactPreservationCheck.REPORT_CAPTURE,
+                receipt_committed=receipt_committed,
+            ) from exc
+
+    request.addfinalizer(discard_unpublished_report_capture)
+    cleanup = ExitStack()
+    request.addfinalizer(cleanup.close)
+    terminal_root, registry_path = cleanup.enter_context(
+        _isolated_live_terminal(
+            source_root, tmp_path, preservation_destination=stable_evidence_root,
+        )
+    )
+    terminal = load_registry(registry_path).get("research_01")
+    assert terminal.installed and Path(terminal.path).parent == terminal_root
+    # This test-only authority signs the receipt. Verifying it later with the
+    # machine's default DPAPI authority correctly fails closed as
+    # AUTHORITY/SIGNATURE_VERIFICATION; use this same key for an external audit.
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    # Direct CLI attribution is intentionally absent; the production helper
+    # owns that policy and must not receive test-invented identity JSON.
+    monkeypatch.delenv(JOB_ID_ENV, raising=False)
+    monkeypatch.delenv(JOB_OWNER_ENV, raising=False)
+
+    start_utc = f"{from_date.isoformat()}T00:00:00Z"
+    end_utc = f"{to_date.isoformat()}T00:00:00Z"
+    campaign_key = f"{date_prefix}-campaign-model4-receipt"
+    now = orchestrator_main._now_utc_iso()
+    assert re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z", now)
+    with db.connect(rtb_db_path) as conn:
+        campaign = CampaignRepository(conn).create(
+            campaign_id=campaign_key,
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc=start_utc,
+            train_end_utc=end_utc,
+            validation_start_utc=start_utc,
+            validation_end_utc=end_utc,
+            oos_start_utc=end_utc,
+            oos_end_utc=f"{(to_date + timedelta(days=1)).isoformat()}T00:00:00Z",
+            created_at_utc=now,
+        )
+
+    snapshot_json = "{}"
+    with db.connect(rtb_db_path) as conn:
+        profile_launcher = OwnedProcessLauncher()
+        scoped_manifest = _receipt_acceptance_manifest_callback(
+            conn, terminal, start_utc=start_utc, end_utc=end_utc, launcher=profile_launcher,
+        )
+        profile_id = capture_profile(
+            conn,
+            terminal,
+            {
+                "symbol": _SYMBOL, "base_symbol": _SYMBOL, "model": 4,
+                "deposit": 10_000.0, "tester_agent": "local", "commission_per_lot": 0.0,
+                "slippage_points": 0.0, "sessions": ["mon-fri:00:00-23:59"], "timezone": "UTC",
+                "dataset_snapshot_json": snapshot_json,
+                "dataset_sha256": hashlib.sha256(snapshot_json.encode()).hexdigest(),
+            },
+            launcher=profile_launcher,
+            post_observation_dataset_snapshot=scoped_manifest,
+            timeout=600.0,
+            actor="model4-receipt-acceptance",
+        )
+        stored_profile = conn.execute(
+            "SELECT schema_version,model,profile_json,profile_sha256 "
+            "FROM tester_execution_profiles WHERE id=?", (profile_id,),
+        ).fetchone()
+        assert stored_profile is not None
+        from rtb.storage.campaigns import CampaignExecutionProfileInput
+        ExecutionProfileRepository(conn).bind_once(
+            campaign.id,
+            profile=CampaignExecutionProfileInput(*stored_profile),
+            recorded_at_utc=now,
+        )
+
+    workspace_root = tmp_path / "generation"
+    design_id = f"{date_prefix}-{_SYMBOL.lower()}-{_PERIOD.lower()}-model4receipt-001"
+    candidate_id = f"{date_prefix}-{_SYMBOL.lower()}-{_PERIOD.lower()}-model4candidate-001"
+    design = _technical_control_design(strategy_id=f"{date_prefix}-model4-receipt-control")
+    mcp_argv = _mcp_argv(db_path=rtb_db_path, workspace_root=workspace_root, campaign_id=campaign_key)
+    mcp_argv[mcp_argv.index("--registry") + 1] = str(registry_path)
+    mcp_argv[mcp_argv.index("--staging-root") + 1] = str(terminal_root / "staging")
+    mcp_argv[mcp_argv.index("--from-date") + 1] = from_date.isoformat()
+    mcp_argv[mcp_argv.index("--to-date") + 1] = selected_to_date.isoformat()
+    # This focused sealing gate deliberately fakes authoring smoke/semantic
+    # diagnostics: they are deterministic setup, not the semantics under test.
+    # Compilation remains the production adapter so the final staged .ex5 is
+    # compiled from production-instrumented source.  The sole real tester run
+    # is the Model4 owner/journal/reconstruction/sealing dispatch below.
+    tester_runs = {"authoring_smoke_fake": 0, "authoring_semantic_fake": 0, "model4_real": 0}
+
+    def fake_authoring_smoke(_ex5_path: Path) -> SmokeReport:
+        tester_runs["authoring_smoke_fake"] += 1
+        return SmokeReport(passed=True, trades=5)
+
+    def fake_authoring_semantic(_ex5_path: Path) -> str:
+        tester_runs["authoring_semantic_fake"] += 1
+        return _technical_control_semantic_diagnostic_log()
+
+    monkeypatch.setattr(mcp_main, "make_real_smoke_fn", lambda *_args, **_kwargs: fake_authoring_smoke)
+    monkeypatch.setattr(
+        mcp_main, "make_real_diagnostic_fn", lambda *_args, **_kwargs: fake_authoring_semantic,
+    )
+    server, connection = mcp_main._bootstrap(
+        mcp_argv, mt5_api_factory=mcp_main._default_mt5_api_factory,
+    )
+    try:
+        mint = _walk_authoring_to_mint(
+            server, design=design, design_id=design_id, campaign=campaign,
+            candidate_id=candidate_id,
+            source=_TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8"),
+        )
+    finally:
+        connection.disconnect()
+    assert mint["freeze_and_mint"]["status"] == "minted", mint["freeze_and_mint"]
+
+    with db.connect(rtb_db_path) as conn:
+        candidate = CandidateRepository(conn).get(candidate_id)
+        record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+        assert record is not None
+        if CandidateCausalAuthorityRepository(conn).get(candidate.id) is None:
+            autonomous.bind_generated_authority(conn, record=record, candidate=candidate, now_utc=now)
+        authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+        artifacts = replace(
+            compose_candidate_artifacts(
+                workspace_root=workspace_root,
+                design_id=record.design_id,
+                strategy_id=json.loads(record.design_json)["strategy_id"],
+                code_sha256=record.code_sha256,
+                entry_state=CandidateState(candidate.state),
+                symbol=_SYMBOL,
+                period=_PERIOD,
+            ),
+            jobs_cwd=tmp_path / "tester-jobs",
+        )
+        assert artifacts.mq5_path is not None and artifacts.ex5_path is not None
+        # Authoring workspace, jobs root, and SQLite DB are disposable tmp_path state.
+        assert all(path.is_relative_to(tmp_path) for path in (
+            workspace_root, artifacts.mq5_path, artifacts.ex5_path, artifacts.jobs_cwd, rtb_db_path,
+        ))
+        assert hashlib.sha256(artifacts.ex5_path.read_bytes()).hexdigest() == artifacts.code_sha256
+        reservation = _reservation(
+            conn, campaign, candidate, artifacts, json.loads(candidate.params_json),
+            stage="causality", ordinal=1, from_date=from_date, to_date=to_date,
+        )
+        runtime = ExecutionProfileRepository(conn).runtime_projection(
+            ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id
+        )
+        captured_manifest = parse_evaluation_dataset_manifest(
+            runtime.runtime_profile.dataset_snapshot_json, decisive=True
+        )
+        assert captured_manifest.windows and all(window.count > 0 for window in captured_manifest.windows)
+        assert isinstance(captured_manifest, EvaluationDatasetManifestV3)
+        assert captured_manifest.real_tick_coverage.windows and all(
+            coverage.chunks and all(chunk.tick_count > 0 for chunk in coverage.chunks)
+            for coverage in captured_manifest.real_tick_coverage.windows
+        ), "selected weekdays are not assumed market-open; capture must prove tick coverage"
+        evidence_authority = load_professional_evidence_authority(required=True)
+        assert evidence_authority is not None
+        attempts = ProfessionalAttemptRepository(conn, evidence_authority)
+        evidence = CausalityEvidenceRepository(conn, evidence_authority)
+        coordinator = ProfessionalEvidenceCoordinator(evidence, evidence_authority)
+        calls = {"boundary": 0}
+        boundary = OwnedMt5ProfessionalBoundary(
+            terminal_data_dir=terminal_root,
+            tester_timeout_seconds=tester_timeout_seconds,
+        )
+        approved = approve(load_registry(registry_path), terminal.id)
+        with stage_candidate_artifacts(approved=approved, artifacts=artifacts) as staged:
+            assert staged.mq5_path is not None and staged.ex5_path is not None
+            # Staged binaries belong only to the disposable terminal clone; jobs remain
+            # under tmp_path and are not asserted against the terminal tree.
+            assert staged.mq5_path.is_relative_to(terminal_root)
+            assert staged.ex5_path.is_relative_to(terminal_root)
+            assert staged.jobs_cwd.is_relative_to(tmp_path)
+
+            attempt_identity: dict[str, str] = {}
+
+            def spawn(attempt_id, identity):
+                nonlocal captured_report_path
+                attempt_identity["attempt_id"] = attempt_id
+                attempt_identity["reservation_sha256"] = identity.canonical_sha256()
+                calls["boundary"] += 1
+                tester_runs["model4_real"] += 1
+                execution = boundary(
+                    approved=approved, artifacts=staged, reservation=identity, stage="causality",
+                    ordinal=1, attempt_id=attempt_id, evaluation_mode="tick",
+                    professional_profile=runtime.runtime_profile, recorded_at_utc=now,
+                )
+                assert execution.report is not None
+                captured_report_path = _capture_sealed_report(
+                    artifacts.jobs_cwd / "professional" / attempt_id / "report.htm",
+                    stable_evidence_root / ".report-capture" / attempt_id,
+                    expected_sha256=execution.receipt.report_sha256,
+                )
+                return DiagnosticExecution(
+                    execution.receipt, execution.diagnostic_log, execution.net_profit,
+                    execution.total_trades, execution.report.metrics.max_drawdown,
+                )
+
+            try:
+                result = run_attested_diagnostic(
+                    attempts=attempts, coordinator=coordinator, candidate_db_id=candidate.id,
+                    campaign_key=campaign.campaign_id, authority=authority, reservation=reservation,
+                    ordinal=1, spawn=spawn, dispatched_at_utc=now, claimed_at_utc=now,
+                    committed_at_utc=now, recorded_at_utc=now,
+                    completed_at_fn=orchestrator_main._now_utc_iso,
+                )
+            finally:
+                if attempt_identity:
+                    _preserve_agent_journals(
+                        terminal_root,
+                        tmp_path,
+                        attempt_id=attempt_identity["attempt_id"],
+                        reservation_sha256=attempt_identity["reservation_sha256"],
+                        preservation_destination=stable_evidence_root,
+                    )
+        assert calls == {"boundary": 1}
+        assert tester_runs == {
+            "authoring_smoke_fake": 1, "authoring_semantic_fake": 2, "model4_real": 1,
+        }, (
+            "run_semantic is advisory; freeze_and_mint independently revalidates the final "
+            "authored bytes; only Model4 is real"
+        )
+        assert result is not None and result.verdict == "PASS"
+        ledger = attempts.ledger(candidate_id=candidate.id, stage="causality")
+        assert ledger.total_search_cost == 1 and ledger.complete is True
+        attempt = ledger.attempts[0]
+        assert attempt.state == "COMMITTED" and attempt.verdict == "PASS"
+        assert attempt.receipt_json is not None and attempt.receipt_sha256 is not None
+        receipt = TesterExecutionReceipt.from_json(attempt.receipt_json)
+        assert receipt.canonical_json() == attempt.receipt_json
+        assert receipt.canonical_sha256() == attempt.receipt_sha256
+        receipt.require_decisive()
+        assert receipt.effective.model == reservation.model == 4
+        assert receipt.reservation_identity == reservation
+        assert receipt.reservation_identity.candidate_id == authority.candidate_key == candidate.candidate_id
+        assert receipt.reservation_identity.campaign_id == campaign.campaign_id
+        assert receipt.reservation_identity.design_sha256 == authority.design_sha256
+        assert receipt.reservation_identity.code_sha256 == authority.code_sha256 == artifacts.code_sha256
+        assert receipt.reservation_identity.campaign_profile_sha256 == authority.campaign_profile_sha256
+        assert receipt.reservation_identity.requested_profile_sha256 == authority.runtime_profile_sha256
+        assert receipt.reservation_identity.dataset_sha256 == runtime.runtime_profile.dataset_sha256
+        assert receipt.dataset.pinned_sha256 == runtime.runtime_profile.dataset_sha256
+        assert (
+            receipt.reservation_identity.requested_window_from_utc,
+            receipt.reservation_identity.requested_window_to_utc,
+        ) == (start_utc, end_utc)
+        assert attempts.require_passing_attempt(
+            attempt_id=attempt.attempt_id, candidate_id=candidate.id, stage="causality",
+        ) == attempt
+        assert evidence.get(candidate.id) == result
+        assert CandidateRepository(conn).get(candidate_id).state == CandidateState.GENERATED.value
+        assert OOSResultRepository(conn).get(campaign.id) is None
+        assert attempts.ledger(candidate_id=candidate.id, stage="final-oos").attempts == ()
+        assert StagedOptimizationRepository(conn).list_dispatches(candidate.id) == ()
+        receipt_committed = True
+        assert captured_report_path is not None
+        durable_report_path = _publish_captured_report(
+            captured_report_path,
+            artifacts.jobs_cwd,
+            receipt_committed=receipt_committed,
+            expected_sha256=receipt.report_sha256,
+        )
+        captured_report_path = None
+        preserved_db = _preserve_receipt_database(
+            rtb_db_path, stable_evidence_root, receipt_committed=receipt_committed,
+        )
+        print(f"professional receipt database: {preserved_db}")
+        with closing(
+            sqlite3.connect(f"file:{preserved_db.as_posix()}?mode=ro", uri=True)
+        ) as audit:
+            preserved_attempt = audit.execute(
+                "SELECT attempt_id,state,verdict,receipt_sha256,committed_at_utc,"
+                "outcome_json,receipt_json FROM professional_stage_attempts WHERE attempt_id=?",
+                (attempt.attempt_id,),
+            ).fetchone()
+        assert preserved_attempt == (
+            attempt.attempt_id, attempt.state, attempt.verdict, attempt.receipt_sha256,
+            attempt.committed_at_utc, attempt.outcome_json, attempt.receipt_json,
+        )
+
+        post_run = receipt.post_run_evidence
+        assert post_run is not None
+        from rtb.owned_process import (
+            PostRunArtifactEvidence,
+            SpawnOriginIdentity,
+            owned_artifact_composite_sha256,
+        )
+        origin = SpawnOriginIdentity(**json.loads(post_run.spawn_origin_json))
+        sealed = PostRunArtifactEvidence(**json.loads(post_run.artifact_evidence_json))
+        assert all(len(value) == 64 for value in (
+            sealed.origin_sha256, sealed.journal_append_sha256, sealed.journal_after_sha256,
+            sealed.report_sha256, post_run.owned_composite_sha256,
+        ))
+        assert sealed.origin_sha256 == origin.canonical_sha256()
+        assert owned_artifact_composite_sha256(origin, sealed) == post_run.owned_composite_sha256
+        journal_path, report_path = Path(origin.journal_path), Path(origin.report_path)
+        assert journal_path.is_relative_to(terminal_root)
+        assert report_path.is_relative_to(terminal_root)
+        # Re-read through the production-equivalent rotating reader; a real
+        # completion may cross the host-local midnight journal boundary.
+        journal_reader = RotatingJournal(
+            lambda day: journal_path.parent / f"{day:%Y%m%d}.log",
+            journal_mode="replace",
+        )
+        journal_bytes = journal_reader.read_bytes()
+        report_bytes = durable_report_path.read_bytes()
+        assert hashlib.sha256(journal_bytes).hexdigest() == sealed.journal_append_sha256
+        assert hashlib.sha256(journal_bytes).hexdigest() == sealed.journal_after_sha256
+        assert hashlib.sha256(report_bytes).hexdigest() == sealed.report_sha256 == receipt.report_sha256
+        assert durable_report_path.is_relative_to(artifacts.jobs_cwd)
+        assert hashlib.sha256(durable_report_path.read_bytes()).hexdigest() == receipt.report_sha256
+
+        journal_lines = decode_owned_journal(journal_bytes).splitlines()
+
+        def extracted_frames(prefix: str) -> tuple[str, ...]:
+            # Match production extraction: prefixes can follow terminal decoration.
+            return tuple(line[line.find(prefix):] for line in journal_lines if line.find(prefix) >= 0)
+
+        diagnostic_frames = extracted_frames("RTB_ATTEST_DIAG|")
+        diagnostic_payloads = tuple(
+            json.loads(frame.removeprefix("RTB_ATTEST_DIAG|").rstrip())
+            for frame in diagnostic_frames
+        )
+        assert diagnostic_payloads and all(
+            (payload.get("attempt_id"), payload.get("reservation_sha256")) == (
+                attempt.attempt_id, reservation.canonical_sha256(),
+            ) for payload in diagnostic_payloads
+        )
+        raw_frames = tuple(extract_attestation_frames(journal_lines))
+        raw_payloads = tuple(canonical_attestation_frame(frame).payload for frame in raw_frames)
+        assert all(
+            (payload.get("attempt_id"), payload.get("reservation_sha256")) == (
+                attempt.attempt_id, reservation.canonical_sha256(),
+            ) for payload in raw_payloads
+        )
+        matching = tuple(
+            (frame, payload) for frame, payload in zip(raw_frames, raw_payloads, strict=True)
+            if (payload.get("attempt_id"), payload.get("reservation_sha256")) == (
+                attempt.attempt_id, reservation.canonical_sha256(),
+            )
+        )
+        assert matching and all(
+            (payload.get("attempt_id"), payload.get("reservation_sha256")) == (
+                attempt.attempt_id, reservation.canonical_sha256(),
+            ) for _frame, payload in matching
+        )
+        matching_diagnostics = tuple(
+            frame for frame in diagnostic_frames
+            if (payload := json.loads(frame.removeprefix("RTB_ATTEST_DIAG|").rstrip())).get(
+                "attempt_id"
+            ) == attempt.attempt_id
+            and payload.get("reservation_sha256") == reservation.canonical_sha256()
+        )
+        assert matching_diagnostics
+        capability = next(
+            frame for frame in matching_diagnostics
+            if json.loads(frame.removeprefix("RTB_ATTEST_DIAG|").rstrip())["event"] == "CAPABILITY"
+        )
+        assert len(capability) == 4000, "the limit applies to the extracted journal frame only"
+        assert sum(payload.get("event") == "DAILY_EXTREMA" for _frame, payload in matching) >= 1
+        assert sum(payload.get("event") == "START" for _frame, payload in matching) == 1
+        assert sum(payload.get("event") == "END" for _frame, payload in matching) == 1
+        segment_frames = extracted_frames("RTB_TICK_SEGMENT|")
+        segment_payloads = tuple(
+            json.loads(frame.removeprefix("RTB_TICK_SEGMENT|").rstrip()) for frame in segment_frames
+        )
+        assert len(segment_payloads) >= 3
+        assert [payload["event"] for payload in segment_payloads] == [
+            "START", *("SEGMENT" for _ in segment_payloads[1:-1]), "END",
+        ]
+        assert all(
+            (payload["attempt_id"], payload["reservation_sha256"]) == (
+                attempt.attempt_id,
+                reservation.canonical_sha256(),
+            )
+            for payload in segment_payloads
+        )
+        mt5 = __import__("MetaTrader5")
+        assert mt5.initialize(path=terminal.path, portable=True, timeout=120_000)
+        try:
+            def raw_copy_ticks(symbol, start, end, flags):
+                rows = mt5.copy_ticks_range(symbol, start, end, flags)
+                assert rows is not None, mt5.last_error()
+                return rows
+
+            _verify_receipt_acceptance_tick_tail(
+                journal_bytes, receipt, attempt_id=attempt.attempt_id,
+                independent_reader=IndependentTickEvidenceReader(
+                    lambda symbol, start, end, flags, period: copy_ticks_range_chunked(
+                        raw_copy_ticks, symbol, start, end, flags, timeframe=period,
+                    )
+                ),
+            )
+        finally:
+            mt5.shutdown()
 
 
 @pytest.mark.real_terminal

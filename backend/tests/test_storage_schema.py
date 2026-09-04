@@ -53,6 +53,24 @@ class TestFreshInitCreatesSchema:
         assert foreign_keys == 1
 
 
+class TestProfessionalAttemptRetryLineage:
+    def test_migration_062_adds_retry_lineage_columns(self) -> None:
+        conn = db.connect(":memory:")
+
+        columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(professional_stage_attempts)")
+        }
+
+        assert schema.latest_version() == 62
+        assert {"shortlist_position", "retry_ordinal"} <= columns
+        with pytest.raises(sqlite3.IntegrityError, match="retry lineage"):
+            conn.execute(
+                "INSERT INTO professional_stage_attempts "
+                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
+                "VALUES ('a',1,'winner-revalidation',1,'DISPATCHED','{}','now')"
+            )
+
+
 class TestRepeatedInitIsNoOp:
     """Spec scenario: repeated init at current schema_version leaves data
     unchanged."""

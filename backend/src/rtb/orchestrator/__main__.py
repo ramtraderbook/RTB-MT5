@@ -53,7 +53,8 @@ comment for why `CandidateOwnershipError` is NOT listed alongside it.
 ## `retry_hint` is BEST-EFFORT, and this is where an operator will read it
 
 An `INCONCLUSIVE` result carries one extra key, `retry_hint`, valued
-`"retry-may-help"` or `"retry-will-not-help"`. It is present ONLY on
+`"retry-may-help"`, `"retry-will-not-help"`, or
+`"relaunch-authorized-drive"`. It is present ONLY on
 `INCONCLUSIVE` and is OMITTED entirely otherwise -- not emitted as
 `null` -- so a consumer must test for the key's presence rather than for
 a non-null value. Every other key is always present, `null` where
@@ -240,6 +241,7 @@ import sqlite3
 import stat
 import sys
 from contextlib import ExitStack
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -262,6 +264,7 @@ from rtb.orchestrator.bootstrap import (
     compose_candidate_artifacts,
     load_pipeline_config_file,
     outcome_to_document,
+    resolve_pipeline_jobs_root,
     resolve_strategy_identity,
     stage_candidate_artifacts,
 )
@@ -958,14 +961,17 @@ def _compose_artifacts(
     this launcher's own candidates were minted through, deliberately
     reused rather than a second, possibly-diverging default."""
     try:
-        return compose_candidate_artifacts(
-            workspace_root=workspace_root,
-            design_id=design.design_id,
-            strategy_id=_design_strategy_id(design),
-            code_sha256=design.code_sha256,
-            entry_state=CandidateState(candidate.state),
-            symbol=args.symbol,
-            period=args.period,
+        return replace(
+            compose_candidate_artifacts(
+                workspace_root=workspace_root,
+                design_id=design.design_id,
+                strategy_id=_design_strategy_id(design),
+                code_sha256=design.code_sha256,
+                entry_state=CandidateState(candidate.state),
+                symbol=args.symbol,
+                period=args.period,
+            ),
+            jobs_cwd=resolve_pipeline_jobs_root(args.config),
         )
     except ArtifactMissingError as exc:
         raise _Refusal(str(exc)) from exc

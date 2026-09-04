@@ -25,6 +25,7 @@ from rtb.storage.evidence import (
     EvidenceAuthority,
     ProfessionalAttemptRecord,
     ProfessionalAttemptRepository,
+    ProfessionalEvidenceValidationError,
 )
 from rtb.tester.receipt import ReservationIdentity, TesterExecutionReceipt
 
@@ -175,6 +176,8 @@ def run_attested_diagnostic(
     dispatched_at_utc: str, claimed_at_utc: str, committed_at_utc: str,
     recorded_at_utc: str,
     completed_at_fn: Callable[[], str] | None = None,
+    shortlist_position: int | None = None,
+    retry_ordinal: int | None = None,
     stage: str = "causality",
     accept_fn: Callable[[DiagnosticExecution], bool] | None = None,
 ) -> CausalityEvidenceRecord | None:
@@ -193,6 +196,7 @@ def run_attested_diagnostic(
     attempt = attempts.reserve_durable(
         candidate_id=candidate_db_id, stage=stage, ordinal=ordinal,
         identity=reservation, dispatched_at_utc=dispatched_at_utc,
+        shortlist_position=shortlist_position, retry_ordinal=retry_ordinal,
     )
     if attempt.state == "COMMITTED":
         attempt = attempts.require_passing_attempt(
@@ -217,14 +221,11 @@ def run_attested_diagnostic(
         )
         return saved
     claim = secrets.token_hex(32)
-    try:
-        job_id, owner_name = claim_attribution_from_environment()
-        attempts.claim_execution_durable(
-            attempt.attempt_id, claim_token=claim, claimed_at_utc=claimed_at_utc,
-            operator_job_id=job_id, owner_name=owner_name,
-        )
-    except ValueError as exc:
-        raise ValueError("diagnostic execution claim is already owned") from exc
+    job_id, owner_name = claim_attribution_from_environment()
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token=claim, claimed_at_utc=claimed_at_utc,
+        operator_job_id=job_id, owner_name=owner_name,
+    )
     completion_time: str | None = None
     try:
         execution = spawn(attempt.attempt_id, reservation)
@@ -276,12 +277,17 @@ def run_attested_diagnostic(
             recorded_at_utc=completion_time or recorded_at_utc,
         )
     except Exception as exc:
+        error = {
+            "message": _persisted_error_message(exc),
+            "type": type(exc).__name__,
+        }
+        if isinstance(exc, ProfessionalEvidenceValidationError):
+            error.update({"code": exc.code.value, "check": exc.check.value})
+            if exc.exception is not None:
+                error["exception"] = exc.exception.value
         failure = json.dumps(
             {
-                "error": {
-                    "message": _persisted_error_message(exc),
-                    "type": type(exc).__name__,
-                },
+                "error": error,
                 "status": "execution_failed",
             },
             sort_keys=True,

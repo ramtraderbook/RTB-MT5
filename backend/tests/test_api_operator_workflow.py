@@ -1081,9 +1081,9 @@ def test_tick_divergence_decision_is_candidate_scoped_and_exactly_idempotent(
         canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         conn.execute(
             "INSERT INTO professional_stage_attempts "
-            "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-            "VALUES (?,?,?,?,?,?,?)",
-            (attempt_id, candidate.id, "causality", 1, "DISPATCHED", "{}", "now"),
+            "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+            "state,identity_json,dispatched_at_utc) VALUES (?,?,?,?,?,?,?,?,?)",
+            (attempt_id, candidate.id, "causality", 1, 1, 1, "DISPATCHED", "{}", "now"),
         )
         incident_id = conn.execute(
             "INSERT INTO divergence_incidents "

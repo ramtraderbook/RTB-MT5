@@ -1,0 +1,95 @@
+{
+  "schema": 1,
+  "test_authority_hex": "abababababababababababababababababababababababababababababababab",
+  "replay_limit": "No raw tick rows were preserved. Count/digest replay uses the independently captured manifest embedded in the authenticated receipt. Extrema/segments/actual/dependencies replay uses the receipt-authenticated journal, not a new independent observation.",
+  "sources": [
+    {
+      "attempt_id": "fe18da0695950d75f049d88012d0c68cdc1360c2696bfa1f73c4f1a428e0e8b9",
+      "source_evidence_directory": "rtb-professional-receipt-evidence-1a_h5nf0",
+      "source_database_sha256": "ad30540c3bf40a192c4facede6f1628cc7f713e0c5a910f6d6ac0dc1615fb7a7",
+      "source_journal_relative_path": "preserved-agent-journals/Research-Phase5-90024-07bad0fb/Tester/Agent-127.0.0.1-3000/logs/20260904.log",
+      "receipt_sha256": "9cde5cfcad7489aa1fa9ac925796c3235d6bbed257cff2ace40af9ce7a92179e",
+      "outcome_json_sha256": "40777b432215e8d86c7bdaa2293ca8a55ebd7c4c3d06dd22310f8d6d043961e4",
+      "files": {
+        "attempt.json": {
+          "file": "fe18da06.attempt.json.gz",
+          "sha256": "654dacc51049097f4ed265f642b4f74871790350bc8dc95dc8224dedb58639f9",
+          "bytes": 10230
+        },
+        "journal.log": {
+          "file": "fe18da06.journal.log.gz",
+          "sha256": "4c887e92d20080f52aae984ac1a82553d139faf6e5443d0cacb0f306374b7621",
+          "bytes": 147520
+        }
+      }
+    },
+    {
+      "attempt_id": "de7a7719cfc2f46367b436bacfba9b8ca8b83029bec61d3b6f44657e0f75a404",
+      "source_evidence_directory": "rtb-professional-receipt-evidence-i1_e2_50",
+      "source_database_sha256": "dd202003a36f9a92fe59fa55f03a85bded1c487ec0ba2e486512c9ba84d8d2f4",
+      "source_journal_relative_path": "preserved-agent-journals/Research-Phase5-87548-21092a2d/Tester/Agent-127.0.0.1-3000/logs/20260904.log",
+      "receipt_sha256": "200e5fd04f7942dcb19e755eac097aa944ae05df606aacd8ea0fc95f23fc5456",
+      "outcome_json_sha256": "0ca955e1a304cdf1e4eec0a05955b6145c7b85ab7f1636454e195cd800f9cfe8",
+      "files": {
+        "attempt.json": {
+          "file": "de7a7719.attempt.json.gz",
+          "sha256": "88dd14c7fd4a17b7c839f1a9d7f76d7ff0f0cc16c780d0f84d463a756b8195aa",
+          "bytes": 10230
+        },
+        "journal.log": {
+          "file": "de7a7719.journal.log.gz",
+          "sha256": "90dbc7c9f818fa03613d3f69a3ce86ed48f592a8e152e51148f52bfb85054355",
+          "bytes": 147148
+        }
+      }
+    },
+    {
+      "attempt_id": "2ad9c02beb189647f862c36711f5e75e59e668e83a3daa843a9cb7eb89919085",
+      "source_evidence_directory": "rtb-professional-receipt-evidence-cbdu8_fx",
+      "source_database_sha256": "9ba548e44a1a64c8f846107dc9aa3aa7576840678543a147210c52708b1a9ddf",
+      "source_journal_relative_path": "preserved-agent-journals/Research-Phase5-90980-b37fa34c/Tester/Agent-127.0.0.1-3000/logs/20260904.log",
+      "receipt_sha256": "bda8645130215541600ccc1b35d17529f584985360e53a397870833a935c826e",
+      "outcome_json_sha256": "f06344e23bf15673b08c93dc0305272c88de8984e017ff14c267201aa822840f",
+      "files": {
+        "attempt.json": {
+          "file": "2ad9c02b.attempt.json.gz",
+          "sha256": "f5633ce9eace8c6300ce5da125d311722bd3bfab2fa23e2c078abdaa16dad79e",
+          "bytes": 10229
+        },
+        "journal.log": {
+          "file": "2ad9c02b.journal.log.gz",
+          "sha256": "e4126022871bee5cf0b10895ebbcc10a3c096df624dbdc82e4f4e1b454aa3ccf",
+          "bytes": 147148
+        }
+      }
+    },
+    {
+      "attempt_id": "0298009b9bc59102107b657492d0822f46777178c4117fb12b4e2efbfb42e5d4",
+      "source_evidence_directory": "rtb-professional-receipt-evidence-_x259iuh",
+      "source_database_sha256": "457d0924193ebd762d79f94e25362cae09a9169dea6b4c3a458884534266f142",
+      "source_journal_relative_path": "preserved-agent-journals/Research-Phase5-32424-9bc29b4a/Tester/Agent-127.0.0.1-3000/logs/20260904.log",
+      "receipt_sha256": "bdf28a158a5ecd1cfe89ffc407a18d6935273b55703c661d493601c543c15d4c",
+      "outcome_json_sha256": "e1c543b05450ea1b8fb5f9942dc0799616fb3bf2918f36535c2467d98d7c990a",
+      "files": {
+        "attempt.json": {
+          "file": "0298009b.attempt.json.gz",
+          "sha256": "a7a747ddd134c6569da40c5051b00d5c29773947346a006c33aca8d229652a2b",
+          "bytes": 10230
+        },
+        "journal.log": {
+          "file": "0298009b.journal.log.gz",
+          "sha256": "6d2113edf6564fc8e21640396f1e028d8e955a4a8411b70e9e4fd88e7988eaf4",
+          "bytes": 147148
+        }
+      }
+    }
+  ],
+  "field_lineage": {
+    "count_digest": "attempt.receipt_json -> requested_profile_json -> dataset_snapshot_json -> windows[0]; independently captured manifest, not recomputed here",
+    "period_window_inputs_model": "attempt.receipt_json -> reservation_identity and post_run_evidence; decisive receipt binds requested and observed values",
+    "actual_symbol_build": "attempt.receipt_json -> effective.symbol and post_run_evidence.terminal_build",
+    "daily_extrema_segments": "complete journal authenticated by receipt artifact/frame hashes; preserved source observations, not independent recapture",
+    "sessions_dependencies_account_margin": "authenticated complete journal; no separate preserved re-observation available",
+    "boundary_probes": "controlled day-1/day/day+1 timestamp mutations of native parsed TickSegmentEvidence; transport selection only, no invented raw tick rows"
+  }
+}

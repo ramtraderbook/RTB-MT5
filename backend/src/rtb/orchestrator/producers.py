@@ -5,6 +5,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import math
 import secrets
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -24,7 +25,11 @@ from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult
 from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, objective_from_config
-from rtb.orchestrator.models import OperatorDecisionRequiredError
+from rtb.orchestrator.models import (
+    OperatorDecisionRequiredError,
+    TrueWalkForwardInconclusiveError,
+    WinnerRevalidationTechnicalInconclusiveError,
+)
 from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
@@ -479,10 +484,23 @@ class OwnedMt5ProfessionalBoundary:
     """Concrete MT5 boundary; missing independent observations fail closed."""
 
     def __init__(
-        self, *, terminal_data_dir: str | Path, copy_ticks_range=None, progress=None
+        self,
+        *,
+        terminal_data_dir: str | Path,
+        copy_ticks_range=None,
+        progress=None,
+        tester_timeout_seconds: float = 300.0,
     ) -> None:
+        if (
+            isinstance(tester_timeout_seconds, bool)
+            or not isinstance(tester_timeout_seconds, (int, float))
+            or not math.isfinite(tester_timeout_seconds)
+            or tester_timeout_seconds <= 0
+        ):
+            raise ValueError("tester_timeout_seconds must be finite positive seconds")
         self.terminal_data_dir = Path(terminal_data_dir)
         self.progress = progress
+        self._tester_timeout_seconds = float(tester_timeout_seconds)
         if copy_ticks_range is None:
             from rtb.tester import read_owned_tick_stream
             from rtb.tester.attestation import IndependentTickEvidenceReader
@@ -604,7 +622,9 @@ class OwnedMt5ProfessionalBoundary:
     ):
         from rtb.tester.attestation import (
             IndependentRunObserver,
+            attestation_capability_ready,
             copy_ticks_range_evidence,
+            extract_attestation_diagnostics,
             journal_attestation_ready,
             parse_mql_dependency_plan,
         )
@@ -634,12 +654,25 @@ class OwnedMt5ProfessionalBoundary:
                 appended, attempt_id=attempt_id, reservation_sha256=reservation_sha256
             )
 
+        def journal_canary(appended: bytes) -> bool:
+            return attestation_capability_ready(
+                appended, attempt_id=attempt_id, reservation_sha256=reservation_sha256
+            )
+
+        def journal_diagnostics(appended: bytes) -> tuple[str, ...]:
+            return extract_attestation_diagnostics(
+                appended, attempt_id=attempt_id, reservation_sha256=reservation_sha256
+            )
+
         runner = make_owned_process_runner(
             owner_name=f"Global\\rtb-professional-{attempt_id[:16]}",
             terminal_data_dir=self.terminal_data_dir,
             lease_sha256=reservation_sha256,
             journal_path=journal_path,
             journal_ready=journal_ready,
+            journal_diagnostics=journal_diagnostics,
+                journal_canary=journal_canary,
+                startup_wait_seconds=60.0,
             journal_wait_seconds=15.0,
             journal_mode="replace",
             journal_reader=journal,
@@ -719,6 +752,7 @@ class OwnedMt5ProfessionalBoundary:
             approved,
             artifacts.ex5_path,
             profile=profile,
+            timeout=self._tester_timeout_seconds,
             period=reservation.requested_period,
             from_date=date.fromisoformat(reservation.requested_window_from_utc[:10]),
             to_date=date.fromisoformat(reservation.requested_window_to_utc[:10]),
@@ -912,6 +946,9 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
     return produce
 
 
+WINNER_REVALIDATION_TECHNICAL_RETRY_LIMIT = 1
+
+
 def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
     """Revalidate an ordered Model1 shortlist under one attested Model4 run at a time.
 
@@ -965,6 +1002,24 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
         objective = objective_from_config(optimization_config)
 
         for position, promoted in enumerate(shortlist, start=1):
+            existing_attempts = attempts.ledger(
+                candidate_id=candidate.id, stage="winner-revalidation",
+            ).attempts
+            at_position = tuple(
+                attempt for attempt in existing_attempts
+                if attempt.shortlist_position == position
+            )
+            latest = at_position[-1] if at_position else None
+            if latest is not None and latest.verdict == "FAIL" and latest.receipt_json is not None:
+                continue
+            retry_ordinal = (
+                latest.retry_ordinal + 1
+                if latest is not None and latest.verdict == "INCONCLUSIVE"
+                else 1
+            )
+            sequence_ordinal = (
+                max((attempt.ordinal for attempt in existing_attempts), default=0) + 1
+            )
             parameters_json = promoted["parameters_json"]
             parameters = json.loads(parameters_json)
             reservation = _reservation(
@@ -974,7 +1029,7 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 artifacts,
                 parameters,
                 stage="winner-revalidation",
-                ordinal=position,
+                ordinal=sequence_ordinal,
                 from_date=date.fromisoformat(campaign.train_start_utc[:10]),
                 to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
             )
@@ -1007,7 +1062,10 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 observed_score.append(score)
                 return score is not None
 
-            def spawn(attempt_id, identity, *, position=position, moment=moment):
+            def spawn(
+                attempt_id, identity, *, position=position,
+                sequence_ordinal=sequence_ordinal, moment=moment,
+            ):
                 nonlocal attempt_id_for_divergence, execution_for_divergence
                 attempt_id_for_divergence = attempt_id
                 execution = boundary(
@@ -1015,7 +1073,7 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     artifacts=artifacts,
                     reservation=identity,
                     stage="winner-revalidation",
-                    ordinal=position,
+                    ordinal=sequence_ordinal,
                     attempt_id=attempt_id,
                     evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                     professional_profile=profile,
@@ -1030,30 +1088,54 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     execution.report.metrics.max_drawdown if execution.report is not None else None,
                 )
 
-            causal = run_attested_diagnostic(
-                attempts=attempts,
-                coordinator=coordinator,
-                candidate_db_id=candidate.id,
-                campaign_key=campaign.campaign_id,
-                authority=authority,
-                reservation=reservation,
-                ordinal=position,
-                spawn=spawn,
-                dispatched_at_utc=moment,
-                claimed_at_utc=moment,
-                committed_at_utc=moment,
-                recorded_at_utc=moment,
-                completed_at_fn=now_fn,
-                stage="winner-revalidation",
-                accept_fn=accept,
-            )
+            def run_revalidation_attempt(
+                reservation=reservation, sequence_ordinal=sequence_ordinal,
+                position=position, moment=moment, retry_ordinal=retry_ordinal,
+            ):
+                try:
+                    return run_attested_diagnostic(
+                        attempts=attempts,
+                        coordinator=coordinator,
+                        candidate_db_id=candidate.id,
+                        campaign_key=campaign.campaign_id,
+                        authority=authority,
+                        reservation=reservation,
+                        ordinal=sequence_ordinal,
+                        spawn=spawn,
+                        dispatched_at_utc=moment,
+                        claimed_at_utc=moment,
+                        committed_at_utc=moment,
+                        recorded_at_utc=moment,
+                        completed_at_fn=now_fn,
+                        stage="winner-revalidation",
+                        accept_fn=accept,
+                        shortlist_position=position,
+                        retry_ordinal=retry_ordinal,
+                    )
+                except TrueWalkForwardInconclusiveError:
+                    raise
+                except Exception as exc:
+                    current = attempts.ledger(
+                        candidate_id=candidate.id, stage="winner-revalidation",
+                    ).attempts
+                    if any(
+                        attempt.ordinal == sequence_ordinal and attempt.state == "COMMITTED"
+                        and attempt.verdict == "INCONCLUSIVE" and attempt.receipt_json is None
+                        for attempt in current
+                    ):
+                        raise WinnerRevalidationTechnicalInconclusiveError(
+                            "winner revalidation committed a technical inconclusive result"
+                        ) from exc
+                    raise
+
+            causal = run_revalidation_attempt()
             if execution_for_divergence is not None and attempt_id_for_divergence is not None:
                 incident = _record_market_divergence(
                     conn,
                     candidate_id=candidate.id,
                     attempt_id=attempt_id_for_divergence,
                     stage="winner-revalidation",
-                    ordinal=position,
+                    ordinal=sequence_ordinal,
                     execution=execution_for_divergence,
                     recorded_at_utc=now_fn(),
                 )
@@ -1061,7 +1143,8 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     raise OperatorDecisionRequiredError(incident.id)
             attempt_row = conn.execute(
                 "SELECT attempt_id,outcome_json,receipt_json FROM professional_stage_attempts "
-                "WHERE candidate_id=? AND stage='winner-revalidation' AND ordinal=?",
+                "WHERE candidate_id=? AND stage='winner-revalidation' AND shortlist_position=? "
+                "ORDER BY retry_ordinal DESC, ordinal DESC LIMIT 1",
                 (candidate.id, position),
             ).fetchone()
             if attempt_row is None or attempt_row[2] is None:

@@ -5,9 +5,11 @@ import hashlib
 import json
 import math
 import sqlite3
+import struct
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
+from types import SimpleNamespace
 
 import pytest
 
@@ -22,6 +24,11 @@ from rtb.storage.evidence import (
     OptimizationTrialRepository,
     OptimizationTrialWrite,
     ProfessionalAttemptRepository,
+    ProfessionalEvidenceException,
+    ProfessionalEvidenceFailureCode,
+    ProfessionalEvidenceValidationCheck,
+    ProfessionalEvidenceValidationError,
+    ProfessionalEvidenceValidationResult,
 )
 from rtb.storage.schema import apply_migrations
 from rtb.tester import backtest as tester_backtest
@@ -48,19 +55,88 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
 
-def _attestation_frame(event: str) -> str:
+def _attestation_frame(event: str, *, reservation_sha256: str = "a" * 64) -> str:
+    """Legacy logical-v2 frame used only by compatibility fixtures."""
     return "RTB_ATTEST|" + json.dumps(
         {
             "actual": {"model": 4, "slippage": 5.0},
             "attempt_id": "professional-attempt-1",
             "domain": "rtb.tester.attestation",
             "event": event,
-            "reservation_sha256": "a" * 64,
-            "schema_version": 1,
+            "reservation_sha256": reservation_sha256,
+            "schema_version": 2,
         },
         sort_keys=True,
         separators=(",", ":"),
     )
+
+
+def _transport_v3_frames(reservation_sha256: str) -> tuple[tuple[str, ...], tuple[str, str]]:
+    """Return raw v3 transport frames and their admissible logical-v2 pair."""
+    start = _attestation_frame("START", reservation_sha256=reservation_sha256)
+    extrema = (
+        ("2026-01-01", 1.0, 2.0, 1.25, 2.25),
+        ("2026-01-02", 0.5, 3.0, 0.75, 3.25),
+    )
+    chunks = tuple(
+        "RTB_ATTEST|" + json.dumps(
+            {
+                "attempt_id": "professional-attempt-1",
+                "reservation_sha256": reservation_sha256,
+                "event": "DAILY_EXTREMA",
+                "schema_version": 3,
+                "index": index,
+                "day": day,
+                "bid_min": struct.pack(">d", bid_min).hex(),
+                "bid_max": struct.pack(">d", bid_max).hex(),
+                "ask_min": struct.pack(">d", ask_min).hex(),
+                "ask_max": struct.pack(">d", ask_max).hex(),
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        for index, (day, bid_min, bid_max, ask_min, ask_max) in enumerate(extrema)
+    )
+    end = "RTB_ATTEST|" + json.dumps(
+        {
+            "attempt_id": "professional-attempt-1",
+            "reservation_sha256": reservation_sha256,
+            "domain": "rtb.tester.attestation",
+            "event": "END",
+            "schema_version": 3,
+            "count": 7,
+            "digest": "d" * 64,
+            "observations": [],
+            "daily_extrema_count": len(chunks),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    logical_end = "RTB_ATTEST|" + json.dumps(
+        {
+            "attempt_id": "professional-attempt-1",
+            "reservation_sha256": reservation_sha256,
+            "domain": "rtb.tester.attestation",
+            "event": "END",
+            "schema_version": 2,
+            "count": 7,
+            "digest": "d" * 64,
+            "observations": [],
+            "daily_bid_extrema": [
+                {
+                    "day": day,
+                    "bid_min": bid_min,
+                    "bid_max": bid_max,
+                    "ask_min": ask_min,
+                    "ask_max": ask_max,
+                }
+                for day, bid_min, bid_max, ask_min, ask_max in extrema
+            ],
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return (start, *chunks, end), (start, logical_end)
 
 
 def _profile() -> ExecutionProfile:
@@ -315,7 +391,9 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
     ex5.write_bytes(b"compiled")
     snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
     reservation = _reservation_for(ex5)
-    canonical_start, end = _attestation_frame("START"), _attestation_frame("END")
+    reservation_sha256 = reservation.canonical_sha256()
+    canonical_start = _attestation_frame("START", reservation_sha256=reservation_sha256)
+    end = _attestation_frame("END", reservation_sha256=reservation_sha256)
     start = canonical_start.replace("5.0", "5.0000000000000000")
     logs = iter(
         (
@@ -344,7 +422,7 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
         log_probe=lambda: next(logs),
         frame_verifier=lambda frames: (
             TickStreamEvidence(b"stream", 7, "d" * 64)
-            if frames == (start, end) else (_ for _ in ()).throw(ValueError("frames"))
+            if frames == (canonical_start, end) else (_ for _ in ()).throw(ValueError("frames"))
         ),
     )
     observed = result.receipt.post_run_evidence
@@ -366,12 +444,61 @@ def test_diagnostic_execution_attributes_one_runner_log_and_binds_stream(
     assert result.receipt.schema_version == 5
 
 
+def test_professional_live_backtest_attribution_reconstructs_transport_v3_to_logical_v2(
+    tmp_path,
+) -> None:
+    """The production attribution path binds v3 transport as one logical-v2 proof."""
+    report, ex5 = tmp_path / "report.htm", tmp_path / "candidate.ex5"
+    report.write_text("report", encoding="utf-8")
+    ex5.write_bytes(b"compiled")
+    snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
+    reservation = _reservation_for(ex5)
+    raw_frames, logical_frames = _transport_v3_frames(reservation.canonical_sha256())
+    append = ("\n".join(raw_frames) + "\n").encode("utf-16-le")
+    logs = iter((b"prior\n", b"prior\n" + append))
+    verified: list[tuple[str, ...]] = []
+
+    def verify_logical_pair(frames: tuple[str, ...]) -> TickStreamEvidence:
+        verified.append(frames)
+        assert frames == logical_frames
+        return TickStreamEvidence(b"stream", 7, "d" * 64)
+
+    result = tester_backtest.execute_attested_diagnostic_backtest(
+        object(), ex5, profile=_profile(), period="H1",
+        from_date=date(2026, 1, 1), to_date=date(2026, 1, 2),
+        dataset_probe=lambda _stage: snapshot,
+        effective_probe=lambda: EffectiveTesterConfiguration.from_profile(_profile()),
+        effective_inputs_probe=lambda: EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        ),
+        reservation_identity=reservation,
+        tester_runner=lambda *_args, **_kwargs: report,
+        attestation_attempt_id="professional-attempt-1",
+        log_probe=lambda: next(logs),
+        frame_verifier=verify_logical_pair,
+    )
+
+    observed = result.receipt.post_run_evidence
+    assert result.frames == raw_frames
+    assert verified == [logical_frames]
+    assert sum('"event":"START"' in frame for frame in result.frames) == 1
+    assert sum('"event":"END"' in frame for frame in result.frames) == 1
+    assert observed is not None
+    assert observed.frame_sha256 == hashlib.sha256(
+        "\n".join(logical_frames).encode()
+    ).hexdigest()
+
+
 def test_independent_journal_baseline_is_taken_immediately_before_spawn(tmp_path) -> None:
     report, ex5 = tmp_path / "report.htm", tmp_path / "candidate.ex5"
     report.write_text("report", encoding="utf-8")
     ex5.write_bytes(b"compiled")
     snapshot = TickDatasetSnapshot(snapshot_version=1, symbol="eurusd", entries=())
     reservation = _reservation_for(ex5)
+    owned_frames = (
+        _attestation_frame("START", reservation_sha256=reservation.canonical_sha256()),
+        _attestation_frame("END", reservation_sha256=reservation.canonical_sha256()),
+    )
     events: list[str] = []
 
     class Observer:
@@ -390,7 +517,7 @@ def test_independent_journal_baseline_is_taken_immediately_before_spawn(tmp_path
             )
 
         def frames(self):
-            return (_attestation_frame("START"), _attestation_frame("END"))
+            return owned_frames
 
         def verify(self):
             return TickStreamEvidence(b"stream", 7, "d" * 64), ()
@@ -411,8 +538,9 @@ def test_independent_journal_baseline_is_taken_immediately_before_spawn(tmp_path
         reservation_identity=reservation, tester_runner=runner,
         attestation_attempt_id="professional-attempt-1",
         log_probe=lambda: (
-            b"RTB_ATTEST|foreign-start\nRTB_ATTEST|foreign-end\n"
-            + f"{_attestation_frame('START')}\n{_attestation_frame('END')}\n".encode()
+            _attestation_frame("START", reservation_sha256="f" * 64).encode()
+            + b"\n"
+            + ("\n".join(owned_frames) + "\n").encode()
         ) if "spawn" in events else b"",
         independent_observer=Observer(),
     )
@@ -483,8 +611,9 @@ def test_authenticated_schema_v3_receipt_remains_loadable_and_verifiable() -> No
                        sort_keys=True, separators=(",", ":"))
     attempt_id = hashlib.sha256(basis.encode()).hexdigest()
     conn.execute("INSERT INTO professional_stage_attempts "
-                 "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-                 "VALUES (?,1,'causality',1,'DISPATCHED',?,'2026-08-14T00:00:00Z')",
+                 "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+                 "state,identity_json,dispatched_at_utc) "
+                 "VALUES (?,1,'causality',1,1,1,'DISPATCHED',?,'2026-08-14T00:00:00Z')",
                  (attempt_id, identity_json))
     repo.claim_execution_durable(attempt_id, claim_token="a" * 64,
                                  claimed_at_utc="2026-08-14T00:00:01Z")
@@ -536,6 +665,115 @@ def _claimed_attempt(repository: ProfessionalAttemptRepository) -> tuple[str, st
     return attempt.attempt_id, claim_token
 
 
+def test_evidence_validation_returns_closed_reason_for_identity_and_caught_exception(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _attempt_repository()
+    reserved = repository.reserve(
+        candidate_id=1, stage="causality", ordinal=1, identity=_DEFAULT_RESERVATION,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+
+    result = repository._evidence_is_valid(dataclasses.replace(reserved, identity_json="[]"))
+    assert not result
+    assert result.code is ProfessionalEvidenceFailureCode.IDENTITY
+    assert result.check is ProfessionalEvidenceValidationCheck.IDENTITY_OBJECT
+    assert result.exception is None
+
+    monkeypatch.setattr(
+        "rtb.storage.evidence.json.loads",
+        lambda _value: (_ for _ in ()).throw(AttributeError()),
+    )
+    exception_result = repository._evidence_is_valid(reserved)
+    assert not exception_result
+    assert exception_result.code is ProfessionalEvidenceFailureCode.IDENTITY
+    assert exception_result.check is ProfessionalEvidenceValidationCheck.IDENTITY_PARSE
+    assert exception_result.exception is ProfessionalEvidenceException.ATTRIBUTE_ERROR
+    assert str(ProfessionalEvidenceValidationError(exception_result)) == (
+        "professional attempt evidence validation failed: "
+        "code=identity; check=identity_parse; exception=attribute_error"
+    )
+
+
+def test_evidence_validation_closed_enums_round_trip_without_hand_kept_counts() -> None:
+    for enum in (
+        ProfessionalEvidenceFailureCode,
+        ProfessionalEvidenceValidationCheck,
+        ProfessionalEvidenceException,
+    ):
+        values = {member.value for member in enum}
+        assert {enum(value) for value in values} == set(enum)
+    annotations = ProfessionalEvidenceValidationResult.__annotations__
+    assert annotations["code"] == "ProfessionalEvidenceFailureCode | None"
+    assert annotations["check"] == "ProfessionalEvidenceValidationCheck | None"
+    assert annotations["exception"] == "ProfessionalEvidenceException | None"
+
+
+def test_evidence_validation_reports_distinct_outcome_object_check() -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    committed = repository.commit(
+        attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="FAIL",
+        receipt=None,
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim_token,
+    )
+    result = repository._evidence_is_valid(dataclasses.replace(committed, outcome_json="[]"))
+    assert not result
+    assert result.code is ProfessionalEvidenceFailureCode.OUTCOME
+    assert result.check is ProfessionalEvidenceValidationCheck.OUTCOME_OBJECT
+    assert result.exception is None
+
+
+def test_evidence_validation_classifies_value_error_subclasses_at_current_check() -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    committed = repository.commit(
+        attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="FAIL",
+        receipt=None,
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim_token,
+    )
+
+    result = repository._evidence_is_valid(
+        dataclasses.replace(committed, committed_at_utc="2026-08-14T00:00:03.1Z")
+    )
+
+    assert not result
+    assert result.code is ProfessionalEvidenceFailureCode.LIFECYCLE
+    assert result.check is ProfessionalEvidenceValidationCheck.LIFECYCLE_CANONICAL
+    assert result.exception is ProfessionalEvidenceException.VALUE_ERROR
+
+
+def test_evidence_validation_reports_receipt_digest_separately_from_signature() -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    committed = repository.commit(
+        attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=_receipt(),
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim_token,
+    )
+
+    # Isolate the receipt-digest branch: changing a signed row's digest also
+    # invalidates its authority basis, which is checked first by design.
+    repository._authority = SimpleNamespace(verify=lambda *_args: True)
+    result = repository._evidence_is_valid(
+        dataclasses.replace(committed, receipt_sha256="0" * 64)
+    )
+
+    assert not result
+    assert result.code is ProfessionalEvidenceFailureCode.RECEIPT
+    assert result.check is ProfessionalEvidenceValidationCheck.RECEIPT_DIGEST
+    assert result.exception is None
+
+
 @pytest.mark.parametrize(
     ("outcome_json", "committed_at_utc"),
     [
@@ -550,12 +788,24 @@ def test_pass_commit_rejects_invalid_lifecycle_before_mutation(
     attempt_id, claim_token = _claimed_attempt(repository)
     before = repository.get(attempt_id)
 
-    with pytest.raises(ValueError, match="evidence validation"):
+    with pytest.raises(ProfessionalEvidenceValidationError) as error:
         repository.commit(
             attempt_id, outcome_json=outcome_json, verdict="PASS", receipt=_receipt(),
             committed_at_utc=committed_at_utc, execution_claim_token=claim_token,
         )
 
+    expected = (
+        (
+            ProfessionalEvidenceFailureCode.OUTCOME,
+            ProfessionalEvidenceValidationCheck.OUTCOME_COMPLETED_STATUS,
+        )
+        if outcome_json == '{"status":"running"}'
+        else (
+            ProfessionalEvidenceFailureCode.LIFECYCLE,
+            ProfessionalEvidenceValidationCheck.LIFECYCLE_ORDER_THREE,
+        )
+    )
+    assert (error.value.code, error.value.check) == expected
     assert repository.get(attempt_id) == before
 
 

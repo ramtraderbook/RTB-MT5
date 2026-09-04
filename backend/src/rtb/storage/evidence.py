@@ -22,7 +22,9 @@ from rtb.storage.db import transaction
 
 __all__ = [
     "PROFESSIONAL_EVIDENCE_KEY_ENV",
-    "ProfessionalEvidenceAuthorityConfigurationError",
+    "ProfessionalEvidenceAuthorityConfigurationError", "ProfessionalEvidenceException",
+        "ProfessionalEvidenceFailureCode", "ProfessionalEvidenceValidationCheck",
+    "ProfessionalEvidenceValidationError", "ProfessionalEvidenceValidationResult",
     "FinalOosRepository",
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
     "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
@@ -41,6 +43,82 @@ _LOCAL_AUTHORITY_VERSION = 1
 
 class ProfessionalEvidenceAuthorityConfigurationError(ValueError):
     """The process cannot construct the persistent professional signer."""
+
+
+class ProfessionalEvidenceFailureCode(StrEnum):
+    IDENTITY = "identity"
+    RECEIPT_PARSE = "receipt_parse"
+    ATTEMPT_ID = "attempt_id"
+    CANDIDATE_BINDING = "candidate_binding"
+    DISPATCHED_SHAPE = "dispatched_shape"
+    OUTCOME = "outcome"
+    VERDICT = "verdict"
+    CLAIM = "claim"
+    LIFECYCLE = "lifecycle"
+    RECEIPT = "receipt"
+    DECISIVE = "decisive"
+    AUTHORITY = "authority"
+
+
+class ProfessionalEvidenceValidationCheck(StrEnum):
+    IDENTITY_PARSE = "identity_parse"
+    IDENTITY_OBJECT = "identity_object"
+    IDENTITY_COMPLETE = "identity_complete"
+    IDENTITY_CANONICAL = "identity_canonical"
+    RECEIPT_PARSE = "receipt_parse"
+    ATTEMPT_ID_BASIS = "attempt_id_basis"
+    CANDIDATE_BINDING = "candidate_binding"
+    DISPATCHED_SHAPE = "dispatched_shape"
+    OUTCOME_PARSE = "outcome_parse"
+    OUTCOME_OBJECT = "outcome_object"
+    OUTCOME_CANONICAL = "outcome_canonical"
+    OUTCOME_COMPLETED_STATUS = "outcome_completed_status"
+    VERDICT = "verdict"
+    CLAIM_SHAPE = "claim_shape"
+    LIFECYCLE_CANONICAL = "lifecycle_canonical"
+    LIFECYCLE_ORDER_THREE = "lifecycle_order_three"
+    LIFECYCLE_ORDER_FOUR = "lifecycle_order_four"
+    RECEIPT_MISSING = "receipt_missing"
+    RECEIPT_UNEXPECTED = "receipt_unexpected"
+    RECEIPT_DECISIVE = "receipt_decisive"
+    AUTHORITY_PRESENT = "authority_present"
+    SIGNATURE_SHAPE = "signature_shape"
+    SIGNATURE_VERIFICATION = "signature_verification"
+    RECEIPT_CANONICAL_JSON = "receipt_canonical_json"
+    RECEIPT_DIGEST = "receipt_digest"
+    RECEIPT_RESERVATION_BINDING = "receipt_reservation_binding"
+
+
+class ProfessionalEvidenceException(StrEnum):
+    ATTRIBUTE_ERROR = "attribute_error"
+    KEY_ERROR = "key_error"
+    TYPE_ERROR = "type_error"
+    VALUE_ERROR = "value_error"
+
+
+@dataclass(frozen=True, slots=True)
+class ProfessionalEvidenceValidationResult:
+    code: ProfessionalEvidenceFailureCode | None = None
+    check: ProfessionalEvidenceValidationCheck | None = None
+    exception: ProfessionalEvidenceException | None = None
+
+    def __bool__(self) -> bool:
+        return self.code is None
+
+
+class ProfessionalEvidenceValidationError(ValueError):
+    """A PASS row failed a bounded professional-evidence validation check."""
+
+    def __init__(self, result: ProfessionalEvidenceValidationResult) -> None:
+        assert result.code is not None and result.check is not None
+        self.code = result.code
+        self.check = result.check
+        self.exception = result.exception
+        super().__init__(
+            "professional attempt evidence validation failed: "
+            f"code={self.code.value}; check={self.check.value}; "
+            f"exception={self.exception.value if self.exception is not None else 'none'}"
+        )
 
 
 class ReceiptLike(Protocol):
@@ -273,6 +351,8 @@ class ProfessionalAttemptRecord:
     candidate_id: int
     stage: str
     ordinal: int
+    shortlist_position: int
+    retry_ordinal: int
     state: str
     identity_json: str
     outcome_json: str | None
@@ -323,8 +403,11 @@ class ProfessionalAttemptRepository:
         return self._authority is not None
     def reserve(
         self, *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike,
-        dispatched_at_utc: str,
+        dispatched_at_utc: str, shortlist_position: int | None = None,
+        retry_ordinal: int | None = None,
     ) -> ProfessionalAttemptRecord:
+        shortlist_position = ordinal if shortlist_position is None else shortlist_position
+        retry_ordinal = 1 if retry_ordinal is None else retry_ordinal
         attempt_id, identity_json = _attempt_material(
             candidate_id=candidate_id, stage=stage, ordinal=ordinal, identity=identity
         )
@@ -341,14 +424,16 @@ class ProfessionalAttemptRepository:
                 return existing
             self._conn.execute(
                 "INSERT INTO professional_stage_attempts "
-                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-                "VALUES (?,?,?,?, 'DISPATCHED',?,?)",
-                (attempt_id, candidate_id, stage, ordinal, identity_json, dispatched_at_utc),
+                "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+                "state,identity_json,dispatched_at_utc) VALUES (?,?,?,?,?,?,'DISPATCHED',?,?)",
+                (attempt_id, candidate_id, stage, ordinal, shortlist_position, retry_ordinal,
+                 identity_json, dispatched_at_utc),
             )
         return self.get(attempt_id)  # type: ignore[return-value]
     def reserve_durable(
         self, *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike,
-        dispatched_at_utc: str,
+        dispatched_at_utc: str, shortlist_position: int | None = None,
+        retry_ordinal: int | None = None,
     ) -> ProfessionalAttemptRecord:
         """Reserve an attempt in an independently committed transaction.
 
@@ -368,6 +453,8 @@ class ProfessionalAttemptRepository:
             ordinal=ordinal,
             identity=identity,
             dispatched_at_utc=dispatched_at_utc,
+            shortlist_position=shortlist_position,
+            retry_ordinal=retry_ordinal,
         )
     def claim_execution_durable(
         self, attempt_id: str, *, claim_token: str, claimed_at_utc: str,
@@ -504,10 +591,10 @@ class ProfessionalAttemptRepository:
                     and existing.receipt_json == receipt_json
                     and existing.receipt_sha256 == receipt_sha256
                 ):
-                    if existing.verdict == "PASS" and not self._evidence_is_valid(existing):
-                        raise ValueError(
-                            "committed PASS evidence failed authority validation"
-                        )
+                    if existing.verdict == "PASS":
+                        validation = self._evidence_is_valid(existing)
+                        if not validation:
+                            raise ProfessionalEvidenceValidationError(validation)
                     return existing
                 raise ValueError("attempt is already committed with different evidence")
             prospective = dataclasses.replace(
@@ -530,8 +617,9 @@ class ProfessionalAttemptRepository:
                 prospective = dataclasses.replace(
                     prospective, outcome_json=signed_outcome_json,
                 )
-            if not self._evidence_is_valid(prospective):
-                raise ValueError("professional attempt evidence validation failed")
+            validation = self._evidence_is_valid(prospective)
+            if not validation:
+                raise ProfessionalEvidenceValidationError(validation)
             cursor = self._conn.execute(
                 "UPDATE professional_stage_attempts SET state='COMMITTED',outcome_json=?,"
                 "receipt_json=?,receipt_sha256=?,verdict=?,committed_at_utc=? "
@@ -544,13 +632,18 @@ class ProfessionalAttemptRepository:
         return self.get(attempt_id)  # type: ignore[return-value]
     def get(self, attempt_id: str) -> ProfessionalAttemptRecord | None:
         row = self._conn.execute(
-            "SELECT * FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,),
+            "SELECT attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,state,"
+            "identity_json,outcome_json,receipt_json,receipt_sha256,verdict,dispatched_at_utc,"
+            "committed_at_utc,execution_claim_token,execution_claimed_at_utc "
+            "FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,),
         ).fetchone()
         return ProfessionalAttemptRecord(*row) if row is not None else None
     def ledger(self, *, candidate_id: int, stage: str) -> ProfessionalAttemptLedger:
         rows = self._conn.execute(
-            "SELECT * FROM professional_stage_attempts WHERE candidate_id=? AND stage=? "
-            "ORDER BY ordinal",
+            "SELECT attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,state,"
+            "identity_json,outcome_json,receipt_json,receipt_sha256,verdict,dispatched_at_utc,"
+            "committed_at_utc,execution_claim_token,execution_claimed_at_utc "
+            "FROM professional_stage_attempts WHERE candidate_id=? AND stage=? ORDER BY ordinal",
             (candidate_id, stage),
         ).fetchall()
         raw_attempts = tuple(ProfessionalAttemptRecord(*row) for row in rows)
@@ -580,57 +673,83 @@ class ProfessionalAttemptRepository:
             raise ValueError("professional attempt is not an authenticated committed PASS")
         return row
 
-    def _evidence_is_valid(self, row: ProfessionalAttemptRecord) -> bool:
-        """Revalidate persisted evidence before projecting it as trusted.
-        SQLite guards the write-once state machine, but it cannot validate the
-        receipt's domain model or its cryptographic bindings.  The typed read
-        boundary therefore treats any malformed or non-canonical row as
-        inconclusive, including rows written through raw SQL.
-        """
+    def _evidence_is_valid(
+        self, row: ProfessionalAttemptRecord,
+    ) -> ProfessionalEvidenceValidationResult:
+        """Revalidate persisted evidence with only closed, non-sensitive details."""
+        code = ProfessionalEvidenceFailureCode.IDENTITY
+        check = ProfessionalEvidenceValidationCheck.IDENTITY_PARSE
+
+        def invalid() -> ProfessionalEvidenceValidationResult:
+            return ProfessionalEvidenceValidationResult(code, check)
+
         try:
             from rtb.tester.receipt import ReservationIdentity, TesterExecutionReceipt
 
             identity_payload = json.loads(row.identity_json)
+            check = ProfessionalEvidenceValidationCheck.IDENTITY_OBJECT
             if not isinstance(identity_payload, dict):
-                return False
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.RECEIPT_PARSE
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_PARSE
             receipt = (
                 TesterExecutionReceipt.from_json(row.receipt_json)
                 if row.state == "COMMITTED" and row.receipt_json is not None else None
             )
+            code = ProfessionalEvidenceFailureCode.IDENTITY
+            check = ProfessionalEvidenceValidationCheck.IDENTITY_CANONICAL
             legacy = receipt is not None and receipt.schema_version == 3
             identity = ReservationIdentity(**identity_payload)
+            check = ProfessionalEvidenceValidationCheck.IDENTITY_COMPLETE
             identity.require_complete(legacy=legacy)
+            check = ProfessionalEvidenceValidationCheck.IDENTITY_CANONICAL
             if identity.canonical_json(legacy=legacy) != row.identity_json:
-                return False
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.ATTEMPT_ID
+            check = ProfessionalEvidenceValidationCheck.ATTEMPT_ID_BASIS
             basis = json.dumps(
                 {"candidate_id": row.candidate_id, "stage": row.stage,
                  "ordinal": row.ordinal, "identity": identity_payload},
                 sort_keys=True, separators=(",", ":"),
             )
             if hashlib.sha256(basis.encode()).hexdigest() != row.attempt_id:
-                return False
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.CANDIDATE_BINDING
+            check = ProfessionalEvidenceValidationCheck.CANDIDATE_BINDING
             candidate = self._conn.execute(
                 "SELECT candidate_id FROM candidates WHERE id=?", (row.candidate_id,),
             ).fetchone()
             if candidate is None or candidate[0] != identity.candidate_id:
-                return False
+                return invalid()
             if row.state == "DISPATCHED":
-                return all(
+                code = ProfessionalEvidenceFailureCode.DISPATCHED_SHAPE
+                check = ProfessionalEvidenceValidationCheck.DISPATCHED_SHAPE
+                return ProfessionalEvidenceValidationResult() if all(
                     value is None
                     for value in (
                         row.outcome_json, row.receipt_json, row.receipt_sha256,
                         row.verdict, row.committed_at_utc,
                     )
-                )
+                ) else invalid()
+            code = ProfessionalEvidenceFailureCode.OUTCOME
+            check = ProfessionalEvidenceValidationCheck.OUTCOME_PARSE
             outcome = json.loads(row.outcome_json or "")
             canonical_outcome = json.dumps(
                 outcome, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False,
             )
-            if not isinstance(outcome, dict) or canonical_outcome != row.outcome_json:
-                return False
+            check = ProfessionalEvidenceValidationCheck.OUTCOME_OBJECT
+            if not isinstance(outcome, dict):
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.OUTCOME_CANONICAL
+            if canonical_outcome != row.outcome_json:
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.VERDICT
+            check = ProfessionalEvidenceValidationCheck.VERDICT
             if row.verdict not in {"PASS", "FAIL", "INCONCLUSIVE"}:
-                return False
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.CLAIM
+            check = ProfessionalEvidenceValidationCheck.CLAIM_SHAPE
             if (
                 row.execution_claim_token is None
                 or len(row.execution_claim_token) != 64
@@ -638,48 +757,94 @@ class ProfessionalAttemptRepository:
                 or row.execution_claimed_at_utc is None
                 or row.committed_at_utc is None
             ):
-                return False
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.LIFECYCLE
+            check = ProfessionalEvidenceValidationCheck.LIFECYCLE_CANONICAL
             lifecycle_times = (
                 row.dispatched_at_utc, row.execution_claimed_at_utc, row.committed_at_utc,
             )
             lifecycle = tuple(parse_canonical_utc(value) for value in lifecycle_times)
-            if (
-                list(lifecycle) != sorted(lifecycle)
-                or any(moment.strftime(CANONICAL_UTC_FORMAT) != value
-                       for moment, value in zip(lifecycle, lifecycle_times, strict=True))
-            ):
-                return False
+            if any(moment.strftime(CANONICAL_UTC_FORMAT) != value
+                   for moment, value in zip(lifecycle, lifecycle_times, strict=True)):
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.LIFECYCLE_ORDER_THREE
+            if list(lifecycle) != sorted(lifecycle):
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.RECEIPT
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_MISSING
             if row.receipt_json is None:
-                return row.verdict != "PASS" and row.receipt_sha256 is None
+                if row.verdict != "PASS" and row.receipt_sha256 is None:
+                    return ProfessionalEvidenceValidationResult()
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_UNEXPECTED
             if row.verdict != "PASS":
-                return False
+                return invalid()
             assert receipt is not None
-            receipt.require_decisive()
-            signature = outcome.pop("_pass_authority", None)
+            code = ProfessionalEvidenceFailureCode.LIFECYCLE
+            check = ProfessionalEvidenceValidationCheck.LIFECYCLE_CANONICAL
             times = (row.dispatched_at_utc, row.execution_claimed_at_utc,
                      receipt.recorded_at_utc, row.committed_at_utc)
-            parsed = tuple(parse_canonical_utc(value) for value in times if value is not None)
-            if (outcome.get("status") != "completed" or len(parsed) != 4
-                    or list(parsed) != sorted(parsed)
-                    or any(moment.strftime(CANONICAL_UTC_FORMAT) != value
-                           for moment, value in zip(parsed, times, strict=True))):
-                return False
+            parsed = tuple(parse_canonical_utc(value) for value in times)
+            if outcome.get("status") != "completed":
+                code = ProfessionalEvidenceFailureCode.OUTCOME
+                check = ProfessionalEvidenceValidationCheck.OUTCOME_COMPLETED_STATUS
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.LIFECYCLE
+            check = ProfessionalEvidenceValidationCheck.LIFECYCLE_CANONICAL
+            if any(moment.strftime(CANONICAL_UTC_FORMAT) != value
+                   for moment, value in zip(parsed, times, strict=True)):
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.LIFECYCLE_ORDER_FOUR
+            if list(parsed) != sorted(parsed):
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.DECISIVE
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_DECISIVE
+            receipt.require_decisive()
+            signature = outcome.pop("_pass_authority", None)
+            # PASS lifecycle was checked before receipt decisiveness so malformed
+            # status or ordering receives its own bounded diagnostic.
             plain_outcome = json.dumps(
                 outcome, sort_keys=True, separators=(",", ":"),
                 ensure_ascii=False, allow_nan=False,
             )
             unsigned = dataclasses.replace(row, outcome_json=plain_outcome)
-            return (
-                self._authority is not None
-                and isinstance(signature, str)
-                and self._authority.verify(
-                    self._pass_basis(unsigned, outcome, receipt.recorded_at_utc), signature
-                ) and receipt.canonical_json() == row.receipt_json
-                and receipt.canonical_sha256() == row.receipt_sha256
-                and receipt.reservation_identity_json() == row.identity_json
-            )
-        except (AttributeError, KeyError, TypeError, ValueError):
-            return False
+            code = ProfessionalEvidenceFailureCode.AUTHORITY
+            check = ProfessionalEvidenceValidationCheck.AUTHORITY_PRESENT
+            if self._authority is None:
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.SIGNATURE_SHAPE
+            if not isinstance(signature, str):
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.SIGNATURE_VERIFICATION
+            if not self._authority.verify(
+                self._pass_basis(unsigned, outcome, receipt.recorded_at_utc), signature
+            ):
+                return invalid()
+            code = ProfessionalEvidenceFailureCode.RECEIPT
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_CANONICAL_JSON
+            if receipt.canonical_json() != row.receipt_json:
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_DIGEST
+            if receipt.canonical_sha256() != row.receipt_sha256:
+                return invalid()
+            check = ProfessionalEvidenceValidationCheck.RECEIPT_RESERVATION_BINDING
+            if (
+                    receipt.reservation_identity_json() != row.identity_json
+                    or receipt.reservation_identity_sha256()
+                    != hashlib.sha256(row.identity_json.encode()).hexdigest()
+                ):
+                return invalid()
+            return ProfessionalEvidenceValidationResult()
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            if isinstance(exc, AttributeError):
+                exception = ProfessionalEvidenceException.ATTRIBUTE_ERROR
+            elif isinstance(exc, KeyError):
+                exception = ProfessionalEvidenceException.KEY_ERROR
+            elif isinstance(exc, TypeError):
+                exception = ProfessionalEvidenceException.TYPE_ERROR
+            else:
+                exception = ProfessionalEvidenceException.VALUE_ERROR
+            return ProfessionalEvidenceValidationResult(code, check, exception)
 
     @staticmethod
     def _pass_basis(
@@ -750,9 +915,10 @@ class FinalOosRepository:
                 return existing
             self._conn.execute(
                 "INSERT INTO professional_stage_attempts "
-                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-                "VALUES (?,?,'final-oos',?,'DISPATCHED',?,?)",
-                (attempt_id, candidate_id, ordinal, identity_json, dispatched_at_utc),
+                "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+                "state,identity_json,dispatched_at_utc) "
+                "VALUES (?,?,'final-oos',?,?,1,'DISPATCHED',?,?)",
+                (attempt_id, candidate_id, ordinal, ordinal, identity_json, dispatched_at_utc),
             )
             self._conn.execute(
                 "INSERT INTO final_oos_owners "
@@ -864,11 +1030,13 @@ class FinalOosRepository:
             )
             self._conn.execute(
                 "INSERT INTO professional_stage_attempts "
-                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-                "VALUES (?,?,'final-oos',?,'DISPATCHED',?,?)",
+                "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+                "state,identity_json,dispatched_at_utc) "
+                "VALUES (?,?,'final-oos',?,?,1,'DISPATCHED',?,?)",
                 (
                     replacement_id,
                     candidate_id,
+                    current.ordinal + 1,
                     current.ordinal + 1,
                     identity_json,
                     recorded_at_utc,

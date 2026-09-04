@@ -966,11 +966,22 @@ class TestBootstrapResearch:
             connect=lambda: calls.append("connect"),
             disconnect=lambda: calls.append("disconnect"),
         )
-        monkeypatch.setattr(mcp_main, "owned_terminal_process", lambda _approved: Session())
+        readiness_timeouts: list[float] = []
+
+        def _owned_terminal_process(_approved: object, *, readiness_timeout: float) -> Session:
+            readiness_timeouts.append(readiness_timeout)
+            return Session()
+
+        monkeypatch.setattr(mcp_main, "owned_terminal_process", _owned_terminal_process)
         mcp_main._preflight_research_connection_or_exit(
             connection, SimpleNamespace(), object()
         )
         assert calls == ["enter", "connect", "verify", "disconnect", "exit"]
+        assert readiness_timeouts == [mcp_main.RESEARCH_PREFLIGHT_READINESS_TIMEOUT_SECONDS]
+        assert (
+            mcp_main.RESEARCH_PREFLIGHT_READINESS_TIMEOUT_SECONDS * 1_000
+            == mcp_main.TerminalConnectionConfig(path=None).timeout_ms
+        )
 
         Lease.verify = lambda self: (_ for _ in ()).throw(RuntimeError("identity changed"))
         calls.clear()
@@ -979,6 +990,10 @@ class TestBootstrapResearch:
                 connection, SimpleNamespace(), object()
             )
         assert calls == ["enter", "connect", "disconnect", "exit"]
+        assert readiness_timeouts == [
+            mcp_main.RESEARCH_PREFLIGHT_READINESS_TIMEOUT_SECONDS,
+            mcp_main.RESEARCH_PREFLIGHT_READINESS_TIMEOUT_SECONDS,
+        ]
 
     def test_research_server_registers_full_generation_surface(
         self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

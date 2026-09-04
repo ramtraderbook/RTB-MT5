@@ -70,8 +70,11 @@ running on this machine at test time.
 
 from __future__ import annotations
 
+import ast
 import hashlib
 import importlib
+import inspect
+import json
 import os
 import subprocess
 import sys
@@ -396,6 +399,39 @@ def test_owned_market_data_reconnect_refuses_dead_or_replaced_lease(
             ),
         )
     assert polls == [True]
+
+
+@pytest.mark.parametrize(
+    ("observed_pids", "started", "authenticated", "check"),
+    [
+        ((), "original", True, "inventory_empty"),
+        ((11, 12), "original", True, "inventory_ambiguous"),
+        ((11,), "original", False, "job_authentication"),
+        ((11,), "reused", True, "fingerprint_changed"),
+    ],
+)
+def test_owned_terminal_lease_failure_identifies_exact_failed_predicate(
+    observed_pids: tuple[int, ...], started: str, authenticated: bool, check: str,
+) -> None:
+    leased = process.ProcessInfo(
+        11, "C:/MT5/Research-01/terminal64.exe", "private-command", "original", 10,
+    )
+    observed = tuple(
+        process.ProcessInfo(pid, leased.executable_path, "private-command", started, 10)
+        for pid in observed_pids
+    )
+    with pytest.raises(ProcessLaunchError) as failure:
+        process.require_owned_terminal_lease(
+            leased.executable_path, leased,
+            SimpleNamespace(poll_tree=lambda: None, authenticates_pid=lambda _pid: authenticated),
+            inventory=lambda: observed,
+        )
+    diagnostic = str(failure.value)
+    assert f"check={check}" in diagnostic
+    assert "leased_pid=11" in diagnostic
+    assert f"matches={len(observed_pids)}" in diagnostic
+    assert "private-command" not in diagnostic
+    assert "C:/MT5" not in diagnostic
 
 
 def test_owned_market_data_reconnect_ignores_unrelated_terminal(
@@ -940,6 +976,148 @@ def test_owned_runner_waits_for_required_journal_replacement_before_sealing(
 # `process.PowerShellProcessLister` to a fake double — `TestPowerShellProcessLister`
 # needs the REAL production class, not whatever the autouse safety net
 # has swapped the module attribute to for a given test.
+def test_owned_runner_journal_seal_timeout_is_typed_and_never_seals_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rtb.tester.errors import OwnedJournalSealError
+
+    journal = tmp_path / "agent.log"
+    journal.write_bytes(b"unsealed journal")
+    report = tmp_path / "leftover.htm"
+    report.write_bytes(b"leftover HTML is not admitted")
+    origin = SimpleNamespace(journal_before_size=0)
+    calls: list[str] = []
+
+    class Owned:
+        def resume(self): calls.append("resume")
+        def communicate_tree(self, **_kwargs):
+            calls.append("communicate")
+            return 0, "", ""
+        def close(self): calls.append("close")
+        def seal_artifacts(self, *_args, **_kwargs):
+            calls.append("seal")
+            raise AssertionError("unsealed journal must not admit artifacts")
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return Owned(), origin
+
+    monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+    clock = iter((0.0, 0.0, 16.0, 16.0))
+    monkeypatch.setattr(process.time, "monotonic", lambda: next(clock))
+    runner = process.OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+        journal_path=journal, report_path=report, launcher=Launcher(),
+        journal_ready=lambda _appended: False,
+        journal_diagnostics=lambda _appended: (
+            "sha256_final_hex_len", "private path C:/Users/secret",
+        ),
+        journal_wait_seconds=15.0,
+    )
+
+    with pytest.raises(OwnedJournalSealError) as caught:
+        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+
+    assert runner.journal_wait_seconds == 15.0
+    assert calls == ["resume", "communicate", "close", "close"]
+    assert "reason=sha256_final_hex_len" in str(caught.value)
+    assert "secret" not in str(caught.value)
+    assert "seal" not in calls
+
+
+@pytest.mark.parametrize("fault", ("truncated", "foreign_attempt", "wrong_reservation"))
+def test_owned_runner_rejects_invalid_canary_at_startup_without_sealing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str,
+) -> None:
+    from rtb.tester.attestation import attestation_capability_ready
+    from rtb.tester.errors import OwnedJournalSealError
+
+    journal = tmp_path / "agent.log"
+    calls: list[str] = []
+    payload = {"schema": "rtb.attest-diag/v1", "event": "CAPABILITY",
+               "attempt_id": "attempt-1", "reservation_sha256": "a" * 64}
+    if fault == "foreign_attempt":
+        payload["attempt_id"] = "foreign"
+    elif fault == "wrong_reservation":
+        payload["reservation_sha256"] = "b" * 64
+    frame = "RTB_ATTEST_DIAG|" + json.dumps(payload, separators=(",", ":"))
+    frame += " " * (4000 - len(frame))
+    if fault == "truncated":
+        frame = frame[:-1]
+
+    class Owned:
+        def resume(self):
+            calls.append("resume")
+            journal.write_bytes((frame + "\n").encode())
+        def request_termination(self): calls.append("terminate-owned")
+        def communicate_tree(self, **_kwargs):
+            calls.append("communicate-owned")
+            return 0, "", ""
+        def close(self): calls.append("close")
+        def seal_artifacts(self, *_args, **_kwargs):
+            calls.append("seal")
+            raise AssertionError("invalid canary must not seal")
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return Owned(), SimpleNamespace(journal_before_size=0)
+
+    monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+    clock = iter((0.0, 0.0, 60.0))
+    monkeypatch.setattr(process.time, "monotonic", lambda: next(clock))
+    runner = process.OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+        journal_path=journal, report_path=tmp_path / "report.htm", launcher=Launcher(),
+        journal_canary=lambda value: attestation_capability_ready(
+            value, attempt_id="attempt-1", reservation_sha256="a" * 64,
+        ),
+        startup_wait_seconds=60.0, journal_wait_seconds=15.0,
+    )
+    with pytest.raises(OwnedJournalSealError, match="capability canary"):
+        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+    assert calls == ["resume", "terminate-owned", "communicate-owned", "close"]
+    assert runner.startup_wait_seconds == 60.0 and runner.journal_wait_seconds == 15.0
+
+
+def test_owned_runner_canary_timeout_terminates_only_owned_tree_and_never_seals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from rtb.tester.errors import OwnedJournalSealError
+
+    journal = tmp_path / "agent.log"
+    calls: list[str] = []
+
+    class Owned:
+        def resume(self): calls.append("resume")
+        def request_termination(self): calls.append("terminate-owned")
+        def communicate_tree(self, **_kwargs):
+            calls.append("communicate-owned")
+            return 0, "", ""
+        def seal_artifacts(self, *_args, **_kwargs):
+            calls.append("seal")
+            raise AssertionError("canary miss must not seal")
+        def close(self): calls.append("close")
+
+    class Launcher:
+        def start_attested(self, *_args, **_kwargs):
+            return Owned(), SimpleNamespace(journal_before_size=0)
+
+    monkeypatch.setattr(process.time, "sleep", lambda _seconds: None)
+    clock = iter((0.0, 0.0, 60.0))
+    monkeypatch.setattr(process.time, "monotonic", lambda: next(clock))
+    runner = process.OwnedProcessRunner(
+        owner_name="owner", terminal_data_dir=tmp_path, lease_sha256="b" * 64,
+        journal_path=journal, report_path=tmp_path / "report.htm", launcher=Launcher(),
+        journal_canary=lambda _bytes: False,
+        startup_wait_seconds=60.0,
+        journal_wait_seconds=15.0,
+    )
+    with pytest.raises(OwnedJournalSealError, match="capability canary"):
+        runner.run(("terminal64.exe", "/portable"), cwd=tmp_path, timeout=1.0)
+    assert calls == ["resume", "terminate-owned", "communicate-owned", "close"]
+    assert runner.startup_wait_seconds == 60.0 and runner.journal_wait_seconds == 15.0
+
+
 _REAL_POWERSHELL_PROCESS_LISTER = process.PowerShellProcessLister
 
 
@@ -3290,6 +3468,32 @@ def _owned_process_info(
 
 
 class TestOwnedTerminalProcess:
+    def test_timeouts_are_structurally_distinct_and_cleanup_uses_named_constant(self) -> None:
+        signature = inspect.signature(process.owned_terminal_process)
+        assert signature.parameters["readiness_timeout"].default is inspect.Parameter.empty
+        assert process.OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS == 15.0
+        assert (
+            signature.parameters["cleanup_timeout"].default
+            == process.OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS
+        )
+
+        tree = ast.parse(inspect.getsource(process._read_owned_market_data))
+        cleanup_timeouts = [
+            keyword.value
+            for call in ast.walk(tree)
+            if isinstance(call, ast.Call)
+            and isinstance(call.func, ast.Name)
+            and call.func.id == "_close_owned_terminal_session"
+            for keyword in call.keywords
+            if keyword.arg == "timeout"
+        ]
+        assert len(cleanup_timeouts) == 2
+        assert all(
+            isinstance(timeout, ast.Name)
+            and timeout.id == "OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS"
+            for timeout in cleanup_timeouts
+        )
+
     def test_authenticated_no_hwnd_waits_for_process_input_idle(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -3464,7 +3668,9 @@ class TestOwnedTerminalProcess:
         monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
 
         with process.owned_terminal_process(
-            _approved(), process_lister=_FakeProcessLister(processes=[])
+            _approved(),
+            process_lister=_FakeProcessLister(processes=[]),
+            readiness_timeout=1.0,
         ) as lease:
             assert lease.pid == 4242
             lease.verify()
@@ -3574,6 +3780,7 @@ class TestOwnedTerminalProcess:
             with process.owned_terminal_process(
                 approved,
                 process_lister=_FakeProcessLister(processes=[(9999, approved.path)]),
+                readiness_timeout=1.0,
             ):
                 pass
 
@@ -3629,7 +3836,9 @@ class TestProfessionalEvidenceKeyIsolation:
         monkeypatch.setattr(process, "list_terminal_processes", lambda: next(inventories))
 
         with process.owned_terminal_process(
-            _approved(), process_lister=_FakeProcessLister(processes=[])
+            _approved(),
+            process_lister=_FakeProcessLister(processes=[]),
+            readiness_timeout=1.0,
         ):
             pass
 

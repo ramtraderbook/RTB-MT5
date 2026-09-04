@@ -1665,6 +1665,33 @@ class TestLaunchFaultsAreDistinguishableFromGenuineFailures:
         covers the narrower type with no edit."""
         assert issubclass(BacktestLaunchError, BacktestError)
 
+    def test_journal_seal_miss_is_BacktestJournalSealError_not_LaunchError_or_base_BacktestError(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """The expanded mapping pin keeps journal sealing distinct from launch faults."""
+        from rtb.tester.errors import BacktestJournalSealError, OwnedJournalSealError
+
+        approved, experts_dir = _research_terminal_under(tmp_path)
+        ex5_path = experts_dir / "MyEA.ex5"
+        ex5_path.write_bytes(b"\x00")
+        monkeypatch.setattr(
+            tester_backtest.process,
+            "launch",
+            lambda *_args, **_kwargs: (_ for _ in ()).throw(
+                OwnedJournalSealError("owned journal did not expose required sealed evidence")
+            ),
+        )
+
+        with pytest.raises(BacktestJournalSealError) as caught:
+            tester_backtest.run_backtest(
+                approved, ex5_path, symbol="EURUSD", period="M15",
+                from_date=date(2024, 1, 1), to_date=date(2024, 6, 1),
+                cwd=tmp_path / "job", research_prefix=str(tmp_path), timeout=1,
+            )
+
+        assert not isinstance(caught.value, BacktestLaunchError)
+        assert type(caught.value) is BacktestJournalSealError
+
 
 class TestWriteContainmentPrecedesTheSpawnGuard:
     """Change `tester-write-containment`.

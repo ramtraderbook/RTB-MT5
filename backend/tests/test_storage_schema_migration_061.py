@@ -24,8 +24,9 @@ def _epoch_fixture(conn: sqlite3.Connection) -> tuple[str, str]:
     attempt_id, claim = "a" * 64, "c" * 64
     conn.execute(
         "INSERT INTO professional_stage_attempts "
-        "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-        "VALUES (?,1,'optimization',1,'DISPATCHED','{}','2020-01-01T00:00:00Z')",
+        "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+        "state,identity_json,dispatched_at_utc) "
+        "VALUES (?,1,'optimization',1,1,1,'DISPATCHED','{}','2020-01-01T00:00:00Z')",
         (attempt_id,),
     )
     conn.execute(
@@ -86,7 +87,7 @@ def test_migration_061_clean_upgrade_replay_and_immutable_claim_tables() -> None
         # historical SQL; this test only asserts the new tail is additive.
         historical = tuple(schema.MIGRATIONS[:60])
         assert tuple(schema.MIGRATIONS[:60]) == historical
-        assert schema.latest_version() == 61
+        assert schema.latest_version() == 62
 
         previous = sqlite3.connect(":memory:")
         try:

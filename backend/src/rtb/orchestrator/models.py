@@ -101,6 +101,7 @@ __all__ = [
     "TesterDeps",
     "TrackingConfig",
     "TrueWalkForwardInconclusiveError",
+    "WinnerRevalidationTechnicalInconclusiveError",
     "default_oos_criterion",
 ]
 
@@ -204,6 +205,10 @@ class OperatorDecisionRequiredError(Exception):
         )
 
 
+class WinnerRevalidationTechnicalInconclusiveError(Exception):
+    """A committed technical revalidation miss; retry only on a new drive."""
+
+
 @dataclass(frozen=True, slots=True)
 class PipelineOutcome:
     """The result of one `run_candidate_pipeline()` call.
@@ -235,6 +240,7 @@ class PipelineOutcome:
     failure: str | None = None
     attempts: int = 1
     divergence_incident_id: int | None = None
+    retry_hint: str | None = None
 
 
 class TrueWalkForwardInconclusiveError(Exception):
@@ -535,6 +541,7 @@ RETRYABLE: tuple[type[Exception], ...] = (
 
 NONRETRYABLE_INCONCLUSIVE: tuple[type[Exception], ...] = (
     TrueWalkForwardInconclusiveError,
+    WinnerRevalidationTechnicalInconclusiveError,
     InsufficientFoldTradesError,
     InsufficientPointTradesError,
     FoldWindowError,

@@ -117,7 +117,7 @@ from rtb.campaign.pipeline import (
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
-    reject_committed_revalidation_inconclusive,
+    reject_exhausted_revalidation_retries,
 )
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
@@ -179,6 +179,7 @@ from rtb.orchestrator.models import (
     TesterDeps,
     TrackingConfig,
     TrueWalkForwardInconclusiveError,
+    WinnerRevalidationTechnicalInconclusiveError,
 )
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
@@ -2728,35 +2729,21 @@ def _produce_revalidation_or_reject_inconclusive(
     now_fn: Callable[[], str],
     produce: Callable[[], object],
 ) -> object | None:
-    """Terminate a write-once decisive INCONCLUSIVE instead of crashing.
-
-    The check before `produce` handles a resumed legacy dead end such as c008.
-    The check after an exception handles the first invocation whose producer
-    durably committed the same evidence before re-raising its original error.
-    Any exception without that exact persisted evidence still propagates.
-    """
-    rejected = reject_committed_revalidation_inconclusive(
-        conn,
-        campaign=campaign,
-        candidate=candidate,
-        usage=usage,
-        now_fn=now_fn,
+    """Run the producer and terminally reject only exhausted lineage."""
+    rejected = reject_exhausted_revalidation_retries(
+        conn, campaign=campaign, candidate=candidate, usage=usage, now_fn=now_fn,
     )
     if rejected is not None:
         return None
     try:
         return produce()
-    except Exception:
-        rejected = reject_committed_revalidation_inconclusive(
-            conn,
-            campaign=campaign,
-            candidate=candidate,
-            usage=usage,
-            now_fn=now_fn,
+    except WinnerRevalidationTechnicalInconclusiveError:
+        rejected = reject_exhausted_revalidation_retries(
+            conn, campaign=campaign, candidate=candidate, usage=usage, now_fn=now_fn,
         )
-        if rejected is None:
-            raise
-        return None
+        if rejected is not None:
+            return None
+        raise
 
 
 def _step_optimized(
@@ -4365,4 +4352,9 @@ def run_candidate_pipeline(
             stopped_at=last_step,
             failure=stop.failure,
             attempts=stop.attempts,
+            retry_hint=(
+                "relaunch-authorized-drive"
+                if isinstance(stop.__cause__, WinnerRevalidationTechnicalInconclusiveError)
+                else None
+            ),
         )

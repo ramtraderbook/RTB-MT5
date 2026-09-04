@@ -547,6 +547,86 @@ def test_operator_bound_post_061_claim_releases(tmp_path: Path) -> None:
     assert released.proof_kind == "bound_windows_job_owner_absent_kill_on_close"
 
 
+def test_second_resolution_claim_release_normalizes_subsecond_job_start(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    conn, attempts, jobs = _repositories(tmp_path)
+    dispatched_at = claimed_at = "2026-09-03T15:32:31Z"
+    started_at = "2026-09-03T15:32:31.021263Z"
+    finished_at = "2026-09-03T15:32:32.000001Z"
+    released_at = "2026-09-03T15:32:33.000001Z"
+    job = jobs.create(
+        kind="drive", candidate_public_id="cand-1", campaign_public_id="camp-1",
+        terminal_id="research_01", arguments=_drive_arguments(tmp_path),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    jobs.mark_running(
+        job.id, pid=42, process_started_at_utc=started_at, executable=sys.executable,
+        fingerprint="f" * 64,
+    )
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=2, identity=_reservation(),
+        dispatched_at_utc=dispatched_at,
+    )
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token="d" * 64, claimed_at_utc=claimed_at,
+        operator_job_id=job.id, owner_name=job.owner_name,
+    )
+    monkeypatch.setattr("rtb.storage.operator_jobs._now", lambda: finished_at)
+    jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
+
+    released = _release(
+        conn, **{
+            **_release_arguments(attempt.attempt_id, job.id, key="second-resolution-release"),
+            "now_fn": lambda: released_at,
+        }
+    )
+
+    assert released.proof_kind == "bound_windows_job_owner_absent_kill_on_close"
+    assert attempts.get(attempt.attempt_id).execution_claim_token is None
+
+
+def test_full_precision_claim_release_refuses_subsecond_inversion(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    conn, attempts, jobs = _repositories(tmp_path)
+    dispatched_at = claimed_at = "2026-09-03T15:32:31.000001Z"
+    started_at = "2026-09-03T15:32:31.021263Z"
+    finished_at = "2026-09-03T15:32:32.000001Z"
+    released_at = "2026-09-03T15:32:33.000001Z"
+    job = jobs.create(
+        kind="drive", candidate_public_id="cand-1", campaign_public_id="camp-1",
+        terminal_id="research_01", arguments=_drive_arguments(tmp_path),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    jobs.mark_running(
+        job.id, pid=42, process_started_at_utc=started_at, executable=sys.executable,
+        fingerprint="f" * 64,
+    )
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="optimization", ordinal=2, identity=_reservation(),
+        dispatched_at_utc=dispatched_at,
+    )
+    attempts._conn.execute(
+        "UPDATE professional_stage_attempts SET execution_claim_token=?,"
+        "execution_claimed_at_utc=? WHERE attempt_id=?",
+        ("d" * 64, claimed_at, attempt.attempt_id),
+    )
+    attempts._conn.commit()
+    monkeypatch.setattr("rtb.storage.operator_jobs._now", lambda: finished_at)
+    jobs.mark_lost_with_tree_end_authority(job.id, source=TreeEndAuthoritySource.RECONCILE)
+
+    with pytest.raises(ValueError, match="strict lifecycle interval"):
+        _release(
+            conn, **{
+                **_release_arguments(attempt.attempt_id, job.id, key="inverted-seconds-release"),
+                "now_fn": lambda: released_at,
+            }
+        )
+
+    assert attempts.get(attempt.attempt_id).execution_claim_token == "d" * 64
+
+
 def test_candidate_22_release_preserves_real_lifecycle_causal_order(
     tmp_path: Path, monkeypatch,
 ) -> None:

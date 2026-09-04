@@ -165,6 +165,7 @@ class StaticCheckCode(StrEnum):
     MALFORMED_INCLUDE_OPERAND = "MALFORMED_INCLUDE_OPERAND"
     JOURNAL_WRITE_BYPASS = "JOURNAL_WRITE_BYPASS"
     TRADE_RESULT_UNCHECKED = "TRADE_RESULT_UNCHECKED"
+    ATTESTATION_RESULT_UNCHECKED = "ATTESTATION_RESULT_UNCHECKED"
     # Change `rtb-flow-exit-verification`, design § "Static check":
     # FAIL-severity, mirroring `PARAM_UNREFERENCED`'s presence-not-
     # dataflow spirit -- see `_check_exit_expectation_unreferenced`.
@@ -1470,6 +1471,9 @@ _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 # spell all five.
 _TRADE_RESULT_CALL_PATTERN = re.compile(
     r"\bTrade_(?:OpenLong|OpenShort|CloseOwn|CloseAllOwn)\s*\("
+)
+_ATTESTATION_RESULT_CALL_PATTERN = re.compile(
+    r"\bRTB(?:AttestationEnd|AttestationInit|SegmentFinish)\s*\("
 )
 
 _SECRET_LITERAL_PATTERN = re.compile(
@@ -2824,6 +2828,23 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
     ]
 
 
+def _check_attestation_result_unchecked(code_view: str) -> list[StaticFinding]:
+    """Require generated attestation lifecycle calls to retain their boolean result."""
+    return [
+        StaticFinding(
+            code=StaticCheckCode.ATTESTATION_RESULT_UNCHECKED,
+            severity=StaticSeverity.FAIL,
+            message=(
+                f"{_called_wrapper_name(match.group(0))}() return value is unused "
+                "(statement-position call)"
+            ),
+            line=_line_of(code_view, match.start()),
+        )
+        for match in _ATTESTATION_RESULT_CALL_PATTERN.finditer(code_view)
+        if _call_is_in_statement_position(code_view, match.start())
+    ]
+
+
 def _check_secret_literal(comment_free_view: str) -> list[StaticFinding]:
     return [
         StaticFinding(
@@ -3369,6 +3390,7 @@ def run_static_checks(
         findings.extend(_check_dependency_declarations(source, code_view))
     findings.extend(_check_copybuffer(code_view))
     findings.extend(_check_trade_result_unchecked(code_view))
+    findings.extend(_check_attestation_result_unchecked(code_view))
     findings.extend(_check_secret_literal(comment_free_view))
     findings.extend(_check_telemetry_forgery(code_view, comment_free_view))
     findings.extend(_check_journal_write_bypass(code_view))

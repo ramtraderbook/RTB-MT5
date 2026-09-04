@@ -179,12 +179,15 @@ from rtb.tester.attestation import (
     canonical_attestation_frame,
     decode_owned_journal,
     extract_attestation_frames,
+        reconstruct_owned_attestation,
 )
 from rtb.tester.config_gen import BacktestConfig, write_ea_set_file, write_tester_ini
 from rtb.tester.errors import (
     BacktestError,
+    BacktestJournalSealError,
     BacktestLaunchError,
     ConfigError,
+    OwnedJournalSealError,
     ProcessLaunchError,
     ProcessRanError,
     TickDataError,
@@ -661,14 +664,30 @@ def execute_attested_diagnostic_backtest(
             try:
                 appended_lines = decode_owned_journal(after[len(before) :]).splitlines()
                 appended_frames = extract_attestation_frames(appended_lines)
-                if independent_observer is not None:
-                    exact_frames = independent_observer.frames()
-                    if len(exact_frames) == 2 and all(
-                        appended_frames.count(frame) == 1 for frame in exact_frames
-                    ):
-                        break
-                elif len(appended_frames) == 2:
-                    break
+                if attestation_attempt_id is not None:
+                    try:
+                        reconstruct_owned_attestation(
+                            after[len(before) :], attempt_id=attestation_attempt_id,
+                            reservation_sha256=reservation_identity.canonical_sha256(),
+                        )
+                        owned = tuple(
+                            frame for frame in appended_frames
+                            if (canonical_attestation_frame(frame).payload.get("attempt_id"),
+                                canonical_attestation_frame(frame).payload.get("reservation_sha256"))
+                            == (attestation_attempt_id, reservation_identity.canonical_sha256())
+                        )
+                        start_count = sum(
+                            canonical_attestation_frame(frame).payload.get("event") == "START"
+                            for frame in owned
+                        )
+                        end_count = sum(
+                            canonical_attestation_frame(frame).payload.get("event") == "END"
+                            for frame in owned
+                        )
+                        if start_count == end_count == 1:
+                            break
+                    except ValueError:
+                        pass
             except ValueError:
                 break
             if time.monotonic() >= deadline:
@@ -699,14 +718,32 @@ def execute_attested_diagnostic_backtest(
     except ValueError as exc:
         raise BacktestError("diagnostic log encoding is invalid") from exc
     frames = extract_attestation_frames(lines)
+    if attestation_attempt_id is None:
+        raise BacktestError("diagnostic attestation identity is unavailable")
+    logical_frames = reconstruct_owned_attestation(
+        diagnostic_log, attempt_id=attestation_attempt_id,
+        reservation_sha256=reservation_identity.canonical_sha256(),
+    )
+    raw_owned = tuple(
+        frame for frame in frames
+        if (canonical_attestation_frame(frame).payload.get("attempt_id"),
+            canonical_attestation_frame(frame).payload.get("reservation_sha256"))
+        == (attestation_attempt_id, reservation_identity.canonical_sha256())
+    )
+    raw_start_count = sum(
+        canonical_attestation_frame(frame).payload.get("event") == "START" for frame in raw_owned
+    )
+    raw_end_count = sum(
+        canonical_attestation_frame(frame).payload.get("event") == "END" for frame in raw_owned
+    )
+    if raw_start_count != 1 or raw_end_count != 1:
+        raise BacktestError("attributed journal lacks one raw START and END")
     if evaluation_mode not in {"tick", "closed_bar"}:
         raise BacktestError("evaluation mode is invalid")
     market_divergence = None
     if independent_observer is not None:
         observed_frames = independent_observer.frames()
-        if len(observed_frames) != 2 or any(
-            frames.count(frame) != 1 for frame in observed_frames
-        ):
+        if any(frames.count(frame) != 1 for frame in observed_frames):
             raise BacktestError("observer frames differ from attributed same-spawn append")
         frames = observed_frames
         try:
@@ -719,10 +756,10 @@ def execute_attested_diagnostic_backtest(
     else:
         if frame_verifier is None:
             raise BacktestError("diagnostic frame verifier is unavailable")
-        evidence = frame_verifier(frames)
+        evidence = frame_verifier(logical_frames)
         observations = ()
     frame_bytes = b"\n".join(
-        canonical_attestation_frame(frame).line.encode("utf-8") for frame in frames
+        canonical_attestation_frame(frame).line.encode("utf-8") for frame in logical_frames
     )
     observed = result.receipt.post_run_evidence
     if observed is None:
@@ -1233,6 +1270,10 @@ def run_backtest(
                 jobs_root=jobs_root,
                 portable=portable,
             )
+        except OwnedJournalSealError as exc:
+            raise BacktestJournalSealError(
+                f"backtest run for {ex5_path!r} on {symbol!r} failed: {exc}"
+            ) from exc
         except ProcessRanError as exc:
             # ORDER IS LOAD-BEARING: this narrower case must be caught
             # BEFORE the `ProcessLaunchError` branch below, and it maps to

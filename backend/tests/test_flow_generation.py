@@ -2515,7 +2515,7 @@ def test_professional_instrumentation_is_deterministic_and_pre_hash_bound() -> N
     assert first == second
     assert "RTBAttestationInit()" in first
     assert "RTBAttestationTick(tick)" in first
-    assert "RTBAttestationEnd()" in first
+    assert "bool ok=RTBAttestationEnd();" in first
     assert "RTB_GENERATION_INPUT_SHA256=" + "a" * 64 in first
 
 

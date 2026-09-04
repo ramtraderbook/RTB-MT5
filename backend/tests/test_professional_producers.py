@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 from __future__ import annotations
 
 import dataclasses
@@ -15,7 +16,11 @@ from rtb.api.routes.campaigns import _professional_evidence_projection
 from rtb.campaign.states import CandidateState
 from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.orchestrator.__main__ import _build_tester_deps, _now_utc_iso
-from rtb.orchestrator.models import CandidateArtifacts, OutcomeKind
+from rtb.orchestrator.models import (
+    CandidateArtifacts,
+    OutcomeKind,
+    TrueWalkForwardInconclusiveError,
+)
 from rtb.orchestrator.producers import (
     ExploratoryBoundaryExecution,
     OwnedMt5ProfessionalBoundary,
@@ -23,6 +28,7 @@ from rtb.orchestrator.producers import (
     _causal_diagnostic_bundle,
     _professional_journal_date_stamp,
     _professional_journal_path,
+    build_revalidation_producer,
 )
 from rtb.owned_process import (
     OwnedProcessMetadata,
@@ -65,12 +71,263 @@ def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
 
+def test_revalidation_preserves_true_wfo_inconclusive_over_committed_technical_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A true-WFO stop must not acquire the retry-authorized classification."""
+    class Connection:
+        @staticmethod
+        def execute(*_args):
+            return SimpleNamespace(
+                fetchone=lambda: (
+                    '{"shortlist":[{"parameters_json":"{}","ordinal":1,'
+                    '"quantized_objective":1.0}]}',
+                    "promotion",
+                )
+            )
+
+    technical_shape = SimpleNamespace(
+        ordinal=1, shortlist_position=1, retry_ordinal=1,
+        state="COMMITTED", verdict="INCONCLUSIVE", receipt_json=None,
+    )
+    ledger_calls = 0
+
+    def ledger(**_kwargs):
+        nonlocal ledger_calls
+        ledger_calls += 1
+        attempts = () if ledger_calls == 1 else (technical_shape,)
+        return SimpleNamespace(attempts=attempts)
+
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.ExecutionFidelityRepository",
+        lambda _conn: SimpleNamespace(
+            require=lambda _campaign_id: SimpleNamespace(shortlist_size=1)
+        ),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.FunnelCalibrationRepository",
+        lambda _conn: SimpleNamespace(outcome=lambda _candidate_id: None),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.require_funnel_selection_authority",
+        lambda _conn, _candidate_id: SimpleNamespace(promotion_sha256="promotion"),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.ExecutionProfileRepository",
+        lambda _conn: SimpleNamespace(
+            project_for_campaign=lambda _campaign_id: SimpleNamespace(profile_id=1),
+            runtime_projection=lambda _profile_id: SimpleNamespace(
+                runtime_profile=SimpleNamespace(require_professional_decisive=lambda: None)
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.CandidateCausalAuthorityRepository",
+        lambda _conn: SimpleNamespace(require=lambda _candidate_id: object()),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.ProfessionalAttemptRepository",
+        lambda _conn: SimpleNamespace(ledger=ledger),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.load_professional_evidence_authority",
+        lambda **_k: object(),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.ProfessionalEvidenceCoordinator", lambda *_args: object(),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.CausalityEvidenceRepository", lambda *_args: object(),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.objective_from_config", lambda _config: lambda _point: 1.0,
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers._reservation", lambda *_args, **_kwargs: object(),
+    )
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.run_attested_diagnostic",
+        lambda **_kwargs: (_ for _ in ()).throw(TrueWalkForwardInconclusiveError("write-once WFO")),
+    )
+
+    produce = build_revalidation_producer(boundary=lambda **_kwargs: pytest.fail("spawned"))
+    with pytest.raises(TrueWalkForwardInconclusiveError, match="write-once WFO"):
+        produce(
+            conn=Connection(), approved=object(), campaign=SimpleNamespace(
+                id=1, campaign_id="campaign", train_start_utc="2026-01-01T00:00:00Z",
+                validation_end_utc="2026-02-01T00:00:00Z",
+            ),
+            candidate=SimpleNamespace(id=1), artifacts=object(), optimization_config=object(),
+            execution_fidelity=SimpleNamespace(shortlist_size=1), now_fn=lambda: "now",
+        )
+
+
 def test_professional_journal_date_uses_host_local_calendar_day() -> None:
     local_evening = datetime(
         2026, 8, 19, 17, 1, tzinfo=timezone(-timedelta(hours=7))
     )
 
     assert _professional_journal_date_stamp(local_evening) == "20260819"
+
+
+def test_revalidation_retry_two_uses_fresh_sequence_identity_and_calibration_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Retry two is a new claimed dispatch, not a replay of retry one."""
+    policy = SimpleNamespace(shortlist_size=1)
+    prior = SimpleNamespace(ordinal=1, shortlist_position=1, retry_ordinal=1,
+                            verdict="INCONCLUSIVE", receipt_json=None, state="COMMITTED")
+    rows = [prior]
+    calls: list[dict[str, object]] = []
+    calibration_rows: list[dict[str, object]] = []
+
+    class Connection:
+        def execute(self, sql, *_args):
+            if "staged_promotions" in sql:
+                return SimpleNamespace(fetchone=lambda: (
+                    '{"shortlist":[{"parameters_json":"{}","ordinal":7,"quantized_objective":1.0}]}',
+                    "promotion",
+                ))
+            return SimpleNamespace(fetchone=lambda: ("retry-2", '{"max_drawdown":1,"net_profit":2,"total_trades":3}', "receipt"))
+
+    monkeypatch.setattr("rtb.orchestrator.producers.ExecutionFidelityRepository", lambda _c: SimpleNamespace(require=lambda _id: policy))
+    monkeypatch.setattr("rtb.orchestrator.producers.FunnelCalibrationRepository", lambda _c: SimpleNamespace(
+        outcome=lambda _id: None, append_attempt=lambda **kwargs: calibration_rows.append(kwargs), finalize=lambda **_k: None))
+    monkeypatch.setattr("rtb.orchestrator.producers.require_funnel_selection_authority", lambda *_: SimpleNamespace(promotion_sha256="promotion"))
+    monkeypatch.setattr("rtb.orchestrator.producers.ExecutionProfileRepository", lambda _c: SimpleNamespace(
+        project_for_campaign=lambda _id: SimpleNamespace(profile_id=1), runtime_projection=lambda _id: SimpleNamespace(runtime_profile=SimpleNamespace(require_professional_decisive=lambda: None))))
+    monkeypatch.setattr("rtb.orchestrator.producers.CandidateCausalAuthorityRepository", lambda _c: SimpleNamespace(require=lambda _id: object()))
+    monkeypatch.setattr("rtb.orchestrator.producers.ProfessionalAttemptRepository", lambda _c: SimpleNamespace(has_authority=lambda: True, ledger=lambda **_k: SimpleNamespace(attempts=tuple(rows))))
+    monkeypatch.setattr("rtb.orchestrator.producers.load_professional_evidence_authority", lambda **_k: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.ProfessionalEvidenceCoordinator", lambda *_: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.CausalityEvidenceRepository", lambda *_: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.objective_from_config", lambda _c: lambda _p: 2.0)
+    reservations: list[object] = []
+    monkeypatch.setattr("rtb.orchestrator.producers._reservation", lambda *_a, **kw: reservations.append(kw) or object())
+    monkeypatch.setattr("rtb.orchestrator.producers.TesterExecutionReceipt.from_json", lambda _r: object())
+
+    def run(**kwargs):
+        calls.append(kwargs)
+        rows.append(SimpleNamespace(ordinal=2, shortlist_position=1, retry_ordinal=2,
+                                    verdict="PASS", receipt_json="receipt", state="COMMITTED"))
+        return object()
+    monkeypatch.setattr("rtb.orchestrator.producers.run_attested_diagnostic", run)
+
+    outcome = build_revalidation_producer(lambda **_k: pytest.fail("boundary should be mocked"))(
+        conn=Connection(), approved=object(), campaign=SimpleNamespace(id=1, campaign_id="c", train_start_utc="2026-01-01T00:00:00Z", validation_end_utc="2026-02-01T00:00:00Z"),
+        candidate=SimpleNamespace(id=1), artifacts=object(), optimization_config=object(), execution_fidelity=policy, now_fn=lambda: "now",
+    )
+    assert (calls[0]["ordinal"], calls[0]["shortlist_position"], calls[0]["retry_ordinal"]) == (2, 1, 2)
+    assert reservations[0]["ordinal"] == 2
+    assert calibration_rows[0]["professional_attempt_id"] == "retry-2"
+    assert outcome.selected_shortlist_position == 1
+
+
+def test_revalidation_receipt_backed_fail_at_position_one_spawns_position_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A decisive position-one failure advances the ordered shortlist."""
+    policy = SimpleNamespace(shortlist_size=2)
+    rows = [SimpleNamespace(ordinal=1, shortlist_position=1, retry_ordinal=1,
+                            verdict="FAIL", receipt_json="receipt", state="COMMITTED")]
+    calls: list[dict[str, object]] = []
+    calibrations: list[dict[str, object]] = []
+
+    class Connection:
+        def execute(self, sql, *_args):
+            if "staged_promotions" in sql:
+                return SimpleNamespace(fetchone=lambda: (
+                    '{"shortlist":[{"parameters_json":"{}","ordinal":7,"quantized_objective":1.0},'
+                    '{"parameters_json":"{\\"period\\":14}","ordinal":8,"quantized_objective":2.0}]}',
+                    "promotion",
+                ))
+            return SimpleNamespace(fetchone=lambda: (
+                "position-2", '{"max_drawdown":1,"net_profit":2,"total_trades":3}', "receipt",
+            ))
+
+    monkeypatch.setattr("rtb.orchestrator.producers.ExecutionFidelityRepository", lambda _c: SimpleNamespace(require=lambda _id: policy))
+    monkeypatch.setattr("rtb.orchestrator.producers.FunnelCalibrationRepository", lambda _c: SimpleNamespace(
+        outcome=lambda _id: None, append_attempt=lambda **kwargs: calibrations.append(kwargs), finalize=lambda **_k: None))
+    monkeypatch.setattr("rtb.orchestrator.producers.require_funnel_selection_authority", lambda *_: SimpleNamespace(promotion_sha256="promotion"))
+    monkeypatch.setattr("rtb.orchestrator.producers.ExecutionProfileRepository", lambda _c: SimpleNamespace(
+        project_for_campaign=lambda _id: SimpleNamespace(profile_id=1), runtime_projection=lambda _id: SimpleNamespace(runtime_profile=SimpleNamespace(require_professional_decisive=lambda: None))))
+    monkeypatch.setattr("rtb.orchestrator.producers.CandidateCausalAuthorityRepository", lambda _c: SimpleNamespace(require=lambda _id: object()))
+    monkeypatch.setattr("rtb.orchestrator.producers.ProfessionalAttemptRepository", lambda _c: SimpleNamespace(ledger=lambda **_k: SimpleNamespace(attempts=tuple(rows))))
+    monkeypatch.setattr("rtb.orchestrator.producers.load_professional_evidence_authority", lambda **_k: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.ProfessionalEvidenceCoordinator", lambda *_args: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.CausalityEvidenceRepository", lambda *_args: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.objective_from_config", lambda _c: lambda _p: 2.0)
+    monkeypatch.setattr("rtb.orchestrator.producers._reservation", lambda *_a, **_kw: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.TesterExecutionReceipt.from_json", lambda _r: object())
+
+    def run(**kwargs):
+        calls.append(kwargs)
+        rows.append(SimpleNamespace(ordinal=2, shortlist_position=2, retry_ordinal=1,
+                                    verdict="PASS", receipt_json="receipt", state="COMMITTED"))
+        return object()
+
+    monkeypatch.setattr("rtb.orchestrator.producers.run_attested_diagnostic", run)
+    outcome = build_revalidation_producer(lambda **_k: pytest.fail("boundary should be mocked"))(
+        conn=Connection(), approved=object(), campaign=SimpleNamespace(id=1, campaign_id="c", train_start_utc="2026-01-01T00:00:00Z", validation_end_utc="2026-02-01T00:00:00Z"),
+        candidate=SimpleNamespace(id=1), artifacts=object(), optimization_config=object(), execution_fidelity=policy, now_fn=lambda: "now",
+    )
+
+    assert [(call["ordinal"], call["shortlist_position"], call["retry_ordinal"]) for call in calls] == [(2, 2, 1)]
+    assert [(row["shortlist_position"], row["professional_attempt_id"]) for row in calibrations] == [(2, "position-2")]
+    assert outcome.selected_shortlist_position == 2
+
+
+def test_revalidation_technical_inconclusive_at_position_one_stops_before_position_two(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An unreceipted technical miss is terminal for this drive, not a skip."""
+    from rtb.orchestrator.models import WinnerRevalidationTechnicalInconclusiveError
+
+    policy = SimpleNamespace(shortlist_size=2)
+    rows: list[object] = []
+    calls: list[dict[str, object]] = []
+    calibrations: list[dict[str, object]] = []
+
+    class Connection:
+        def execute(self, sql, *_args):
+            if "staged_promotions" in sql:
+                return SimpleNamespace(fetchone=lambda: (
+                    '{"shortlist":[{"parameters_json":"{}","ordinal":7,"quantized_objective":1.0},'
+                    '{"parameters_json":"{\\"period\\":14}","ordinal":8,"quantized_objective":2.0}]}',
+                    "promotion",
+                ))
+            pytest.fail(f"unexpected query after technical miss: {sql}")
+
+    monkeypatch.setattr("rtb.orchestrator.producers.ExecutionFidelityRepository", lambda _c: SimpleNamespace(require=lambda _id: policy))
+    monkeypatch.setattr("rtb.orchestrator.producers.FunnelCalibrationRepository", lambda _c: SimpleNamespace(
+        outcome=lambda _id: None, append_attempt=lambda **kwargs: calibrations.append(kwargs), finalize=lambda **_k: None))
+    monkeypatch.setattr("rtb.orchestrator.producers.require_funnel_selection_authority", lambda *_: SimpleNamespace(promotion_sha256="promotion"))
+    monkeypatch.setattr("rtb.orchestrator.producers.ExecutionProfileRepository", lambda _c: SimpleNamespace(
+        project_for_campaign=lambda _id: SimpleNamespace(profile_id=1), runtime_projection=lambda _id: SimpleNamespace(runtime_profile=SimpleNamespace(require_professional_decisive=lambda: None))))
+    monkeypatch.setattr("rtb.orchestrator.producers.CandidateCausalAuthorityRepository", lambda _c: SimpleNamespace(require=lambda _id: object()))
+    monkeypatch.setattr("rtb.orchestrator.producers.ProfessionalAttemptRepository", lambda _c: SimpleNamespace(ledger=lambda **_k: SimpleNamespace(attempts=tuple(rows))))
+    monkeypatch.setattr("rtb.orchestrator.producers.load_professional_evidence_authority", lambda **_k: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.ProfessionalEvidenceCoordinator", lambda *_args: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.CausalityEvidenceRepository", lambda *_args: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.objective_from_config", lambda _c: lambda _p: 2.0)
+    monkeypatch.setattr("rtb.orchestrator.producers._reservation", lambda *_a, **_kw: object())
+
+    def run(**kwargs):
+        calls.append(kwargs)
+        rows.append(SimpleNamespace(ordinal=1, shortlist_position=1, retry_ordinal=1,
+                                    verdict="INCONCLUSIVE", receipt_json=None, state="COMMITTED"))
+        raise RuntimeError("journal seal missing")
+
+    monkeypatch.setattr("rtb.orchestrator.producers.run_attested_diagnostic", run)
+    produce = build_revalidation_producer(lambda **_k: pytest.fail("boundary should not be reached"))
+    with pytest.raises(WinnerRevalidationTechnicalInconclusiveError, match="committed a technical"):
+        produce(
+            conn=Connection(), approved=object(), campaign=SimpleNamespace(id=1, campaign_id="c", train_start_utc="2026-01-01T00:00:00Z", validation_end_utc="2026-02-01T00:00:00Z"),
+            candidate=SimpleNamespace(id=1), artifacts=object(), optimization_config=object(), execution_fidelity=policy, now_fn=lambda: "now",
+        )
+
+    assert [(call["ordinal"], call["shortlist_position"], call["retry_ordinal"]) for call in calls] == [(1, 1, 1)]
+    assert calibrations == []
 
 
 def test_production_orchestrator_clock_emits_canonical_evidence_time() -> None:
@@ -159,6 +416,16 @@ def test_professional_journal_is_the_local_tester_agent_log(tmp_path) -> None:
     )
 
 
+@pytest.mark.parametrize("timeout", (0, -1, float("inf"), float("nan")))
+def test_professional_boundary_refuses_non_positive_or_non_finite_tester_timeout(
+    tmp_path: Path, timeout: float,
+) -> None:
+    with pytest.raises(ValueError, match="finite positive"):
+        OwnedMt5ProfessionalBoundary(
+            terminal_data_dir=tmp_path, tester_timeout_seconds=timeout,
+        )
+
+
 def test_professional_boundary_shares_rotating_journal_with_observer(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -177,11 +444,13 @@ def test_professional_boundary_shares_rotating_journal_with_observer(
         captured["runner_journal"] = kwargs["journal_reader"]
         captured["runner_mode"] = kwargs["journal_mode"]
         captured["journal_ready"] = kwargs["journal_ready"]
+        captured["journal_diagnostics"] = kwargs["journal_diagnostics"]
         return object()
 
     def execute(*_args, **kwargs):
         assert kwargs["independent_observer"] is not None
         captured["log_probe"] = kwargs["log_probe"]
+        captured["tester_timeout"] = kwargs["timeout"]
         raise RuntimeError("stop after observer construction")
 
     monkeypatch.setattr("rtb.tester.attestation.parse_mql_dependency_plan", lambda _text: ((), ()))
@@ -217,7 +486,57 @@ def test_professional_boundary_shares_rotating_journal_with_observer(
     assert captured["runner_journal"] is journal
     assert captured["runner_mode"] == captured["observer_mode"] == "replace"
     assert captured["journal_ready"](b"") is False
+    diagnostics = captured["journal_diagnostics"](
+        b'RTB_ATTEST_DIAG|{"schema":"rtb.attest-diag/v1","event":"END_FAILED",'
+        b'"reason":"sha256_final_hex_len","attempt_id":"attempt-1",'
+        b'"reservation_sha256":"' + (b"a" * 64) + b'"}\n'
+        b'RTB_ATTEST_DIAG|{"schema":"rtb.attest-diag/v1","event":"END_FAILED",'
+        b'"reason":"end_print_failed","attempt_id":"foreign",'
+        b'"reservation_sha256":"' + (b"a" * 64) + b'"}\n'
+    )
+    assert diagnostics == ("sha256_final_hex_len",)
     assert captured["log_probe"].__self__ is journal
+    assert captured["tester_timeout"] == 300.0
+
+
+def test_professional_boundary_forwards_explicit_tester_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "candidate.mq5"
+    source.write_text("// instrumented", encoding="utf-8")
+    captured: dict[str, object] = {}
+    monkeypatch.setattr("rtb.tester.attestation.parse_mql_dependency_plan", lambda _text: ((), ()))
+    monkeypatch.setattr("rtb.tester.attestation.IndependentRunObserver", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", lambda **_kwargs: object())
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.EffectiveTesterConfiguration.from_profile",
+        lambda _profile: object(),
+    )
+
+    def execute(*_args, **kwargs):
+        captured["timeout"] = kwargs["timeout"]
+        raise RuntimeError("stop after timeout forwarding")
+
+    monkeypatch.setattr("rtb.orchestrator.producers.execute_attested_diagnostic_backtest", execute)
+    profile = SimpleNamespace(require_professional_decisive=lambda: None, symbol="EURUSD", model=4)
+    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path))
+    reservation = SimpleNamespace(
+        canonical_sha256=lambda: "a" * 64,
+        requested_period="M1", requested_parameters_json="{}",
+        requested_window_from_utc="2026-08-19T00:00:00Z",
+        requested_window_to_utc="2026-08-20T00:00:00Z",
+    )
+
+    with pytest.raises(RuntimeError, match="timeout forwarding"):
+        OwnedMt5ProfessionalBoundary(
+            terminal_data_dir=tmp_path, tester_timeout_seconds=780,
+        )(
+            approved=object(), artifacts=artifacts, reservation=reservation,
+            stage="oos", ordinal=1, professional_profile=profile,
+            attempt_id="attempt-1", evaluation_mode="tick",
+        )
+
+    assert captured["timeout"] == 780.0
 
 
 def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(

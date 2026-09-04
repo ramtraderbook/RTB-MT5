@@ -4,6 +4,8 @@ import dataclasses
 import hashlib
 import inspect
 import json
+import re
+import struct
 from datetime import UTC, datetime, timedelta, timezone
 
 import numpy as np
@@ -19,15 +21,18 @@ from rtb.tester.attestation import (
     TickAttestationError,
     TickRecord,
     TickStreamEvidence,
+    attestation_capability_ready,
     canonical_attestation_frame,
     canonical_tick_field_bytes,
     canonical_tick_record_bytes,
     canonical_tick_stream,
     copy_ticks_range_evidence,
     copy_ticks_server_window_evidence,
+    extract_attestation_diagnostics,
     journal_attestation_ready,
     mql_tick_attestation_source,
     provider_inclusive_tick_bounds,
+    reconstruct_owned_attestation,
     verify_attestation_frames,
 )
 from rtb.tester.journal import RotatingJournal
@@ -573,6 +578,247 @@ def test_replacement_journal_selects_only_exact_attempt_frames(tmp_path) -> None
     assert observer.frames() == exact
 
 
+def test_transport_v3_extrema_reconstructs_logical_v2_pair_at_utf16_budget() -> None:
+    start = _frame("START")
+    extrema = [
+        ("2025-01-01", 0.0, -0.0, 1.25, 2.5),
+        ("2025-01-02", -1.5, 3.0, 4.0, 5.0),
+    ]
+    chunks = []
+    for index, (day, bid_min, bid_max, ask_min, ask_max) in enumerate(extrema):
+        chunks.append("RTB_ATTEST|" + json.dumps({
+            "attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+            "event": "DAILY_EXTREMA", "schema_version": 3, "index": index, "day": day,
+            "bid_min": struct.pack(">d", bid_min).hex(),
+            "bid_max": struct.pack(">d", bid_max).hex(),
+            "ask_min": struct.pack(">d", ask_min).hex(),
+            "ask_max": struct.pack(">d", ask_max).hex(),
+        }, sort_keys=True, separators=(",", ":")))
+    compact_end = "RTB_ATTEST|" + json.dumps({
+        "attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+        "event": "END", "schema_version": 3, "count": 0,
+        "digest": canonical_tick_stream(()).digest, "domain": "rtb.tester.attestation",
+        "observations": [],
+        "daily_extrema_count": len(chunks),
+    }, sort_keys=True, separators=(",", ":"))
+    raw = ("\n".join([start, *chunks, compact_end]) + "\n").encode("utf-16-le")
+
+    logical_start, logical_end = reconstruct_owned_attestation(
+        raw, attempt_id="attempt-1", reservation_sha256="a" * 64,
+    )
+    end = json.loads(logical_end.removeprefix("RTB_ATTEST|"))
+    assert json.loads(logical_start.removeprefix("RTB_ATTEST|"))["schema_version"] == 2
+    assert end["schema_version"] == 2
+    assert end["daily_bid_extrema"] == [
+        {"day": day, "bid_min": bid_min, "bid_max": bid_max,
+         "ask_min": ask_min, "ask_max": ask_max}
+        for day, bid_min, bid_max, ask_min, ask_max in extrema
+    ]
+    assert journal_attestation_ready(raw, attempt_id="attempt-1", reservation_sha256="a" * 64)
+    assert all(
+        len(frame) <= attestation._MQL_JOURNAL_PRINT_BUDGET
+        for frame in chunks + [compact_end]
+    )
+
+
+def test_transport_v3_2048_days_reconstructs_for_all_consumers(tmp_path) -> None:
+    start = _frame("START", actual={"model": 4})
+    chunks = []
+    for index in range(2048):
+        day = (datetime(2020, 1, 1) + timedelta(days=index)).date().isoformat()
+        chunks.append("RTB_ATTEST|" + json.dumps({
+            "attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+            "event": "DAILY_EXTREMA", "schema_version": 3, "index": index, "day": day,
+            "bid_min": "0000000000000000", "bid_max": "3ff0000000000000",
+            "ask_min": "0000000000000000", "ask_max": "3ff0000000000000",
+        }, sort_keys=True, separators=(",", ":")))
+    compact_end = "RTB_ATTEST|" + json.dumps({
+        "attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+        "domain": "rtb.tester.attestation", "event": "END", "schema_version": 3,
+        "count": 0, "digest": canonical_tick_stream(()).digest, "observations": [],
+        "daily_extrema_count": len(chunks),
+    }, sort_keys=True, separators=(",", ":"))
+    raw_frames = (start, *chunks, compact_end)
+    raw = ("\n".join(raw_frames) + "\n").encode("utf-16-le")
+    logical = reconstruct_owned_attestation(
+        raw, attempt_id="attempt-1", reservation_sha256="a" * 64
+    )
+    assert all(len(frame.encode("utf-8")) <= 4000 for frame in raw_frames)
+    assert len(logical[1].encode("utf-8")) > 4000
+    assert journal_attestation_ready(raw, attempt_id="attempt-1", reservation_sha256="a" * 64)
+    verify_attestation_frames(
+        logical, attempt_id="attempt-1", reservation_sha256="a" * 64, expected_ticks=(),
+        expected_actual={"model": 4}, requested_model=4, expected_observations=(),
+    )
+    journal = tmp_path / "agent.log"
+    journal.write_bytes(raw)
+    observer = attestation.IndependentRunObserver(
+        journal, None, "EURUSD", -1, "a" * 64, "attempt-1", 4, (), before=b"",
+    )
+    assert observer.frames() == raw_frames
+    assert tuple(observer.observed_payloads()) == tuple(
+        canonical_attestation_frame(frame).payload for frame in logical
+    )
+
+
+def test_transport_corruptions_fail_closed_and_never_satisfy_readiness() -> None:
+    start = _frame("START", actual={"model": 4})
+
+    def frame(payload: dict[str, object]) -> str:
+        return "RTB_ATTEST|" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    chunks = [
+        frame({"attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+               "event": "DAILY_EXTREMA", "schema_version": 3, "index": index,
+               "day": f"2025-01-0{index + 1}", "bid_min": "0000000000000000",
+               "bid_max": "3ff0000000000000", "ask_min": "0000000000000000",
+               "ask_max": "3ff0000000000000"})
+        for index in range(2)
+    ]
+    end = frame({"attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+                 "domain": "rtb.tester.attestation", "event": "END", "schema_version": 3,
+                 "count": 0, "digest": canonical_tick_stream(()).digest, "observations": [],
+                 "daily_extrema_count": 2})
+
+    def raw(values: list[str]) -> bytes:
+        return ("\n".join(values) + "\n").encode("utf-16-le")
+
+    def altered(chunk: int, **changes: object) -> str:
+        payload = json.loads(chunks[chunk].removeprefix("RTB_ATTEST|"))
+        payload.update(changes)
+        return frame(payload)
+
+    cases = [
+        [start, *chunks, end[:-1]],  # truncated compact END
+        [start, chunks[0], end],  # missing index
+        [start, chunks[0], altered(1, index=0), end],  # duplicate index
+        [start, chunks[0], altered(1, index=2), end],  # gapped index
+        [start, chunks[1], chunks[0], end],  # out of order
+        [start, start, *chunks, end],  # duplicate START
+        [start, *chunks, end, end],  # duplicate END
+        [start, altered(0, attempt_id="other"), chunks[1], end],  # mixed attempt
+        [start, altered(0, reservation_sha256="b" * 64), chunks[1], end],  # mixed reservation
+        [start, altered(0, schema_version=2), chunks[1], end],  # mixed schema
+        [start, altered(0, day="2025-02-30"), chunks[1], end],  # invalid day
+        [start, altered(0, bid_min="ABCDEF0123456789"), chunks[1], end],  # uppercase hex
+        [start, altered(0, bid_min="000000000000000"), chunks[1], end],  # non-16 hex
+        [start, altered(0, bid_min="7ff8000000000000"), chunks[1], end],  # NaN bits
+        [start, altered(0, bid_min="7ff0000000000000"), chunks[1], end],  # Inf bits
+        [start, *chunks, frame({
+            **json.loads(end.removeprefix("RTB_ATTEST|")), "daily_extrema_count": 1,
+        })],
+        ["RTB_ATTEST_DIAG|{}"],  # DIAG-only
+        ["RTB_TICK_SEGMENT|{\"event\":\"END\"}"],  # segment END-only
+        ["<html>leftover</html>", start],  # leftover HTML with START-only
+    ]
+    for values in cases:
+        assert not journal_attestation_ready(
+            raw(values), attempt_id="attempt-1", reservation_sha256="a" * 64
+        )
+
+
+def test_capability_canary_requires_exact_length_and_identity() -> None:
+    body = json.dumps({
+        "schema": "rtb.attest-diag/v1", "event": "CAPABILITY",
+        "attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+    }, separators=(",", ":"))
+    frame = "RTB_ATTEST_DIAG|" + body
+    frame += " " * (attestation._MQL_JOURNAL_PRINT_BUDGET - len(frame))
+    assert len(frame) == 4000
+    assert attestation_capability_ready(
+        (frame + "\n").encode("utf-16-le"), attempt_id="attempt-1", reservation_sha256="a" * 64
+    )
+    assert not attestation_capability_ready(
+        (frame[:-1] + "\n").encode(), attempt_id="attempt-1", reservation_sha256="a" * 64
+    )
+    assert not attestation_capability_ready(
+        (frame.replace("attempt-1", "foreign") + "\n").encode("utf-16-le"),
+        attempt_id="attempt-1", reservation_sha256="a" * 64,
+    )
+    assert not attestation_capability_ready(
+        (frame.replace("a" * 64, "b" * 64) + "\n").encode("utf-16-le"),
+        attempt_id="attempt-1", reservation_sha256="a" * 64,
+    )
+
+
+def test_readiness_rejects_identity_matching_v2_end_stump_missing_required_fields() -> None:
+    stump = "RTB_ATTEST|" + json.dumps({
+        "attempt_id": "attempt-1", "reservation_sha256": "a" * 64,
+        "event": "END", "schema_version": 2,
+    }, sort_keys=True, separators=(",", ":"))
+    raw = (_frame("START") + "\n" + stump + "\n").encode("utf-16-le")
+
+    with pytest.raises(TickAttestationError, match="structural schema"):
+        reconstruct_owned_attestation(raw, attempt_id="attempt-1", reservation_sha256="a" * 64)
+    assert not journal_attestation_ready(
+        raw, attempt_id="attempt-1", reservation_sha256="a" * 64,
+    )
+
+
+def test_diagnostics_are_utf16_scoped_and_never_admit_a_start_only_journal() -> None:
+    start = _frame("START")
+    diagnostic = (
+        'RTB_ATTEST_DIAG|{"attempt_id":"attempt-1","reservation_sha256":"'
+        + "a" * 64
+        + '","schema":"rtb.attest-diag/v1","event":"END_FAILED","reason":"end_print_failed"}'
+    )
+    foreign = diagnostic.replace("attempt-1", "attempt-2")
+    raw = (start + "\n" + diagnostic + "\n" + foreign + "\n").encode("utf-16-le")
+
+    assert extract_attestation_diagnostics(
+        raw, attempt_id="attempt-1", reservation_sha256="a" * 64
+    ) == ("end_print_failed",)
+    assert not journal_attestation_ready(
+        raw, attempt_id="attempt-1", reservation_sha256="a" * 64
+    )
+    assert not journal_attestation_ready(
+        (start + "\n").encode("utf-16-le"),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+    )
+    assert not journal_attestation_ready(
+        (diagnostic + "\n").encode("utf-16-le"),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+    )
+
+
+def test_diagnostics_ignore_truncated_stumps_and_bound_reason_forwarding() -> None:
+    long_reason = "x" * 200
+    diagnostic = (
+        'RTB_ATTEST_DIAG|{"attempt_id":"attempt-1","reservation_sha256":"'
+        + "a" * 64
+        + '","schema":"rtb.attest-diag/v1","event":"END_FAILED","reason":"' + long_reason + '"}'
+    )
+    truncated = 'RTB_ATTEST_DIAG|{"attempt_id":"attempt-1"'
+
+    assert extract_attestation_diagnostics(
+        (diagnostic + "\n" + truncated).encode(),
+        attempt_id="attempt-1",
+        reservation_sha256="a" * 64,
+    ) == (long_reason[:64],)
+
+
+def test_generated_mql_sha256_self_test_vectors_are_complete_and_match_expected_digests() -> None:
+    source = mql_tick_attestation_source()
+    initializer = re.search(
+        r"string vectors\[5\]=\{(?P<body>.*?)\};", source, flags=re.DOTALL
+    )
+    assert initializer is not None
+    body = initializer["body"]
+    literals = re.findall(r'"([^"\\]*)"', body)
+    assert re.fullmatch(r'\s*(?:"[^"\\]*"\s*,\s*){4}"[^"\\]*"\s*', body)
+    assert not re.search(r',"\s*$', body, flags=re.MULTILINE)
+    assert [len(value) for value in literals] == [3, 55, 56, 63, 64]
+    assert [hashlib.sha256(value.encode("ascii")).hexdigest() for value in literals] == [
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+        "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+        "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+        "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+        "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
+    ]
+
+
 def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() -> None:
     source = mql_tick_attestation_source(
         {"Risk": "double", "Enabled": "bool"},
@@ -584,6 +830,25 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "RTBPushU64(t.volume)" in source
     assert "RTBPushU32(t.flags)" not in source
     assert "bool RTBSHA256Final(string &hex)" in source
+    assert "RTB_ATTEST_DIAG|" in source
+    assert "g_rtb_end_attempted" in source
+    assert "sha256_final_hex_len" in source
+    assert "end_print_failed" in source
+    end_source = source[source.index("bool RTBAttestationEnd()") :]
+    assert "RTBDailyExtremaJson()" not in source
+    assert "RTBDailyExtremaFrames()" in end_source
+    assert "RTBHexDouble" in source and "daily_extrema_count" in end_source
+    assert "RTBSHA256SelfTest" in source and "RTBCapabilityCanary" in source
+    assert '"abc"' in source and "0x80000000" in source and "0xffffffff" in source
+    assert all(f'"{"a" * size}"' in source for size in (55, 56, 63, 64))
+    assert "RTBSave(saved)" in source and "RTBRestore(saved)" in source
+    assert "RTBRestore(saved);return ok;" in source
+    assert "SELFTEST_FAILED" in source and "RTBSelfTestFailedDiagnostic();return false;" in source
+    assert source.index("RTBSelfTestFailedDiagnostic();return false;") < source.index(
+        '"event\\\":\\\"START'
+    )
+    assert "(void)" not in source
+    assert attestation._MQL_JOURNAL_PRINT_BUDGET == 4000
     assert "AccountInfoInteger(ACCOUNT_MARGIN_MODE)" in source
     assert "TerminalInfoInteger(TERMINAL_BUILD)" in source
     assert "RTBJson(_Symbol)" in source and "(int)_Period" in source
@@ -592,7 +857,7 @@ def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() 
     assert "/*RTB_ALLOWED_TICK_FLAG_MASK*/" not in source
     assert "ArrayCopy(s.h,g_rtb_sha)" in source
     assert "RTB_TICK_SEGMENT|" in source and "rtb.tick-segment.multiset/v2" in source
-    assert source.count('\\"schema_version\\":2}') == 2
+    assert source.count('\\"schema_version\\":2}') == 1
     assert '\\"schema\\":\\"rtb.tick-segment-frame/v2\\"' in source
     assert all(f'"{name}"' in source for name in attestation.CANONICAL_TICK_FIELDS)
     assert '"rtb.tick-segment.field/"+g_snames[i]+"/v2"' in source

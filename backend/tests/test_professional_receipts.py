@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 from __future__ import annotations
 
 import dataclasses
@@ -9,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from rtb.audit.window import InvalidWindowBoundError
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -47,7 +49,12 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
 )
 from rtb.storage.db import connect
-from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
+from rtb.storage.evidence import (
+    HmacEvidenceAuthority,
+    ProfessionalAttemptRepository,
+    ProfessionalEvidenceValidationCheck,
+        ProfessionalEvidenceValidationError,
+)
 from rtb.storage.schema import apply_migrations
 from rtb.tester.receipt import (
     InconclusiveTesterReceiptError,
@@ -134,6 +141,12 @@ def _run_diagnostic(
     authority: CandidateCausalAuthority | None = None,
     completed_at_fn=None,
     stage: str = "causality",
+    ordinal: int = 1,
+    shortlist_position: int | None = None,
+    retry_ordinal: int | None = None,
+    candidate_db_id: int = 1,
+    campaign_key: str = "c-1",
+    claimed_at_utc: str = "2026-08-14T00:00:01Z",
 ):
     authority = authority or _causal_authority()
     CandidateCausalAuthorityRepository(conn).put_once(authority)
@@ -144,17 +157,19 @@ def _run_diagnostic(
     return run_attested_diagnostic(
         attempts=ProfessionalAttemptRepository(conn, key),
         coordinator=ProfessionalEvidenceCoordinator(CausalityEvidenceRepository(conn, key), key),
-        candidate_db_id=1,
-        campaign_key="c-1",
+        candidate_db_id=candidate_db_id,
+        campaign_key=campaign_key,
         authority=authority,
         reservation=reservation,
-        ordinal=1,
+        ordinal=ordinal,
         spawn=spawn,
         dispatched_at_utc="2026-08-14T00:00:00Z",
-        claimed_at_utc="2026-08-14T00:00:01Z",
+        claimed_at_utc=claimed_at_utc,
         committed_at_utc="2026-08-14T00:00:03Z",
         recorded_at_utc="2026-08-14T00:00:04Z",
         completed_at_fn=completed_at_fn,
+        shortlist_position=shortlist_position,
+        retry_ordinal=retry_ordinal,
         stage=stage,
     )
 
@@ -687,6 +702,48 @@ def test_diagnostic_refuses_authority_substitution_before_spawn(field: str, valu
         )
 
 
+def test_invalid_claim_timestamp_propagates_without_spawn_or_ownership_relabel() -> None:
+    conn = _database()
+    spawned = False
+
+    def spawn(*_args):
+        nonlocal spawned
+        spawned = True
+        pytest.fail("invalid claim timestamp spawned tester")
+
+    with pytest.raises(InvalidWindowBoundError, match="sub-second precision") as error:
+        _run_diagnostic(
+            conn,
+            spawn,
+            claimed_at_utc="2026-08-14T00:00:01.123456Z",
+        )
+
+    assert "diagnostic execution claim is already owned" not in str(error.value)
+    assert spawned is False
+
+
+def test_diagnostic_persists_closed_evidence_error_without_exception_text() -> None:
+    conn = _database()
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        return _execution(attempt_id, reservation, recorded_at_utc="2026-08-14T00:00:00Z")
+
+    with pytest.raises(ProfessionalEvidenceValidationError) as raised:
+        _run_diagnostic(conn, spawn)
+
+    outcome = json.loads(ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality",
+    ).attempts[0].outcome_json or "{}")
+    assert outcome["error"] == {
+        "code": raised.value.code.value,
+        "check": raised.value.check.value,
+        "message": str(raised.value),
+        "type": "ProfessionalEvidenceValidationError",
+    }
+    assert raised.value.check is ProfessionalEvidenceValidationCheck.LIFECYCLE_ORDER_FOUR
+    assert "untrusted-text" not in json.dumps(outcome, sort_keys=True)
+
+
 def test_spawn_failure_is_charged_and_claimed_crash_never_redispatches() -> None:
     conn = _database()
     failure = TimeoutError(
@@ -752,13 +809,8 @@ def test_driver_resume_makes_committed_revalidation_inconclusive_terminal_withou
     )
 
     assert outcome is None
-    assert launched == []
-    assert CandidateRepository(conn).get(candidate.candidate_id).state == "CANDIDATE_REJECTED"
-    reason = TransitionLogRepository(conn).list_for_candidate(candidate.id)[-1].reason
-    assert reason == (
-        "winner-revalidation:inconclusive:no-retry-path:position=1:"
-        f"error={type(failure).__name__}:{failure}"
-    )
+    assert launched == [True]
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
     assert conn.execute("SELECT COUNT(*) FROM decisive_revalidation_attempts").fetchone()[0] == 0
     assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
 
@@ -768,21 +820,21 @@ def test_driver_first_revalidation_inconclusive_becomes_terminal_after_durable_c
     campaign, candidate, usage = _optimized_candidate(conn)
     failure = RuntimeError("attested measurement could not complete")
 
-    outcome = _produce_revalidation_or_reject_inconclusive(
-        conn,
-        campaign=campaign,
-        candidate=candidate,
-        usage=usage,
-        now_fn=lambda: "2026-08-14T00:00:05Z",
-        produce=lambda: _run_diagnostic(
+    with pytest.raises(RuntimeError, match="attested measurement could not complete"):
+        _produce_revalidation_or_reject_inconclusive(
             conn,
-            lambda *_: (_ for _ in ()).throw(failure),
-            stage="winner-revalidation",
-        ),
-    )
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            now_fn=lambda: "2026-08-14T00:00:05Z",
+            produce=lambda: _run_diagnostic(
+                conn,
+                lambda *_: (_ for _ in ()).throw(failure),
+                stage="winner-revalidation",
+            ),
+        )
 
-    assert outcome is None
-    assert CandidateRepository(conn).get(candidate.candidate_id).state == "CANDIDATE_REJECTED"
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "OPTIMIZED"
     attempt = ProfessionalAttemptRepository(conn).ledger(
         candidate_id=candidate.id,
         stage="winner-revalidation",
@@ -792,6 +844,42 @@ def test_driver_first_revalidation_inconclusive_becomes_terminal_after_durable_c
         "INCONCLUSIVE",
         None,
     )
+
+
+def test_driver_exhausted_revalidation_retry_rejects_without_relaunch() -> None:
+    conn = _database()
+    campaign, candidate, usage = _optimized_candidate(conn)
+    failure = RuntimeError("attested measurement could not complete")
+    for ordinal, retry_ordinal in ((1, 1), (2, 2)):
+        with pytest.raises(RuntimeError, match="attested measurement could not complete"):
+            _run_diagnostic(
+                conn,
+                lambda *_: (_ for _ in ()).throw(failure),
+                stage="winner-revalidation",
+                ordinal=ordinal,
+                shortlist_position=1,
+                retry_ordinal=retry_ordinal,
+            )
+
+    launched: list[bool] = []
+    outcome = _produce_revalidation_or_reject_inconclusive(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        usage=usage,
+        now_fn=lambda: "2026-08-14T00:00:05Z",
+        produce=lambda: launched.append(True),
+    )
+
+    assert outcome is None
+    assert launched == []
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == "CANDIDATE_REJECTED"
+    assert TransitionLogRepository(conn).list_for_candidate(candidate.id)[-1].reason == (
+        "winner-revalidation:inconclusive:retries-exhausted:position=1:"
+        "error=RuntimeError:attested measurement could not complete"
+    )
+    assert conn.execute("SELECT COUNT(*) FROM decisive_revalidation_attempts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
 
 
 def test_driver_revalidation_invariant_without_committed_inconclusive_still_propagates() -> None:
@@ -881,6 +969,53 @@ def test_attempt_ledger_charges_dispatches_and_commits_outcome_atomically() -> N
     ledger = repo.ledger(candidate_id=1, stage="optimization")
     assert (ledger.complete, ledger.total_search_cost) == (True, 2)
     assert [row.verdict for row in ledger.attempts] == ["PASS", "FAIL"]
+
+
+def test_technical_revalidation_without_receipt_mutates_no_decisive_or_calibration_evidence() -> None:
+    conn = _database()
+    campaign, candidate, usage = _optimized_candidate(conn)
+    from rtb.storage.attempt_memory import AttemptMemoryRepository
+
+    before = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+    configurations_before = AttemptMemoryRepository(conn).family_memory("unrelated").configuration_count
+
+    with pytest.raises(RuntimeError, match="technical seal miss"):
+        _produce_revalidation_or_reject_inconclusive(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            usage=usage,
+            now_fn=lambda: "2026-08-14T00:00:05Z",
+            produce=lambda: _run_diagnostic(
+                conn,
+                lambda *_: (_ for _ in ()).throw(RuntimeError("technical seal miss")),
+                stage="winner-revalidation",
+            ),
+        )
+
+    assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == before
+    assert AttemptMemoryRepository(conn).family_memory("unrelated").configuration_count == configurations_before
+    assert conn.execute("SELECT COUNT(*) FROM decisive_revalidation_attempts").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM funnel_calibration_results").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM final_oos_bindings").fetchone()[0] == 0
+
+
+def test_migration_062_defaults_two_wfo_reservations_without_partial_index_collision() -> None:
+    conn = _database()
+    attempts = ProfessionalAttemptRepository(conn)
+
+    first = attempts.reserve(
+        candidate_id=1, stage="wfo-train-0", ordinal=1, identity=_identity(),
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    second = attempts.reserve(
+        candidate_id=1, stage="wfo-train-1", ordinal=2, identity=_identity(),
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+
+    assert (first.ordinal, first.shortlist_position, first.retry_ordinal) == (1, 1, 1)
+    assert (second.ordinal, second.shortlist_position, second.retry_ordinal) == (2, 2, 1)
 
 
 def test_ledger_rejects_fully_canonical_raw_sql_pass_without_external_authority() -> None:
@@ -1011,7 +1146,7 @@ def test_attempt_commit_replay_rejects_untrusted_pass_without_mutation(
 
     monkeypatch.delenv("RTB_PROFESSIONAL_EVIDENCE_KEY", raising=False)
     replay = ProfessionalAttemptRepository(conn, replay_authority)
-    with pytest.raises(ValueError, match="authority validation"):
+    with pytest.raises(ValueError, match="code=authority"):
         replay.commit(
             reserved.attempt_id,
             outcome_json='{"status":"completed"}',
@@ -1037,9 +1172,9 @@ def test_attempt_commit_rejects_noncanonical_reserved_identity_before_mutation()
     identity = _identity()
     conn.execute(
         "INSERT INTO professional_stage_attempts "
-        "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-        "VALUES (?,?,?,?,'DISPATCHED',?,?)",
-        ("f" * 64, 1, "optimization", 1, identity.canonical_json() + " ", "t1"),
+        "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,state,"
+        "identity_json,dispatched_at_utc) VALUES (?,?,?,?,?,?,'DISPATCHED',?,?)",
+        ("f" * 64, 1, "optimization", 1, 1, 1, identity.canonical_json() + " ", "t1"),
     )
     repo = ProfessionalAttemptRepository(conn)
     _claim(repo, "f" * 64, "1")

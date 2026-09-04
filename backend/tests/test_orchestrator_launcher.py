@@ -159,7 +159,8 @@ def _write_config_file(tmp_path: Path, **overrides: object) -> Path:
 
     data = copy.deepcopy(_VALID_CONFIG)
     data.update(overrides)
-    path = tmp_path / "config.json"
+    path = tmp_path / "config" / "pipeline.json"
+    path.parent.mkdir()
     path.write_text(json.dumps(data), encoding="utf-8")
     return path
 

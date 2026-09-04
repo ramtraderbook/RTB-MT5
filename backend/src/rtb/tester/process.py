@@ -201,6 +201,7 @@ from rtb.process_inventory import (
 from rtb.tester.errors import (
     ForeignTerminalRunningError,
     GuardRefusal,
+    OwnedJournalSealError,
     ProcessEnumerationError,
     ProcessExitCodeError,
     ProcessLaunchError,
@@ -274,6 +275,10 @@ OWN_TERMINAL_WAIT_BOUND_SECONDS: float = 30.0
 # bound is surfaced as a typed `ProcessEnumerationError`, never silently
 # swallowed into an empty (falsely "nothing running") result.
 PROCESS_ENUMERATION_TIMEOUT_SECONDS: float = 15.0
+
+# Bounds graceful WM_CLOSE and authenticated owned-process-tree cleanup.
+# This is separate from startup readiness and caller operation timeouts.
+OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS: float = 15.0
 
 # The professional evidence authority belongs only to the orchestrating
 # process. MT5 and MetaEditor need the rest of the inherited environment,
@@ -356,6 +361,9 @@ class OwnedProcessRunner:
         report_path: str | Path | None = None,
         launcher: object | None = None,
         journal_ready: Callable[[bytes], bool] | None = None,
+        journal_diagnostics: Callable[[bytes], tuple[str, ...]] | None = None,
+        journal_canary: Callable[[bytes], bool] | None = None,
+        startup_wait_seconds: float = 60.0,
         journal_wait_seconds: float = 5.0,
         journal_mode: str = "append",
         journal_reader: JournalAppendReader | None = None,
@@ -369,6 +377,9 @@ class OwnedProcessRunner:
         self.report_path = Path(report_path) if report_path is not None else None
         self.launcher = launcher or OwnedProcessLauncher()
         self.journal_ready = journal_ready
+        self.journal_diagnostics = journal_diagnostics
+        self.journal_canary = journal_canary
+        self.startup_wait_seconds = startup_wait_seconds
         self.journal_wait_seconds = journal_wait_seconds
         self.journal_reader = journal_reader
         if journal_mode not in {"append", "replace"}:
@@ -399,6 +410,23 @@ class OwnedProcessRunner:
         )
         try:
             owned.resume()
+            if self.journal_canary is not None:
+                if (
+                    not isinstance(self.startup_wait_seconds, (int, float))
+                    or not math.isfinite(self.startup_wait_seconds)
+                    or self.startup_wait_seconds <= 0
+                ):
+                    raise ProcessLaunchError("owned startup wait must be finite positive seconds")
+                deadline = time.monotonic() + self.startup_wait_seconds
+                while True:
+                    appended = self._journal_append(origin)
+                    if self.journal_canary(appended):
+                        break
+                    if time.monotonic() >= deadline:
+                        owned.request_termination()
+                        owned.communicate_tree(tree_timeout=timeout)
+                        raise OwnedJournalSealError("owned journal capability canary was absent")
+                    time.sleep(0.05)
             try:
                 exit_code, stdout, stderr = owned.communicate_tree(tree_timeout=timeout)
             except TimeoutError:
@@ -437,8 +465,8 @@ class OwnedProcessRunner:
                     if self.journal_ready(appended):
                         break
                     if time.monotonic() >= deadline:
-                        raise ProcessLaunchError(
-                            "owned journal did not expose required sealed evidence"
+                        raise OwnedJournalSealError(
+                            _journal_seal_timeout_message(appended, self.journal_diagnostics)
                         )
                     time.sleep(0.05)
             evidence = owned.seal_artifacts(
@@ -455,6 +483,12 @@ class OwnedProcessRunner:
             return ProcessResult(exit_code, stdout, stderr, False)
         finally:
             owned.close()
+
+    def _journal_append(self, origin: object) -> bytes:
+        if self.journal_reader is not None:
+            return self.journal_reader.read_bytes()
+        current = self.journal_path.read_bytes() if self.journal_path.exists() else b""
+        return current if self.journal_mode == "replace" else current[origin.journal_before_size :]
 
     def _report_path_from_command(self, command: Sequence[str]) -> Path:
         config_arg = next((value for value in command if value.startswith("/config:")), None)
@@ -474,6 +508,24 @@ class OwnedProcessRunner:
         if not report or Path(report).name != report:
             raise ValueError("owned tester config lacks a safe report name")
         return self.terminal_data_dir / f"{report}.htm"
+
+
+def _journal_seal_timeout_message(
+    appended: bytes, diagnostics: Callable[[bytes], tuple[str, ...]] | None,
+) -> str:
+    """Render only bounded reason tokens; journal content is never surfaced."""
+    reasons: tuple[str, ...] = ()
+    if diagnostics is not None:
+        try:
+            candidates = diagnostics(appended)
+        except Exception:
+            candidates = ()
+        reasons = tuple(
+            reason for reason in candidates[:16]
+            if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]{1,64}", reason)
+        )
+    suffix = "" if not reasons else "; " + ", ".join(f"reason={reason}" for reason in reasons)
+    return "owned journal did not expose required sealed evidence" + suffix
 
 
 class ProcessLister(Protocol):
@@ -1617,8 +1669,8 @@ def owned_terminal_process(
     approved: ApprovedTarget,
     *,
     process_lister: ProcessLister | None = None,
-    cleanup_timeout: float = 15.0,
-    readiness_timeout: float = 15.0,
+    cleanup_timeout: float = OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS,
+    readiness_timeout: float,
 ):
     """Run an approved terminal temporarily in one authenticated owned Job.
 
@@ -1799,12 +1851,24 @@ def require_owned_terminal_lease(
         poll()
         matches = tuple(item for item in inventory()
                         if same_executable(item.executable_path, executable))
-        valid = (len(matches) == 1 and authenticates_pid(matches[0].pid)
-                 and process_fingerprint(matches[0]) == process_fingerprint(leased))
+        if not matches:
+            check = "inventory_empty"
+        elif len(matches) != 1:
+            check = "inventory_ambiguous"
+        elif not authenticates_pid(matches[0].pid):
+            check = "job_authentication"
+        elif process_fingerprint(matches[0]) != process_fingerprint(leased):
+            check = "fingerprint_changed"
+        else:
+            return
     except Exception as error:
         raise ProcessLaunchError("owned terminal lease verification failed") from error
-    if not valid:
-        raise ProcessLaunchError("owned terminal lease lost authenticated identity")
+    # Preserve the failed predicate without exposing paths or command-line secrets.
+    raise ProcessLaunchError(
+        "owned terminal lease lost authenticated identity: "
+        f"check={check}; leased_pid={leased.pid}; matches={len(matches)}; "
+        f"observed_pids={','.join(str(item.pid) for item in matches[:8])}"
+    )
 
 
 def _read_owned_market_data(
@@ -1876,7 +1940,10 @@ def _read_owned_market_data(
             raise ProcessLaunchError("owned market-data ownership evidence is incomplete")
         cleanup_attempted = True
         _close_owned_terminal_session(
-            executable, root_pid=owned.metadata.pid, timeout=15.0, owned=owned
+            executable,
+            root_pid=owned.metadata.pid,
+            timeout=OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS,
+            owned=owned,
         )
         completed = True
         return evidence
@@ -1886,7 +1953,10 @@ def _read_owned_market_data(
         if not completed and not cleanup_attempted:
             try:
                 _close_owned_terminal_session(
-                    executable, root_pid=owned.metadata.pid, timeout=15.0, owned=owned
+                    executable,
+                    root_pid=owned.metadata.pid,
+                    timeout=OWNED_TERMINAL_CLEANUP_TIMEOUT_SECONDS,
+                    owned=owned,
                 )
             except Exception:
                 pass

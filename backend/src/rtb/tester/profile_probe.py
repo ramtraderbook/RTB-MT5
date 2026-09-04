@@ -4,7 +4,6 @@ import base64
 import hashlib
 import importlib
 import json
-import os
 import sqlite3
 import sys
 import threading
@@ -16,7 +15,12 @@ from decimal import Decimal, InvalidOperation
 
 from rtb.broker_clock import BrokerClock
 from rtb.owned_process import OwnedProcessLauncher
-from rtb.process_inventory import ProcessInfo, list_terminal_processes, same_executable
+from rtb.process_inventory import (
+    ProcessInfo,
+    list_terminal_processes,
+    process_fingerprint,
+    same_executable,
+)
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage.campaigns import CampaignExecutionProfileInput, ExecutionProfileRepository
 from rtb.storage.db import transaction
@@ -25,7 +29,6 @@ from rtb.tester.process import (
     _sanitized_child_environment,
     request_main_window_close,
     require_owned_terminal_lease,
-    require_owned_terminal_ready,
 )
 from rtb.tester.profile import TesterExecutionProfile
 from rtb.tester.provider_diagnostics import (
@@ -290,7 +293,11 @@ def capture_profile(
     try:
         production_observer = observer is None
         observe = observer or _observe_terminal
-        argv = (terminal.path, "/portable")
+        argv = (
+            (sys.executable, "-m", "rtb.tester.profile_probe", "--child", terminal.path,
+             str(declarations["symbol"]), str(declarations["base_symbol"]))
+            if production_observer else (terminal.path, "/portable")
+        )
         try:
             owned = launcher.start(
                 owner_name, argv, environment=_sanitized_child_environment()
@@ -318,28 +325,11 @@ def capture_profile(
             try:
                 leased: ProcessInfo | None = None
                 if production_observer:
-                    root_pid = owned.metadata.pid
                     if remaining <= 0:
                         raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
-                    try:
-                        leased = require_owned_terminal_ready(
-                            terminal.path,
-                            owned,
-                            timeout=min(10.0, remaining),
-                            inventory=inventory,
-                        )
-                    except ProcessLaunchError as error:
-                        raise CaptureBlocked(str(error)) from error
-                if production_observer:
-                    assert leased is not None
-                    observed = dict(_observe_terminal(
-                        terminal.path,
-                        str(declarations["symbol"]),
-                        str(declarations["base_symbol"]),
-                        after_initialize=lambda: require_owned_terminal_lease(
-                            terminal.path, leased, owned, inventory=inventory
-                        ),
-                    ))
+                    observed, leased = _read_profile_worker(
+                        conn, operation_id, deadline_text, terminal.path, owned, inventory,
+                    )
                 else:
                     observed = dict(observe(
                         terminal.path,
@@ -375,13 +365,12 @@ def capture_profile(
                         else:
                             stable_empty_since = None
                             for process in running:
-                                if process.pid != leased.pid and process.parent_pid not in {
-                                    root_pid,
-                                    os.getpid(),
-                                }:
+                                if (
+                                    process_fingerprint(process) != process_fingerprint(leased)
+                                    or not owned.authenticates_pid(process.pid)
+                                ):
                                     raise CaptureBlocked(
-                                        "profile terminal replacement is outside the owned lease "
-                                        f"(pid={process.pid}, parent={process.parent_pid})"
+                                        "profile terminal replacement is outside the owned lease"
                                     )
                                 if process.pid not in requested_close:
                                     close_main_window(process.pid)
@@ -540,12 +529,69 @@ def _observe_terminal(
         }
     finally:
         mt5.shutdown()
-def _child(path: str, symbol: str, base_symbol: str) -> int:
+def _read_profile_worker(conn, operation_id, deadline_text, path, owned, inventory):
+    """Accept only child observations bound to this exact Job's terminal identity."""
+    deadline = datetime.fromisoformat(deadline_text.replace("Z", "+00:00"))
+    while datetime.now(UTC) < deadline:
+        owned.poll_tree()
+        output = owned.stdout_snapshot()
+        if "\n" in output:
+            break
+        time.sleep(0.01)
+    else:
+        raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
     try:
-        payload = _observe_terminal(path, symbol, base_symbol)
-    except CaptureBlocked:
+        payload = json.loads(output)
+        if isinstance(payload, dict) and set(payload) == {"error"}:
+            raise CaptureBlocked(
+                "owned profile worker failed: "
+                + _sanitized_provider_text(payload["error"], limit=240)
+            )
+        if (
+            not isinstance(payload, dict)
+            or set(payload) != {"observed", "terminal_pid", "terminal_fingerprint"}
+            or not isinstance(payload["observed"], dict)
+            or type(payload["terminal_pid"]) is not int
+        ):
+            raise ValueError("profile worker envelope")
+        matches = tuple(item for item in inventory() if same_executable(item.executable_path, path))
+        if (len(matches) != 1 or matches[0].pid != payload["terminal_pid"]
+                or process_fingerprint(matches[0]) != payload["terminal_fingerprint"]):
+            raise CaptureBlocked("owned profile worker terminal identity differs")
+        leased = matches[0]
+        require_owned_terminal_lease(path, leased, owned, inventory=inventory)
+    except (TypeError, ValueError) as error:
+        raise CaptureBlocked("owned profile worker output is malformed") from error
+    except ProcessLaunchError as error:
+        raise CaptureBlocked(str(error)) from error
+    return payload["observed"], leased
+
+
+def _child(path: str, symbol: str, base_symbol: str) -> int:
+    # initialize may spawn a terminal: the calling Python worker is Job-owned
+    # before it runs, so that terminal inherits containment before any observation.
+    leased: ProcessInfo | None = None
+
+    def verify_identity() -> None:
+        nonlocal leased
+        matches = tuple(item for item in list_terminal_processes()
+                        if same_executable(item.executable_path, path))
+        if len(matches) != 1 or not matches[0].started_at_utc:
+            raise CaptureBlocked("profile worker requires one observable terminal identity")
+        if leased is not None and process_fingerprint(matches[0]) != process_fingerprint(leased):
+            raise CaptureBlocked("profile worker terminal identity changed")
+        leased = matches[0]
+
+    try:
+        observed = _observe_terminal(path, symbol, base_symbol, after_initialize=verify_identity)
+        verify_identity()
+        assert leased is not None
+        payload = {"observed": observed, "terminal_pid": leased.pid,
+                   "terminal_fingerprint": process_fingerprint(leased)}
+    except Exception as error:
+        print(json.dumps({"error": _sanitized_provider_text(error, limit=240)}), flush=True)
         return 2
-    print(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+    print(json.dumps(payload, sort_keys=True, separators=(",", ":")), flush=True)
     return 0
 def copy_ticks_range_readonly(symbol, start, end, flags):
     """Read ticks through the reviewed, non-trading MetaTrader5 boundary."""

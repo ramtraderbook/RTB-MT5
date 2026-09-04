@@ -4343,6 +4343,22 @@ OR (OLD.state='DISPATCHED' AND NEW.state='COMMITTED' AND OLD.attempt_id=NEW.atte
 ) BEGIN SELECT RAISE(ABORT,'professional attempt transition is write-once'); END;
 """
 
+_MIGRATION_062_PROFESSIONAL_RETRY_LINEAGE = """
+DROP TRIGGER professional_stage_attempts_commit_once;
+DROP TRIGGER professional_stage_attempts_no_reinsert;
+ALTER TABLE professional_stage_attempts ADD COLUMN shortlist_position INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE professional_stage_attempts ADD COLUMN retry_ordinal INTEGER NOT NULL DEFAULT 0;
+UPDATE professional_stage_attempts SET shortlist_position=ordinal, retry_ordinal=1;
+CREATE UNIQUE INDEX professional_stage_attempts_revalidation_retry ON professional_stage_attempts(candidate_id,stage,shortlist_position,retry_ordinal) WHERE stage='winner-revalidation';
+CREATE TRIGGER professional_stage_attempts_require_retry_lineage BEFORE INSERT ON professional_stage_attempts WHEN NEW.shortlist_position IS NULL OR NEW.shortlist_position<=0 OR NEW.retry_ordinal IS NULL OR NEW.retry_ordinal<=0 BEGIN SELECT RAISE(ABORT,'professional attempt retry lineage must be positive'); END;
+CREATE TRIGGER professional_stage_attempts_no_reinsert BEFORE INSERT ON professional_stage_attempts WHEN EXISTS(SELECT 1 FROM professional_stage_attempts WHERE attempt_id=NEW.attempt_id OR (candidate_id=NEW.candidate_id AND stage=NEW.stage AND ordinal=NEW.ordinal) OR (NEW.stage='winner-revalidation' AND candidate_id=NEW.candidate_id AND stage=NEW.stage AND shortlist_position=NEW.shortlist_position AND retry_ordinal=NEW.retry_ordinal) OR receipt_sha256=NEW.receipt_sha256 OR execution_claim_token=NEW.execution_claim_token OR (NEW.rowid>0 AND rowid=NEW.rowid)) BEGIN SELECT RAISE(ABORT,'professional attempt identity is write-once'); END;
+CREATE TRIGGER professional_stage_attempts_commit_once BEFORE UPDATE ON professional_stage_attempts WHEN NOT (
+(OLD.state='DISPATCHED' AND NEW.state='DISPATCHED' AND OLD.attempt_id=NEW.attempt_id AND OLD.candidate_id=NEW.candidate_id AND OLD.stage=NEW.stage AND OLD.ordinal=NEW.ordinal AND OLD.shortlist_position=NEW.shortlist_position AND OLD.retry_ordinal=NEW.retry_ordinal AND OLD.identity_json=NEW.identity_json AND OLD.dispatched_at_utc=NEW.dispatched_at_utc AND OLD.outcome_json IS NULL AND NEW.outcome_json IS NULL AND OLD.receipt_json IS NULL AND NEW.receipt_json IS NULL AND OLD.receipt_sha256 IS NULL AND NEW.receipt_sha256 IS NULL AND OLD.verdict IS NULL AND NEW.verdict IS NULL AND OLD.committed_at_utc IS NULL AND NEW.committed_at_utc IS NULL AND OLD.execution_claim_token IS NULL AND NEW.execution_claim_token IS NOT NULL AND length(NEW.execution_claim_token)=64 AND NEW.execution_claim_token NOT GLOB '*[^0-9a-f]*' AND OLD.execution_claimed_at_utc IS NULL AND NEW.execution_claimed_at_utc IS NOT NULL)
+OR (OLD.state='DISPATCHED' AND NEW.state='DISPATCHED' AND OLD.attempt_id=NEW.attempt_id AND OLD.candidate_id=NEW.candidate_id AND OLD.stage=NEW.stage AND OLD.ordinal=NEW.ordinal AND OLD.shortlist_position=NEW.shortlist_position AND OLD.retry_ordinal=NEW.retry_ordinal AND OLD.identity_json=NEW.identity_json AND OLD.dispatched_at_utc=NEW.dispatched_at_utc AND OLD.outcome_json IS NULL AND NEW.outcome_json IS NULL AND OLD.receipt_json IS NULL AND NEW.receipt_json IS NULL AND OLD.receipt_sha256 IS NULL AND NEW.receipt_sha256 IS NULL AND OLD.verdict IS NULL AND NEW.verdict IS NULL AND OLD.committed_at_utc IS NULL AND NEW.committed_at_utc IS NULL AND OLD.execution_claim_token IS NOT NULL AND NEW.execution_claim_token IS NULL AND OLD.execution_claimed_at_utc IS NOT NULL AND NEW.execution_claimed_at_utc IS NULL AND EXISTS(SELECT 1 FROM professional_claim_releases r WHERE r.attempt_id=OLD.attempt_id AND r.claim_token=OLD.execution_claim_token))
+OR (OLD.state='DISPATCHED' AND NEW.state='COMMITTED' AND OLD.attempt_id=NEW.attempt_id AND OLD.candidate_id=NEW.candidate_id AND OLD.stage=NEW.stage AND OLD.ordinal=NEW.ordinal AND OLD.shortlist_position=NEW.shortlist_position AND OLD.retry_ordinal=NEW.retry_ordinal AND OLD.identity_json=NEW.identity_json AND OLD.dispatched_at_utc=NEW.dispatched_at_utc AND OLD.execution_claim_token IS NOT NULL AND NEW.execution_claim_token=OLD.execution_claim_token AND OLD.execution_claimed_at_utc IS NOT NULL AND NEW.execution_claimed_at_utc=OLD.execution_claimed_at_utc AND NEW.outcome_json IS NOT NULL AND NEW.verdict IS NOT NULL AND NEW.committed_at_utc IS NOT NULL AND (NEW.verdict!='PASS' OR (NEW.receipt_json IS NOT NULL AND NEW.receipt_sha256 IS NOT NULL)))
+) BEGIN SELECT RAISE(ABORT,'professional attempt transition is write-once'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4405,6 +4421,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (59, _MIGRATION_059_DIVERGENCE_DECISIONS),
     (60, _MIGRATION_060_SCREENING_CHECKPOINT),
         (61, _MIGRATION_061_PROFESSIONAL_CLAIM_RELEASE),
+        (62, _MIGRATION_062_PROFESSIONAL_RETRY_LINEAGE),
 )
 
 

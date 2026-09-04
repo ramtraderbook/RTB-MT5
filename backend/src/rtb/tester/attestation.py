@@ -13,15 +13,21 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.tester.journal import JournalAppendReader
 
+if TYPE_CHECKING:
+    from rtb.tester.receipt import EffectiveRunInputs
+
+
 _HEADER = b"RTBTICK\0" + struct.pack(">I", 2)
 _DOMAIN = "rtb.tester.attestation"
 _PREFIX = "RTB_ATTEST|"
+_DIAG_PREFIX = "RTB_ATTEST_DIAG|"
+_MQL_JOURNAL_PRINT_BUDGET = 4000
 _SEGMENT_PREFIX = "RTB_TICK_SEGMENT|"
 _SEGMENT_FRAME_SCHEMA = "rtb.tick-segment-frame/v2"
 _ATTESTATION_SCHEMA_VERSION = 2
@@ -60,7 +66,7 @@ _CAUSAL_FIXED_SECONDS = {
     "PERIOD_D1": 86400,
 }
 
-_MQL_SOURCE = r"""#define RTB_ALLOWED_TICK_FLAG_MASK /*RTB_ALLOWED_TICK_FLAG_MASK*/
+_MQL_SOURCE_TEMPLATE = r"""#define RTB_ALLOWED_TICK_FLAG_MASK /*RTB_ALLOWED_TICK_FLAG_MASK*/
 input string InpAttestationAttemptId = "";
 input string InpAttestationReservationSha256 = "";
 input long InpAttestationWindowStartMsc = 0;
@@ -75,6 +81,9 @@ int g_rtb_daily_count=0; string g_rtb_daily_day[2048];
 double g_rtb_daily_bid_min[2048],g_rtb_daily_bid_max[2048];
 double g_rtb_daily_ask_min[2048],g_rtb_daily_ask_max[2048];
 bool g_rtb_invalid=false;
+bool g_rtb_end_attempted=false;
+int g_rtb_sha_final_failure=0;
+const int RTB_JOURNAL_PRINT_BUDGET=4000;
 
 uint RTBRotateRight(const uint value,const int bits)
   { return (value>>bits)|(value<<(32-bits)); }
@@ -131,14 +140,18 @@ void RTBSHA256Init()
   }
 bool RTBSHA256Final(string &hex)
   {
-   if(g_rtb_invalid || g_rtb_sha_total>ULONG_MAX/8) return false;
+   g_rtb_sha_final_failure=0;
+   if(g_rtb_invalid || g_rtb_sha_total>ULONG_MAX/8)
+     { g_rtb_sha_final_failure=1; return false; }
    const ulong bit_length=g_rtb_sha_total*8;
    RTBPushByte(0x80);
    while(g_rtb_sha_size!=56) RTBPushByte(0);
    for(int shift=56;shift>=0;shift-=8) RTBPushByte((uchar)(bit_length>>shift));
-   if(g_rtb_invalid || g_rtb_sha_size!=0) return false;
+   if(g_rtb_invalid || g_rtb_sha_size!=0)
+     { g_rtb_sha_final_failure=2; return false; }
    hex=""; for(int i=0;i<8;i++) hex+=StringFormat("%08x",g_rtb_sha[i]);
-   return StringLen(hex)==64;
+   if(StringLen(hex)!=64) { g_rtb_sha_final_failure=3; return false; }
+   return true;
   }
 
 struct RTBState {uint h[8];uchar block[64];int size;ulong total;bool invalid;} ;RTBState g_ssha;
@@ -223,11 +236,32 @@ string RTBSessionJson()
   }
 /*RTB_INPUT_SERIALIZER*/
 /*RTB_OBSERVATION_SERIALIZER*/
+bool RTBSHA256SelfTest(){RTBState saved;RTBSave(saved);string hex="";bool ok=true;
+ string vectors[5]={/*RTB_SHA256_SELF_TEST_VECTORS*/};
+ string expected[5]={"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+ "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
+ "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
+ "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34",
+ "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb"};
+ for(int i=0;i<5;i++){RTBSHA256Init();RTBText(vectors[i]);
+  if(!RTBSHA256Final(hex)||hex!=expected[i])ok=false;}
+ if(StringFormat("%08x",(uint)0x80000000)!="80000000"||StringFormat("%08x",(uint)0xffffffff)!="ffffffff")ok=false;
+ RTBRestore(saved);return ok;}
+void RTBCapabilityCanary(){string frame=StringFormat(
+ "RTB_ATTEST_DIAG|{\"schema\":\"rtb.attest-diag/v1\",\"event\":\"CAPABILITY\","
+ "\"attempt_id\":\"%s\",\"reservation_sha256\":\"%s\"}",
+ RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256);
+ while(StringLen(frame)<RTB_JOURNAL_PRINT_BUDGET)frame+=" ";
+ if(StringLen(frame)==RTB_JOURNAL_PRINT_BUDGET)Print(frame);}
 bool RTBAttestationInit()
   {
-   if(StringLen(InpAttestationAttemptId)==0 ||
+   if(StringLen(InpAttestationAttemptId)==0 || StringLen(InpAttestationAttemptId)>128 ||
       StringLen(InpAttestationReservationSha256)!=64) return false;
-   g_rtb_count=0; g_rtb_daily_count=0; g_rtb_invalid=false; RTBSHA256Init();
+   g_rtb_count=0; g_rtb_daily_count=0; g_rtb_invalid=false;
+   g_rtb_end_attempted=false; RTBSHA256Init();
+   if(!RTBSHA256SelfTest()){RTBSelfTestFailedDiagnostic();return false;}
+   RTBSHA256Init(); g_rtb_invalid=false;
+   RTBCapabilityCanary();
    const uchar header[12]={0x52,0x54,0x42,0x54,0x49,0x43,0x4b,0,0,0,0,2};
    for(int i=0;i<12;i++) RTBPushByte(header[i]);
    if(!RTBSegmentInit()) return false;
@@ -255,12 +289,17 @@ bool RTBDailyExtrema(const MqlTick &tick){MqlDateTime p;
  g_rtb_daily_bid_max[index]=MathMax(g_rtb_daily_bid_max[index],tick.bid);
  g_rtb_daily_ask_min[index]=MathMin(g_rtb_daily_ask_min[index],tick.ask);
  g_rtb_daily_ask_max[index]=MathMax(g_rtb_daily_ask_max[index],tick.ask);return true;}
-string RTBDailyExtremaJson(){string value="[";
- for(int i=0;i<g_rtb_daily_count;i++){if(i>0)value+=",";
-  value+=StringFormat("{\"day\":\"%s\",\"bid_min\":%.17g,\"bid_max\":%.17g,"
-  "\"ask_min\":%.17g,\"ask_max\":%.17g}",g_rtb_daily_day[i],
-  g_rtb_daily_bid_min[i],g_rtb_daily_bid_max[i],g_rtb_daily_ask_min[i],g_rtb_daily_ask_max[i]);}
- return value+"]";}
+string RTBHexU64(const ulong value){string out="";string hex="0123456789abcdef";
+ for(int shift=60;shift>=0;shift-=4)out+=StringSubstr(hex,(int)((value>>shift)&15),1);return out;}
+string RTBHexDouble(const double value){RTBDoubleBits bits;bits.value=value;
+ return RTBHexU64(bits.bits);}
+bool RTBDailyExtremaFrames(){for(int i=0;i<g_rtb_daily_count;i++){string frame=StringFormat(
+ "RTB_ATTEST|{\"attempt_id\":\"%s\",\"reservation_sha256\":\"%s\",\"event\":\"DAILY_EXTREMA\","
+ "\"schema_version\":3,\"index\":%d,\"day\":\"%s\",\"bid_min\":\"%s\",\"bid_max\":\"%s\","
+ "\"ask_min\":\"%s\",\"ask_max\":\"%s\"}",RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256,
+ i,g_rtb_daily_day[i],RTBHexDouble(g_rtb_daily_bid_min[i]),RTBHexDouble(g_rtb_daily_bid_max[i]),
+ RTBHexDouble(g_rtb_daily_ask_min[i]),RTBHexDouble(g_rtb_daily_ask_max[i]));
+ if(StringLen(frame)>RTB_JOURNAL_PRINT_BUDGET)return false;Print(frame);}return true;}
 bool RTBAttestationTick(const MqlTick &tick)
   {
    if(g_rtb_invalid || (tick.flags&~RTB_ALLOWED_TICK_FLAG_MASK)!=0 ||
@@ -274,20 +313,63 @@ bool RTBAttestationTick(const MqlTick &tick)
    if(g_rtb_count==ULONG_MAX) { g_rtb_invalid=true; return false; }
    g_rtb_count++; return true;
   }
+int RTBEstimateV2EndChars()
+  { return 1100+g_rtb_daily_count*160; }
+void RTBSelfTestFailedDiagnostic()
+  {
+   PrintFormat("RTB_ATTEST_DIAG|{\"schema\":\"rtb.attest-diag/v1\",\"event\":\"SELFTEST_FAILED\","
+               "\"reason\":\"selftest_failed\",\"attempt_id\":\"%s\",\"reservation_sha256\":\"%s\"}",
+               RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256);
+  }
+void RTBAttestationDiagnostic(string reason,string hex)
+  {
+   PrintFormat("RTB_ATTEST_DIAG|{\"schema\":\"rtb.attest-diag/v1\",\"event\":\"END_FAILED\","
+               "\"reason\":\"%s\",\"attempt_id\":\"%s\",\"reservation_sha256\":\"%s\","
+               "\"g_rtb_invalid\":%s,\"g_rtb_sha_size\":%d,\"g_rtb_sha_total\":%I64u,"
+               "\"g_rtb_count\":%I64u,\"hex_len\":%d,\"daily_count\":%d,\"print_limit\":%d}",
+               reason,RTBJson(InpAttestationAttemptId),InpAttestationReservationSha256,
+               (g_rtb_invalid?"true":"false"),g_rtb_sha_size,g_rtb_sha_total,g_rtb_count,
+               StringLen(hex),g_rtb_daily_count,RTB_JOURNAL_PRINT_BUDGET);
+  }
 bool RTBAttestationEnd()
   {
    string hex="";
-   if(g_rtb_invalid || !RTBObservationsReady() || !RTBSegmentFinish() ||
-      !RTBSHA256Final(hex)) return false;
-   PrintFormat("RTB_ATTEST|{\"attempt_id\":\"%s\",\"count\":%I64u,"
-               "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\","
-               "\"event\":\"END\",\"daily_bid_extrema\":%s,\"observations\":%s,"
-               "\"reservation_sha256\":\"%s\","
-               "\"schema_version\":2}",RTBJson(InpAttestationAttemptId),
-               g_rtb_count,hex,RTBDailyExtremaJson(),RTBObservationJson(),InpAttestationReservationSha256);
-   return true;
+   if(g_rtb_end_attempted) { RTBAttestationDiagnostic("already_ended",hex); return false; }
+   g_rtb_end_attempted=true;
+   if(g_rtb_invalid) { RTBAttestationDiagnostic("invalid",hex); return false; }
+   if(!RTBObservationsReady())
+     { RTBAttestationDiagnostic("observations_not_ready",hex); return false; }
+   if(!RTBSegmentFinish()) { RTBAttestationDiagnostic("segment_finish",hex); return false; }
+   if(!RTBSHA256Final(hex))
+     {
+      if(g_rtb_sha_final_failure==1)
+        RTBAttestationDiagnostic("sha256_final_invalid_or_bitlength",hex);
+      else if(g_rtb_sha_final_failure==2) RTBAttestationDiagnostic("sha256_final_size",hex);
+      else RTBAttestationDiagnostic("sha256_final_hex_len",hex);
+      return false;
+     }
+   if(!RTBDailyExtremaFrames())
+     { RTBAttestationDiagnostic("end_print_failed",hex); return false; }
+   string frame=StringFormat("RTB_ATTEST|{\"attempt_id\":\"%s\",\"count\":%I64u,"
+               "\"digest\":\"%s\",\"domain\":\"rtb.tester.attestation\",\"event\":\"END\","
+               "\"observations\":%s,\"reservation_sha256\":\"%s\",\"schema_version\":3,"
+               "\"daily_extrema_count\":%d}",RTBJson(InpAttestationAttemptId),g_rtb_count,hex,
+               RTBObservationJson(),InpAttestationReservationSha256,g_rtb_daily_count);
+   if(StringLen(frame)>RTB_JOURNAL_PRINT_BUDGET)
+     { RTBAttestationDiagnostic("end_print_failed",hex); return false; }
+   Print(frame); return true;
   }
 """
+
+# Each source vector is rendered as one complete MQL literal. Keeping the
+# delimiters with their content prevents Python source-line wrapping from
+# leaving a dangling MQL quote in the generated initializer.
+_MQL_SHA256_SELF_TEST_VECTORS = ",".join(
+    f'"{value}"' for value in ("abc", "a" * 55, "a" * 56, "a" * 63, "a" * 64)
+)
+_MQL_SOURCE = _MQL_SOURCE_TEMPLATE.replace(
+    "/*RTB_SHA256_SELF_TEST_VECTORS*/", _MQL_SHA256_SELF_TEST_VECTORS
+)
 
 
 class TickAttestationError(ValueError):
@@ -323,6 +405,72 @@ def extract_attestation_frames(lines: Iterable[str]) -> tuple[str, ...]:
             raise TickAttestationError("journal line contains multiple attestation frames")
         frames.append(frame)
     return tuple(frames)
+
+
+def attestation_capability_ready(
+    appended: bytes, *, attempt_id: str, reservation_sha256: str,
+) -> bool:
+    """Accept only the exact 4000-character owned startup capability canary."""
+    try:
+        lines = decode_owned_journal(appended).splitlines()
+    except TickAttestationError:
+        return False
+    found = 0
+    for line in lines:
+        offset = line.find(_DIAG_PREFIX)
+        if offset < 0 or line.find(_DIAG_PREFIX, offset + len(_DIAG_PREFIX)) >= 0:
+            continue
+        frame = line[offset:]
+        if len(frame) != _MQL_JOURNAL_PRINT_BUDGET:
+            continue
+        try:
+            payload = json.loads(frame[len(_DIAG_PREFIX) :], object_pairs_hook=_unique_object)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if payload == {
+            "schema": "rtb.attest-diag/v1", "event": "CAPABILITY",
+            "attempt_id": attempt_id, "reservation_sha256": reservation_sha256,
+        }:
+            found += 1
+    return found == 1
+
+
+def extract_attestation_diagnostics(
+    lines: bytes | Iterable[str], *, attempt_id: str, reservation_sha256: str,
+) -> tuple[str, ...]:
+    """Return bounded END failure reasons from exact owned diagnostic frames only."""
+    if isinstance(lines, bytes):
+        try:
+            lines = decode_owned_journal(lines).splitlines()
+        except TickAttestationError:
+            return ()
+    reasons: list[str] = []
+    for line in lines:
+        offset = line.find(_DIAG_PREFIX)
+        if offset < 0 or line.find(_DIAG_PREFIX, offset + len(_DIAG_PREFIX)) >= 0:
+            continue
+        try:
+            payload = json.loads(
+                line[offset + len(_DIAG_PREFIX) :],
+                object_pairs_hook=_unique_object,
+                parse_constant=_reject_nonfinite,
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            continue
+        if (
+            not isinstance(payload, dict)
+            or (payload.get("attempt_id"), payload.get("reservation_sha256"))
+            != (attempt_id, reservation_sha256)
+            or payload.get("event") != "END_FAILED"
+            or payload.get("schema") != "rtb.attest-diag/v1"
+        ):
+            continue
+        reason = payload.get("reason")
+        if isinstance(reason, str) and re.fullmatch(r"[a-z0-9_]+", reason):
+            reasons.append(reason[:64])
+            if len(reasons) == 16:
+                break
+    return tuple(reasons)
 
 
 def decode_owned_journal(raw: bytes) -> str:
@@ -438,7 +586,9 @@ void OnTick(){
   if(!SymbolInfoTick(_Symbol,tick)||!RTBAttestationTick(tick)) return;}
  RTBUserOnTick();}
 void OnDeinit(const int reason){
- if(g_rtb_attestation_enabled) RTBAttestationEnd();
+ if(g_rtb_attestation_enabled){
+  bool ok=RTBAttestationEnd();
+ }
  RTBUserOnDeinit(reason);}
 """
     return (
@@ -631,24 +781,16 @@ class IndependentRunObserver:
     def observed_payloads(self) -> tuple[Mapping[str, object], Mapping[str, object]]:
         deadline = time.monotonic() + 5.0
         while True:
-            frames = self.frames()
-            if len(frames) == 2 or len(frames) > 2 or time.monotonic() >= deadline:
-                break
-            time.sleep(0.05)
-        if len(frames) != 2:
-            raise TickAttestationError(
-                f"same-spawn journal requires one START and END (observed {len(frames)} frame(s))"
-            )
-        start, end = map(_canonical_payload, frames)
-        common = (self.attempt_id, self.reservation_sha256)
-        if (
-            (start.get("attempt_id"), start.get("reservation_sha256")) != common
-            or (end.get("attempt_id"), end.get("reservation_sha256")) != common
-            or start.get("event") != "START"
-            or end.get("event") != "END"
-        ):
-            raise TickAttestationError("same-spawn frame identity differs")
-        return start, end
+            try:
+                logical = reconstruct_owned_attestation(
+                    self.append_bytes(), attempt_id=self.attempt_id,
+                    reservation_sha256=self.reservation_sha256,
+                )
+                return tuple(map(_canonical_payload, logical))  # type: ignore[return-value]
+            except TickAttestationError as exc:
+                if time.monotonic() >= deadline:
+                    raise exc
+                time.sleep(0.05)
 
     def effective_configuration(self) -> object:
         from rtb.tester.receipt import EffectiveTesterConfiguration
@@ -1484,22 +1626,131 @@ def _canonical_payload(line: str) -> Mapping[str, object]:
     return canonical_attestation_frame(line).payload
 
 
-def journal_attestation_ready(appended: bytes, *, attempt_id: str, reservation_sha256: str) -> bool:
-    """Admit only the exact canonical START/END pair from an owned journal."""
+def _require_logical_v2_structure(
+    start: CanonicalAttestationFrame, end: CanonicalAttestationFrame,
+    *, attempt_id: str, reservation_sha256: str,
+) -> None:
+    """Reject END-shaped stumps before they can satisfy readiness."""
+    common = {
+        "attempt_id": attempt_id,
+        "domain": _DOMAIN,
+        "reservation_sha256": reservation_sha256,
+        "schema_version": _ATTESTATION_SCHEMA_VERSION,
+    }
+    if (
+        any(start.payload.get(key) != value for key, value in common.items())
+        or start.payload.get("event") != "START"
+    ):
+        raise TickAttestationError("owned START structural schema differs")
+    if (
+        any(end.payload.get(key) != value for key, value in common.items())
+        or end.payload.get("event") != "END"
+    ):
+        raise TickAttestationError("owned END structural schema differs")
+
+
+def reconstruct_owned_attestation(
+    appended: bytes, *, attempt_id: str, reservation_sha256: str,
+) -> tuple[str, str]:
+    """Rebuild the one admissible logical-v2 START/END pair from owned journal bytes."""
     try:
         frames = tuple(
             canonical_attestation_frame(frame)
             for frame in extract_attestation_frames(decode_owned_journal(appended).splitlines())
         )
     except TickAttestationError:
-        return False
+        raise
+    except ValueError as exc:
+        raise TickAttestationError("owned attestation frames are malformed") from exc
     matching = tuple(
-        frame.payload
-        for frame in frames
+        frame for frame in frames
         if (frame.payload.get("attempt_id"), frame.payload.get("reservation_sha256"))
         == (attempt_id, reservation_sha256)
     )
-    return len(matching) == 2 and tuple(item.get("event") for item in matching) == ("START", "END")
+    starts = tuple(frame for frame in matching if frame.payload.get("event") == "START")
+    ends = tuple(frame for frame in matching if frame.payload.get("event") == "END")
+    chunks = tuple(frame for frame in matching if frame.payload.get("event") == "DAILY_EXTREMA")
+    if len(starts) != 1 or len(ends) != 1 or len(matching) != 2 + len(chunks):
+        raise TickAttestationError("owned attestation requires exactly one START and END")
+    start, end = starts[0], ends[0]
+    if start.payload.get("schema_version") != _ATTESTATION_SCHEMA_VERSION:
+        raise TickAttestationError("owned START schema differs")
+    if not chunks:
+        if end.payload.get("schema_version") != _ATTESTATION_SCHEMA_VERSION:
+            raise TickAttestationError("owned END schema differs")
+        _require_logical_v2_structure(
+            start, end, attempt_id=attempt_id, reservation_sha256=reservation_sha256,
+        )
+        return start.line, end.line
+    transport_end_keys = {
+        "attempt_id", "count", "digest", "domain", "event", "observations",
+        "reservation_sha256", "schema_version", "daily_extrema_count",
+    }
+    if (
+        set(end.payload) != transport_end_keys
+        or end.payload.get("schema_version") != 3
+        or type(end.payload.get("daily_extrema_count")) is not int
+        or end.payload["daily_extrema_count"] != len(chunks)
+    ):
+        raise TickAttestationError("transport END differs")
+    extrema: list[dict[str, object]] = []
+    prior_day = ""
+    for index, chunk in enumerate(chunks):
+        value = chunk.payload
+        if (
+            set(value) != {
+                "attempt_id", "reservation_sha256", "event", "schema_version", "index", "day",
+                "bid_min", "bid_max", "ask_min", "ask_max",
+            }
+            or value.get("schema_version") != 3
+            or type(value.get("index")) is not int
+            or value["index"] != index
+        ):
+            raise TickAttestationError("transport extrema indices differ")
+        day = value.get("day")
+        try:
+            valid_day = isinstance(day, str) and datetime.strptime(
+                day, "%Y-%m-%d"
+            ).strftime("%Y-%m-%d") == day
+        except ValueError:
+            valid_day = False
+        if not valid_day or day <= prior_day:
+            raise TickAttestationError("transport extrema days differ")
+        prior_day = day
+        item: dict[str, object] = {"day": day}
+        for name in ("bid_min", "bid_max", "ask_min", "ask_max"):
+            bits = value.get(name)
+            if not isinstance(bits, str) or not re.fullmatch(r"[0-9a-f]{16}", bits):
+                raise TickAttestationError("transport extrema bits differ")
+            number = struct.unpack(">d", bytes.fromhex(bits))[0]
+            if not math.isfinite(number):
+                raise TickAttestationError("transport extrema is non-finite")
+            item[name] = number
+        if item["bid_min"] > item["bid_max"] or item["ask_min"] > item["ask_max"]:
+            raise TickAttestationError("transport extrema bounds differ")
+        extrema.append(item)
+    logical = dict(end.payload)
+    logical.pop("daily_extrema_count")
+    logical["schema_version"] = _ATTESTATION_SCHEMA_VERSION
+    logical["daily_bid_extrema"] = extrema
+    logical_frame = canonical_attestation_frame(
+        _PREFIX + json.dumps(logical, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    )
+    _require_logical_v2_structure(
+        start, logical_frame, attempt_id=attempt_id, reservation_sha256=reservation_sha256,
+    )
+    return start.line, logical_frame.line
+
+
+def journal_attestation_ready(appended: bytes, *, attempt_id: str, reservation_sha256: str) -> bool:
+    """Fail closed unless the owned bytes reconstruct to one logical-v2 pair."""
+    try:
+        reconstruct_owned_attestation(
+            appended, attempt_id=attempt_id, reservation_sha256=reservation_sha256,
+        )
+    except TickAttestationError:
+        return False
+    return True
 
 
 def verify_attestation_frames(
@@ -1507,7 +1758,9 @@ def verify_attestation_frames(
     *,
     attempt_id: str,
     reservation_sha256: str,
-    expected_ticks: Iterable[TickRecord],
+    expected_ticks: Iterable[TickRecord] | None = None,
+    expected_stream: IndependentTickEvidenceReader | None = None,
+    expected_inputs: EffectiveRunInputs | None = None,
     expected_actual: Mapping[str, object],
     requested_model: int,
     expected_observations: Iterable[DependencyObservation],
@@ -1544,7 +1797,38 @@ def verify_attestation_frames(
     digest = end["digest"]
     if not isinstance(digest, str) or len(digest) != 64 or set(digest) - _DIGEST:
         raise TickAttestationError("END digest is malformed")
-    expected = canonical_tick_stream(expected_ticks)
+    if (expected_ticks is None) == (expected_stream is None):
+        raise TickAttestationError("exactly one raw tick source or independent reader is required")
+    if expected_stream is not None:
+        from rtb.tester.receipt import EffectiveRunInputs
+
+        if (not isinstance(expected_stream, IndependentTickEvidenceReader)
+                or not isinstance(expected_inputs, EffectiveRunInputs)):
+            raise TickAttestationError("independent reader requires typed scoped run inputs")
+        expected_inputs.require_canonical()
+        actual = start["actual"]
+        assert isinstance(actual, dict)
+        if actual.get("period") != _MT5_PERIOD_CODES.get(expected_inputs.period):
+            raise TickAttestationError("START period differs from independent stream scope")
+        symbol = actual.get("symbol")
+        if not isinstance(symbol, str) or not symbol:
+            raise TickAttestationError("START symbol is missing")
+        expected = copy_ticks_range_evidence(
+            expected_stream, symbol=symbol,
+            start_utc=datetime.fromisoformat(
+                expected_inputs.window_from_utc.replace("Z", "+00:00")),
+            end_utc=datetime.fromisoformat(expected_inputs.window_to_utc.replace("Z", "+00:00")),
+            selection_flags=-1, timeframe=expected_inputs.period,
+        )
+        if end["daily_bid_extrema"] != [
+            {"day": item.day, "bid_min": item.bid_min, "bid_max": item.bid_max,
+             "ask_min": item.ask_min, "ask_max": item.ask_max}
+            for item in expected.daily_bid_extrema
+        ]:
+            raise TickAttestationError("delivered daily tick extrema differ")
+    else:
+        assert expected_ticks is not None
+        expected = canonical_tick_stream(expected_ticks)
     if (count, digest) != (expected.count, expected.digest):
         raise TickAttestationError("delivered tick count or digest differs")
     return expected

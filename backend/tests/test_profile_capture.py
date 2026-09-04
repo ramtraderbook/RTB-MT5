@@ -4,13 +4,14 @@ import hashlib
 import importlib
 import json
 import sqlite3
+import sys
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from rtb.doctor.service import _has_complete_profile
-from rtb.process_inventory import ProcessInfo
+from rtb.process_inventory import ProcessInfo, process_fingerprint
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import (
@@ -294,6 +295,61 @@ class Launcher:
 def _observer(*_): return _payload()[0]
 
 
+def test_production_profile_initializes_only_in_job_owned_python_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    terminal = ProcessInfo(42, _terminal().path, "terminal /portable", "original", 41)
+    calls: list[str] = []
+
+    class ProfileWorker(Owned):
+        metadata = SimpleNamespace(pid=41)
+        alive = False
+
+        def resume(self):
+            self.alive = True
+
+        def authenticates_pid(self, pid):
+            return pid in {41, 42}
+
+        def stdout_snapshot(self):
+            return json.dumps({"observed": _payload()[0], "terminal_pid": terminal.pid,
+                               "terminal_fingerprint": process_fingerprint(terminal)}) + "\n"
+
+    worker = ProfileWorker()
+
+    class ProfileLauncher(Launcher):
+        def start(self, owner, argv, **kwargs):
+            assert argv == (sys.executable, "-m", "rtb.tester.profile_probe", "--child",
+                            _terminal().path, "EURUSD", "EURUSD")
+            calls.append("spawn-worker")
+            return super().start(owner, argv, **kwargs)
+
+    monkeypatch.setattr(profile_probe, "_observe_terminal", lambda *_args, **_kwargs: pytest.fail(
+        "the parent must never call the SDK observer outside the owned Job"
+    ))
+
+    def close(pid):
+        assert pid == terminal.pid
+        worker.alive = False
+        calls.append("close-terminal")
+        return True
+
+    def snapshot(operation, deadline):
+        assert worker.alive
+        assert len(operation) == 32 and deadline.endswith("Z")
+        calls.append("dataset")
+        return _observed_manifest()
+
+    conn = db.connect(":memory:")
+    profile_id = capture_profile(
+        conn, _terminal(), _payload()[1], launcher=ProfileLauncher(worker),
+        inventory=lambda: (terminal,) if worker.alive else (), close_main_window=close,
+        post_observation_dataset_snapshot=snapshot,
+    )
+    assert profile_id > 0 and worker.closed and worker.terminated
+    assert calls == ["spawn-worker", "dataset", "close-terminal"]
+
+
 def test_profile_observer_reverifies_lease_immediately_after_initialize(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -315,6 +371,83 @@ def test_profile_observer_reverifies_lease_immediately_after_initialize(
             _terminal().path, "EURUSD", "EURUSD", after_initialize=verify
         )
     assert calls == ["initialize", "verify", "shutdown"]
+
+
+@pytest.mark.parametrize("defect", ["second_unowned", "unowned", "changed", "malformed", "error"])
+def test_profile_worker_rejects_unbound_observation_before_dataset_or_persistence(
+    defect: str,
+) -> None:
+    terminal = ProcessInfo(42, _terminal().path, "terminal /portable", "original", 41)
+    second = ProcessInfo(43, _terminal().path, "terminal /portable", "later", 999)
+    payload = {"observed": _payload()[0], "terminal_pid": terminal.pid,
+               "terminal_fingerprint": process_fingerprint(terminal)}
+    if defect == "changed":
+        payload["terminal_fingerprint"] = "0" * 64
+    output = json.dumps(payload) + "\n"
+    if defect == "malformed":
+        output = "not JSON\n"
+    elif defect == "error":
+        output = '{"error":"observation failed"}\n'
+
+    class ProfileWorker(Owned):
+        alive = False
+        def resume(self): self.alive = True
+        def authenticates_pid(self, pid): return pid == 42 and defect != "unowned"
+        def stdout_snapshot(self): return output
+
+    worker = ProfileWorker()
+    def inventory():
+        if not worker.alive:
+            return ()
+        return (terminal, second) if defect == "second_unowned" else (terminal,)
+
+    conn = db.connect(":memory:")
+    with pytest.raises(CaptureBlocked):
+        capture_profile(
+            conn, _terminal(), _payload()[1], launcher=Launcher(worker), inventory=inventory,
+            close_main_window=lambda _pid: pytest.fail("unbound identity must not be signaled"),
+            post_observation_dataset_snapshot=lambda *_args: pytest.fail("unbound callback"),
+        )
+    assert worker.closed
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+    assert conn.execute("SELECT state FROM terminal_profile_operations").fetchone() == ("blocked",)
+
+
+def test_profile_worker_without_result_exhausts_original_deadline() -> None:
+    class ProfileWorker(Owned):
+        def stdout_snapshot(self): return ""
+
+    worker = ProfileWorker()
+    conn = db.connect(":memory:")
+    with pytest.raises(CaptureBlocked, match="budget_seconds=0.02"):
+        capture_profile(conn, _terminal(), _payload()[1], launcher=Launcher(worker),
+                        inventory=lambda: (), timeout=0.02)
+    assert worker.closed and worker.termination_requested
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_profile_child_binds_observation_to_same_terminal_around_sdk_read(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], changed: bool,
+) -> None:
+    first = ProcessInfo(42, _terminal().path, "terminal /portable", "original", 41)
+    later = ProcessInfo(42, _terminal().path, "terminal /portable", "reused", 41)
+    inventories = iter(((first,), (later if changed else first,)))
+    monkeypatch.setattr(profile_probe, "list_terminal_processes", lambda: next(inventories))
+
+    def observe(_path, _symbol, _base_symbol, *, after_initialize):
+        after_initialize()
+        return _payload()[0]
+
+    monkeypatch.setattr(profile_probe, "_observe_terminal", observe)
+    code = profile_probe._child(_terminal().path, "EURUSD", "EURUSD")
+    output = json.loads(capsys.readouterr().out)
+    if changed:
+        assert code == 2 and "identity changed" in output["error"]
+    else:
+        assert code == 0 and output["terminal_pid"] == first.pid
+        assert output["terminal_fingerprint"] == process_fingerprint(first)
+        assert output["observed"] == _payload()[0]
 
 
 def test_profile_observer_initialize_failure_never_claims_a_lease(

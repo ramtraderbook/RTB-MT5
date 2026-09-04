@@ -91,7 +91,7 @@ __all__ = [
     "record_backtest_result",
     "record_compile_result",
     "record_optimization_rejection",
-    "reject_committed_revalidation_inconclusive",
+    "reject_exhausted_revalidation_retries",
     "record_revalidation_rejection",
     "record_smoke_result",
     "record_sensitivity_rejection",
@@ -99,7 +99,7 @@ __all__ = [
 ]
 
 
-def reject_committed_revalidation_inconclusive(
+def reject_exhausted_revalidation_retries(
     conn: sqlite3.Connection,
     *,
     campaign: Campaign,
@@ -122,7 +122,8 @@ def reject_committed_revalidation_inconclusive(
         (
             attempt
             for attempt in attempts
-            if attempt.ordinal == 1
+            if attempt.shortlist_position == 1
+            and attempt.retry_ordinal >= 2
             and attempt.state == "COMMITTED"
             and attempt.verdict == "INCONCLUSIVE"
             and attempt.receipt_json is None
@@ -154,7 +155,7 @@ def reject_committed_revalidation_inconclusive(
         now_utc=now_fn(),
         usage=usage,
         reason=(
-            "winner-revalidation:inconclusive:no-retry-path:"
+            "winner-revalidation:inconclusive:retries-exhausted:"
             f"position=1:error={detail}"
         ),
     )

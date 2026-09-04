@@ -30,7 +30,7 @@ class ProfessionalClaimRelease:
     claim_sha256: str
 
 
-def _canonical_timestamp(value: str | None, name: str) -> tuple[str, datetime]:
+def _canonical_timestamp(value: str | None, name: str) -> tuple[str, datetime, int]:
     if not isinstance(value, str) or not value.endswith("Z"):
         raise ValueError(f"{name} must be canonical UTC")
     try:
@@ -39,7 +39,21 @@ def _canonical_timestamp(value: str | None, name: str) -> tuple[str, datetime]:
         raise ValueError(f"{name} must be canonical UTC") from exc
     if parsed.tzinfo != UTC or parsed.isoformat().replace("+00:00", "Z") != value:
         raise ValueError(f"{name} must be canonical UTC")
-    return value, parsed
+    return value, parsed, len(value[:-1].partition(".")[2])
+
+
+def _at_precision(value: datetime, precision: int) -> datetime:
+    unit = 10 ** (6 - precision)
+    return value.replace(microsecond=value.microsecond // unit * unit)
+
+
+def _is_strict_lifecycle(*timestamps: tuple[datetime, int]) -> bool:
+    precision = min(precision for _, precision in timestamps)
+    normalized = tuple(_at_precision(value, precision) for value, _ in timestamps)
+    return all(
+        earlier <= later
+        for earlier, later in zip(normalized[:-1], normalized[1:], strict=True)
+    )
 
 
 def _drive_arguments(arguments_json: str, candidate: str) -> None:
@@ -106,8 +120,10 @@ def release_execution_claim_for_proven_dead_operator_job(
             raise ValueError("attempt is unclaimed or committed")
         if any(value is not None for value in (outcome, receipt, verdict, committed)):
             raise ValueError("attempt carries committed evidence")
-        claimed_at, claim_time = _canonical_timestamp(claimed_at, "claim timestamp")
-        _dispatched_at, dispatched_time = _canonical_timestamp(
+        claimed_at, claim_time, claim_precision = _canonical_timestamp(
+            claimed_at, "claim timestamp"
+        )
+        _dispatched_at, dispatched_time, dispatched_precision = _canonical_timestamp(
             dispatched_at, "attempt dispatch timestamp"
         )
         claim_sha256 = hashlib.sha256(claim.encode()).hexdigest()
@@ -137,10 +153,22 @@ def release_execution_claim_for_proven_dead_operator_job(
         if job_candidate != candidate or job_campaign != campaign:
             raise ValueError("attempt campaign/candidate does not match operator job")
         _drive_arguments(arguments_json, candidate)
-        _started, start_time = _canonical_timestamp(started, "job start timestamp")
-        _finished, finish_time = _canonical_timestamp(finished, "job finish timestamp")
-        released_at, release_time = _canonical_timestamp(now_fn(), "release timestamp")
-        if not start_time <= dispatched_time <= claim_time <= finish_time <= release_time:
+        _started, start_time, start_precision = _canonical_timestamp(
+            started, "job start timestamp"
+        )
+        _finished, finish_time, finish_precision = _canonical_timestamp(
+            finished, "job finish timestamp"
+        )
+        released_at, release_time, release_precision = _canonical_timestamp(
+            now_fn(), "release timestamp"
+        )
+        if not _is_strict_lifecycle(
+            (start_time, start_precision),
+            (dispatched_time, dispatched_precision),
+            (claim_time, claim_precision),
+            (finish_time, finish_precision),
+            (release_time, release_precision),
+        ):
             raise ValueError(
                 "attempt/job/release timestamps are outside the strict lifecycle interval"
             )

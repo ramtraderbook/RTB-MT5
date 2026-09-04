@@ -1047,7 +1047,9 @@ def outcome_to_document(
     in the document and stays the authoritative signal regardless."""
     retry_hint = None
     if outcome.kind is OutcomeKind.INCONCLUSIVE:
-        retry_hint = "retry-may-help" if outcome.attempts >= max_attempts else "retry-will-not-help"
+        retry_hint = outcome.retry_hint or (
+            "retry-may-help" if outcome.attempts >= max_attempts else "retry-will-not-help"
+        )
     return build_result_document(
         LauncherOutcomeKind(outcome.kind.value),
         candidate_id=candidate_id,

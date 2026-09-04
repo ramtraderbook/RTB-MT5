@@ -58,15 +58,17 @@ def test_negative_rowid_history_does_not_wedge_ordinary_attempt_insert() -> None
     _seed_candidate(conn)
     conn.execute(
         "INSERT INTO professional_stage_attempts "
-        "(rowid,attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-        "VALUES (-1,?,1,'optimization',1,'DISPATCHED','{}','t1')",
+        "(rowid,attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+        "state,identity_json,dispatched_at_utc) "
+        "VALUES (-1,?,1,'optimization',1,1,1,'DISPATCHED','{}','t1')",
         ("a" * 64,),
     )
 
     conn.execute(
         "INSERT INTO professional_stage_attempts "
-        "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-        "VALUES (?,1,'optimization',2,'DISPATCHED','{}','t2')",
+        "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+        "state,identity_json,dispatched_at_utc) "
+        "VALUES (?,1,'optimization',2,2,1,'DISPATCHED','{}','t2')",
         ("b" * 64,),
     )
 
@@ -74,8 +76,9 @@ def test_negative_rowid_history_does_not_wedge_ordinary_attempt_insert() -> None
     with pytest.raises(sqlite3.IntegrityError, match="identity is write-once"):
         conn.execute(
             "INSERT OR REPLACE INTO professional_stage_attempts "
-            "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-            "VALUES (?,1,'optimization',3,'DISPATCHED','{}','t3')",
+            "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+            "state,identity_json,dispatched_at_utc) "
+            "VALUES (?,1,'optimization',3,3,1,'DISPATCHED','{}','t3')",
             ("a" * 64,),
         )
 
@@ -88,8 +91,9 @@ def test_insert_or_replace_cannot_reassign_a_claimed_receipt() -> None:
     _seed_candidate(conn)
     conn.execute(
         "INSERT INTO professional_stage_attempts "
-        "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc) "
-        "VALUES (?,1,'optimization',1,'DISPATCHED','{}','t1')",
+        "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+        "state,identity_json,dispatched_at_utc) "
+        "VALUES (?,1,'optimization',1,1,1,'DISPATCHED','{}','t1')",
         ("a" * 64,),
     )
     conn.execute(
@@ -107,9 +111,10 @@ def test_insert_or_replace_cannot_reassign_a_claimed_receipt() -> None:
     with pytest.raises(sqlite3.IntegrityError, match="identity is write-once"):
         conn.execute(
             "INSERT OR REPLACE INTO professional_stage_attempts "
-            "(attempt_id,candidate_id,stage,ordinal,state,identity_json,outcome_json,"
-            "receipt_json,receipt_sha256,verdict,dispatched_at_utc,committed_at_utc) "
-            "VALUES (?,1,'optimization',2,'COMMITTED','{}','{}','{}',?,'PASS','t3','t4')",
+            "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+            "state,identity_json,outcome_json,receipt_json,receipt_sha256,verdict,"
+            "dispatched_at_utc,committed_at_utc) "
+            "VALUES (?,1,'optimization',2,2,1,'COMMITTED','{}','{}','{}',?,'PASS','t3','t4')",
             ("b" * 64, "c" * 64),
         )
 
@@ -146,9 +151,9 @@ def test_initial_insert_cannot_forge_result_fields(
         values = ("d" * 64, value) if column is not None else ("d" * 64,)
         conn.execute(
             "INSERT INTO professional_stage_attempts "
-            f"(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc"
-            f"{extra_column}) VALUES (?,1,'optimization',1,'{state}','{{}}','t1'"
-            f"{extra_placeholder})",
+            f"(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+            f"state,identity_json,dispatched_at_utc{extra_column}) "
+            f"VALUES (?,1,'optimization',1,1,1,'{state}','{{}}','t1'{extra_placeholder})",
             values,
         )
 

@@ -54,6 +54,7 @@ from __future__ import annotations
 __all__ = [
     "BacktestError",
     "BacktestLaunchError",
+    "BacktestJournalSealError",
     "CompileError",
     "CompileLaunchError",
     "ConfigError",
@@ -61,6 +62,7 @@ __all__ = [
     "GuardRefusal",
     "ProcessEnumerationError",
     "ProcessExitCodeError",
+    "OwnedJournalSealError",
     "ProcessLaunchError",
     "ProcessRanError",
     "ProcessTimeoutError",
@@ -174,8 +176,9 @@ class ProcessRanError(ProcessLaunchError):
     earlier draft of this docstring stated it universally and thereby
     described `compile_ea()` as a bug.
 
-    See the two leaves for what each ran-anyway condition can be the
-    candidate's fault FOR.
+    See the ran-process leaves for what each ran-anyway condition can be
+    the candidate's fault FOR: a non-zero exit, a timeout, or a post-run
+    owned-journal seal miss.
 
     A subclass of `ProcessLaunchError`, so every existing caller that
     catches the base type — including `compile_ea()` — is unaffected.
@@ -211,6 +214,11 @@ class ProcessRanError(ProcessLaunchError):
     Reclassifying would require evidence that separates the two causes,
     which is exactly what this codebase does not have here — the same
     wall this type's own leaves document."""
+
+
+class OwnedJournalSealError(ProcessRanError):
+    """The tester ran and closed, but its owned journal did not expose the
+    required sealed evidence within the configured journal wait."""
 
 
 class ProcessExitCodeError(ProcessRanError):
@@ -278,6 +286,10 @@ class ProcessEnumerationError(ProcessLaunchError):
 class BacktestError(TesterError):
     """Raised when a backtest run fails or its report cannot be
     verified (wired in a later PR — backtest single run)."""
+
+
+class BacktestJournalSealError(BacktestError):
+    """A backtest whose tester process ran but journal sealing failed."""
 
 
 class BacktestLaunchError(BacktestError):

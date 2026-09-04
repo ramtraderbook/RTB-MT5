@@ -369,6 +369,11 @@ _TABLE_NAMES_SQL = (
     "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
 )
 
+# The owned-terminal readiness window is the same cold-start/IPC usability
+# window as TerminalConnectionConfig.timeout_ms == 120_000, so readiness
+# cannot expire before the connection it guards.
+RESEARCH_PREFLIGHT_READINESS_TIMEOUT_SECONDS: float = 120.0
+
 # CLI flag (display name) -> argparse dest name. `_RESEARCH_REQUIRED_FLAGS`
 # is exactly `--campaign-id`/`--symbol`/`--period`/`--from-date`/
 # `--to-date`/`--min-trades`/`--staging-root` (design.md Decision 4
@@ -1354,7 +1359,10 @@ def _preflight_research_connection_or_exit(
         # registries intentionally point at non-existent paths, where the
         # injected MT5 API is still exercised without spawning an OS process.
         if connection._requires_owned_preflight:
-            with owned_terminal_process(approved) as lease:
+            with owned_terminal_process(
+                approved,
+                readiness_timeout=RESEARCH_PREFLIGHT_READINESS_TIMEOUT_SECONDS,
+            ) as lease:
                 connection.connect()
                 try:
                     lease.verify()

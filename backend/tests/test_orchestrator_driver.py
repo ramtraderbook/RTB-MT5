@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Unit tests for `rtb.orchestrator.driver.run_candidate_pipeline()`
 (PR1, change `phase-9a-orchestrator-driver`).
 
@@ -962,6 +963,84 @@ def _bind_professional_profile(
     )
 
 
+def test_technical_revalidation_seal_miss_returns_retry_authorized_result_document_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A real committed seal miss stops this drive, but authorizes a fresh one."""
+    from rtb.orchestrator.bootstrap import outcome_to_document
+    from rtb.orchestrator.models import WinnerRevalidationTechnicalInconclusiveError
+    from rtb.tester.errors import BacktestJournalSealError
+    from tests.test_professional_receipts import _causal_authority, _run_diagnostic
+
+    conn = db.connect(tmp_path / "seal-miss.sqlite")
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="seal_miss_result", entry_state=CandidateState.OPTIMIZED,
+    )
+    spawned: list[BacktestJournalSealError] = []
+    authority = dataclasses.replace(
+        _causal_authority(),
+        campaign_id=campaign.id,
+        candidate_id=candidate.id,
+        candidate_key=candidate.candidate_id,
+    )
+    assert authority.candidate_key == candidate.candidate_id
+
+    def spawn_seal_miss(*_args: object) -> object:
+        error = BacktestJournalSealError("journal seal missing")
+        spawned.append(error)
+        raise error
+
+    def seal_miss(*_args: object, **_kwargs: object) -> int:
+        try:
+            _run_diagnostic(
+                conn,
+                spawn_seal_miss,
+                authority=authority,
+                stage="winner-revalidation",
+                shortlist_position=1,
+                retry_ordinal=1,
+                campaign_key=campaign.campaign_id,
+                reservation_changes={
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": candidate.candidate_id,
+                },
+            )
+        except BacktestJournalSealError as error:
+            raise WinnerRevalidationTechnicalInconclusiveError("technical seal miss") from error
+        raise AssertionError("seal miss diagnostic unexpectedly returned")
+
+    monkeypatch.setattr("rtb.orchestrator.driver._step_optimized", seal_miss)
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        deps=FakeTester([_make_profitable_report()]).deps(),
+    )
+
+    assert len(spawned) == 1
+    assert type(spawned[0]) is BacktestJournalSealError
+    attempt = conn.execute(
+        "SELECT state,verdict,receipt_json,receipt_sha256,outcome_json "
+        "FROM professional_stage_attempts WHERE candidate_id=? "
+        "AND stage='winner-revalidation'",
+        (candidate.id,),
+    ).fetchone()
+    assert attempt[:4] == ("COMMITTED", "INCONCLUSIVE", None, None)
+    assert json.loads(attempt[4]) == {
+        "error": {"message": "journal seal missing", "type": "BacktestJournalSealError"},
+        "status": "execution_failed",
+    }
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.OPTIMIZED.value
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.retry_hint == "relaunch-authorized-drive"
+    document, _exit_code = outcome_to_document(
+        outcome,
+        candidate_id=candidate.candidate_id,
+        campaign_id=campaign.campaign_id,
+        strategy=strategy,
+        max_attempts=2,
+    )
+    assert document["retry_hint"] == "relaunch-authorized-drive"
+
+
 # --- Phase 1: entry-state refusal --------------------------------------
 
 
@@ -1214,11 +1293,10 @@ def test_profile_bound_staged_optimization_emits_selected_decisive_sidecar_befor
     tmp_path: Path,
 ) -> None:
     """The real legacy BACKTESTED path writes its decisive page before its gate."""
-    from backend.tests.test_professional_evidence import _receipt
-
     from rtb.optimization.config import PromotionPolicyV1
     from rtb.orchestrator.staged_optimization import run_staged_optimization
     from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
+    from tests.test_professional_evidence import _receipt
 
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
 
@@ -1395,11 +1473,10 @@ def test_profile_bound_funnel_emits_selected_persisted_point_sidecar_before_gate
     tmp_path: Path,
 ) -> None:
     """The real BACKTESTED funnel path writes its page before its gate."""
-    from backend.tests.test_professional_evidence import _receipt
-
     from rtb.optimization.config import PromotionPolicyV1
     from rtb.orchestrator.staged_optimization import run_funnel_selection
     from rtb.storage.evidence import StagedOptimizationRepository
+    from tests.test_professional_evidence import _receipt
 
     class StopAfterFunnelPage(Exception):
         pass
@@ -3793,6 +3870,20 @@ def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.attempts == 2
     assert "GridPointExecutionError" in outcome.failure
+    # An exhausted ordinary retry is not the narrowly authorized
+    # revalidation relaunch path, including in its operator document.
+    assert outcome.retry_hint is None
+    from rtb.orchestrator.bootstrap import outcome_to_document
+
+    document, _exit_code = outcome_to_document(
+        outcome,
+        candidate_id=candidate.candidate_id,
+        campaign_id=campaign.campaign_id,
+        strategy=strategy,
+        max_attempts=2,
+    )
+    assert document["retry_hint"] == "retry-may-help"
+    assert document["retry_hint"] != "relaunch-authorized-drive"
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.OPTIMIZED.value
 
@@ -3827,6 +3918,40 @@ def test_nonretryable_inconclusive_is_immediate_no_retry(conn: sqlite3.Connectio
     assert len(fake.calls) == 6
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.OPTIMIZED.value
+
+
+def test_twf_nonretryable_inconclusive_keeps_retry_will_not_help_hint(
+    conn: sqlite3.Connection,
+) -> None:
+    """TWF failures retain the generic D9 hint, never a relaunch authorization."""
+    from rtb.orchestrator.bootstrap import outcome_to_document
+
+    configs = _configs(walk_forward=WalkForwardConfig(min_trades_per_fold=999))
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="twf_retry_hint", entry_state=CandidateState.OPTIMIZED, configs=configs
+    )
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=FakeTester([_make_profitable_report()]).deps(),
+        configs=configs,
+        retry_policy=RetryPolicy(max_attempts=2),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.attempts == 1
+    assert outcome.retry_hint is None
+    document, _exit_code = outcome_to_document(
+        outcome,
+        candidate_id=candidate.candidate_id,
+        campaign_id=campaign.campaign_id,
+        strategy=strategy,
+        max_attempts=2,
+    )
+    assert document["retry_hint"] == "retry-will-not-help"
+
 
 
 def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
