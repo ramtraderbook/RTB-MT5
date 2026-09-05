@@ -26,6 +26,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, fields
 from enum import StrEnum
 
+from rtb.serialization import canonical_json_matches
 from rtb.walkforward.errors import FoldWindowError, WalkForwardError
 
 __all__ = [
@@ -129,7 +130,11 @@ class ProfessionalWalkForwardConfig:
             return False
         current_fields = {field.name for field in fields(type(self))}
         if set(raw) == current_fields:
-            return value == self.canonical_json() if isinstance(value, str) else decoded == self
+            return (
+                canonical_json_matches(value, self.canonical_json())
+                if isinstance(value, str)
+                else decoded == self
+            )
         legacy_fields = {
             field.name for field in fields(type(self)) if field.default is dataclasses.MISSING
         }

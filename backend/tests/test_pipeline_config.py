@@ -87,13 +87,18 @@ def test_profile_matches_api_pin_when_equivalent_float_values_use_integer_json(
     )
 
 
-def test_canonical_json_matches_preserves_json_types_and_refuses_malformed_documents() -> None:
+def test_canonical_json_matches_requires_canonical_shape_except_numeric_type() -> None:
     assert canonical_json_matches(
-        '{"values":[1,1.0,1e0],"enabled":true}',
-        '{"enabled":true,"values":[1.0,1,1e0]}',
+        '{"enabled":true,"values":[0,1,1.0]}',
+        '{"enabled":true,"values":[0.0,1.0,1]}',
+    )
+    assert not canonical_json_matches('{"enabled":true}', '{"enabled": true}')
+    assert not canonical_json_matches(
+        '{"enabled":true,"values":[1]}', '{"values":[1],"enabled":true}'
     )
     assert not canonical_json_matches('{"value":1}', '{"value":true}')
     assert not canonical_json_matches('{"values":[1,2]}', '{"values":[2,1]}')
     assert not canonical_json_matches('{"value":1}', '{"value":1.0000000000000001}')
+    assert not canonical_json_matches('{"value":1}', '{"value":1e0}')
     assert not canonical_json_matches('{"value":1}', '{"value":NaN}')
     assert not canonical_json_matches('{"value":1}', '{"value":1,"value":1}')

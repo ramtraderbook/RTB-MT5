@@ -2718,7 +2718,7 @@ class CampaignTrueWalkForwardConfigRepository:
     ) -> CampaignTrueWalkForwardConfigRecord:
         existing = self.get(campaign_id)
         if existing is not None:
-            if existing.config_json != config_json:
+            if not canonical_json_matches(existing.config_json, config_json):
                 raise ValueError("campaign true walk-forward configuration differs")
             return existing
         try:
@@ -2730,7 +2730,7 @@ class CampaignTrueWalkForwardConfigRepository:
                 )
         except sqlite3.IntegrityError:
             existing = self.get(campaign_id)
-            if existing is None or existing.config_json != config_json:
+            if existing is None or not canonical_json_matches(existing.config_json, config_json):
                 raise
             return existing
         return self.get_required(campaign_id)

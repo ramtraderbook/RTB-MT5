@@ -84,8 +84,26 @@ def sanitize_non_finite(value: object) -> object:
     return value
 
 
+class _JsonNumber:
+    """A finite JSON number retaining its original lexical representation."""
+
+    __slots__ = ("raw", "value")
+
+    def __init__(self, raw: str) -> None:
+        value = Decimal(raw)
+        if not value.is_finite():
+            raise ValueError(f"non-finite JSON number {raw!r}")
+        if "." in raw or "e" in raw or "E" in raw:
+            if raw != json.dumps(float(raw), allow_nan=False):
+                raise ValueError(f"non-canonical JSON number {raw!r}")
+        elif raw != str(int(raw)):
+            raise ValueError(f"non-canonical JSON number {raw!r}")
+        self.raw = raw
+        self.value = value
+
+
 def _decode_finite_json(value: str) -> object:
-    """Decode JSON without numeric-type drift or permissive extensions."""
+    """Decode compact, sorted finite JSON while retaining canonical number lexemes."""
 
     def reject_constant(constant: str) -> object:
         raise ValueError(f"non-standard JSON constant {constant!r}")
@@ -100,17 +118,30 @@ def _decode_finite_json(value: str) -> object:
 
     return json.loads(
         value,
-        parse_float=Decimal,
-        parse_int=Decimal,
+        parse_float=_JsonNumber,
+        parse_int=_JsonNumber,
         parse_constant=reject_constant,
         object_pairs_hook=unique_object,
     )
 
 
+def _canonical_json(value: object) -> str:
+    """Serialize a decoded JSON value without normalizing number lexemes."""
+    if isinstance(value, _JsonNumber):
+        return value.raw
+    if isinstance(value, dict):
+        return "{" + ",".join(
+            f"{json.dumps(key)}:{_canonical_json(item)}" for key, item in sorted(value.items())
+        ) + "}"
+    if isinstance(value, list):
+        return "[" + ",".join(_canonical_json(item) for item in value) + "]"
+    return json.dumps(value, allow_nan=False)
+
+
 def _json_values_match(left: object, right: object) -> bool:
     """Compare JSON values exactly, except for equivalent finite numbers."""
-    if isinstance(left, Decimal) and isinstance(right, Decimal):
-        return left.is_finite() and right.is_finite() and left == right
+    if isinstance(left, _JsonNumber) and isinstance(right, _JsonNumber):
+        return left.value == right.value
     if type(left) is not type(right):
         return False
     if isinstance(left, dict):
@@ -125,14 +156,22 @@ def _json_values_match(left: object, right: object) -> bool:
 
 
 def canonical_json_matches(left_json: str, right_json: str) -> bool:
-    """Fail closed while accepting only equivalent finite JSON numbers.
+    """Match canonical JSON bytes, allowing only equivalent finite number types.
 
-    Duplicate keys, non-finite constants, malformed documents, differing
-    JSON types/keys, reordered lists, and changed numeric values all refuse.
+    Each input must independently be compact, key-sorted JSON with canonical
+    finite number spellings.  Duplicate keys, whitespace, reordered keys or
+    lists, non-finite values, and any other changed value refuse; only an
+    equal integer/float spelling such as ``1`` versus ``1.0`` may differ.
     """
     try:
-        return _json_values_match(_decode_finite_json(left_json), _decode_finite_json(right_json))
-    except (TypeError, ValueError, InvalidOperation):
+        left = _decode_finite_json(left_json)
+        right = _decode_finite_json(right_json)
+        return (
+            left_json == _canonical_json(left)
+            and right_json == _canonical_json(right)
+            and _json_values_match(left, right)
+        )
+    except (TypeError, ValueError, InvalidOperation, OverflowError):
         return False
 
 
