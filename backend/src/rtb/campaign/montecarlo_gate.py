@@ -222,6 +222,7 @@ from rtb.robustness.errors import DegradedInputError, EmptyInputError, Insuffici
 from rtb.robustness.input import PnLSeries, extract_pnl_series
 from rtb.robustness.models import MonteCarloResult, MonteCarloVisualizationV1
 from rtb.sensitivity.models import sensitivity_stage
+from rtb.serialization import canonical_json_matches
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
@@ -457,7 +458,9 @@ def _validate_monte_carlo_evidence(
             "config row -- refusing to evaluate Monte-Carlo evidence against an "
             "unbound config"
         )
-    if canonical_monte_carlo_json(config) != persisted_config.monte_carlo_json:
+    if not canonical_json_matches(
+        canonical_monte_carlo_json(config), persisted_config.monte_carlo_json
+    ):
         raise MonteCarloEvidenceError(
             f"candidate {candidate.candidate_id!r}'s caller-supplied MonteCarloConfig "
             f"does not canonically equal campaign {campaign.campaign_id!r}'s own "

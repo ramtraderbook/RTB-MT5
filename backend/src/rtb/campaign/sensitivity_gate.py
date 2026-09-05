@@ -216,7 +216,7 @@ from rtb.sensitivity.models import (
     canonical_point_inputs_json,
     sensitivity_stage,
 )
-from rtb.serialization import sanitize_non_finite
+from rtb.serialization import canonical_json_matches, sanitize_non_finite
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
@@ -442,7 +442,7 @@ def _validate_sensitivity_evidence(
             "config row -- refusing to evaluate sensitivity evidence against an "
             "unbound config"
         )
-    if canonical_config_json(config) != persisted_config.sensitivity_json:
+    if not canonical_json_matches(canonical_config_json(config), persisted_config.sensitivity_json):
         raise SensitivityEvidenceError(
             f"candidate {candidate.candidate_id!r}'s caller-supplied SensitivityConfig "
             f"does not canonically equal campaign {campaign.campaign_id!r}'s own "

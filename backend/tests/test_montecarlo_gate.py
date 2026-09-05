@@ -162,7 +162,9 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mc"):
+def _make_campaign(
+    conn: sqlite3.Connection, *, campaign_id: str = "camp_mc", seed_config: bool = True
+):
     campaign = CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -175,7 +177,8 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mc"):
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
     )
-    _seed_robustness_config(conn, campaign)
+    if seed_config:
+        _seed_robustness_config(conn, campaign)
     return campaign
 
 
@@ -1710,6 +1713,83 @@ class TestConfigBindingGuard:
         assert reloaded.state == CandidateState.SENSITIVITY_PASSED.value
         assert MonteCarloResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
+
+    @pytest.mark.parametrize(
+        ("persisted_json", "accepts"),
+        [
+            (
+                canonical_monte_carlo_json(_config()).replace(
+                    '"n_simulations":500', '"n_simulations":500.0'
+                ),
+                True,
+            ),
+            (
+                canonical_monte_carlo_json(_config()).replace(
+                    '"n_simulations":500', '"n_simulations":501'
+                ),
+                False,
+            ),
+            (
+                canonical_monte_carlo_json(_config()).replace(
+                    '"n_simulations":500', '"n_simulations":500,"n_simulations":500'
+                ),
+                False,
+            ),
+        ],
+    )
+    def test_persisted_config_numeric_equivalence_and_invalid_values(
+        self, conn: sqlite3.Connection, persisted_json: str, accepts: bool
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_mc_config_{accepts}", seed_config=False)
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(WalkForwardConfig()),
+            sensitivity_json=canonical_config_json(
+                SensitivityConfig(perturbations=(ParameterPerturbation(name="period", step=1),))
+            ),
+            monte_carlo_json=persisted_json,
+            optimization_json=canonical_config_json(
+                OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+            ),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+        real_dd = 250.0
+        candidate, backtest_id = _make_candidate_at_sensitivity_passed(
+            conn, campaign.id, candidate_id=f"cand_mc_config_{accepts}", real_max_drawdown=real_dd
+        )
+
+        if accepts:
+            updated = evaluate_monte_carlo_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=_make_result(),
+                real_max_drawdown=real_dd,
+                series=_series(),
+                config=_config(),
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+                backtest_id=backtest_id,
+            )
+            assert updated.state == CandidateState.MONTE_CARLO_PASSED.value
+        else:
+            with pytest.raises(MonteCarloEvidenceError):
+                evaluate_monte_carlo_gate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=_make_result(),
+                    real_max_drawdown=real_dd,
+                    series=_series(),
+                    config=_config(),
+                    usage=_SAFE_USAGE,
+                    now_utc="2020-06-01T00:00:00Z",
+                    backtest_id=backtest_id,
+                )
+            assert (
+                CandidateRepository(conn).get(candidate.candidate_id).state
+                == CandidateState.SENSITIVITY_PASSED.value
+            )
 
     def test_missing_persisted_config_row_is_rejected(self, conn: sqlite3.Connection) -> None:
         """A campaign with NO persisted canonical robustness config row

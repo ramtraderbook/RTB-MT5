@@ -787,6 +787,72 @@ class TestConfigBindingGuard:
         assert WalkForwardResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
 
+    @pytest.mark.parametrize(
+        ("persisted_json", "accepts"),
+        [
+            (
+                canonical_config_json(_DEFAULT_WF_CONFIG).replace('"n_folds":5', '"n_folds":5.0'),
+                True,
+            ),
+            (
+                canonical_config_json(_DEFAULT_WF_CONFIG).replace('"n_folds":5', '"n_folds":6'),
+                False,
+            ),
+            (
+                canonical_config_json(_DEFAULT_WF_CONFIG).replace(
+                    '"n_folds":5', '"n_folds":5,"n_folds":5'
+                ),
+                False,
+            ),
+        ],
+    )
+    def test_persisted_config_numeric_equivalence_and_invalid_values(
+        self, conn: sqlite3.Connection, persisted_json: str, accepts: bool
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp_wf_config_{accepts}", seed_config=False)
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=persisted_json,
+            sensitivity_json=canonical_config_json(
+                SensitivityConfig(perturbations=(ParameterPerturbation(name="period", step=1),))
+            ),
+            monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig()),
+            optimization_json=canonical_config_json(
+                OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+            ),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+        candidate = _make_candidate_at_out_of_sample_passed(
+            conn, campaign.id, candidate_id=f"cand_wf_config_{accepts}"
+        )
+
+        if accepts:
+            updated = evaluate_walk_forward_gate(
+                conn,
+                campaign=campaign,
+                candidate=candidate,
+                result=_make_result(),
+                config=_DEFAULT_WF_CONFIG,
+                usage=_SAFE_USAGE,
+                now_utc="2020-06-01T00:00:00Z",
+            )
+            assert updated.state == CandidateState.WALK_FORWARD_PASSED.value
+        else:
+            with pytest.raises(FoldConfinementError):
+                evaluate_walk_forward_gate(
+                    conn,
+                    campaign=campaign,
+                    candidate=candidate,
+                    result=_make_result(),
+                    config=_DEFAULT_WF_CONFIG,
+                    usage=_SAFE_USAGE,
+                    now_utc="2020-06-01T00:00:00Z",
+                )
+            assert (
+                CandidateRepository(conn).get(candidate.candidate_id).state
+                == CandidateState.OUT_OF_SAMPLE_PASSED.value
+            )
+
     def test_missing_persisted_config_row_is_rejected(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_wf_config_unseeded", seed_config=False)
         candidate = _make_candidate_at_out_of_sample_passed(

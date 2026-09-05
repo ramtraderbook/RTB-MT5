@@ -828,18 +828,32 @@ class TestEvidenceBindingGuard:
             # Both "period" AND "lots" differ from base_params -- not a
             # genuine one-at-a-time perturbation.
             GridPoint(
-                index=1, param_name="period", offset=1,
+            index=1, param_name="period", offset=1,
                 params={"period": 15, "lots": 0.2},
             ),
         )
         point_results = (
             GridPointResult(
-                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+                index=0,
+                param_name=None,
+                offset=0,
+                net_profit=100.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=10.0,
+                max_drawdown_percent=1.0,
             ),
             GridPointResult(
-                index=1, param_name="period", offset=1, net_profit=90.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+                index=1,
+                param_name="period",
+                offset=1,
+                net_profit=90.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=10.0,
+                max_drawdown_percent=1.0,
             ),
         )
         crafted_result = SensitivityResult(
@@ -895,9 +909,15 @@ class TestEvidenceBindingGuard:
         grid_points = generate_perturbation_grid(base_params, _SENS_CONFIG)
         point_results = tuple(
             GridPointResult(
-                index=point.index, param_name=point.param_name, offset=point.offset,
-                net_profit=100.0, profit_factor=1.5, expected_payoff=10.0, total_trades=15,
-                max_drawdown=10.0, max_drawdown_percent=1.0,
+                index=point.index,
+                param_name=point.param_name,
+                offset=point.offset,
+                net_profit=100.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=10.0,
+                max_drawdown_percent=1.0,
             )
             for point in grid_points
         )
@@ -937,18 +957,34 @@ class TestEvidenceBindingGuard:
             # Declares param_name="period", but the key that actually
             # differs from base_params is "lots".
             GridPoint(
-                index=1, param_name="period", offset=1,
+                index=1,
+                param_name="period",
+                offset=1,
                 params={"period": 14, "lots": 0.2},
             ),
         )
         point_results = (
             GridPointResult(
-                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+                index=0,
+                param_name=None,
+                offset=0,
+                net_profit=100.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=10.0,
+                max_drawdown_percent=1.0,
             ),
             GridPointResult(
-                index=1, param_name="period", offset=1, net_profit=90.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+                index=1,
+                param_name="period",
+                offset=1,
+                net_profit=90.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=10.0,
+                max_drawdown_percent=1.0,
             ),
         )
         crafted_result = SensitivityResult(
@@ -990,7 +1026,7 @@ class TestEvidenceBindingGuard:
                 candidate=candidate,
                 result=result,
                 config=_SENS_CONFIG,
-                evaluation_from_utc=_EVAL_TO,   # swapped: from > to
+                evaluation_from_utc=_EVAL_TO,  # swapped: from > to
                 evaluation_to_utc=_EVAL_FROM,
                 max_neighbor_profit_degradation=0.5,
                 usage=_SAFE_USAGE,
@@ -1080,8 +1116,15 @@ class TestEvidenceBindingGuard:
         )
         point_results = (
             GridPointResult(
-                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=15, max_drawdown=10.0, max_drawdown_percent=1.0,
+                index=0,
+                param_name=None,
+                offset=0,
+                net_profit=100.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=15,
+                max_drawdown=10.0,
+                max_drawdown_percent=1.0,
             ),
         )
         crafted_result = SensitivityResult(
@@ -1177,10 +1220,52 @@ class TestConfigBindingGuard:
         assert SensitivityResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
 
-    def test_missing_persisted_config_row_is_rejected(self, conn: sqlite3.Connection) -> None:
+    @pytest.mark.parametrize(
+        ("persisted_json", "accepts"),
+        [
+            (canonical_config_json(_SENS_CONFIG).replace('"n_steps":2', '"n_steps":2.0'), True),
+            (canonical_config_json(_SENS_CONFIG).replace('"n_steps":2', '"n_steps":3'), False),
+            (
+                canonical_config_json(_SENS_CONFIG).replace(
+                    '"n_steps":2', '"n_steps":2,"n_steps":2'
+                ),
+                False,
+            ),
+        ],
+    )
+    def test_persisted_config_numeric_equivalence_and_invalid_values(
+        self, conn: sqlite3.Connection, persisted_json: str, accepts: bool
+    ) -> None:
         campaign = _make_campaign(
-            conn, campaign_id="camp_sens_config_unseeded", seed_config=False
+            conn, campaign_id=f"camp_sens_config_{accepts}", seed_config=False
         )
+        CampaignRobustnessConfigRepository(conn).put_once(
+            campaign.id,
+            walk_forward_json=canonical_config_json(WalkForwardConfig()),
+            sensitivity_json=persisted_json,
+            monte_carlo_json=canonical_monte_carlo_json(MonteCarloConfig()),
+            optimization_json=canonical_config_json(
+                OptimizationConfig(axes=(OptimizationAxis(name="period", step=1),))
+            ),
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        )
+        candidate = _make_candidate_at_walk_forward_passed(
+            conn, campaign.id, candidate_id=f"cand_sens_config_{accepts}"
+        )
+
+        if accepts:
+            updated = _evaluate(conn, campaign=campaign, candidate=candidate, result=_make_result())
+            assert updated.state == CandidateState.SENSITIVITY_PASSED.value
+        else:
+            with pytest.raises(SensitivityEvidenceError):
+                _evaluate(conn, campaign=campaign, candidate=candidate, result=_make_result())
+            assert (
+                CandidateRepository(conn).get(candidate.candidate_id).state
+                == CandidateState.WALK_FORWARD_PASSED.value
+            )
+
+    def test_missing_persisted_config_row_is_rejected(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn, campaign_id="camp_sens_config_unseeded", seed_config=False)
         candidate = _make_candidate_at_walk_forward_passed(
             conn, campaign.id, candidate_id="cand_sens_config_unseeded"
         )
@@ -1303,11 +1388,13 @@ class TestAggregateConsistencyGuard:
             (
                 "point_results",
                 lambda r: (
-                    dataclasses.replace(
-                        r.point_results[0], net_profit=r.point_results[0].net_profit + 1.0
-                    ),
-                )
-                + r.point_results[1:],
+                    (
+                        dataclasses.replace(
+                            r.point_results[0], net_profit=r.point_results[0].net_profit + 1.0
+                        ),
+                    )
+                    + r.point_results[1:]
+                ),
             ),
             ("baseline_net_profit", lambda r: r.baseline_net_profit + 1.0),
             ("worst_point_net_profit", lambda r: r.worst_point_net_profit - 1.0),
@@ -1358,9 +1445,7 @@ class TestAggregateConsistencyGuard:
         assert SensitivityResultRepository(conn).get(candidate.id) is None
         assert conn.in_transaction is False
 
-    def test_guard_runs_before_transaction_without_writes(
-        self, conn: sqlite3.Connection
-    ) -> None:
+    def test_guard_runs_before_transaction_without_writes(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_sens_agg_zero_sql")
         candidate = _make_candidate_at_walk_forward_passed(
             conn, campaign.id, candidate_id="cand_sens_agg_zero_sql"
@@ -1511,9 +1596,7 @@ class TestGateReject:
     """Task 12.10: failing grid results -> CANDIDATE_REJECTED +
     CAMPAIGN_REJECTED, sensitivity_results.passed=0 recorded."""
 
-    def test_failing_result_rejects_candidate_and_campaign(
-        self, conn: sqlite3.Connection
-    ) -> None:
+    def test_failing_result_rejects_candidate_and_campaign(self, conn: sqlite3.Connection) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_sens_reject")
         candidate = _make_candidate_at_walk_forward_passed(
             conn, campaign.id, candidate_id="cand_sens_reject"
@@ -1786,13 +1869,17 @@ class TestParamsAndGridPointsJsonStrictJSON:
     @staticmethod
     def _tampered_result() -> SensitivityResult:
         tampered_params = {"period": float("nan")}
-        grid_points = (
-            GridPoint(index=0, param_name=None, offset=0, params=tampered_params),
-        )
+        grid_points = (GridPoint(index=0, param_name=None, offset=0, params=tampered_params),)
         point_results = (
             GridPointResult(
-                index=0, param_name=None, offset=0, net_profit=100.0, profit_factor=1.5,
-                expected_payoff=10.0, total_trades=20, max_drawdown=10.0,
+                index=0,
+                param_name=None,
+                offset=0,
+                net_profit=100.0,
+                profit_factor=1.5,
+                expected_payoff=10.0,
+                total_trades=20,
+                max_drawdown=10.0,
                 max_drawdown_percent=5.0,
             ),
         )

@@ -174,7 +174,7 @@ from rtb.campaign.errors import (
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.robustness_config_store import canonical_config_json
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
-from rtb.serialization import sanitize_non_finite
+from rtb.serialization import canonical_json_matches, sanitize_non_finite
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRobustnessConfigRepository,
@@ -452,7 +452,9 @@ def _validate_walk_forward_config_binding(
             "config row -- refusing to evaluate walk-forward evidence against an "
             "unbound config"
         )
-    if canonical_config_json(config) != persisted_config.walk_forward_json:
+    if not canonical_json_matches(
+        canonical_config_json(config), persisted_config.walk_forward_json
+    ):
         raise FoldConfinementError(
             f"campaign {campaign.campaign_id!r}'s caller-supplied WalkForwardConfig "
             "does not canonically equal its own persisted canonical walk_forward "
