@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
@@ -123,12 +124,70 @@ def load_profile(path: Path) -> PipelineProfile:
     )
 
 
+def _decode_canonical_json(value: str) -> object:
+    """Decode a canonical-config document without JSON numeric type drift."""
+
+    def reject_constant(constant: str) -> object:
+        raise ValueError(f"non-standard JSON constant {constant!r}")
+
+    def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON object key {key!r}")
+            result[key] = item
+        return result
+
+    return json.loads(
+        value,
+        parse_float=Decimal,
+        parse_int=Decimal,
+        parse_constant=reject_constant,
+        object_pairs_hook=unique_object,
+    )
+
+
+def _json_values_match(left: object, right: object) -> bool:
+    """Compare decoded JSON exactly, except for equivalent number spellings."""
+    if isinstance(left, Decimal) and isinstance(right, Decimal):
+        return left.is_finite() and right.is_finite() and left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _json_values_match(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_values_match(value, right[index]) for index, value in enumerate(left)
+        )
+    return left == right
+
+
+def _canonical_json_matches(profile_json: str, record_json: str) -> bool:
+    """Fail closed for malformed records while accepting equivalent JSON numbers."""
+    try:
+        return _json_values_match(
+            _decode_canonical_json(profile_json), _decode_canonical_json(record_json)
+        )
+    except (TypeError, ValueError, InvalidOperation):
+        return False
+
+
 def profile_matches(profile: PipelineProfile, record: CampaignRobustnessConfigRecord) -> bool:
     return (
-        canonical_config_json(profile.walk_forward) == record.walk_forward_json
-        and canonical_config_json(profile.sensitivity) == record.sensitivity_json
-        and canonical_monte_carlo_json(profile.monte_carlo) == record.monte_carlo_json
-        and canonical_config_json(profile.optimization) == record.optimization_json
+        _canonical_json_matches(
+            canonical_config_json(profile.walk_forward), record.walk_forward_json
+        )
+        and _canonical_json_matches(
+            canonical_config_json(profile.sensitivity), record.sensitivity_json
+        )
+        and _canonical_json_matches(
+            canonical_monte_carlo_json(profile.monte_carlo), record.monte_carlo_json
+        )
+        and _canonical_json_matches(
+            canonical_config_json(profile.optimization), record.optimization_json
+        )
     )
 
 

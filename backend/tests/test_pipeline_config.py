@@ -1,0 +1,86 @@
+"""Tests for pipeline-profile campaign-pin compatibility."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+
+from rtb.api.models import RobustnessConfigRequest
+from rtb.pipeline_config import load_profile, profile_matches
+from rtb.storage.campaigns import CampaignRobustnessConfigRecord
+
+
+def test_profile_matches_api_pin_when_equivalent_float_values_use_integer_json(
+    tmp_path,
+) -> None:
+    """The production API preserves integral float inputs as JSON integers."""
+    payload = {
+        "walk_forward": {"n_folds": 4, "min_fold_days": 30},
+        "sensitivity": {
+            "perturbations": [{"name": "fast_period", "step": 2}],
+            "min_robust_point_fraction": 1,
+        },
+        "monte_carlo": {
+            "n_simulations": 500,
+            "per_trade_cost": 0,
+            "slippage_max": 0,
+            "ruin_threshold_pct": 50,
+            "starting_balance": 10000,
+        },
+        "optimization": {"axes": [{"name": "fast_period", "step": 2}]},
+        "true_walk_forward": {
+            "mode": "ROLLING",
+            "n_windows": 2,
+            "train_days": 120,
+            "validation_days": 30,
+            "step_days": 30,
+        },
+    }
+    persisted = RobustnessConfigRequest(**payload).to_canonical_json()
+    record = CampaignRobustnessConfigRecord(
+        id=1,
+        campaign_id=1,
+        walk_forward_json=persisted.walk_forward_json,
+        sensitivity_json=persisted.sensitivity_json,
+        monte_carlo_json=persisted.monte_carlo_json,
+        optimization_json=persisted.optimization_json,
+        recorded_at_utc="2026-09-05T00:00:00Z",
+        real_tick_admission_policy="legacy-unspecified",
+    )
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                **payload,
+                "sensitivity": {
+                    **payload["sensitivity"],
+                    "min_robust_point_fraction": 1.0,
+                },
+                "monte_carlo": {
+                    **payload["monte_carlo"],
+                    "per_trade_cost": 0.0,
+                    "slippage_max": 0.0,
+                    "ruin_threshold_pct": 50.0,
+                    "starting_balance": 10000.0,
+                },
+                "smoke": {"window_days": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    profile = load_profile(profile_path)
+    assert profile_matches(profile, record)
+
+    changed_monte_carlo = json.loads(record.monte_carlo_json)
+    changed_monte_carlo["starting_balance"] = 10001
+    assert not profile_matches(
+        profile,
+        replace(
+            record,
+            monte_carlo_json=json.dumps(changed_monte_carlo, sort_keys=True, separators=(",", ":")),
+        ),
+    )
+    assert not profile_matches(
+        profile, replace(record, monte_carlo_json='{"starting_balance":NaN}')
+    )
