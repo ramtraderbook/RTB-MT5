@@ -21,6 +21,7 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -61,6 +62,7 @@ from rtb.orchestrator.driver import (
     _in_sample_upper_bound,
     _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
+    _run_with_retry,
     _walk_forward_provenance,
     required_evaluation_windows,
     run_candidate_pipeline,
@@ -82,6 +84,7 @@ from rtb.orchestrator.models import (
 from rtb.orchestrator.models import (
     TesterDeps as _TesterDeps,
 )
+from rtb.orchestrator.staged_optimization import StagedOptimizationBlocked
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.reporting.sink import ReportWriter
@@ -3793,6 +3796,30 @@ def test_walk_forward_failure_rejects_before_oos_without_rejecting_campaign(
 
 
 # --- Phase 3: retry classification ---------------------------------------
+
+
+def test_retryable_failure_is_not_chained_to_later_ownership_refusal() -> None:
+    prior_cause = RuntimeError("pre-existing ownership diagnostic")
+    ownership_refusal = StagedOptimizationBlocked("claimed")
+    ownership_refusal.__cause__ = prior_cause
+    failures = iter((BacktestError("actual tester failure"), ownership_refusal))
+
+    def step() -> None:
+        raise next(failures)
+
+    with pytest.raises(StagedOptimizationBlocked) as raised:
+        _run_with_retry(step, RetryPolicy(max_attempts=2))
+
+    assert raised.value is ownership_refusal
+    assert raised.value.__cause__ is prior_cause
+    assert prior_cause.__cause__ is None
+    assert raised.value.__notes__ == [
+        "Prior retryable failure: BacktestError: BacktestError('actual tester failure')"
+    ]
+    formatted = "".join(traceback.format_exception(raised.value))
+    assert "actual tester failure" in formatted
+    assert "claimed" in formatted
+    assert "pre-existing ownership diagnostic" in formatted
 
 
 def test_retryable_error_retries_same_step_and_succeeds(conn: sqlite3.Connection) -> None:

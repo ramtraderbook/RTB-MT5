@@ -916,6 +916,14 @@ def verify_robustness_config_usable(
                 raise _refuse("sensitivity", exc, at=at) from exc
 
 
+_RETRYABLE_DIAGNOSTIC_PREFIX = "Prior retryable failure: "
+
+
+def _first_retryable_diagnostic(error: BaseException) -> str:
+    """Render a stable, non-chaining diagnostic for an earlier retry."""
+    return f"{_RETRYABLE_DIAGNOSTIC_PREFIX}{type(error).__name__}: {error!r}"
+
+
 def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) -> object:
     """Execute `step_fn()`, applying the 3-way retry classification
     (design decision "Retry classification"). Retries the SAME whole
@@ -928,6 +936,7 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
     under-reported a mixed RETRYABLE-then-NONRETRYABLE sequence); lets
     anything else propagate unchanged."""
     attempts = 0
+    first_retryable_error: Exception | None = None
     last_retryable_failure: str | None = None
     while True:
         attempts += 1
@@ -937,11 +946,20 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
             failure = repr(exc)
             if last_retryable_failure is not None:
                 failure = f"{failure} (after prior transient failure: {last_retryable_failure})"
-            raise _InconclusiveStop(failure=failure, attempts=attempts) from exc
+            stop = _InconclusiveStop(failure=failure, attempts=attempts)
+            if first_retryable_error is not None:
+                stop.add_note(_first_retryable_diagnostic(first_retryable_error))
+            raise stop from exc
         except RETRYABLE as exc:
+            if first_retryable_error is None:
+                first_retryable_error = exc
             last_retryable_failure = repr(exc)
             if attempts >= retry_policy.max_attempts:
                 raise _InconclusiveStop(failure=last_retryable_failure, attempts=attempts) from exc
+        except Exception as exc:
+            if first_retryable_error is not None:
+                exc.add_note(_first_retryable_diagnostic(first_retryable_error))
+            raise
 
 
 def _step_generated(
