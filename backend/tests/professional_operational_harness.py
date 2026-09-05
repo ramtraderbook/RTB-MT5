@@ -6,11 +6,11 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 import sys
 import tempfile
 import threading
 import uuid
+from contextlib import chdir
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -23,6 +23,7 @@ from rtb.orchestrator.models import PipelineConfigs
 
 AUTHORING_FROM_DATE = "2020-01-02"
 AUTHORING_TO_DATE = "2020-01-09"
+OPERATIONAL_SOURCE = Path(__file__).parent / "fixtures/mql5/operational_control_m15.mq5"
 
 @dataclass(frozen=True)
 class CampaignPlan:
@@ -51,7 +52,8 @@ def campaign_plan(root: Path) -> CampaignPlan:
         "walk_forward": {"n_folds": 2, "min_fold_days": 30},
         "true_walk_forward": {"mode": "ROLLING", "n_windows": 2,
                               "train_days": 20, "validation_days": 20, "step_days": 20},
-        "sensitivity": {"perturbations": [axis], "max_grid_points": 3},
+        "sensitivity": {"perturbations": [{**axis, "min_value": 8, "max_value": 12}],
+                        "max_grid_points": 3},
         "optimization": {"axes": [axis], "max_grid_points": 3},
         "monte_carlo": {},
     }
@@ -100,10 +102,9 @@ def run_once(root: Path) -> None:
         with events.open("a", encoding="utf-8") as stream:
             stream.write(json.dumps({"stage": stage, "utc": cli._now_utc_iso(), **details}) + "\n")
     def preserve_database():
+        from tests.operational_evidence import stable_database_backup
         if database.exists():
-            with sqlite3.connect(database.as_uri() + "?mode=ro", uri=True) as source:
-                with sqlite3.connect(evidence / "operational.db") as destination:
-                    source.backup(destination)
+            stable_database_backup(database, evidence / "operational.db")
     source_registry = Path(__file__).resolve().parents[2] / "config/terminals.yaml"
     source = Path(load_registry(source_registry).get("research_01").path).parent
     assert source == Path("C:/MT5/Research-01")
@@ -138,7 +139,7 @@ def run_once(root: Path) -> None:
                     robustness_config=request.robustness_config,
                 ), now_fn=cli._now_utc_iso)
                 record("campaign_created", campaign_id=campaign.campaign_id, profile_id=profile_id)
-            design = fixtures._technical_control_design(strategy_id=plan.scope.campaign_id)
+            design = operational_design(plan.scope.campaign_id)
             design_id = plan.scope.campaign_id + "-design"
             args = fixtures._mcp_argv(db_path=database, workspace_root=workspace,
                                       campaign_id=campaign.campaign_id)
@@ -147,16 +148,19 @@ def run_once(root: Path) -> None:
                                 "--from-date": AUTHORING_FROM_DATE,
                                 "--to-date": AUTHORING_TO_DATE}.items():
                 args[args.index(flag) + 1] = str(value)
-            server, connection = mcp._bootstrap(args, mt5_api_factory=mcp._default_mt5_api_factory)
-            try:
-                mint = fixtures._walk_authoring_to_mint(
-                    AuthoringTrace(server, evidence, record),
-                    design=design, design_id=design_id, campaign=campaign,
-                    candidate_id=plan.candidate_key,
-                    source=fixtures._TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8"),
+            with authoring_working_directory(root):
+                server, connection = mcp._bootstrap(
+                    args, mt5_api_factory=mcp._default_mt5_api_factory,
                 )
-            finally:
-                connection.disconnect()
+                try:
+                    mint = fixtures._walk_authoring_to_mint(
+                        AuthoringTrace(server, evidence, record),
+                        design=design, design_id=design_id, campaign=campaign,
+                        candidate_id=plan.candidate_key,
+                        source=OPERATIONAL_SOURCE.read_text(encoding="utf-8"),
+                    )
+                finally:
+                    connection.disconnect()
             (evidence / "authoring.json").write_text(json.dumps(mint, indent=2), encoding="utf-8")
             assert mint["freeze_and_mint"]["status"] == "minted", mint
             with db.connect(database) as conn:
@@ -177,6 +181,7 @@ def run_once(root: Path) -> None:
                     (evidence / "drive.stdout.log").read_text(encoding="utf-8"), code,
                     candidate_id=plan.candidate_key, campaign_id=campaign.campaign_id,
                     persisted_state=candidate.state,
+                    conn=conn, configs=plan.configs,
                 )
                 record("terminal", candidate_state=candidate.state, outcome=document)
     finally:
@@ -207,14 +212,14 @@ def run_once(root: Path) -> None:
             raise OSError("Operational database preservation failed; see stages.jsonl")
 
 
-def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, persisted_state):
+def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, persisted_state,
+                           conn=None, configs=None):
     from rtb.orchestrator.bootstrap import LauncherOutcomeKind, build_result_document
     document = json.loads(stdout)
     assert isinstance(document, dict)
     allowed = {
         LauncherOutcomeKind.APPROVED: "APPROVED_FOR_DEMO",
         LauncherOutcomeKind.REJECTED_BY_GATE: "CANDIDATE_REJECTED",
-        LauncherOutcomeKind.REJECTED_BY_OPERATOR: "CANDIDATE_REJECTED",
     }
     kind = LauncherOutcomeKind(document["kind"])
     assert kind in allowed, document
@@ -227,6 +232,10 @@ def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, pers
     for field in ("candidate_id", "campaign_id", "final_state"):
         assert document[field] == expected[field], document
     assert persisted_state == expected["final_state"], document
+    if kind is LauncherOutcomeKind.REJECTED_BY_GATE:
+        from tests.operational_metrics import require_metric_rejection
+        assert conn is not None and configs is not None, "Metrics evidence is required"
+        require_metric_rejection(conn, candidate_id, campaign_id, configs)
     return document
 
 
@@ -294,6 +303,11 @@ def campaign_request(plan: CampaignPlan, profile_id: int) -> CampaignCreateReque
         real_tick_admission_policy="real-ticks-only",
         execution_fidelity=None,
     )
+
+
+def authoring_working_directory(root):
+    """MCP's native default jobs path is relative; scope it without changing defaults."""
+    return chdir(root.resolve())
 
 
 class AuthoringTrace:
@@ -376,6 +390,9 @@ def preflight_authoring(plan, root, evidence):
             spec_json=json.dumps(request.spec),
             limits=request.limits,
             created_at_utc=now(),
+            robustness_config=request.robustness_config.to_canonical_json(
+                real_tick_admission_policy=request.real_tick_admission_policy,
+            ),
         )
         _validate_evidence_window_or_exit(
             campaign, from_date=date.fromisoformat(AUTHORING_FROM_DATE),
@@ -417,8 +434,8 @@ def preflight_authoring(plan, root, evidence):
 
         server = NativeDispatch()
         design_id = plan.scope.campaign_id + "-design"
-        design = fixtures._technical_control_design(strategy_id=plan.scope.campaign_id)
-        source = fixtures._TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8")
+        design = operational_design(plan.scope.campaign_id)
+        source = OPERATIONAL_SOURCE.read_text(encoding="utf-8")
         try:
             fixtures._walk_authoring_to_mint(
                 AuthoringTrace(server, evidence, lambda *_args, **_kwargs: None),
@@ -436,6 +453,7 @@ def preflight_authoring(plan, root, evidence):
         assert record is not None and record.campaign_id == campaign.id
         assert json.loads(record.design_json) == design.model_dump(mode="json")
         assert record.fingerprint is not None and record.candidate_id is None
+        preflight_fresh_config(conn, campaign, design, record, plan)
         authored = workspace / design_id / "Experts" / f"{design.strategy_id}.mq5"
         assert authored.read_text(encoding="utf-8") == source
         assert run_static_checks(source, design, require_dependency_declarations=True).passed
@@ -455,6 +473,7 @@ def preflight_authoring(plan, root, evidence):
             else:
                 assert reply.get("error") == "CompiledArtifactMissingError", reply
         result = {
+            "fresh_config_admitted": True,
             "admitted_tools": list(replies),
             "compile_dependency_calls": len(denied),
             "source_sha256": hashlib.sha256(authored.read_bytes()).hexdigest(),
@@ -465,3 +484,53 @@ def preflight_authoring(plan, root, evidence):
         return result
     finally:
         conn.close()
+
+
+def preflight_fresh_config(conn, campaign, design, record, plan):
+    """Call CLI admission on an explicitly unpersisted future-candidate projection."""
+    from rtb.campaign.limits import CampaignLimits, CampaignUsageInputs, first_violated_limit
+    from rtb.campaign.usage import compute_campaign_usage
+    from rtb.flow.minting import _selected_params_json
+    from rtb.orchestrator import __main__ as cli
+    from rtb.storage.campaigns import Candidate
+
+    usage = compute_campaign_usage(
+        conn, campaign, design,
+        CampaignUsageInputs(now_utc=campaign.created_at_utc, design_row_id=record.id),
+    )
+    assert first_violated_limit(CampaignLimits.from_mapping(json.loads(campaign.limits_json)),
+                                usage) is None
+    candidate = Candidate(
+        0, campaign.id, plan.candidate_key, "GENERATED", _selected_params_json(design),
+        None, usage.generation, usage.optimization_passes, usage.parameter_count,
+        usage.complexity_score, campaign.created_at_utc,
+    )
+    cli._check_campaign_is_active(campaign)
+    cli._check_entry_state(candidate)
+    cli._verify_campaign_config(conn, campaign, plan.configs)
+    cli._verify_robustness_config(conn, candidate, plan.configs)
+    assert required_evaluation_windows(campaign, plan.configs) == plan.windows
+
+
+def operational_design(strategy_id):
+    """A fixed, non-edge long/flat control; no shared receipt-fixture mutation."""
+    from rtb.flow.models import StrategyDesign
+    from tests.test_production_path_integration import _technical_control_design
+    body = _technical_control_design(strategy_id=strategy_id).model_dump(mode="json")
+    body["behavior"] = "Operational long/flat control with closed-bar slope exits; no edge claim."
+    body["signals"]["exit_description"] = (
+        "Close owned positions when closed-bar MA slope is nonpositive."
+    )
+    body["parameters"][0].update(minimum=8, maximum=12)
+    body["acceptance_examples"].append({
+        **body["acceptance_examples"][0],
+        "example_id": "operational-control-flat",
+        "given": "the closed-bar MA slope is nonpositive and an owned position exists",
+        "expect": "the control reports a confirmed close of owned exposure",
+        "conditions": {"ma_cross_up": 0.0, "has_own_position": 1.0},
+        "condition_scales": {"ma_cross_up": "unit_interval", "has_own_position": "unit_interval"},
+        "expected_long_signal": None,
+        "expected_short_signal": None,
+        "expected_exit": True,
+    })
+    return StrategyDesign.model_validate(body)

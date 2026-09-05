@@ -3,6 +3,30 @@
 from pathlib import Path
 
 
+def stable_database_backup(source: Path, destination: Path, *, timeout: float = 5.0) -> str:
+    """Close and checkpoint a standalone SQLite snapshot before returning its digest."""
+    import hashlib
+    import sqlite3
+    import time
+    from contextlib import closing
+
+    source, destination = source.resolve(), destination.resolve()
+    if source == destination:
+        raise ValueError("Evidence backup cannot replace its source")
+    started = time.monotonic()
+    def progress(*_args):
+        if time.monotonic() - started > timeout:
+            raise TimeoutError("Evidence backup exceeded its declared deadline")
+    with closing(sqlite3.connect(source.as_uri() + "?mode=ro", uri=True, timeout=1)) as reader:
+        with closing(sqlite3.connect(destination, timeout=1)) as writer:
+            reader.backup(writer, pages=256, progress=progress, sleep=0.05)
+            writer.commit()
+            assert writer.execute("pragma wal_checkpoint(TRUNCATE)").fetchone()[0] == 0
+            assert writer.execute("pragma journal_mode=DELETE").fetchone()[0] == "delete"
+            writer.commit()
+    return hashlib.sha256(destination.read_bytes()).hexdigest()
+
+
 def isolated_database(pytest_root: Path) -> Path | None:
     root = pytest_root.resolve()
     physical = {p.resolve() for p in root.glob("*/operational.db")}

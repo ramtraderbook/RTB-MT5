@@ -1,0 +1,43 @@
+{
+  "walk_forward": {
+    "n_folds": 2,
+    "min_fold_days": 30
+  },
+  "true_walk_forward": {
+    "mode": "ROLLING",
+    "n_windows": 2,
+    "train_days": 20,
+    "validation_days": 20,
+    "step_days": 20
+  },
+  "sensitivity": {
+    "perturbations": [
+      {
+        "name": "FastPeriod",
+        "step": 1,
+        "n_steps": 1,
+        "min_value": 9,
+        "max_value": 11
+      }
+    ],
+    "max_grid_points": 3
+  },
+  "optimization": {
+    "axes": [
+      {
+        "name": "FastPeriod",
+        "step": 1,
+        "n_steps": 1,
+        "min_value": 9,
+        "max_value": 11
+      }
+    ],
+    "max_grid_points": 3
+  },
+  "monte_carlo": {},
+  "smoke": {
+    "window_days": 7,
+    "min_smoke_trades": 1
+  },
+  "oos_criterion": "default"
+}

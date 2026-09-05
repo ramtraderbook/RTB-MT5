@@ -1,0 +1,9 @@
+{
+  "source_run": "professional-operational-ee8cbec1dfe84c25b9f42c208dcf1076",
+  "source_commit": "30cc8e79493c3ffde3eac3358b16a2ddfd10c601",
+  "files": {
+    "refused-cli.json": "ecd3565321185464eab862287ec06451bb6b9b0eaf35c87cb7b84b68289d4790",
+    "refused-pipeline.json": "3d0df45f3db2d65801a408c6482aae7a86901379c8c30e15aec6f55b3c29f44b"
+  },
+  "capture": "Exact original failed native CLI/config bytes; no fabricated successful evidence."
+}

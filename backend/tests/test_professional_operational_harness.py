@@ -42,8 +42,6 @@ def test_isolated_professional_campaign_reaches_honest_terminal_verdict(tmp_path
 
 @pytest.mark.parametrize("kind,state", [
     ("APPROVED", "APPROVED_FOR_DEMO"),
-    ("REJECTED_BY_GATE", "CANDIDATE_REJECTED"),
-    ("REJECTED_BY_OPERATOR", "CANDIDATE_REJECTED"),
 ])
 def test_native_terminal_verdict_accepts_exact_exit_and_persisted_state(kind, state):
     import json
@@ -180,6 +178,194 @@ def test_backup_error_cannot_abort_heartbeat():
         raise OSError("controlled backup failure")
     assert not preservation_tick(failed_backup, record, elapsed_seconds=30)
     assert events[-1] == ("heartbeat", {"preservation_complete": False, "elapsed_seconds": 30})
+
+
+def test_operator_rejection_is_not_a_metrics_terminal_result():
+    import json
+
+    from rtb.orchestrator.bootstrap import LauncherOutcomeKind, build_result_document
+    from tests.professional_operational_harness import validate_native_result
+    document, code = build_result_document(
+        LauncherOutcomeKind.REJECTED_BY_OPERATOR, candidate_id="candidate",
+        campaign_id="campaign", final_state="CANDIDATE_REJECTED",
+    )
+    with pytest.raises(AssertionError):
+        validate_native_result(json.dumps(document), code, candidate_id="candidate",
+                               campaign_id="campaign", persisted_state="CANDIDATE_REJECTED")
+
+
+def test_complete_native_grid_admission_before_profile(tmp_path):
+    from rtb.orchestrator.__main__ import _verify_robustness_config
+    from rtb.storage import db
+    from rtb.storage.campaigns import Candidate
+    from tests.professional_operational_harness import preflight_authoring
+    from tests.test_production_path_integration import _make_campaign
+    plan = campaign_plan(tmp_path)
+    conn = db.connect(":memory:")
+    try:
+        campaign = _make_campaign(conn, campaign_id=plan.scope.campaign_id)
+        # Input-only projection for the native grid predicate, not minted evidence.
+        candidate = Candidate(1, campaign.id, plan.candidate_key, "GENERATED",
+                              '{"FastPeriod":10}', None, 0, 0, 1, 1.0, campaign.created_at_utc)
+        _verify_robustness_config(conn, candidate, plan.configs)
+    finally:
+        conn.close()
+    result = preflight_authoring(plan, tmp_path / "admission", tmp_path)
+    assert result["fresh_config_admitted"] is True
+
+
+def test_stable_backup_hash_survives_close_gc_and_checkpoint(tmp_path):
+    import gc
+    import hashlib
+    import sqlite3
+
+    from tests.operational_evidence import stable_database_backup
+    source, target = tmp_path / "source.db", tmp_path / "final.db"
+    writer = sqlite3.connect(source)
+    try:
+        writer.execute("pragma journal_mode=WAL")
+        writer.execute("create table evidence(value text)")
+        writer.execute("insert into evidence values ('actual persisted row')")
+        writer.commit()
+        expected = stable_database_backup(source, target)
+        gc.collect()
+        reader = sqlite3.connect(target)
+        try:
+            row = reader.execute("select value from evidence").fetchone()
+            assert row[0] == "actual persisted row"
+            reader.execute("pragma wal_checkpoint(TRUNCATE)")
+        finally:
+            reader.close()
+        assert hashlib.sha256(target.read_bytes()).hexdigest() == expected
+        assert not target.with_name(target.name + "-wal").exists()
+        assert not target.with_name(target.name + "-shm").exists()
+    finally:
+        writer.close()
+
+
+def test_native_backtest_job_root_is_scoped_to_authoring_directory(tmp_path):
+    from pathlib import Path
+
+    from rtb.tester.process import DEFAULT_JOBS_ROOT
+    from tests.professional_operational_harness import authoring_working_directory
+    previous = Path.cwd()
+    with authoring_working_directory(tmp_path):
+        assert DEFAULT_JOBS_ROOT.absolute() == tmp_path / "backend/var/tester_jobs"
+    assert Path.cwd() == previous
+
+
+def test_native_gate_kind_without_durable_metrics_is_refused():
+    import json
+
+    from rtb.orchestrator.bootstrap import LauncherOutcomeKind, build_result_document
+    from tests.professional_operational_harness import validate_native_result
+    document, code = build_result_document(
+        LauncherOutcomeKind.REJECTED_BY_GATE, candidate_id="candidate", campaign_id="campaign",
+        final_state="CANDIDATE_REJECTED",
+    )
+    with pytest.raises(AssertionError, match="Metrics evidence"):
+        validate_native_result(json.dumps(document), code, candidate_id="candidate",
+                               campaign_id="campaign", persisted_state="CANDIDATE_REJECTED")
+
+
+def test_real_smoke_composition_writes_job_inside_scoped_root(tmp_path, monkeypatch):
+    from datetime import date
+    from functools import partial
+    from pathlib import Path
+
+    from rtb.flow import adapters
+    from rtb.flow.adapters import make_real_smoke_fn
+    from rtb.tester import process
+    from tests.professional_operational_harness import authoring_working_directory
+    from tests.test_flow_adapters import _research_terminal_under
+    approved = _research_terminal_under(tmp_path)
+    artifact = tmp_path / "workspace/Experts/control.ex5"
+    artifact.parent.mkdir(parents=True)
+    artifact.write_bytes(b"Path-only input; not compiled evidence")
+    observed = []
+    def denied_launch(*args, **kwargs):
+        observed.append(Path(kwargs["cwd"]))
+        raise RuntimeError("Offline launch boundary")
+    monkeypatch.setattr(process, "launch", denied_launch)
+    # Only substitute the test fixture's temporary approved prefix; native
+    # job/config composition remains real and launch is explicitly forbidden.
+    monkeypatch.setattr(adapters, "run_backtest", partial(
+        adapters.run_backtest, research_prefix=approved.research_prefix,
+    ))
+    smoke = make_real_smoke_fn(approved, symbol="EURUSD", period="M15",
+                              from_date=date(2020, 1, 2), to_date=date(2020, 1, 9), min_trades=1)
+    with authoring_working_directory(tmp_path), pytest.raises(RuntimeError,
+                                                              match="Offline launch boundary"):
+        smoke(artifact)
+    assert len(observed) == 1 and observed[0].is_relative_to(tmp_path / "backend/var/tester_jobs")
+    assert (observed[0] / "tester.ini").is_file()
+
+
+def test_retained_real_refusal_fixture_reproduces_native_cross_grid_error(tmp_path):
+    import hashlib
+    import json
+    from pathlib import Path
+
+    from rtb.orchestrator.__main__ import _Refusal, _verify_robustness_config
+    from rtb.orchestrator.bootstrap import load_pipeline_config_file
+    from rtb.storage import db
+    from rtb.storage.campaigns import Candidate
+    from tests.test_production_path_integration import _make_campaign
+    root = Path(__file__).parent / "fixtures/operational_admission"
+    provenance = json.loads((root / "provenance.json").read_text())
+    for path, expected in provenance["files"].items():
+        assert hashlib.sha256((root / path).read_bytes()).hexdigest() == expected
+    actual = json.loads((root / "refused-cli.json").read_text())
+    assert (actual["kind"], actual["exit_code"]) == ("REFUSED", 5)
+    conn = db.connect(":memory:")
+    try:
+        campaign = _make_campaign(conn, campaign_id=actual["campaign_id"])
+        candidate = Candidate(1, campaign.id, actual["candidate_id"], "GENERATED",
+                              '{"FastPeriod":10}', None, 0, 0, 1, 1.0, campaign.created_at_utc)
+        with pytest.raises(_Refusal, match="perturbed value 8") as failure:
+            _verify_robustness_config(conn, candidate,
+                                      load_pipeline_config_file(root / "refused-pipeline.json"))
+        assert str(failure.value) == actual["failure"]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("reason", [
+    "compile:rejected:launch failure", "operator:rejected", "limit:max_candidates",
+    "winner-revalidation:inconclusive:retries-exhausted",
+    "true_walk_forward:rejected:unproven", "sensitivity:rejected:unproven",
+    "montecarlo:rejected",
+])
+def test_rejected_state_and_reason_without_native_metrics_never_suffice(tmp_path, reason):
+    from rtb.orchestrator.errors import InputBindingError
+    from rtb.storage import db
+    from rtb.storage.campaigns import CandidateRepository, TransitionLogRepository
+    from rtb.walkforward.errors import FoldExecutionError
+    from tests.operational_metrics import require_metric_rejection
+    from tests.test_production_path_integration import _make_campaign
+    conn = db.connect(":memory:")
+    try:
+        plan = campaign_plan(tmp_path)
+        campaign = _make_campaign(conn, campaign_id=plan.scope.campaign_id)
+        candidate = CandidateRepository(conn).create(
+            campaign_id=campaign.id, candidate_id=plan.candidate_key,
+            params_json='{"FastPeriod":10}',
+            generation=0, parameter_count=1, complexity_score=1.0,
+            created_at_utc=campaign.created_at_utc,
+        )
+        # Deliberately unproven terminal claims: none may be promoted to evidence.
+        conn.execute("update candidates set state='CANDIDATE_REJECTED' where id=?", (candidate.id,))
+        conn.commit()
+        TransitionLogRepository(conn).append(
+            campaign_id=campaign.id, candidate_id=candidate.id, from_state="GENERATED",
+            to_state="CANDIDATE_REJECTED", reason=reason, occurred_at_utc=campaign.created_at_utc,
+        )
+        with pytest.raises((AssertionError, InputBindingError, FoldExecutionError)):
+            require_metric_rejection(
+                conn, candidate.candidate_id, campaign.campaign_id, plan.configs,
+            )
+    finally:
+        conn.close()
 
 
 def test_authoring_stops_at_first_real_native_error_and_preserves_reply(tmp_path):
