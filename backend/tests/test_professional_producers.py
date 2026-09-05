@@ -539,9 +539,11 @@ def test_professional_boundary_forwards_explicit_tester_timeout(
     assert captured["timeout"] == 780.0
 
 
+@pytest.mark.parametrize("losing_optimization_point", [False, True])
 def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,
+    losing_optimization_point: bool,
 ) -> None:
     conn = connect(":memory:")
     campaign, candidate, strategy, _ = driver._setup(
@@ -782,6 +784,12 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
             if kwargs["stage"] == "optimization"
             else driver._make_profitable_report()
         )
+        if (losing_optimization_point and kwargs["stage"] == "optimization"
+                and calls.count("optimization") == 1):
+            parsed_report = dataclasses.replace(
+                parsed_report,
+                metrics=dataclasses.replace(parsed_report.metrics, total_net_profit=-2.0),
+            )
         execution = ProfessionalBoundaryExecution(
             receipt,
             parsed_report.metrics.total_net_profit,

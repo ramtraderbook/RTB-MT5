@@ -50,13 +50,16 @@ def _policy() -> PromotionPolicyV1:
     )
 
 
-def _run(conn, calls, *, crash=None, receipt_model=4):
+def _run(conn, calls, *, crash=None, receipt_model=4, decisive_scores=None, full_grid=False,
+         decisive_trades=10, decisive_drawdown=1):
     def execute(stage, point, dispatch):
         calls.append((stage, point["p"], dispatch.attempt_ordinal))
         if crash == (stage, point["p"]):
             raise RuntimeError("injected crash after durable claim")
         score = ({0: 9, 1: 8, 2: 7} if stage.startswith("SCREENING")
                  else {0: 1, 1: 5, 2: 3})[point["p"]]
+        if decisive_scores is not None and not stage.startswith("SCREENING"):
+            score = decisive_scores[point["p"]]
         receipt = _receipt(model=receipt_model)
         reservation = dataclasses.replace(
             receipt.reservation_identity, attempt_nonce=dispatch.dispatch_id[:32]
@@ -106,8 +109,8 @@ def _run(conn, calls, *, crash=None, receipt_model=4):
         attempt = attempts.commit(
             attempt.attempt_id,
             outcome_json=json.dumps(
-                {"max_drawdown": 1, "net_profit": score, "status": "completed",
-                 "total_trades": 10}, sort_keys=True, separators=(",", ":"),
+                {"max_drawdown": decisive_drawdown, "net_profit": score, "status": "completed",
+                 "total_trades": decisive_trades}, sort_keys=True, separators=(",", ":"),
             ), verdict="PASS", receipt=receipt,
             committed_at_utc="2026-08-14T00:00:03Z", execution_claim_token=claim,
         )
@@ -115,16 +118,17 @@ def _run(conn, calls, *, crash=None, receipt_model=4):
                  "attempt_outcome_sha256": hashlib.sha256(
                      (attempt.outcome_json or "").encode()
                  ).hexdigest(),
-                 "metrics": {"max_drawdown": 1, "net_profit": score,
-                             "total_trades": 10},
-                 "objective": score,
+                 "metrics": {"max_drawdown": decisive_drawdown, "net_profit": score,
+                             "total_trades": decisive_trades},
+                 "objective": score if score > 0 else None,
                  "receipt_sha256": receipt.canonical_sha256(),
                  "reservation_sha256": reservation.canonical_sha256(),
-                 "selectable": True}, json.loads(receipt.canonical_json()))
+                 "selectable": score > 0}, json.loads(receipt.canonical_json()))
 
     return run_staged_optimization(
         StagedOptimizationRepository(conn), candidate_id=1,
-        points=({"p": 0}, {"p": 1}, {"p": 2}), policy=_policy(),
+        points=({"p": 0}, {"p": 1}, {"p": 2}),
+        policy=dataclasses.replace(_policy(), shortlist_k=3) if full_grid else _policy(),
         execute=execute, now_fn=lambda: "2026-08-19T00:00:00.000000Z",
         decisive_context={
             "profile_sha256": _receipt().requested_profile_sha256,
@@ -795,10 +799,13 @@ def test_response_before_outcome_crash_recovers_seal_without_redispatch(
     assert calls.count(before[-1]) == 1
 
 
+@pytest.mark.parametrize("losing", [False, True])
 def test_professional_commit_before_seal_recovers_without_decisive_redispatch(
     monkeypatch: pytest.MonkeyPatch,
+    losing: bool,
 ) -> None:
     conn, calls = _db(), []
+    scores = {0: -2, 1: -3, 2: 5} if losing else None
     original = StagedOptimizationRepository.append_sealed
     raised = False
 
@@ -812,14 +819,14 @@ def test_professional_commit_before_seal_recovers_without_decisive_redispatch(
 
     monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", crash_before_seal)
     with pytest.raises(RuntimeError, match="before staged seal"):
-        _run(conn, calls)
+        _run(conn, calls, decisive_scores=scores)
     assert conn.execute(
         "SELECT count(*) FROM professional_stage_attempts "
         "WHERE stage='optimization' AND state='COMMITTED' AND verdict='PASS'"
     ).fetchone() == (1,)
     monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", original)
     before = list(calls)
-    _run(conn, calls)
+    _run(conn, calls, decisive_scores=scores)
     assert calls[: len(before)] == before
     assert calls.count(before[-1]) == 1
 
@@ -1177,3 +1184,90 @@ def test_staged_gate_refuses_incomplete_inflated_or_model1_decisive_evidence() -
     model1 = _db()
     with pytest.raises(ValueError, match="effective tester model mismatch"):
         _run(model1, [], receipt_model=1)
+
+
+def test_authenticated_losing_point_does_not_hide_selectable_shortlist_peer():
+    from rtb.campaign.staged_optimization_gate import reconstruct_staged_optimization
+    conn = _db()
+    calls = []
+    result = _run(conn, calls, decisive_scores={0: -2, 1: -3, 2: 5})
+    assert result.winner_ordinal == 2
+    assert len([call for call in calls if call[0] == "DECISIVE_MODEL4"]) == 2
+    document, rows, best = reconstruct_staged_optimization(conn, 1, result)
+    assert len(rows) == 2 and rows[0]["objective"] is None and best == 1
+    assert _run(conn, [], decisive_scores={0: -2, 1: -3, 2: 5}) == result
+    assert _gate(conn, result).state == "OPTIMIZED"
+
+
+def test_authenticated_shortlist_loss_without_full_grid_remains_inconclusive():
+    from rtb.optimization.errors import AllPointsUnprofitableError, NoSelectablePointError
+    conn = _db()
+    calls = []
+    with pytest.raises(NoSelectablePointError) as failure:
+        _run(conn, calls, decisive_scores={0: -2, 1: -5, 2: -3})
+    assert not isinstance(failure.value, AllPointsUnprofitableError)
+    assert len([call for call in calls if call[0] == "DECISIVE_MODEL4"]) == 2
+
+
+def test_authenticated_full_grid_loss_can_prove_native_metric_rejection():
+    from rtb.campaign.staged_optimization_gate import require_staged_unprofitable_grid
+    from rtb.optimization.errors import AllPointsUnprofitableError
+    conn = _db()
+    calls = []
+    with pytest.raises(AllPointsUnprofitableError) as failure:
+        _run(conn, calls, decisive_scores={0: -2, 1: -5, 2: -3}, full_grid=True)
+    assert len([call for call in calls if call[0] == "DECISIVE_MODEL4"]) == 3
+    result = require_staged_unprofitable_grid(conn, 1, ({"p": 0}, {"p": 1}, {"p": 2}), 1)
+    assert result == failure.value.point_results
+    with pytest.raises(ValueError):
+        require_staged_unprofitable_grid(conn, 1, ({"p": 0}, {"p": 1}), 1)
+    with pytest.raises(ValueError):
+        require_staged_unprofitable_grid(conn, 1, ({"p": 0}, {"p": 1}, {"p": 2}), 10)
+
+
+def test_native_optimization_rejection_is_accepted_only_with_authenticated_grid():
+    from types import SimpleNamespace
+
+    from rtb.campaign.pipeline import record_optimization_rejection
+    from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+    from rtb.optimization.errors import AllPointsUnprofitableError
+    from tests.operational_metrics import require_metric_rejection
+    conn = _db()
+    with pytest.raises(AllPointsUnprofitableError) as failure:
+        _run(conn, [], decisive_scores={0: -2, 1: -5, 2: -3}, full_grid=True)
+    conn.execute("UPDATE candidates SET state='BACKTESTED',params_json=? WHERE id=1",
+                 (json.dumps({"p": 1}),))
+    config = OptimizationConfig(axes=(OptimizationAxis("p", 1, 1, 0, 2),),
+                                max_grid_points=3, min_trades_per_point=1)
+    record_optimization_rejection(
+        conn, campaign=CampaignRepository(conn).get("c-1"),
+        candidate=CandidateRepository(conn).get("cand-1"),
+        usage=CampaignUsage(1, 1, 0, 1, 1, 1),
+        point_results=failure.value.point_results, min_trades_per_point=1, now_utc="now",
+    )
+    require_metric_rejection(conn, "cand-1", "c-1", SimpleNamespace(optimization=config))
+    conn.execute("DROP TRIGGER staged_outcomes_no_update")
+    conn.execute(
+        "UPDATE staged_attempt_outcomes SET receipt_sha256=? WHERE dispatch_id="
+        "(SELECT dispatch_id FROM staged_attempt_dispatches WHERE stage='DECISIVE_MODEL4' LIMIT 1)",
+        ("0" * 64,),
+    )
+    with pytest.raises(ValueError):
+        require_metric_rejection(conn, "cand-1", "c-1", SimpleNamespace(optimization=config))
+
+
+@pytest.mark.parametrize("trades,drawdown", [(0, 1), (10, 0)])
+def test_complete_but_degraded_loss_is_not_a_metric_rejection(trades, drawdown):
+    from rtb.optimization.errors import AllPointsUnprofitableError, NoSelectablePointError
+    conn = _db()
+    with pytest.raises(NoSelectablePointError) as failure:
+        _run(conn, [], decisive_scores={0: -2, 1: -5, 2: -3}, full_grid=True,
+             decisive_trades=trades, decisive_drawdown=drawdown)
+    assert not isinstance(failure.value, AllPointsUnprofitableError)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf")])
+def test_nonfinite_decisive_metric_never_becomes_metric_rejection(value):
+    conn = _db()
+    with pytest.raises(ValueError):
+        _run(conn, [], decisive_scores={0: value, 1: -5, 2: -3}, full_grid=True)

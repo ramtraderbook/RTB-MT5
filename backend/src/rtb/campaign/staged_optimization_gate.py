@@ -6,6 +6,7 @@ import dataclasses
 import hashlib
 import json
 import sqlite3
+from collections.abc import Mapping
 from decimal import Decimal, InvalidOperation
 
 from rtb.campaign.errors import CampaignClosedError, IllegalTransitionError
@@ -13,8 +14,10 @@ from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.optimization.models import (
     FunnelSelectionResult,
+    OptimizationPointResult,
     ScreeningPointV1,
     StagedOptimizationResult,
+    whole_grid_unprofitable,
 )
 from rtb.optimization.promotion import promote_stable_diverse
 from rtb.storage.campaigns import (
@@ -28,6 +31,8 @@ from rtb.storage.evidence import StagedOptimizationRepository
 from rtb.tester.receipt import TesterExecutionReceipt
 
 __all__ = [
+    "decisive_ranking_row",
+    "require_staged_unprofitable_grid",
     "evaluate_funnel_selection_gate",
     "evaluate_staged_optimization_gate",
     "reconstruct_funnel_selection",
@@ -284,6 +289,60 @@ def _resolved(
     return resolved
 
 
+def decisive_ranking_row(
+    outcome: Mapping[str, object], ordinal: int, parameters_json: str,
+) -> dict[str, object]:
+    """Preserve authenticated nonselectability without a numeric sentinel."""
+    objective = outcome.get("objective")
+    if outcome.get("selectable") is False and objective is None:
+        score = None
+    elif outcome.get("selectable") is True:
+        score = str(_finite(objective))
+    else:
+        raise ValueError("decisive selectability is malformed")
+    return {"objective": score, "ordinal": ordinal, "parameters_json": parameters_json}
+
+
+def require_staged_unprofitable_grid(
+    conn: sqlite3.Connection, candidate_id: int,
+    points: tuple[Mapping[str, object], ...], minimum_trades: int,
+) -> tuple[OptimizationPointResult, ...]:
+    """Authenticate the complete planned Model4 grid before a metric rejection."""
+    repository = StagedOptimizationRepository(conn)
+    plan = repository.get_plan(candidate_id)
+    if plan is None:
+        raise ValueError("staged loss plan is unavailable")
+    document = json.loads(plan.plan_json)
+    if (document.get("schema_version") != 2
+            or document.get("minimum_trades_per_point") != minimum_trades
+            or document["points"] != [_json(dict(point)) for point in points]):
+        raise ValueError("staged loss plan differs from the required grid/policy")
+    rows = _resolved(conn, repository, candidate_id, "DECISIVE_MODEL4",
+                     tuple(range(len(points))))
+    measured = []
+    for ordinal, point in enumerate(points):
+        payload, raw_receipt = rows[ordinal]
+        TesterExecutionReceipt.from_json(raw_receipt).require_decisive()
+        dispatches = [row for row in repository.list_dispatches(candidate_id)
+                      if row.stage == "DECISIVE_MODEL4" and row.point_ordinal == ordinal]
+        dispatch = dispatches[-1]
+        identity = json.loads(dispatch.identity_json)
+        if (dispatch.plan_sha256 != plan.plan_sha256
+                or identity.get("parameters") != point
+                or identity.get("minimum_trades") != minimum_trades
+                or identity.get("objective_name") != "net_profit_over_max_drawdown"):
+            raise ValueError("staged loss dispatch differs from its plan")
+        metrics = payload["metrics"]
+        measured.append(OptimizationPointResult(
+            ordinal, {}, metrics["net_profit"], metrics["max_drawdown"],
+            metrics["total_trades"],
+        ))
+    result = tuple(measured)
+    if not whole_grid_unprofitable(result, min_trades_per_point=minimum_trades):
+        raise ValueError("authenticated grid does not prove whole-grid unprofitability")
+    return result
+
+
 def reconstruct_staged_optimization(
     conn: sqlite3.Connection,
     candidate_id: int,
@@ -339,14 +398,13 @@ def reconstruct_staged_optimization(
             TesterExecutionReceipt.from_json(decisive_rows[ordinal][1]).require_decisive()
         except ValueError as exc:
             raise ValueError("decisive Model4 receipt is inconclusive") from exc
-        decisive.append(
-            {
-                "objective": str(_finite(decisive_rows[ordinal][0].get("objective"))),
-                "ordinal": ordinal,
-                "parameters_json": document["points"][ordinal],
-            }
-        )
-    winner = min(decisive, key=lambda row: (-Decimal(row["objective"]), row["ordinal"]))
+        decisive.append(decisive_ranking_row(
+            decisive_rows[ordinal][0], ordinal, document["points"][ordinal],
+        ))
+    selectable = [row for row in decisive if row["objective"] is not None]
+    if not selectable:
+        raise ValueError("staged result has no selectable point")
+    winner = min(selectable, key=lambda row: (-Decimal(row["objective"]), row["ordinal"]))
     root = hashlib.sha256(_json(decisive).encode()).hexdigest()
     fresh = StagedOptimizationResult(
         plan.plan_sha256,
@@ -437,7 +495,8 @@ def evaluate_staged_optimization_gate(
                 ]
             ),
             grid_metrics_json=_json(decisive),
-            scores_json=_json([float(row["objective"]) for row in decisive]),
+            scores_json=_json([None if row["objective"] is None else float(row["objective"])
+                               for row in decisive]),
             objective_name=document["promotion_policy"]["objective_name"],
             best_index=best_index,
             best_params_json=_json(winner),

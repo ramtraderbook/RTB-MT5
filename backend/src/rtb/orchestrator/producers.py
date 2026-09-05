@@ -434,8 +434,6 @@ def build_optimization_producer(
                 saved_outcome["max_drawdown"], metrics.total_trades,
             )
             score = objective(point_result)
-            if score is None:
-                raise ValueError("decisive shortlist point is not selectable")
             return (
                 {"attempt_id": attempt_id,
                  "attempt_outcome_sha256": hashlib.sha256(
@@ -448,7 +446,7 @@ def build_optimization_producer(
                  },
                  "objective": score, "receipt_sha256": receipt.canonical_sha256(),
                  "reservation_sha256": receipt.reservation_identity.canonical_sha256(),
-                 "selectable": True},
+                 "selectable": score is not None},
                 json.loads(receipt.canonical_json()),
             )
 

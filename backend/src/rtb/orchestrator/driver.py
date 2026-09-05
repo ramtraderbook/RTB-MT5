@@ -1879,6 +1879,14 @@ def _step_backtested(
                 **artifacts.backtest_kwargs,
             )
     except AllPointsUnprofitableError as exc:
+        if profile_bound:
+            from rtb.campaign.staged_optimization_gate import require_staged_unprofitable_grid
+            authenticated = require_staged_unprofitable_grid(
+                conn, candidate.id, tuple(dict(point.params) for point in grid),
+                configs.optimization.min_trades_per_point,
+            )
+            if authenticated != exc.point_results:
+                raise InputBindingError("staged loss differs from authenticated full grid") from exc
         # `configs.optimization.min_trades_per_point`, NOT
         # `exc.min_trades_per_point`: the writer re-derives the verdict
         # from the CAMPAIGN's own declared floor, so an exception

@@ -1973,8 +1973,6 @@ class StagedOptimizationRepository:
             objective = net
         else:
             raise ValueError("committed staged recovery objective is unsupported")
-        if objective is None:
-            raise ValueError("committed staged recovery attempt is not selectable")
         payload_json = json.dumps(
             {"attempt_id": attempt.attempt_id,
              "attempt_outcome_sha256": hashlib.sha256(
@@ -1982,7 +1980,8 @@ class StagedOptimizationRepository:
              ).hexdigest(),
              "dispatch_id": dispatch.dispatch_id, "metrics": metrics,
              "objective": objective, "receipt_sha256": attempt.receipt_sha256,
-             "reservation_sha256": reservation.canonical_sha256(), "selectable": True},
+             "reservation_sha256": reservation.canonical_sha256(),
+             "selectable": objective is not None},
             sort_keys=True, separators=(",", ":"), allow_nan=False,
         )
         receipt_json = receipt.canonical_json()

@@ -9,7 +9,12 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
+from rtb.campaign.staged_optimization_gate import (
+    decisive_ranking_row,
+    require_staged_unprofitable_grid,
+)
 from rtb.optimization.config import PromotionPolicyV1
+from rtb.optimization.errors import AllPointsUnprofitableError, NoSelectablePointError
 from rtb.optimization.models import (
     FunnelSelectionResult,
     ScreeningPointV1,
@@ -248,9 +253,25 @@ def run_staged_optimization(
             parameters=points[promoted.ordinal], execute=execute, now_fn=now_fn,
             identity_context=context,
         )
-        decisive.append({"objective": _objective(outcome), "ordinal": promoted.ordinal,
-                         "parameters_json": point_json[promoted.ordinal]})
-    winner = min(decisive, key=lambda row: (-Decimal(row["objective"]), row["ordinal"]))
+        decisive.append(decisive_ranking_row(
+            outcome, promoted.ordinal, point_json[promoted.ordinal],
+        ))
+    selectable = [row for row in decisive if row["objective"] is not None]
+    if not selectable:
+        # A shortlist alone is never a whole-grid metric verdict.
+        if {row["ordinal"] for row in decisive} == set(range(len(points))):
+            try:
+                measured = require_staged_unprofitable_grid(
+                    repository._conn, candidate_id, points, minimum_trades_per_point,
+                )
+            except ValueError as exc:
+                raise NoSelectablePointError("staged grid is inconclusive") from exc
+            raise AllPointsUnprofitableError(
+                "authenticated complete staged grid is unprofitable",
+                point_results=measured, min_trades_per_point=minimum_trades_per_point,
+            )
+        raise NoSelectablePointError("staged shortlist has no selectable point")
+    winner = min(selectable, key=lambda row: (-Decimal(row["objective"]), row["ordinal"]))
     decisive_json = _json(decisive)
     return StagedOptimizationResult(
         plan.plan_sha256, promotion.canonical_sha256(), int(winner["ordinal"]),
