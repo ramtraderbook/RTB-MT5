@@ -129,6 +129,29 @@ def _failed_drive_job(conn, database: Path, *, attestation_failure: bool = False
     return repository.get(job.id)
 
 
+def _failed_drive_recovery_job(conn, database: Path, *, append_later_successor: bool = False):
+    predecessor = _failed_drive_job(conn, database)
+    repository = OperatorJobRepository(conn)
+    successor, _recovery, _created = repository.recover_failed_drive(
+        predecessor.id, owner_absent=True,
+    )
+    started = "2026-08-19T00:00:00Z"
+    identity = ProcessInfo(
+        424245, sys.executable, subprocess.list2cmdline(successor.arguments), started,
+    )
+    repository.mark_running(
+        successor.id, pid=identity.pid, process_started_at_utc=started,
+        executable=sys.executable, fingerprint=process_fingerprint(identity),
+    )
+    repository.finish(successor.id, state="failed", exit_code=1, stdout="", stderr="")
+    if append_later_successor:
+        later, _recovery, _created = repository.recover_failed_drive(
+            successor.id, owner_absent=True,
+        )
+        repository.finish(later.id, state="failed", exit_code=1, stdout="", stderr="")
+    return repository.get(successor.id)
+
+
 def _recover(conn, database: Path, dispatch_id: str, job_id: str, processes=(), now="now"):
     return recover_staged_dispatch(
         conn, database=database, candidate_public_id="cand-1",
@@ -186,7 +209,7 @@ def test_offline_recovery_atomically_replaces_linked_professional_attempt(
         claimed_at_utc="2026-08-19T00:00:01Z",
     )
     database = tmp_path / "custom-root" / "research.db"
-    job = _failed_staged_job(conn, database, dispatch.dispatch_id)
+    job = _failed_drive_recovery_job(conn, database, append_later_successor=True)
     terminal = database.parent / "Research-01"
     terminal.mkdir()
     config = database.parent / "config" / "pipeline.json"
@@ -217,6 +240,7 @@ def test_offline_recovery_atomically_replaces_linked_professional_attempt(
     replacement = StagedOptimizationRepository(conn).get_dispatch(
         result["replacement_dispatch_id"]
     )
+    assert result["failed_job_id"] == job.id
     assert result["original_professional_attempt_id"] == attempt.attempt_id
     assert result["replacement_professional_ordinal"] == 4
     assert json.loads(replacement.identity_json)["professional_ordinal"] == 4
@@ -243,6 +267,33 @@ def test_failed_drive_can_recover_only_the_dispatch_claimed_during_its_run(
         "intent_sha256": job.intent_sha256,
         "request_public_id": dispatch.dispatch_id,
     }
+
+
+def test_unlinked_drive_recovery_action_refuses_staged_recovery(tmp_path: Path) -> None:
+    conn = _db()
+    dispatch = _stuck(conn)
+    database = tmp_path / "research.db"
+    original = _failed_drive_job(conn, database)
+    repository = OperatorJobRepository(conn)
+    forged = repository.create(
+        kind="drive", candidate_public_id=original.candidate_public_id,
+        campaign_public_id=original.campaign_public_id, terminal_id=original.terminal_id,
+        arguments=original.arguments, action="drive_recovery",
+        intent_sha256=original.intent_sha256, deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    started = "2020-01-01T00:00:00Z"
+    identity = ProcessInfo(
+        424246, sys.executable, subprocess.list2cmdline(forged.arguments), started,
+    )
+    repository.mark_running(
+        forged.id, pid=identity.pid, process_started_at_utc=started,
+        executable=sys.executable, fingerprint=process_fingerprint(identity),
+    )
+    repository.finish(forged.id, state="failed", exit_code=1, stdout="", stderr="")
+
+    with pytest.raises(StagedRecoveryRefusal, match="exact failed execution job"):
+        _recover(conn, database, dispatch.dispatch_id, forged.id)
+    assert StagedOptimizationRepository(conn).replacement_for(dispatch.dispatch_id) is None
 
 
 def test_failed_drive_attestation_recovery_preserves_untrusted_report(

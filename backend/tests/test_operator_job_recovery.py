@@ -20,7 +20,10 @@ from rtb.operator_jobs.supervisor import reconcile_running_jobs
 from rtb.process_inventory import ProcessInfo, process_fingerprint
 from rtb.storage import db
 from rtb.storage.errors import OperatorJobRecoveryError
-from rtb.storage.operator_jobs import OperatorJobRepository
+from rtb.storage.operator_jobs import (
+    OperatorJobRepository,
+    is_canonical_drive_recovery_lineage_member,
+)
 from rtb.storage.schema import apply_migrations, latest_version
 
 
@@ -502,6 +505,76 @@ def test_failed_drive_replacement_is_atomic_deadline_bounded_and_concurrent(tmp_
         assert check.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (1,)
         with pytest.raises(sqlite3.IntegrityError, match="append-only"):
             check.execute("DELETE FROM drive_recoveries")
+
+
+@pytest.mark.parametrize(
+    ("target", "column", "value"),
+    [
+        ("first", "kind", "export"),
+        ("first", "state", "succeeded"),
+        ("first", "owner_kind", "legacy-unowned"),
+        ("first", "owner_name", None),
+        ("second", "kind", "export"),
+        ("second", "action", "drive"),
+        ("second", "candidate_public_id", "other-candidate"),
+        ("second", "campaign_public_id", None),
+        ("second", "terminal_id", "other-terminal"),
+        ("second", "arguments_json", '["other"]'),
+        ("second", "intent_sha256", "b" * 64),
+        ("second", "idempotency_key", "other-recovery-key"),
+    ],
+)
+def test_canonical_drive_recovery_lineage_member_revalidates_current_edges(
+    tmp_path: Path, target: str, column: str, value: str | None,
+) -> None:
+    """Deadline is separately immutable; all other inherited identity fields are mutable."""
+    path = tmp_path / "lineage.db"
+    conn = db.connect(path)
+    try:
+        jobs = OperatorJobRepository(conn)
+        original = jobs.create(
+            kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+            terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+            action="drive", intent_sha256="a" * 64,
+            deadline_at_utc="2099-01-01T00:00:00Z",
+        )
+        jobs.finish(original.id, state="failed", exit_code=1, stdout="", stderr="")
+        first, _recovery, _created = jobs.recover_failed_drive(original.id, owner_absent=True)
+        jobs.finish(first.id, state="failed", exit_code=1, stdout="", stderr="")
+        second, _recovery, _created = jobs.recover_failed_drive(first.id, owner_absent=True)
+
+        assert is_canonical_drive_recovery_lineage_member(conn, first.id)
+        assert is_canonical_drive_recovery_lineage_member(conn, second.id)
+        job_id = first.id if target == "first" else second.id
+        conn.execute(f"UPDATE operator_jobs SET {column}=? WHERE id=?", (value, job_id))
+        conn.commit()
+
+        assert not is_canonical_drive_recovery_lineage_member(conn, second.id)
+    finally:
+        conn.close()
+
+
+def test_canonical_drive_recovery_lineage_member_cannot_mutate_deadline(tmp_path: Path) -> None:
+    path = tmp_path / "lineage-deadline.db"
+    conn = db.connect(path)
+    try:
+        jobs = OperatorJobRepository(conn)
+        original = jobs.create(
+            kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+            terminal_id="research_01", arguments=(sys.executable,), action="drive",
+            intent_sha256="a" * 64, deadline_at_utc="2099-01-01T00:00:00Z",
+        )
+        jobs.finish(original.id, state="failed", exit_code=1, stdout="", stderr="")
+        successor, _recovery, _created = jobs.recover_failed_drive(original.id, owner_absent=True)
+
+        with pytest.raises(sqlite3.IntegrityError, match="deadline is immutable"):
+            conn.execute(
+                "UPDATE operator_jobs SET deadline_at_utc='2099-02-01T00:00:00Z' WHERE id=?",
+                (successor.id,),
+            )
+        assert is_canonical_drive_recovery_lineage_member(conn, successor.id)
+    finally:
+        conn.close()
 
 
 def test_migration_051_preserves_populated_schema50_operator_evidence(tmp_path: Path) -> None:

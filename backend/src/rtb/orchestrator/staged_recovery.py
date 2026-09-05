@@ -26,7 +26,11 @@ from rtb.registry import load_registry
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
 from rtb.storage.evidence import StagedOptimizationRepository
-from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+from rtb.storage.operator_jobs import (
+    OperatorJob,
+    OperatorJobRepository,
+    is_canonical_drive_recovery_lineage_member,
+)
 from rtb.storage.schema import current_version, latest_version
 from rtb.tester.guard import approve
 
@@ -109,15 +113,18 @@ def _require_zero_target_oos(counts: dict[str, int]) -> None:
 def _validate_failed_job(
     job: OperatorJob, *, candidate_id: str, campaign_id: str, dispatch_id: str,
     database: Path, staged_claimed_at: str,
-    professional_claimed_at: str | None,
+    professional_claimed_at: str | None, conn: sqlite3.Connection,
 ) -> tuple[str, str | None]:
     staged_job = (
         job.kind == "staged_execution" and job.action == "staged_execution"
         and job.request_public_id == dispatch_id
     )
     drive_job = (
-        job.kind == "drive" and job.action == "drive"
+        job.kind == "drive" and job.action == "drive" and job.request_public_id is None
+    ) or (
+        job.kind == "drive" and job.action == "drive_recovery"
         and job.request_public_id is None
+        and is_canonical_drive_recovery_lineage_member(conn, job.id)
     )
     if job.state != "failed" or not (staged_job or drive_job):
         raise StagedRecoveryRefusal("recovery requires the exact failed execution job")
@@ -392,7 +399,7 @@ def recover_staged_dispatch(
             job, candidate_id=candidate.candidate_id, campaign_id=campaign.campaign_id,
             dispatch_id=dispatch_id, database=database,
             staged_claimed_at=staged_claim[0],
-            professional_claimed_at=professional[7] if professional else None,
+            professional_claimed_at=professional[7] if professional else None, conn=conn,
         )
         terminal_dir = _job_terminal_dir(job)
         terminal_id = job.terminal_id

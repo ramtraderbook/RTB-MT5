@@ -19,6 +19,7 @@ from typing import Protocol
 
 from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
 from rtb.storage.db import transaction
+from rtb.storage.operator_jobs import is_canonical_drive_recovery_lineage_member
 
 __all__ = [
     "PROFESSIONAL_EVIDENCE_KEY_ENV",
@@ -2233,6 +2234,14 @@ class StagedOptimizationRepository:
                 except (AttributeError, TypeError, json.JSONDecodeError):
                     persisted_failure_sha256 = None
                 attestation_report = authority.get("kind") == "failed_drive_attestation_job"
+                canonical_recovery = bool(
+                    job is not None
+                    and job[4] == "drive_recovery"
+                    and is_canonical_drive_recovery_lineage_member(
+                        self._conn, str(authority.get("job_id"))
+                    )
+                )
+                expected_action = "drive_recovery" if canonical_recovery else "drive"
                 expected_fields = {
                     "intent_sha256", "job_id", "kind", "request_public_id",
                 } | ({"failure_sha256"} if attestation_report else set())
@@ -2243,7 +2252,7 @@ class StagedOptimizationRepository:
                     and isinstance(digest, str) and len(digest) == 64
                     and job is not None and subject is not None
                     and job[0:6] == (
-                        "drive", "failed", subject[0], subject[1], "drive", digest,
+                        "drive", "failed", subject[0], subject[1], expected_action, digest,
                     )
                     and job[8] not in (None, 0) and job[9] is None
                     and timestamps_valid

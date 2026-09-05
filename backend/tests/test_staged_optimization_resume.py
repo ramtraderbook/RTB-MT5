@@ -30,6 +30,7 @@ from rtb.storage.evidence import (
     StagedDispatchRecord,
     StagedOptimizationRepository,
 )
+from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.walkforward.professional import TrueWalkForwardCheckpointRepository
 
@@ -339,6 +340,66 @@ def test_signed_v2_abandonment_binds_exact_failure_authority() -> None:
         stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
     )
     assert repo.replacement_for(stuck.dispatch_id) == replacement.dispatch_id
+
+
+def _failed_drive_authority(conn, dispatch_id: str, *, canonical_recovery: bool) -> dict[str, str]:
+    claimed_at = conn.execute(
+        "SELECT claimed_at_utc FROM staged_attempt_claims WHERE dispatch_id=?", (dispatch_id,)
+    ).fetchone()[0]
+    jobs = OperatorJobRepository(conn)
+    original = jobs.create(
+        kind="drive", candidate_public_id="cand-1", campaign_public_id="c-1",
+        terminal_id="research_01", arguments=("python",), action="drive",
+        intent_sha256="a" * 64, deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    jobs.mark_running(
+        original.id, pid=1, process_started_at_utc=claimed_at,
+        executable="python", fingerprint="a" * 64,
+    )
+    jobs.finish(original.id, state="failed", exit_code=1, stdout="", stderr="")
+    if canonical_recovery:
+        job, _recovery, _created = jobs.recover_failed_drive(original.id, owner_absent=True)
+    else:
+        job = jobs.create(
+            kind="drive", candidate_public_id="cand-1", campaign_public_id="c-1",
+            terminal_id="research_01", arguments=("python",), action="drive_recovery",
+            intent_sha256="a" * 64, deadline_at_utc="2099-01-01T00:00:00Z",
+        )
+    jobs.mark_running(
+        job.id, pid=2, process_started_at_utc=claimed_at,
+        executable="python", fingerprint="b" * 64,
+    )
+    jobs.finish(job.id, state="failed", exit_code=1, stdout="", stderr="")
+    return {
+        "kind": "failed_drive_job", "job_id": job.id,
+        "intent_sha256": "a" * 64, "request_public_id": dispatch_id,
+    }
+
+
+@pytest.mark.parametrize("canonical_recovery", [True, False])
+def test_persistence_accepts_only_canonical_failed_drive_recovery_authority(
+    canonical_recovery: bool,
+) -> None:
+    conn = _db()
+    with pytest.raises(RuntimeError, match="injected crash"):
+        _run(conn, [], crash=("SCREENING_MODEL1_M1_OHLC", 0))
+    repo = StagedOptimizationRepository(conn)
+    stuck = repo.list_dispatches(1)[0]
+    authority = _failed_drive_authority(
+        conn, stuck.dispatch_id, canonical_recovery=canonical_recovery,
+    )
+
+    if canonical_recovery:
+        replacement = repo.abandon_and_replace(
+            stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
+        )
+        assert repo.replacement_for(stuck.dispatch_id) == replacement.dispatch_id
+    else:
+        with pytest.raises(ValueError, match="failure authority"):
+            repo.abandon_and_replace(
+                stuck.dispatch_id, _abandonment_proof(stuck.dispatch_id, authority), "later",
+            )
+        assert repo.replacement_for(stuck.dispatch_id) is None
 
 
 @pytest.mark.parametrize(

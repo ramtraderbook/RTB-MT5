@@ -138,6 +138,63 @@ def _owner_absent_diagnostic(source: TreeEndAuthoritySource) -> str:
     return _OWNER_ABSENT_DIAGNOSTICS[source]
 
 
+def is_canonical_drive_recovery_lineage_member(
+    conn: sqlite3.Connection, job_id: str,
+) -> bool:
+    """Whether ``job_id`` is a currently canonical drive-recovery lineage member.
+
+    A member need not be the chain terminal: a staged claim remains bound to the
+    exact failed job that owned it even if a later recovery was appended. Every
+    traversed edge is nevertheless revalidated from current rows.
+    """
+    rows = conn.execute(
+        "WITH RECURSIVE lineage(root_job_id,predecessor_job_id,successor_job_id,ordinal,"
+        "replacement_idempotency_key) AS ("
+        "SELECT root_job_id,predecessor_job_id,successor_job_id,ordinal,"
+        "replacement_idempotency_key FROM drive_recoveries WHERE successor_job_id=? "
+        "UNION ALL SELECT recovery.root_job_id,recovery.predecessor_job_id,"
+        "recovery.successor_job_id,recovery.ordinal,recovery.replacement_idempotency_key "
+        "FROM drive_recoveries AS recovery "
+        "JOIN lineage ON recovery.successor_job_id=lineage.predecessor_job_id"
+        ") SELECT root_job_id,predecessor_job_id,successor_job_id,ordinal,"
+        "replacement_idempotency_key FROM lineage ORDER BY ordinal",
+        (job_id,),
+    ).fetchall()
+    if not rows:
+        return False
+    root = str(rows[0][0])
+    if (
+        rows[0][1] != root or int(rows[0][3]) != 1 or rows[-1][2] != job_id
+        or any(
+            row[0] != root or int(row[3]) != index
+            or (index > 1 and rows[index - 2][2] != row[1])
+            for index, row in enumerate(rows, start=1)
+        )
+    ):
+        return False
+    if conn.execute(
+        "SELECT kind,action FROM operator_jobs WHERE id=?", (root,)
+    ).fetchone() != ("drive", "drive") or conn.execute(
+        "SELECT 1 FROM drive_recoveries WHERE successor_job_id=?", (root,)
+    ).fetchone() is not None:
+        return False
+    return all(conn.execute(
+        "SELECT 1 FROM operator_jobs AS predecessor JOIN operator_jobs AS successor "
+        "ON successor.id=? WHERE predecessor.id=? AND predecessor.kind='drive' "
+        "AND predecessor.state='failed' AND predecessor.owner_kind='windows-job' "
+        "AND predecessor.owner_name IS NOT NULL AND successor.kind='drive' "
+        "AND successor.action='drive_recovery' "
+        "AND successor.candidate_public_id=predecessor.candidate_public_id "
+        "AND successor.campaign_public_id IS predecessor.campaign_public_id "
+        "AND successor.terminal_id IS predecessor.terminal_id "
+        "AND successor.arguments_json=predecessor.arguments_json "
+        "AND successor.intent_sha256 IS predecessor.intent_sha256 "
+        "AND successor.deadline_at_utc IS predecessor.deadline_at_utc "
+        "AND successor.idempotency_key=?",
+        (row[2], row[1], row[4]),
+    ).fetchone() is not None for row in rows)
+
+
 class OperatorJobRepository:
     def __init__(
         self,
@@ -617,4 +674,5 @@ __all__ = [
     "OperatorJobProgressRepository",
     "OperatorJobRepository",
     "TreeEndAuthoritySource",
+    "is_canonical_drive_recovery_lineage_member",
 ]
