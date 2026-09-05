@@ -303,6 +303,114 @@ def decisive_ranking_row(
     return {"objective": score, "ordinal": ordinal, "parameters_json": parameters_json}
 
 
+def require_staged_screening_loss(
+    conn: sqlite3.Connection, candidate_id: int, points: tuple[Mapping[str, object], ...],
+    minimum_trades: int, report_root, expected_reservation: Mapping[str, str],
+) -> tuple[OptimizationPointResult, ...]:
+    """Re-derive a discard-only whole-grid loss from signed exploratory evidence."""
+    from pathlib import Path
+
+    from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
+    from rtb.tester.report import parse_report
+
+    if set(expected_reservation) != {
+        "candidate_id", "generation_attempt_id", "code_sha256", "runtime_profile_sha256",
+        "symbol", "period", "window_from_utc", "window_to_utc",
+    }:
+        raise ValueError("screening loss expected reservation is incomplete")
+    repository = StagedOptimizationRepository(conn)
+    plan = repository.get_plan(candidate_id)
+    if plan is None:
+        raise ValueError("screening loss plan is unavailable")
+    document = json.loads(plan.plan_json)
+    if (document["points"] != [_json(dict(point)) for point in points]
+            or document.get("minimum_trades_per_point") != minimum_trades):
+        raise ValueError("screening loss grid differs from its plan")
+    rows = _resolved(conn, repository, candidate_id, "SCREENING_MODEL1_M1_OHLC",
+                     tuple(range(len(points))))
+    if report_root is None:
+        raise ValueError("screening report root is required")
+    root = Path(report_root).resolve()
+    measured = []
+    for ordinal, point in enumerate(points):
+        payload, raw = rows[ordinal]
+        receipt_data = json.loads(raw)
+        receipt = ExploratoryExecutionReceipt(**{
+            **receipt_data, "reservation": ExploratoryReservation(**receipt_data["reservation"]),
+        })
+        receipt.require_non_decisive()
+        reservation = receipt.reservation
+        dispatch = repository.get_dispatch(reservation.dispatch_id)
+        if (dispatch is None or dispatch.candidate_id != candidate_id
+                or dispatch.stage != "SCREENING_MODEL1_M1_OHLC"
+                or dispatch.point_ordinal != ordinal or dispatch.plan_sha256 != plan.plan_sha256
+                or payload.get("dispatch_id") != dispatch.dispatch_id
+                or reservation.plan_sha256 != plan.plan_sha256
+                or reservation.parameters_json != _json(dict(point))
+                or any(getattr(reservation, key) != value
+                       for key, value in expected_reservation.items())):
+            raise ValueError("screening loss reservation binding differs")
+        if (repository.sealed_outcome(dispatch.dispatch_id)
+                != repository.outcome(dispatch.dispatch_id)[1:]):
+            raise ValueError("screening loss differs from its authenticated seal")
+        report = (root / dispatch.dispatch_id / "report.htm").resolve()
+        if (not report.is_relative_to(root)
+                or hashlib.sha256(report.read_bytes()).hexdigest() != receipt.report_sha256):
+            raise ValueError("screening loss report identity differs")
+        metrics = parse_report(report).metrics
+        expected = {"net_profit": metrics.total_net_profit, "max_drawdown": metrics.max_drawdown,
+                    "total_trades": metrics.total_trades}
+        if any(payload.get(key) != value for key, value in expected.items()):
+            raise ValueError("screening loss metrics differ from the native report")
+        if payload.get("selectable") is not False:
+            raise ValueError("screening loss contains a selectable point")
+        measured.append(OptimizationPointResult(
+            ordinal, {}, metrics.total_net_profit, metrics.max_drawdown, metrics.total_trades,
+        ))
+    if not whole_grid_unprofitable(tuple(measured), min_trades_per_point=minimum_trades):
+        raise ValueError("screening grid is not a sufficiently measured finite loss")
+    return tuple(measured)
+
+
+def require_profile_bound_optimization_loss(
+    conn: sqlite3.Connection, candidate: Candidate, config, screening_report_root,
+) -> tuple[OptimizationPointResult, ...]:
+    """Select the existing evidence fidelity without granting approval authority."""
+    from rtb.optimization.grid import generate_optimization_grid
+    from rtb.storage.campaigns import CandidateCausalAuthorityRepository, ExecutionProfileRepository
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+
+    points = tuple(dict(point.params) for point in generate_optimization_grid(
+        json.loads(candidate.params_json), config,
+    ))
+    repository = StagedOptimizationRepository(conn)
+    if any(row.stage == "DECISIVE_MODEL4" for row in repository.list_dispatches(candidate.id)):
+        return require_staged_unprofitable_grid(
+            conn, candidate.id, points, config.min_trades_per_point,
+        )
+    from rtb.storage.campaigns import CampaignRepository
+    bound_campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    projection = ExecutionProfileRepository(conn).project_for_campaign(candidate.campaign_id)
+    runtime = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
+    generation = GenerationAttemptRepository(conn).selected(candidate.candidate_id)
+    code = GenerationAttemptRepository(conn).code_sha256(generation.attempt_id)
+    causal = CandidateCausalAuthorityRepository(conn).get(candidate.id)
+    if (causal is None or causal.candidate_key != candidate.candidate_id
+            or causal.campaign_id != candidate.campaign_id or code != causal.code_sha256
+            or causal.runtime_profile_sha256 != runtime.runtime_profile_sha256
+            or causal.campaign_profile_sha256 != runtime.campaign_profile_sha256):
+        raise ValueError("screening loss code/profile authority differs")
+    expected = {
+        "candidate_id": candidate.candidate_id, "generation_attempt_id": generation.attempt_id,
+        "code_sha256": code, "runtime_profile_sha256": runtime.runtime_profile_sha256,
+        "symbol": runtime.runtime_profile.symbol, "period": "M1",
+        "window_from_utc": bound_campaign.train_start_utc,
+        "window_to_utc": bound_campaign.oos_start_utc,
+    }
+    return require_staged_screening_loss(
+        conn, candidate.id, points, config.min_trades_per_point, screening_report_root, expected,
+    )
+
 def require_staged_unprofitable_grid(
     conn: sqlite3.Connection, candidate_id: int,
     points: tuple[Mapping[str, object], ...], minimum_trades: int,

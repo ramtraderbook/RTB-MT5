@@ -216,6 +216,7 @@ def run_staged_optimization(
     execute: Execution, now_fn: Callable[[], str],
     decisive_context: Mapping[str, object] | None = None,
     minimum_trades_per_point: int = 1,
+    screening_loss_validator: Callable[[], tuple] | None = None,
 ) -> StagedOptimizationResult:
     point_json = tuple(_json(dict(point)) for point in points)
     context = dict(decisive_context or {})
@@ -239,6 +240,12 @@ def run_staged_optimization(
             ordinal, point_json[ordinal], _objective(outcome),
             outcome.get("selectable") is True,
         ))
+    if screening_loss_validator is not None and not any(point.selectable for point in screening):
+        measured = screening_loss_validator()
+        raise AllPointsUnprofitableError(
+            "authenticated complete Model1 grid is unprofitable (discard only)",
+            point_results=measured, min_trades_per_point=minimum_trades_per_point,
+        )
     promotion = promote_stable_diverse(tuple(screening), policy)
     repository.append_promotion(
         candidate_id, plan.plan_sha256, promotion.screening_root_sha256,
@@ -284,6 +291,7 @@ def run_funnel_selection(
     points: tuple[Mapping[str, object], ...], policy: PromotionPolicyV1,
     execute: Execution, now_fn: Callable[[], str],
     minimum_trades_per_point: int = 1,
+    screening_loss_validator: Callable[[], tuple] | None = None,
 ) -> FunnelSelectionResult:
     """Run Model1 screening and freeze a selection-only shortlist of two."""
     if policy.shortlist_k != 2:
@@ -308,6 +316,12 @@ def run_funnel_selection(
             ordinal, point_json[ordinal], _objective(outcome),
             outcome.get("selectable") is True,
         ))
+    if screening_loss_validator is not None and not any(point.selectable for point in screening):
+        measured = screening_loss_validator()
+        raise AllPointsUnprofitableError(
+            "authenticated complete Model1 grid is unprofitable (discard only)",
+            point_results=measured, min_trades_per_point=minimum_trades_per_point,
+        )
     promotion = promote_stable_diverse(tuple(screening), policy)
     if len(promotion.shortlist) != 2:
         raise ValueError("funnel selection did not produce the required shortlist of two")

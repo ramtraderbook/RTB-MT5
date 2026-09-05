@@ -1,0 +1,40 @@
+{
+  "source_run": "professional-operational-f5184fcdd14b4e3596ad4dc3fe28f09b",
+  "source_commit": "5019f504266627b2cb81472c0320d84e18e5875a",
+  "reports": [
+    {
+      "file": "point-0.htm.gz",
+      "original_sha256": "5dc20837ae16f7e2ad215ea946647af499b7c1ee522a7d18899c4cd1aa3f6dda",
+      "metrics": {
+        "net_profit": -335.27,
+        "max_drawdown": 499.14,
+        "total_trades": 325,
+        "selectable": false
+      }
+    },
+    {
+      "file": "point-1.htm.gz",
+      "original_sha256": "a78f3fe56dad4b367de42d4963eaa169f21feece2d2129e0be892ab8b8fd7f4a",
+      "metrics": {
+        "net_profit": -366.49,
+        "max_drawdown": 525.44,
+        "total_trades": 309,
+        "selectable": false
+      }
+    },
+    {
+      "file": "point-2.htm.gz",
+      "original_sha256": "6c7728a0e9c53144bb0ac2a805f38d14d9c6f72641967ddd72feaf9127550448",
+      "metrics": {
+        "net_profit": -420.41,
+        "max_drawdown": 563.25,
+        "total_trades": 305,
+        "selectable": false
+      }
+    }
+  ],
+  "source_database_sha256": "de85fe598d130b7c1399436dd9c57f808a92d8833b9b24a36962f361d03f717e",
+  "staged_evidence_sha256": "a5209e6ebadb72e3ff98c74599fba6cb355fa470cfb930f725e8457509a440b2",
+  "extraction": "Exact SQLite cell values from five staged evidence tables; signed receipt/outcome/claim payload strings unchanged. Complete original report bytes are losslessly compressed; decompression hashes pinned above.",
+  "privacy": "Disposable isolated test campaign only. Reports contain broker/strategy labels but no account/login/password fields. Committed test claim tokens remain solely to verify original signed evidence; no operator authority keys or account database exported."
+}

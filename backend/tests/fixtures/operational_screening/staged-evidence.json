@@ -1,0 +1,178 @@
+{
+  "staged_optimization_plans": {
+    "columns": [
+      "candidate_id",
+      "plan_json",
+      "plan_sha256",
+      "recorded_at_utc"
+    ],
+    "rows": [
+      [
+        1,
+        "{\"candidate_id\":1,\"decisive_context\":{\"minimum_trades\":10,\"objective_name\":\"net_profit_over_max_drawdown\",\"professional_stage\":\"optimization\",\"profile_sha256\":\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\",\"window_from_utc\":\"2020-01-02T00:00:00Z\",\"window_to_utc\":\"2020-03-01T00:00:00Z\"},\"minimum_trades_per_point\":10,\"points\":[\"{\\\"FastPeriod\\\":9}\",\"{\\\"FastPeriod\\\":10}\",\"{\\\"FastPeriod\\\":11}\"],\"promotion_policy\":{\"diversity_version\":\"normalized-farthest-v1\",\"minimum_k\":1,\"minimum_neighbours\":0,\"normalization_bounds\":{\"FastPeriod\":[\"9\",\"11\"]},\"objective_name\":\"net_profit_over_max_drawdown\",\"plateau_epsilon\":\"0\",\"plateau_radius\":\"1\",\"plateau_version\":\"plateau-v1\",\"quantum\":\"0.000001\",\"shortlist_k\":3,\"tie_order\":[\"worst\",\"median\",\"objective\",\"parameters\"]},\"schema_version\":2}",
+        "2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb",
+        "2026-09-05T03:19:14Z"
+      ]
+    ]
+  },
+  "staged_attempt_dispatches": {
+    "columns": [
+      "dispatch_id",
+      "candidate_id",
+      "plan_sha256",
+      "stage",
+      "point_ordinal",
+      "attempt_ordinal",
+      "identity_json",
+      "identity_sha256",
+      "search_cost_charge",
+      "dispatched_at_utc"
+    ],
+    "rows": [
+      [
+        "53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136",
+        1,
+        "2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb",
+        "SCREENING_MODEL1_M1_OHLC",
+        0,
+        1,
+        "{\"attempt_ordinal\":1,\"campaign_id\":1,\"candidate_id\":1,\"parameters\":{\"FastPeriod\":9},\"plan_sha256\":\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\",\"point_ordinal\":0,\"policy_sha256\":\"ec79c822265f459000ad7989f0907d6fc45b91ab129acb11a9f9c693a5f0ad77\",\"stage\":\"SCREENING_MODEL1_M1_OHLC\"}",
+        "6877a0ea2dc4873d6e895b7fa7e7103920d4c87d52dc1049e1d885d209ef6ad6",
+        1,
+        "2026-09-05T03:19:14Z"
+      ],
+      [
+        "12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963",
+        1,
+        "2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb",
+        "SCREENING_MODEL1_M1_OHLC",
+        1,
+        1,
+        "{\"attempt_ordinal\":1,\"campaign_id\":1,\"candidate_id\":1,\"parameters\":{\"FastPeriod\":10},\"plan_sha256\":\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\",\"point_ordinal\":1,\"policy_sha256\":\"ec79c822265f459000ad7989f0907d6fc45b91ab129acb11a9f9c693a5f0ad77\",\"stage\":\"SCREENING_MODEL1_M1_OHLC\"}",
+        "d9159c4af7225132f4dfa8bf470bb2aebfffb3cc4ae2da391db85bba00e87dc3",
+        1,
+        "2026-09-05T03:20:11Z"
+      ],
+      [
+        "4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6",
+        1,
+        "2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb",
+        "SCREENING_MODEL1_M1_OHLC",
+        2,
+        1,
+        "{\"attempt_ordinal\":1,\"campaign_id\":1,\"candidate_id\":1,\"parameters\":{\"FastPeriod\":11},\"plan_sha256\":\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\",\"point_ordinal\":2,\"policy_sha256\":\"ec79c822265f459000ad7989f0907d6fc45b91ab129acb11a9f9c693a5f0ad77\",\"stage\":\"SCREENING_MODEL1_M1_OHLC\"}",
+        "937eea0a8b6e4cca6fb2a567a69d44cdbb214cb3c2e9c17bb541ba0af512b3db",
+        1,
+        "2026-09-05T03:21:08Z"
+      ]
+    ]
+  },
+  "staged_attempt_claims": {
+    "columns": [
+      "dispatch_id",
+      "claim_token",
+      "owner_json",
+      "claimed_at_utc"
+    ],
+    "rows": [
+      [
+        "53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136",
+        "60c503f3d35c34bb2e9b0a50e937c036967626dec36b13d0cb6c88dc606bfeed",
+        "{\"candidate_id\":1,\"dispatch_id\":\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\"}",
+        "2026-09-05T03:19:14Z"
+      ],
+      [
+        "12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963",
+        "204b23e7e179b0ee964d023f6c6ea1112083af72db8564fdc9b8f85b2f7b9d31",
+        "{\"candidate_id\":1,\"dispatch_id\":\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\"}",
+        "2026-09-05T03:20:11Z"
+      ],
+      [
+        "4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6",
+        "7fe608414c4528a68accc3994e21fabe73a1e28a500ef1482259ad1ab999ecdb",
+        "{\"candidate_id\":1,\"dispatch_id\":\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\"}",
+        "2026-09-05T03:21:08Z"
+      ]
+    ]
+  },
+  "staged_attempt_recoveries": {
+    "columns": [
+      "dispatch_id",
+      "ordinal",
+      "kind",
+      "payload_json",
+      "payload_sha256",
+      "replacement_dispatch_id",
+      "recorded_at_utc"
+    ],
+    "rows": [
+      [
+        "53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136",
+        1,
+        "SEALED",
+        "{\"authority_sha256\":\"ed76081af2925c3f86ff7118aab2ff85922dba661b9b9c0a0d0581d969628b03\",\"claim_token\":\"60c503f3d35c34bb2e9b0a50e937c036967626dec36b13d0cb6c88dc606bfeed\",\"dispatch_id\":\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\",\"dispatch_identity_json\":\"{\\\"attempt_ordinal\\\":1,\\\"campaign_id\\\":1,\\\"candidate_id\\\":1,\\\"parameters\\\":{\\\"FastPeriod\\\":9},\\\"plan_sha256\\\":\\\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\\\",\\\"point_ordinal\\\":0,\\\"policy_sha256\\\":\\\"ec79c822265f459000ad7989f0907d6fc45b91ab129acb11a9f9c693a5f0ad77\\\",\\\"stage\\\":\\\"SCREENING_MODEL1_M1_OHLC\\\"}\",\"outcome_json\":\"{\\\"dispatch_id\\\":\\\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\\\",\\\"max_drawdown\\\":499.14,\\\"net_profit\\\":-335.27,\\\"objective\\\":\\\"0\\\",\\\"selectable\\\":false,\\\"total_trades\\\":325}\",\"outcome_sha256\":\"4a1993caaa30f4ca527ce8f845898e86ab05fefea8e67c20a462b618c5a89f87\",\"owner_json\":\"{\\\"candidate_id\\\":1,\\\"dispatch_id\\\":\\\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\\\"}\",\"receipt_json\":\"{\\\"consumed_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"model\\\":1,\\\"modelling\\\":\\\"M1_OHLC\\\",\\\"owned_composite_sha256\\\":\\\"2abb3ecf1364d43929a60f09bde0ff0b5ef9ed49d43435a319acc9d8b7f784ef\\\",\\\"post_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"pre_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"recorded_at_utc\\\":\\\"2026-09-05T03:19:14Z\\\",\\\"report_sha256\\\":\\\"5dc20837ae16f7e2ad215ea946647af499b7c1ee522a7d18899c4cd1aa3f6dda\\\",\\\"reservation\\\":{\\\"candidate_id\\\":\\\"20260904-isolated-operational-29025d833ccc-candidate\\\",\\\"code_sha256\\\":\\\"e6d326cbe78a1b1d396a5b58d84bc1e70d351fc3be1cdf70b54b2fff293b957a\\\",\\\"dataset_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"dispatch_id\\\":\\\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\\\",\\\"generation_attempt_id\\\":\\\"cf38d0445e876d769d71c80e5a4ddc91e5217e0170fa50a8b93ec683f396dd8c\\\",\\\"parameters_json\\\":\\\"{\\\\\\\"FastPeriod\\\\\\\":9}\\\",\\\"period\\\":\\\"M1\\\",\\\"plan_sha256\\\":\\\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\\\",\\\"runtime_profile_sha256\\\":\\\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\\\",\\\"symbol\\\":\\\"EURUSD\\\",\\\"window_from_utc\\\":\\\"2020-01-02T00:00:00Z\\\",\\\"window_to_utc\\\":\\\"2020-03-02T00:00:00Z\\\"},\\\"schema_version\\\":1,\\\"spawn_origin_sha256\\\":\\\"0ab3444d11fa034fb992335959544a757a19cd06738753798887ba59e1b425f4\\\"}\",\"receipt_sha256\":\"ea9498b71f74bbf99c95812c1f0b092f0b0bcd83698d467b82645ca30358e90c\"}",
+        "c90f7fc63eb4c294f60d68cd76d9c77eb96dff28e8939c8ec5e5f3735673ebe1",
+        null,
+        "2026-09-05T03:20:11Z"
+      ],
+      [
+        "12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963",
+        1,
+        "SEALED",
+        "{\"authority_sha256\":\"60f82205d96089681fffe3d6bad66d0092ee77d809cd1f44b4f3c73bf91da3d0\",\"claim_token\":\"204b23e7e179b0ee964d023f6c6ea1112083af72db8564fdc9b8f85b2f7b9d31\",\"dispatch_id\":\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\",\"dispatch_identity_json\":\"{\\\"attempt_ordinal\\\":1,\\\"campaign_id\\\":1,\\\"candidate_id\\\":1,\\\"parameters\\\":{\\\"FastPeriod\\\":10},\\\"plan_sha256\\\":\\\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\\\",\\\"point_ordinal\\\":1,\\\"policy_sha256\\\":\\\"ec79c822265f459000ad7989f0907d6fc45b91ab129acb11a9f9c693a5f0ad77\\\",\\\"stage\\\":\\\"SCREENING_MODEL1_M1_OHLC\\\"}\",\"outcome_json\":\"{\\\"dispatch_id\\\":\\\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\\\",\\\"max_drawdown\\\":525.44,\\\"net_profit\\\":-366.49,\\\"objective\\\":\\\"0\\\",\\\"selectable\\\":false,\\\"total_trades\\\":309}\",\"outcome_sha256\":\"19d9e0029b02dd87e023c25a3f7998ceb720cd3d7441818ff679a880c3b39742\",\"owner_json\":\"{\\\"candidate_id\\\":1,\\\"dispatch_id\\\":\\\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\\\"}\",\"receipt_json\":\"{\\\"consumed_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"model\\\":1,\\\"modelling\\\":\\\"M1_OHLC\\\",\\\"owned_composite_sha256\\\":\\\"098c0022a7933a8806b7ffdea8c602aba93772f0621b076daf141afa503a51b5\\\",\\\"post_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"pre_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"recorded_at_utc\\\":\\\"2026-09-05T03:20:11Z\\\",\\\"report_sha256\\\":\\\"a78f3fe56dad4b367de42d4963eaa169f21feece2d2129e0be892ab8b8fd7f4a\\\",\\\"reservation\\\":{\\\"candidate_id\\\":\\\"20260904-isolated-operational-29025d833ccc-candidate\\\",\\\"code_sha256\\\":\\\"e6d326cbe78a1b1d396a5b58d84bc1e70d351fc3be1cdf70b54b2fff293b957a\\\",\\\"dataset_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"dispatch_id\\\":\\\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\\\",\\\"generation_attempt_id\\\":\\\"cf38d0445e876d769d71c80e5a4ddc91e5217e0170fa50a8b93ec683f396dd8c\\\",\\\"parameters_json\\\":\\\"{\\\\\\\"FastPeriod\\\\\\\":10}\\\",\\\"period\\\":\\\"M1\\\",\\\"plan_sha256\\\":\\\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\\\",\\\"runtime_profile_sha256\\\":\\\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\\\",\\\"symbol\\\":\\\"EURUSD\\\",\\\"window_from_utc\\\":\\\"2020-01-02T00:00:00Z\\\",\\\"window_to_utc\\\":\\\"2020-03-02T00:00:00Z\\\"},\\\"schema_version\\\":1,\\\"spawn_origin_sha256\\\":\\\"9af2c06b405073ccb4560850feca1a067d45999174ed7f776481961331a17240\\\"}\",\"receipt_sha256\":\"baf30690756a9880a8c7db9eab3d36a20f62719c67128bcaa0ab62f08bb6c795\"}",
+        "89c30e3f910d2c633abc195dd8e06e6c58069a5cf59e8be5fb81c6fc042064de",
+        null,
+        "2026-09-05T03:21:08Z"
+      ],
+      [
+        "4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6",
+        1,
+        "SEALED",
+        "{\"authority_sha256\":\"2c3c8c6e679ca0af02961ce1b048a2fb0b841a3fba805e0cdf6b8bdfafc1ac66\",\"claim_token\":\"7fe608414c4528a68accc3994e21fabe73a1e28a500ef1482259ad1ab999ecdb\",\"dispatch_id\":\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\",\"dispatch_identity_json\":\"{\\\"attempt_ordinal\\\":1,\\\"campaign_id\\\":1,\\\"candidate_id\\\":1,\\\"parameters\\\":{\\\"FastPeriod\\\":11},\\\"plan_sha256\\\":\\\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\\\",\\\"point_ordinal\\\":2,\\\"policy_sha256\\\":\\\"ec79c822265f459000ad7989f0907d6fc45b91ab129acb11a9f9c693a5f0ad77\\\",\\\"stage\\\":\\\"SCREENING_MODEL1_M1_OHLC\\\"}\",\"outcome_json\":\"{\\\"dispatch_id\\\":\\\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\\\",\\\"max_drawdown\\\":563.25,\\\"net_profit\\\":-420.41,\\\"objective\\\":\\\"0\\\",\\\"selectable\\\":false,\\\"total_trades\\\":305}\",\"outcome_sha256\":\"a4849796be12578e50dfae0edfafb0e8dea627085bf5e5525a61cb03431ccd71\",\"owner_json\":\"{\\\"candidate_id\\\":1,\\\"dispatch_id\\\":\\\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\\\"}\",\"receipt_json\":\"{\\\"consumed_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"model\\\":1,\\\"modelling\\\":\\\"M1_OHLC\\\",\\\"owned_composite_sha256\\\":\\\"43b70ec0409d85cdce6b46cc83b01c583e8901ff8d0ff51bdc7739935bb45e8b\\\",\\\"post_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"pre_identity_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"recorded_at_utc\\\":\\\"2026-09-05T03:21:08Z\\\",\\\"report_sha256\\\":\\\"6c7728a0e9c53144bb0ac2a805f38d14d9c6f72641967ddd72feaf9127550448\\\",\\\"reservation\\\":{\\\"candidate_id\\\":\\\"20260904-isolated-operational-29025d833ccc-candidate\\\",\\\"code_sha256\\\":\\\"e6d326cbe78a1b1d396a5b58d84bc1e70d351fc3be1cdf70b54b2fff293b957a\\\",\\\"dataset_sha256\\\":\\\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\\\",\\\"dispatch_id\\\":\\\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\\\",\\\"generation_attempt_id\\\":\\\"cf38d0445e876d769d71c80e5a4ddc91e5217e0170fa50a8b93ec683f396dd8c\\\",\\\"parameters_json\\\":\\\"{\\\\\\\"FastPeriod\\\\\\\":11}\\\",\\\"period\\\":\\\"M1\\\",\\\"plan_sha256\\\":\\\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\\\",\\\"runtime_profile_sha256\\\":\\\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\\\",\\\"symbol\\\":\\\"EURUSD\\\",\\\"window_from_utc\\\":\\\"2020-01-02T00:00:00Z\\\",\\\"window_to_utc\\\":\\\"2020-03-02T00:00:00Z\\\"},\\\"schema_version\\\":1,\\\"spawn_origin_sha256\\\":\\\"6557240b751f9df4e8a90c466d88eb58edf91bc76f67732398d328cff65802bc\\\"}\",\"receipt_sha256\":\"2163570878210332583a1258b7aac9be339f55158f3bf8146e82731f237914ac\"}",
+        "4fcb15399605ae81b523bed27b41a9fe3297cafb45173fa2514ba4aad5eac972",
+        null,
+        "2026-09-05T03:23:03Z"
+      ]
+    ]
+  },
+  "staged_attempt_outcomes": {
+    "columns": [
+      "dispatch_id",
+      "status",
+      "outcome_json",
+      "outcome_sha256",
+      "receipt_json",
+      "receipt_sha256",
+      "recorded_at_utc"
+    ],
+    "rows": [
+      [
+        "53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136",
+        "PASS",
+        "{\"dispatch_id\":\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\",\"max_drawdown\":499.14,\"net_profit\":-335.27,\"objective\":\"0\",\"selectable\":false,\"total_trades\":325}",
+        "4a1993caaa30f4ca527ce8f845898e86ab05fefea8e67c20a462b618c5a89f87",
+        "{\"consumed_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"model\":1,\"modelling\":\"M1_OHLC\",\"owned_composite_sha256\":\"2abb3ecf1364d43929a60f09bde0ff0b5ef9ed49d43435a319acc9d8b7f784ef\",\"post_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"pre_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"recorded_at_utc\":\"2026-09-05T03:19:14Z\",\"report_sha256\":\"5dc20837ae16f7e2ad215ea946647af499b7c1ee522a7d18899c4cd1aa3f6dda\",\"reservation\":{\"candidate_id\":\"20260904-isolated-operational-29025d833ccc-candidate\",\"code_sha256\":\"e6d326cbe78a1b1d396a5b58d84bc1e70d351fc3be1cdf70b54b2fff293b957a\",\"dataset_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"dispatch_id\":\"53191baa489cd87fcc7b77d1d8c2162e585109112e8af0b373102fe9f8372136\",\"generation_attempt_id\":\"cf38d0445e876d769d71c80e5a4ddc91e5217e0170fa50a8b93ec683f396dd8c\",\"parameters_json\":\"{\\\"FastPeriod\\\":9}\",\"period\":\"M1\",\"plan_sha256\":\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\",\"runtime_profile_sha256\":\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\",\"symbol\":\"EURUSD\",\"window_from_utc\":\"2020-01-02T00:00:00Z\",\"window_to_utc\":\"2020-03-02T00:00:00Z\"},\"schema_version\":1,\"spawn_origin_sha256\":\"0ab3444d11fa034fb992335959544a757a19cd06738753798887ba59e1b425f4\"}",
+        "ea9498b71f74bbf99c95812c1f0b092f0b0bcd83698d467b82645ca30358e90c",
+        "2026-09-05T03:20:11Z"
+      ],
+      [
+        "12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963",
+        "PASS",
+        "{\"dispatch_id\":\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\",\"max_drawdown\":525.44,\"net_profit\":-366.49,\"objective\":\"0\",\"selectable\":false,\"total_trades\":309}",
+        "19d9e0029b02dd87e023c25a3f7998ceb720cd3d7441818ff679a880c3b39742",
+        "{\"consumed_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"model\":1,\"modelling\":\"M1_OHLC\",\"owned_composite_sha256\":\"098c0022a7933a8806b7ffdea8c602aba93772f0621b076daf141afa503a51b5\",\"post_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"pre_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"recorded_at_utc\":\"2026-09-05T03:20:11Z\",\"report_sha256\":\"a78f3fe56dad4b367de42d4963eaa169f21feece2d2129e0be892ab8b8fd7f4a\",\"reservation\":{\"candidate_id\":\"20260904-isolated-operational-29025d833ccc-candidate\",\"code_sha256\":\"e6d326cbe78a1b1d396a5b58d84bc1e70d351fc3be1cdf70b54b2fff293b957a\",\"dataset_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"dispatch_id\":\"12feb3c110b69a0ae5c3c4e69abb381b752e981b21a2d804b0c57cbc99a17963\",\"generation_attempt_id\":\"cf38d0445e876d769d71c80e5a4ddc91e5217e0170fa50a8b93ec683f396dd8c\",\"parameters_json\":\"{\\\"FastPeriod\\\":10}\",\"period\":\"M1\",\"plan_sha256\":\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\",\"runtime_profile_sha256\":\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\",\"symbol\":\"EURUSD\",\"window_from_utc\":\"2020-01-02T00:00:00Z\",\"window_to_utc\":\"2020-03-02T00:00:00Z\"},\"schema_version\":1,\"spawn_origin_sha256\":\"9af2c06b405073ccb4560850feca1a067d45999174ed7f776481961331a17240\"}",
+        "baf30690756a9880a8c7db9eab3d36a20f62719c67128bcaa0ab62f08bb6c795",
+        "2026-09-05T03:21:08Z"
+      ],
+      [
+        "4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6",
+        "PASS",
+        "{\"dispatch_id\":\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\",\"max_drawdown\":563.25,\"net_profit\":-420.41,\"objective\":\"0\",\"selectable\":false,\"total_trades\":305}",
+        "a4849796be12578e50dfae0edfafb0e8dea627085bf5e5525a61cb03431ccd71",
+        "{\"consumed_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"model\":1,\"modelling\":\"M1_OHLC\",\"owned_composite_sha256\":\"43b70ec0409d85cdce6b46cc83b01c583e8901ff8d0ff51bdc7739935bb45e8b\",\"post_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"pre_identity_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"recorded_at_utc\":\"2026-09-05T03:21:08Z\",\"report_sha256\":\"6c7728a0e9c53144bb0ac2a805f38d14d9c6f72641967ddd72feaf9127550448\",\"reservation\":{\"candidate_id\":\"20260904-isolated-operational-29025d833ccc-candidate\",\"code_sha256\":\"e6d326cbe78a1b1d396a5b58d84bc1e70d351fc3be1cdf70b54b2fff293b957a\",\"dataset_sha256\":\"6e3010fed842b58a6051f718db9c650b9fa152666c11ea9c71569a98b7ed2df4\",\"dispatch_id\":\"4911c132d1b9a37a221733377851c184711af3269bae71d83d85eaa85b4686d6\",\"generation_attempt_id\":\"cf38d0445e876d769d71c80e5a4ddc91e5217e0170fa50a8b93ec683f396dd8c\",\"parameters_json\":\"{\\\"FastPeriod\\\":11}\",\"period\":\"M1\",\"plan_sha256\":\"2f9ceddad7388ff6b8eda692f86059d818f8bf2afefbde04d7d3fdd47baa68bb\",\"runtime_profile_sha256\":\"49ef7f707e2aa74f72a1aecf3e60d937c832eb0ba46ee9028b31312c71e7d90e\",\"symbol\":\"EURUSD\",\"window_from_utc\":\"2020-01-02T00:00:00Z\",\"window_to_utc\":\"2020-03-02T00:00:00Z\"},\"schema_version\":1,\"spawn_origin_sha256\":\"6557240b751f9df4e8a90c466d88eb58edf91bc76f67732398d328cff65802bc\"}",
+        "2163570878210332583a1258b7aac9be339f55158f3bf8146e82731f237914ac",
+        "2026-09-05T03:23:03Z"
+      ]
+    ]
+  }
+}

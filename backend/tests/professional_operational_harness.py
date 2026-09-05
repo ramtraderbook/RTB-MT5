@@ -182,6 +182,7 @@ def run_once(root: Path) -> None:
                     candidate_id=plan.candidate_key, campaign_id=campaign.campaign_id,
                     persisted_state=candidate.state,
                     conn=conn, configs=plan.configs,
+                    screening_report_root=root / "backend/var/tester_jobs/exploratory",
                 )
                 record("terminal", candidate_state=candidate.state, outcome=document)
     finally:
@@ -213,7 +214,7 @@ def run_once(root: Path) -> None:
 
 
 def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, persisted_state,
-                           conn=None, configs=None):
+                           conn=None, configs=None, screening_report_root=None):
     from rtb.orchestrator.bootstrap import LauncherOutcomeKind, build_result_document
     document = json.loads(stdout)
     assert isinstance(document, dict)
@@ -235,7 +236,9 @@ def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, pers
     if kind is LauncherOutcomeKind.REJECTED_BY_GATE:
         from tests.operational_metrics import require_metric_rejection
         assert conn is not None and configs is not None, "Metrics evidence is required"
-        require_metric_rejection(conn, candidate_id, campaign_id, configs)
+        require_metric_rejection(
+            conn, candidate_id, campaign_id, configs, screening_report_root,
+        )
     return document
 
 

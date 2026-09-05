@@ -450,6 +450,15 @@ def build_optimization_producer(
                 json.loads(receipt.canonical_json()),
             )
 
+        def screening_loss():
+            from rtb.campaign.staged_optimization_gate import (
+                require_profile_bound_optimization_loss,
+            )
+            return require_profile_bound_optimization_loss(
+                conn, candidate, config,
+                Path(artifacts.jobs_cwd or "backend/var/tester_jobs") / "exploratory",
+            )
+
         decisive_end = date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1)
         if dispatch_id is not None:
             return execute_existing_staged_dispatch(
@@ -462,12 +471,14 @@ def build_optimization_producer(
                 points=tuple(dict(point.params) for point in grid), policy=policy,
                 execute=execute, now_fn=now_fn,
                 minimum_trades_per_point=config.min_trades_per_point,
+                screening_loss_validator=screening_loss,
             )
         return run_staged_optimization(
             StagedOptimizationRepository(conn), candidate_id=candidate.id,
             points=tuple(dict(point.params) for point in grid), policy=policy,
             execute=execute, now_fn=now_fn,
             minimum_trades_per_point=config.min_trades_per_point,
+            screening_loss_validator=screening_loss,
             decisive_context={
                 "profile_sha256": runtime_projection.runtime_profile_sha256,
                 "window_from_utc": f"{campaign.train_start_utc[:10]}T00:00:00Z",

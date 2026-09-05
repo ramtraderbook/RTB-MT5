@@ -10,7 +10,9 @@ from rtb.storage.campaigns import (
 )
 
 
-def require_metric_rejection(conn, candidate_key, campaign_key, configs):
+def require_metric_rejection(
+    conn, candidate_key, campaign_key, configs, screening_report_root=None,
+):
     from rtb.orchestrator import driver
 
     campaign = CampaignRepository(conn).get(campaign_key)
@@ -23,14 +25,9 @@ def require_metric_rejection(conn, candidate_key, campaign_key, configs):
         campaign.id, candidate.id, "CANDIDATE_REJECTED",
     )
     if last.reason.startswith("optimization:rejected:all_points_unprofitable:"):
-        import json
-
-        from rtb.campaign.staged_optimization_gate import require_staged_unprofitable_grid
-        from rtb.optimization.grid import generate_optimization_grid
-        grid = generate_optimization_grid(json.loads(candidate.params_json), configs.optimization)
-        measured = require_staged_unprofitable_grid(
-            conn, candidate.id, tuple(dict(point.params) for point in grid),
-            configs.optimization.min_trades_per_point,
+        from rtb.campaign.staged_optimization_gate import require_profile_bound_optimization_loss
+        measured = require_profile_bound_optimization_loss(
+            conn, candidate, configs.optimization, screening_report_root,
         )
         assert last.from_state == "BACKTESTED"
         assert last.reason == (
