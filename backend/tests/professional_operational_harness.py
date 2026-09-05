@@ -1,4 +1,5 @@
 """Disposable professional rehearsal using native services, never synthetic receipts."""
+
 from __future__ import annotations
 
 import hashlib
@@ -14,11 +15,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from rtb.api.models import RobustnessConfigRequest
+from rtb.api.models import CampaignCreateRequest, RobustnessConfigRequest
 from rtb.campaign_scope import required_evaluation_windows
+from rtb.identifiers import mint_identifier, validate_identifier
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.orchestrator.models import PipelineConfigs
 
+AUTHORING_FROM_DATE = "2020-01-02"
+AUTHORING_TO_DATE = "2020-01-09"
 
 @dataclass(frozen=True)
 class CampaignPlan:
@@ -32,7 +36,10 @@ class CampaignPlan:
 
 def campaign_plan(root: Path) -> CampaignPlan:
     root = root.resolve()
-    key = "isolated-operational-" + uuid.uuid4().hex
+    key = mint_identifier("isolated-operational-" + uuid.uuid4().hex[:12])
+    for kind, value in (("campaign_id", key), ("design_id", key + "-design"),
+                        ("candidate_id", key + "-candidate")):
+        validate_identifier(value, kind=kind)
     scope = SimpleNamespace(
         campaign_id=key,
         train_start_utc="2020-01-02T00:00:00Z", train_end_utc="2020-02-01T00:00:00Z",
@@ -85,6 +92,7 @@ def run_once(root: Path) -> None:
     assert not evidence.is_relative_to(Path(tempfile.gettempdir()).resolve())
     evidence.mkdir(parents=True, exist_ok=False)
     print(f"professional operational evidence root: {evidence}", flush=True)
+    preflight_authoring(plan, root / "preflight", evidence)
     database = root / "operational.db"
     workspace = root / "generation"
     events = evidence / "stages.jsonl"
@@ -124,13 +132,10 @@ def run_once(root: Path) -> None:
                     launcher=launcher, post_observation_dataset_snapshot=manifest,
                     timeout=1800.0, actor="isolated-professional-operational",
                 )
+                request = campaign_request(plan, profile_id)
                 campaign = create_profile_bound_campaign(conn, CampaignCreationRequest(
-                    **vars(plan.scope), spec={"symbol": "EURUSD", "timeframe": "M15"},
-                    limits={**fixtures._LIMITS, "max_candidates": 1,
-                            "max_optimization_passes": 40, "max_campaign_runtime_seconds": 10800},
-                    robustness_config=plan.robustness, execution_profile_id=profile_id,
-                    screening_opt_in=False, real_tick_admission_policy="real-ticks-only",
-                    execution_fidelity=None,
+                    **request.model_dump(exclude={"robustness_config"}),
+                    robustness_config=request.robustness_config,
                 ), now_fn=cli._now_utc_iso)
                 record("campaign_created", campaign_id=campaign.campaign_id, profile_id=profile_id)
             design = fixtures._technical_control_design(strategy_id=plan.scope.campaign_id)
@@ -139,21 +144,14 @@ def run_once(root: Path) -> None:
                                       campaign_id=campaign.campaign_id)
             for flag, value in {"--registry": registry_path,
                                 "--staging-root": terminal_root / "staging",
-                                "--from-date": "2020-01-02", "--to-date": "2020-01-09"}.items():
+                                "--from-date": AUTHORING_FROM_DATE,
+                                "--to-date": AUTHORING_TO_DATE}.items():
                 args[args.index(flag) + 1] = str(value)
             server, connection = mcp._bootstrap(args, mt5_api_factory=mcp._default_mt5_api_factory)
-            class TraceDispatch:
-                def dispatch(self, name, arguments):
-                    record("authoring_begin", tool=name)
-                    result = server.dispatch(name, arguments)
-                    (evidence / ("authoring-" + name + ".json")).write_text(
-                        json.dumps(fixtures._payload(result), indent=2), encoding="utf-8",
-                    )
-                    record("authoring_end", tool=name)
-                    return result
             try:
                 mint = fixtures._walk_authoring_to_mint(
-                    TraceDispatch(), design=design, design_id=design_id, campaign=campaign,
+                    AuthoringTrace(server, evidence, record),
+                    design=design, design_id=design_id, campaign=campaign,
                     candidate_id=plan.candidate_key,
                     source=fixtures._TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8"),
                 )
@@ -182,7 +180,8 @@ def run_once(root: Path) -> None:
                 )
                 record("terminal", candidate_state=candidate.state, outcome=document)
     finally:
-        preserve_database()
+        from tests.operational_evidence import preserve_best_effort
+        preserved = preserve_best_effort(preserve_database, record)
         shutil.copy2(plan.config_path, evidence / "pipeline.json")
         from rtb.reports_root import default_reports_root
         report_root = default_reports_root()
@@ -197,11 +196,15 @@ def run_once(root: Path) -> None:
                 target = evidence / "tester-reports" / report.relative_to(jobs)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(report, target)
+        record("preservation_end", database_preserved=preserved)
         hashes = {str(path.relative_to(evidence)): hashlib.sha256(path.read_bytes()).hexdigest()
                   for path in evidence.rglob("*") if path.is_file()}
         (evidence / "artifact-hashes.json").write_text(
             json.dumps(hashes, indent=2), encoding="utf-8",
         )
+
+        if not preserved and sys.exception() is None:
+            raise OSError("Operational database preservation failed; see stages.jsonl")
 
 
 def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, persisted_state):
@@ -271,3 +274,194 @@ def run_cli_owned(argv, evidence, record, *, timeout):
     finally:
         timer.cancel()
         owned.close()
+
+
+def campaign_request(plan: CampaignPlan, profile_id: int) -> CampaignCreateRequest:
+    from tests.test_production_path_integration import _LIMITS
+
+    return CampaignCreateRequest(
+        **vars(plan.scope),
+        spec={"symbol": "EURUSD", "timeframe": "M15"},
+        limits={
+            **_LIMITS,
+            "max_candidates": 1,
+            "max_optimization_passes": 40,
+            "max_campaign_runtime_seconds": 10800,
+        },
+        robustness_config=plan.robustness,
+        execution_profile_id=profile_id,
+        screening_opt_in=False,
+        real_tick_admission_policy="real-ticks-only",
+        execution_fidelity=None,
+    )
+
+
+class AuthoringTrace:
+    """Persist each actual native reply before refusing the first unsuccessful call."""
+
+    def __init__(self, server, evidence, record):
+        self.server, self.evidence, self.record = server, evidence, record
+
+    def dispatch(self, name, arguments):
+        from tests.test_production_path_integration import _assert_no_error, _payload
+
+        self.record("authoring_begin", tool=name)
+        result = self.server.dispatch(name, arguments)
+        reply = _payload(result)
+        (self.evidence / ("authoring-" + name + ".json")).write_text(
+            json.dumps(reply, indent=2),
+            encoding="utf-8",
+        )
+        try:
+            _assert_no_error(name, reply)
+            assert reply.get("ok") is True, f"tool {name!r} did not succeed: {reply}"
+            if name in {"run_static_checks", "run_smoke"}:
+                assert reply["passed"] is True, f"tool {name!r} rejected the source: {reply}"
+            if name == "run_semantic":
+                assert reply["outcome"] == "VERIFIED", f"tool {name!r} did not verify: {reply}"
+        except BaseException:
+            self.record("authoring_failure", tool=name, reply=reply)
+            raise
+        self.record("authoring_end", tool=name)
+        return result
+
+
+def preflight_authoring(plan, root, evidence):
+    """Admit real requests/source offline; never manufacture execution evidence.
+
+    The separate unprofiled declaration DB is not a professional execution proof.
+    Compile reaches an explicit denied dependency; later handlers must refuse the
+    absent binary. Professional static dependency checks run directly as well.
+    """
+    from datetime import date
+
+    from rtb.flow.authoring import AuthoringWorkspace
+    from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+    from rtb.flow.staticcheck import run_static_checks
+    from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+    from rtb.mcp.__main__ import _validate_evidence_window_or_exit
+    from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
+    from rtb.mcp.campaign_binding import BoundCampaign
+    from rtb.mcp.requests import ResearchRequestContext, build_request_tool_definitions
+    from rtb.mcp.verification import (
+        VerificationContext,
+        build_mint_tool_definitions,
+        build_verify_tool_definitions,
+    )
+    from rtb.storage import db
+    from rtb.storage.campaigns import CampaignRepository
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+    from tests import test_production_path_integration as fixtures
+
+    class OfflineExecutionBoundary(RuntimeError):
+        pass
+
+    denied = []
+
+    def deny_compile(path):
+        denied.append(str(path))
+        raise OfflineExecutionBoundary("Compilation is forbidden in admission preflight")
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("Preflight unexpectedly attempted runtime evidence or usage")
+
+    root.mkdir(parents=True, exist_ok=False)
+    request = campaign_request(plan, 1)  # Validate API inputs, not profile existence.
+    def now():
+        return "2020-01-02T00:00:00Z"
+    conn = db.connect(root / "admission.db")
+    try:
+        campaign = CampaignRepository(conn).create(
+            **vars(plan.scope),
+            spec_json=json.dumps(request.spec),
+            limits=request.limits,
+            created_at_utc=now(),
+        )
+        _validate_evidence_window_or_exit(
+            campaign, from_date=date.fromisoformat(AUTHORING_FROM_DATE),
+            to_date=date.fromisoformat(AUTHORING_TO_DATE),
+        )
+        bound = BoundCampaign(campaign.id, campaign.campaign_id)
+        workspace = root / "generation"
+        author = AuthoringContext(
+            AuthoringWorkspace(conn, workspace, DEFAULT_KERNEL_ROOT), now, bound
+        )
+        verify = VerificationContext(
+            VerificationWorkspace(conn, workspace, DEFAULT_KERNEL_ROOT),
+            VerificationDeps(deny_compile, forbidden, forbidden),
+            now,
+            forbidden,
+            bound,
+        )
+        definitions = {
+            d.tool.name: d
+            for d in (
+                *build_request_tool_definitions(ResearchRequestContext(conn, now, bound)),
+                *build_authoring_tool_definitions(author),
+                *build_verify_tool_definitions(verify),
+                *build_mint_tool_definitions(verify),
+            )
+        }
+        replies = {}
+
+        class NativeDispatch:
+            def dispatch(self, name, arguments):
+                result = definitions[name].handler(None, arguments)
+                reply = fixtures._payload(result)
+                replies[name] = reply
+                (evidence / "preflight-replies.json").write_text(
+                    json.dumps(replies, indent=2),
+                    encoding="utf-8",
+                )
+                return result
+
+        server = NativeDispatch()
+        design_id = plan.scope.campaign_id + "-design"
+        design = fixtures._technical_control_design(strategy_id=plan.scope.campaign_id)
+        source = fixtures._TECHNICAL_CONTROL_SOURCE_PATH.read_text(encoding="utf-8")
+        try:
+            fixtures._walk_authoring_to_mint(
+                AuthoringTrace(server, evidence, lambda *_args, **_kwargs: None),
+                design=design,
+                design_id=design_id,
+                campaign=campaign,
+                candidate_id=plan.candidate_key,
+                source=source,
+            )
+        except OfflineExecutionBoundary:
+            assert len(denied) == 1
+        else:
+            raise AssertionError("Preflight did not reach the denied compile dependency")
+        record = StrategyDesignRepository(conn).get(design_id)
+        assert record is not None and record.campaign_id == campaign.id
+        assert json.loads(record.design_json) == design.model_dump(mode="json")
+        assert record.fingerprint is not None and record.candidate_id is None
+        authored = workspace / design_id / "Experts" / f"{design.strategy_id}.mq5"
+        assert authored.read_text(encoding="utf-8") == source
+        assert run_static_checks(source, design, require_dependency_declarations=True).passed
+        for name in ("run_static_checks", "run_smoke", "run_semantic", "freeze_and_mint"):
+            arguments = {"design_id": design_id}
+            if name == "freeze_and_mint":
+                arguments.update(
+                    campaign_id=campaign.campaign_id,
+                    candidate_id=plan.candidate_key,
+                    generation=0,
+                    complexity_score=1.0,
+                )
+            reply = fixtures._payload(server.dispatch(name, arguments))
+            if name == "run_static_checks":
+                fixtures._assert_no_error(name, reply)
+                assert reply["passed"] is True
+            else:
+                assert reply.get("error") == "CompiledArtifactMissingError", reply
+        result = {
+            "admitted_tools": list(replies),
+            "compile_dependency_calls": len(denied),
+            "source_sha256": hashlib.sha256(authored.read_bytes()).hexdigest(),
+            "runtime_proof": False,
+            "campaign_profile_verified": False,
+        }
+        (evidence / "preflight.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+        return result
+    finally:
+        conn.close()
