@@ -41,9 +41,15 @@ from __future__ import annotations
 import dataclasses
 import json
 import math
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
-__all__ = ["canonical_config_json", "canonical_monte_carlo_json", "sanitize_non_finite"]
+__all__ = [
+    "canonical_config_json",
+    "canonical_json_matches",
+    "canonical_monte_carlo_json",
+    "sanitize_non_finite",
+]
 
 
 def sanitize_non_finite(value: object) -> object:
@@ -76,6 +82,58 @@ def sanitize_non_finite(value: object) -> object:
     if isinstance(value, (list, tuple)):
         return [sanitize_non_finite(v) for v in value]
     return value
+
+
+def _decode_finite_json(value: str) -> object:
+    """Decode JSON without numeric-type drift or permissive extensions."""
+
+    def reject_constant(constant: str) -> object:
+        raise ValueError(f"non-standard JSON constant {constant!r}")
+
+    def unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
+        result: dict[str, object] = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError(f"duplicate JSON object key {key!r}")
+            result[key] = item
+        return result
+
+    return json.loads(
+        value,
+        parse_float=Decimal,
+        parse_int=Decimal,
+        parse_constant=reject_constant,
+        object_pairs_hook=unique_object,
+    )
+
+
+def _json_values_match(left: object, right: object) -> bool:
+    """Compare JSON values exactly, except for equivalent finite numbers."""
+    if isinstance(left, Decimal) and isinstance(right, Decimal):
+        return left.is_finite() and right.is_finite() and left == right
+    if type(left) is not type(right):
+        return False
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _json_values_match(value, right[key]) for key, value in left.items()
+        )
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _json_values_match(value, right[index]) for index, value in enumerate(left)
+        )
+    return left == right
+
+
+def canonical_json_matches(left_json: str, right_json: str) -> bool:
+    """Fail closed while accepting only equivalent finite JSON numbers.
+
+    Duplicate keys, non-finite constants, malformed documents, differing
+    JSON types/keys, reordered lists, and changed numeric values all refuse.
+    """
+    try:
+        return _json_values_match(_decode_finite_json(left_json), _decode_finite_json(right_json))
+    except (TypeError, ValueError, InvalidOperation):
+        return False
 
 
 def canonical_config_json(config: Any) -> str:

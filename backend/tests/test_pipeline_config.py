@@ -7,6 +7,7 @@ from dataclasses import replace
 
 from rtb.api.models import RobustnessConfigRequest
 from rtb.pipeline_config import load_profile, profile_matches
+from rtb.serialization import canonical_json_matches
 from rtb.storage.campaigns import CampaignRobustnessConfigRecord
 
 
@@ -84,3 +85,15 @@ def test_profile_matches_api_pin_when_equivalent_float_values_use_integer_json(
     assert not profile_matches(
         profile, replace(record, monte_carlo_json='{"starting_balance":NaN}')
     )
+
+
+def test_canonical_json_matches_preserves_json_types_and_refuses_malformed_documents() -> None:
+    assert canonical_json_matches(
+        '{"values":[1,1.0,1e0],"enabled":true}',
+        '{"enabled":true,"values":[1.0,1,1e0]}',
+    )
+    assert not canonical_json_matches('{"value":1}', '{"value":true}')
+    assert not canonical_json_matches('{"values":[1,2]}', '{"values":[2,1]}')
+    assert not canonical_json_matches('{"value":1}', '{"value":1.0000000000000001}')
+    assert not canonical_json_matches('{"value":1}', '{"value":NaN}')
+    assert not canonical_json_matches('{"value":1}', '{"value":1,"value":1}')

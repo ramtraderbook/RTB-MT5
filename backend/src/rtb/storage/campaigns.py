@@ -66,6 +66,7 @@ from typing import Any, Literal
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.serialization import canonical_json_matches
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
     InvalidCampaignWindowError,
@@ -2560,8 +2561,10 @@ class CampaignRobustnessConfigRepository:
         """Insert the canonical robustness config row for `campaign_id`
         (the campaign's INTEGER row id) if none exists yet; otherwise
         read the EXISTING row and require every one of its four `*_json`
-        columns to exactly equal the corresponding argument here -- else
-        raise `rtb.campaign.errors.RobustnessConfigMismatchError`
+        columns to semantically match the corresponding argument here --
+        equivalent finite JSON number spellings are accepted, while malformed
+        JSON and every other difference refuse -- else raise
+        `rtb.campaign.errors.RobustnessConfigMismatchError`
         (imported locally, not at module level: `rtb.campaign` imports
         this module's own `Campaign`/`Candidate`/repository classes at
         package-import time, so a module-level `from rtb.campaign.errors
@@ -2643,11 +2646,11 @@ class CampaignRobustnessConfigRepository:
         monte_carlo_json: str,
         optimization_json: str,
     ) -> list[str]:
-        """The verify-equal comparison `put_once()` shares between its
-        already-existing-row branch and its `sqlite3.IntegrityError`
-        race-recovery branch (fix): every field name (in declared order)
-        whose supplied value disagrees with `existing`'s own persisted
-        value -- empty if every field agrees."""
+        """Return fields whose supplied JSON differs from the persisted value.
+
+        Equivalent finite numeric spellings agree, while malformed JSON and
+        every other difference refuse.
+        """
         return [
             field
             for field, supplied in (
@@ -2656,7 +2659,7 @@ class CampaignRobustnessConfigRepository:
                 ("monte_carlo_json", monte_carlo_json),
                 ("optimization_json", optimization_json),
             )
-            if getattr(existing, field) != supplied
+            if not canonical_json_matches(getattr(existing, field), supplied)
         ]
 
     def get(self, campaign_id: int) -> CampaignRobustnessConfigRecord | None:

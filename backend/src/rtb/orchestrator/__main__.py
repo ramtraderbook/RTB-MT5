@@ -288,6 +288,7 @@ from rtb.orchestrator.screening import screening_review_document
 from rtb.orchestrator.service import drive_candidate
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.reports_root import DEFAULT_REPORT_BASE_URL
+from rtb.serialization import canonical_json_matches
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -880,7 +881,7 @@ def _verify_campaign_config(
     mismatched = [
         section
         for record_field, section in _CANONICAL_CONFIG_FIELDS
-        if getattr(existing, record_field) != canonicalizers[section]
+        if not canonical_json_matches(canonicalizers[section], getattr(existing, record_field))
     ]
     if mismatched:
         raise _Refusal(
