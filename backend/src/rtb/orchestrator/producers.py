@@ -681,7 +681,7 @@ class OwnedMt5ProfessionalBoundary:
             journal_ready=journal_ready,
             journal_diagnostics=journal_diagnostics,
                 journal_canary=journal_canary,
-                startup_wait_seconds=60.0,
+                startup_wait_seconds=self._tester_timeout_seconds,
             journal_wait_seconds=15.0,
             journal_mode="replace",
             journal_reader=journal,

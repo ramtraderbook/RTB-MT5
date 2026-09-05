@@ -499,15 +499,23 @@ def test_professional_boundary_shares_rotating_journal_with_observer(
     assert captured["tester_timeout"] == 300.0
 
 
-def test_professional_boundary_forwards_explicit_tester_timeout(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("explicit_timeout", "expected_timeout"), ((None, 300.0), (780, 780.0)))
+def test_professional_boundary_forwards_tester_timeout_to_execution_and_startup_wait(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    explicit_timeout: float | None,
+    expected_timeout: float,
 ) -> None:
     source = tmp_path / "candidate.mq5"
     source.write_text("// instrumented", encoding="utf-8")
     captured: dict[str, object] = {}
     monkeypatch.setattr("rtb.tester.attestation.parse_mql_dependency_plan", lambda _text: ((), ()))
     monkeypatch.setattr("rtb.tester.attestation.IndependentRunObserver", lambda *_args, **_kwargs: object())
-    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", lambda **_kwargs: object())
+    def runner(**kwargs):
+        captured["startup_wait"] = kwargs["startup_wait_seconds"]
+        return object()
+
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", runner)
     monkeypatch.setattr(
         "rtb.orchestrator.producers.EffectiveTesterConfiguration.from_profile",
         lambda _profile: object(),
@@ -529,14 +537,15 @@ def test_professional_boundary_forwards_explicit_tester_timeout(
 
     with pytest.raises(RuntimeError, match="timeout forwarding"):
         OwnedMt5ProfessionalBoundary(
-            terminal_data_dir=tmp_path, tester_timeout_seconds=780,
+            terminal_data_dir=tmp_path,
+            **({} if explicit_timeout is None else {"tester_timeout_seconds": explicit_timeout}),
         )(
             approved=object(), artifacts=artifacts, reservation=reservation,
             stage="oos", ordinal=1, professional_profile=profile,
             attempt_id="attempt-1", evaluation_mode="tick",
         )
 
-    assert captured["timeout"] == 780.0
+    assert captured == {"timeout": expected_timeout, "startup_wait": expected_timeout}
 
 
 @pytest.mark.parametrize("losing_optimization_point", [False, True])
