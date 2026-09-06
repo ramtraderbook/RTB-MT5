@@ -25,7 +25,10 @@ from rtb.process_inventory import (
 from rtb.registry import load_registry
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
-from rtb.storage.evidence import StagedOptimizationRepository
+from rtb.storage.evidence import (
+    StagedOptimizationRepository,
+    is_recoverable_attestation_failure,
+)
 from rtb.storage.operator_jobs import (
     OperatorJob,
     OperatorJobRepository,
@@ -194,7 +197,7 @@ def _validate_failed_job(
             and failure_payload.get("candidate_id") == candidate_id
             and failure_payload.get("campaign_id") == campaign_id
             and isinstance(failure, str)
-            and failure.startswith("TickAttestationError(")
+            and is_recoverable_attestation_failure(failure)
         ):
             failure_sha256 = hashlib.sha256(failure.encode("utf-8")).hexdigest()
         return (

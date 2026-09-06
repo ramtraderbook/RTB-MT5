@@ -33,10 +33,13 @@ __all__ = [
     "StagedAttemptAdmission", "StagedAttemptAdmissionKind",
     "StagedDispatchRecord", "StagedOptimizationRepository", "StagedPlanRecord",
     "TesterReceiptRecord", "TesterReceiptRepository",
-    "load_professional_evidence_authority",
+    "is_recoverable_attestation_failure", "load_professional_evidence_authority",
 ]
 
 PROFESSIONAL_EVIDENCE_KEY_ENV = "RTB_PROFESSIONAL_EVIDENCE_KEY"
+_VALID_MARKET_DIVERGENCE_FAILURE = (
+    "ValidMarketDivergence('validated market tick divergence')"
+)
 _LOCAL_AUTHORITY_FILENAME = "professional-evidence-authority-v1.json"
 _LOCAL_AUTHORITY_FORMAT = "rtb-professional-evidence-authority"
 _LOCAL_AUTHORITY_VERSION = 1
@@ -44,6 +47,14 @@ _LOCAL_AUTHORITY_VERSION = 1
 
 class ProfessionalEvidenceAuthorityConfigurationError(ValueError):
     """The process cannot construct the persistent professional signer."""
+
+
+def is_recoverable_attestation_failure(failure: object) -> bool:
+    """Return whether a failed drive may preserve an untrusted report for recovery."""
+    return isinstance(failure, str) and (
+        failure.startswith("TickAttestationError(")
+        or failure == _VALID_MARKET_DIVERGENCE_FAILURE
+    )
 
 
 class ProfessionalEvidenceFailureCode(StrEnum):
@@ -2266,7 +2277,7 @@ class StagedOptimizationRepository:
                             and failure_payload.get("kind") == "FAILED"
                             and failure_payload.get("candidate_id") == subject[0]
                             and failure_payload.get("campaign_id") == subject[1]
-                            and failure.startswith("TickAttestationError(")
+                            and is_recoverable_attestation_failure(failure)
                         )
                     )
                 )

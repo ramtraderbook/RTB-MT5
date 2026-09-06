@@ -90,7 +90,7 @@ def _failed_staged_job(conn, database: Path, dispatch_id: str, *, result_path=No
     return repository.get(job.id)
 
 
-def _failed_drive_job(conn, database: Path, *, attestation_failure: bool = False):
+def _failed_drive_job(conn, database: Path, *, attestation_failure: str | None = None):
     config = database.parent / "config" / "pipeline.json"
     config.parent.mkdir(parents=True, exist_ok=True)
     config.write_text(json.dumps(_valid_config()), encoding="utf-8")
@@ -120,10 +120,10 @@ def _failed_drive_job(conn, database: Path, *, attestation_failure: bool = False
         executable=sys.executable, fingerprint=process_fingerprint(identity),
     )
     stdout = ""
-    if attestation_failure:
+    if attestation_failure is not None:
         stdout = json.dumps({
             "kind": "FAILED", "candidate_id": "cand-1", "campaign_id": "c-1",
-            "failure": "TickAttestationError('ordered digest mismatch')",
+            "failure": attestation_failure,
         })
     repository.finish(job.id, state="failed", exit_code=1, stdout=stdout, stderr="")
     return repository.get(job.id)
@@ -296,8 +296,17 @@ def test_unlinked_drive_recovery_action_refuses_staged_recovery(tmp_path: Path) 
     assert StagedOptimizationRepository(conn).replacement_for(dispatch.dispatch_id) is None
 
 
+@pytest.mark.parametrize(
+    ("failure", "recovers"),
+    [
+        ("TickAttestationError('ordered digest mismatch')", True),
+        ("ValidMarketDivergence('validated market tick divergence')", True),
+        ("ValidMarketDivergence('altered market tick divergence')", False),
+        ("ValidMarketDivergenceError('validated market tick divergence')", False),
+    ],
+)
 def test_failed_drive_attestation_recovery_preserves_untrusted_report(
-    tmp_path: Path,
+    tmp_path: Path, failure: str, recovers: bool,
 ) -> None:
     conn = _db()
     with pytest.raises(RuntimeError, match="injected crash"):
@@ -323,7 +332,7 @@ def test_failed_drive_attestation_recovery_preserves_untrusted_report(
         claimed_at_utc="2026-08-19T00:00:01Z",
     )
     database = tmp_path / "research.db"
-    job = _failed_drive_job(conn, database, attestation_failure=True)
+    job = _failed_drive_job(conn, database, attestation_failure=failure)
     terminal = database.parent / "Research-01"
     terminal.mkdir()
     work_dir = database.parent / "backend/var/tester_jobs/professional" / attempt.attempt_id
@@ -331,6 +340,12 @@ def test_failed_drive_attestation_recovery_preserves_untrusted_report(
     (work_dir / "tester.ini").write_text("Report=untrusted", encoding="utf-16-le")
     report = work_dir / "report.htm"
     report.write_text("untrusted metrics", encoding="utf-8")
+
+    if not recovers:
+        with pytest.raises(StagedRecoveryRefusal, match="linked professional attempt has a report"):
+            _recover(conn, database, dispatch.dispatch_id, job.id)
+        assert StagedOptimizationRepository(conn).replacement_for(dispatch.dispatch_id) is None
+        return
 
     result = _recover(conn, database, dispatch.dispatch_id, job.id)
 
@@ -340,9 +355,17 @@ def test_failed_drive_attestation_recovery_preserves_untrusted_report(
         "SELECT payload_json FROM staged_attempt_recoveries WHERE dispatch_id=?",
         (dispatch.dispatch_id,),
     ).fetchone()[0])["proof"]
-    assert len(proof["untrusted_report_sha256"]) == 64
+    expected_manifest = [{
+        "name": "work/report.htm",
+        "sha256": hashlib.sha256(b"untrusted metrics").hexdigest(),
+    }]
+    assert proof["untrusted_report_sha256"] == hashlib.sha256(json.dumps(
+        expected_manifest, sort_keys=True, separators=(",", ":"),
+    ).encode("utf-8")).hexdigest()
     assert proof["failure_authority"]["kind"] == "failed_drive_attestation_job"
-    assert len(proof["failure_authority"]["failure_sha256"]) == 64
+    assert proof["failure_authority"]["failure_sha256"] == hashlib.sha256(
+        failure.encode("utf-8")
+    ).hexdigest()
 
 
 def test_legacy_recovery_requires_verified_post_claim_reboot(tmp_path: Path) -> None:

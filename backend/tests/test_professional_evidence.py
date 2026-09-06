@@ -29,6 +29,7 @@ from rtb.storage.evidence import (
     ProfessionalEvidenceValidationCheck,
     ProfessionalEvidenceValidationError,
     ProfessionalEvidenceValidationResult,
+    is_recoverable_attestation_failure,
 )
 from rtb.storage.schema import apply_migrations
 from rtb.tester import backtest as tester_backtest
@@ -53,6 +54,20 @@ from rtb.tester.tickdata import TickDatasetSnapshot
 def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     """Keep authority state local to each test instead of mutating it at import."""
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        ("TickAttestationError('ordered digest mismatch')", True),
+        ("ValidMarketDivergence('validated market tick divergence')", True),
+        ("ValidMarketDivergence('altered market tick divergence')", False),
+        ("ValidMarketDivergenceError('validated market tick divergence')", False),
+        (None, False),
+    ],
+)
+def test_recoverable_attestation_failure_is_exact(failure: object, expected: bool) -> None:
+    assert is_recoverable_attestation_failure(failure) is expected
 
 
 def _attestation_frame(event: str, *, reservation_sha256: str = "a" * 64) -> str:
