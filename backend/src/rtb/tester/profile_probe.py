@@ -172,14 +172,52 @@ def profile_capture_status(
     }
 
 
-def _timeout_diagnostic(conn: sqlite3.Connection, operation_id: str) -> str:
+_MANIFEST_DIAGNOSTIC_PHASES = frozenset(("initialize", "identity", "coverage"))
+_MANIFEST_DIAGNOSTIC_MAX_COUNT = (1 << 63) - 1
+
+
+def _valid_manifest_diagnostic(item: object) -> dict[str, object] | None:
+    if (
+        not isinstance(item, dict)
+        or set(item) != {"kind", "phase", "observed_count"}
+        or item.get("kind") != "diagnostic"
+        or item.get("phase") not in _MANIFEST_DIAGNOSTIC_PHASES
+        or type(item.get("observed_count")) is not int
+        or not 0 <= item["observed_count"] <= _MANIFEST_DIAGNOSTIC_MAX_COUNT
+    ):
+        return None
+    return item
+
+
+def _last_manifest_worker_diagnostic(output: str) -> dict[str, object] | None:
+    last: dict[str, object] | None = None
+    for line in output.splitlines():
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        valid = _valid_manifest_diagnostic(item)
+        if valid is not None:
+            last = valid
+    return last
+
+
+def _timeout_diagnostic(
+    conn: sqlite3.Connection, operation_id: str, *, worker_output: str = ""
+) -> str:
     status = profile_capture_status(conn, operation_id)
+    last = _last_manifest_worker_diagnostic(worker_output)
+    diagnostic = (
+        ""
+        if last is None
+        else f", phase={last['phase']}, observed_count={last['observed_count']}"
+    )
     return (
         "owned profile probe timed out "
         f"(budget_seconds={status['budget_seconds']}, started_at_utc={status['started_at_utc']}, "
         f"deadline_at_utc={status['deadline_at_utc']}, "
         f"elapsed_seconds={status['elapsed_seconds']:.3f}, "
-        f"progress_records={status['progress_records']})"
+        f"progress_records={status['progress_records']}{diagnostic})"
     )
 def _symbol_suffix(exact: str, base: str) -> str:
     if not exact.startswith(base):
@@ -629,6 +667,7 @@ def capture_evaluation_manifest(
     terminal: TerminalConfig, *, symbol: str, period: str,
     windows: tuple[tuple[str, str], ...],
     progress: Callable[[str, str, int, int], None] | None = None,
+    diagnostic: Callable[[str, int], None] | None = None,
 ) -> str:
     """Observe one canonical evaluation manifest through owned read-only MT5."""
     from rtb.tester.attestation import IndependentTickEvidenceReader
@@ -642,6 +681,8 @@ def capture_evaluation_manifest(
     )
 
     mt5 = importlib.import_module("MetaTrader5")
+    if diagnostic is not None:
+        diagnostic("initialize", 0)
     if not mt5.initialize(path=terminal.path, portable=True, timeout=120_000):
         raise CaptureBlocked(
             "owned scoped tick observation could not initialize "
@@ -669,9 +710,21 @@ def capture_evaluation_manifest(
                 flags,
             )
 
+        if diagnostic is not None:
+            diagnostic("identity", 0)
         reader = IndependentTickEvidenceReader(
             lambda requested_symbol, start, end, flags, timeframe=None: copy_ticks_range_chunked(
-                raw_copy_ticks, requested_symbol, start, end, flags, timeframe=timeframe
+                raw_copy_ticks,
+                requested_symbol,
+                start,
+                end,
+                flags,
+                timeframe=timeframe,
+                on_progress=(
+                    None
+                    if diagnostic is None
+                    else lambda count: diagnostic("identity", count)
+                ),
             )
         )
         manifest = build_evaluation_dataset_manifest(
@@ -687,6 +740,8 @@ def capture_evaluation_manifest(
             ),
             period=period, windows=windows,
         )
+        if diagnostic is not None:
+            diagnostic("coverage", 0)
         coverage = build_real_tick_coverage(
             raw_copy_ticks, symbol=symbol,
             windows=tuple((start, end, _tradable_m1_minutes(
@@ -716,6 +771,25 @@ def _manifest_child(encoded: str) -> int:
             installed=True,
         )
 
+        def diagnostic(phase: str, observed_count: int) -> None:
+            if phase not in _MANIFEST_DIAGNOSTIC_PHASES or (
+                type(observed_count) is not int
+                or not 0 <= observed_count <= _MANIFEST_DIAGNOSTIC_MAX_COUNT
+            ):
+                raise CaptureBlocked("manifest worker diagnostic is malformed")
+            print(
+                json.dumps(
+                    {
+                        "kind": "diagnostic",
+                        "phase": phase,
+                        "observed_count": observed_count,
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                ),
+                flush=True,
+            )
+
         def progress(start: str, end: str, index: int, count: int) -> None:
             print(
                 json.dumps(
@@ -738,6 +812,7 @@ def _manifest_child(encoded: str) -> int:
             period=request["period"],
             windows=tuple(tuple(item) for item in request["windows"]),
             progress=progress,
+            diagnostic=diagnostic,
         )
         print(
             json.dumps(
@@ -770,8 +845,14 @@ def _parse_manifest_worker_output(
             item = json.loads(line)
         except json.JSONDecodeError as exc:
             raise CaptureBlocked("owned manifest worker output is malformed") from exc
-        if not isinstance(item, dict) or item.get("kind") not in {"progress", "result"}:
+        if not isinstance(item, dict) or item.get("kind") not in {
+            "diagnostic", "progress", "result"
+        }:
             raise CaptureBlocked("owned manifest worker output is malformed")
+        if item["kind"] == "diagnostic":
+            if _valid_manifest_diagnostic(item) is None:
+                raise CaptureBlocked("owned manifest worker output is malformed")
+            continue
         if item["kind"] == "result":
             if manifest is not None or not isinstance(item.get("manifest"), str):
                 raise CaptureBlocked("owned manifest worker output is malformed")
@@ -949,10 +1030,19 @@ def capture_evaluation_manifest_owned(
             )
         except TimeoutError as exc:
             owned.request_termination()
-            raise CaptureBlocked(_timeout_diagnostic(conn, operation_id)) from exc
+            snapshot = str(getattr(owned, "stdout_snapshot", lambda: "")())
+            output, separator, _partial = snapshot.rpartition("\n")
+            if not separator:
+                output = ""
+            _persist_worker_progress(conn, operation_id, output)
+            raise CaptureBlocked(
+                _timeout_diagnostic(conn, operation_id, worker_output=output)
+            ) from exc
         if timed_out.is_set() or datetime.now(UTC) >= deadline:
             _persist_worker_progress(conn, operation_id, output)
-            raise CaptureBlocked(_timeout_diagnostic(conn, operation_id))
+            raise CaptureBlocked(
+                _timeout_diagnostic(conn, operation_id, worker_output=output)
+            )
         if not owned.ownership_verified:
             raise CaptureBlocked("owned manifest worker ownership evidence is incomplete")
         if code != 0:

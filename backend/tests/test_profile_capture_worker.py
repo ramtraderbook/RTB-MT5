@@ -343,8 +343,73 @@ def test_worker_output_fails_closed_when_malformed_or_incomplete(output: str, ma
         _parse_manifest_worker_output(output)
 
 
+def test_parser_accepts_exact_diagnostics_without_changing_manifest_or_progress() -> None:
+    diagnostic = json.dumps(
+        {"kind": "diagnostic", "observed_count": 500_000, "phase": "identity"},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    manifest, records = _parse_manifest_worker_output(
+        "\n".join((diagnostic, _output()))
+    )
+
+    assert manifest == _manifest()
+    assert records == _parse_manifest_worker_output(_output())[1]
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        '{"kind":"diagnostic","phase":"unknown","observed_count":0}',
+        '{"kind":"diagnostic","phase":"identity","observed_count":"0"}',
+        '{"kind":"diagnostic","phase":"identity","observed_count":0,"extra":true}',
+    ],
+)
+def test_parser_refuses_malformed_or_unknown_diagnostic(diagnostic: str) -> None:
+    with pytest.raises(CaptureBlocked, match="malformed"):
+        _parse_manifest_worker_output("\n".join((diagnostic, _output())))
+
+
+def test_timeout_reports_last_valid_diagnostic_and_persists_late_coverage() -> None:
+    diagnostic = json.dumps(
+        {"kind": "diagnostic", "observed_count": 500_000, "phase": "identity"},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    conn = db.connect(":memory:")
+    deadline = _deadline(0.01)
+    operation_id = _operation(conn, deadline, 10_000)
+    worker = Worker("\n".join((diagnostic, _output())), delay=0.05)
+
+    with pytest.raises(CaptureBlocked, match=r"phase=identity, observed_count=500000"):
+        capture_evaluation_manifest_owned(
+            conn,
+            operation_id,
+            deadline,
+            TerminalConfig(
+                id="research_01",
+                path="C:/terminal64.exe",
+                mode=Mode.RESEARCH,
+                installed=True,
+            ),
+            symbol="EURUSD",
+            period="H1",
+            windows=(("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z"),),
+            launcher=Launcher(worker),
+        )
+
+    assert conn.execute(
+        "SELECT observed_count FROM terminal_profile_capture_progress"
+    ).fetchone() == (17,)
+    assert worker.closed
+
+
 def test_child_emits_bounded_progress_and_canonical_result(monkeypatch, capsys) -> None:
     def capture(_terminal, **kwargs):
+        kwargs["diagnostic"]("initialize", 0)
+        kwargs["diagnostic"]("identity", 500_000)
+        kwargs["diagnostic"]("coverage", 0)
         kwargs["progress"]("2024-01-01T00:00:00Z", "2024-01-02T00:00:00Z", 2, 31)
         return _manifest()
 
@@ -362,7 +427,14 @@ def test_child_emits_bounded_progress_and_canonical_result(monkeypatch, capsys) 
     ).decode()
 
     assert _manifest_child(request) == 0
-    manifest, records = _parse_manifest_worker_output(capsys.readouterr().out)
+    output = capsys.readouterr().out
+    manifest, records = _parse_manifest_worker_output(output)
     assert manifest == _manifest()
     assert records[0]["chunk_index"] == 2
     assert records[0]["observed_count"] == 31
+    frames = [json.loads(line) for line in output.splitlines()]
+    assert [frame for frame in frames if frame["kind"] == "diagnostic"] == [
+        {"kind": "diagnostic", "observed_count": 0, "phase": "initialize"},
+        {"kind": "diagnostic", "observed_count": 500_000, "phase": "identity"},
+        {"kind": "diagnostic", "observed_count": 0, "phase": "coverage"},
+    ]
