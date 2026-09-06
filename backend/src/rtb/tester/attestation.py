@@ -388,9 +388,14 @@ class MarketDivergenceEvidence:
 class ValidMarketDivergence(TickAttestationError):
     """A content mismatch after structural, identity, and completeness checks."""
 
-    def __init__(self, evidence: MarketDivergenceEvidence) -> None:
+    def __init__(
+        self,
+        evidence: MarketDivergenceEvidence,
+        observations: tuple[DependencyObservation, ...] = (),
+    ) -> None:
         super().__init__("validated market tick divergence")
         self.evidence = evidence
+        self.observations = observations
 
 
 def extract_attestation_frames(lines: Iterable[str]) -> tuple[str, ...]:
@@ -870,6 +875,7 @@ class IndependentRunObserver:
             selection_flags=self.selection_flags,
             timeframe=getattr(self.expected_inputs, "period", None),
         )
+        market_divergence: MarketDivergenceEvidence | None = None
         if (owned_count, owned_digest) != (stream.count, stream.digest):
             diagnostic = ""
             if owned_digest != stream.digest and stream.segment_evidence_json is not None:
@@ -899,18 +905,19 @@ class IndependentRunObserver:
                 except ValueError:
                     diagnostic = ", segment_diagnostic=unavailable"
             if owned_count == stream.count and "daily_bid_extrema" in end:
-                raise ValidMarketDivergence(_market_divergence_evidence(
+                market_divergence = _market_divergence_evidence(
                     owned_count=owned_count,
                     owned_digest=owned_digest,
                     owned_extrema=end["daily_bid_extrema"],
                     independent=stream,
-                ))
-            raise TickAttestationError(
-                "owned MQL stream differs from CopyTicksRange "
-                f"(owned_count={owned_count}, independent_count={stream.count}, "
-                f"count_delta={owned_count - stream.count:+d}, "
-                f"owned_digest={owned_digest}, independent_digest={stream.digest}{diagnostic})"
-            )
+                )
+            else:
+                raise TickAttestationError(
+                    "owned MQL stream differs from CopyTicksRange "
+                    f"(owned_count={owned_count}, independent_count={stream.count}, "
+                    f"count_delta={owned_count - stream.count:+d}, "
+                    f"owned_digest={owned_digest}, independent_digest={stream.digest}{diagnostic})"
+                )
         if self.progress is not None:
             self.progress.advance(stream.count, total_units=stream.count)
         raw = end.get("observations")
@@ -931,6 +938,8 @@ class IndependentRunObserver:
         ):
             raise TickAttestationError("observed dependency plan differs or lacks warm-up")
         assert len(payloads) == len(observations)
+        if market_divergence is not None:
+            raise ValidMarketDivergence(market_divergence, observations)
         return stream, observations
 
     def _verify_actual(self, start: Mapping[str, object]) -> None:

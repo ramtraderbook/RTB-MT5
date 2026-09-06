@@ -1294,10 +1294,79 @@ def _professional_process_boundary(
             fake_terminal, research_prefix=str(tmp_path)
         )}
         if kwargs["stage"] == "causality":
+            # Closed-bar market divergence is a sealed, attributable boundary
+            # result. The causality producer records it as a pending incident;
+            # it must not be mistaken here for a technical gate refusal.
+            from rtb.orchestrator.professional import _metadata_from_log
+
+            independent_rows = _window_ticks(
+                kwargs["reservation"].requested_window_from_utc
+            )
+            independent = canonical_tick_stream(independent_rows)
+            for mode in ("order", "content", "distributed"):
+                owned_state["mode"] = mode
+                divergent = owned_boundary(**request)
+                assert isinstance(divergent, ProfessionalBoundaryExecution)
+                assert divergent.market_divergence is not None
+                evidence = divergent.market_divergence.evidence
+                owned_rows = (
+                    tuple(reversed(independent_rows)) if mode == "order"
+                    else (replace(independent_rows[0], bid=2.0), *independent_rows[1:])
+                    if mode == "content" else tuple(
+                        replace(row, bid=2.0) if index != 1 else row
+                        for index, row in enumerate(independent_rows)
+                    )
+                )
+                expected_owned = canonical_tick_stream(owned_rows)
+                assert evidence.source.payload is None and evidence.independent.payload is None
+                assert (
+                    evidence.source.count,
+                    evidence.source.digest,
+                    evidence.source.daily_bid_extrema,
+                ) == (
+                    expected_owned.count,
+                    expected_owned.digest,
+                    expected_owned.daily_bid_extrema,
+                )
+                assert (
+                    evidence.independent.count,
+                    evidence.independent.digest,
+                    evidence.independent.daily_bid_extrema,
+                ) == (
+                    independent.count,
+                    independent.digest,
+                    independent.daily_bid_extrema,
+                )
+                assert tuple(
+                    (
+                        item.day, item.source_bid_min, item.source_bid_max,
+                        item.independent_bid_min, item.independent_bid_max,
+                        item.source_ask_min, item.source_ask_max,
+                        item.independent_ask_min, item.independent_ask_max,
+                    )
+                    for item in evidence.reachability
+                ) == tuple(
+                    (
+                        owned.day, owned.bid_min, owned.bid_max,
+                        observed.bid_min, observed.bid_max,
+                        owned.ask_min, owned.ask_max,
+                        observed.ask_min, observed.ask_max,
+                    )
+                    for owned, observed in zip(
+                        expected_owned.daily_bid_extrema,
+                        independent.daily_bid_extrema,
+                        strict=True,
+                    )
+                )
+                metadata = _metadata_from_log(
+                    divergent.diagnostic_log,
+                    attempt_id=kwargs["attempt_id"],
+                    reservation=kwargs["reservation"],
+                    receipt=divergent.receipt,
+                )
+                assert metadata.required_warmup_bars == metadata.available_warmup_bars == 20
+                assert len(metadata.observations) == 1
             refusals = (
-                ("order", "validated market tick divergence"),
-                ("content", "validated market tick divergence"),
-                ("distributed", "validated market tick divergence"),
                 ("count", r"count_delta=\+1"),
                 ("identity", "observed terminal facts differ"),
                 ("authority", "required sealed evidence"),

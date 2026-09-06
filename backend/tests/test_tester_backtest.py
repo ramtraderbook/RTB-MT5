@@ -36,6 +36,8 @@ terminal.
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import subprocess
 from dataclasses import dataclass
@@ -48,6 +50,13 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.tester import backtest as tester_backtest
 from rtb.tester import config_gen, process
+from rtb.tester.attestation import (
+    DependencyObservation,
+    MarketDivergenceEvidence,
+    TickAttestationError,
+    TickStreamEvidence,
+    ValidMarketDivergence,
+)
 from rtb.tester.errors import (
     BacktestError,
     BacktestLaunchError,
@@ -55,6 +64,180 @@ from rtb.tester.errors import (
     GuardRefusal,
 )
 from rtb.tester.guard import ApprovedTarget, approve
+from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.receipt import (
+    EffectiveRunInputs,
+    EffectiveTesterConfiguration,
+    ReservationIdentity,
+)
+from rtb.tester.tickdata import TickDatasetSnapshot
+
+
+class TestClosedBarEarlyMarketDivergence:
+    @staticmethod
+    def _profile() -> TesterExecutionProfile:
+        snapshot = '{"entries":[],"snapshot_version":1,"symbol":"eurusd"}'
+        return TesterExecutionProfile(
+            schema_version=1, model=4, deposit=10_000.0, currency="USD", leverage=100,
+            terminal_id="research_01", terminal_build=6000, tester_agent="local",
+            broker="Broker", data_server="Broker-Demo", account_mode="hedging",
+            symbol="EURUSD", symbol_suffix="", symbol_digits=5, point=0.00001,
+            contract_size=100_000.0, volume_min=0.01, volume_max=100.0,
+            volume_step=0.01, stops_level_points=0, freeze_level_points=0,
+            spread_points=10.0, commission_per_lot=7.0, swap_long=-1.0,
+            swap_short=0.5, slippage_points=2.0, sessions=("00:00-23:59",),
+            timezone="UTC", dataset_snapshot_json=snapshot,
+            dataset_sha256=hashlib.sha256(snapshot.encode()).hexdigest(),
+        )
+
+    @classmethod
+    def _reservation(cls, ex5: Path) -> ReservationIdentity:
+        profile = cls._profile()
+        return ReservationIdentity(
+            candidate_id="cand-1", campaign_id="campaign-1", design_sha256="c" * 64,
+            code_sha256=hashlib.sha256(b"compiled").hexdigest(),
+            campaign_profile_sha256="d" * 64,
+            requested_profile_sha256=profile.canonical_sha256(),
+            causal_authority_sha256="e" * 64, terminal_id="research_01",
+            terminal_build=6000, dataset_sha256=profile.dataset_sha256, model=4,
+            requested_period="H1", requested_parameters_json="{}",
+            requested_window_from_utc="2026-01-01T00:00:00Z",
+            requested_window_to_utc="2026-01-02T00:00:00Z", attempt_nonce="1" * 32,
+        )
+
+    @staticmethod
+    def _frames(reservation: ReservationIdentity) -> tuple[str, str]:
+        def frame(event: str) -> str:
+            payload = {
+                "actual": {"model": 4, "slippage": 5.0}, "attempt_id": "attempt-1",
+                "domain": "rtb.tester.attestation", "event": event,
+                "reservation_sha256": reservation.canonical_sha256(), "schema_version": 2,
+            }
+            if event == "END":
+                payload.update(count=1, digest="d" * 64, observations=[])
+            return "RTB_ATTEST|" + json.dumps(payload, sort_keys=True, separators=(",", ":"))
+        return frame("START"), frame("END")
+
+    def _execute(self, tmp_path: Path, observer: object, *, evaluation_mode: str):
+        report, ex5 = tmp_path / "report.htm", tmp_path / "candidate.ex5"
+        report.write_text("report", encoding="utf-8")
+        ex5.write_bytes(b"compiled")
+        profile, reservation = self._profile(), self._reservation(ex5)
+        frames = self._frames(reservation)
+        logs = iter((b"", ("\n".join(frames) + "\n").encode()))
+        return tester_backtest.execute_attested_diagnostic_backtest(
+            object(), ex5, profile=profile, period="H1", from_date=date(2026, 1, 1),
+            to_date=date(2026, 1, 2),
+            dataset_probe=lambda _stage: TickDatasetSnapshot(1, "eurusd", ()),
+            reservation_identity=reservation, tester_runner=lambda *_a, **_k: report,
+            attestation_attempt_id="attempt-1", log_probe=lambda: next(logs),
+            independent_observer=observer, evaluation_mode=evaluation_mode,
+        )
+
+    def test_closed_bar_retains_early_divergence_without_a_second_verify(
+        self, tmp_path: Path
+    ) -> None:
+        expected = EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        )
+        divergence = MarketDivergenceEvidence(
+            TickStreamEvidence(b"source", 1, "a" * 64),
+            TickStreamEvidence(b"independent", 1, "b" * 64),
+            (),
+        )
+        observation = DependencyObservation(
+            "EMA", "H1", "2026-01-01T00:00:00", "2026-01-01T01:00:00",
+            True, "2026-01-01T01:00:00", 20,
+        )
+        frames = self._frames(self._reservation(tmp_path / "candidate.ex5"))
+
+        class Observer:
+            journal_mode = "append"
+            verify_calls = 0
+
+            def begin(self, _baseline: bytes) -> None:
+                pass
+
+            def effective_configuration(self):
+                return EffectiveTesterConfiguration.from_profile(
+                    TestClosedBarEarlyMarketDivergence._profile()
+                )
+
+            def effective_inputs(self):
+                self.verify()
+                return expected
+
+            def frames(self):
+                return frames
+
+            def verify(self):
+                self.verify_calls += 1
+                raise ValidMarketDivergence(divergence, (observation,))
+        observer = Observer()
+        result = self._execute(tmp_path, observer, evaluation_mode="closed_bar")
+        assert result.market_divergence is divergence
+        assert result.observations == (observation,)
+        assert result.receipt.post_run_evidence.delivered_stream_sha256 == "b" * 64
+        assert observer.verify_calls == 1
+
+    def test_tick_mode_and_other_attestation_errors_propagate(self, tmp_path: Path) -> None:
+        divergence = ValidMarketDivergence(MarketDivergenceEvidence(
+            TickStreamEvidence(b"s", 1, "a" * 64), TickStreamEvidence(b"i", 1, "b" * 64), (),
+        ))
+        class DivergentObserver:
+            journal_mode = "append"
+
+            def begin(self, _baseline: bytes) -> None:
+                pass
+
+            def effective_configuration(self):
+                return EffectiveTesterConfiguration.from_profile(
+                    TestClosedBarEarlyMarketDivergence._profile()
+                )
+
+            def effective_inputs(self):
+                raise divergence
+        with pytest.raises(ValidMarketDivergence):
+            self._execute(tmp_path, DivergentObserver(), evaluation_mode="tick")
+        class ErrorObserver(DivergentObserver):
+            def effective_inputs(self):
+                raise TickAttestationError("independent input evidence failed")
+        with pytest.raises(TickAttestationError, match="input evidence failed"):
+            self._execute(tmp_path, ErrorObserver(), evaluation_mode="closed_bar")
+
+    def test_matching_evidence_is_unchanged(self, tmp_path: Path) -> None:
+        expected = EffectiveRunInputs(
+            "H1", "{}", "2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"
+        )
+        frames = self._frames(self._reservation(tmp_path / "candidate.ex5"))
+
+        class Observer:
+            journal_mode = "append"
+            verify_calls = 0
+
+            def begin(self, _baseline: bytes) -> None:
+                pass
+
+            def effective_configuration(self):
+                return EffectiveTesterConfiguration.from_profile(
+                    TestClosedBarEarlyMarketDivergence._profile()
+                )
+
+            def effective_inputs(self):
+                self.verify()
+                return expected
+
+            def frames(self):
+                return frames
+
+            def verify(self):
+                self.verify_calls += 1
+                return TickStreamEvidence(b"stream", 1, "d" * 64), ()
+        observer = Observer()
+        result = self._execute(tmp_path, observer, evaluation_mode="closed_bar")
+        assert result.market_divergence is None
+        assert observer.verify_calls == 2
+
 
 _RESEARCH_PREFIX = "C:/MT5/Research-"
 

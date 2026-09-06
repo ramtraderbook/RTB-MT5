@@ -621,6 +621,7 @@ def execute_attested_diagnostic_backtest(
     ):
         raise BacktestError("independent attestation requires an attempt identity")
     captured: list[tuple[bytes, bytes]] = []
+    retained_divergence: ValidMarketDivergence | None = None
 
     def attributed_runner(*run_args: object, **run_kwargs: object) -> Path:
         before = (
@@ -698,7 +699,26 @@ def execute_attested_diagnostic_backtest(
 
     if independent_observer is not None:
         kwargs["effective_probe"] = independent_observer.effective_configuration
-        kwargs["effective_inputs_probe"] = independent_observer.effective_inputs
+
+        def effective_inputs_probe() -> object:
+            nonlocal retained_divergence
+            try:
+                return independent_observer.effective_inputs()
+            except ValidMarketDivergence as exc:
+                if evaluation_mode != "closed_bar":
+                    raise
+                # `effective_inputs()` verifies expected run inputs before reading
+                # independent ticks. Retain only that validated divergence and use
+                # expected canonical inputs to complete the receipt without rereading.
+                retained_divergence = exc
+                return EffectiveRunInputs(
+                    period=reservation_identity.requested_period,
+                    parameters_json=reservation_identity.requested_parameters_json,
+                    window_from_utc=reservation_identity.requested_window_from_utc,
+                    window_to_utc=reservation_identity.requested_window_to_utc,
+                )
+
+        kwargs["effective_inputs_probe"] = effective_inputs_probe
     result = execute_attested_backtest(
         approved,
         ex5_path,
@@ -746,13 +766,20 @@ def execute_attested_diagnostic_backtest(
         if any(frames.count(frame) != 1 for frame in observed_frames):
             raise BacktestError("observer frames differ from attributed same-spawn append")
         frames = observed_frames
-        try:
-            evidence, observations = independent_observer.verify()
-        except ValidMarketDivergence as exc:
-            if evaluation_mode != "closed_bar":
-                raise
-            market_divergence = exc.evidence
-            evidence, observations = exc.evidence.independent, ()
+        if retained_divergence is not None:
+            market_divergence = retained_divergence.evidence
+            evidence, observations = (
+                retained_divergence.evidence.independent,
+                retained_divergence.observations,
+            )
+        else:
+            try:
+                evidence, observations = independent_observer.verify()
+            except ValidMarketDivergence as exc:
+                if evaluation_mode != "closed_bar":
+                    raise
+                market_divergence = exc.evidence
+                evidence, observations = exc.evidence.independent, exc.observations
     else:
         if frame_verifier is None:
             raise BacktestError("diagnostic frame verifier is unavailable")

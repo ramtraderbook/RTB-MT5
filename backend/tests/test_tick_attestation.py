@@ -304,14 +304,18 @@ def test_stream_evidence_retains_only_bounded_utc_day_bid_ask_extrema() -> None:
 
 def test_complete_content_mismatch_has_payload_free_market_divergence(tmp_path) -> None:
     tick = dataclasses.replace(_tick_at(datetime(2025, 1, 1, tzinfo=UTC)), bid=1.2, ask=1.3)
+    observation = DependencyObservation(
+        "EMA", "H1", "2025-01-01T00:00:00", "2025-01-01T01:00:00",
+        True, "2025-01-01T01:00:00", 20,
+    )
     journal = tmp_path / "tester.log"
     journal.write_text(
         _frame("START", run_inputs={
             "window_from_utc": "2025-01-01T00:00:00+00:00",
             "window_to_utc": "2025-01-02T00:00:00+00:00",
         }) + "\n" + _frame(
-            "END", count=1, digest="0" * 64, observations=[],
-            daily_bid_extrema=[{
+            "END", count=1, digest="0" * 64,
+            observations=[observation.canonical_payload()], daily_bid_extrema=[{
                 "day": "2025-01-01", "bid_min": 1.0, "bid_max": 1.2,
                 "ask_min": 1.1, "ask_max": 1.3,
             }],
@@ -319,7 +323,7 @@ def test_complete_content_mismatch_has_payload_free_market_divergence(tmp_path) 
     )
     observer = IndependentRunObserver(
         journal, lambda *_args: (dataclasses.asdict(tick),), "EURUSD", -1,
-        "a" * 64, "attempt-1", 4, (), journal_mode="replace",
+        "a" * 64, "attempt-1", 4, (("EMA", "H1", 14),), journal_mode="replace",
     )
     observer.begin()
 
@@ -327,10 +331,35 @@ def test_complete_content_mismatch_has_payload_free_market_divergence(tmp_path) 
         observer.verify()
 
     evidence = raised.value.evidence
+    assert raised.value.observations == (observation,)
     assert evidence.source.payload is None and evidence.independent.payload is None
     assert evidence.reachability[0].envelopes() == (
         (1.0, 1.2), (1.2, 1.2), (1.1, 1.3), (1.3, 1.3),
     )
+
+
+def test_content_mismatch_with_incomplete_observations_is_hard_invalid(tmp_path) -> None:
+    tick = dataclasses.replace(_tick_at(datetime(2025, 1, 1, tzinfo=UTC)), bid=1.2, ask=1.3)
+    journal = tmp_path / "tester.log"
+    journal.write_text(
+        _frame("START", run_inputs={
+            "window_from_utc": "2025-01-01T00:00:00+00:00",
+            "window_to_utc": "2025-01-02T00:00:00+00:00",
+        }) + "\n" + _frame(
+            "END", count=1, digest="0" * 64, observations=[], daily_bid_extrema=[{
+                "day": "2025-01-01", "bid_min": 1.0, "bid_max": 1.2,
+                "ask_min": 1.1, "ask_max": 1.3,
+            }],
+        ) + "\n", encoding="utf-8",
+    )
+    observer = IndependentRunObserver(
+        journal, lambda *_args: (dataclasses.asdict(tick),), "EURUSD", -1,
+        "a" * 64, "attempt-1", 4, (("EMA", "H1", 14),), journal_mode="replace",
+    )
+    observer.begin()
+
+    with pytest.raises(TickAttestationError, match="dependency plan differs or lacks warm-up"):
+        observer.verify()
 
 
 @pytest.mark.parametrize("extrema", (None, [], [{"day": "2025-01-01"}]))
