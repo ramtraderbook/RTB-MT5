@@ -967,8 +967,16 @@ class IndependentRunObserver:
             "terminal_build": expected.terminal_build,
             "account_margin_mode": margin_mode,
         }
-        if any(actual.get(key) != value for key, value in checks.items()):
-            raise TickAttestationError("observed terminal facts differ from profile authority")
+        mismatches = tuple(
+            f"{key}(expected={value!r}, observed={actual.get(key)!r})"
+            for key, value in checks.items()
+            if actual.get(key) != value
+        )
+        if mismatches:
+            raise TickAttestationError(
+                "observed terminal facts differ from profile authority "
+                f"(mismatches=[{', '.join(mismatches)}])"
+            )
         sessions = actual.get("sessions")
         if not isinstance(sessions, list) or not sessions:
             raise TickAttestationError("observed terminal sessions are absent")
