@@ -1076,6 +1076,82 @@ def test_numpy_tick_paths_preserve_valid_zero_rows_flags_duplicates_and_digest()
     )
 
 
+def test_numpy_daily_extrema_matches_scalar_without_scalar_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = datetime(2024, 1, 1, tzinfo=UTC)
+    ticks = (
+        dataclasses.replace(_tick_at(start), bid=0.0, ask=-0.0),
+        dataclasses.replace(_tick_at(start + timedelta(hours=1)), bid=-0.0, ask=0.0),
+        dataclasses.replace(_tick_at(start + timedelta(days=1)), bid=4.0, ask=8.0),
+        dataclasses.replace(_tick_at(start + timedelta(hours=2)), bid=0.0, ask=-0.0),
+    )
+    rows = np.array(
+        [tuple(getattr(tick, name) for name, _dtype in _NUMPY_TICK_DTYPE) for tick in ticks],
+        dtype=_NUMPY_TICK_DTYPE,
+    )
+    expected = canonical_tick_stream(ticks)
+    ordered_ticks = (ticks[0], ticks[1], ticks[3], ticks[2])
+    ordered_expected = canonical_tick_stream(ordered_ticks)
+    monkeypatch.setattr(
+        attestation._DailyBidExtremaAccumulator,
+        "update",
+        lambda *_args: pytest.fail("NumPy extrema fell back to per-tick Python"),
+    )
+
+    fast = attestation._canonical_numpy_tick_stream(rows)
+    ordered_rows = np.array(
+        [
+            tuple(getattr(tick, name) for name, _dtype in _NUMPY_TICK_DTYPE)
+            for tick in ordered_ticks
+        ],
+        dtype=_NUMPY_TICK_DTYPE,
+    )
+    accumulator = CanonicalNumpyTickAccumulator(progress_block_size=2)
+    accumulator.update(
+        ordered_rows[:1], start_msc=ordered_ticks[0].time_msc, end_msc=ordered_ticks[0].time_msc
+    )
+    accumulator.update(
+        ordered_rows[1:], start_msc=ordered_ticks[1].time_msc, end_msc=ordered_ticks[-1].time_msc
+    )
+    chunked = accumulator.evidence()
+
+    assert (fast.count, fast.digest, fast.daily_bid_extrema) == (
+        expected.count,
+        expected.digest,
+        expected.daily_bid_extrema,
+    )
+    assert (chunked.count, chunked.digest, chunked.daily_bid_extrema) == (
+        ordered_expected.count,
+        ordered_expected.digest,
+        ordered_expected.daily_bid_extrema,
+    )
+    zero_extrema = fast.daily_bid_extrema[0]
+    assert struct.pack(">d", zero_extrema.bid_min) == struct.pack(">d", 0.0)
+    assert struct.pack(">d", zero_extrema.bid_max) == struct.pack(">d", 0.0)
+    assert struct.pack(">d", zero_extrema.ask_min) == struct.pack(">d", -0.0)
+    assert struct.pack(">d", zero_extrema.ask_max) == struct.pack(">d", -0.0)
+
+
+def test_numpy_daily_extrema_preserves_maximum_days_bound() -> None:
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    ticks = tuple(_tick_at(start + timedelta(days=index)) for index in range(2049))
+    rows = np.array(
+        [tuple(getattr(tick, name) for name, _dtype in _NUMPY_TICK_DTYPE) for tick in ticks],
+        dtype=_NUMPY_TICK_DTYPE,
+    )
+
+    assert len(attestation._canonical_numpy_tick_stream(rows[:2048]).daily_bid_extrema) == 2048
+    accumulator = CanonicalNumpyTickAccumulator()
+    accumulator.update(rows[:2048], start_msc=ticks[0].time_msc, end_msc=ticks[2047].time_msc)
+    assert len(accumulator.evidence().daily_bid_extrema) == 2048
+    with pytest.raises(TickAttestationError, match="daily tick extrema bound would be exceeded"):
+        attestation._canonical_numpy_tick_stream(rows)
+    overflow = CanonicalNumpyTickAccumulator()
+    with pytest.raises(TickAttestationError, match="daily tick extrema bound would be exceeded"):
+        overflow.update(rows, start_msc=ticks[0].time_msc, end_msc=ticks[-1].time_msc)
+
+
 def test_canonical_progress_follows_segments_and_counts_final_partial_block() -> None:
     rows = _numpy_tick_rows(5)
     rows["time_msc"] = [1000, 1001, 1002, 1003, 1004]

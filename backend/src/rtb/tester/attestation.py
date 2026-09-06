@@ -1208,6 +1208,7 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
         raise TickAttestationError("CopyTicksRange row is incomplete")
     packed_dtype = _canonical_numpy_tick_dtype(np)
     digest = hashlib.sha256(_HEADER)
+    extrema = _DailyBidExtremaAccumulator()
     retained: list[bytes] | None = [] if len(rows) * packed_dtype.itemsize <= 64 << 20 else None
     for offset in range(0, len(rows), 500_000):
         source = rows[offset : offset + 500_000]
@@ -1229,15 +1230,10 @@ def _canonical_numpy_tick_stream(rows: Any) -> TickStreamEvidence:
         except (TypeError, ValueError, OverflowError) as exc:
             raise TickAttestationError("CopyTicksRange row is incomplete") from exc
         digest.update(raw)
+        extrema.update_numpy(packed)
         if retained is not None:
             retained.append(raw)
     payload = _HEADER + b"".join(retained) if retained is not None else None
-    extrema = _DailyBidExtremaAccumulator()
-    for row in rows:
-        extrema.update(TickRecord(**{
-            name: row[name].item() if hasattr(row[name], "item") else row[name]
-            for name in _TICK_SOURCE_FIELDS
-        }))
     return TickStreamEvidence(
         payload, len(rows), digest.hexdigest(), daily_bid_extrema=extrema.evidence()
     )
@@ -1344,11 +1340,7 @@ class CanonicalNumpyTickAccumulator:
                 raise TickAttestationError("CopyTicksRange row is incomplete") from exc
             if self._segments is not None:
                 self._segments.update_numpy(packed, source["time_msc"])
-            for row in source:
-                self._extrema.update(TickRecord(**{
-                    name: row[name].item() if hasattr(row[name], "item") else row[name]
-                    for name in _TICK_SOURCE_FIELDS
-                }))
+            self._extrema.update_numpy(packed)
             self._count += len(source)
             if self._count > (1 << 64) - 1:
                 raise TickAttestationError("tick count exceeds uint64")
@@ -1503,6 +1495,34 @@ class _DailyBidExtremaAccumulator:
             self._values[day] = (
                 min(prior[0], bid), max(prior[1], bid), min(prior[2], ask), max(prior[3], ask)
             )
+
+    def update_numpy(self, packed: Any) -> None:
+        """Merge contiguous UTC-day runs without per-tick Python conversion."""
+        import numpy as np
+
+        if not len(packed):
+            return
+        day_numbers = packed["time_msc"] // 86_400_000
+        starts = np.r_[0, np.flatnonzero(day_numbers[1:] != day_numbers[:-1]) + 1]
+        stops = np.r_[starts[1:], len(packed)]
+        epoch = datetime(1970, 1, 1, tzinfo=UTC)
+        for start, stop in zip(starts, stops, strict=True):
+            day = (epoch + timedelta(days=int(day_numbers[start]))).date().isoformat()
+            bids, asks = packed["bid"][start:stop], packed["ask"][start:stop]
+            values = (
+                float(bids[np.argmin(bids)]), float(bids[np.argmax(bids)]),
+                float(asks[np.argmin(asks)]), float(asks[np.argmax(asks)]),
+            )
+            prior = self._values.get(day)
+            if prior is None:
+                if len(self._values) >= self.maximum_days:
+                    raise TickAttestationError("daily tick extrema bound would be exceeded")
+                self._values[day] = values
+            else:
+                self._values[day] = (
+                    min(prior[0], values[0]), max(prior[1], values[1]),
+                    min(prior[2], values[2]), max(prior[3], values[3]),
+                )
 
     def evidence(self) -> tuple[DailyBidExtrema, ...]:
         return tuple(DailyBidExtrema(day, *values) for day, values in sorted(self._values.items()))
