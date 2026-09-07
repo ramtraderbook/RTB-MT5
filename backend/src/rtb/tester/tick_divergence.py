@@ -213,8 +213,28 @@ class _CommutativeDigest:
         prefix = self.domain + b"\0"
         view = memoryview(values)
         total = self.total
-        for offset in range(0, len(values), width):
-            total += int.from_bytes(hashlib.sha256(prefix + view[offset : offset + width]).digest())
+        np = None
+        if width == 8 and count:
+            try:
+                import numpy as np
+            except ImportError:
+                pass
+        # Bound temporary grouping storage; preserve exact bits, including signed zero.
+        block_bytes = 500_000 * width
+        for start in range(0, len(values), block_bytes):
+            block = view[start : start + block_bytes]
+            if np is not None:
+                unique, multiplicities = np.unique(
+                    np.frombuffer(block, dtype=">u8"), return_counts=True)
+                if len(unique) < len(block) // width:
+                    for bits, multiplicity in zip(unique, multiplicities, strict=True):
+                        value = int(bits).to_bytes(8, "big")
+                        total += int(multiplicity) * int.from_bytes(
+                            hashlib.sha256(prefix + value).digest())
+                    continue
+            for offset in range(0, len(block), width):
+                total += int.from_bytes(
+                    hashlib.sha256(prefix + block[offset : offset + width]).digest())
         self.total = total % _MODULUS
         self.count += count
     def finish(self) -> str:

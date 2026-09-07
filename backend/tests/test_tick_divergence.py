@@ -108,3 +108,96 @@ def test_exposure_is_an_upper_bound_and_weights_use_absolute_gross_loss():
     assert weights.gross_profit_fraction == 3 / 8
     assert weights.gross_loss_fraction == 0.5
     assert calculate_divergence_weights(0.0, 0.0, 0.0, ()).net_profit_fraction is None
+
+
+@pytest.mark.parametrize(("width", "values", "expected_calls"), (
+    (8, [0, 0, 1, 1, 1, (1 << 64) - 1], 3),
+    (8, [0, 1, 2, 3], 4),
+    (8, [], 0),
+    (57, [1, 1, 1, 1], 4),
+))
+def test_fixed_width_hashes_each_unique_field_once_but_preserves_record_work(
+    monkeypatch, width, values, expected_calls,
+):
+    import hashlib
+
+    raw = b"".join(value.to_bytes(width, "big") for value in values)
+    expected = _CommutativeDigest(b"exact-field-domain")
+    for offset in range(0, len(raw), width):
+        expected.update(raw[offset:offset + width])
+    calls = []
+    original = hashlib.sha256
+    def counted(value):
+        calls.append(value)
+        return original(value)
+    monkeypatch.setattr(hashlib, "sha256", counted)
+    actual = _CommutativeDigest(b"exact-field-domain")
+    actual.update_fixed_width(raw, width)
+    assert len(calls) == expected_calls
+    assert (actual.count, actual.total) == (expected.count, expected.total)
+    assert actual.finish() == expected.finish()
+
+
+@pytest.mark.parametrize("partition", (1, 3, 99))
+@pytest.mark.parametrize("reverse", (False, True))
+def test_fixed_width_grouping_preserves_all_bits_multiplicity_and_partitions(partition, reverse):
+    # +0, -0, subnormal, uint64 max, and distinct patterns with trailing zero bytes.
+    patterns = [0, 1 << 63, 1, (1 << 64) - 1, 0x0100, 0x010000, 0, 1 << 63, 1]
+    rows = [bits.to_bytes(8, "big") for bits in patterns]
+    if reverse:
+        rows.reverse()
+    expected = _CommutativeDigest(b"bits")
+    actual = _CommutativeDigest(b"bits")
+    for row in rows:
+        expected.update(row)
+    for index in range(0, len(rows), partition):
+        actual.update_fixed_width(b"".join(rows[index:index + partition]), 8)
+    assert actual.count == len(rows)
+    assert actual.finish() == expected.finish()
+
+
+@pytest.mark.parametrize(("width", "raw", "count"), (
+    (0, b"", 0), (True, b"x", 0), (-1, b"x", 0), (8, b"short", 0),
+    (8, bytes(8), (1 << 64) - 1),
+))
+def test_fixed_width_rejects_invalid_input_before_state_mutation(width, raw, count):
+    accumulator = _CommutativeDigest(b"invalid")
+    accumulator.count, accumulator.total = count, 17
+    with pytest.raises(TickSegmentError):
+        accumulator.update_fixed_width(raw, width)
+    assert (accumulator.count, accumulator.total) == (count, 17)
+
+
+def test_fixed_width_without_numpy_keeps_scalar_identity(monkeypatch):
+    import builtins
+
+    original = builtins.__import__
+    def without_numpy(name, *args, **kwargs):
+        if name == "numpy":
+            raise ImportError("optional NumPy unavailable")
+        return original(name, *args, **kwargs)
+    expected = _CommutativeDigest(b"fallback")
+    for _index in range(3):
+        expected.update(bytes(8))
+    monkeypatch.setattr(builtins, "__import__", without_numpy)
+    actual = _CommutativeDigest(b"fallback")
+    actual.update_fixed_width(bytes(24), 8)
+    assert actual.finish() == expected.finish()
+
+
+
+def test_fixed_width_grouping_has_bounded_batch_local_work(monkeypatch):
+    import hashlib
+
+    original = hashlib.sha256
+    calls = []
+    def counted(value):
+        calls.append(value)
+        return original(value)
+    monkeypatch.setattr(hashlib, "sha256", counted)
+    accumulator = _CommutativeDigest(b"bounded")
+    accumulator.update_fixed_width(bytes(500_001 * 8), 8)
+    assert len(calls) == 2  # One distinct bit pattern in each bounded block.
+    assert accumulator.count == 500_001
+    single = int.from_bytes(original(b"bounded\0" + bytes(8)).digest())
+    assert accumulator.total == single * 500_001 % (1 << 256)
