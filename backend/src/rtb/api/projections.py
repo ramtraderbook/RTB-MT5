@@ -269,6 +269,9 @@ def divergence_incident(
         common["source_evidence"] = {}
         common["active_facts"] = _oos_exposure_facts(active_facts)
         return OosDivergenceIncidentResponse(**common)
+    source.setdefault("localization", {
+        "status": "unavailable", "reason": "segment_evidence_unavailable", "segments": [],
+    })
     return NonOosDivergenceIncidentResponse(
         **common,
         weights=DivergenceWeightsResponse(

@@ -738,3 +738,56 @@ def test_divergence_projection_keeps_pending_oos_result_facts_absent() -> None:
             "trade_count", "deal_count", "outcome", "verdict", "result",
         )
     )
+
+
+@pytest.mark.parametrize("localized", (False, True))
+def test_divergence_localization_survives_incident_storage_and_projection(localized) -> None:
+    import sqlite3
+
+    from rtb.api.projections import divergence_incident
+    from rtb.storage.divergence_decisions import DivergenceDecisionRepository
+
+    # Isolated persistence contract: attempt identity is pre-bound, not authenticated here.
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    conn.executescript("""
+        CREATE TABLE professional_stage_attempts (
+            attempt_id TEXT, candidate_id INTEGER, stage TEXT, ordinal INTEGER,
+            receipt_sha256 TEXT);
+        CREATE TABLE divergence_decisions (
+            id INTEGER, incident_id INTEGER, decision TEXT, actor TEXT, justification TEXT,
+            request_identity TEXT, decision_sha256 TEXT, recorded_at_utc TEXT);
+        CREATE TABLE divergence_incidents (
+            id INTEGER PRIMARY KEY, candidate_id INTEGER, professional_attempt_id TEXT,
+            stage TEXT, ordinal INTEGER, source_evidence_json TEXT, receipt_sha256 TEXT,
+            divergence_json TEXT, exposure_json TEXT, is_oos INTEGER, status TEXT,
+            payload_sha256 TEXT, recorded_at_utc TEXT);
+    """)
+    conn.execute("INSERT INTO professional_stage_attempts VALUES (?,?,?,?,?)",
+                 ("a" * 64, 1, "optimization", 1, "b" * 64))
+    localization = {"status": "localized", "classification": "FIELD_VALUE", "segments": [{
+        "start_utc": "2025-01-01T00:00:00Z", "end_utc": "2025-01-02T00:00:00Z",
+        "classification": "FIELD_VALUE", "differing_fields": ["last"],
+    }]}
+    source = {"source": {"digest": "c" * 64}, "independent": {"digest": "d" * 64}}
+    if localized:
+        source["localization"] = localization
+    repository = DivergenceDecisionRepository(conn)
+    try:
+        incident = repository.record_incident(
+            candidate_id=1, attempt_id="a" * 64, stage="optimization", ordinal=1,
+            source_evidence=source, divergence={}, exposure=[{"no_exposure": False}],
+            recorded_at_utc="2025-01-01T00:00:00Z")
+        stored = repository.get_incident("a" * 64)
+        assert stored == incident
+        before = stored.source_evidence_json
+        projected = divergence_incident(stored, None).model_dump()["source_evidence"]
+        if localized:
+            assert json.loads(before)["localization"] == localization
+            assert projected["localization"] == localization
+        else:
+            assert projected["localization"] == {
+                "status": "unavailable", "reason": "segment_evidence_unavailable", "segments": []}
+            assert "localization" not in json.loads(before)
+        assert repository.get_incident("a" * 64).source_evidence_json == before
+    finally:
+        conn.close()

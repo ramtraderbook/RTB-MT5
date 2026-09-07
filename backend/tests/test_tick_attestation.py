@@ -1729,3 +1729,81 @@ def test_end_refuses_each_substituted_dependency_axis(change: dict[str, object])
             requested_model=4,
             expected_observations=(expected,),
         )
+
+
+@pytest.mark.parametrize("changed", ("bid", "ask", "time", "time_msc", "last",
+                                    "volume", "volume_real", "order", "missing",
+                                    "independent_missing"))
+def test_market_divergence_preserves_field_localization(tmp_path, changed) -> None:
+    start = datetime(2025, 1, 1, tzinfo=UTC)
+    end = start + timedelta(days=2)
+    ticks = tuple(dataclasses.replace(_tick_at(start), bid=price, ask=price + 0.1)
+                  for price in (1.0, 1.5, 2.0))
+    source = canonical_tick_stream(ticks)
+    altered = list(ticks)
+    if changed == "order":
+        altered.reverse()
+    elif changed not in {"missing", "independent_missing"}:
+        value = getattr(altered[1], changed)
+        updates = {changed: value + (1 if changed in {"time", "time_msc", "volume"} else 0.01)}
+        if changed == "time":
+            updates["time_msc"] = altered[1].time_msc + 1000
+        altered[1] = dataclasses.replace(altered[1], **updates)
+    else:
+        altered[1] = dataclasses.replace(altered[1], last=3.0)
+    independent = canonical_tick_stream(altered)
+    segments = build_tick_segment_evidence(
+        ticks, symbol="EURUSD", timeframe="H1", start_utc=start, end_utc=end)
+    independent_segments = build_tick_segment_evidence(
+        altered, symbol="EURUSD", timeframe="H1", start_utc=start, end_utc=end)
+    independent = dataclasses.replace(
+        independent, segment_evidence_json=(
+            None if changed == "independent_missing" else independent_segments.canonical_json()))
+    common = {"schema": "rtb.tick-segment-frame/v2", "attempt_id": "attempt-1",
+              "reservation_sha256": "a" * 64}
+    frames = [{**common, "event": "START", "symbol": "EURUSD", "period": 16385,
+               "start_msc": int(start.timestamp() * 1000),
+               "end_msc": int(end.timestamp() * 1000)}]
+    for index, item in enumerate(segments.segments):
+        frames.append({**common, "event": "SEGMENT", "index": index,
+                       "start_msc": int(datetime.fromisoformat(item.start_utc).timestamp() * 1000),
+                       "end_msc": int(datetime.fromisoformat(item.end_utc).timestamp() * 1000),
+                       "count": item.count, "ordered_digest": item.ordered_digest,
+                       "multiset_digest": item.multiset_digest, "fields": item.fields})
+    frames.append({**common, "event": "END", "segments": len(segments.segments)})
+    journal = tmp_path / "localized.log"
+    journal.write_text(
+        _frame("START", actual={"inputs": {}, "period": 16385}) + "\n"
+        + _frame("END", count=source.count, digest=source.digest, observations=[],
+                 daily_bid_extrema=[dataclasses.asdict(x) for x in source.daily_bid_extrema])
+        + "\n" + ("\n".join("RTB_TICK_SEGMENT|" + json.dumps(x) for x in frames)
+                    if changed != "missing" else ""), encoding="utf-8")
+    observer = IndependentRunObserver(
+        journal, IndependentTickEvidenceReader(lambda *_args: independent), "EURUSD", -1,
+        "a" * 64, "attempt-1", 4, (), journal_mode="replace",
+        expected_inputs=EffectiveRunInputs("H1", "{}", start.isoformat(), end.isoformat()))
+    with pytest.raises(attestation.ValidMarketDivergence) as raised:
+        observer.verify()
+    evidence = raised.value.evidence
+    assert evidence.source.digest == source.digest
+    assert evidence.independent.digest == independent.digest
+    assert evidence.source.digest != evidence.independent.digest
+    assert evidence.source.daily_bid_extrema == evidence.independent.daily_bid_extrema
+    assert evidence.source.payload is None and evidence.independent.payload is None
+    assert evidence.independent.segment_evidence_json == independent.segment_evidence_json
+    if changed in {"missing", "independent_missing"}:
+        assert evidence.localization["status"] == "unavailable"
+        assert evidence.localization["reason"] == "segment_evidence_unavailable"
+        assert evidence.localization["segments"] == []
+    else:
+        assert evidence.source.segment_evidence_json == segments.canonical_json()
+        assert evidence.localization["status"] == "localized"
+        localized = evidence.localization["segments"]
+        assert len(localized) == 1  # The empty, matching second day is not divergent.
+        assert localized[0]["start_utc"] == "2025-01-01T00:00:00Z"
+        assert localized[0]["end_utc"] == "2025-01-02T00:00:00Z"
+        assert localized[0]["classification"] == (
+            "REORDER" if changed == "order" else "FIELD_VALUE")
+        expected = [] if changed == "order" else (["time", "time_msc"] if changed == "time"
+                                                 else [changed])
+        assert localized[0]["differing_fields"] == expected

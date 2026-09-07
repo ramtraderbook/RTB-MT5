@@ -378,11 +378,14 @@ class TickAttestationError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class MarketDivergenceEvidence:
-    """Validated source/observer mismatch with bounded daily reachability only."""
+    """Validated mismatch with conservative reachability and bounded localization."""
 
     source: TickStreamEvidence
     independent: TickStreamEvidence
     reachability: tuple[object, ...]
+    localization: dict[str, object] = field(default_factory=lambda: {
+        "status": "unavailable", "reason": "segment_evidence_unavailable", "segments": [],
+    })
 
 
 class ValidMarketDivergence(TickAttestationError):
@@ -878,22 +881,38 @@ class IndependentRunObserver:
         market_divergence: MarketDivergenceEvidence | None = None
         if (owned_count, owned_digest) != (stream.count, stream.digest):
             diagnostic = ""
+            owned_segments_json = None
+            localization: dict[str, object] = {
+                "status": "unavailable", "reason": "segment_evidence_unavailable", "segments": [],
+            }
             if owned_digest != stream.digest and stream.segment_evidence_json is not None:
                 try:
                     from rtb.tester.tick_divergence import (
                         compare_tick_segment_evidence,
                         parse_tick_segment_evidence_json,
                     )
+                    owned_segments = _parse_owned_tick_segments(
+                        self.append_bytes(), attempt_id=self.attempt_id,
+                        reservation_sha256=self.reservation_sha256, symbol=self.symbol,
+                        timeframe=getattr(self.expected_inputs, "period", ""),
+                        start=start_utc, end=end_utc)
                     comparison = compare_tick_segment_evidence(
-                        _parse_owned_tick_segments(
-                            self.append_bytes(), attempt_id=self.attempt_id,
-                            reservation_sha256=self.reservation_sha256, symbol=self.symbol,
-                            timeframe=getattr(self.expected_inputs, "period", ""),
-                            start=start_utc, end=end_utc),
+                        owned_segments,
                         parse_tick_segment_evidence_json(stream.segment_evidence_json),
                     )
                     if comparison.classification == "MATCH":
                         raise ValueError("aggregate and segment evidence contradict")
+                    owned_segments_json = owned_segments.canonical_json()
+                    localization = {
+                        "status": "localized", "classification": comparison.classification,
+                        "segments": [{
+                            "start_utc": segment.start_utc, "end_utc": segment.end_utc,
+                            "classification": difference.classification,
+                            "differing_fields": list(difference.differing_fields),
+                        } for segment, difference in zip(
+                            owned_segments.segments, comparison.segments, strict=True)
+                            if difference.classification != "MATCH"],
+                    }
                     fields = sorted({field for item in comparison.segments
                                      for field in item.differing_fields})
                     classification = ("ORDER" if comparison.classification == "REORDER"
@@ -910,6 +929,7 @@ class IndependentRunObserver:
                     owned_digest=owned_digest,
                     owned_extrema=end["daily_bid_extrema"],
                     independent=stream,
+                    owned_segments_json=owned_segments_json, localization=localization,
                 )
             else:
                 raise TickAttestationError(
@@ -1559,6 +1579,7 @@ def _validate_daily_bid_extrema(values: tuple[DailyBidExtrema, ...]) -> None:
 
 def _market_divergence_evidence(
     *, owned_count: int, owned_digest: str, owned_extrema: object, independent: TickStreamEvidence,
+    owned_segments_json: str | None = None, localization: dict[str, object] | None = None,
 ) -> MarketDivergenceEvidence:
     """Construct the narrow deferable divergence only from complete daily envelopes."""
     if not isinstance(owned_extrema, list):
@@ -1586,12 +1607,14 @@ def _market_divergence_evidence(
         for left, right in zip(source_daily, independent.daily_bid_extrema, strict=True)
     )
     return MarketDivergenceEvidence(
-        TickStreamEvidence(None, owned_count, owned_digest, daily_bid_extrema=source_daily),
         TickStreamEvidence(
-            None, independent.count, independent.digest,
+            None, owned_count, owned_digest, owned_segments_json, source_daily),
+        TickStreamEvidence(
+            None, independent.count, independent.digest, independent.segment_evidence_json,
             daily_bid_extrema=independent.daily_bid_extrema,
         ),
         reachability,
+        **({"localization": localization} if localization is not None else {}),
     )
 
 
