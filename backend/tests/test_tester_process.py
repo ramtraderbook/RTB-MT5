@@ -263,7 +263,10 @@ def test_independent_tick_probe_output_round_trip_and_rejects_duplicate_result()
         )
 
 
-def _tick_probe_result(request_id: str, *, extrema_count: int = 1) -> str:
+def _tick_probe_result(
+    request_id: str, *, extrema_count: int = 1, segment_evidence_json: str | None = None,
+    count: int | None = None,
+) -> str:
     extrema = [
         {
             "day": (datetime(2020, 1, 1, tzinfo=UTC) + timedelta(days=index)).date().isoformat(),
@@ -278,9 +281,9 @@ def _tick_probe_result(request_id: str, *, extrema_count: int = 1) -> str:
         {
             "kind": "result",
             "request_sha256": request_id,
-            "count": extrema_count,
+            "count": extrema_count if count is None else count,
             "digest": "a" * 64,
-            "segment_evidence_json": None,
+            "segment_evidence_json": segment_evidence_json,
             "daily_bid_extrema": extrema,
         },
         sort_keys=True,
@@ -288,10 +291,37 @@ def _tick_probe_result(request_id: str, *, extrema_count: int = 1) -> str:
     )
 
 
-def test_independent_tick_probe_accepts_1273_extrema_and_711_progress_lines_within_bound() -> None:
+def _canonical_large_segment_evidence() -> str:
+    from rtb.tester.attestation import CANONICAL_TICK_FIELDS
+    from rtb.tester.tick_divergence import (
+        TICK_SEGMENT_EVIDENCE_SCHEMA,
+        TickSegmentEvidence,
+        TickSegmentStreamEvidence,
+    )
+
+    start = datetime(2020, 1, 1, tzinfo=UTC)
+    total_ticks, segment_count = 355_477_990, 1_767
+    base_count, remainder = divmod(total_ticks, segment_count)
+    digest = "a" * 64
+    segments = tuple(
+        TickSegmentEvidence(
+            (start + timedelta(days=index)).isoformat().replace("+00:00", "Z"),
+            (start + timedelta(days=index + 1)).isoformat().replace("+00:00", "Z"),
+            base_count + (index < remainder), digest, digest,
+            {name: (base_count + (index < remainder), digest) for name in CANONICAL_TICK_FIELDS},
+        )
+        for index in range(segment_count)
+    )
+    return TickSegmentStreamEvidence(
+        TICK_SEGMENT_EVIDENCE_SCHEMA, "EURUSD", "H1", start.isoformat().replace("+00:00", "Z"),
+        (start + timedelta(days=segment_count)).isoformat().replace("+00:00", "Z"), segments,
+    ).canonical_json()
+
+
+def test_independent_tick_probe_accepts_measured_evidence_capacity() -> None:
     _request, request_id = process._canonical_tick_probe_request(
         "C:/MT5/Research-01/terminal64.exe", "EURUSD",
-        datetime(2020, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC), -1, None, 1.0,
+        datetime(2020, 1, 1, tzinfo=UTC), datetime(2024, 11, 3, tzinfo=UTC), -1, "H1", 1.0,
     )
     progress = "\n".join(
         json.dumps(
@@ -299,15 +329,21 @@ def test_independent_tick_probe_accepts_1273_extrema_and_711_progress_lines_with
         )
         for count in range(1, 712)
     )
-    output = progress + "\n" + _tick_probe_result(request_id, extrema_count=1_273)
+    result = _tick_probe_result(
+        request_id, extrema_count=1_273, segment_evidence_json=_canonical_large_segment_evidence(),
+        count=355_477_990,
+    )
+    output = progress + "\n" + result
     from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES, MAX_RESULT_BYTES
 
     observed: list[int] = []
+    assert 1_794_000 <= len(result.encode()) <= 1_795_000
+    assert len(result.encode()) > 512 * 1024
     assert len(output.encode()) <= MAX_OUTPUT_BYTES
-    assert len(_tick_probe_result(request_id, extrema_count=1_273).encode()) <= MAX_RESULT_BYTES
+    assert len(result.encode()) <= MAX_RESULT_BYTES
     assert process._parse_tick_probe_output(
         output, request_id=request_id, on_progress=observed.append,
-    ).count == 1_273
+    ).count == 355_477_990
     assert observed == list(range(1, 712))
 
 
@@ -338,11 +374,11 @@ def test_independent_tick_probe_rejects_oversized_output() -> None:
         "C:/MT5/Research-01/terminal64.exe", "EURUSD",
         datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
     )
-    from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES
-
+    oversized_output = "x" * (3 * 1024 * 1024 + 1)
+    assert len(oversized_output.encode()) > 3 * 1024 * 1024
     with pytest.raises(TickAttestationError, match="output is oversized"):
         process._parse_tick_probe_output(
-            "x" * (MAX_OUTPUT_BYTES + 1), request_id=request_id, on_progress=None,
+            oversized_output, request_id=request_id, on_progress=None,
         )
 
 
@@ -358,7 +394,7 @@ def test_independent_tick_probe_result_oversized_error_crosses_parent(
     encoded = base64.urlsafe_b64encode(json.dumps(
         request, sort_keys=True, separators=(",", ":"),
     ).encode()).decode()
-    oversized_segment = "x" * independent_tick_probe.MAX_RESULT_BYTES
+    oversized_segment = "x" * (2 * 1024 * 1024)
     monkeypatch.setattr(
         process, "_read_owned_tick_stream_in_process",
         lambda *_args, **_kwargs: SimpleNamespace(
@@ -373,6 +409,7 @@ def test_independent_tick_probe_result_oversized_error_crosses_parent(
         "kind": "result", "request_sha256": request_id, "count": 0, "digest": "a" * 64,
         "segment_evidence_json": oversized_segment, "daily_bid_extrema": [],
     })
+    assert len(expected_result.encode()) > 2 * 1024 * 1024
     assert item == {
         "kind": "error", "phase": "result", "reason_code": "result_oversized",
         "observed_bytes": len(expected_result.encode()),
