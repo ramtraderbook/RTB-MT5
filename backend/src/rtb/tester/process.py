@@ -2138,6 +2138,34 @@ def _parse_tick_probe_item(line: str) -> dict[str, object]:
     return item
 
 
+def _parse_tick_probe_error(item: dict[str, object]) -> dict[str, object]:
+    from rtb.tester.independent_tick_probe import MAX_ERROR_DIAGNOSTIC_BYTES, MAX_RESULT_BYTES
+
+    phase = item.get("phase")
+    reason_code = item.get("reason_code")
+    if phase == "result" and reason_code == "result_oversized":
+        if (
+            item.get("kind") == "error"
+            and set(item) == {"kind", "phase", "reason_code", "observed_bytes", "limit_bytes"}
+            and type(item["observed_bytes"]) is int
+            and MAX_RESULT_BYTES < item["observed_bytes"] <= MAX_ERROR_DIAGNOSTIC_BYTES
+            and type(item["limit_bytes"]) is int
+            and item["limit_bytes"] == MAX_RESULT_BYTES
+        ):
+            return item
+    elif (
+        item.get("kind") == "error"
+        and (phase, reason_code) in {
+            ("request", "request_invalid"), ("reader", "reader_failed"),
+            ("result", "result_invalid"),
+        }
+        and set(item) == {"kind", "phase", "reason_code"}
+    ):
+        return item
+    from rtb.tester.attestation import TickAttestationError
+    raise TickAttestationError("independent tick probe output is malformed")
+
+
 def _parse_tick_probe_progress_line(line: str, *, previous: int | None) -> int:
     from rtb.tester.attestation import TickAttestationError
 
@@ -2195,7 +2223,8 @@ def _parse_tick_probe_output(
             )
         elif item.get("kind") == "result" and result is None:
             result = item
-        elif item == {"kind": "error", "phase": "worker"} and result is None:
+        elif item.get("kind") == "error" and result is None:
+            _parse_tick_probe_error(item)
             raise TickAttestationError("independent tick probe worker failed")
         else:
             raise TickAttestationError("independent tick probe output is malformed")
@@ -2246,6 +2275,30 @@ def _parse_tick_probe_output(
         for checkpoint in progress:
             on_progress(checkpoint)
     return TickStreamEvidence(None, result["count"], result["digest"], segment, extrema)
+
+
+def _parse_tick_probe_error_output(output: str) -> dict[str, object]:
+    """Accept only progress lines followed by one canonical terminal error."""
+    from rtb.tester.attestation import TickAttestationError
+    from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES, MAX_RESULT_BYTES
+
+    if len(output.encode()) > MAX_OUTPUT_BYTES:
+        raise TickAttestationError("independent tick probe output is oversized")
+    lines = output.splitlines()
+    if not lines or len(lines) > 4096:
+        raise TickAttestationError("independent tick probe output is malformed")
+    previous: int | None = None
+    for index, line in enumerate(lines):
+        if len(line.encode()) > MAX_RESULT_BYTES:
+            raise TickAttestationError("independent tick probe output is oversized")
+        item = _parse_tick_probe_item(line)
+        if item.get("kind") == "progress" and index < len(lines) - 1:
+            previous = _parse_tick_probe_progress_line(line, previous=previous)
+            continue
+        if item.get("kind") == "error" and index == len(lines) - 1:
+            return _parse_tick_probe_error(item)
+        raise TickAttestationError("independent tick probe output is malformed")
+    raise TickAttestationError("independent tick probe output is malformed")
 
 
 def _tick_probe_progress_values(output: str) -> tuple[int, ...]:
@@ -2324,10 +2377,9 @@ def read_owned_tick_stream(
                     live_progress.append(previous)
                     if on_progress is not None:
                         on_progress(previous)
-                elif (
-                    item.get("kind") == "result"
-                    or item == {"kind": "error", "phase": "worker"}
-                ) and terminal_line is None:
+                elif item.get("kind") in {"result", "error"} and terminal_line is None:
+                    if item.get("kind") == "error":
+                        _parse_tick_probe_error(item)
                     terminal_line = line
                 else:
                     raise TickAttestationError("independent tick probe output is malformed")
@@ -2342,7 +2394,19 @@ def read_owned_tick_stream(
             raise _tick_probe_failure("ownership", started, float(timeout), request_id)
         code, output, _stderr = result[0]
         if code != 0:
-            raise _tick_probe_failure("exit", started, float(timeout), request_id)
+            try:
+                child_error = _parse_tick_probe_error_output(output)
+            except TickAttestationError as exc:
+                raise _tick_probe_failure("exit", started, float(timeout), request_id) from exc
+            detail = f" child_phase={child_error['phase']} reason_code={child_error['reason_code']}"
+            if child_error["reason_code"] == "result_oversized":
+                detail += (
+                    f" observed_bytes={child_error['observed_bytes']}"
+                    f" limit_bytes={child_error['limit_bytes']}"
+                )
+            raise TickAttestationError(
+                f"{_tick_probe_failure('exit', started, float(timeout), request_id)}{detail}"
+            )
         try:
             evidence = _parse_tick_probe_output(
                 output, request_id=request_id, on_progress=on_progress, emit_progress=False,

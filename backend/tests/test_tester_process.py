@@ -346,6 +346,104 @@ def test_independent_tick_probe_rejects_oversized_output() -> None:
         )
 
 
+def test_independent_tick_probe_result_oversized_error_crosses_parent(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from rtb.tester import independent_tick_probe
+
+    request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
+    )
+    encoded = base64.urlsafe_b64encode(json.dumps(
+        request, sort_keys=True, separators=(",", ":"),
+    ).encode()).decode()
+    oversized_segment = "x" * independent_tick_probe.MAX_RESULT_BYTES
+    monkeypatch.setattr(
+        process, "_read_owned_tick_stream_in_process",
+        lambda *_args, **_kwargs: SimpleNamespace(
+            daily_bid_extrema=(), count=0, digest="a" * 64,
+            segment_evidence_json=oversized_segment,
+        ),
+    )
+    assert independent_tick_probe.main([encoded]) == 2
+    error = capsys.readouterr().out.strip()
+    item = json.loads(error)
+    expected_result = independent_tick_probe._canonical({
+        "kind": "result", "request_sha256": request_id, "count": 0, "digest": "a" * 64,
+        "segment_evidence_json": oversized_segment, "daily_bid_extrema": [],
+    })
+    assert item == {
+        "kind": "error", "phase": "result", "reason_code": "result_oversized",
+        "observed_bytes": len(expected_result.encode()),
+        "limit_bytes": independent_tick_probe.MAX_RESULT_BYTES,
+    }
+
+    class Owned:
+        ownership_verified = True
+        def resume(self): pass
+        def request_termination(self): pass
+        def communicate_tree(self, **_kwargs):
+            return 2, error, "provider password=secret C:/private"
+        def close(self): pass
+
+    class Launcher:
+        def start(self, *_args, **_kwargs): return Owned()
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(TickAttestationError) as captured:
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+        )
+    message = str(captured.value)
+    assert "phase=exit" in message
+    assert "child_phase=result reason_code=result_oversized" in message
+    assert f"observed_bytes={item['observed_bytes']} limit_bytes={item['limit_bytes']}" in message
+    assert "secret" not in message and "private" not in message
+
+    def reader_failure(*_args, **_kwargs):
+        raise RuntimeError("password=secret C:/private/provider output")
+
+    monkeypatch.setattr(process, "_read_owned_tick_stream_in_process", reader_failure)
+    assert independent_tick_probe.main([encoded]) == 2
+    assert capsys.readouterr().out.strip() == (
+        '{"kind":"error","phase":"reader","reason_code":"reader_failed"}'
+    )
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "phase"),
+    [
+        (2, '{"kind":"error","phase":"reader","reason_code":"reader_failed","extra":1}', "exit"),
+        (2, '{"kind":"error","phase":"reader","reason_code":"reader_failed"}\n'
+            '{"kind":"result"}', "exit"),
+        (0, '{"kind":"error","phase":"reader","reason_code":"reader_failed"}', "output"),
+    ],
+)
+def test_independent_tick_probe_refuses_malformed_or_wrong_exit_error_output(
+    monkeypatch: pytest.MonkeyPatch, code: int, output: str, phase: str,
+) -> None:
+    class Owned:
+        ownership_verified = True
+        def resume(self): pass
+        def request_termination(self): pass
+        def communicate_tree(self, **_kwargs): return code, output, "password=secret C:/private"
+        def close(self): pass
+
+    class Launcher:
+        def start(self, *_args, **_kwargs): return Owned()
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(TickAttestationError, match=f"phase={phase}") as captured:
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+        )
+    assert "reader_failed" not in str(captured.value)
+    assert "secret" not in str(captured.value) and "private" not in str(captured.value)
+
+
 def test_independent_tick_probe_live_progress_is_monotonic_and_not_duplicated(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

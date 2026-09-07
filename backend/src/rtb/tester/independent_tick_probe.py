@@ -13,6 +13,7 @@ from typing import Any
 MAX_REQUEST_BYTES = 8192
 MAX_RESULT_BYTES = 512 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
+MAX_ERROR_DIAGNOSTIC_BYTES = 9_999_999_999
 TICK_PROBE_SELECTION_FLAGS = frozenset((-1, 1, 2))
 
 
@@ -91,6 +92,19 @@ def _float_hex(value: float) -> str:
     return float(value).hex()
 
 
+class _ResultOversizedError(ValueError):
+    def __init__(self, observed_bytes: int) -> None:
+        self.observed_bytes = observed_bytes
+
+
+def _error(phase: str, reason_code: str, *, observed_bytes: int | None = None) -> str:
+    error: dict[str, object] = {"kind": "error", "phase": phase, "reason_code": reason_code}
+    if observed_bytes is not None:
+        error["observed_bytes"] = observed_bytes
+        error["limit_bytes"] = MAX_RESULT_BYTES
+    return _canonical(error)
+
+
 def _result(request: dict[str, object], evidence: Any) -> str:
     extrema = [
         {
@@ -111,39 +125,53 @@ def _result(request: dict[str, object], evidence: Any) -> str:
         "daily_bid_extrema": extrema,
     }
     line = _canonical(result)
-    if len(line.encode()) > MAX_RESULT_BYTES:
-        raise ValueError("result exceeds bound")
+    observed_bytes = len(line.encode())
+    if observed_bytes > MAX_RESULT_BYTES:
+        raise _ResultOversizedError(observed_bytes)
     return line
 
 
 def main(argv: list[str] | None = None) -> int:
     args = sys.argv[1:] if argv is None else argv
     if len(args) != 1:
+        print(_error("request", "request_invalid"), flush=True)
         return 2
     try:
         request = parse_request(args[0])
+    except Exception:
+        print(_error("request", "request_invalid"), flush=True)
+        return 2
+    try:
         from rtb.tester.process import _read_owned_tick_stream_in_process
 
         def progress(count: int) -> None:
             if type(count) is not int or count < 0:
-                raise ValueError("progress is malformed")
+                raise ValueError
             print(_canonical({"kind": "progress", "observed_count": count}), flush=True)
 
         evidence = _read_owned_tick_stream_in_process(
-            request["terminal_path"],
-            request["symbol"],
-            _utc(request["start_utc"]),
-            _utc(request["end_utc"]),
-            request["selection_flags"],
-            timeout=float(request["timeout_seconds"]),
-            timeframe=request["timeframe"],
+            request["terminal_path"], request["symbol"], _utc(request["start_utc"]),
+            _utc(request["end_utc"]), request["selection_flags"],
+            timeout=float(request["timeout_seconds"]), timeframe=request["timeframe"],
             on_progress=progress,
         )
-        print(_result(request, evidence), flush=True)
-        return 0
     except Exception:
         # Provider text, paths, and raw ticks are deliberately never IPC diagnostics.
-        print(_canonical({"kind": "error", "phase": "worker"}), flush=True)
+        print(_error("reader", "reader_failed"), flush=True)
+        return 2
+    try:
+        print(_result(request, evidence), flush=True)
+        return 0
+    except _ResultOversizedError as exc:
+        if 0 <= exc.observed_bytes <= MAX_ERROR_DIAGNOSTIC_BYTES:
+            print(
+                _error("result", "result_oversized", observed_bytes=exc.observed_bytes), flush=True,
+            )
+        else:
+            print(_error("result", "result_invalid"), flush=True)
+        return 2
+    except Exception:
+        print(_error("result", "result_invalid"), flush=True)
         return 2
 
 
