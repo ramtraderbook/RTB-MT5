@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from datetime import UTC, datetime
 
 from rtb.storage.operator_jobs import (
     OperatorJobProgress,
@@ -30,9 +31,11 @@ def claim_attribution_from_environment() -> tuple[str | None, str | None]:
 
 
 class OperatorJobProgressRecorder:
-    def __init__(self, conn: sqlite3.Connection, job_id: str) -> None:
+    def __init__(self, conn: sqlite3.Connection, job_id: str, owner_name: str) -> None:
         self._repository = OperatorJobProgressRepository(conn)
+        self._jobs = OperatorJobRepository(conn)
         self.job_id = job_id
+        self._owner_name = owner_name
         self._activity_id: str | None = None
         self._phase: str | None = None
         self._unit: str | None = None
@@ -47,7 +50,31 @@ class OperatorJobProgressRecorder:
         job = OperatorJobRepository(conn).get(job_id)
         if job.state != "running" or job.owner_name != owner:
             raise RuntimeError("operator job progress binding is not authenticated")
-        return cls(conn, job_id)
+        return cls(conn, job_id, owner)
+
+    def remaining_deadline_seconds(self) -> float:
+        """Authenticate the current supervised job and return its live budget."""
+        job_id, owner = claim_attribution_from_environment()
+        if job_id != self.job_id or owner != self._owner_name:
+            raise RuntimeError("operator job deadline binding is not authenticated")
+        try:
+            job = self._jobs.get(self.job_id)
+        except KeyError as error:
+            raise RuntimeError("operator job deadline binding is not authenticated") from error
+        if job.state != "running" or job.owner_name != owner or not job.deadline_at_utc:
+            raise RuntimeError("operator job deadline binding is not authenticated")
+        try:
+            if not isinstance(job.deadline_at_utc, str) or not job.deadline_at_utc.endswith("Z"):
+                raise ValueError
+            deadline = datetime.fromisoformat(job.deadline_at_utc[:-1] + "+00:00")
+        except ValueError as error:
+            raise RuntimeError("operator job deadline is malformed") from error
+        if deadline.tzinfo != UTC:
+            raise RuntimeError("operator job deadline is malformed")
+        remaining = (deadline.astimezone(UTC) - datetime.now(UTC)).total_seconds()
+        if remaining <= 0:
+            raise RuntimeError("operator job deadline has elapsed")
+        return remaining
 
     def begin(
         self,

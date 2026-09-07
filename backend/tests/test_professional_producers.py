@@ -404,12 +404,27 @@ def test_owned_boundary_exposes_streamed_ticks_to_independent_attestor(
         return streamed
 
     monkeypatch.setattr("rtb.tester.read_owned_tick_stream", read_stream)
-    boundary = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)
+    deadlines = iter((120.0, 45.5))
+    boundary = OwnedMt5ProfessionalBoundary(
+        terminal_data_dir=tmp_path,
+        progress=SimpleNamespace(remaining_deadline_seconds=lambda: next(deadlines), advance=lambda *_args, **_kwargs: None),
+    )
 
     assert boundary.copy_ticks_range(symbol, "from", "to", -1) is streamed
-    assert calls == [(
-        tmp_path / "terminal64.exe", symbol, "from", "to", -1, {"timeout": 300.0},
-    )]
+    assert boundary.copy_ticks_range(symbol, "from", "to", -1) is streamed
+    assert [(call[:5], call[-1]["timeout"]) for call in calls] == [
+        ((tmp_path / "terminal64.exe", symbol, "from", "to", -1), 120.0),
+        ((tmp_path / "terminal64.exe", symbol, "from", "to", -1), 45.5),
+    ]
+
+
+def test_owned_boundary_refuses_independent_tick_probe_without_authenticated_deadline(
+    tmp_path: Path,
+) -> None:
+    boundary = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)
+
+    with pytest.raises(RuntimeError, match="authenticated.*deadline"):
+        boundary.copy_ticks_range("EURUSD", "from", "to", -1)
 
 
 def test_professional_journal_is_the_local_tester_agent_log(tmp_path) -> None:

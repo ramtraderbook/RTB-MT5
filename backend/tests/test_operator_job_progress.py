@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
@@ -112,3 +114,74 @@ def test_environment_binding_rejects_a_foreign_owner(monkeypatch: pytest.MonkeyP
 
     with pytest.raises(RuntimeError, match="not authenticated"):
         OperatorJobProgressRecorder.from_environment(conn)
+
+
+def test_remaining_deadline_seconds_returns_live_canonical_z_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    job = _running_job(conn)
+    monkeypatch.setenv(JOB_ID_ENV, job.id)
+    monkeypatch.setenv(JOB_OWNER_ENV, str(job.owner_name))
+    recorder = OperatorJobProgressRecorder.from_environment(conn)
+    assert recorder is not None
+
+    remaining = recorder.remaining_deadline_seconds()
+
+    assert 0 < remaining <= timedelta(hours=1).total_seconds()
+
+
+@pytest.mark.parametrize(
+    ("deadline", "state", "environment"),
+    [
+        ("2030-01-01T00:00:00+00:00", "running", "current"),
+        ("2030-01-01T00:00:00", "running", "current"),
+        ("not-a-deadline", "running", "current"),
+        (None, "running", "current"),
+        ("2000-01-01T00:00:00Z", "running", "current"),
+        ("2030-01-01T00:00:00Z", "succeeded", "current"),
+        ("2030-01-01T00:00:00Z", "running", "owner-changed"),
+        ("2030-01-01T00:00:00Z", "running", "job-changed"),
+        ("2030-01-01T00:00:00Z", "running", "absent"),
+    ],
+)
+def test_remaining_deadline_seconds_fails_closed_when_authority_changes(
+    monkeypatch: pytest.MonkeyPatch,
+    deadline: str | None,
+    state: str,
+    environment: str,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    job = _running_job(conn)
+    monkeypatch.setenv(JOB_ID_ENV, job.id)
+    monkeypatch.setenv(JOB_OWNER_ENV, str(job.owner_name))
+    recorder = OperatorJobProgressRecorder.from_environment(conn)
+    assert recorder is not None
+    recorder._jobs = SimpleNamespace(get=lambda _job_id: replace(
+        job, deadline_at_utc=deadline, state=state,
+    ))
+    if environment == "owner-changed":
+        monkeypatch.setenv(JOB_OWNER_ENV, "Global\\foreign")
+    elif environment == "job-changed":
+        monkeypatch.setenv(JOB_ID_ENV, "unknown-job")
+    elif environment == "absent":
+        monkeypatch.delenv(JOB_ID_ENV)
+        monkeypatch.delenv(JOB_OWNER_ENV)
+
+    with pytest.raises(RuntimeError):
+        recorder.remaining_deadline_seconds()
+
+
+def test_remaining_deadline_seconds_fails_closed_for_an_unknown_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    monkeypatch.setenv(JOB_ID_ENV, "unknown-job")
+    monkeypatch.setenv(JOB_OWNER_ENV, "Global\\owner")
+    recorder = OperatorJobProgressRecorder(conn, "unknown-job", "Global\\owner")
+
+    with pytest.raises(RuntimeError):
+        recorder.remaining_deadline_seconds()

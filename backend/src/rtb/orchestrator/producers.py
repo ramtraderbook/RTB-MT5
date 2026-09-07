@@ -522,13 +522,20 @@ class OwnedMt5ProfessionalBoundary:
                     start,
                     end,
                     flags,
-                    timeout=self._tester_timeout_seconds,
+                    timeout=self._independent_tick_timeout_seconds(),
                     **({"timeframe": timeframe} if timeframe is not None else {}),
                     **({"on_progress": self.progress.advance} if self.progress is not None else {}),
                 )
             )
         else:
             self.copy_ticks_range = copy_ticks_range
+
+    def _independent_tick_timeout_seconds(self) -> float:
+        if self.progress is None:
+            raise RuntimeError(
+                "independent tick probe lacks an authenticated operator-job deadline"
+            )
+        return self.progress.remaining_deadline_seconds()
 
     def execute_exploratory(
         self,

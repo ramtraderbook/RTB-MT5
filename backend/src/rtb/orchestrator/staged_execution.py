@@ -14,6 +14,7 @@ from pathlib import Path
 
 from rtb.m1_capacity import validate_m1_capacity
 from rtb.operator_jobs.mutex import ApiDatabaseMutex
+from rtb.operator_jobs.progress import OperatorJobProgressRecorder
 from rtb.operator_jobs.staged import (
     StagedExecutionRefusal,
     enqueue_staged_execution,
@@ -248,7 +249,8 @@ def main(argv: list[str] | None = None) -> int:
                         conn, args=args, approved=approved, campaign=campaign,
                         candidate=candidate, artifacts=staged, configs=configs,
                         boundary=OwnedMt5ProfessionalBoundary(
-                            terminal_data_dir=Path(args.tick_pin_terminal_dir)
+                            terminal_data_dir=Path(args.tick_pin_terminal_dir),
+                            progress=OperatorJobProgressRecorder.from_environment(conn),
                         ),
                     )
             finally:
