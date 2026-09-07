@@ -176,10 +176,14 @@ spawning, via `_preflight_refuse_if_already_running()`:
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
 import math
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -2047,16 +2051,12 @@ def _sanitized_tick_context_symbol(value: object) -> str:
     return "[redacted]"
 
 
-def read_owned_tick_rows(
+def _read_owned_tick_stream_in_process(
     terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
     selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
     on_progress=None,
 ):
-    """Read canonical tick evidence through a short-lived owned terminal.
-
-    Kept as a compatibility alias for callers introduced before the result
-    became streaming evidence; it no longer returns a materialized ndarray.
-    """
+    """Child-only MT5 reader; never call this from the supervising process."""
     return _read_owned_market_data(
         terminal_path,
         lambda mt5, recover_session: copy_ticks_range_chunked(
@@ -2068,17 +2068,313 @@ def read_owned_tick_rows(
     )
 
 
+def read_owned_tick_rows(
+    terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
+    selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
+    on_progress=None,
+):
+    """Compatibility alias for the isolated canonical tick-evidence reader."""
+    return read_owned_tick_stream(
+        terminal_path, symbol, start_utc, end_utc, selection_flags, timeout=timeout,
+        timeframe=timeframe, on_progress=on_progress,
+    )
+
+
+def _tick_probe_failure(phase: str, started: float, timeout: float, request_id: str) -> Exception:
+    from rtb.tester.attestation import TickAttestationError
+    elapsed_ms = min(9_999_999_999, max(0, int((time.monotonic() - started) * 1000)))
+    timeout_ms = min(9_999_999_999, int(timeout * 1000))
+    return TickAttestationError(
+        f"independent tick probe failed phase={phase} elapsed_ms={elapsed_ms} "
+        f"timeout_ms={timeout_ms} request_id={request_id}"
+    )
+
+
+def _canonical_tick_probe_request(
+    terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
+    selection_flags: int, timeframe: str | None, timeout: float,
+) -> tuple[dict[str, object], str]:
+    from rtb.tester.attestation import _MT5_PERIOD_CODES, TickAttestationError
+    from rtb.tester.independent_tick_probe import TICK_PROBE_SELECTION_FLAGS
+    if (isinstance(timeout, bool) or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout) or timeout <= 0):
+        raise ProcessLaunchError("owned market-data timeout must be finite positive seconds")
+    if (not isinstance(symbol, str) or not re.fullmatch(r"[A-Za-z0-9._#&+-]{1,64}", symbol)
+            or not isinstance(start_utc, datetime) or not isinstance(end_utc, datetime)
+            or start_utc.tzinfo is None or end_utc.tzinfo is None or start_utc > end_utc
+            or type(selection_flags) is not int
+            or selection_flags not in TICK_PROBE_SELECTION_FLAGS
+            or (timeframe is not None and timeframe not in _MT5_PERIOD_CODES)):
+        raise TickAttestationError("independent tick probe request is malformed")
+    def utc_text(value: datetime) -> str:
+        return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
+    request: dict[str, object] = {
+        "schema": "rtb.independent-tick-probe/v1", "terminal_path": str(terminal_path),
+        "symbol": symbol, "start_utc": utc_text(start_utc), "end_utc": utc_text(end_utc),
+        "selection_flags": selection_flags,
+        "timeframe": timeframe,
+        "timeout_seconds": float(timeout),
+    }
+    canonical = json.dumps(
+        request, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+    )
+    if len(canonical.encode()) > 8192:
+        raise TickAttestationError("independent tick probe request is oversized")
+    return request, hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _parse_tick_probe_item(line: str) -> dict[str, object]:
+    from rtb.tester.attestation import TickAttestationError
+
+    try:
+        item = json.loads(line, parse_constant=lambda _x: (_ for _ in ()).throw(ValueError()))
+        canonical = json.dumps(
+            item, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        )
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise TickAttestationError("independent tick probe output is malformed") from exc
+    if not isinstance(item, dict) or canonical != line:
+        raise TickAttestationError("independent tick probe output is malformed")
+    return item
+
+
+def _parse_tick_probe_progress_line(line: str, *, previous: int | None) -> int:
+    from rtb.tester.attestation import TickAttestationError
+
+    try:
+        item = json.loads(line, parse_constant=lambda _x: (_ for _ in ()).throw(ValueError()))
+        if json.dumps(
+            item, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ) != line:
+            raise ValueError
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise TickAttestationError("independent tick probe progress is malformed") from exc
+    if (
+        not isinstance(item, dict)
+        or set(item) != {"kind", "observed_count"}
+        or item.get("kind") != "progress"
+        or type(item["observed_count"]) is not int
+        or item["observed_count"] < 0
+        or (previous is not None and item["observed_count"] <= previous)
+    ):
+        raise TickAttestationError("independent tick probe progress is malformed")
+    return item["observed_count"]
+
+
+def _parse_tick_probe_output(
+    output: str, *, request_id: str, on_progress, emit_progress: bool = True,
+) -> object:
+    from rtb.tester.attestation import DailyBidExtrema, TickAttestationError, TickStreamEvidence
+    from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES, MAX_RESULT_BYTES
+    from rtb.tester.tick_divergence import TickSegmentError, parse_tick_segment_evidence_json
+    if len(output.encode()) > MAX_OUTPUT_BYTES:
+        raise TickAttestationError("independent tick probe output is oversized")
+    result = None
+    progress: list[int] = []
+    lines = output.splitlines()
+    if not lines or len(lines) > 4096:
+        raise TickAttestationError("independent tick probe output is malformed")
+    for line in lines:
+        if len(line.encode()) > MAX_RESULT_BYTES:
+            raise TickAttestationError("independent tick probe output is oversized")
+        try:
+            item = json.loads(line, parse_constant=lambda _x: (_ for _ in ()).throw(ValueError()))
+            if json.dumps(
+                item, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+            ) != line:
+                raise ValueError
+        except (TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise TickAttestationError("independent tick probe output is malformed") from exc
+        if not isinstance(item, dict):
+            raise TickAttestationError("independent tick probe output is malformed")
+        if item.get("kind") == "progress" and result is None:
+            progress.append(
+                _parse_tick_probe_progress_line(
+                    line, previous=progress[-1] if progress else None,
+                )
+            )
+        elif item.get("kind") == "result" and result is None:
+            result = item
+        elif item == {"kind": "error", "phase": "worker"} and result is None:
+            raise TickAttestationError("independent tick probe worker failed")
+        else:
+            raise TickAttestationError("independent tick probe output is malformed")
+    expected = {
+        "kind", "request_sha256", "count", "digest", "segment_evidence_json", "daily_bid_extrema",
+    }
+    if (
+        not isinstance(result, dict)
+        or set(result) != expected
+        or result["request_sha256"] != request_id
+    ):
+        raise TickAttestationError("independent tick probe result identity is malformed")
+    if (
+        type(result["count"]) is not int
+        or result["count"] < 0
+        or not isinstance(result["digest"], str)
+        or not re.fullmatch(r"[0-9a-f]{64}", result["digest"])
+    ):
+        raise TickAttestationError("independent tick probe result is malformed")
+    segment = result["segment_evidence_json"]
+    try:
+        if segment is not None and (
+            not isinstance(segment, str) or parse_tick_segment_evidence_json(segment) is None
+        ):
+            raise ValueError("segment evidence is malformed")
+    except (ValueError, TickSegmentError) as exc:
+        raise TickAttestationError("independent tick probe segments are malformed") from exc
+    raw_extrema = result["daily_bid_extrema"]
+    if not isinstance(raw_extrema, list) or len(raw_extrema) > 2048:
+        raise TickAttestationError("independent tick probe extrema are malformed")
+    try:
+        extrema = tuple(DailyBidExtrema(
+            item["day"], float.fromhex(item["bid_min"]), float.fromhex(item["bid_max"]),
+            float.fromhex(item["ask_min"]), float.fromhex(item["ask_max"]),
+        )
+        for item in raw_extrema
+        if isinstance(item, dict)
+        and set(item) == {"day", "bid_min", "bid_max", "ask_min", "ask_max"}
+        )
+        if len(extrema) != len(raw_extrema):
+            raise ValueError
+        TickStreamEvidence(None, result["count"], result["digest"], segment, extrema)
+        from rtb.tester.attestation import _validate_daily_bid_extrema
+        _validate_daily_bid_extrema(extrema)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise TickAttestationError("independent tick probe extrema are malformed") from exc
+    if emit_progress and on_progress is not None:
+        for checkpoint in progress:
+            on_progress(checkpoint)
+    return TickStreamEvidence(None, result["count"], result["digest"], segment, extrema)
+
+
+def _tick_probe_progress_values(output: str) -> tuple[int, ...]:
+    """Return the validated progress sequence from complete worker output."""
+    values: list[int] = []
+    for line in output.splitlines():
+        if _parse_tick_probe_item(line).get("kind") == "progress":
+            values.append(
+                _parse_tick_probe_progress_line(
+                    line, previous=values[-1] if values else None,
+                )
+            )
+    return tuple(values)
+
+
 def read_owned_tick_stream(
     terminal_path: str | Path, symbol: str, start_utc: datetime, end_utc: datetime,
     selection_flags: int, *, timeout: float = 120.0, timeframe: str | None = None,
     on_progress=None,
 ):
-    """Read and independently canonicalize one Job-owned tick window."""
-    return read_owned_tick_rows(
-        terminal_path, symbol, start_utc, end_utc, selection_flags, timeout=timeout,
-        timeframe=timeframe, on_progress=on_progress,
+    """Supervise an isolated, Job-owned canonical tick-evidence worker."""
+    from rtb.owned_process import OwnedProcessLauncher
+    from rtb.tester.attestation import TickAttestationError
+    request, request_id = _canonical_tick_probe_request(
+        terminal_path, symbol, start_utc, end_utc, selection_flags, timeframe, timeout,
     )
+    encoded = base64.urlsafe_b64encode(json.dumps(
+        request, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
+    ).encode()).decode()
+    owner = f"Global\\rtb-independent-tick-{uuid.uuid4().hex}"
+    started = time.monotonic()
+    try:
+        owned = OwnedProcessLauncher().start(
+            owner, (sys.executable, "-m", "rtb.tester.independent_tick_probe", encoded),
+            environment=_sanitized_child_environment(),
+        )
+    except Exception as exc:
+        raise _tick_probe_failure("spawn", started, float(timeout), request_id) from exc
+    timed_out = threading.Event()
+    timer = threading.Timer(float(timeout), lambda: (timed_out.set(), owned.request_termination()))
+    result, failure = [], []
+    finished = threading.Event()
+    def communicate() -> None:
+        try:
+            # The timer owns the deadline; this bounds only the post-termination drain.
+            result.append(owned.communicate_tree(tree_timeout=10.0))
+        except BaseException as exc:
+            failure.append(exc)
+        finally:
+            finished.set()
+    waiter: threading.Thread | None = None
+    waiter_drained = False
+    try:
+        owned.resume()
+        timer.start()
+        waiter = threading.Thread(target=communicate, name="tick-probe-wait", daemon=True)
+        waiter.start()
+        snapshot = getattr(owned, "stdout_snapshot", None)
+        from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES
 
+        previous, consumed, terminal_line = None, 0, None
+        live_progress: list[int] = []
+        while not finished.wait(0.1):
+            if snapshot is None:
+                continue
+            current = str(snapshot())
+            if len(current.encode()) > MAX_OUTPUT_BYTES:
+                raise TickAttestationError("independent tick probe output is oversized")
+            complete = current.rfind("\n") + 1
+            if complete <= consumed:
+                continue
+            for line in current[consumed:complete].splitlines():
+                item = _parse_tick_probe_item(line)
+                if item.get("kind") == "progress" and terminal_line is None:
+                    previous = _parse_tick_probe_progress_line(line, previous=previous)
+                    live_progress.append(previous)
+                    if on_progress is not None:
+                        on_progress(previous)
+                elif (
+                    item.get("kind") == "result"
+                    or item == {"kind": "error", "phase": "worker"}
+                ) and terminal_line is None:
+                    terminal_line = line
+                else:
+                    raise TickAttestationError("independent tick probe output is malformed")
+            consumed = complete
+        waiter.join()
+        waiter_drained = True
+        if failure:
+            raise _tick_probe_failure("drain", started, float(timeout), request_id) from failure[0]
+        if timed_out.is_set():
+            raise _tick_probe_failure("timeout", started, float(timeout), request_id)
+        if not getattr(owned, "ownership_verified", False):
+            raise _tick_probe_failure("ownership", started, float(timeout), request_id)
+        code, output, _stderr = result[0]
+        if code != 0:
+            raise _tick_probe_failure("exit", started, float(timeout), request_id)
+        try:
+            evidence = _parse_tick_probe_output(
+                output, request_id=request_id, on_progress=on_progress, emit_progress=False,
+            )
+            final_progress = _tick_probe_progress_values(output)
+            if tuple(live_progress) != final_progress[:len(live_progress)]:
+                raise TickAttestationError("independent tick probe progress is malformed")
+            if on_progress is not None:
+                for checkpoint in final_progress[len(live_progress):]:
+                    on_progress(checkpoint)
+            return evidence
+        except TickAttestationError as exc:
+            raise _tick_probe_failure("output", started, float(timeout), request_id) from exc
+    except BaseException:
+        owned.request_termination()
+        if waiter is not None:
+            if not finished.wait(12.0):
+                error = _tick_probe_failure("drain", started, float(timeout), request_id)
+                raise error from TimeoutError(
+                    "independent tick probe waiter did not finish after termination",
+                )
+            waiter.join()
+            waiter_drained = True
+            if failure:
+                error = _tick_probe_failure("drain", started, float(timeout), request_id)
+                raise error from failure[0]
+        raise
+    finally:
+        timer.cancel()
+        # Never close Job handles while the waiter may hold the operation lock.
+        if waiter is None or waiter_drained:
+            owned.close()
 
 def read_owned_m1_bars(
     terminal_path: str | Path, symbol: str, start_utc: object, end_utc: object,

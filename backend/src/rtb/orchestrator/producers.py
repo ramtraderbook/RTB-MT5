@@ -522,6 +522,7 @@ class OwnedMt5ProfessionalBoundary:
                     start,
                     end,
                     flags,
+                    timeout=self._tester_timeout_seconds,
                     **({"timeframe": timeframe} if timeframe is not None else {}),
                     **({"on_progress": self.progress.advance} if self.progress is not None else {}),
                 )

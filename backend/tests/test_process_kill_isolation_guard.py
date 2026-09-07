@@ -147,6 +147,13 @@ class TestNoImageNameKillExists:
         )
 
 
+def test_independent_tick_probe_has_no_order_mutation_surface() -> None:
+    """The isolated evidence worker must remain a read-only tick observer."""
+    source = (_REPO_SRC_ROOT / "tester" / "independent_tick_probe.py").read_text(encoding="utf-8")
+    assert "_read_owned_tick_stream_in_process" in source
+    assert not re.search(r"\b(?:order_send|order_send_async|OrderSend|CTrade)\b", source)
+
+
 class TestForbiddenImageNameKillPatternDetectsRealBypasses:
     """Direct proof the pattern actually matches forbidden snippets —
     scanning the real (currently-clean) tree alone can only prove

@@ -71,6 +71,7 @@ running on this machine at test time.
 from __future__ import annotations
 
 import ast
+import base64
 import hashlib
 import importlib
 import inspect
@@ -232,6 +233,313 @@ def test_chunked_tick_reader_adds_bounded_sanitized_chunk_context() -> None:
         process.copy_ticks_range_chunked(lambda *_args: rows, "GBPJPY", start, end, -1)
 
 
+def test_independent_tick_probe_output_round_trip_and_rejects_duplicate_result() -> None:
+    request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
+    )
+    del request
+    result = json.dumps({
+        "kind": "result", "request_sha256": request_id, "count": 1, "digest": "a" * 64,
+        "segment_evidence_json": None,
+        "daily_bid_extrema": [{"day": "2025-01-01", "bid_min": "-0x0.0p+0",
+                                "bid_max": "0x0.0p+0", "ask_min": "0x1.0p+0",
+                                "ask_max": "0x1.199999999999ap+0"}],
+    }, sort_keys=True, separators=(",", ":"))
+    checkpoints: list[int] = []
+    evidence = process._parse_tick_probe_output(
+        json.dumps({"kind": "progress", "observed_count": 1}, sort_keys=True, separators=(",", ":"))
+        + "\n" + result, request_id=request_id, on_progress=checkpoints.append,
+    )
+    assert evidence.payload is None and evidence.daily_bid_extrema[0].bid_min.hex() == "-0x0.0p+0"
+    assert checkpoints == [1]
+    with pytest.raises(TickAttestationError):
+        process._parse_tick_probe_output(
+            result + "\n" + result, request_id=request_id, on_progress=None,
+        )
+    with pytest.raises(TickAttestationError, match="identity"):
+        process._parse_tick_probe_output(
+            result, request_id="b" * 64, on_progress=None,
+        )
+
+
+def _tick_probe_result(request_id: str, *, extrema_count: int = 1) -> str:
+    extrema = [
+        {
+            "day": (datetime(2020, 1, 1, tzinfo=UTC) + timedelta(days=index)).date().isoformat(),
+            "bid_min": "0x1.0000000000000p+0",
+            "bid_max": "0x1.199999999999ap+0",
+            "ask_min": "0x1.3333333333333p+0",
+            "ask_max": "0x1.4cccccccccccdp+0",
+        }
+        for index in range(extrema_count)
+    ]
+    return json.dumps(
+        {
+            "kind": "result",
+            "request_sha256": request_id,
+            "count": extrema_count,
+            "digest": "a" * 64,
+            "segment_evidence_json": None,
+            "daily_bid_extrema": extrema,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def test_independent_tick_probe_accepts_1273_extrema_and_711_progress_lines_within_bound() -> None:
+    _request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2020, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC), -1, None, 1.0,
+    )
+    progress = "\n".join(
+        json.dumps(
+            {"kind": "progress", "observed_count": count}, sort_keys=True, separators=(",", ":"),
+        )
+        for count in range(1, 712)
+    )
+    output = progress + "\n" + _tick_probe_result(request_id, extrema_count=1_273)
+    from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES, MAX_RESULT_BYTES
+
+    observed: list[int] = []
+    assert len(output.encode()) <= MAX_OUTPUT_BYTES
+    assert len(_tick_probe_result(request_id, extrema_count=1_273).encode()) <= MAX_RESULT_BYTES
+    assert process._parse_tick_probe_output(
+        output, request_id=request_id, on_progress=observed.append,
+    ).count == 1_273
+    assert observed == list(range(1, 712))
+
+
+@pytest.mark.parametrize("progress", [(1, 1), (2, 1)])
+def test_independent_tick_probe_rejects_non_monotonic_progress(
+    progress: tuple[int, int],
+) -> None:
+    _request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
+    )
+    output = "\n".join(
+        [
+            json.dumps(
+                {"kind": "progress", "observed_count": item},
+                sort_keys=True,
+                separators=(",", ":"),
+            )
+            for item in progress
+        ] + [_tick_probe_result(request_id)]
+    )
+    with pytest.raises(TickAttestationError, match="progress is malformed"):
+        process._parse_tick_probe_output(output, request_id=request_id, on_progress=None)
+
+
+def test_independent_tick_probe_rejects_oversized_output() -> None:
+    _request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
+    )
+    from rtb.tester.independent_tick_probe import MAX_OUTPUT_BYTES
+
+    with pytest.raises(TickAttestationError, match="output is oversized"):
+        process._parse_tick_probe_output(
+            "x" * (MAX_OUTPUT_BYTES + 1), request_id=request_id, on_progress=None,
+        )
+
+
+def test_independent_tick_probe_live_progress_is_monotonic_and_not_duplicated(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
+    )
+    output = "\n".join([
+        json.dumps(
+            {"kind": "progress", "observed_count": 1}, sort_keys=True, separators=(",", ":"),
+        ),
+        json.dumps(
+            {"kind": "progress", "observed_count": 2}, sort_keys=True, separators=(",", ":"),
+        ),
+        _tick_probe_result(request_id),
+    ])
+
+    class Owned:
+        ownership_verified = True
+        def resume(self): pass
+        def request_termination(self): pass
+        def stdout_snapshot(self): return output
+        def communicate_tree(self, **_kwargs):
+            time.sleep(0.15)
+            return 0, output, ""
+        def close(self): pass
+
+    class Launcher:
+        def start(self, *_args, **_kwargs): return Owned()
+
+    observed: list[int] = []
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    assert process.read_owned_tick_stream(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+        on_progress=observed.append,
+        timeout=1.0,
+    ).count == 1
+    assert observed == [1, 2]
+
+
+def test_independent_tick_probe_owner_and_failure_phases_are_exact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    starts: list[str] = []
+
+    class Owned:
+        def __init__(self, *, verified: bool, code: int, output: str) -> None:
+            self.ownership_verified = verified
+            self.code, self.output = code, output
+            self.calls: list[str] = []
+
+        def resume(self): self.calls.append("resume")
+        def request_termination(self): self.calls.append("terminate")
+        def communicate_tree(self, **_kwargs): return self.code, self.output, ""
+        def close(self): self.calls.append("close")
+
+    owned = Owned(verified=True, code=3, output="")
+
+    class Launcher:
+        def start(self, owner, *_args, **_kwargs):
+            starts.append(owner)
+            return owned
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(TickAttestationError, match="phase=exit"):
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+        )
+    assert starts and starts[0].startswith("Global\\rtb-independent-tick-")
+    assert not any(character in starts[0] for character in "\r\n\t")
+    assert owned.calls == ["resume", "terminate", "close"]
+    owned.ownership_verified, owned.code = False, 0
+    with pytest.raises(TickAttestationError, match="phase=ownership"):
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+        )
+
+
+def test_independent_tick_probe_malformed_segment_is_attestation_error_in_parser_and_supervisor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _request, request_id = process._canonical_tick_probe_request(
+        "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+        datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, None, 1.0,
+    )
+    result = json.loads(_tick_probe_result(request_id))
+    result["segment_evidence_json"] = "{}"
+    output = json.dumps(result, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(TickAttestationError, match="segments are malformed"):
+        process._parse_tick_probe_output(output, request_id=request_id, on_progress=None)
+
+    class Owned:
+        ownership_verified = True
+        def resume(self): pass
+        def request_termination(self): pass
+        def communicate_tree(self, **_kwargs): return 0, output, ""
+        def close(self): pass
+
+    class Launcher:
+        def start(self, *_args, **_kwargs): return Owned()
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(TickAttestationError, match="phase=output") as captured:
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+            timeout=1.0,
+        )
+    assert isinstance(captured.value.__cause__, TickAttestationError)
+    assert "segments are malformed" in str(captured.value.__cause__)
+
+
+def test_independent_tick_probe_rejects_bool_flags_in_parent_and_child() -> None:
+    with pytest.raises(TickAttestationError, match="request is malformed"):
+        process._canonical_tick_probe_request(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), True, None, 1.0,
+        )
+    from rtb.tester.independent_tick_probe import parse_request
+
+    payload = base64.urlsafe_b64encode(json.dumps({
+        "schema": "rtb.independent-tick-probe/v1", "terminal_path": "C:/MT5/terminal64.exe",
+        "symbol": "EURUSD", "start_utc": "2025-01-01T00:00:00Z",
+        "end_utc": "2025-01-02T00:00:00Z", "selection_flags": True,
+        "timeframe": None, "timeout_seconds": 1.0,
+    }, sort_keys=True, separators=(",", ":")).encode()).decode()
+    with pytest.raises(ValueError, match="flags are malformed"):
+        parse_request(payload)
+
+
+def test_independent_tick_probe_timeout_terminates_only_its_owned_job(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    class Owned:
+        ownership_verified = True
+        def resume(self): calls.append("resume")
+        def request_termination(self): calls.append("terminate-exact-job")
+        def communicate_tree(self, **_kwargs):
+            calls.append("communicate")
+            raise TimeoutError("hung")
+        def close(self): calls.append("close")
+    class Launcher:
+        def start(self, *_args, **_kwargs): return Owned()
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(TickAttestationError, match="phase=drain"):
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1, timeout=1.0,
+        )
+    assert calls == ["resume", "communicate", "terminate-exact-job", "close"]
+
+
+def test_independent_tick_probe_drains_waiter_before_close_after_supervisor_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls: list[str] = []
+    terminated = threading.Event()
+
+    class Owned:
+        ownership_verified = True
+        def resume(self): calls.append("resume")
+        def request_termination(self):
+            calls.append("terminate-exact-job")
+            terminated.set()
+        def stdout_snapshot(self):
+            return '{"kind":"progress","observed_count":1}\n'
+        def communicate_tree(self, **_kwargs):
+            calls.append("communicate-enter")
+            assert terminated.wait(0.5)
+            calls.append("waiter-exited")
+            raise TimeoutError("bounded drain timed out")
+        def close(self): calls.append("close")
+
+    class Launcher:
+        def start(self, *_args, **_kwargs): return Owned()
+
+    def reject_progress(_count: int) -> None:
+        raise TickAttestationError("reject progress")
+
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher", Launcher)
+    with pytest.raises(TickAttestationError, match="phase=drain"):
+        process.read_owned_tick_stream(
+            "C:/MT5/Research-01/terminal64.exe", "EURUSD",
+            datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
+            timeout=1.0,
+            on_progress=reject_progress,
+        )
+    assert calls.index("terminate-exact-job") < calls.index("waiter-exited") < calls.index("close")
+
+
 @pytest.mark.parametrize("timeout", [0.0, -1.0, float("inf"), float("nan")])
 def test_owned_market_data_refuses_invalid_timeout_before_spawn(
     monkeypatch: pytest.MonkeyPatch, timeout: float,
@@ -269,7 +577,7 @@ def test_owned_market_data_refuses_exact_path_foreign_process_before_spawn(
         lambda: (SimpleNamespace(pid=901, parent_pid=1, executable_path=executable),),
     )
     with pytest.raises(ProcessLaunchError, match="foreign PID 901"):
-        process.read_owned_tick_stream(executable, "EURUSD", object(), object(), -1)
+        process._read_owned_tick_stream_in_process(executable, "EURUSD", object(), object(), -1)
     assert started == []
 
 
@@ -349,7 +657,7 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         importlib, "import_module",
         lambda name: mt5 if name == "MetaTrader5" else real_import(name),
     )
-    evidence = process.read_owned_tick_stream(
+    evidence = process._read_owned_tick_stream_in_process(
         executable, symbol,
         datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
         timeout=1.0,

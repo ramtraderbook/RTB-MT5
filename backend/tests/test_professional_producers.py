@@ -399,15 +399,17 @@ def test_owned_boundary_exposes_streamed_ticks_to_independent_attestor(
     streamed = TickStreamEvidence(None, 1, "a" * 64)
     calls: list[tuple[object, ...]] = []
 
-    def read_stream(*args):
-        calls.append(args)
+    def read_stream(*args, **kwargs):
+        calls.append((*args, kwargs))
         return streamed
 
     monkeypatch.setattr("rtb.tester.read_owned_tick_stream", read_stream)
     boundary = OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)
 
     assert boundary.copy_ticks_range(symbol, "from", "to", -1) is streamed
-    assert calls == [(tmp_path / "terminal64.exe", symbol, "from", "to", -1)]
+    assert calls == [(
+        tmp_path / "terminal64.exe", symbol, "from", "to", -1, {"timeout": 300.0},
+    )]
 
 
 def test_professional_journal_is_the_local_tester_agent_log(tmp_path) -> None:
