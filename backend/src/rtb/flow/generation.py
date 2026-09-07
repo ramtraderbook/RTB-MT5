@@ -1045,7 +1045,14 @@ def _run_generation_loop_owned(
                     attempt_id=authority.attempt_id,
                     source_text=source,
                     plan_json=json.dumps(
-                        {"dependencies": manifest, "generation_input_sha256": generation_input},
+                        {
+                            "authored_source": authored_source,
+                            "authored_source_sha256": hashlib.sha256(
+                                authored_source.encode()
+                            ).hexdigest(),
+                            "dependencies": manifest,
+                            "generation_input_sha256": generation_input,
+                        },
                         sort_keys=True,
                         separators=(",", ":"),
                     ),

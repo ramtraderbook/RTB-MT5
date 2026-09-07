@@ -6,6 +6,7 @@ import hashlib
 import json
 import sqlite3
 from dataclasses import replace
+from pathlib import Path
 
 from rtb.campaign.states import CandidateState
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design
@@ -37,6 +38,7 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
+from rtb.tester.errors import CompileError
 
 __all__ = [
     "bind_generated_authority",
@@ -223,6 +225,26 @@ def run_autonomous_design_pipeline(
                     if profile_bound
                     else deps.generation
                 )
+                verification_workspace = VerificationWorkspace(
+                    conn=conn,
+                    workspace_root=request.workspace_root,
+                    kernel_root=request.kernel_root,
+                )
+                if profile_bound:
+                    compile_deps = replace(deps.verification, compile_fn=generation_deps.compile_fn)
+
+                    def compile_with_receipt(_mq5_path: Path) -> Path:
+                        compiled = verify_compile(
+                            verification_workspace, compile_deps, design_id=request.design_id
+                        )
+                        if compiled.get("ok") is not True:
+                            raise CompileError("; ".join(compiled["diagnostics"]))
+                        return Path(compiled["ex5_path"])
+
+                    # Receipt the actual generation compile, before its executable
+                    # authority is sealed. Recompiling after success can change EX5
+                    # bytes even when MQ5 is identical and must never replace it.
+                    generation_deps = replace(generation_deps, compile_fn=compile_with_receipt)
                 generation = run_generation_loop(
                     design,
                     request.candidate_id,
@@ -253,24 +275,20 @@ def run_autonomous_design_pipeline(
                         final_state=failed.status,
                     )
 
-                verification_workspace = VerificationWorkspace(
-                    conn=conn,
-                    workspace_root=request.workspace_root,
-                    kernel_root=request.kernel_root,
-                )
-                compiled = verify_compile(
-                    verification_workspace,
-                    deps.verification,
-                    design_id=request.design_id,
-                )
-                if compiled.get("status") != "ok" or compiled.get("ok") is not True:
-                    return AutonomousOutcome(
-                        kind=AutonomousOutcomeKind.INCONCLUSIVE,
+                if not profile_bound:
+                    compiled = verify_compile(
+                        verification_workspace,
+                        deps.verification,
                         design_id=request.design_id,
-                        candidate_id=None,
-                        generation_attempts=attempts,
-                        final_state="DRAFTED",
                     )
+                    if compiled.get("status") != "ok" or compiled.get("ok") is not True:
+                        return AutonomousOutcome(
+                            kind=AutonomousOutcomeKind.INCONCLUSIVE,
+                            design_id=request.design_id,
+                            candidate_id=None,
+                            generation_attempts=attempts,
+                            final_state="DRAFTED",
+                        )
                 minted = freeze_and_mint(
                     verification_workspace,
                     deps.verification,
