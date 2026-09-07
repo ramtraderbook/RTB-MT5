@@ -1274,6 +1274,8 @@ def _execute_attempt(
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,
     )
+    if execution.receipt is None:
+        raise ValueError("professional boundary receipt is absent")
     execution.receipt.require_decisive()
     if execution.receipt.reservation_identity != reservation:
         raise ValueError("professional boundary receipt differs from reservation")
