@@ -13,7 +13,6 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from rtb.campaign_scope import required_evaluation_windows_for_configs
-from rtb.candidate_states import CandidateState, candidate_states_requiring_oos_confirmation
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.operator_jobs.supervisor import _validate
 from rtb.pipeline_config import load_profile, profile_matches
@@ -119,10 +118,6 @@ def admit_candidate_drive(
         candidate = CandidateRepository(conn).get(candidate_id)
     except KeyError as error:
         raise AdmissionNotFoundError("candidate not found") from error
-    if CandidateState(candidate.state) in candidate_states_requiring_oos_confirmation() and not request.oos_spend_confirmed:  # noqa: E501
-        raise AdmissionInvalidRequestError(
-            "oos_spend_confirmed=true is required before this drive can spend OOS"
-        )
     try:
         terminal = registry.get(request.terminal_id)
     except KeyError as error:

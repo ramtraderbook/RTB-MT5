@@ -404,7 +404,7 @@ def build_research_workflow_tool_definitions(
         ResearchWorkflowToolDefinition(
             types.Tool(
                 name="drive_candidate",
-                description="Submit one durable candidate drive. oos_spend_confirmed is the HUMAN operator's explicit authorization for the single OOS look and must never be inferred." + OK_CONTRACT_NOTE,  # noqa: E501
+                description="Submit one durable candidate drive. oos_spend_confirmed=false runs eligible pre-OOS work and pauses before the holdout. Resume with true only after the HUMAN operator explicitly authorizes the single OOS look. Consent must never be inferred, including from screening continuation." + OK_CONTRACT_NOTE,  # noqa: E501
                 inputSchema={"type": "object", "properties": {"candidate_id": {"type": "string"}, "terminal_id": {"type": "string"}, "profile": {"type": "string"}, "oos_spend_confirmed": {"type": "boolean"}, "workspace_root": {"type": "string"}, "idempotency_key": {"type": "string"}}, "required": ["candidate_id", "terminal_id", "profile", "oos_spend_confirmed"]},  # noqa: E501
             ),
             _drive_handler(context),

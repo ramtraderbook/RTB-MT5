@@ -795,6 +795,7 @@ def _run(
     retry_policy: RetryPolicy | None = None,
     artifacts: CandidateArtifacts | None = None,
     now_fn=None,
+    oos_spend_confirmed: bool = True,
 ):
     return run_candidate_pipeline(
         conn,
@@ -807,7 +808,7 @@ def _run(
         usage=_SAFE_USAGE,
         now_fn=now_fn or _now_fn_factory(),
         tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
-        oos_spend_confirmed=True,
+        oos_spend_confirmed=oos_spend_confirmed,
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
     )
@@ -2978,6 +2979,91 @@ def test_screening_opt_in_stops_before_any_model4_producer(
     )
 
     assert (outcome.kind, model4_calls) == (OutcomeKind.OPERATOR_DECISION_REQUIRED, [])
+
+
+def test_screening_checkpoint_is_reachable_without_oos_consent(conn, monkeypatch):
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="screening_no_oos_consent", screening_opt_in=True
+    )
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs,
+        deps=dataclasses.replace(
+            FakeTester([]).deps(),
+            revalidation_producer_fn=lambda **_: pytest.fail("Model4 before screening consent"),
+            final_oos_fn=lambda **_: pytest.fail("OOS without consent"),
+        ),
+        oos_spend_confirmed=False,
+    )
+    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert ScreeningRepository(conn).get(candidate.id) is None
+
+
+def test_model4_finishes_then_pauses_before_oos_without_consent(conn, monkeypatch):
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="model4_no_oos_consent", screening_opt_in=True
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id, campaign_id=campaign.id, decision="continue",
+        actor="test-operator", recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+    calls = []
+
+    def revalidate(**_):
+        calls.append("model4")
+        return RevalidationOutcome("PASS", candidate.params_json, 1)
+
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.require_oos_causality_precondition",
+        lambda *_, **__: calls.append("causality"),
+    )
+    deps = dataclasses.replace(
+        FakeTester([]).deps(), revalidation_producer_fn=revalidate,
+        final_oos_fn=lambda **_: pytest.fail("OOS without consent"),
+    )
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs,
+        deps=deps, oos_spend_confirmed=False,
+    )
+    assert calls == ["model4", "causality"]
+    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert outcome.retry_hint == "confirm-oos-spend"
+    assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert conn.execute("SELECT COUNT(*) FROM final_oos_owners").fetchone()[0] == 0
+
+
+def test_legacy_pre_oos_pause_preserves_robustness_for_authorized_resume(conn):
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="legacy_oos_consent", entry_state=CandidateState.OPTIMIZED,
+    )
+    tester = FakeTester([_make_profitable_report()])
+    outcome = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        deps=tester.deps(), oos_spend_confirmed=False,
+    )
+    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert outcome.retry_hint == "confirm-oos-spend"
+    assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+    measured_calls = len(tester.calls)
+    assert measured_calls > 0
+    candidate = CandidateRepository(conn).get(candidate.candidate_id)
+    repeated = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        deps=tester.deps(), oos_spend_confirmed=False,
+    )
+    assert repeated.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert len(tester.calls) == measured_calls
+    resumed = _run(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        deps=tester.deps(), oos_spend_confirmed=True,
+    )
+    assert resumed.kind is OutcomeKind.APPROVED
+    assert len(tester.calls) == measured_calls + 1
+    assert OOSResultRepository(conn).get(campaign.id) is not None
 
 
 def test_historical_legacy_opted_in_bypass_is_refused_before_continuation_or_model4(

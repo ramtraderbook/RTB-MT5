@@ -1037,7 +1037,8 @@ def outcome_to_document(
     """Map a real `PipelineOutcome` (`run_candidate_pipeline()`'s own
     return value -- `kind` is one of `APPROVED`/`REJECTED_BY_GATE`/
     `INCONCLUSIVE`) into the launcher's stdout JSON document plus exit
-    code. `retry_hint` is added ONLY for `INCONCLUSIVE` (D9):
+    code. An operator pause preserves its explicit consent continuation hint.
+    For `INCONCLUSIVE` (D9), `retry_hint` defaults to:
     `"retry-may-help"` iff `outcome.attempts >= max_attempts` (the
     step's own retry budget was exhausted), else `"retry-will-not-
     help"`. BEST-EFFORT, not authoritative (D9, and this module's own
@@ -1046,7 +1047,9 @@ def outcome_to_document(
     max_attempts` -- `outcome.failure`'s verbatim text is always present
     in the document and stays the authoritative signal regardless."""
     retry_hint = None
-    if outcome.kind is OutcomeKind.INCONCLUSIVE:
+    if outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED:
+        retry_hint = outcome.retry_hint
+    elif outcome.kind is OutcomeKind.INCONCLUSIVE:
         retry_hint = outcome.retry_hint or (
             "retry-may-help" if outcome.attempts >= max_attempts else "retry-will-not-help"
         )

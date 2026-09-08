@@ -18,6 +18,7 @@ from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
 from rtb.orchestrator.__main__ import _build_tester_deps, _now_utc_iso
 from rtb.orchestrator.models import (
     CandidateArtifacts,
+    OperatorDecisionRequiredError,
     OutcomeKind,
     TrueWalkForwardInconclusiveError,
 )
@@ -28,6 +29,8 @@ from rtb.orchestrator.producers import (
     _causal_diagnostic_bundle,
     _professional_journal_date_stamp,
     _professional_journal_path,
+    _reservation,
+    build_final_oos_producer,
     build_revalidation_producer,
 )
 from rtb.owned_process import (
@@ -64,6 +67,32 @@ from rtb.tester.tickdata import (
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 from tests import test_orchestrator_driver as driver
 from tests.test_professional_evidence import _profile
+
+
+@pytest.mark.parametrize("confirmation", [{}, {"oos_spend_confirmed": False}, {"oos_spend_confirmed": None}, {"oos_spend_confirmed": 1}])
+@pytest.mark.parametrize("stage_name", ["final-oos", "renamed-holdout-stage"])
+def test_final_oos_reservation_requires_confirmation_before_authority_access(confirmation, stage_name, monkeypatch):
+    monkeypatch.setattr(FinalOosRepository, "STAGE", stage_name, raising=False)
+    # None dependencies make any access before the consent guard fail the test.
+    with pytest.raises(OperatorDecisionRequiredError) as stopped:
+        _reservation(
+            None, None, None, None, None,
+            stage=FinalOosRepository.STAGE, ordinal=1, from_date=None, to_date=None,
+            **confirmation,
+        )
+    assert stopped.value.retry_hint == "confirm-oos-spend"
+
+
+def test_final_oos_producer_requires_explicit_operator_answer():
+    def boundary(**_kwargs):
+        pytest.fail("construction must not execute OOS")
+    with pytest.raises(TypeError, match="oos_spend_confirmed"):
+        build_final_oos_producer(boundary)
+    for answer in (None, 1, "true"):
+        with pytest.raises(TypeError, match="oos_spend_confirmed"):
+            build_final_oos_producer(boundary, oos_spend_confirmed=answer)
+    for answer in (False, True):
+        assert callable(build_final_oos_producer(boundary, oos_spend_confirmed=answer))
 
 
 @pytest.fixture(autouse=True)
@@ -369,7 +398,7 @@ def test_empty_manifest_diagnostic_bundle_is_canonical() -> None:
 
 
 def test_production_root_constructs_owned_mt5_boundary(tmp_path) -> None:
-    deps = _build_tester_deps(Namespace(no_report=True, tick_pin_terminal_dir=str(tmp_path)))
+    deps = _build_tester_deps(Namespace(no_report=True, tick_pin_terminal_dir=str(tmp_path), oos_spend_confirmed=False))
 
     assert deps.causal_producer_fn is not None
     assert deps.true_walk_forward_fn is not None
@@ -848,7 +877,7 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
 
     boundary.execute_exploratory = exploratory  # type: ignore[attr-defined]
 
-    deps = _build_tester_deps(Namespace(no_report=True), conn, professional_boundary=boundary)
+    deps = _build_tester_deps(Namespace(no_report=True, oos_spend_confirmed=False), conn, professional_boundary=boundary)
     fake = driver.FakeTester(
         [driver._make_profitable_report(), driver._make_profitable_report()]
             + [driver._make_profitable_report()] * driver._OPTIMIZATION_GRID_SIZE
@@ -900,6 +929,20 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     ).fetchone() == (1,)
     first_wfo_stage = next(call for call in calls if call.startswith("wfo-train-"))
     monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", real_append_sealed)
+    paused = driver._run(conn, **run_args, oos_spend_confirmed=False)
+    assert paused.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert paused.retry_hint == "confirm-oos-spend"
+    assert "final-oos" not in calls
+    assert conn.execute("SELECT COUNT(*) FROM final_oos_owners").fetchone()[0] == 0
+    pre_oos_calls = list(calls)
+    repeated_pause = driver._run(conn, **run_args, oos_spend_confirmed=False)
+    assert repeated_pause.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert calls == pre_oos_calls
+    authorized_deps = _build_tester_deps(
+        Namespace(no_report=True, oos_spend_confirmed=True), conn,
+        professional_boundary=boundary,
+    )
+    run_args["deps"] = dataclasses.replace(deps, final_oos_fn=authorized_deps.final_oos_fn)
     with pytest.raises(SystemExit, match="crash after sealed final OOS response"):
         first_outcome = driver._run(conn, **run_args)
         pytest.fail(f"pipeline stopped before final OOS: {first_outcome}")

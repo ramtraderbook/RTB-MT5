@@ -212,7 +212,8 @@ describe("CandidateDetailPage", () => {
       });
     }));
     render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes><Route path="/candidates/:candidateId" element={<CandidateDetailPage />} /></Routes></MemoryRouter>);
-    expect(await screen.findByText(/this drive may run Model4 and spend the campaign's single OOS look/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Model4 can run without a screening checkpoint/i)).toBeInTheDocument();
+    expect(screen.getByText(/OOS still requires separate explicit authorization/i)).toBeInTheDocument();
     expect(screen.getByText(/screening_opt_in is write-once/i)).toBeInTheDocument();
     expect(screen.getByText(/recovery requires a new campaign/i)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /enable screening/i })).not.toBeInTheDocument();
@@ -222,6 +223,44 @@ describe("CandidateDetailPage", () => {
     renderPage();
     expect(await screen.findByRole("link", { name: "design/one" })).toHaveAttribute("href", "/designs/design%2Fone");
     expect(screen.getByRole("link", { name: "camp-1" })).toHaveAttribute("href", "/campaigns/camp-1");
+  });
+
+  it.each([false, true])("runs prework without consent and requires an explicit OOS decision (%s)", async (accepted) => {
+    const confirm = vi.fn(() => accepted);
+    vi.stubGlobal("confirm", confirm);
+    const requests: Record<string, unknown>[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      let body: unknown = dossier;
+      if (url.endsWith("/reports")) body = [];
+      else if (url.endsWith("/monte-carlo-visualization")) body = { status: "legacy_absent", artifact: null };
+      else if (url.startsWith("/api/operator-jobs?")) body = { items: [], next_cursor: null };
+      else if (url.includes("/readiness?")) body = { candidate_state: "OPTIMIZED", next_stage: "OUT_OF_SAMPLE_PASSED", powershell_command: null, ready: true, blockers: [], processes: [] };
+      else if (init?.method === "POST") {
+        requests.push(JSON.parse(String(init.body)));
+        body = { job_id: `job-${requests.length}`, kind: "drive", state: "succeeded", candidate_id: "cand-5",
+          stdout: JSON.stringify({ kind: "OPERATOR_DECISION_REQUIRED", candidate_id: "cand-5", final_state: "OPTIMIZED", exit_code: 0, retry_hint: "confirm-oos-spend" }),
+          stderr: "", error: null, result_path: null, exit_code: 0 };
+      }
+      return new Response(JSON.stringify(body), { status: init?.method === "POST" ? 202 : 200, headers: { "Content-Type": "application/json" } });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+    await user.click(await screen.findByRole("button", { name: "Drive pipeline" }));
+    expect(requests).toHaveLength(1);
+    expect(requests[0].oos_spend_confirmed).toBe(false);
+    expect(confirm).not.toHaveBeenCalled();
+    await user.click(await screen.findByRole("button", { name: "Authorize OOS and resume" }));
+    expect(confirm).toHaveBeenCalledOnce();
+    expect(requests).toHaveLength(accepted ? 2 : 1);
+    if (accepted) {
+      expect(requests[1].oos_spend_confirmed).toBe(true);
+      expect(requests[1].idempotency_key).not.toBe(requests[0].idempotency_key);
+    }
   });
 
   it("shows the server command and renders a refused drive truthfully", async () => {

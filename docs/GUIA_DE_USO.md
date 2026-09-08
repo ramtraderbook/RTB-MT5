@@ -646,14 +646,17 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 - El drive exige candidato, base, registro, terminal, símbolo, período, pipeline
   y origen del pin de ticks; campañas con perfil exigen `true_walk_forward`.
 - `oos_spend_confirmed` es obligatorio antes de tocar OOS.
-- No hay una pausa opcional para intercalar cambios de parámetros, ventanas, gates
-  o perfil dentro de `OPTIMIZED`: la robustez Model1, la revalidación Model4 y el
-  posible despacho OOS pertenecen a una misma invocación. La excepción operativa
-  es una divergencia válida de mercado con operaciones potencialmente expuestas:
-  se pausa para la decisión auditada descrita arriba, sin repetir el intento
-  confirmado. Toda invocación sobre un candidato que aún no superó
-  `OUT_OF_SAMPLE_PASSED` **puede** consumir el examen; hay que preguntar antes,
-  no durante.
+- Con `--oos-spend-confirmed false`, el drive ejecuta el trabajo pre-OOS permitido
+  y se detiene antes de reservar o ejecutar el examen. La pausa devuelve
+  `OPERATOR_DECISION_REQUIRED` y `retry_hint: confirm-oos-spend`, sin rechazar al
+  candidato. Después de revisar la evidencia, el operador puede autorizar una
+  nueva invocación con `--oos-spend-confirmed true`; se reutiliza la evidencia
+  persistida, sin cambiar parámetros, ventanas, umbrales ni perfil.
+- El checkpoint de screening y las decisiones de divergencia siguen siendo
+  independientes. Continuar screening autoriza Model4, **no** el gasto de OOS.
+  La GUI inicia sin autorización OOS y ofrece **Authorize OOS and resume** al
+  observar la pausa correspondiente. Si se recarga la página, un drive con
+  `false` vuelve a exponer la pausa mediante la evidencia persistida.
 - La evidencia decisiva y el OOS exigen `model: 4` (ticks reales). Exploración
   y robustez corren en M1 OHLC y son **no decisivas**: no pueden aprobar nada por
   sí solas. La lista corta tiene dos posiciones ordenadas y predeclaradas; si

@@ -116,6 +116,32 @@ def test_environment_binding_rejects_a_foreign_owner(monkeypatch: pytest.MonkeyP
         OperatorJobProgressRecorder.from_environment(conn)
 
 
+def test_launcher_records_oos_pause_without_mislabeling_screening(monkeypatch):
+    from rtb.orchestrator.__main__ import _record_operator_decision_pause
+    from rtb.orchestrator.bootstrap import outcome_to_document
+    from rtb.orchestrator.models import OutcomeKind, PipelineOutcome
+
+    conn = sqlite3.connect(":memory:")
+    apply_migrations(conn)
+    job = _running_job(conn)
+    monkeypatch.setenv(JOB_ID_ENV, job.id)
+    monkeypatch.setenv(JOB_OWNER_ENV, str(job.owner_name))
+    outcome = PipelineOutcome(
+        kind=OutcomeKind.OPERATOR_DECISION_REQUIRED, final_state="OPTIMIZED",
+        stopped_at="OPTIMIZED", retry_hint="confirm-oos-spend",
+    )
+    _record_operator_decision_pause(conn, outcome)
+    record = OperatorJobProgressRepository(conn).history(job.id)[-1]
+    assert record.activity_id == "oos-spend-confirmation"
+    assert record.unit == "Explicit authorization required before OOS expenditure"
+    document, exit_code = outcome_to_document(
+        outcome, candidate_id="candidate", campaign_id="campaign", strategy=None, max_attempts=2,
+    )
+    assert exit_code == 0
+    assert document["kind"] == "OPERATOR_DECISION_REQUIRED"
+    assert document["retry_hint"] == "confirm-oos-spend"
+
+
 def test_remaining_deadline_seconds_returns_live_canonical_z_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

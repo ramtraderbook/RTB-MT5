@@ -442,27 +442,30 @@ def test_rebind_is_truthful_and_changes_only_the_next_start_file(tmp_path: Path)
     )
 
 
-def test_drive_requires_oos_confirmation_and_deduplicates_active_terminal(
-    tmp_path: Path, monkeypatch
+@pytest.mark.parametrize("confirmation", [None, False, True])
+def test_drive_preserves_oos_confirmation_and_deduplicates_active_terminal(
+    tmp_path: Path, monkeypatch, confirmation
 ) -> None:
     client, database, _settings = _setup(tmp_path)
     launch = Mock()
     monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
     request = {"terminal_id": "research_01", "profile": "config/pipeline.json"}
 
-    refused = client.post("/candidates/cand-one/drive", json=request)
-    first = client.post("/candidates/cand-one/drive", json={**request, "oos_spend_confirmed": True})
-    duplicate = client.post(
-        "/candidates/cand-one/drive", json={**request, "oos_spend_confirmed": True}
-    )
+    if confirmation is not None:
+        request["oos_spend_confirmed"] = confirmation
+    first = client.post("/candidates/cand-one/drive", json=request)
+    duplicate = client.post("/candidates/cand-one/drive", json=request)
 
-    assert refused.status_code == 422
     assert first.status_code == 202
     assert duplicate.status_code == 202
     assert duplicate.json()["job_id"] == first.json()["job_id"]
     assert first.json()["deadline_at_utc"] is not None
     assert duplicate.json()["deadline_at_utc"] == first.json()["deadline_at_utc"]
     assert launch.call_count == 1
+    arguments = launch.call_args.args[2]
+    assert arguments[arguments.index("--oos-spend-confirmed") + 1] == (
+        "true" if confirmation else "false"
+    )
     conn = db.connect(database)
     try:
         campaign = CampaignRepository(conn).get("20260813-flow-one")

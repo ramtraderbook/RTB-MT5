@@ -149,7 +149,6 @@ from rtb.campaign.staged_optimization_gate import (
 from rtb.campaign.states import (
     CampaignState,
     CandidateState,
-    candidate_states_requiring_oos_confirmation,
 )
 from rtb.campaign.walk_forward_gate import (
     _validate_fold_confinement,
@@ -2389,7 +2388,7 @@ def _persist_profiled_final_oos_projection(
         authenticated = ProfessionalAttemptRepository(conn).require_passing_attempt(
             attempt_id=attempt.attempt_id,
             candidate_id=candidate.id,
-            stage="final-oos",
+            stage=FinalOosRepository.STAGE,
         )
         receipt = TesterExecutionReceipt.from_json(authenticated.receipt_json or "")
         stored = BacktestRepository(conn).get(ingest.backtest_id)
@@ -2782,10 +2781,6 @@ def _step_optimized(
     the locked OOS run again. A different backtest can never replace the
     association, so an in-sample run cannot be mistaken for OOS evidence.
     """
-    if not oos_spend_confirmed:
-        raise InputBindingError(
-            "oos_spend_confirmed=True is required before Model4 revalidation or OOS"
-        )
     _refuse_if_campaign_closed(
         conn, campaign=campaign, dispatch="the campaign's locked out-of-sample backtest"
     )
@@ -3088,6 +3083,15 @@ def _step_optimized(
         # the outer retry classifier decides retryable and inconclusive errors.
         raise
 
+    # Consent belongs to the holdout effect, not to the drive's entry state.
+    # All pre-OOS evidence is durable and replayable when the operator resumes.
+    # Pause before even reserving a legacy look or calling an owned OOS producer.
+    if not oos_spend_confirmed:
+        raise OperatorDecisionRequiredError(
+            reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
+            retry_hint="confirm-oos-spend",
+        )
+
     if not profile_bound:
         _reserve_legacy_oos_dispatch(
             conn,
@@ -3120,7 +3124,7 @@ def _step_optimized(
             ProfessionalAttemptRepository(conn).require_passing_attempt(
                 attempt_id=active_final_oos.attempt_id,
                 candidate_id=oos_candidate.id,
-                stage="final-oos",
+                stage=FinalOosRepository.STAGE,
             )
         else:
             cwd = artifacts.jobs_cwd / "oos" if artifacts.jobs_cwd is not None else None
@@ -3889,14 +3893,6 @@ def run_candidate_pipeline(
             "out of scope for rtb.orchestrator"
         )
 
-    if (
-        entry_state in candidate_states_requiring_oos_confirmation()
-        and not oos_spend_confirmed
-    ):
-        raise InputBindingError(
-            "oos_spend_confirmed=True is required before this drive can spend OOS"
-        )
-
     if campaign.screening_opt_in:
         if configs.execution_fidelity is None:
             raise InputBindingError(
@@ -4307,6 +4303,7 @@ def run_candidate_pipeline(
             oos_backtest_id=oos_backtest_id,
             stopped_at=last_step,
             divergence_incident_id=stop.incident_id,
+            retry_hint=stop.retry_hint,
         )
     except _InconclusiveStop as stop:
         final_state = candidate_repo.get(candidate.candidate_id).state

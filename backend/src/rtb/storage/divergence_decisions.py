@@ -8,6 +8,7 @@ import sqlite3
 from dataclasses import dataclass
 
 from rtb.storage.db import transaction
+from rtb.storage.evidence import FinalOosRepository
 
 __all__ = ["DivergenceDecision", "DivergenceIncident", "DivergenceDecisionRepository"]
 
@@ -239,7 +240,7 @@ class DivergenceDecisionRepository:
                     receipt_sha256,
                     divergence_json,
                     exposure_json,
-                    int(stage == "final-oos"),
+                    int(stage == FinalOosRepository.STAGE),
                     status,
                     payload_sha256,
                     recorded_at_utc,
@@ -247,8 +248,8 @@ class DivergenceDecisionRepository:
             )
             incident = DivergenceIncident(
                 int(cursor.lastrowid), candidate_id, attempt_id, stage, ordinal, source_json,
-                receipt_sha256, divergence_json, exposure_json, stage == "final-oos", status,
-                payload_sha256, recorded_at_utc,
+                receipt_sha256, divergence_json, exposure_json,
+                stage == FinalOosRepository.STAGE, status, payload_sha256, recorded_at_utc,
             )
             if no_exposure:
                 self._append_decision(

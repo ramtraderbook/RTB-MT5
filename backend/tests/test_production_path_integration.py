@@ -2340,7 +2340,10 @@ def _patch_orchestrator_boundaries(
             monkeypatch, professional_tmp_path
         )
         deps = orchestrator_main._build_tester_deps(
-            SimpleNamespace(no_report=True, tick_pin_terminal_dir=str(professional_tmp_path)),
+            SimpleNamespace(
+                no_report=True, tick_pin_terminal_dir=str(professional_tmp_path),
+                oos_spend_confirmed=True,
+            ),
             professional_boundary=_professional_process_boundary(
                 professional_tmp_path, professional_calls, owned_boundary, monkeypatch,
                 owned_state,

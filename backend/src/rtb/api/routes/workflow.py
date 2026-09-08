@@ -285,6 +285,8 @@ def candidate_readiness(
                     period,
                     "--tick-pin-terminal-dir",
                     str(Path(selected.path).resolve().parent),
+                    "--oos-spend-confirmed",
+                    "false",
                 ]
     return {
         "candidate_state": candidate.state,

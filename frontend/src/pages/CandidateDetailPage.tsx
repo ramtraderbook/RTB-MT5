@@ -9,9 +9,17 @@ import { EvaluationDossier, MetricTable } from "../components/EvaluationDossier"
 import { Loading } from "../components/Loading";
 import { decideScreening, decideTickDivergence, driveCandidate, getOperatorJob, getReadiness, listOperatorJobs, type OperatorJobResponse, type ReadinessResponse } from "../api/workflow";
 
-const PRE_OOS_STATES = new Set([
-  "IDEA", "GENERATED", "COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED", "OPTIMIZED",
-]);
+function isOosConsentPause(job: OperatorJobResponse | null, candidateId: string): boolean {
+  if (job?.kind !== "drive" || job.state !== "succeeded" || job.exit_code !== 0 || !job.stdout) return false;
+  try {
+    const outcome: unknown = JSON.parse(job.stdout);
+    if (typeof outcome !== "object" || outcome === null) return false;
+    const value = outcome as Record<string, unknown>;
+    return value.candidate_id === candidateId && value.exit_code === 0 &&
+      value.kind === "OPERATOR_DECISION_REQUIRED" && value.final_state === "OPTIMIZED" &&
+      value.retry_hint === "confirm-oos-spend";
+  } catch { return false; }
+}
 
 interface RouteValue<T> {
   candidateId: string;
@@ -73,6 +81,8 @@ export function CandidateDetailPage() {
   const readiness = readinessState?.candidateId === routeCandidateId
     ? readinessState.value : null;
   const job = jobState?.candidateId === routeCandidateId ? jobState.value : null;
+  const awaitingOosConsent = readiness?.candidate_state === "OPTIMIZED" &&
+    isOosConsentPause(job, routeCandidateId);
   const refreshedDossier = refreshedDossierState?.candidateId === routeCandidateId &&
     refreshedDossierState.value.candidate.candidate_id === routeCandidateId
     ? refreshedDossierState.value : null;
@@ -273,7 +283,7 @@ export function CandidateDetailPage() {
       </section>}
       <section>
         <h3>Can I run?</h3>
-        {dossier.screening?.state === "not_enabled" && <p role="alert"><strong>Warning:</strong> This drive may run Model4 and spend the campaign's single OOS look without an operator checkpoint. screening_opt_in is write-once; recovery requires a NEW campaign.</p>}
+        {dossier.screening?.state === "not_enabled" && <p role="alert"><strong>Warning:</strong> Model4 can run without a screening checkpoint. OOS still requires separate explicit authorization. screening_opt_in is write-once; recovery requires a NEW campaign.</p>}
         <label>Research terminal<input value={terminal} onChange={(event) => setTerminal(event.target.value)} /></label>
         <label>Pipeline profile<input value={profile} onChange={(event) => setProfile(event.target.value)} /></label>
         <button disabled={readinessBusy || driveBusy} aria-busy={readinessBusy} onClick={async () => {
@@ -297,7 +307,8 @@ export function CandidateDetailPage() {
             <td>{process.command_line || "Unavailable"}</td><td>{process.guard_classification}</td>
           </tr>)}</tbody></table>}
           {readiness.powershell_command && <pre>{readiness.powershell_command}</pre>}
-          <button disabled={!readiness.ready || driveBusy || readinessBusy} aria-busy={driveBusy} onClick={async () => {
+          {awaitingOosConsent && <p>Pre-OOS work completed. Review the evidence before authorizing the campaign's single OOS look.</p>}
+          <button disabled={!readiness.ready || driveBusy || readinessBusy || (!!job && ["queued", "running"].includes(job.state))} aria-busy={driveBusy} onClick={async () => {
             if (actionLock.current) return; actionLock.current = "drive"; setDriveBusy(true);
             if (dossier.candidate.candidate_id !== routeCandidateId) {
               setActionErrorState({ candidateId: routeCandidateId, value: {
@@ -308,10 +319,10 @@ export function CandidateDetailPage() {
               actionLock.current = null; setDriveBusy(false);
               return;
             }
-            const requiresOosConfirmation = PRE_OOS_STATES.has(readiness.candidate_state);
+            const requiresOosConfirmation = awaitingOosConsent;
             if (requiresOosConfirmation &&
                 !window.confirm("This can spend the campaign's one OOS look. Continue?")) { actionLock.current = null; setDriveBusy(false); return; }
-            const intent = `${routeCandidateId}:${terminal}:${profile}:${requiresOosConfirmation}`;
+            const intent = `${routeCandidateId}:${terminal}:${profile}:${requiresOosConfirmation}:${job?.job_id ?? "initial"}`;
             let idempotencyKey = driveKeys.current.get(intent);
             if (!idempotencyKey) { idempotencyKey = `ui:drive:${crypto.randomUUID()}`; driveKeys.current.set(intent, idempotencyKey); }
             const result = await driveCandidate(
@@ -326,7 +337,7 @@ export function CandidateDetailPage() {
               setActionErrorState({ candidateId: routeCandidateId, value: result });
             }
             actionLock.current = null; setDriveBusy(false);
-          }}>{driveBusy ? "Starting pipeline…" : "Drive pipeline"}</button>
+          }}>{driveBusy ? "Starting pipeline…" : awaitingOosConsent ? "Authorize OOS and resume" : "Drive pipeline"}</button>
         </div>}
         {job && <div role="status">
           <p>Job {job.job_id}: {job.state}</p>

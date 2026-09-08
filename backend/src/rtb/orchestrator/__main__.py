@@ -524,7 +524,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--oos-spend-confirmed",
         required=True,
         type=_parse_oos_spend_confirmed,
-        help="Explicit HUMAN authorization for the one OOS look; never inferred.",
+        help=(
+            "Explicit HUMAN authorization for the one OOS look; never inferred. "
+            "false runs eligible pre-OOS work and pauses before the holdout; "
+            "resume with true only after the operator authorizes OOS."
+        ),
     )
     parser.add_argument(
         "--dry-compose", action="store_true",
@@ -1014,7 +1018,7 @@ def _stage_artifacts(
 
 
 def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -> None:
-    """Record supervised divergence and screening pauses without conflating them."""
+    """Record the actual consent boundary without conflating operator decisions."""
     if getattr(getattr(outcome, "kind", None), "value", None) != "OPERATOR_DECISION_REQUIRED":
         return
     from rtb.operator_jobs.progress import OperatorJobProgressRecorder
@@ -1025,6 +1029,11 @@ def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -
     incident_id = getattr(outcome, "divergence_incident_id", None)
     if incident_id is not None:
         recorder.record_operator_decision_required(incident_id)
+    elif getattr(outcome, "retry_hint", None) == "confirm-oos-spend":
+        recorder.begin(
+            activity_id="oos-spend-confirmation", phase="COMPLETE",
+            unit="Explicit authorization required before OOS expenditure", total_units=1,
+        )
     else:
         recorder.record_screening_decision_required()
 
@@ -1545,7 +1554,9 @@ def _build_tester_deps(
         "causal_producer_fn": build_causal_producer(boundary),
         "revalidation_producer_fn": build_revalidation_producer(boundary),
         "true_walk_forward_fn": build_true_walk_forward_producer(boundary),
-        "final_oos_fn": build_final_oos_producer(boundary),
+        "final_oos_fn": build_final_oos_producer(
+            boundary, oos_spend_confirmed=args.oos_spend_confirmed,
+        ),
         "optimization_fn": build_optimization_producer(boundary),
     }
     if args.no_report:

@@ -96,7 +96,7 @@ def require_funnel_approval_authority(
         campaign_id=campaign.id, candidate_id=candidate.id
     )
     final = attempts.require_passing_attempt(
-        attempt_id=final.attempt_id, candidate_id=candidate.id, stage="final-oos"
+        attempt_id=final.attempt_id, candidate_id=candidate.id, stage=FinalOosRepository.STAGE
     )
     final_identity = TesterExecutionReceipt.from_json(final.receipt_json or "").reservation_identity
     if (
@@ -123,15 +123,15 @@ def require_profiled_final_oos_binding(
     active = final_oos.active_attempt(campaign_id=campaign.id, candidate_id=candidate.id)
     passes = conn.execute(
         "SELECT attempt_id FROM professional_stage_attempts WHERE candidate_id=? "
-        "AND stage='final-oos' AND state='COMMITTED' AND verdict='PASS'",
-        (candidate.id,),
+        "AND stage=? AND state='COMMITTED' AND verdict='PASS'",
+        (candidate.id, FinalOosRepository.STAGE),
     ).fetchall()
     if len(passes) != 1 or passes[0][0] != active.attempt_id:
         raise ValueError("profile-bound OOS requires exactly one active passing attempt")
     attempt = ProfessionalAttemptRepository(conn).require_passing_attempt(
         attempt_id=active.attempt_id,
         candidate_id=candidate.id,
-        stage="final-oos",
+        stage=FinalOosRepository.STAGE,
     )
     receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
     outcome = json.loads(attempt.outcome_json or "{}")

@@ -198,10 +198,14 @@ class OutcomeKind(StrEnum):
 
 
 class OperatorDecisionRequiredError(Exception):
-    """A committed professional attempt requires an operator decision before progression."""
+    """An evidence or consent checkpoint requires an operator decision."""
 
-    def __init__(self, incident_id: int | None = None, *, reason: str | None = None) -> None:
+    def __init__(
+        self, incident_id: int | None = None, *, reason: str | None = None,
+        retry_hint: str | None = None,
+    ) -> None:
         self.incident_id = incident_id
+        self.retry_hint = retry_hint
         super().__init__(
             reason or f"operator decision required for market-divergence incident {incident_id}"
         )

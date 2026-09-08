@@ -38,7 +38,6 @@ from rtb.operator_jobs.projections import operator_job_progress_projection
 from rtb.operator_jobs.supervisor import _validate
 from rtb.orchestrator import __main__ as orchestrator_main
 from rtb.orchestrator.driver import run_candidate_pipeline
-from rtb.orchestrator.errors import InputBindingError
 from rtb.orchestrator.models import CandidateDriveInput, OutcomeKind, PipelineOutcome, RetryPolicy
 from rtb.orchestrator.service import drive_candidate as service_drive_candidate
 from rtb.registry.models import Mode, TerminalConfig
@@ -561,7 +560,7 @@ def test_past_only_oos_compares_exact_utc_instants_with_an_injected_clock() -> N
 
 
 def test_pre_oos_confirmation_states_are_derived_from_the_transition_graph() -> None:
-    """Every nonterminal state that can reach OOS requires the one human fact."""
+    """Reachability describes possible OOS work, not consent to start prework."""
     expected = {
         state
         for state in CandidateState
@@ -632,26 +631,34 @@ def test_service_forwards_the_same_confirmation_to_the_driver() -> None:
     assert captured["oos_spend_confirmed"] is False
 
 
-def test_driver_refuses_every_pre_oos_entry_without_the_human_confirmation() -> None:
+def test_driver_honors_divergence_pause_without_pre_oos_confirmation(monkeypatch) -> None:
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.DivergenceDecisionRepository",
+        lambda _: SimpleNamespace(pending_for_candidate=lambda _: SimpleNamespace(id=7)),
+    )
     pre_oos_entry_states = (
         candidate_states_requiring_oos_confirmation() & orchestrator_main.driver._ENTRY_STATES
     )
     for state in pre_oos_entry_states:
-        candidate = SimpleNamespace(state=state.value, candidate_id=f"candidate-{state.value}")
-        with pytest.raises(InputBindingError, match="oos_spend_confirmed=True"):
-            run_candidate_pipeline(
-                None,  # type: ignore[arg-type]
-                approved=object(),
-                campaign=SimpleNamespace(screening_opt_in=False),
-                candidate=candidate,  # type: ignore[arg-type]
-                strategy=object(),
-                artifacts=object(),
-                configs=object(),
-                usage=object(),
-                now_fn=lambda: "2026-08-14T00:00:00Z",
-                tick_pin_terminal_dir=Path("C:/tick-pin"),
-                oos_spend_confirmed=False,
-            )
+        candidate = SimpleNamespace(
+            id=1, state=state.value, candidate_id=f"candidate-{state.value}"
+        )
+        outcome = run_candidate_pipeline(
+            None,  # type: ignore[arg-type]
+            approved=object(),
+            campaign=SimpleNamespace(screening_opt_in=False),
+            candidate=candidate,  # type: ignore[arg-type]
+            strategy=object(),
+            artifacts=object(),
+            configs=object(),
+            usage=object(),
+            now_fn=lambda: "2026-08-14T00:00:00Z",
+            tick_pin_terminal_dir=Path("C:/tick-pin"),
+            oos_spend_confirmed=False,
+        )
+        assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+        assert outcome.divergence_incident_id == 7
+        assert outcome.final_state == state.value
 
 
 def test_real_server_rebind_resolves_b_for_verification_and_refuses_stale_a(

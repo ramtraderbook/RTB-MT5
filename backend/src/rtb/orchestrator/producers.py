@@ -838,8 +838,14 @@ class OwnedMt5ProfessionalBoundary:
 
 
 def _reservation(
-    conn, campaign, candidate, artifacts, parameters, *, stage, ordinal, from_date, to_date
+    conn, campaign, candidate, artifacts, parameters, *, stage, ordinal, from_date, to_date,
+    oos_spend_confirmed: bool = False,
 ) -> ReservationIdentity:
+    if stage == FinalOosRepository.STAGE and oos_spend_confirmed is not True:
+        raise OperatorDecisionRequiredError(
+            reason="OOS spend confirmation required; resume with --oos-spend-confirmed true",
+            retry_hint="confirm-oos-spend",
+        )
     authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
     projection = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
     runtime = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id)
@@ -1415,8 +1421,12 @@ def _final_oos_execution_from_payload(payload_json: str) -> ProfessionalBoundary
     return execution
 
 
-def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., BacktestReport]:
+def build_final_oos_producer(
+    boundary: ProfessionalBoundary, *, oos_spend_confirmed: bool,
+) -> Callable[..., BacktestReport]:
     """Own the single profile-bound final OOS execution before ingestion."""
+    if type(oos_spend_confirmed) is not bool:
+        raise TypeError("oos_spend_confirmed must be an explicit boolean operator answer")
 
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
         fidelity = conn.execute(
@@ -1449,7 +1459,8 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
             candidate,
             artifacts,
             parameters,
-            stage="final-oos",
+            stage=FinalOosRepository.STAGE,
+            oos_spend_confirmed=oos_spend_confirmed,
             ordinal=1,
             from_date=date.fromisoformat(campaign.oos_start_utc[:10]),
             to_date=date.fromisoformat(campaign.oos_end_utc[:10]),
@@ -1471,7 +1482,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
             saved = attempts.require_passing_attempt(
                 attempt_id=attempt.attempt_id,
                 candidate_id=candidate.id,
-                stage="final-oos",
+                stage=FinalOosRepository.STAGE,
             )
             receipt = TesterExecutionReceipt.from_json(saved.receipt_json or "")
             if receipt.reservation_identity != reservation:
@@ -1509,7 +1520,8 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
                     candidate,
                     artifacts,
                     parameters,
-                    stage="final-oos",
+                    stage=FinalOosRepository.STAGE,
+                    oos_spend_confirmed=oos_spend_confirmed,
                     ordinal=attempt.ordinal + 1,
                     from_date=date.fromisoformat(campaign.oos_start_utc[:10]),
                     to_date=date.fromisoformat(campaign.oos_end_utc[:10]),
@@ -1545,7 +1557,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
                 approved=approved,
                 artifacts=artifacts,
                 reservation=reservation,
-                stage="final-oos",
+                stage=FinalOosRepository.STAGE,
                 ordinal=attempt.ordinal,
                 evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                 professional_profile=profile,
@@ -1593,7 +1605,7 @@ def build_final_oos_producer(boundary: ProfessionalBoundary) -> Callable[..., Ba
                 conn,
                 candidate_id=candidate.id,
                 attempt_id=saved.attempt_id,
-                stage="final-oos",
+                stage=FinalOosRepository.STAGE,
                 ordinal=attempt.ordinal,
                 execution=execution,
                 recorded_at_utc=now_fn(),

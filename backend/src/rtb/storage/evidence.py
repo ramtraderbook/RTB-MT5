@@ -877,6 +877,8 @@ class ProfessionalAttemptRepository:
 class FinalOosRepository:
     """Campaign-global final-OOS ownership and append-only recovery evidence."""
 
+    STAGE = "final-oos"
+
     def __init__(
         self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None
     ) -> None:
@@ -907,7 +909,7 @@ class FinalOosRepository:
             raise RuntimeError("durable final OOS reservation requires no active transaction")
         attempt_id, identity_json = _attempt_material(
             candidate_id=candidate_id,
-            stage="final-oos",
+            stage=FinalOosRepository.STAGE,
             ordinal=ordinal,
             identity=identity,
         )
@@ -929,8 +931,11 @@ class FinalOosRepository:
                 "INSERT INTO professional_stage_attempts "
                 "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
                 "state,identity_json,dispatched_at_utc) "
-                "VALUES (?,?,'final-oos',?,?,1,'DISPATCHED',?,?)",
-                (attempt_id, candidate_id, ordinal, ordinal, identity_json, dispatched_at_utc),
+                "VALUES (?,?,?,?,?,1,'DISPATCHED',?,?)",
+                (
+                    attempt_id, candidate_id, FinalOosRepository.STAGE, ordinal, ordinal,
+                    identity_json, dispatched_at_utc,
+                ),
             )
             self._conn.execute(
                 "INSERT INTO final_oos_owners "
@@ -978,7 +983,10 @@ class FinalOosRepository:
                 break
             attempt_id = str(recovery[2])
         attempt = ProfessionalAttemptRepository(self._conn).get(attempt_id)
-        if attempt is None or attempt.candidate_id != candidate_id or attempt.stage != "final-oos":
+        if (
+            attempt is None or attempt.candidate_id != candidate_id
+            or attempt.stage != FinalOosRepository.STAGE
+        ):
             raise ValueError("active final OOS attempt is absent or foreign")
         return attempt
 
@@ -1020,7 +1028,7 @@ class FinalOosRepository:
             raise ValueError("final OOS abandonment requires death and no-report proof")
         replacement_id, identity_json = _attempt_material(
             candidate_id=candidate_id,
-            stage="final-oos",
+            stage=FinalOosRepository.STAGE,
             ordinal=ProfessionalAttemptRepository(self._conn).get(attempt_id).ordinal + 1,  # type: ignore[union-attr]
             identity=replacement_identity,
         )
@@ -1044,10 +1052,11 @@ class FinalOosRepository:
                 "INSERT INTO professional_stage_attempts "
                 "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
                 "state,identity_json,dispatched_at_utc) "
-                "VALUES (?,?,'final-oos',?,?,1,'DISPATCHED',?,?)",
+                "VALUES (?,?,?,?,?,1,'DISPATCHED',?,?)",
                 (
                     replacement_id,
                     candidate_id,
+                    FinalOosRepository.STAGE,
                     current.ordinal + 1,
                     current.ordinal + 1,
                     identity_json,
@@ -2706,12 +2715,15 @@ class StagedOptimizationRepository:
         rows = self._conn.execute(
             "SELECT attempt_id,stage,state,outcome_json,receipt_sha256 FROM "
             "professional_stage_attempts WHERE candidate_id=? AND "
-            "(stage LIKE 'wfo-validate-%' OR stage='final-oos') ORDER BY stage,ordinal",
-            (candidate_id,),
+            "(stage LIKE 'wfo-validate-%' OR stage=?) ORDER BY stage,ordinal",
+            (candidate_id, FinalOosRepository.STAGE),
         ).fetchall()
         attempt_repository = ProfessionalAttemptRepository(self._conn)
         for attempt_id, stage, state, outcome_json, receipt_sha256 in rows:
-            category = "final_oos_model4" if stage == "final-oos" else "wfo_validation_model4"
+            category = (
+                "final_oos_model4" if stage == FinalOosRepository.STAGE
+                else "wfo_validation_model4"
+            )
             validation_counts[category] += 1
             if state != "COMMITTED" or outcome_json is None or receipt_sha256 is None:
                 complete = False
