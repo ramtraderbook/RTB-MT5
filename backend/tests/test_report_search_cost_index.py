@@ -27,6 +27,12 @@ from rtb.tester.report import TesterDeal as Deal
 
 SERIES = [1.0, -0.5, 2.0, 0.5, -1.0]
 CLOCK = datetime(2026, 8, 11, 12, 0, 0)
+OOS_WINDOW = {
+    "window_from": "2024-01-01",
+    "window_to": "2025-01-01",
+    "out_of_sample_from": "2024-01-01T00:00:00Z",
+    "out_of_sample_to": "2025-01-01T00:00:00Z",
+}
 
 
 def _report() -> BacktestReport:
@@ -86,11 +92,15 @@ def _report() -> BacktestReport:
 
 
 def _emit(root: Path, *, trial_count: int | None = 5) -> Path:
-    return ReportWriter(root=root, clock=lambda: CLOCK).emit_backtest(
-        _report(),
-        RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001", stage="in-sample"),
-        trial_count=trial_count,
-    ).page_path
+    return (
+        ReportWriter(root=root, clock=lambda: CLOCK)
+        .emit_backtest(
+            _report(),
+            RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001", stage="in-sample"),
+            trial_count=trial_count,
+        )
+        .page_path
+    )
 
 
 def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
@@ -102,6 +112,7 @@ def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
         period="D1",
         candidate_id="cand-001",
         stage="out-of-sample",
+        **OOS_WINDOW,
         driven=True,
     )
     out_of_sample = writer.emit_backtest(_report(), identity, trial_count=5)
@@ -112,6 +123,11 @@ def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
                 period="D1",
                 candidate_id="cand-001",
                 stage="approved-for-demo",
+                **{
+                    key: value
+                    for key, value in OOS_WINDOW.items()
+                    if key.startswith("out_of_sample_")
+                },
                 driven=True,
             ),
             approved_at="2026-08-11T12:00:00Z",
@@ -132,9 +148,7 @@ def test_approval_sidecar_and_index_reuse_out_of_sample_search_cost(
     expected = read_report_search_cost(out_of_sample.page_path)
     assert expected is not None
     assert read_report_search_cost(approval.page_path) == expected
-    indexed = next(
-        entry for entry in scan_reports(tmp_path) if entry.stage == "approved-for-demo"
-    )
+    indexed = next(entry for entry in scan_reports(tmp_path) if entry.stage == "approved-for-demo")
     assert indexed.search_cost == expected
 
 
@@ -148,13 +162,12 @@ def test_newer_loose_out_of_sample_cannot_override_pipeline_search_cost(
         "period": "D1",
         "candidate_id": "cand-001",
         "stage": "out-of-sample",
+        **OOS_WINDOW,
     }
     authoritative = writer.emit_backtest(
         _report(), RunIdentity(**common, driven=True), trial_count=5
     )
-    loose = writer.emit_backtest(
-        _report(), RunIdentity(**common, driven=False), trial_count=99
-    )
+    loose = writer.emit_backtest(_report(), RunIdentity(**common, driven=False), trial_count=99)
     approval = writer.emit_approval(
         ApprovalView(
             identity=RunIdentity(
@@ -162,6 +175,11 @@ def test_newer_loose_out_of_sample_cannot_override_pipeline_search_cost(
                 period="D1",
                 candidate_id="cand-001",
                 stage="approved-for-demo",
+                **{
+                    key: value
+                    for key, value in OOS_WINDOW.items()
+                    if key.startswith("out_of_sample_")
+                },
                 driven=True,
             ),
             approved_at="2026-08-11T12:00:02Z",
@@ -198,6 +216,7 @@ def test_loose_out_of_sample_alone_cannot_seed_approval_search_cost(
             period="D1",
             candidate_id="cand-001",
             stage="out-of-sample",
+            **OOS_WINDOW,
             driven=False,
         ),
         trial_count=99,
@@ -209,6 +228,11 @@ def test_loose_out_of_sample_alone_cannot_seed_approval_search_cost(
                 period="D1",
                 candidate_id="cand-001",
                 stage="approved-for-demo",
+                **{
+                    key: value
+                    for key, value in OOS_WINDOW.items()
+                    if key.startswith("out_of_sample_")
+                },
                 driven=True,
             ),
             approved_at="2026-08-11T12:00:00Z",
@@ -232,9 +256,7 @@ def test_loose_out_of_sample_alone_cannot_seed_approval_search_cost(
 def _client(root: Path) -> TestClient:
     return TestClient(
         create_app(
-            ApiSettings(
-                db_path="unused.db", registry_path="unused.yaml", reports_root=root
-            )
+            ApiSettings(db_path="unused.db", registry_path="unused.yaml", reports_root=root)
         ),
         base_url="http://127.0.0.1",
     )

@@ -80,13 +80,14 @@ from rtb.reporting.models import (
     RunIdentity,
     is_servable_character,
 )
-from rtb.reporting.payloads import search_cost_payload
+from rtb.reporting.payloads import search_cost_payload, significance_payload
 from rtb.reporting.robustness import MonteCarloView, SensitivityView, WalkForwardView
 from rtb.reporting.search_cost import (
     SearchCostReport,
     SearchCostVerdict,
     search_cost_of,
 )
+from rtb.reporting.significance import assess_net_results
 from rtb.reporting.trades import (
     build_balance_curve,
     build_paired_trades,
@@ -123,6 +124,16 @@ __all__ = [
 DEFAULT_REPORTS_ROOT = default_reports_root()
 _REPORT_DATA = re.compile(
     r'<script id="report-data" type="application/json">(.*?)</script>', re.DOTALL
+)
+_APPROVAL_OOS_IDENTITY_FIELDS = (
+    "candidate_id",
+    "campaign_id",
+    "design_id",
+    "code_sha256",
+    "symbol",
+    "period",
+    "out_of_sample_from",
+    "out_of_sample_to",
 )
 
 
@@ -514,9 +525,15 @@ class ReportWriter:
 
         generated_at = self._stamp()
         identity = getattr(view, "identity", RunIdentity())
+        significance, search_cost = self._approval_oos_evidence(identity)
         path = self._write(
             self._target(identity, generated_at, "approved-for-demo"),
-            render_approval_page(view, generated_at=generated_at),  # type: ignore[arg-type]
+            render_approval_page(  # type: ignore[arg-type]
+                view,
+                generated_at=generated_at,
+                significance=significance,
+                search_cost=search_cost,
+            ),
         )
         window = getattr(view, "out_of_sample", None)
         summary = getattr(window, "summary", None) if window is not None else None
@@ -529,25 +546,25 @@ class ReportWriter:
                 path,
                 summary,
                 driven=bool(identity.driven),
-                search_cost=self._approval_search_cost(identity),
+                search_cost=search_cost,
             )
         self._refresh_index(generated_at)
         return ReportOutcome(
             page_path=path,
-            cli_text=format_approval_measurement(
-                view, page_path=path, web_url=self._web_url(path)
-            ),
+            cli_text=format_approval_measurement(view, page_path=path, web_url=self._web_url(path)),
         )
 
-    def _approval_search_cost(self, identity: RunIdentity) -> SearchCostReport | None:
-        """Reuse the newest typed OOS search-cost report for this candidate.
+    def _approval_oos_evidence(
+        self,
+        identity: RunIdentity,
+    ) -> tuple[dict[str, object] | None, SearchCostReport | None]:
+        """Reuse the newest bound pipeline OOS evidence, never gross summary proxies.
 
         The pipeline OOS backtest writer already computed and persisted this
-        evidence. Recomputing it here would need the original paired, net
-        trade results and would risk charging the approval with a different
-        attempt count. A borrowed stage name, legacy provenance, or damaged
-        sidecar therefore means "unavailable", not authority or a new
-        calculation.
+        evidence. Its own paired net trades validate the retained significance;
+        damaged data remains unavailable, never repaired by recalculation.
+        Search cost retains the original trial count, not today's count.
+        A borrowed stage name or mismatched identity is not evidence.
         """
         directory = self.root / identity.slug
         for report_path in sorted(directory.glob("*.html"), reverse=True):
@@ -556,8 +573,47 @@ class ReportWriter:
                 continue
             if read_report_provenance(report_path) != PROVENANCE_PIPELINE:
                 continue
-            return _search_cost_report(read_report_search_cost(report_path))
-        return None
+            try:
+                match = _REPORT_DATA.search(report_path.read_text(encoding="utf-8"))
+                data = json.loads(match[1]) if match else None
+                recorded = data["identity"]
+                if recorded.get("stage") != "out-of-sample" or any(
+                    recorded.get(key) != getattr(identity, key)
+                    for key in _APPROVAL_OOS_IDENTITY_FIELDS
+                ):
+                    return None, None
+                # The native OOS report records date-only tester bounds, while
+                # the campaign stores UTC timestamps. Compare their dates, as
+                # driver._report_identity does; do not shift the inclusive ToDate
+                # or compare the approval page's deliberately absent window.
+                for side in ("from", "to"):
+                    measured = _parse_bound(recorded.get(f"window_{side}"))
+                    expected = _parse_bound(getattr(identity, f"out_of_sample_{side}"))
+                    if measured is None or expected is None or measured.date() != expected.date():
+                        return None, None
+            except OSError, ValueError, TypeError, KeyError, AttributeError:
+                return None, None
+            search_cost = _search_cost_report(read_report_search_cost(report_path))
+            if (
+                search_cost is not None
+                and search_cost_payload(search_cost) != data.get("search_cost")
+            ):
+                search_cost = None
+            # Validate the retained significance against its own paired NET trades
+            # using the existing assessor. Do not replace damaged evidence with a
+            # fresh result, or silently use StageWindow's gross closing profits.
+            significance = None
+            try:
+                nets = [trade["net"] for trade in data["trades"]]
+                if any(type(value) not in (float, int) for value in nets):
+                    raise ValueError("invalid net trade result")
+                expected = significance_payload(assess_net_results(nets))
+                if data["significance"] == expected:
+                    significance = data["significance"]
+            except ValueError, TypeError, KeyError, OverflowError:
+                pass
+            return significance, search_cost
+        return None, None
 
     def emit_monte_carlo(self, view: MonteCarloView) -> ReportOutcome:
         """Write the Monte Carlo page."""

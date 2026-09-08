@@ -769,6 +769,12 @@ COPY: dict[str, object] = {
     "grid_col_mean_net": "Neto medio",
     "grid_col_positive": "En positivo",
     # ---- significance -----------------------------------------------------------
+    "ap_evidence_unavailable": (
+        "No se pudo recuperar la evidencia OOS vinculada a esta aprobación."
+    ),
+    "ap_search_pair_unavailable": (
+        "No están disponibles ambas cifras de confianza; no se muestra ninguna."
+    ),
     "sec_significance": "¿El resultado se distingue de cero?",
     "sec_significance_note": (
         "Un porcentaje de aciertos no dice si hay ventaja: 66,9 % sobre 130 "

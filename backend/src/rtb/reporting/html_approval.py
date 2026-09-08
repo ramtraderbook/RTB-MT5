@@ -21,6 +21,8 @@ from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.criteria import Criterion
 from rtb.reporting.document import embed_json, escape_html, inject_assets
+from rtb.reporting.payloads import search_cost_payload
+from rtb.reporting.search_cost import SearchCostReport
 
 __all__ = ["build_approval_payload", "render_approval_page"]
 
@@ -86,7 +88,13 @@ def _window(window: object | None) -> dict[str, object] | None:
     }
 
 
-def build_approval_payload(view: ApprovalView, generated_at: datetime) -> dict[str, object]:
+def build_approval_payload(
+    view: ApprovalView,
+    generated_at: datetime,
+    *,
+    significance: dict[str, object] | None = None,
+    search_cost: SearchCostReport | None = None,
+) -> dict[str, object]:
     identity = view.identity
     return {
         "copy": COPY,
@@ -104,6 +112,8 @@ def build_approval_payload(view: ApprovalView, generated_at: datetime) -> dict[s
             "out_of_sample_to": identity.out_of_sample_to,
         },
         "approved_at": view.approved_at,
+        "significance": significance,
+        "search_cost": search_cost_payload(search_cost) if search_cost else None,
         "code_sha256": view.code_sha256,
         "metric_fields": list(_SUMMARY_FIELDS),
         "in_sample": _window(view.in_sample),
@@ -134,7 +144,13 @@ def build_approval_payload(view: ApprovalView, generated_at: datetime) -> dict[s
     }
 
 
-def render_approval_page(view: ApprovalView, *, generated_at: datetime) -> str:
+def render_approval_page(
+    view: ApprovalView,
+    *,
+    generated_at: datetime,
+    significance: dict[str, object] | None = None,
+    search_cost: SearchCostReport | None = None,
+) -> str:
     assets = load_page_assets("approval")
     document = _SKELETON.format(
         title=escape_html(
@@ -154,6 +170,10 @@ def render_approval_page(view: ApprovalView, *, generated_at: datetime) -> str:
         sec_curve_note=escape_html(_label("sec_ap_curve_note")),
         sec_metrics=escape_html(_label("sec_ap_metrics")),
         sec_metrics_note=escape_html(_label("sec_ap_metrics_note")),
+        sec_significance=escape_html(_label("sec_significance")),
+        sec_significance_note=escape_html(_label("sec_significance_note")),
+        sec_search_cost=escape_html(_label("sec_search_cost")),
+        sec_search_cost_note=escape_html(_label("sec_search_cost_note")),
         sec_optimization=escape_html(_label("sec_ap_optimization")),
         sec_optimization_note=escape_html(_label("sec_ap_optimization_note")),
         sec_gates=escape_html(_label("sec_ap_gates")),
@@ -168,7 +188,14 @@ def render_approval_page(view: ApprovalView, *, generated_at: datetime) -> str:
         document,
         css=assets.css,
         js=assets.js,
-        payload=embed_json(build_approval_payload(view, generated_at)),
+        payload=embed_json(
+            build_approval_payload(
+                view,
+                generated_at,
+                significance=significance,
+                search_cost=search_cost,
+            )
+        ),
     )
 
 
@@ -224,6 +251,22 @@ _SKELETON = """<!doctype html>
       <p class="note">{sec_metrics_note}</p>
     </header>
     <div class="scroll nocap"><table id="tbl-metrics"></table></div>
+  </section>
+
+  <section class="panel" id="panel-significance" aria-labelledby="significance-h">
+    <header><h2 id="significance-h">{sec_significance}</h2>
+      <p class="note">{sec_significance_note}</p></header>
+    <h3 id="sig-headline"></h3>
+    <div class="facts" id="sig-facts"></div>
+    <p class="note" id="sig-caveat"></p>
+  </section>
+
+  <section class="panel" id="panel-search-cost" aria-labelledby="search-cost-h">
+    <header><h2 id="search-cost-h">{sec_search_cost}</h2>
+      <p class="note">{sec_search_cost_note}</p></header>
+    <h3 id="sc-headline"></h3>
+    <div class="facts" id="sc-facts"></div>
+    <p class="note" id="sc-caveat"></p>
   </section>
 
   <section class="panel" id="panel-optimization" aria-labelledby="opt-h">

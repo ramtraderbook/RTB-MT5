@@ -19,6 +19,45 @@
 
   F.applyCopy(D.copy);
 
+  /* Evidence only: neither block changes the recorded approval or its gates. */
+  (function () {
+    var G = D.significance;
+    if (!G || !G.measurable || !G.verdict) {
+      text("sig-headline", F.label("sig_unavailable_headline"));
+      text("sig-caveat", F.label(G ? "sig_unavailable_body" : "ap_evidence_unavailable"));
+    } else {
+      text("sig-headline", F.label("sig_" + G.verdict + "_headline"));
+      F.facts(document.getElementById("sig-facts"), [
+        [F.label("sig_payoff"), F.nf(G.payoff_ratio, 3)],
+        [F.label("sig_observed"), F.pct(G.observed_win_rate_percent, 2),
+          F.label("sig_observed_sub").replace("{wins}", String(G.win_count))
+            .replace("{total}", String(G.trade_count))],
+        [F.label("sig_breakeven"), F.pct(G.breakeven_win_rate_percent, 2)],
+        [F.label("sig_margin"), F.sgn(G.margin_percentage_points, 2)],
+        [F.label("sig_error"), F.nf(G.standard_error_percentage_points, 2)],
+        [F.label("sig_margin_errors"), F.sgn(G.margin_in_standard_errors, 2)],
+        [F.label("sig_interval"), F.pct(G.confidence_low_percent, 2) + " – " +
+          F.pct(G.confidence_high_percent, 2)],
+      ]);
+      text("sig-caveat", (G.normal_approximation_adequate === false ?
+        F.label("sig_approximation_thin") + " " : "") + F.label("sig_independence_note"));
+    }
+    var S = D.search_cost;
+    if (!S || typeof S.undeflated_confidence !== "number" ||
+        typeof S.deflated_confidence !== "number" ||
+        !isFinite(S.undeflated_confidence) || !isFinite(S.deflated_confidence)) {
+      text("sc-headline", F.label("ap_search_pair_unavailable"));
+      return;
+    }
+    text("sc-headline", F.label("sc_" + S.verdict + "_headline"));
+    F.facts(document.getElementById("sc-facts"), [
+      [F.label("sc_undeflated"), F.pct(100 * S.undeflated_confidence, 2)],
+      [F.label("sc_deflated"), F.pct(100 * S.deflated_confidence, 2)],
+      [F.label("sc_trials"), F.intOr(S.trial_count)],
+    ]);
+    text("sc-caveat", S.approximate ? F.label("sc_caveat") : "");
+  })();
+
   var M = D.identity;
 
   function text(id, value) {

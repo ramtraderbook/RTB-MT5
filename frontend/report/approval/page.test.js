@@ -56,6 +56,8 @@ const SKELETON = `
     <section class="panel" id="panel-metrics">
       <div class="scroll nocap"><table id="tbl-metrics"></table></div>
     </section>
+    <section id="panel-significance"><p id="sig-headline"></p><div id="sig-facts"></div><p id="sig-caveat"></p></section>
+    <section id="panel-search-cost"><p id="sc-headline"></p><div id="sc-facts"></div><p id="sc-caveat"></p></section>
     <section class="panel" id="panel-optimization">
       <div class="kpis" id="opt-kpis"></div>
       <p class="absent" id="opt-absent" hidden></p>
@@ -86,6 +88,12 @@ const METRIC_FIELDS = [
 ];
 
 const COPY = {
+  sig_crosses_headline: "El intervalo cruza el punto de equilibrio",
+  sig_unavailable_headline: "No se puede medir el error de muestreo",
+  ap_evidence_unavailable: "No se pudo recuperar la evidencia OOS vinculada.",
+  ap_search_pair_unavailable: "No están disponibles ambas cifras de confianza.",
+  sc_undeflated: "Confianza con una sola mirada",
+  sc_deflated: "Confianza descontando la búsqueda",
   ap_eyebrow: "APPROVED_FOR_DEMO",
   ap_title: "Estrategia aprobada para demo",
   ap_deck: "El expediente completo.",
@@ -249,6 +257,37 @@ const gateBlocks = () =>
   ]);
 
 describe("the approved-for-demo page", () => {
+  it("renders OOS significance without turning it into an approval gate", () => {
+    render(payload({significance: {
+      measurable: true, verdict: "crosses", trade_count: 38, win_count: 10,
+      observed_win_rate_percent: 26.3158, breakeven_win_rate_percent: 25.0448,
+      confidence_low_percent: 12.3150, confidence_high_percent: 40.3166,
+      margin_in_standard_errors: 0.17793,
+    }}));
+    expect(document.getElementById("sig-headline").textContent).toContain("cruza");
+    expect(document.getElementById("sig-facts").textContent).toContain("26,32");
+    expect(document.getElementById("sig-facts").textContent).toContain("12,32");
+    expect(document.getElementById("outcome-flag").textContent).toBe(COPY.ap_flag);
+  });
+
+  it("names unavailable evidence rather than borrowing gross summary statistics", () => {
+    render(payload());
+    expect(document.getElementById("sig-headline").textContent).toContain("No se puede");
+    expect(document.getElementById("sig-facts").textContent).toBe("");
+  });
+
+  it.each(["undeflated_confidence", "deflated_confidence"])(
+    "shows both confidence figures or neither when %s is absent", (missing) => {
+      const cost = {undeflated_confidence: 0.569392, deflated_confidence: 0.244884,
+        verdict: "below", trial_count: 3, approximate: true};
+      render(payload({search_cost: cost}));
+      expect(document.getElementById("sc-facts").textContent).toContain("56,94");
+      expect(document.getElementById("sc-facts").textContent).toContain("24,49");
+      render(payload({search_cost: {...cost, [missing]: null}}));
+      expect(document.getElementById("sc-facts").textContent).toBe("");
+      expect(document.getElementById("sc-headline").textContent).toContain("ambas cifras");
+    },
+  );
   beforeEach(() => {
     document.body.innerHTML = "";
   });
