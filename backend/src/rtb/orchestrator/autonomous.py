@@ -26,7 +26,6 @@ from rtb.orchestrator.models import (
     AutonomousOutcomeKind,
     AutonomousRequest,
     CandidateDriveInput,
-    OutcomeKind,
 )
 from rtb.orchestrator.service import drive_candidate
 from rtb.storage.campaigns import (
@@ -326,11 +325,7 @@ def run_autonomous_design_pipeline(
                 conn,
                 _validated_drive_input(request, record, candidate),
             )
-            kind = {
-                OutcomeKind.APPROVED: AutonomousOutcomeKind.APPROVED,
-                OutcomeKind.REJECTED_BY_GATE: AutonomousOutcomeKind.REJECTED_BY_GATE,
-                OutcomeKind.INCONCLUSIVE: AutonomousOutcomeKind.INCONCLUSIVE,
-            }[outcome.kind]
+            kind = AutonomousOutcomeKind(outcome.kind.value)
             return AutonomousOutcome(
                 kind=kind,
                 design_id=request.design_id,
