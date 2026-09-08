@@ -176,6 +176,8 @@ def test_chunked_tick_reader_never_concatenates_the_complete_union(
 
 
 def test_chunked_tick_reader_preserves_same_millisecond_duplicates() -> None:
+    from rtb.tester.mql_tick_reader import MQL_TICK_CHANGED_FIELDS
+
     start = datetime(2019, 1, 1, tzinfo=UTC)
     time_msc = int(start.timestamp() * 1000)
     ticks = (
@@ -187,7 +189,7 @@ def test_chunked_tick_reader_preserves_same_millisecond_duplicates() -> None:
         {
             "time": time_msc // 1000, "time_msc": time_msc,
             "bid": 1.01, "ask": 1.11, "last": 1.06, "volume": 3,
-            "volume_real": 3.0, "flags": 2,
+            "volume_real": 3.0, "flags": sum(set(MQL_TICK_CHANGED_FIELDS.values())),
         },
     )
     evidence = process.copy_ticks_range_chunked(
@@ -773,12 +775,16 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         "bid": 1.0, "ask": 1.1, "last": 1.05, "volume": 2,
         "volume_real": 2.0, "flags": 2,
     }
+    from rtb.tester.mql_tick_reader import MQL_TICK_CHANGED_FIELDS
+
+    changed = {**tick, "time_msc": tick["time_msc"] + 1, "bid": 9.0,
+               "ask": 1.2, "flags": MQL_TICK_CHANGED_FIELDS["ask"]}
     copy_calls = 0
 
     def copy_ticks(*_args):
         nonlocal copy_calls
         copy_calls += 1
-        return None if copy_calls == 1 else (tick,)
+        return None if copy_calls == 1 else (tick, changed)
 
     mt5 = SimpleNamespace(
         initialize=lambda **_kwargs: calls.append("initialize") or True,
@@ -797,7 +803,10 @@ def test_owned_tick_reader_proves_lease_readback_and_cleanup(
         datetime(2025, 1, 1, tzinfo=UTC), datetime(2025, 1, 2, tzinfo=UTC), -1,
         timeout=1.0,
     )
-    assert evidence.count == 1
+    assert evidence.count == 2
+    expected = canonical_tick_stream((
+        TickRecord(**tick), TickRecord(**{**changed, "bid": tick["bid"]})))
+    assert evidence.digest == expected.digest
     assert calls == [
         "start", "resume", "initialize", "shutdown", "initialize", "shutdown",
         "terminate", "communicate", "close",

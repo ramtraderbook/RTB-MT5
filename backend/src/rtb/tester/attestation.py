@@ -1201,6 +1201,9 @@ def copy_ticks_range_evidence(
         return rows
     if rows is None:
         raise TickAttestationError("CopyTicksRange failed")
+    from rtb.tester.mql_tick_reader import MqlTickCarryForward
+
+    rows = MqlTickCarryForward().apply(rows)
     start_msc = _epoch_milliseconds(provider_start)
     end_msc = _epoch_milliseconds(provider_end)
     if getattr(getattr(rows, "dtype", None), "names", None) is not None:

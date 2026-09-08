@@ -1987,6 +1987,9 @@ def copy_ticks_range_chunked(
 
     if chunk_days <= 0:
         raise ValueError("chunk_days must be positive")
+    from rtb.tester.mql_tick_reader import MqlTickCarryForward
+
+    carry = MqlTickCarryForward()
     accumulator = CanonicalNumpyTickAccumulator(on_progress=on_progress)
     if timeframe is not None:
         accumulator.configure_segments(
@@ -2023,7 +2026,7 @@ def copy_ticks_range_chunked(
                     return None
                 try:
                     accumulator.update(
-                        rows,
+                        carry.apply(rows),
                         start_msc=int(leaf_start.timestamp() * 1000),
                         end_msc=int(leaf_end.timestamp() * 1000),
                     )

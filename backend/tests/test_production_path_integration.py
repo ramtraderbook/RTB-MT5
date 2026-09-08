@@ -617,10 +617,12 @@ class _CapturedProcess:
 
 
 def _window_ticks(start_utc: str) -> tuple[TickRecord, ...]:
+    from rtb.tester.mql_tick_reader import MQL_TICK_CHANGED_FIELDS
+
     instant = datetime.fromisoformat(start_utc.replace("Z", "+00:00"))
     return tuple(TickRecord(
         int(value.timestamp()), int(value.timestamp() * 1000),
-        1.0, ask, 0.0, 0, 0.0, 2,
+        1.0, ask, 0.0, 0, 0.0, MQL_TICK_CHANGED_FIELDS["ask"],
     ) for value, ask in (
         (instant, 1.1), (instant + timedelta(milliseconds=1), 1.2),
         (instant + timedelta(days=1), 1.3),
