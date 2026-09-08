@@ -910,8 +910,9 @@ def test_mcp_progress_is_select_only_does_not_reconcile_and_has_default_index_ur
     }
 
 
+@pytest.mark.parametrize("explicit_root", [False, True])
 def test_http_and_mcp_drives_converge_on_the_same_durable_admission(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, explicit_root: bool,
 ) -> None:
     """Both adapters delegate rather than constructing a process command themselves."""
     from rtb.api.routes import jobs as jobs_route
@@ -934,8 +935,10 @@ def test_http_and_mcp_drives_converge_on_the_same_durable_admission(
         db_path=tmp_path / "db.sqlite", registry_path=tmp_path / "terminals.yaml",
         pipeline_profile_root=tmp_path,
     )
+    root_arguments = {"workspace_root": str(tmp_path)} if explicit_root else {}
     request = jobs_route.DriveRequest(
-        terminal_id="research", profile="profile.json", oos_spend_confirmed=True
+        terminal_id="research", profile="profile.json", oos_spend_confirmed=True,
+        **root_arguments
     )
     http = jobs_route.drive_candidate(
         "candidate-1", request, conn=object(), registry=object(), settings=settings
@@ -950,9 +953,12 @@ def test_http_and_mcp_drives_converge_on_the_same_durable_admission(
     )
     mcp = _payload(definition.handler(None, {
         "candidate_id": "candidate-1", "terminal_id": "research", "profile": "profile.json",
-        "oos_spend_confirmed": True,
+        "oos_spend_confirmed": True, **root_arguments,
     }))
 
     assert http["job_id"] == mcp["job_id"] == "one-job"
     assert len(calls) == 2
     assert all(call[0][2].oos_spend_confirmed is True for call in calls)  # type: ignore[index]
+
+    assert all(call[0][2].workspace_root == root_arguments.get("workspace_root") for call in calls)
+    assert definition.tool.inputSchema["properties"]["workspace_root"] == {"type": "string"}

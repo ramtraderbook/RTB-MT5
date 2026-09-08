@@ -15,6 +15,7 @@ from pathlib import Path
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.candidate_states import CandidateState, candidate_states_requiring_oos_confirmation
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
+from rtb.operator_jobs.supervisor import _validate
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
 from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
@@ -68,6 +69,7 @@ class CandidateDriveRequest:
     profile: str
     oos_spend_confirmed: bool
     idempotency_key: str | None = None
+    workspace_root: str | None = None
 
 
 def _intent_sha256(arguments: tuple[str, ...]) -> str:
@@ -158,6 +160,12 @@ def admit_candidate_drive(
     if not symbol or not period:
         raise AdmissionInvalidRequestError("campaign does not declare symbol/timeframe")
     arguments = (sys.executable, "-m", "rtb.orchestrator", "--candidate-id", candidate.candidate_id, "--db", str(db_path.resolve()), "--registry", str(registry_path.resolve()), "--terminal-id", terminal.id, "--config", str(profile_path), "--symbol", symbol, "--period", period, "--tick-pin-terminal-dir", str(Path(terminal.path).resolve().parent), "--oos-spend-confirmed", "true" if request.oos_spend_confirmed else "false")  # noqa: E501
+    if request.workspace_root is not None:
+        arguments += ("--workspace-root", request.workspace_root)
+    try:
+        _validate(arguments)
+    except ValueError as error:
+        raise AdmissionInvalidRequestError(str(error)) from error
     repository = OperatorJobRepository(conn)
     intent = _intent_sha256(arguments)
     if request.idempotency_key is not None:

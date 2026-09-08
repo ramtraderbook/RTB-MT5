@@ -265,8 +265,11 @@ def _drive_handler(context: ResearchWorkflowContext | None):
             ctx = _require_context(context)
             if any(item is None for item in (ctx.registry, ctx.db_path, ctx.registry_path, ctx.pipeline_profile_root)):  # noqa: E501
                 raise ResearchWorkflowContextMissingError("drive_candidate requires durable admission infrastructure")  # noqa: E501
+            workspace_root = arguments.get("workspace_root")
+            if workspace_root is not None and not isinstance(workspace_root, str):
+                raise ValueError("workspace_root must be a string")
             key = arguments.get("idempotency_key")
-            job = admit_candidate_drive(ctx.conn, candidate_id, CandidateDriveRequest(terminal_id, profile, confirmed, key if isinstance(key, str) else None), registry=ctx.registry, db_path=ctx.db_path, registry_path=ctx.registry_path, pipeline_profile_root=ctx.pipeline_profile_root, launch=launch_job)  # noqa: E501
+            job = admit_candidate_drive(ctx.conn, candidate_id, CandidateDriveRequest(terminal_id, profile, confirmed, key if isinstance(key, str) else None, workspace_root), registry=ctx.registry, db_path=ctx.db_path, registry_path=ctx.registry_path, pipeline_profile_root=ctx.pipeline_profile_root, launch=launch_job)  # noqa: E501
             return _text({"job_id": job.id, "state": job.state, "candidate_id": job.candidate_public_id})  # noqa: E501
         except (OperatorJobAdmissionError, KeyError, ValueError) as exc:
             return _error(exc)
@@ -402,7 +405,7 @@ def build_research_workflow_tool_definitions(
             types.Tool(
                 name="drive_candidate",
                 description="Submit one durable candidate drive. oos_spend_confirmed is the HUMAN operator's explicit authorization for the single OOS look and must never be inferred." + OK_CONTRACT_NOTE,  # noqa: E501
-                inputSchema={"type": "object", "properties": {"candidate_id": {"type": "string"}, "terminal_id": {"type": "string"}, "profile": {"type": "string"}, "oos_spend_confirmed": {"type": "boolean"}, "idempotency_key": {"type": "string"}}, "required": ["candidate_id", "terminal_id", "profile", "oos_spend_confirmed"]},  # noqa: E501
+                inputSchema={"type": "object", "properties": {"candidate_id": {"type": "string"}, "terminal_id": {"type": "string"}, "profile": {"type": "string"}, "oos_spend_confirmed": {"type": "boolean"}, "workspace_root": {"type": "string"}, "idempotency_key": {"type": "string"}}, "required": ["candidate_id", "terminal_id", "profile", "oos_spend_confirmed"]},  # noqa: E501
             ),
             _drive_handler(context),
         ),

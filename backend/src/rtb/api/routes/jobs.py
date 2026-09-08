@@ -58,6 +58,7 @@ class DriveRequest(BaseModel):
     terminal_id: StrictStr
     profile: StrictStr
     oos_spend_confirmed: StrictBool = False
+    workspace_root: StrictStr | None = None
     idempotency_key: StrictStr | None = Field(default=None, min_length=1, max_length=200)
 
 
@@ -307,6 +308,7 @@ def drive_candidate(
                 terminal_id=request.terminal_id,
                 profile=request.profile,
                 oos_spend_confirmed=request.oos_spend_confirmed,
+                workspace_root=request.workspace_root,
                 idempotency_key=request.idempotency_key,
             ),
             registry=registry,
