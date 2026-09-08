@@ -1,0 +1,80 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20260907-gbpjpy-h1-r2-screened-30d-001",
+  "market": {
+    "symbol": "GBPJPY",
+    "timeframe": "H1"
+  },
+  "behavior": "Long-only closed-bar breakout of the standard daily R2 pivot. Require the previous H1 close at or below R2 and the signal H1 close above R2; enter at the next bar open. Allow one position per symbol, no pyramiding, and require a fresh recross after exit. Stop at the lowest close of the prior InpStopLookbackBars completed bars excluding the signal bar; reject entry at or below stop. Take profit is fixed at 3R and hold until stop or target.",
+  "signals": {
+    "entry_description": "On a completed H1 bar, previous close <= current broker-day standard daily R2 and the signal close > R2; enter long at the next H1 open only if entry > stop and no symbol position is open.",
+    "exit_description": "Exit only at stop loss or take profit; stop is the lowest close of the prior N completed bars excluding the signal bar and target is entry + 3 * (entry - stop)."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 50.0,
+    "fixed_lot": null,
+    "min_lot": 0.01,
+    "max_lot": null
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1,
+    "max_continuous_exposure_bars": null
+  },
+  "required_capabilities": [],
+  "parameters": [
+    {
+      "name": "InpStopLookbackBars",
+      "type": "int",
+      "default": 6,
+      "minimum": 2,
+      "maximum": 10,
+      "step": 2,
+      "optimizable": true
+    },
+    {
+      "name": "InpRewardRisk",
+      "type": "double",
+      "default": 3,
+      "minimum": 3,
+      "maximum": 3,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "InpCommissionGBPPerLotRoundTrip",
+      "type": "double",
+      "default": 5,
+      "minimum": 5,
+      "maximum": 5,
+      "step": 0.1,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "Daily pivots use the declared MT5 broker-server clock and P=(H+L+C)/3, R2=P+(H-L).",
+    "Cash risk is USD 50 of price loss; commission is additional and declared as 5 GBP per lot round trip.",
+    "Spread is dynamic from captured ticks; volume is floored to broker step and entry is rejected when minimum volume exceeds the price-loss budget.",
+    "Development is 2020-02-06 through 2023-12-31, validation is 2024, final OOS is 2025, and 2026 is forbidden."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "fresh-r2-cross-opens-long",
+      "given": "A completed H1 bar is a fresh daily-R2 cross and all entry/risk guards pass.",
+      "expect": "The strategy emits one long signal.",
+      "conditions": {
+        "fresh_r2_cross": 1.0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false,
+      "expected_exit": null,
+      "condition_tolerances": {
+        "fresh_r2_cross": 1e-06
+      },
+      "condition_scales": {
+        "fresh_r2_cross": "unit_interval"
+      }
+    }
+  ]
+}
