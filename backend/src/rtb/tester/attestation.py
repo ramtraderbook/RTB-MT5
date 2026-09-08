@@ -10,7 +10,7 @@ import re
 import struct
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -756,8 +756,11 @@ class IndependentRunObserver:
     progress: Any = None
     progress_activity_id: str | None = None
     _progress_ordinal: int = 0
+    _verified: tuple[tuple[object, ...], TickStreamEvidence] | None = field(
+        default=None, init=False, repr=False)
 
     def begin(self, baseline: bytes | None = None) -> None:
+        self._verified = None
         if self.journal_mode not in {"append", "replace"}:
             raise TickAttestationError("same-spawn journal mode is invalid")
         if isinstance(self.journal_path, JournalAppendReader):
@@ -842,7 +845,22 @@ class IndependentRunObserver:
         except TypeError as exc:
             raise TickAttestationError("START effective run inputs are incomplete") from exc
 
+    def _verification_scope(self) -> tuple[object, ...]:
+        return (
+            self.attempt_id, self.reservation_sha256, self.symbol, self.selection_flags,
+            self.requested_model, self.manifest, self.expected_inputs,
+            self.expected_configuration, self.before, self.journal_mode,
+            id(self.journal_path), id(self.copy_ticks_range),
+            hashlib.sha256(self.append_bytes()).digest(),
+        )
+
     def verify(self) -> tuple[TickStreamEvidence, tuple[DependencyObservation, ...]]:
+        previous = self._verified
+        if previous is None:
+            self.observed_payloads()  # Preserve the existing delayed-END admission.
+        scope = self._verification_scope()
+        if previous is not None and previous[0] != scope:
+            raise TickAttestationError("independent verification scope changed")
         start, end = self.observed_payloads()
         self._verify_actual(start)
         run_inputs = start.get("run_inputs")
@@ -867,30 +885,50 @@ class IndependentRunObserver:
             or any(char not in _DIGEST for char in owned_digest)
         ):
             raise TickAttestationError("owned MQL stream identity is malformed")
-        if self.progress is not None:
-            if not self.progress_activity_id:
-                raise TickAttestationError("tick progress activity identity is missing")
-            self._progress_ordinal += 1
-            self.progress.begin(
-                activity_id=f"{self.progress_activity_id}:{self._progress_ordinal}",
-                phase="INDEPENDENT_TICK_EVIDENCE",
-                unit="canonical_ticks",
-                total_units=None,
+        def read(timeframe: str | None) -> TickStreamEvidence:
+            if self.progress is not None:
+                if not self.progress_activity_id:
+                    raise TickAttestationError("tick progress activity identity is missing")
+                self._progress_ordinal += 1
+                self.progress.begin(
+                    activity_id=f"{self.progress_activity_id}:{self._progress_ordinal}",
+                    phase="INDEPENDENT_TICK_EVIDENCE", unit="canonical_ticks", total_units=None,
+                )
+            captured = copy_ticks_range_evidence(
+                self.copy_ticks_range, symbol=self.symbol, start_utc=start_utc,
+                end_utc=end_utc, selection_flags=self.selection_flags, timeframe=timeframe,
             )
-        stream = copy_ticks_range_evidence(
-            self.copy_ticks_range,
-            symbol=self.symbol,
-            start_utc=start_utc,
-            end_utc=end_utc,
-            selection_flags=self.selection_flags,
-            timeframe=getattr(self.expected_inputs, "period", None),
-        )
+            if self.progress is not None:
+                self.progress.advance(captured.count, total_units=captured.count)
+            return captured
+
+        timeframe = getattr(self.expected_inputs, "period", None)
+        # The final aggregate is always fresh and is never replaced by a recapture.
+        stream = read(timeframe if previous is None else None)
+        unavailable_reason = "segment_evidence_unavailable"
+        if previous is not None:
+            rich = previous[1]
+            if (stream.count, stream.digest) != (rich.count, rich.digest):
+                # One diagnostic-only recapture, bound to the frozen final identity.
+                try:
+                    rich = read(timeframe)
+                except Exception as exc:
+                    rich = None
+                    unavailable_reason = f"rich_recapture_failed:{type(exc).__name__}"
+                if rich is not None and (rich.count, rich.digest) != (stream.count, stream.digest):
+                    rich = None
+                    unavailable_reason = "rich_recapture_identity_mismatch"
+                elif rich is not None and rich.segment_evidence_json is None:
+                    unavailable_reason = "rich_recapture_segments_unavailable"
+            stream = replace(
+                stream, segment_evidence_json=(rich.segment_evidence_json if rich else None))
         market_divergence: MarketDivergenceEvidence | None = None
         if (owned_count, owned_digest) != (stream.count, stream.digest):
-            diagnostic = ""
+            diagnostic = (f", localization=unavailable reason={unavailable_reason}"
+                          if unavailable_reason != "segment_evidence_unavailable" else "")
             owned_segments_json = None
             localization: dict[str, object] = {
-                "status": "unavailable", "reason": "segment_evidence_unavailable", "segments": [],
+                "status": "unavailable", "reason": unavailable_reason, "segments": [],
             }
             if owned_digest != stream.digest and stream.segment_evidence_json is not None:
                 try:
@@ -945,8 +983,6 @@ class IndependentRunObserver:
                     f"count_delta={owned_count - stream.count:+d}, "
                     f"owned_digest={owned_digest}, independent_digest={stream.digest}{diagnostic})"
                 )
-        if self.progress is not None:
-            self.progress.advance(stream.count, total_units=stream.count)
         raw = end.get("observations")
         if not isinstance(raw, list):
             raise TickAttestationError("END dependency observations are absent")
@@ -965,8 +1001,11 @@ class IndependentRunObserver:
         ):
             raise TickAttestationError("observed dependency plan differs or lacks warm-up")
         assert len(payloads) == len(observations)
+        if self._verification_scope() != scope:
+            raise TickAttestationError("independent verification scope changed")
         if market_divergence is not None:
             raise ValidMarketDivergence(market_divergence, observations)
+        self._verified = (scope, stream) if timeframe is not None else None
         return stream, observations
 
     def _verify_actual(self, start: Mapping[str, object]) -> None:
