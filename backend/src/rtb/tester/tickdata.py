@@ -755,9 +755,12 @@ def _cover_real_tick_window(
     missing_start: datetime | None = None
     missing_end: datetime | None = None
     tradable_total = covered_total = 0
-    cursor = start
-    while cursor < end:
-        chunk_end = min(cursor + timedelta(days=chunk_days), end)
+    from rtb.tester.provider_diagnostics import balanced_tick_windows
+
+    for cursor, inclusive_end in balanced_tick_windows(
+        start, end - timedelta(milliseconds=1), chunk_days=chunk_days
+    ):
+        chunk_end = inclusive_end + timedelta(milliseconds=1)
         chunk_minutes: list[datetime] = []
         while pending is not None and pending < chunk_end:
             chunk_minutes.append(pending)
@@ -806,7 +809,6 @@ def _cover_real_tick_window(
             progress(chunk.start_utc, chunk.end_utc, len(chunks) - 1, chunk.tick_count)
         tradable_total += len(chunk_minutes)
         covered_total += covered
-        cursor = chunk_end
     if pending is not None:
         raise TickDataError("tradable M1 minute is outside coverage window")
     if missing_start is not None:

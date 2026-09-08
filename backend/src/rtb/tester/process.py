@@ -1992,9 +1992,9 @@ def copy_ticks_range_chunked(
         accumulator.configure_segments(
             symbol=symbol, timeframe=timeframe, start_utc=start_utc,
             end_utc=end_utc + timedelta(milliseconds=1))
-    cursor = start_utc
-    while cursor <= end_utc:
-        chunk_end = min(cursor + timedelta(days=chunk_days), end_utc)
+    from rtb.tester.provider_diagnostics import balanced_tick_windows
+
+    for cursor, chunk_end in balanced_tick_windows(start_utc, end_utc, chunk_days=chunk_days):
         if symbol_select is None:
             leaves = ((cursor, chunk_end, copy_ticks_range(
                 symbol, cursor, chunk_end, selection_flags,
@@ -2037,9 +2037,6 @@ def copy_ticks_range_chunked(
                     ) from exc
         except MarketDataAcquisitionError as exc:
             raise TickAttestationError(str(exc)) from exc
-        if chunk_end == end_utc:
-            break
-        cursor = chunk_end + timedelta(milliseconds=1)
     return accumulator.evidence()
 
 

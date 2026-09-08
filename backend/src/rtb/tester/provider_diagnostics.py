@@ -17,6 +17,45 @@ _LONG_NUMBER = re.compile(r"\b\d{6,}\b")
 _IP_ADDRESS = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 
 
+def balanced_tick_windows(
+    start_utc: datetime, end_utc: datetime, *, chunk_days: int,
+) -> Iterator[tuple[datetime, datetime]]:
+    """Balance inclusive provider windows without changing input precision.
+
+    Day-sized bounds retain day/minute alignment for coverage. Fractional
+    day bounds balance millisecond units, never exceeding the original
+    maximum span. Submillisecond provider-step behavior is retained.
+    Empty results remain acquisition errors.
+    """
+    if chunk_days <= 0:
+        raise ValueError("chunk_days must be positive")
+    maximum = timedelta(days=chunk_days)
+    step = timedelta(milliseconds=1)
+    if start_utc > end_utc:
+        return
+    duration = end_utc - start_utc + step
+    if maximum < step:
+        cursor = start_utc
+        while cursor <= end_utc:
+            right = min(cursor + maximum, end_utc)
+            yield cursor, right
+            cursor = right + step
+        return
+    quotient, residual = divmod(duration, maximum)
+    count = quotient + bool(residual)
+    quantum = timedelta(days=1) if maximum == timedelta(days=maximum.days) else step
+    units, remainder = divmod(duration, quantum)
+    units_per_chunk, extra_units = divmod(units, count)
+    cursor = start_utc
+    for index in range(count):
+        span = quantum * (units_per_chunk + (index < extra_units))
+        if index == count - 1:
+            span += remainder
+        right = cursor + span - step
+        yield cursor, right
+        cursor = right + step
+
+
 def sanitized_provider_text(value: object, *, limit: int = 160) -> str:
     text = re.sub(r"[\x00-\x1f\x7f]+", " ", str(value))
     text = _PRIVATE_PATH.sub("[path]", text)
