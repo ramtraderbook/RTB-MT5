@@ -1731,10 +1731,13 @@ def test_end_refuses_each_substituted_dependency_axis(change: dict[str, object])
         )
 
 
-@pytest.mark.parametrize("changed", ("bid", "ask", "time", "time_msc", "last",
-                                    "volume", "volume_real", "order", "missing",
-                                    "independent_missing"))
+@pytest.mark.parametrize("changed", [
+    pytest.param((field, mixed), id=f"{field}-mixed={mixed}")
+    for field in (*attestation.CANONICAL_TICK_FIELDS, "order", "missing", "independent_missing")
+    for mixed in (False, True)
+])
 def test_market_divergence_preserves_field_localization(tmp_path, changed) -> None:
+    changed, foreign_frames = changed
     start = datetime(2025, 1, 1, tzinfo=UTC)
     end = start + timedelta(days=2)
     ticks = tuple(dataclasses.replace(_tick_at(start), bid=price, ask=price + 0.1)
@@ -1771,6 +1774,10 @@ def test_market_divergence_preserves_field_localization(tmp_path, changed) -> No
                        "count": item.count, "ordered_digest": item.ordered_digest,
                        "multiset_digest": item.multiset_digest, "fields": item.fields})
     frames.append({**common, "event": "END", "segments": len(segments.segments)})
+    if foreign_frames:
+        foreign = [{**frame, "attempt_id": "earlier-attempt", "reservation_sha256": "b" * 64}
+                   for frame in frames]
+        frames = [foreign[0], frames[0], *foreign[1:], *frames[1:]]
     journal = tmp_path / "localized.log"
     journal.write_text(
         _frame("START", actual={"inputs": {}, "period": 16385}) + "\n"
@@ -1778,8 +1785,12 @@ def test_market_divergence_preserves_field_localization(tmp_path, changed) -> No
                  daily_bid_extrema=[dataclasses.asdict(x) for x in source.daily_bid_extrema])
         + "\n" + ("\n".join("RTB_TICK_SEGMENT|" + json.dumps(x) for x in frames)
                     if changed != "missing" else ""), encoding="utf-8")
+    def read_independent(symbol, provider_start, provider_end, flags, timeframe):
+        assert timeframe == "H1"  # The production observer must bind the observed period.
+        return independent
+
     observer = IndependentRunObserver(
-        journal, IndependentTickEvidenceReader(lambda *_args: independent), "EURUSD", -1,
+        journal, IndependentTickEvidenceReader(read_independent), "EURUSD", -1,
         "a" * 64, "attempt-1", 4, (), journal_mode="replace",
         expected_inputs=EffectiveRunInputs("H1", "{}", start.isoformat(), end.isoformat()))
     with pytest.raises(attestation.ValidMarketDivergence) as raised:

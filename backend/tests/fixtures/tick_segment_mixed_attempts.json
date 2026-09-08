@@ -1,0 +1,132 @@
+{
+  "provenance": {
+    "source": "Research-01 Tester Agent journal 20260908.log; isolated900 campaign incident1",
+    "capture": "Unmodified two SEGMENT JSON payloads and independent day249 from recorded evidence. Test wrappers narrow scope and renumber index synthetically; not authenticated replay or a changed incident.",
+    "incident_window": "2023-03-02/2024-03-01",
+    "whole_journal_frame_counts": {
+      "earlier_model4": 732,
+      "final_oos": 367
+    }
+  },
+  "source_segment": {
+    "schema": "rtb.tick-segment-frame/v2",
+    "event": "SEGMENT",
+    "attempt_id": "42dc70ddcfdf35fbd7427e843c20cb8bba2caa29454eb2c995b46450c81f1824",
+    "reservation_sha256": "fb12dfd1a723b6c7b9d2fa35a326730f8bb38c89aed534691a9509a3d976c626",
+    "index": 249,
+    "start_msc": 1699228800000,
+    "end_msc": 1699315200000,
+    "count": 156388,
+    "ordered_digest": "59d135255da1a426aa19ef30a2983109697dfa96e765830669125ef088844288",
+    "multiset_digest": "aa6429246c7f37e7cbeb27d40bc691c8ae5274c28272b772030703f12d8d564a",
+    "fields": {
+      "time": [
+        156388,
+        "eb6e5042ce9c3b70270ce5e4ab96f2f13da129baa4663977b8fb20f2b1046f6f"
+      ],
+      "time_msc": [
+        156388,
+        "71e0e7a278311c04c89ad85ad6d9d9edfd156034c7ec982fa309281cb6de4614"
+      ],
+      "bid": [
+        156388,
+        "29ef9ed3e91d72af8d17864c97b35049e4bd9338abf2d82c3fa500690510f2b6"
+      ],
+      "ask": [
+        156388,
+        "721b2ad6f38e741dbd484fadcbe7241b6adbbc924051561967d7804b46720f1f"
+      ],
+      "last": [
+        156388,
+        "78d28df27b89582628c2537be741d1602a9863384809418541e31d583c4bf523"
+      ],
+      "volume": [
+        156388,
+        "2246a9e564671da7ef1e35cd42ae893d269e81d68194bd5d581ecc17ff3dbe57"
+      ],
+      "volume_real": [
+        156388,
+        "548f0048dc7a38ca08b4c33dd5edb3d81fc427860e2c6c64be4b03d75a98f4d7"
+      ]
+    }
+  },
+  "foreign_segment": {
+    "schema": "rtb.tick-segment-frame/v2",
+    "event": "SEGMENT",
+    "attempt_id": "f837f7022c4637255b80d2289a336270582a14fd841e2a4bc53f431f6de09488",
+    "reservation_sha256": "8268fbbdec789e19bf1e4de9b1abce910e150a408001f71406cfbee645cd604b",
+    "index": 389,
+    "start_msc": 1614556800000,
+    "end_msc": 1614643200000,
+    "count": 170037,
+    "ordered_digest": "bb6ea987795c04429eab86ee4c747cd253c5f030b2333a0d64600b6ae3c79cb0",
+    "multiset_digest": "d69c2e4eb5223f15c93fad00897c64404f6136506a79a4f70c97089d76613d13",
+    "fields": {
+      "time": [
+        170037,
+        "7ba70e660b2bd318380f8fb60bca0ba54b932d7906833ced4e49da6ed91facb8"
+      ],
+      "time_msc": [
+        170037,
+        "5f8b62837249753995d3c9d4c3b3eb70e27997691a62ce3b975dc870db1ae61b"
+      ],
+      "bid": [
+        170037,
+        "5d1870df5da12306edb202b20d2a3ee4eb35b9a2e6ef75de1460bc81d9d4c910"
+      ],
+      "ask": [
+        170037,
+        "5fbaedc1ca6405bb9b646acd773cab72becf6c9ad43ec13ca84d686abddefd29"
+      ],
+      "last": [
+        170037,
+        "688c90f82faaaba1098b23541c32550d592a6f921947f23d71bf428e3e7bc741"
+      ],
+      "volume": [
+        170037,
+        "02a42f618f63912ad59dd892ec239a38e222060391bf4f1b4c0cf54e7217d76f"
+      ],
+      "volume_real": [
+        170037,
+        "090a593f1beaea83be13e291f46adad1c3ff0cfb40d2f4096f25d19e95753b2e"
+      ]
+    }
+  },
+  "independent_segment": {
+    "count": 156388,
+    "end_utc": "2023-11-07T00:00:00Z",
+    "fields": {
+      "ask": [
+        156388,
+        "d66ae1cbd6d8b2f580d958aa354fe7bc4fd3e7f48dcb6dff3391a7e2d62c00ea"
+      ],
+      "bid": [
+        156388,
+        "f641ea78c5dff3986ee0c695781e2fd0bdc7bea9278d2c2f6aa9e0edd8df2af9"
+      ],
+      "last": [
+        156388,
+        "78d28df27b89582628c2537be741d1602a9863384809418541e31d583c4bf523"
+      ],
+      "time": [
+        156388,
+        "eb6e5042ce9c3b70270ce5e4ab96f2f13da129baa4663977b8fb20f2b1046f6f"
+      ],
+      "time_msc": [
+        156388,
+        "71e0e7a278311c04c89ad85ad6d9d9edfd156034c7ec982fa309281cb6de4614"
+      ],
+      "volume": [
+        156388,
+        "2246a9e564671da7ef1e35cd42ae893d269e81d68194bd5d581ecc17ff3dbe57"
+      ],
+      "volume_real": [
+        156388,
+        "548f0048dc7a38ca08b4c33dd5edb3d81fc427860e2c6c64be4b03d75a98f4d7"
+      ]
+    },
+    "multiset_digest": "7691ec01720950e2abfe282342e3ff150bb3d5f43cb1dcbdddb93a692c7590c3",
+    "ordered_digest": "a6288d79d89fc38de784003bb31d793f455ae57cd205a862b4273836c2c0e0a0",
+    "start_utc": "2023-11-06T00:00:00Z"
+  }
+}

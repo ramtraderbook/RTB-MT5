@@ -502,7 +502,7 @@ def _parse_owned_tick_segments(
     for line in decode_owned_journal(raw).splitlines():
         if _SEGMENT_PREFIX not in line:
             continue
-        if line.count(_SEGMENT_PREFIX) != 1 or len(values) >= 2050:
+        if line.count(_SEGMENT_PREFIX) != 1:
             raise TickAttestationError("owned tick segment frame sequence is ambiguous")
         try:
             value = json.loads(
@@ -512,6 +512,13 @@ def _parse_owned_tick_segments(
             raise TickAttestationError("owned tick segment frame is malformed") from exc
         if not isinstance(value, dict):
             raise TickAttestationError("owned tick segment frame is malformed")
+        identity = (value.get("attempt_id"), value.get("reservation_sha256"))
+        if any(not isinstance(part, str) or not part for part in identity):
+            raise TickAttestationError("owned tick segment identity is malformed")
+        if identity != (attempt_id, reservation_sha256):
+            continue
+        if len(values) >= 2050:
+            raise TickAttestationError("owned tick segment frame sequence is ambiguous")
         values.append(value)
     if len(values) < 3:
         raise TickAttestationError("owned tick segment frame sequence is incomplete")
