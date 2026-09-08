@@ -206,6 +206,16 @@ from rtb.storage.repositories import BacktestRepository, Strategy
 __all__ = ["freeze_approved_package"]
 
 
+def _has_funnel_policy(conn: sqlite3.Connection, campaign_id: int) -> bool:
+    # Pre-funnel databases retain the stricter legacy true-WFO requirement.
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' "
+        "AND name='campaign_execution_fidelity_policies'"
+    ).fetchone() is not None and conn.execute(
+        "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?", (campaign_id,)
+    ).fetchone() is not None
+
+
 def _professional_evidence_if_required(
     conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
 ) -> ProfessionalApprovalEvidenceRecord | None:
@@ -265,6 +275,17 @@ def _professional_evidence_if_required(
             f"candidate {candidate.candidate_id!r} lacks persisted passing causal evidence; "
             "freeze refused"
         )
+    if _has_funnel_policy(conn, campaign.id):
+        from rtb.campaign.professional_approval import require_funnel_approval_authority
+
+        try:
+            require_funnel_approval_authority(conn, campaign=campaign, candidate=candidate)
+        except (KeyError, TypeError, ValueError) as error:
+            raise IncompleteApprovalEvidenceError(
+                f"candidate {candidate.candidate_id!r} funnel authority is incomplete; "
+                "freeze refused"
+            ) from error
+        return evidence
     true_wf = conn.execute(
         "SELECT verdict FROM true_walk_forward_results WHERE candidate_id=?", (candidate.id,)
     ).fetchone()
@@ -434,6 +455,18 @@ def freeze_approved_package(
     professional = _professional_evidence_if_required(
         conn, campaign=campaign, candidate=candidate
     )
+    if professional is not None and _has_funnel_policy(conn, campaign.id):
+        from rtb.campaign.professional_approval import require_profiled_final_oos_binding
+        from rtb.storage.ingest import StrategyBinding
+
+        try:
+            require_profiled_final_oos_binding(conn, campaign=campaign, candidate=candidate,
+                binding=StrategyBinding(strategy.strategy_id, strategy.version,
+                                        strategy.magic_number, strategy.symbol, strategy.timeframe))
+        except (KeyError, TypeError, ValueError) as error:
+            raise IncompleteApprovalEvidenceError(
+                "funnel final OOS binding is incomplete"
+            ) from error
     require_oos_causality_precondition(
         conn,
         campaign_id=campaign.id,

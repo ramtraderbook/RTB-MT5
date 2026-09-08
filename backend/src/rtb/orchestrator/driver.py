@@ -119,6 +119,13 @@ from rtb.campaign.pipeline import (
     record_true_walk_forward_rejection,
     reject_exhausted_revalidation_retries,
 )
+from rtb.campaign.professional_approval import (
+    _metrics_json,
+    require_funnel_approval_authority,
+)
+from rtb.campaign.professional_approval import (
+    require_profiled_final_oos_binding as _require_profiled_final_oos_binding,
+)
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
     OOSPromotionPolicy,
@@ -230,9 +237,9 @@ from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
     StagedOptimizationRepository,
 )
-from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
-from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -552,10 +559,6 @@ def _elapsed_seconds(start_utc: str, now_utc: str) -> float:
     strings -- never a wall-clock read, always derived from the two
     supplied, caller/`now_fn`-sourced timestamps (Judgment Day FIX-6)."""
     return (_parse_datetime(now_utc) - _parse_datetime(start_utc)).total_seconds()
-
-
-def _metrics_json(metrics: object) -> str:
-    return json.dumps(dataclasses.asdict(metrics), sort_keys=True, separators=(",", ":"))
 
 
 def _resolve_effective_params(conn: sqlite3.Connection, current: Candidate) -> dict[str, object]:
@@ -2322,67 +2325,6 @@ def _emit_unselectable_grid(
     _emit_grid_report(deps, summary, stage="optimization")
 
 
-def _require_profiled_final_oos_binding(
-    conn: sqlite3.Connection,
-    *,
-    campaign: Campaign,
-    candidate: Candidate,
-    binding: StrategyBinding,
-) -> None:
-    from rtb.orchestrator.producers import _report_from_payload
-
-    final_oos = FinalOosRepository(conn)
-    bound = final_oos.require_binding(campaign_id=campaign.id, candidate_id=candidate.id)
-    active = final_oos.active_attempt(campaign_id=campaign.id, candidate_id=candidate.id)
-    passes = conn.execute(
-        "SELECT attempt_id FROM professional_stage_attempts WHERE candidate_id=? "
-        "AND stage='final-oos' AND state='COMMITTED' AND verdict='PASS'",
-        (candidate.id,),
-    ).fetchall()
-    if len(passes) != 1 or passes[0][0] != active.attempt_id:
-        raise ValueError("profile-bound OOS requires exactly one active passing attempt")
-    attempt = ProfessionalAttemptRepository(conn).require_passing_attempt(
-        attempt_id=active.attempt_id,
-        candidate_id=candidate.id,
-        stage="final-oos",
-    )
-    receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
-    outcome = json.loads(attempt.outcome_json or "{}")
-    report = _report_from_payload(outcome.get("report"))
-    stage_id = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
-    oos = OOSResultRepository(conn).get(campaign.id)
-    if stage_id is None or oos is None:
-        raise ValueError("profile-bound OOS binding has no persisted result")
-    stored = BacktestRepository(conn).get(stage_id)
-    expected_run_hash = run_hash(
-        report,
-        binding,
-        CandidateStageBinding(candidate.id, "out-of-sample", "binding-check"),
-    )
-    expected = {
-        "attempt_id": active.attempt_id,
-        "backtest_id": stage_id,
-        "campaign_id": campaign.id,
-        "candidate_id": candidate.id,
-        "metrics_sha256": hashlib.sha256(_metrics_json(report.metrics).encode()).hexdigest(),
-        "oos_result_id": oos.id,
-        "outcome_sha256": hashlib.sha256((attempt.outcome_json or "").encode()).hexdigest(),
-        "receipt_sha256": attempt.receipt_sha256,
-        "report_sha256": receipt.report_sha256,
-        "run_hash": expected_run_hash,
-    }
-    if (
-        bound != expected
-        or stored.run_hash != expected_run_hash
-        or (
-        oos.candidate_id != candidate.id
-        or oos.backtest_id != stage_id
-        or oos.metrics_json != _metrics_json(report.metrics)
-        )
-    ):
-        raise ValueError("profile-bound OOS persisted evidence differs from attempt binding")
-
-
 def _persist_profiled_final_oos_projection(
     conn: sqlite3.Connection,
     *,
@@ -3670,17 +3612,12 @@ def _persist_professional_approval_evidence(
     if not attempts.has_authority():
         raise ValueError("professional approval authority is unavailable")
     if funnel:
-        selection = conn.execute(
-            "SELECT promotion_sha256,selection_root_sha256,result_sha256 "
-            "FROM staged_selection_results WHERE candidate_id=?", (candidate.id,),
-        ).fetchone()
-        calibration = FunnelCalibrationRepository(conn).outcome(candidate.id)
-        if selection is None or calibration is None or calibration.verdict != "PASS":
-            raise ValueError("professional funnel lineage is incomplete")
+        selection = require_funnel_approval_authority(conn, campaign=campaign, candidate=candidate)
         staged_search = {
             "integrity": "PASS", "kind": "MODEL1_SELECTION",
-            "promotion_sha256": selection[0],
-            "selection_root_sha256": selection[1], "result_sha256": selection[2],
+            "promotion_sha256": selection.promotion_sha256,
+            "selection_root_sha256": selection.selection_root_sha256,
+            "result_sha256": hashlib.sha256(selection.canonical_json().encode()).hexdigest(),
         }
         attempt_rows = conn.execute(
             "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "

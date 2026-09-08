@@ -1,0 +1,170 @@
+"""Read-only professional approval authority shared by producer and freezer."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import sqlite3
+
+from rtb.campaign.staged_optimization_gate import require_funnel_selection_authority
+from rtb.causality import AuthenticatedCausalityEnvelope
+from rtb.optimization.models import FunnelSelectionResult
+from rtb.storage.campaigns import (
+    Campaign,
+    Candidate,
+    CandidateBacktestRepository,
+    OOSResultRepository,
+)
+from rtb.storage.evidence import FinalOosRepository, ProfessionalAttemptRepository
+from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
+from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, run_hash
+from rtb.storage.repositories import BacktestRepository
+from rtb.tester.receipt import TesterExecutionReceipt
+
+
+def _metrics_json(metrics: object) -> str:
+    return json.dumps(dataclasses.asdict(metrics), sort_keys=True, separators=(",", ":"))
+
+
+def require_funnel_approval_authority(
+    conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate
+) -> FunnelSelectionResult:
+    """Reconstruct policy, selection, and selected decisive receipt; never trust a PASS label."""
+    policy = ExecutionFidelityRepository(conn).require(campaign.id)
+    selection = require_funnel_selection_authority(conn, candidate.id)
+    calibration = FunnelCalibrationRepository(conn)
+    result = calibration.outcome(candidate.id)
+    if result is None or result.verdict != "PASS":
+        raise ValueError("professional funnel calibration is not passing")
+    row = conn.execute(
+        "SELECT campaign_id,policy_sha256 FROM funnel_calibration_results WHERE candidate_id=?",
+        (candidate.id,),
+    ).fetchone()
+    fresh = conn.execute(
+        "SELECT campaign_id,params_json FROM candidates WHERE id=?", (candidate.id,)
+    ).fetchone()
+    if row != (campaign.id, policy.canonical_sha256()) or fresh != (
+        campaign.id,
+        result.selected_parameters_json,
+    ):
+        raise ValueError("professional funnel calibration ownership or parameters differ")
+    promotion = json.loads(
+        conn.execute(
+            "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=?",
+            (candidate.id,),
+        ).fetchone()[0]
+    )["shortlist"]
+    position = result.selected_shortlist_position
+    selected = calibration.get_attempt(candidate.id, position)
+    promoted = promotion[position - 1]
+    if (
+        selected is None
+        or selected.verdict != "PASS"
+        or selected.parameters_json != result.selected_parameters_json
+        or selected.parameters_json != promoted["parameters_json"]
+        or selected.model1_ordinal != promoted["ordinal"]
+    ):
+        raise ValueError("professional funnel selected calibration differs from frozen shortlist")
+    predecessors = tuple(calibration.get_attempt(candidate.id, index) for index in (1, 2))
+    if (position == 1 and predecessors[1] is not None) or (
+        position == 2 and (predecessors[0] is None or predecessors[0].verdict != "FAIL")
+    ):
+        raise ValueError("professional funnel calibration order differs")
+    attempts = ProfessionalAttemptRepository(conn)
+    attempt = attempts.require_passing_attempt(
+        attempt_id=selected.professional_attempt_id,
+        candidate_id=candidate.id,
+        stage="winner-revalidation",
+    )
+    receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
+    reservation = receipt.reservation_identity
+    causal = conn.execute(
+        "SELECT evidence_json FROM causal_validation_results WHERE candidate_id=?", (candidate.id,)
+    ).fetchone()
+    if (
+        attempt.shortlist_position != position
+        or attempt.receipt_sha256 != selected.receipt_sha256
+        or reservation.requested_parameters_json != selected.parameters_json
+        or reservation.campaign_id != campaign.campaign_id
+        or causal is None
+        or AuthenticatedCausalityEnvelope.from_json(causal[0]).identity.attempt_id
+        != attempt.attempt_id
+    ):
+        raise ValueError("professional funnel selected receipt or causal binding differs")
+    final = FinalOosRepository(conn).active_attempt(
+        campaign_id=campaign.id, candidate_id=candidate.id
+    )
+    final = attempts.require_passing_attempt(
+        attempt_id=final.attempt_id, candidate_id=candidate.id, stage="final-oos"
+    )
+    final_identity = TesterExecutionReceipt.from_json(final.receipt_json or "").reservation_identity
+    if (
+        final_identity.requested_parameters_json != selected.parameters_json
+        or final_identity.campaign_id != campaign.campaign_id
+        or final_identity.code_sha256 != reservation.code_sha256
+        or final_identity.requested_profile_sha256 != reservation.requested_profile_sha256
+    ):
+        raise ValueError("professional funnel final OOS differs from selected Model4 execution")
+    return selection
+
+
+def require_profiled_final_oos_binding(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    binding: StrategyBinding,
+) -> None:
+    from rtb.orchestrator.producers import _report_from_payload
+
+    final_oos = FinalOosRepository(conn)
+    bound = final_oos.require_binding(campaign_id=campaign.id, candidate_id=candidate.id)
+    active = final_oos.active_attempt(campaign_id=campaign.id, candidate_id=candidate.id)
+    passes = conn.execute(
+        "SELECT attempt_id FROM professional_stage_attempts WHERE candidate_id=? "
+        "AND stage='final-oos' AND state='COMMITTED' AND verdict='PASS'",
+        (candidate.id,),
+    ).fetchall()
+    if len(passes) != 1 or passes[0][0] != active.attempt_id:
+        raise ValueError("profile-bound OOS requires exactly one active passing attempt")
+    attempt = ProfessionalAttemptRepository(conn).require_passing_attempt(
+        attempt_id=active.attempt_id,
+        candidate_id=candidate.id,
+        stage="final-oos",
+    )
+    receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
+    outcome = json.loads(attempt.outcome_json or "{}")
+    report = _report_from_payload(outcome.get("report"))
+    stage_id = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
+    oos = OOSResultRepository(conn).get(campaign.id)
+    if stage_id is None or oos is None:
+        raise ValueError("profile-bound OOS binding has no persisted result")
+    stored = BacktestRepository(conn).get(stage_id)
+    expected_run_hash = run_hash(
+        report,
+        binding,
+        CandidateStageBinding(candidate.id, "out-of-sample", "binding-check"),
+    )
+    expected = {
+        "attempt_id": active.attempt_id,
+        "backtest_id": stage_id,
+        "campaign_id": campaign.id,
+        "candidate_id": candidate.id,
+        "metrics_sha256": hashlib.sha256(_metrics_json(report.metrics).encode()).hexdigest(),
+        "oos_result_id": oos.id,
+        "outcome_sha256": hashlib.sha256((attempt.outcome_json or "").encode()).hexdigest(),
+        "receipt_sha256": attempt.receipt_sha256,
+        "report_sha256": receipt.report_sha256,
+        "run_hash": expected_run_hash,
+    }
+    if (
+        bound != expected
+        or stored.run_hash != expected_run_hash
+        or (
+            oos.candidate_id != candidate.id
+            or oos.backtest_id != stage_id
+            or oos.metrics_json != _metrics_json(report.metrics)
+        )
+    ):
+        raise ValueError("profile-bound OOS persisted evidence differs from attempt binding")
