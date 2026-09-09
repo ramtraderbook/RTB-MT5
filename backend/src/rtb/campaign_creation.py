@@ -55,7 +55,7 @@ class CampaignCreationRequest:
     screening_opt_in: bool
     real_tick_admission_policy: str
     execution_fidelity: dict[str, object] | None
-    oos_promotion_policy: str = "none"
+    oos_promotion_policy: str
     symbol: str | None = None
     timeframe: str | None = None
 

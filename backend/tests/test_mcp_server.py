@@ -880,28 +880,67 @@ class TestSdkDispatchConcurrencyAndParity:
 
 
 class TestResearchCampaignCreationDispatch:
-    def test_create_campaign_persists_the_professional_oos_promotion_policy(
-        self, tmp_path: Path, fake_mt5, authoring_context, verification_context
-    ) -> None:
-        database = tmp_path / "research-workflow.db"
+    def _server(
+        self, database: Path, fake_mt5, authoring_context, verification_context
+    ) -> tuple[RtbMcpServer, sqlite3.Connection, int]:
         execution_profile_id = _seed_ready_execution_profile(database)
         conn = db.connect(database)
+        context = ResearchWorkflowContext(conn=conn, now_fn=lambda: "2026-08-31T00:00:00Z")
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "research_01"),
+            _connected(fake_mt5),
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+            research_workflow_context=context,
+        )
+        return server, conn, execution_profile_id
+
+    def test_create_campaign_refuses_an_omitted_oos_promotion_policy(
+        self, tmp_path: Path, fake_mt5, authoring_context, verification_context
+    ) -> None:
+        server, conn, execution_profile_id = self._server(
+            tmp_path / "research-workflow.db",
+            fake_mt5,
+            authoring_context,
+            verification_context,
+        )
         try:
-            context = ResearchWorkflowContext(
-                conn=conn, now_fn=lambda: "2026-08-31T00:00:00Z"
-            )
-            server = RtbMcpServer(
-                _terminal_config(Mode.RESEARCH, "research_01"),
-                _connected(fake_mt5),
-                authoring_context=authoring_context,
-                verification_context=verification_context,
-                research_workflow_context=context,
-            )
             body = _campaign_body(
-                "20260831-eurusd-h1-mcp-policy-001",
+                "20260831-eurusd-h1-mcp-policy-omitted-001",
                 execution_profile_id=execution_profile_id,
             )
-            body["oos_promotion_policy"] = "professional"
+            body.pop("oos_promotion_policy")
+
+            payload = json.loads(server.dispatch("create_campaign", body)[0].text)
+
+            assert payload["ok"] is False
+            assert payload["error"] == "ValidationError"
+            assert "oos_promotion_policy" in payload["message"]
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+        finally:
+            conn.close()
+
+    @pytest.mark.parametrize("policy_name", ("none", "professional"))
+    def test_create_campaign_persists_an_explicit_oos_promotion_policy(
+        self,
+        tmp_path: Path,
+        fake_mt5,
+        authoring_context,
+        verification_context,
+        policy_name: str,
+    ) -> None:
+        server, conn, execution_profile_id = self._server(
+            tmp_path / f"research-workflow-{policy_name}.db",
+            fake_mt5,
+            authoring_context,
+            verification_context,
+        )
+        try:
+            body = _campaign_body(
+                f"20260831-eurusd-h1-mcp-policy-{policy_name}-001",
+                execution_profile_id=execution_profile_id,
+            )
+            body["oos_promotion_policy"] = policy_name
 
             payload = json.loads(server.dispatch("create_campaign", body)[0].text)
 
@@ -909,7 +948,12 @@ class TestResearchCampaignCreationDispatch:
             campaign = CampaignRepository(conn).get(body["campaign_id"])
             pin = OOSPromotionPolicyRepository(conn).get(campaign.id)
             assert pin is not None
-            assert pin.policy_json == OOSPromotionPolicy.calibrated_defaults().canonical_json()
+            expected = (
+                '{"name":"none","version":1}'
+                if policy_name == "none"
+                else OOSPromotionPolicy.calibrated_defaults().canonical_json()
+            )
+            assert pin.policy_json == expected
         finally:
             conn.close()
 

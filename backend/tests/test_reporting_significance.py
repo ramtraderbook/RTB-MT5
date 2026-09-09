@@ -258,6 +258,35 @@ class TestTheIntervalIsClampedAndTheApproximationIsFlagged:
         assert assessed.confidence_low_percent is not None
 
 
+class TestExactAdequacyCounts:
+    @pytest.mark.parametrize(
+        ("wins", "losses", "expected"),
+        (
+            (35, 5, True),
+            (36, 5, True),
+            (37, 4, False),
+        ),
+    )
+    def test_integer_counts_decide_the_normal_approximation_boundary(
+        self, wins: int, losses: int, expected: bool
+    ) -> None:
+        assessed = assess_net_results([25.0] * wins + [-25.0] * losses)
+
+        assert assessed.win_count == wins
+        assert assessed.normal_approximation_adequate is expected
+
+    def test_percentage_reconstruction_remains_the_fallback_without_a_win_count(self):
+        assessed = assess_edge(
+            trade_count=41,
+            win_count=None,
+            observed_win_rate_percent=100.0 * 36 / 41,
+            average_win=25.0,
+            average_loss=-25.0,
+        )
+
+        assert assessed.normal_approximation_adequate is False
+
+
 class TestTheCrossingConclusion:
     def test_a_clear_edge_is_reported_as_clear(self):
         """A large, consistent sample can put the interval clear.

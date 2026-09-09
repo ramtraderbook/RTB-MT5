@@ -60,6 +60,7 @@ def campaign_plan(root: Path) -> CampaignPlan:
     robustness = RobustnessConfigRequest.model_validate(body)
     body["smoke"] = {"window_days": 7, "min_smoke_trades": 1}
     body["oos_criterion"] = "default"
+    body["oos_promotion_policy"] = "professional"
     path = root / "config" / "pipeline.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(body, indent=2), encoding="utf-8")
@@ -304,6 +305,7 @@ def campaign_request(plan: CampaignPlan, profile_id: int) -> CampaignCreateReque
         execution_profile_id=profile_id,
         screening_opt_in=False,
         real_tick_admission_policy="real-ticks-only",
+        oos_promotion_policy="professional",
         execution_fidelity=None,
     )
 
@@ -396,6 +398,7 @@ def preflight_authoring(plan, root, evidence):
             robustness_config=request.robustness_config.to_canonical_json(
                 real_tick_admission_policy=request.real_tick_admission_policy,
             ),
+            oos_promotion_policy=plan.configs.oos_promotion_policy,
         )
         _validate_evidence_window_or_exit(
             campaign, from_date=date.fromisoformat(AUTHORING_FROM_DATE),

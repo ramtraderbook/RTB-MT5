@@ -152,6 +152,7 @@ _BODY = {
     "oos_end_utc": "2022-01-01T00:00:00Z",
     "robustness_config": _ROBUSTNESS_CONFIG,
     "execution_profile_id": 1,
+    "oos_promotion_policy": "none",
 }
 
 
@@ -417,7 +418,9 @@ class TestCreateCampaignSuccess:
         self, client: TestClient, db_path: Path
     ) -> None:
         scope = _body(symbol="EURUSD", timeframe="H1")
-        for field in ("campaign_id", "spec", "execution_profile_id"):
+        for field in (
+            "campaign_id", "spec", "execution_profile_id", "oos_promotion_policy"
+        ):
             scope.pop(field)
         observer = db.connect(db_path)
         data_version = observer.execute("PRAGMA data_version").fetchone()
@@ -505,7 +508,9 @@ class TestCreateCampaignSuccess:
             malformed_id = cursor.lastrowid
 
         scope = _body(symbol="EURUSD", timeframe="H1")
-        for field in ("campaign_id", "spec", "execution_profile_id"):
+        for field in (
+            "campaign_id", "spec", "execution_profile_id", "oos_promotion_policy"
+        ):
             scope.pop(field)
         compatibility = client.post("/execution-profiles/compatibility", json=scope)
         assert compatibility.status_code == 200
@@ -1412,14 +1417,29 @@ class TestCreationAndActivationAreSeparate:
         assert opted_out.json()["screening_opt_in"] is False
 
 
-def test_creation_persists_default_and_professional_oos_policy(
+def test_creation_requires_an_explicit_oos_promotion_policy(
+    client: TestClient, db_path: Path
+) -> None:
+    body = _body(campaign_id="20260831-oos-omitted-001")
+    del body["oos_promotion_policy"]
+
+    response = client.post("/campaigns", json=body)
+
+    assert response.status_code == 422
+    with db.connect(db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+
+def test_creation_persists_explicit_none_and_professional_oos_policy(
     client: TestClient, db_path: Path
 ) -> None:
     assert client.post(
         "/campaigns", json=_body(campaign_id="20260831-oos-none-001")
     ).status_code == 201
-    professional = _body(campaign_id="20260831-oos-professional-001")
-    professional["oos_promotion_policy"] = "professional"
+    professional = _body(
+        campaign_id="20260831-oos-professional-001",
+        oos_promotion_policy="professional",
+    )
     assert client.post("/campaigns", json=professional).status_code == 201
 
     with db.connect(db_path) as conn:

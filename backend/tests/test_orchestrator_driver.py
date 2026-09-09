@@ -3850,6 +3850,12 @@ def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
             id="strong-75-trade-pass",
         ),
         pytest.param(
+            _make_significance_oos_report(n_trades=41, wins=36),
+            OutcomeKind.APPROVED,
+            True,
+            id="exact-five-non-wins-boundary-pass",
+        ),
+        pytest.param(
             _make_significance_oos_report(n_trades=20, wins=12),
             OutcomeKind.REJECTED_BY_GATE,
             False,

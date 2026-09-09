@@ -137,6 +137,7 @@ def _campaign_body(campaign_id: str, *, execution_profile_id: int = 1,
         },
         "execution_profile_id": execution_profile_id,
         "real_tick_admission_policy": policy,
+        "oos_promotion_policy": "none",
         "screening_opt_in": screening_opt_in,
     }
     if screening_opt_in:

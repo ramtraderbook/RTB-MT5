@@ -1440,6 +1440,7 @@ def test_oos_promotion_distinguishes_economic_failure_from_inconclusive() -> Non
     (
         ((1.0,) * 5 + (-1.0,) * 5, True, SignificanceVerdict.CROSSES, EvidenceVerdict.FAIL),
         ((1.0,) * 45 + (-1.0,) * 5, True, SignificanceVerdict.ABOVE, EvidenceVerdict.PASS),
+        ((25.0,) * 36 + (-25.0,) * 5, True, SignificanceVerdict.ABOVE, EvidenceVerdict.PASS),
         ((-1.0,) * 45 + (1.0,) * 5, True, SignificanceVerdict.BELOW, EvidenceVerdict.FAIL),
         ((1.0,) * 9 + (-1.0,), False, SignificanceVerdict.ABOVE, EvidenceVerdict.FAIL),
     ),

@@ -4254,6 +4254,7 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
     monkeypatch.setattr(campaign_creation, "datetime", _CampaignClock)
     config = json.loads(config_path.read_text())
     config["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    config["oos_promotion_policy"] = "professional"
     config["optimization"]["promotion_shortlist_k"] = 2
     config_path.write_text(json.dumps(config), encoding="utf-8")
     profile = tmp_path / "profile.json"
@@ -4288,6 +4289,7 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
             **body, "campaign_id": campaign_id, "spec": {"symbol": _SYMBOL, "timeframe": _PERIOD},
             "execution_profile_id": profile_id, "screening_opt_in": True,
             "real_tick_admission_policy": "real-ticks-only",
+            "oos_promotion_policy": "professional",
             "execution_fidelity": json.loads(ExecutionFidelityPolicy().canonical_json()),
         }))
         results["bind_campaign"] = _payload(server.dispatch("bind_campaign", {"campaign_id": campaign_id}))

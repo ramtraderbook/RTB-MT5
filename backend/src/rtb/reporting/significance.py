@@ -299,7 +299,9 @@ def assess_edge(
         confidence_low_percent=low,
         confidence_high_percent=high,
         confidence_level_percent=CONFIDENCE_LEVEL_PERCENT,
-        normal_approximation_adequate=_approximation_adequate(observed, trade_count),
+        normal_approximation_adequate=_approximation_adequate(
+            observed, trade_count, win_count=win_count
+        ),
         crosses_breakeven=crosses,
     )
 
@@ -439,12 +441,21 @@ def _confidence_interval(
 
 
 def _approximation_adequate(
-    observed_win_rate_percent: float | None, trade_count: int
+    observed_win_rate_percent: float | None,
+    trade_count: int,
+    *,
+    win_count: int | None,
 ) -> bool | None:
     if observed_win_rate_percent is None or trade_count < 1:
         return None
-    successes = trade_count * observed_win_rate_percent / 100.0
-    failures = trade_count - successes
+    if win_count is not None:
+        if not 0 <= win_count <= trade_count:
+            return None
+        successes = win_count
+        failures = trade_count - win_count
+    else:
+        successes = trade_count * observed_win_rate_percent / 100.0
+        failures = trade_count - successes
     return (
         successes >= NORMAL_APPROXIMATION_MINIMUM_COUNT
         and failures >= NORMAL_APPROXIMATION_MINIMUM_COUNT
