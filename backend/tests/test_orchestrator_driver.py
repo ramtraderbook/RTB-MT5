@@ -42,7 +42,11 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.montecarlo_gate import evaluate_monte_carlo_gate
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
-from rtb.campaign.professional_gates import OOSPromotionPolicy
+from rtb.campaign.professional_gates import (
+    EvidenceVerdict,
+    OOSPromotionPolicy,
+    evaluate_oos_promotion,
+)
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
     evaluate_sensitivity_gate,
@@ -60,6 +64,7 @@ from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import (
     _claim_legacy_oos_step,
     _in_sample_upper_bound,
+    _oos_promotion_passes,
     _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
     _run_with_retry,
@@ -90,6 +95,7 @@ from rtb.registry.models import Mode, TerminalConfig
 from rtb.reporting.sink import ReportWriter
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.engine import run_monte_carlo, run_monte_carlo_with_visualization
+from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import extract_pnl_series
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.grid import generate_perturbation_grid
@@ -3693,31 +3699,37 @@ def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
     ("oos_report", "expected_kind", "expected_passed"),
     (
         pytest.param(
-            _make_profitable_report(),
+            _make_profitable_report(n_trades=75),
             OutcomeKind.APPROVED,
             True,
-            id="decisive-pass",
+            id="strong-75-trade-pass",
+        ),
+        pytest.param(
+            _make_profitable_report(n_trades=20),
+            OutcomeKind.REJECTED_BY_GATE,
+            False,
+            id="healthy-20-trades-fails-fixed-minimum-30",
         ),
         pytest.param(
             _make_profitable_report(n_trades=1),
             OutcomeKind.REJECTED_BY_GATE,
             False,
-            id="too-few-trades-with-degenerate-window",
-        ),
-        pytest.param(
-            dataclasses.replace(_make_profitable_report(), deals=()),
-            OutcomeKind.REJECTED_BY_GATE,
-            False,
-            id="positive-headline-without-oos-deals",
-        ),
-        pytest.param(
-            dataclasses.replace(
-                _make_profitable_report(),
-                deals=_make_profitable_report().deals[:1],
+            id="one-economic-operation-degenerate-traded-window",
             ),
-            OutcomeKind.REJECTED_BY_GATE,
-            False,
-            id="positive-headline-with-inconsistent-oos-deals",
+            pytest.param(
+                dataclasses.replace(_make_profitable_report(), deals=()),
+                OutcomeKind.REJECTED_BY_GATE,
+                False,
+                id="positive-headline-without-oos-deals",
+            ),
+            pytest.param(
+                dataclasses.replace(
+                    _make_profitable_report(),
+                    deals=_make_profitable_report().deals[:1],
+                ),
+                OutcomeKind.REJECTED_BY_GATE,
+                False,
+                id="positive-headline-with-inconsistent-oos-deals",
         ),
     ),
 )
@@ -3842,9 +3854,74 @@ def test_oos_promotion_policy_drives_a_binary_legacy_oos_verdict(
     assert stage == oos.backtest_id
     if not expected_passed:
         assert outcome.stopped_at == CandidateState.OPTIMIZED.value
-        assert (
-            CandidateRepository(conn).get(candidate.candidate_id).state
-            == CandidateState.CANDIDATE_REJECTED.value
+        rejected = CandidateRepository(conn).get(candidate.candidate_id)
+        assert rejected.state == CandidateState.CANDIDATE_REJECTED.value
+        assert CampaignRepository(conn).get(campaign.campaign_id).state == "CAMPAIGN_REJECTED"
+
+        # Observation #7760: a professional-policy OOS rejection records
+        # passed=false and atomically terminalizes the candidate/campaign.
+        # A later legacy/default drive must refuse before reevaluation, not
+        # reinterpret the locked look under its weaker criterion.
+        retry = FakeTester([_make_profitable_report(n_trades=75)])
+        with pytest.raises(UnsupportedEntryStateError):
+            _run(
+                conn,
+                campaign=campaign,
+                candidate=rejected,
+                strategy=strategy,
+                configs=_configs(),
+                artifacts=dataclasses.replace(_artifacts(), design_id=design_id),
+                deps=retry.deps(),
+            )
+        assert retry.calls == []
+        assert OOSResultRepository(conn).get(campaign.id).passed is False
+
+
+def test_professional_oos_policy_rejects_negative_net_profit() -> None:
+    policy = OOSPromotionPolicy.calibrated_defaults()
+    metrics = {
+        "trades": 75,
+        "net_profit": -1.0,
+        "stressed_net_expectancy": 1.0,
+        "max_drawdown_pct": 1.0,
+        "max_profit_concentration": 0.1,
+        "profitable_subperiod_fraction": 1.0,
+        "is_degradation": 0.1,
+    }
+
+    result = evaluate_oos_promotion(metrics, policy=policy, search_cost=1)
+
+    assert result.verdict is EvidenceVerdict.FAIL
+    assert result.reasons == ("net profit",)
+
+
+@pytest.mark.parametrize("search_cost", [None, 0, -1])
+def test_professional_oos_policy_marks_missing_or_nonpositive_search_cost_inconclusive(
+    search_cost: int | None,
+) -> None:
+    metrics = {
+        "trades": 75,
+        "net_profit": 1.0,
+        "stressed_net_expectancy": 1.0,
+        "max_drawdown_pct": 1.0,
+        "max_profit_concentration": 0.1,
+        "profitable_subperiod_fraction": 1.0,
+        "is_degradation": 0.1,
+    }
+
+    result = evaluate_oos_promotion(
+        metrics, policy=OOSPromotionPolicy.calibrated_defaults(), search_cost=search_cost
+    )
+
+    assert result.verdict is EvidenceVerdict.INCONCLUSIVE
+    # The existing driver adapter deliberately maps an inconclusive policy
+    # result to its non-retryable degraded-input path; this Step 1 pins that
+    # behavior rather than broadening the policy/profile change.
+    with pytest.raises(DegradedInputError, match="failed to make evidence decisive"):
+        _oos_promotion_passes(
+            metrics,
+            policy=OOSPromotionPolicy.calibrated_defaults(),
+            search_cost=search_cost,  # type: ignore[arg-type]
         )
 
 
