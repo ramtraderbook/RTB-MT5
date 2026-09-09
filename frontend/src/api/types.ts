@@ -508,6 +508,8 @@ export interface AuditRunRequest {
  * single validator — the same division of labour `AuditRunRequest` uses
  * (spec `frontend-shell`, "Audit-trigger form invokes the validated
  * endpoint only"). */
+export type OOSPromotionPolicySelection = "professional" | "none";
+
 export interface CampaignCreateRequest {
   campaign_id: string;
   symbol: string;
@@ -523,6 +525,7 @@ export interface CampaignCreateRequest {
   robustness_config: Record<string, unknown>;
   execution_profile_id: number;
   screening_opt_in: boolean;
+  oos_promotion_policy?: OOSPromotionPolicySelection;
   execution_fidelity?: Record<string, unknown>;
 }
 
@@ -535,7 +538,7 @@ export interface StoredExecutionProfileResponse {
 
 export type CampaignProfileCompatibilityRequest = Omit<
   CampaignCreateRequest,
-  "campaign_id" | "spec" | "execution_profile_id" | "screening_opt_in" | "execution_fidelity"
+  "campaign_id" | "spec" | "execution_profile_id" | "screening_opt_in" | "oos_promotion_policy" | "execution_fidelity"
 >;
 
 export interface ExecutionProfileCompatibilityResponse {

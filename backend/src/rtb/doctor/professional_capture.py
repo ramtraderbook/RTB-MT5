@@ -202,6 +202,7 @@ def capture_professional_campaign(
         execution_profile_windows=windows,
         screening_opt_in=request.screening_opt_in,
         execution_fidelity=ExecutionFidelityPolicy() if request.screening_opt_in else None,
+            oos_promotion_policy=configs.oos_promotion_policy,
     )
     return ProfessionalCaptureResult(
         profile_id,

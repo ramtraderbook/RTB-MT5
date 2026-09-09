@@ -34,6 +34,7 @@ from rtb.campaign.errors import CandidateOwnershipError, IncompleteApprovalEvide
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.orchestrator import driver
 from rtb.orchestrator.models import OutcomeKind, PipelineOutcome
 from rtb.permissions.capabilities import MODE_CAPABILITIES, Capability
@@ -1632,3 +1633,41 @@ def test_main_exits_cleanly_for_a_screening_pause_without_a_divergence_incident(
 
     assert excinfo.value.code == 0
     assert json.loads(capsys.readouterr().out)["kind"] == "OPERATOR_DECISION_REQUIRED"
+
+
+def test_oos_promotion_policy_preflight_refuses_pinned_none_before_work(
+    rtb_db_path: Path,
+) -> None:
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+
+    conn = db.connect(rtb_db_path)
+    try:
+        campaign = _make_campaign(conn, campaign_id="oos-none")
+        configs = load_pipeline_configs({**_VALID_CONFIG, "oos_promotion_policy": "professional"})
+        with pytest.raises(orchestrator_main._Refusal) as captured:
+            orchestrator_main._verify_campaign_config(conn, campaign, configs)
+        assert "persisted none/v1" in str(captured.value)
+        assert "supplied professional/v3" in str(captured.value)
+    finally:
+        conn.close()
+
+
+def test_oos_promotion_policy_preflight_accepts_matching_professional_pin(
+    rtb_db_path: Path,
+) -> None:
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+
+    conn = db.connect(rtb_db_path)
+    try:
+        campaign = CampaignRepository(conn).create(
+            campaign_id="oos-professional", spec_json="{}", limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z", train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z", validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z", oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z",
+            oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults(),
+        )
+        configs = load_pipeline_configs({**_VALID_CONFIG, "oos_promotion_policy": "professional"})
+        orchestrator_main._verify_campaign_config(conn, campaign, configs)
+    finally:
+        conn.close()

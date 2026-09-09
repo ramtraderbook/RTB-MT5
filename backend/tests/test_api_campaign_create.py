@@ -41,6 +41,7 @@ from rtb.campaign.robustness_config_store import (
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.robustness.config import MonteCarloConfig
@@ -52,6 +53,7 @@ from rtb.storage.campaigns import (
     CampaignRobustnessConfigRepository,
     ExecutionProfileRepository,
 )
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.tickdata import (
     DatasetWindow,
@@ -1408,3 +1410,24 @@ class TestCreationAndActivationAreSeparate:
         assert opted_in.status_code == opted_out.status_code == 201
         assert opted_in.json()["screening_opt_in"] is True
         assert opted_out.json()["screening_opt_in"] is False
+
+
+def test_creation_persists_default_and_professional_oos_policy(
+    client: TestClient, db_path: Path
+) -> None:
+    assert client.post(
+        "/campaigns", json=_body(campaign_id="20260831-oos-none-001")
+    ).status_code == 201
+    professional = _body(campaign_id="20260831-oos-professional-001")
+    professional["oos_promotion_policy"] = "professional"
+    assert client.post("/campaigns", json=professional).status_code == 201
+
+    with db.connect(db_path) as conn:
+        repository = OOSPromotionPolicyRepository(conn)
+        none = repository.get(CampaignRepository(conn).get("20260831-oos-none-001").id)
+        policy = repository.get(
+            CampaignRepository(conn).get("20260831-oos-professional-001").id
+        )
+    assert none is not None and none.policy_json == '{"name":"none","version":1}'
+    assert policy is not None
+    assert policy.policy_json == OOSPromotionPolicy.calibrated_defaults().canonical_json()

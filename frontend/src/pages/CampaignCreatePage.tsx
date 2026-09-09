@@ -9,6 +9,7 @@ import type { ApiResult } from "../api/client";
 import type {
   CampaignResponse,
   ExecutionProfileCompatibilityResponse,
+  OOSPromotionPolicySelection,
   StoredExecutionProfileResponse,
 } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
@@ -89,6 +90,8 @@ export function CampaignCreatePage() {
   const [limits, setLimits] = useState("");
   const [robustnessConfig, setRobustnessConfig] = useState("");
   const [screeningOptIn, setScreeningOptIn] = useState(false);
+  const [oosPromotionPolicy, setOosPromotionPolicy] =
+    useState<OOSPromotionPolicySelection>("professional");
   const [profiles, setProfiles] = useState<StoredExecutionProfileResponse[]>([]);
   const [profileLoadState, setProfileLoadState] = useState<"loading" | "loaded" | "failed">(
     "loading",
@@ -113,6 +116,7 @@ export function CampaignCreatePage() {
   const previewIdentity = JSON.stringify({
     campaignId, symbol, timeframe, spec, trainStart, trainEnd, validationStart,
     validationEnd, oosStart, oosEnd, limits, robustnessConfig, profileId, screeningOptIn,
+    oosPromotionPolicy,
   });
   const pinConfirmed = confirmedPreview === previewIdentity;
   const selectedProfile = profiles.find((profile) => String(profile.id) === profileId);
@@ -285,6 +289,7 @@ export function CampaignCreatePage() {
       robustness_config: parsedFields.robustness_config as Record<string, unknown>,
       execution_profile_id: selectedProfile.id,
       screening_opt_in: screeningOptIn,
+      oos_promotion_policy: oosPromotionPolicy,
       ...(screeningOptIn ? { execution_fidelity: CANONICAL_EXECUTION_FIDELITY } : {}),
     };
     setLastSubmission({ payload, robustnessConfig });
@@ -397,6 +402,26 @@ export function CampaignCreatePage() {
           <p>Off by default. M1 evidence can select or discard only; it never approves. Continue records permission only; the next authorized drive resumes Model4 work.</p>
         </section>
         <section className="wide">
+          <h3>OOS promotion policy</h3>
+          <label>
+            Promotion policy
+            <select
+              value={oosPromotionPolicy}
+              onChange={(event) => setOosPromotionPolicy(
+                event.target.value as OOSPromotionPolicySelection,
+              )}
+            >
+              <option value="professional">Professional (current canonical profile)</option>
+              <option value="none">None (legacy net-positive bar)</option>
+            </select>
+          </label>
+          <p>
+            This selection is write-once. A mismatched drive profile is refused; recover by
+            creating a replacement campaign. “None” is an explicit recorded choice, not a
+            missing legacy policy row.
+          </p>
+        </section>
+        <section className="wide">
           <h3>Stored execution profile</h3>
           <p>Profiles are captured by doctor. This page only selects immutable stored evidence.</p>
           {profileLoadState === "loading" && <p role="status">Loading stored profiles...</p>}
@@ -457,7 +482,7 @@ export function CampaignCreatePage() {
             windows are fixed forever; replace a badly pinned campaign instead of editing it.</p>
           <pre>{JSON.stringify({ campaignId, symbol, timeframe, spec, trainStart, trainEnd,
             validationStart, validationEnd, oosStart, oosEnd, limits, robustnessConfig,
-            executionProfileId: profileId, screeningOptIn }, null, 2)}</pre>
+            executionProfileId: profileId, screeningOptIn, oosPromotionPolicy }, null, 2)}</pre>
           <label>
             <input type="checkbox" checked={pinConfirmed}
               onChange={(event) => setConfirmedPreview(

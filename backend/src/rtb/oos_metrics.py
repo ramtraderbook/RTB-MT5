@@ -93,6 +93,36 @@ class OOSPromotionPolicy:
         }
 
 
+_EXPLICIT_NONE_OOS_PROMOTION_POLICY_JSON = '{"name":"none","version":1}'
+
+
+def canonical_oos_promotion_policy(policy: OOSPromotionPolicy | None) -> str:
+    """Return the exact versioned identity for a configured promotion selection."""
+    return _EXPLICIT_NONE_OOS_PROMOTION_POLICY_JSON if policy is None else policy.canonical_json()
+
+
+def parse_canonical_oos_promotion_policy(policy_json: str) -> OOSPromotionPolicy | None:
+    """Parse only a supported, byte-canonical persisted policy selection."""
+    try:
+        payload = json.loads(policy_json)
+    except (TypeError, json.JSONDecodeError) as exc:
+        raise ValueError("OOS promotion policy is not valid JSON") from exc
+    if policy_json == _EXPLICIT_NONE_OOS_PROMOTION_POLICY_JSON:
+        return None
+    if not isinstance(payload, dict):
+        raise ValueError("OOS promotion policy must be an object")
+    fields = {field.name for field in dataclasses.fields(OOSPromotionPolicy)}
+    if set(payload) != fields:
+        raise ValueError("OOS promotion policy is unsupported")
+    try:
+        policy = OOSPromotionPolicy(**payload)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("OOS promotion policy is unsupported") from exc
+    if policy.canonical_json() != policy_json:
+        raise ValueError("OOS promotion policy is not canonical")
+    return policy
+
+
 _EVIDENCE_VERDICTS = frozenset(member.value for member in EvidenceVerdict)
 _OOS_PROMOTION_FAILURE_CODES = frozenset(member.value for member in OOSPromotionFailureCode)
 _SIGNIFICANCE_KEYS = frozenset(field.name for field in dataclasses.fields(OOSSignificanceEvidence))

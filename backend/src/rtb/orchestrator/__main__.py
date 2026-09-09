@@ -307,6 +307,7 @@ from rtb.storage.evidence import (
     ProfessionalEvidenceAuthorityConfigurationError,
     load_professional_evidence_authority,
 )
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.repositories import Strategy
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 from rtb.tester.errors import GuardRefusal
@@ -873,6 +874,12 @@ def _verify_campaign_config(
     persisted row yet (first drive) is a silent pass-through -- that
     file's own canonical JSON becomes canonical the moment `put_once()`
     runs, inside `run_candidate_pipeline()` itself."""
+    try:
+        OOSPromotionPolicyRepository(conn).require_match(
+            campaign.id, configs.oos_promotion_policy
+        )
+    except ValueError as exc:
+        raise _Refusal(str(exc)) from exc
     existing = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     if existing is None:
         return

@@ -31,6 +31,7 @@ from rtb.storage.evidence import (
     ProfessionalEvidenceAuthorityConfigurationError,
     load_professional_evidence_authority,
 )
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 
 
@@ -136,6 +137,12 @@ def admit_candidate_drive(
         raise AdmissionInvalidRequestError(f"invalid profile: {error}") from error
     if record is None or not profile_matches(loaded, record):
         raise AdmissionInvalidRequestError("profile does not match immutable campaign pin")
+    try:
+        OOSPromotionPolicyRepository(conn).require_match(
+            campaign.id, loaded.to_oos_promotion_policy()
+        )
+    except ValueError as error:
+        raise AdmissionInvalidRequestError(str(error)) from error
     profile_bound = ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None  # noqa: E501
     if profile_bound and loaded.true_walk_forward is None:
         raise AdmissionInvalidRequestError(

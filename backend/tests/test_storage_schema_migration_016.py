@@ -17,6 +17,7 @@ import pytest
 
 from rtb.storage import db, schema
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from tests.schema_replay import tables_at
 
@@ -354,3 +355,9 @@ class TestMigrationAppliesOnAPopulatedDatabase:
         assert schema.apply_migrations(raw, target_version=16) == 16
         assert schema.current_version(raw) == 16
         assert raw.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 1
+
+        # The historical repository creation path predates migration 064.
+        # Upgrading preserves its legacy no-row policy state; it must never
+        # retroactively become an explicit ``none`` selection.
+        assert schema.apply_migrations(raw) == schema.latest_version()
+        assert OOSPromotionPolicyRepository(raw).get(campaign.id) is None

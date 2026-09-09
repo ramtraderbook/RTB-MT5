@@ -29,7 +29,10 @@ from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
-from rtb.mcp.research_workflow import build_research_workflow_tool_definitions
+from rtb.mcp.research_workflow import (
+    ResearchWorkflowContext,
+    build_research_workflow_tool_definitions,
+)
 from rtb.mcp.server import (
     _CAPABILITY_TOOL_DEFINITIONS,
     InvalidArgumentsError,
@@ -40,9 +43,13 @@ from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection, TerminalConnectFailedError
 from rtb.mt5client.types import TerminalConnectionConfig
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
+from rtb.storage.campaigns import CampaignRepository
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from tests.conftest import FakeMT5
+from tests.test_api_operator_workflow import _campaign_body, _seed_ready_execution_profile
 
 _MCP_PACKAGE_DIR = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "mcp"
 
@@ -870,6 +877,41 @@ class TestSdkDispatchConcurrencyAndParity:
         ).root
         assert sdk_result.isError is True
         assert [item.text for item in sdk_result.content] == [message]
+
+
+class TestResearchCampaignCreationDispatch:
+    def test_create_campaign_persists_the_professional_oos_promotion_policy(
+        self, tmp_path: Path, fake_mt5, authoring_context, verification_context
+    ) -> None:
+        database = tmp_path / "research-workflow.db"
+        execution_profile_id = _seed_ready_execution_profile(database)
+        conn = db.connect(database)
+        try:
+            context = ResearchWorkflowContext(
+                conn=conn, now_fn=lambda: "2026-08-31T00:00:00Z"
+            )
+            server = RtbMcpServer(
+                _terminal_config(Mode.RESEARCH, "research_01"),
+                _connected(fake_mt5),
+                authoring_context=authoring_context,
+                verification_context=verification_context,
+                research_workflow_context=context,
+            )
+            body = _campaign_body(
+                "20260831-eurusd-h1-mcp-policy-001",
+                execution_profile_id=execution_profile_id,
+            )
+            body["oos_promotion_policy"] = "professional"
+
+            payload = json.loads(server.dispatch("create_campaign", body)[0].text)
+
+            assert payload["ok"] is True
+            campaign = CampaignRepository(conn).get(body["campaign_id"])
+            pin = OOSPromotionPolicyRepository(conn).get(campaign.id)
+            assert pin is not None
+            assert pin.policy_json == OOSPromotionPolicy.calibrated_defaults().canonical_json()
+        finally:
+            conn.close()
 
 
 class TestSqliteEnvelopeRegression:

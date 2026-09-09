@@ -15,6 +15,7 @@ from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_ad
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CampaignRobustnessConfigRepository
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.tester.errors import TickDataError
 from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.profile_probe import CaptureBlocked
@@ -251,6 +252,9 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         (result.campaign_id,),
     ).fetchone() == (configs.true_walk_forward.canonical_json(),)
     campaign = CampaignRepository(conn).get(result.public_campaign_id)
+    pin = OOSPromotionPolicyRepository(conn).get(campaign.id)
+    assert pin is not None
+    assert pin.policy == configs.oos_promotion_policy
     require_real_tick_admission(
         conn,
         campaign.id,

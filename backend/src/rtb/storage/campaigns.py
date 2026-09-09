@@ -66,6 +66,7 @@ from typing import Any, Literal
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.serialization import canonical_json_matches
 from rtb.storage.db import transaction
 from rtb.storage.errors import (
@@ -75,6 +76,7 @@ from rtb.storage.errors import (
     OOSWriteOnceViolationError,
 )
 from rtb.storage.funnel import ExecutionFidelityRepository
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 
 __all__ = [
     "REQUIRED_LIMIT_KEYS",
@@ -786,6 +788,42 @@ def _campaign_columns(conn: sqlite3.Connection) -> tuple[str, ...]:
         return (*_CAMPAIGN_COLUMNS, "screening_opt_in")
     return _CAMPAIGN_COLUMNS
 
+
+def _table_exists(conn: sqlite3.Connection, table_name: str) -> bool:
+    """Whether an optional additive table is available in this live schema.
+
+    ``CampaignRepository`` deliberately supports historical migration fixtures.
+    Migration 064's OOS-promotion table is absent there, so creation must retain
+    the legacy no-row contract rather than importing schema-version authority
+    into this repository.
+    """
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table_name,)
+    ).fetchone() is not None
+
+def _pin_recorded_at_utc(created_at_utc: str) -> str:
+    """Derive a canonical UTC-Z timestamp for a newly inserted evidence pin.
+
+    Campaign creation historically preserves created_at_utc verbatim,
+    including legacy malformed text. Parseable naive values use the
+    repository's established UTC convention, aware values convert to UTC,
+    and unparseable legacy text uses this insertion's actual UTC instant
+    without changing the campaign row.
+    """
+    try:
+        parsed = datetime.fromisoformat(
+            created_at_utc[:-1] + "+00:00" if created_at_utc.endswith("Z") else created_at_utc
+        )
+    except (TypeError, ValueError):
+        parsed = datetime.now(UTC)
+    else:
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        else:
+            parsed = parsed.astimezone(UTC)
+    return parsed.isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
 _EXECUTION_PROFILE_COLUMNS = (
     "id",
     "schema_version",
@@ -1147,6 +1185,7 @@ class CampaignRepository:
         execution_profile_windows: tuple[tuple[str, str], ...] | None = None,
         screening_opt_in: bool = False,
         execution_fidelity: ExecutionFidelityPolicy | None = None,
+        oos_promotion_policy: OOSPromotionPolicy | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
         `REQUIRED_LIMIT_KEYS`, each a positive number — raises
@@ -1217,6 +1256,7 @@ class CampaignRepository:
             oos_end_utc=oos_end_utc,
         )
         limits_json = json.dumps(dict(limits), sort_keys=True)
+        pin_recorded_at_utc = _pin_recorded_at_utc(created_at_utc)
         if not isinstance(screening_opt_in, bool):
             raise ValueError("screening_opt_in must be a bool")
         if screening_opt_in and execution_fidelity is None:
@@ -1310,6 +1350,15 @@ class CampaignRepository:
                     campaign_id=campaign_row_id,
                     policy=execution_fidelity,
                     recorded_at_utc=created_at_utc,
+                )
+            # Migration 064 is additive. Historical repository fixtures may
+            # intentionally create campaigns before its table exists; those rows
+            # remain legacy (no policy row), even once later upgraded.
+            if _table_exists(self._conn, "campaign_oos_promotion_policies"):
+                OOSPromotionPolicyRepository(self._conn)._pin_once(
+                    campaign_id=campaign_row_id,
+                    policy=oos_promotion_policy,
+                    recorded_at_utc=pin_recorded_at_utc,
                 )
             if execution_profile is not None:
                 # The profile and campaign binding share this transaction with

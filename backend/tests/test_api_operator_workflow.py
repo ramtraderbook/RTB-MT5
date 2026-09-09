@@ -19,7 +19,13 @@ from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.operator_jobs.admission import (
+    AdmissionInvalidRequestError,
+    CandidateDriveRequest,
+    admit_candidate_drive,
+)
 from rtb.process_inventory import ProcessInfo
+from rtb.registry.loader import load_registry
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignExecutionProfileInput,
@@ -1207,6 +1213,37 @@ def test_screening_decision_persists_only_server_owned_idempotent_checkpoint_act
     with db.connect(database) as conn:
         assert conn.execute("SELECT COUNT(*) FROM screening_decisions").fetchone()[0] == 0
         assert CandidateRepository(conn).get("cand-one").state == "IDEA"
+
+
+def test_admit_candidate_drive_refuses_mismatched_oos_promotion_policy_before_job(
+    tmp_path: Path,
+) -> None:
+    _client, database, settings = _setup(tmp_path)
+    profile = tmp_path / "config" / "professional-oos-policy.json"
+    profile_data = dict(_PROFILE)
+    profile_data["oos_promotion_policy"] = "professional"
+    profile.write_text(json.dumps(profile_data), encoding="utf-8")
+
+    with db.connect(database) as conn:
+        with pytest.raises(AdmissionInvalidRequestError) as captured:
+            admit_candidate_drive(
+                conn,
+                "cand-one",
+                CandidateDriveRequest(
+                    terminal_id="research_01",
+                    profile="config/professional-oos-policy.json",
+                    oos_spend_confirmed=True,
+                ),
+                registry=load_registry(Path(settings.registry_path)),
+                db_path=Path(settings.db_path),
+                registry_path=Path(settings.registry_path),
+                pipeline_profile_root=tmp_path,
+                launch=Mock(),
+            )
+
+        assert "persisted none/v1" in str(captured.value)
+        assert "supplied professional/v3" in str(captured.value)
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
 
 
 def test_drive_attached_or_inventory_failure_refuses_before_persist_or_launch(

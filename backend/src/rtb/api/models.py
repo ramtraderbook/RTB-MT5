@@ -1488,6 +1488,7 @@ class CampaignCreateRequest(BaseModel):
     )
     screening_opt_in: bool = False
     execution_fidelity: dict[str, Any] | None = None
+    oos_promotion_policy: Literal["professional", "none"] = "none"
 
     @model_validator(mode="after")
     def _require_canonical_screening_fidelity(self) -> CampaignCreateRequest:

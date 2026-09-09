@@ -269,3 +269,13 @@ class TestTheAudit:
             assert report.checked == ("final_oos_owners", "oos_dispatch_owners")
         finally:
             ro.close()
+
+
+def test_migration_064_policy_guard_is_reported_immune(tmp_path: Path) -> None:
+    conn = db.connect(tmp_path / "policy-immune.db")
+    try:
+        report = audit_non_positive_rowids(conn)
+        assert "campaign_oos_promotion_policies" in report.immune
+        assert "campaign_oos_promotion_policies" not in report.checked
+    finally:
+        conn.close()

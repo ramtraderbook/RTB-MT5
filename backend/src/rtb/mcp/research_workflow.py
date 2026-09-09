@@ -147,6 +147,7 @@ def _create_campaign_handler(context: ResearchWorkflowContext | None):
                         screening_opt_in=request.screening_opt_in,
                         real_tick_admission_policy=request.real_tick_admission_policy,
                         execution_fidelity=request.execution_fidelity,
+                        oos_promotion_policy=request.oos_promotion_policy,
                         symbol=request.symbol,
                         timeframe=request.timeframe,
                     ),

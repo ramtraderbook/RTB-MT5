@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -54,6 +55,7 @@ class CampaignCreationRequest:
     screening_opt_in: bool
     real_tick_admission_policy: str
     execution_fidelity: dict[str, object] | None
+    oos_promotion_policy: str = "none"
     symbol: str | None = None
     timeframe: str | None = None
 
@@ -63,6 +65,13 @@ class CampaignCreationRequest:
             if self.execution_fidelity is not None
             else None
         )
+
+    def to_oos_promotion_policy(self) -> OOSPromotionPolicy | None:
+        if self.oos_promotion_policy == "none":
+            return None
+        if self.oos_promotion_policy == "professional":
+            return OOSPromotionPolicy.calibrated_defaults()
+        raise CampaignCreationError("oos_promotion_policy must be 'professional' or 'none'")
 
 
 def _as_utc_instant(value: str | datetime) -> datetime:
@@ -216,6 +225,7 @@ def create_profile_bound_campaign(
         execution_profile_windows=windows,
         screening_opt_in=request.screening_opt_in,
         execution_fidelity=request.to_execution_fidelity_policy(),
+            oos_promotion_policy=request.to_oos_promotion_policy(),
     )
 
 

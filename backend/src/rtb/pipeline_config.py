@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
@@ -31,6 +32,13 @@ class PipelineProfile:
     oos_criterion_name: str
     oos_promotion_policy_name: str | None = None
     execution_fidelity: ExecutionFidelityPolicy | None = None
+
+    def to_oos_promotion_policy(self) -> OOSPromotionPolicy | None:
+        return (
+            OOSPromotionPolicy.calibrated_defaults()
+            if self.oos_promotion_policy_name == "professional"
+            else None
+        )
 
 
 @dataclass(frozen=True, slots=True)

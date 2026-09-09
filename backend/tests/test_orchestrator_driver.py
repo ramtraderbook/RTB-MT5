@@ -200,6 +200,7 @@ def _make_campaign(
     campaign_id: str,
     limits: dict[str, float | int] | None = None,
     screening_opt_in: bool = False,
+        oos_promotion_policy: OOSPromotionPolicy | None = None,
 ) -> Campaign:
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
@@ -214,6 +215,7 @@ def _make_campaign(
         created_at_utc="2020-01-01T00:00:00Z",
         screening_opt_in=screening_opt_in,
         execution_fidelity=ExecutionFidelityPolicy() if screening_opt_in else None,
+            oos_promotion_policy=oos_promotion_policy,
     )
 
 
@@ -3695,6 +3697,122 @@ def test_oos_criterion_fail_rejects_at_optimized_step(conn: sqlite3.Connection) 
     assert len(fake.calls) == 11
 
 
+def test_pending_divergence_pause_precedes_policy_preflight_without_campaign_authority(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from rtb.orchestrator import driver as driver_module
+
+    incident = SimpleNamespace(id=77)
+    monkeypatch.setattr(
+        driver_module,
+        "DivergenceDecisionRepository",
+        lambda _conn: SimpleNamespace(
+            pending_for_candidate=lambda candidate_id: incident,
+            latest_for_candidate=lambda candidate_id: None,
+        ),
+    )
+
+    outcome = driver_module.run_candidate_pipeline(
+        object(),
+        approved=object(),
+        campaign=SimpleNamespace(screening_opt_in=False),
+        candidate=SimpleNamespace(state=CandidateState.GENERATED.value, id=11),
+        strategy=object(),
+        artifacts=object(),
+        configs=object(),
+        usage=object(),
+        now_fn=lambda: "2026-01-01T00:00:00Z",
+        tick_pin_terminal_dir=tmp_path,
+        oos_spend_confirmed=False,
+    )
+
+    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
+    assert outcome.divergence_incident_id == incident.id
+
+
+
+def test_rejected_divergence_policy_mismatch_refuses_before_state_transition(
+    conn: sqlite3.Connection,
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="rejected_divergence_policy_mismatch", entry_state=CandidateState.OPTIMIZED
+    )
+    attempt_id = "d" * 64
+    payload = {
+        "attempt_id": attempt_id,
+        "candidate_id": candidate.id,
+        "divergence": {},
+        "exposure": [{"divergent_day": "2021-06-01", "no_exposure": False}],
+        "source_evidence": {},
+        "stage": "causality",
+        "ordinal": 1,
+    }
+    conn.execute(
+        "INSERT INTO professional_stage_attempts "
+        "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
+        "state,identity_json,dispatched_at_utc) VALUES (?,?,?,?,?,?,?,?,?)",
+        (attempt_id, candidate.id, "causality", 1, 1, 1, "DISPATCHED", "{}", "now"),
+    )
+    incident_id = conn.execute(
+        "INSERT INTO divergence_incidents "
+        "(candidate_id,professional_attempt_id,stage,ordinal,source_evidence_json,"
+        "receipt_sha256,divergence_json,exposure_json,is_oos,status,"
+        "payload_sha256,recorded_at_utc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+        (
+            candidate.id,
+            attempt_id,
+            "causality",
+            1,
+            "{}",
+            "a" * 64,
+            "{}",
+            json.dumps(payload["exposure"], separators=(",", ":")),
+            0,
+            "pending",
+            hashlib.sha256(
+                json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "2026-01-01T00:00:00Z",
+        ),
+    ).fetchone()[0]
+    conn.execute(
+        "INSERT INTO divergence_decisions "
+        "(incident_id,decision,actor,justification,request_identity,decision_sha256,"
+        "recorded_at_utc) VALUES (?,?,?,?,?,?,?)",
+        (incident_id, "reject", "operator", "reviewed", "request", "b" * 64, "2026-01-01T00:00:00Z"),
+    )
+    fake = FakeTester([_make_profitable_report()])
+    configs = dataclasses.replace(
+        _configs(), oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults()
+    )
+
+    with pytest.raises(InputBindingError, match="OOS promotion policy mismatch"):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=fake.deps(),
+        )
+
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.OPTIMIZED.value
+    assert fake.calls == []
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        deps=fake.deps(),
+    )
+
+    assert outcome.kind is OutcomeKind.REJECTED_BY_OPERATOR
+    assert outcome.divergence_incident_id == incident_id
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.CANDIDATE_REJECTED.value
+    assert fake.calls == []
+
+
 def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
     conn: sqlite3.Connection,
 ) -> None:
@@ -3706,17 +3824,18 @@ def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
         _configs(), oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults()
     )
 
-    outcome = _run(
-        conn,
-        campaign=campaign,
-        candidate=candidate,
-        strategy=strategy,
-        configs=configs,
-        deps=fake.deps(),
-    )
+    with pytest.raises(InputBindingError) as captured:
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=fake.deps(),
+        )
 
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert outcome.stopped_at == CandidateState.OPTIMIZED.value
+    assert "persisted none/v1" in str(captured.value)
+    assert "supplied professional/v3" in str(captured.value)
     assert fake.calls == []
     assert OOSResultRepository(conn).get(campaign.id) is None
 
@@ -3765,7 +3884,11 @@ def test_oos_promotion_policy_drives_a_binary_legacy_oos_verdict(
     expected_kind: OutcomeKind,
     expected_passed: bool,
 ) -> None:
-    campaign = _make_campaign(conn, campaign_id="camp_oos_policy_pass")
+    campaign = _make_campaign(
+        conn,
+        campaign_id="camp_oos_policy_pass",
+        oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults(),
+    )
     strategy = _register_strategy(
         conn, strategy_id="strat_oos_policy_pass", magic=_stable_magic("oos_policy_pass")
     )

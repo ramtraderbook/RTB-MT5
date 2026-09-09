@@ -245,6 +245,7 @@ from rtb.storage.evidence import (
 from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -4007,6 +4008,13 @@ def run_candidate_pipeline(
             stopped_at=candidate.state,
             divergence_incident_id=pending_divergence.id,
         )
+    try:
+        OOSPromotionPolicyRepository(conn).require_match(
+            campaign.id, configs.oos_promotion_policy
+        )
+    except ValueError as exc:
+        raise InputBindingError(str(exc)) from exc
+
     latest_divergence = divergence_decisions.latest_for_candidate(candidate.id)
     if latest_divergence is not None and latest_divergence.status == "rejected":
         rejected = transition(

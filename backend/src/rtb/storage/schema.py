@@ -4404,6 +4404,28 @@ WHEN NOT EXISTS(
 BEGIN SELECT RAISE(ABORT,'calibration result lacks required revalidation attempts'); END;
 """
 
+_MIGRATION_064_CAMPAIGN_OOS_PROMOTION_POLICIES = """
+CREATE TABLE campaign_oos_promotion_policies (
+    campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
+    policy_json TEXT NOT NULL CHECK(json_valid(policy_json)),
+    policy_sha256 TEXT NOT NULL CHECK(
+        length(policy_sha256)=64 AND policy_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z')
+) STRICT;
+CREATE TRIGGER campaign_oos_promotion_policy_no_update BEFORE UPDATE
+ON campaign_oos_promotion_policies
+BEGIN SELECT RAISE(ABORT,'OOS promotion policy is write-once'); END;
+CREATE TRIGGER campaign_oos_promotion_policy_no_delete BEFORE DELETE
+ON campaign_oos_promotion_policies
+BEGIN SELECT RAISE(ABORT,'OOS promotion policy is write-once'); END;
+CREATE TRIGGER campaign_oos_promotion_policy_no_reinsert BEFORE INSERT
+ON campaign_oos_promotion_policies
+WHEN EXISTS(SELECT 1 FROM campaign_oos_promotion_policies
+    WHERE NEW.campaign_id>0 AND campaign_id=NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT,'OOS promotion policy identity is write-once'); END;
+"""
+
 
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
@@ -4469,6 +4491,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         (61, _MIGRATION_061_PROFESSIONAL_CLAIM_RELEASE),
         (62, _MIGRATION_062_PROFESSIONAL_RETRY_LINEAGE),
         (63, _MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS),
+        (64, _MIGRATION_064_CAMPAIGN_OOS_PROMOTION_POLICIES),
 )
 
 

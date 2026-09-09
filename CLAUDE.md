@@ -694,7 +694,11 @@ MCP handoff:
    `funnel-v1` `execution_fidelity` policy the checkpoint requires. **Decide it
    here or not at all** — `screening_opt_in` is write-once
    (`campaigns_screening_opt_in_immutable`), so a campaign captured without the
-   flag can never be opted in, and recovery is a new campaign.
+   flag can never be opted in, and recovery is a new campaign. OOS promotion is also
+   selected write-once at campaign creation: `professional` is the current canonical
+   profile, while explicit `none` records the legacy net-positive bar (distinct from a
+   legacy campaign with no row). A drive with a mismatched profile is refused; recovery
+   is a new campaign.
 2. React opens that existing campaign, previews its write-once pin and binding,
    and the operator selects **Work on this campaign**. Do not create it again.
 3. The session binds that campaign with its own `bind_campaign` tool: an

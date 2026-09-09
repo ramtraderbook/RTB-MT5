@@ -262,7 +262,23 @@ describe("CampaignCreatePage", () => {
       robustness_config: JSON.parse(ROBUSTNESS_JSON),
       execution_profile_id: 7,
       screening_opt_in: false,
+      oos_promotion_policy: "professional",
     });
+  });
+
+  it("submits an explicit none OOS promotion selection", async () => {
+    mockCampaignFetch(201, campaignResponse());
+    const user = userEvent.setup();
+    renderPage();
+    await fillForm(user);
+
+    expect(screen.getByLabelText("Promotion policy")).toHaveValue("professional");
+    expect(screen.getByText(/This selection is write-once/)).toBeInTheDocument();
+    await user.selectOptions(screen.getByLabelText("Promotion policy"), "none");
+    await user.click(screen.getByLabelText("I confirm this write-once campaign pin"));
+    await user.click(screen.getByRole("button", { name: "Create campaign" }));
+
+    expect(submittedBody()).toMatchObject({ oos_promotion_policy: "none" });
   });
 
   /** The server mints `created_at_utc` because it is also the immutable

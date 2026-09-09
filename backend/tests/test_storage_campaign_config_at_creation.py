@@ -12,18 +12,21 @@ production lives in `test_api_campaign_create.py`.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 
 import pytest
 
 from rtb.campaign.errors import RobustnessConfigMismatchError
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.storage import db
 from rtb.storage.campaigns import (
     CampaignRepository,
     CampaignRobustnessConfigInput,
     CampaignRobustnessConfigRepository,
 )
+from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 
 _LIMITS = {
     "max_candidates": 10,
@@ -280,3 +283,40 @@ class TestBackCompatCampaignCreatedWithoutAConfig:
                 optimization_json=_CONFIG.optimization_json,
                 recorded_at_utc="2020-07-01T00:00:00Z",
             )
+
+
+class TestOOSPromotionPolicyAtCreation:
+    def test_repository_default_pins_explicit_none(self, conn: sqlite3.Connection) -> None:
+        campaign = _create(conn)
+        pin = OOSPromotionPolicyRepository(conn).get(campaign.id)
+        assert pin is not None
+        assert pin.policy is None
+        assert pin.policy_json == '{"name":"none","version":1}'
+
+    def test_repository_professional_pins_exact_v3_bytes(self, conn: sqlite3.Connection) -> None:
+        policy = OOSPromotionPolicy.calibrated_defaults()
+        campaign = CampaignRepository(conn).create(
+            campaign_id="camp_professional", spec_json="{}", limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z", train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z", validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z", oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z", oos_promotion_policy=policy,
+        )
+        pin = OOSPromotionPolicyRepository(conn).get(campaign.id)
+        assert pin is not None
+        assert (pin.policy_json, pin.policy_sha256, pin.policy) == (
+            policy.canonical_json(),
+            hashlib.sha256(policy.canonical_json().encode()).hexdigest(),
+            policy,
+        )
+
+    def test_policy_pin_failure_rolls_back_campaign(
+        self, conn: sqlite3.Connection, monkeypatch
+    ) -> None:
+        def fail(*_args, **_kwargs):
+            raise RuntimeError("controlled policy pin failure")
+
+        monkeypatch.setattr(OOSPromotionPolicyRepository, "_pin_once", fail)
+        with pytest.raises(RuntimeError, match="controlled policy pin failure"):
+            _create(conn)
+        assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
