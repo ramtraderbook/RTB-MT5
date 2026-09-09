@@ -30,6 +30,7 @@ from rtb.api.models import (
     StageProjection,
     ThresholdProjection,
 )
+from rtb.campaign.professional_gates import raw_backtest_metrics_json
 from rtb.robustness.errors import RobustnessError
 from rtb.robustness.models import (
     MAX_VISUALIZATION_JSON_BYTES,
@@ -533,7 +534,10 @@ def candidate_dossier(
             oos.passed,
             _gate_reason(oos.passed, transitions, "Persisted OOS gate verdict."),
             oos.recorded_at_utc,
-            _metrics(json.loads(oos.metrics_json), "oos_results.metrics_json"),
+            _metrics(
+                    json.loads(raw_backtest_metrics_json(oos.metrics_json)),
+                    "oos_results.metrics_json",
+                ),
         )
     if walk_forward is not None:
         fold_metrics = json.loads(walk_forward.fold_metrics_json)

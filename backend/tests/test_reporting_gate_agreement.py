@@ -47,7 +47,7 @@ from rtb.campaign.professional_gates import (
 )
 from rtb.campaign.sensitivity_gate import sensitivity_criterion_from_config
 from rtb.campaign.walk_forward_gate import walk_forward_criterion_from_config
-from rtb.orchestrator.driver import _oos_promotion_passes
+from rtb.orchestrator.driver import _oos_promotion_passes, _oos_significance_evidence
 from rtb.reporting.models import RunIdentity
 from rtb.reporting.robustness import (
     monte_carlo_view,
@@ -55,6 +55,7 @@ from rtb.reporting.robustness import (
     true_walk_forward_view,
     walk_forward_view,
 )
+from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT
 from rtb.reporting.sink import ReportWriter, scan_reports
 from rtb.reports_root import parse_report_stem
 from rtb.robustness.config import MonteCarloConfig
@@ -82,7 +83,8 @@ IDENTITY = RunIdentity(symbol="EURUSD", period="D1", candidate_id="cand-001")
 
 _OOS_POLICY = OOSPromotionPolicy.calibrated_defaults()
 _OOS_PASSING_METRICS: dict[str, object] = {
-    "trades": 30,
+    "trades": 50,
+    "net_results": (1.0,) * 45 + (-1.0,) * 5,
     "net_profit": 1.0,
     "stressed_net_expectancy": 0.1,
     "max_drawdown_pct": 20.0,
@@ -91,7 +93,6 @@ _OOS_PASSING_METRICS: dict[str, object] = {
     "is_degradation": 0.5,
 }
 _OOS_BOUNDARIES = {
-    "minimum_trades": (29, 30),
     "minimum_stressed_net_expectancy": (0.0, 0.000001),
     "maximum_drawdown_pct": (20.000001, 20.0),
     "maximum_profit_concentration": (0.500001, 0.5),
@@ -100,7 +101,6 @@ _OOS_BOUNDARIES = {
     "net_profit": (0.0, 0.000001),
 }
 _OOS_METRIC_FOR_BOUNDARY = {
-    "minimum_trades": "trades",
     "minimum_stressed_net_expectancy": "stressed_net_expectancy",
     "maximum_drawdown_pct": "max_drawdown_pct",
     "maximum_profit_concentration": "max_profit_concentration",
@@ -111,7 +111,10 @@ _OOS_METRIC_FOR_BOUNDARY = {
 _POLICY_THRESHOLD_FIELDS = {
     field.name for field in dataclasses.fields(_OOS_POLICY) if field.name != "version"
 }
-assert set(_OOS_BOUNDARIES) == _POLICY_THRESHOLD_FIELDS | {"net_profit"}
+assert set(_OOS_BOUNDARIES) == (
+    _POLICY_THRESHOLD_FIELDS - {"minimum_normal_approximation_count"}
+) | {"net_profit"}
+assert _OOS_POLICY.minimum_normal_approximation_count == NORMAL_APPROXIMATION_MINIMUM_COUNT
 assert set(_OOS_METRIC_FOR_BOUNDARY) == set(_OOS_BOUNDARIES)
 
 
@@ -122,7 +125,10 @@ def test_installed_oos_promotion_agrees_with_policy_on_every_boundary(
 ) -> None:
     metrics = dict(_OOS_PASSING_METRICS)
     metrics[_OOS_METRIC_FOR_BOUNDARY[boundary]] = _OOS_BOUNDARIES[boundary][side]
-    evaluated = evaluate_oos_promotion(metrics, policy=_OOS_POLICY, search_cost=1)
+    evaluated = evaluate_oos_promotion(
+        metrics, policy=_OOS_POLICY, search_cost=1,
+        significance=_oos_significance_evidence(tuple(metrics["net_results"]), policy=_OOS_POLICY),
+    )
     installed = _oos_promotion_passes(metrics, policy=_OOS_POLICY, search_cost=1)
     assert installed is (evaluated.verdict is EvidenceVerdict.PASS)
     assert installed is bool(side)

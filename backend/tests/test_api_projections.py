@@ -791,3 +791,35 @@ def test_divergence_localization_survives_incident_storage_and_projection(locali
         assert repository.get_incident("a" * 64).source_evidence_json == before
     finally:
         conn.close()
+
+
+def test_candidate_dossier_unwraps_validated_enriched_oos_metrics() -> None:
+    from rtb.campaign.professional_gates import (
+        EvidenceVerdict,
+        OOSPromotionPolicy,
+        OOSPromotionResult,
+        OOSSignificanceEvidence,
+        oos_decision_metrics_json,
+    )
+    from rtb.storage.campaigns import OOSResult
+
+    envelope = oos_decision_metrics_json(
+        '{"profit_factor":1.5,"total_net_profit":42.0}',
+        result=OOSPromotionResult(
+            EvidenceVerdict.PASS, (),
+            OOSSignificanceEvidence(10, 8, 2.0, 80.0, 50.0, 60.0, 90.0, True, "above"),
+        ),
+        policy=OOSPromotionPolicy.calibrated_defaults(),
+        search_cost=1,
+    )
+    dossier = candidate_dossier(
+        candidate=Candidate(1, 1, "cand", "OUT_OF_SAMPLE_PASSED", "{}", None, 1, 1, 1, 1.0, "t0"),
+        campaign_public_id="camp", design=None, transitions=(), optimization=(),
+        oos=OOSResult(1, 1, 1, 1, True, envelope, "t1"), walk_forward=None,
+        sensitivity=None, monte_carlo=None,
+    )
+    metrics = {metric.provenance: metric.value for metric in dossier.timeline[8].metrics}
+    assert metrics == {
+        "oos_results.metrics_json.profit_factor": 1.5,
+        "oos_results.metrics_json.total_net_profit": 42.0,
+    }

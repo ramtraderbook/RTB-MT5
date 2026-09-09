@@ -7,6 +7,7 @@ import hashlib
 import json
 import sqlite3
 
+from rtb.campaign.professional_gates import raw_backtest_metrics_json
 from rtb.campaign.staged_optimization_gate import require_funnel_selection_authority
 from rtb.causality import AuthenticatedCausalityEnvelope
 from rtb.optimization.models import FunnelSelectionResult
@@ -174,12 +175,13 @@ def require_profiled_final_oos_binding(
         binding,
         CandidateStageBinding(candidate.id, "out-of-sample", "binding-check"),
     )
+    raw_metrics = raw_backtest_metrics_json(oos.metrics_json)
     expected = {
         "attempt_id": active.attempt_id,
         "backtest_id": stage_id,
         "campaign_id": campaign.id,
         "candidate_id": candidate.id,
-        "metrics_sha256": hashlib.sha256(_metrics_json(report.metrics).encode()).hexdigest(),
+        "metrics_sha256": hashlib.sha256(oos.metrics_json.encode()).hexdigest(),
         "oos_result_id": oos.id,
         "outcome_sha256": hashlib.sha256((attempt.outcome_json or "").encode()).hexdigest(),
         "receipt_sha256": attempt.receipt_sha256,
@@ -192,7 +194,7 @@ def require_profiled_final_oos_binding(
         or (
             oos.candidate_id != candidate.id
             or oos.backtest_id != stage_id
-            or oos.metrics_json != _metrics_json(report.metrics)
+            or raw_metrics != _metrics_json(report.metrics)
         )
     ):
         raise ValueError("profile-bound OOS persisted evidence differs from attempt binding")

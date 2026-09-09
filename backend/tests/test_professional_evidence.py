@@ -15,10 +15,13 @@ import pytest
 
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
+    OOSPromotionFailureCode,
     OOSPromotionPolicy,
+    OOSSignificanceEvidence,
     evaluate_oos_promotion,
     validate_trial_search,
 )
+from rtb.reporting.significance import SignificanceVerdict, assess_net_results
 from rtb.storage.db import connect, transaction
 from rtb.storage.evidence import (
     OptimizationTrialRepository,
@@ -1400,14 +1403,188 @@ def test_trial_repository_is_append_only_and_search_validation_rejects_bad_rows(
         validate_trial_search((saved,), dispatched_count=2)
 
 
+def _significance_evidence(net_results: tuple[float, ...] = ()) -> OOSSignificanceEvidence:
+    report = assess_net_results(net_results)
+    return OOSSignificanceEvidence(
+        trade_count=report.trade_count,
+        win_count=report.win_count,
+        payoff_ratio=report.payoff_ratio,
+        observed_net_hit_rate_percent=report.observed_win_rate_percent,
+        breakeven_net_hit_rate_percent=report.breakeven_win_rate_percent,
+        confidence_95_low_percent=report.confidence_low_percent,
+        confidence_95_high_percent=report.confidence_high_percent,
+        normal_approximation_adequate=report.normal_approximation_adequate,
+        verdict=report.verdict.value if report.verdict is not None else None,
+    )
+
+
 def test_oos_promotion_distinguishes_economic_failure_from_inconclusive() -> None:
     policy = OOSPromotionPolicy.conservative_defaults()
-    incomplete = evaluate_oos_promotion({"net_profit": 1.0}, policy=policy, search_cost=None)
+    incomplete = evaluate_oos_promotion(
+        {"net_profit": 1.0}, policy=policy, search_cost=None, significance=_significance_evidence()
+    )
     assert incomplete.verdict is EvidenceVerdict.INCONCLUSIVE
     marginal = evaluate_oos_promotion(
-        {"trades": 2, "net_profit": 1.0, "stressed_net_expectancy": -0.1,
+        {"trades": 10, "net_results": (1.0,) * 5 + (-1.0,) * 5,
+         "net_profit": 1.0, "stressed_net_expectancy": -0.1,
          "max_drawdown_pct": 2.0, "max_profit_concentration": 0.2,
          "profitable_subperiod_fraction": 0.8, "is_degradation": 0.1,
          "deflated_sharpe": 0.5}, policy=policy, search_cost=10,
+        significance=_significance_evidence((1.0,) * 5 + (-1.0,) * 5),
     )
     assert marginal.verdict is EvidenceVerdict.FAIL
+
+
+@pytest.mark.parametrize(
+    ("net_results", "adequate", "verdict", "expected"),
+    (
+        ((1.0,) * 5 + (-1.0,) * 5, True, SignificanceVerdict.CROSSES, EvidenceVerdict.FAIL),
+        ((1.0,) * 45 + (-1.0,) * 5, True, SignificanceVerdict.ABOVE, EvidenceVerdict.PASS),
+        ((-1.0,) * 45 + (1.0,) * 5, True, SignificanceVerdict.BELOW, EvidenceVerdict.FAIL),
+        ((1.0,) * 9 + (-1.0,), False, SignificanceVerdict.ABOVE, EvidenceVerdict.FAIL),
+    ),
+)
+def test_oos_promotion_uses_net_significance_verdict_and_adequacy(
+    net_results: tuple[float, ...],
+    adequate: bool,
+    verdict: SignificanceVerdict,
+    expected: EvidenceVerdict,
+) -> None:
+    result = evaluate_oos_promotion(
+        {"trades": len(net_results), "net_results": net_results, "net_profit": 1.0,
+         "stressed_net_expectancy": 1.0, "max_drawdown_pct": 1.0,
+         "max_profit_concentration": 0.1, "profitable_subperiod_fraction": 1.0,
+         "is_degradation": 0.1},
+        policy=OOSPromotionPolicy.calibrated_defaults(), search_cost=1,
+        significance=_significance_evidence(net_results),
+    )
+    assert result.significance.trade_count == len(net_results)
+    assert result.significance.win_count == sum(value > 0 for value in net_results)
+    assert result.significance.payoff_ratio is not None
+    assert result.significance.normal_approximation_adequate is adequate
+    assert result.significance.verdict == verdict.value
+    assert result.verdict is expected
+
+
+def test_campaign_gate_does_not_import_reporting_and_rejects_unknown_envelopes() -> None:
+    from pathlib import Path
+
+    from rtb.campaign.professional_gates import raw_backtest_metrics_json
+
+    source = Path(__file__).parents[1] / "src" / "rtb" / "campaign" / "professional_gates.py"
+    assert "from rtb.reporting" not in source.read_text(encoding="utf-8")
+    raw = '{"gross_profit":2,"total_net_profit":1}'
+    assert raw_backtest_metrics_json(raw) == '{"gross_profit":2,"total_net_profit":1}'
+    for partial_envelope in (
+        {"raw_backtest_metrics": {}},
+        {"oos_promotion": {}},
+        {"raw_backtest_metrics": {}, "oos_promotion": {}},
+    ):
+        with pytest.raises(ValueError, match="envelope"):
+            raw_backtest_metrics_json(json.dumps(partial_envelope))
+    envelope = json.dumps({
+        "envelope_version": 1,
+        "raw_backtest_metrics": json.loads(raw),
+        "oos_promotion": {},
+    }, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(ValueError, match="promotion"):
+        raw_backtest_metrics_json(envelope)
+    for malformed in (
+        '{"envelope_version":2,"raw_backtest_metrics":{},"oos_promotion":{}}',
+        '{"envelope_version":1,"raw_backtest_metrics":{},"oos_promotion":{},"extra":true}',
+        '{"envelope_version":1,"raw_backtest_metrics":[],"oos_promotion":{}}',
+    ):
+        with pytest.raises(ValueError, match="envelope"):
+            raw_backtest_metrics_json(malformed)
+
+
+def test_policy_rejects_unsupported_version() -> None:
+    with pytest.raises(ValueError, match="unsupported"):
+        OOSPromotionPolicy(2, 5, 0.0, 20.0, 0.5, 0.6, 0.5)
+
+
+def test_policy_adequacy_threshold_is_validated_against_reporting_authority() -> None:
+    from rtb.orchestrator.driver import _oos_significance_evidence
+
+    policy = dataclasses.replace(OOSPromotionPolicy.calibrated_defaults(),
+                                 minimum_normal_approximation_count=6)
+    with pytest.raises(ValueError, match="adequacy threshold"):
+        _oos_significance_evidence((1.0,) * 5 + (-1.0,) * 5, policy=policy)
+
+
+def test_oos_decision_envelope_rejects_every_structural_tamper() -> None:
+    from rtb.campaign.professional_gates import (
+        OOSPromotionResult,
+        oos_decision_metrics_json,
+        raw_backtest_metrics_json,
+    )
+
+    encoded = oos_decision_metrics_json(
+        '{"total_net_profit":1.0}',
+        result=OOSPromotionResult(
+            EvidenceVerdict.PASS, (),
+            OOSSignificanceEvidence(10, 8, 2.0, 80.0, 50.0, 60.0, 90.0, True, "above"),
+        ),
+        policy=OOSPromotionPolicy.calibrated_defaults(),
+        search_cost=1,
+    )
+    assert raw_backtest_metrics_json(encoded) == '{"total_net_profit":1.0}'
+    missing_version = json.loads(encoded)
+    del missing_version["envelope_version"]
+    with pytest.raises(ValueError, match="envelope"):
+        raw_backtest_metrics_json(
+            json.dumps(missing_version, sort_keys=True, separators=(",", ":"))
+        )
+    mutations = (
+        (("oos_promotion", "policy", "name"), "other"),
+        (("oos_promotion", "verdict"), "MAYBE"),
+        (("oos_promotion", "significance", "trade_count"), True),
+        (("oos_promotion", "failing_conditions"), ["unknown"]),
+        (("oos_promotion", "search_cost", "value"), 1.5),
+        (("raw_backtest_metrics", "total_net_profit"), float("nan")),
+        (("envelope_version",), 2),
+    )
+    for path, replacement in mutations:
+        payload = json.loads(encoded)
+        target = payload
+        for key in path[:-1]:
+            target = target[key]
+        target[path[-1]] = replacement
+        with pytest.raises(ValueError, match="OOS metrics"):
+            raw_backtest_metrics_json(json.dumps(payload, sort_keys=True, separators=(",", ":")))
+
+
+def test_oos_promotion_uses_significance_unmeasurable_after_valid_search_cost() -> None:
+    policy = OOSPromotionPolicy.calibrated_defaults()
+    result = evaluate_oos_promotion(
+        {
+            "net_profit": 1.0,
+            "stressed_net_expectancy": 1.0,
+            "max_drawdown_pct": 1.0,
+            "max_profit_concentration": 0.1,
+            "profitable_subperiod_fraction": 1.0,
+            "is_degradation": 0.1,
+        },
+        policy=policy,
+        search_cost=1,
+        significance=_significance_evidence(),
+    )
+    assert result.verdict is EvidenceVerdict.FAIL
+    assert OOSPromotionFailureCode.SIGNIFICANCE_UNMEASURABLE in result.reasons
+
+
+def test_oos_promotion_marks_missing_or_nonfinite_metrics_as_analytics_defect() -> None:
+    policy = OOSPromotionPolicy.calibrated_defaults()
+    for metrics in (
+        {"net_profit": 1.0},
+        {
+            "net_profit": float("nan"), "stressed_net_expectancy": 1.0,
+            "max_drawdown_pct": 1.0, "max_profit_concentration": 0.1,
+            "profitable_subperiod_fraction": 1.0, "is_degradation": 0.1,
+        },
+    ):
+        result = evaluate_oos_promotion(
+            metrics, policy=policy, search_cost=1, significance=_significance_evidence()
+        )
+        assert result.verdict is EvidenceVerdict.FAIL
+        assert result.reasons == (OOSPromotionFailureCode.POST_DISPATCH_ANALYTICS_DEFECT,)

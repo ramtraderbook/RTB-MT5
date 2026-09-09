@@ -1,6 +1,7 @@
 """Native freezer with isolated synthetic receipts; no MT5 execution."""
 
 import dataclasses
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -8,6 +9,14 @@ import pytest
 
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.limits import CampaignUsage
+from rtb.campaign.professional_approval import require_profiled_final_oos_binding
+from rtb.campaign.professional_gates import (
+    EvidenceVerdict,
+    OOSPromotionPolicy,
+    OOSPromotionResult,
+    OOSSignificanceEvidence,
+    oos_decision_metrics_json,
+)
 from rtb.campaign.staged_optimization_gate import evaluate_funnel_selection_gate
 from rtb.causality import CausalityEvidenceRepository
 from rtb.fidelity import ExecutionFidelityPolicy
@@ -352,6 +361,29 @@ def test_native_funnel_freeze_uses_authenticated_model4_without_true_wfo(funnel)
     assert CandidateRepository(funnel.conn).get("cand-1").state == "APPROVED_FOR_DEMO"
 
 
+def _profiled_final_oos_binding(state) -> StrategyBinding:
+    return StrategyBinding(
+        state.strategy.strategy_id,
+        state.strategy.version,
+        state.strategy.magic_number,
+        state.strategy.symbol,
+        state.strategy.timeframe,
+    )
+
+
+def _enriched_oos_envelope(raw_metrics: str) -> str:
+    return oos_decision_metrics_json(
+        raw_metrics,
+        result=OOSPromotionResult(
+            EvidenceVerdict.PASS,
+            (),
+            OOSSignificanceEvidence(30, 20, 1.5, 66.0, 40.0, 50.0, 80.0, True, "above"),
+        ),
+        policy=OOSPromotionPolicy.calibrated_defaults(),
+        search_cost=1,
+    )
+
+
 def _corrupt(conn, table, sql):
     # Deliberate isolated storage corruption, not a production recovery mechanism.
     for (name,) in conn.execute(
@@ -359,6 +391,80 @@ def _corrupt(conn, table, sql):
     ).fetchall():
         conn.execute(f'DROP TRIGGER "{name}"')
     conn.execute(sql)
+
+
+def test_profiled_final_oos_binding_accepts_enriched_v1_raw_metrics(funnel):
+    from rtb.storage.campaigns import OOSResultRepository
+
+    oos = OOSResultRepository(funnel.conn).get(funnel.campaign.id)
+    assert oos is not None
+    envelope = _enriched_oos_envelope(oos.metrics_json)
+    _corrupt(
+        funnel.conn,
+        "oos_results",
+        "UPDATE oos_results SET metrics_json=" + repr(envelope),
+    )
+    final = FinalOosRepository(funnel.conn)
+    values = final.require_binding(
+        campaign_id=funnel.campaign.id, candidate_id=funnel.candidate.id
+    )
+    values["metrics_sha256"] = hashlib.sha256(envelope.encode()).hexdigest()
+    canonical = json.dumps(values, sort_keys=True, separators=(",", ":"))
+    signature = final._authority.sign(canonical.encode())
+    _corrupt(
+        funnel.conn,
+        "final_oos_bindings",
+        "UPDATE final_oos_bindings SET metrics_sha256=" + repr(values["metrics_sha256"])
+        + ", authority_sha256=" + repr(signature),
+    )
+    require_profiled_final_oos_binding(
+        funnel.conn,
+        campaign=funnel.campaign,
+        candidate=funnel.candidate,
+        binding=_profiled_final_oos_binding(funnel),
+    )
+
+
+def test_profiled_final_oos_binding_rejects_tampered_envelope_raw_metrics(funnel):
+    from rtb.storage.campaigns import OOSResultRepository
+
+    oos = OOSResultRepository(funnel.conn).get(funnel.campaign.id)
+    assert oos is not None
+    envelope = json.loads(_enriched_oos_envelope(oos.metrics_json))
+    envelope["raw_backtest_metrics"]["total_net_profit"] = -999.0
+    _corrupt(
+        funnel.conn,
+        "oos_results",
+        "UPDATE oos_results SET metrics_json=" + repr(_json(envelope)),
+    )
+    with pytest.raises(ValueError, match="persisted evidence differs"):
+        require_profiled_final_oos_binding(
+            funnel.conn,
+            campaign=funnel.campaign,
+            candidate=funnel.candidate,
+            binding=_profiled_final_oos_binding(funnel),
+        )
+
+
+def test_profiled_final_oos_binding_rejects_unknown_envelope_version(funnel):
+    from rtb.storage.campaigns import OOSResultRepository
+
+    oos = OOSResultRepository(funnel.conn).get(funnel.campaign.id)
+    assert oos is not None
+    envelope = json.loads(_enriched_oos_envelope(oos.metrics_json))
+    envelope["envelope_version"] = 2
+    _corrupt(
+        funnel.conn,
+        "oos_results",
+        "UPDATE oos_results SET metrics_json=" + repr(_json(envelope)),
+    )
+    with pytest.raises(ValueError, match="envelope"):
+        require_profiled_final_oos_binding(
+            funnel.conn,
+            campaign=funnel.campaign,
+            candidate=funnel.candidate,
+            binding=_profiled_final_oos_binding(funnel),
+        )
 
 
 @pytest.mark.parametrize(

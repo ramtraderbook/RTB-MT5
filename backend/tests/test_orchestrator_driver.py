@@ -44,6 +44,7 @@ from rtb.campaign.optimization_gate import evaluate_optimization_gate
 from rtb.campaign.pipeline import generate_candidate, record_backtest_result
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
+    OOSPromotionFailureCode,
     OOSPromotionPolicy,
     evaluate_oos_promotion,
 )
@@ -65,6 +66,9 @@ from rtb.orchestrator.driver import (
     _claim_legacy_oos_step,
     _in_sample_upper_bound,
     _oos_promotion_passes,
+    _oos_significance_evidence,
+    _OOSPromotionPreflight,
+    _professional_oos_result,
     _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
     _run_with_retry,
@@ -321,6 +325,28 @@ def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
     `real_max_drawdown` would false-reject the Monte Carlo gate for
     every test in this file that reaches it."""
     return _make_profitable_report(n_trades=n_trades, max_drawdown=10.0)
+
+
+def _make_significance_oos_report(n_trades: int, wins: int) -> BacktestReport:
+    base = _make_profitable_report(n_trades=n_trades)
+    deals = tuple(
+        dataclasses.replace(deal, profit=25.0 if index // 2 < wins else -25.0)
+        if index % 2 else deal
+        for index, deal in enumerate(base.deals)
+    )
+    losses = n_trades - wins
+    return dataclasses.replace(
+        base,
+        deals=deals,
+        metrics=dataclasses.replace(
+            base.metrics,
+            total_net_profit=25.0 * (wins - losses),
+            gross_profit=25.0 * wins,
+            gross_loss=-25.0 * losses,
+            profit_factor=wins / losses if losses else 999.0,
+            expected_payoff=25.0 * (wins - losses) / n_trades,
+        ),
+    )
 
 
 def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
@@ -3699,16 +3725,16 @@ def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
     ("oos_report", "expected_kind", "expected_passed"),
     (
         pytest.param(
-            _make_profitable_report(n_trades=75),
+            _make_significance_oos_report(n_trades=75, wins=60),
             OutcomeKind.APPROVED,
             True,
             id="strong-75-trade-pass",
         ),
         pytest.param(
-            _make_profitable_report(n_trades=20),
+            _make_significance_oos_report(n_trades=20, wins=12),
             OutcomeKind.REJECTED_BY_GATE,
             False,
-            id="healthy-20-trades-fails-fixed-minimum-30",
+            id="healthy-20-trades-fails-when-ci-crosses-breakeven",
         ),
         pytest.param(
             _make_profitable_report(n_trades=1),
@@ -3849,6 +3875,22 @@ def test_oos_promotion_policy_drives_a_binary_legacy_oos_verdict(
     oos = OOSResultRepository(conn).get(campaign.id)
     assert oos is not None
     assert oos.passed is expected_passed
+    evidence = json.loads(oos.metrics_json)
+    assert evidence["envelope_version"] == 1
+    assert evidence["oos_promotion"]["verdict"] == ("PASS" if expected_passed else "FAIL")
+    assert evidence["oos_promotion"]["search_cost"]["present"] is True
+    assert evidence["oos_promotion"]["policy"] == {
+        "name": "professional-oos-promotion",
+        "version": 3,
+        "thresholds": {
+            "minimum_normal_approximation_count": 5,
+            "minimum_stressed_net_expectancy": 0.0,
+            "maximum_drawdown_pct": 20.0,
+            "maximum_profit_concentration": 0.5,
+            "minimum_profitable_subperiod_fraction": 0.6,
+            "maximum_is_degradation": 0.5,
+        },
+    }
     assert outcome.oos_backtest_id == oos.backtest_id
     stage = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
     assert stage == oos.backtest_id
@@ -3881,6 +3923,7 @@ def test_professional_oos_policy_rejects_negative_net_profit() -> None:
     policy = OOSPromotionPolicy.calibrated_defaults()
     metrics = {
         "trades": 75,
+        "net_results": (-1.0,) * 45 + (1.0,) * 30,
         "net_profit": -1.0,
         "stressed_net_expectancy": 1.0,
         "max_drawdown_pct": 1.0,
@@ -3889,10 +3932,56 @@ def test_professional_oos_policy_rejects_negative_net_profit() -> None:
         "is_degradation": 0.1,
     }
 
-    result = evaluate_oos_promotion(metrics, policy=policy, search_cost=1)
+    result = evaluate_oos_promotion(
+        metrics, policy=policy, search_cost=1,
+        significance=_oos_significance_evidence(tuple(metrics["net_results"]), policy=policy),
+    )
 
     assert result.verdict is EvidenceVerdict.FAIL
-    assert result.reasons == ("net profit",)
+    assert result.reasons[0].value == "net_profit_not_positive"
+
+
+def test_professional_oos_negative_net_persists_only_actual_significance(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._paired_trade_nets",
+        lambda _conn, *, backtest_id: ((-2.0, datetime(2026, 1, 1)),) * 45
+        + ((3.0, datetime(2026, 1, 2)),) * 30,
+    )
+    result = _professional_oos_result(
+        conn,
+        backtest_id=1,
+        metrics=BacktestMetrics(-1.0, 1.0, -2.0, 0.5, -0.1, 75, 10.0, 1.0),
+        policy=OOSPromotionPolicy.calibrated_defaults(),
+        preflight=_OOSPromotionPreflight(search_cost=1, in_sample_expectancy=1.0),
+    )
+    assert result.verdict is EvidenceVerdict.FAIL
+    assert result.reasons == (OOSPromotionFailureCode.NET_PROFIT,)
+    assert result.significance.trade_count == 75
+    assert result.significance.win_count == 30
+    assert result.significance.payoff_ratio == pytest.approx(1.5)
+
+
+def test_professional_oos_negative_net_marks_analytics_defect_when_nets_unavailable(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._paired_trade_nets",
+        lambda _conn, *, backtest_id: (_ for _ in ()).throw(DegradedInputError("missing")),
+    )
+    result = _professional_oos_result(
+        conn,
+        backtest_id=1,
+        metrics=BacktestMetrics(-1.0, 1.0, -2.0, 0.5, -0.1, 75, 10.0, 1.0),
+        policy=OOSPromotionPolicy.calibrated_defaults(),
+        preflight=_OOSPromotionPreflight(search_cost=1, in_sample_expectancy=1.0),
+    )
+    assert result.reasons == (
+        OOSPromotionFailureCode.NET_PROFIT,
+        OOSPromotionFailureCode.POST_DISPATCH_ANALYTICS_DEFECT,
+    )
+    assert result.significance.trade_count == 0
 
 
 @pytest.mark.parametrize("search_cost", [None, 0, -1])
@@ -3910,10 +3999,14 @@ def test_professional_oos_policy_marks_missing_or_nonpositive_search_cost_inconc
     }
 
     result = evaluate_oos_promotion(
-        metrics, policy=OOSPromotionPolicy.calibrated_defaults(), search_cost=search_cost
+        metrics, policy=OOSPromotionPolicy.calibrated_defaults(), search_cost=search_cost,
+        significance=_oos_significance_evidence(
+            tuple(metrics.get("net_results", ())), policy=OOSPromotionPolicy.calibrated_defaults()
+        ),
     )
 
     assert result.verdict is EvidenceVerdict.INCONCLUSIVE
+    assert result.reasons == (OOSPromotionFailureCode.SEARCH_COST_UNAVAILABLE,)
     # The existing driver adapter deliberately maps an inconclusive policy
     # result to its non-retryable degraded-input path; this Step 1 pins that
     # behavior rather than broadening the policy/profile change.

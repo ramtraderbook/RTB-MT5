@@ -97,6 +97,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
+from rtb.analytics.errors import AnalyticsError
 from rtb.analytics.pairing import pair_deals
 from rtb.campaign.approval_gate import freeze_approved_package
 from rtb.campaign.errors import (
@@ -128,8 +129,12 @@ from rtb.campaign.professional_approval import (
 )
 from rtb.campaign.professional_gates import (
     EvidenceVerdict,
+    OOSPromotionFailureCode,
     OOSPromotionPolicy,
+    OOSPromotionResult,
+    OOSSignificanceEvidence,
     evaluate_oos_promotion,
+    oos_decision_metrics_json,
 )
 from rtb.campaign.robustness_config_store import canonical_config_json, canonical_monte_carlo_json
 from rtb.campaign.sensitivity_gate import (
@@ -188,6 +193,7 @@ from rtb.orchestrator.models import (
     WinnerRevalidationTechnicalInconclusiveError,
 )
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
+from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, assess_net_results
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
 from rtb.robustness.errors import DegradedInputError
 from rtb.robustness.input import derive_seed, extract_pnl_series
@@ -1408,7 +1414,7 @@ def _paired_trade_nets(
 ) -> tuple[tuple[float, datetime], ...]:
     try:
         pairing = pair_deals(DealRepository(conn).list_for_backtest(backtest_id))
-    except (ArithmeticError, TypeError, ValueError) as exc:
+    except (AnalyticsError, ArithmeticError, TypeError, ValueError) as exc:
         raise DegradedInputError("OOS promotion deals are not retrievable") from exc
     if not pairing.pairing_ok or not pairing.trades:
         raise DegradedInputError("OOS promotion requires complete paired deals")
@@ -1510,6 +1516,7 @@ def _oos_promotion_metrics(
         raise DegradedInputError("OOS promotion drawdown is unavailable")
     derived = {
         "trades": trade_count,
+        "net_results": nets,
         "net_profit": total_net,
         "stressed_net_expectancy": (total_net - 0.30 * trade_count) / trade_count,
         "max_drawdown_pct": float(max_drawdown_pct),
@@ -1519,10 +1526,32 @@ def _oos_promotion_metrics(
         / preflight.in_sample_expectancy,
     }
     if not all(
-        math.isfinite(float(value)) for value in derived.values() if not isinstance(value, bool)
+        math.isfinite(float(value))
+        for key, value in derived.items()
+        if key != "net_results" and not isinstance(value, bool)
     ):
         raise DegradedInputError("OOS promotion derived metric is non-finite")
     return derived
+
+
+def _oos_significance_evidence(
+    net_results: tuple[float, ...], *, policy: OOSPromotionPolicy
+) -> OOSSignificanceEvidence:
+    """Adapt reporting-owned significance into immutable campaign evidence."""
+    if policy.minimum_normal_approximation_count != NORMAL_APPROXIMATION_MINIMUM_COUNT:
+        raise ValueError("OOS policy adequacy threshold differs from reporting authority")
+    report = assess_net_results(net_results)
+    return OOSSignificanceEvidence(
+        trade_count=report.trade_count,
+        win_count=report.win_count,
+        payoff_ratio=report.payoff_ratio,
+        observed_net_hit_rate_percent=report.observed_win_rate_percent,
+        breakeven_net_hit_rate_percent=report.breakeven_win_rate_percent,
+        confidence_95_low_percent=report.confidence_low_percent,
+        confidence_95_high_percent=report.confidence_high_percent,
+        normal_approximation_adequate=report.normal_approximation_adequate,
+        verdict=report.verdict.value if report.verdict is not None else None,
+    )
 
 
 def _oos_promotion_passes(
@@ -1531,36 +1560,76 @@ def _oos_promotion_passes(
     policy: OOSPromotionPolicy,
     search_cost: int,
 ) -> bool:
-    result = evaluate_oos_promotion(metrics, policy=policy, search_cost=search_cost)
+    try:
+        net_results = tuple(float(value) for value in metrics["net_results"])  # type: ignore[arg-type]
+    except (KeyError, TypeError, ValueError):
+        net_results = ()
+    result = evaluate_oos_promotion(
+        metrics,
+        policy=policy,
+        search_cost=search_cost,
+        significance=_oos_significance_evidence(net_results, policy=policy),
+    )
     if result.verdict is EvidenceVerdict.INCONCLUSIVE:
         raise DegradedInputError("OOS promotion preflight failed to make evidence decisive")
     return result.verdict is EvidenceVerdict.PASS
 
 
-def _professional_oos_passes(
+def _professional_oos_result(
     conn: sqlite3.Connection,
     *,
     backtest_id: int,
     metrics: BacktestMetrics,
     policy: OOSPromotionPolicy,
     preflight: _OOSPromotionPreflight,
-) -> bool:
-    if not math.isfinite(metrics.total_net_profit) or metrics.total_net_profit <= 0:
-        return False
+) -> OOSPromotionResult:
+    # Validate the reporting-owned threshold before entering the fail-closed
+    # fallback. A malformed policy must propagate once, never fail again while
+    # constructing its fallback evidence.
+    unmeasurable_significance = _oos_significance_evidence((), policy=policy)
+    if not math.isfinite(metrics.total_net_profit):
+        return OOSPromotionResult(
+            EvidenceVerdict.FAIL,
+            (OOSPromotionFailureCode.POST_DISPATCH_ANALYTICS_DEFECT,),
+            unmeasurable_significance,
+        )
+    if metrics.total_net_profit <= 0:
+        try:
+            nets = tuple(net for net, _ in _paired_trade_nets(conn, backtest_id=backtest_id))
+            significance = _oos_significance_evidence(nets, policy=policy)
+        except (AnalyticsError, DegradedInputError, ArithmeticError, TypeError, ValueError) as exc:
+            _LOG.warning("OOS promotion net evidence degraded after dispatch: %s", exc)
+            return OOSPromotionResult(
+                EvidenceVerdict.FAIL,
+                (
+                    OOSPromotionFailureCode.NET_PROFIT,
+                    OOSPromotionFailureCode.POST_DISPATCH_ANALYTICS_DEFECT,
+                ),
+                unmeasurable_significance,
+            )
+        return OOSPromotionResult(
+            EvidenceVerdict.FAIL,
+            (OOSPromotionFailureCode.NET_PROFIT,),
+            significance,
+        )
     try:
-        return _oos_promotion_passes(
-            _oos_promotion_metrics(
-                conn,
-                backtest_id=backtest_id,
-                metrics=metrics,
-                preflight=preflight,
-            ),
+        derived = _oos_promotion_metrics(
+            conn, backtest_id=backtest_id, metrics=metrics, preflight=preflight,
+        )
+        net_results = tuple(float(value) for value in derived["net_results"])
+        return evaluate_oos_promotion(
+            derived,
             policy=policy,
             search_cost=preflight.search_cost,
+            significance=_oos_significance_evidence(net_results, policy=policy),
         )
-    except DegradedInputError as exc:
+    except (AnalyticsError, DegradedInputError, ArithmeticError, TypeError, ValueError) as exc:
         _LOG.warning("OOS promotion evidence degraded after dispatch: %s", exc)
-        return False
+        return OOSPromotionResult(
+            EvidenceVerdict.FAIL,
+            (OOSPromotionFailureCode.POST_DISPATCH_ANALYTICS_DEFECT,),
+            unmeasurable_significance,
+        )
 
 
 def _emit_backtest_report(
@@ -2358,19 +2427,27 @@ def _persist_profiled_final_oos_projection(
                 recorded_at_utc=recorded_at_utc,
             ),
         )
+        raw_metrics_json = _metrics_json(report.metrics)
         if promotion_policy is None:
             passed = bool(oos_criterion(report.metrics))
+            metrics_json = raw_metrics_json
         else:
             if promotion_preflight is None:
                 raise DegradedInputError("OOS promotion preflight was not completed")
-            passed = _professional_oos_passes(
+            promotion = _professional_oos_result(
                 conn,
                 backtest_id=ingest.backtest_id,
                 metrics=report.metrics,
                 policy=promotion_policy,
                 preflight=promotion_preflight,
             )
-        metrics_json = _metrics_json(report.metrics)
+            passed = promotion.verdict is EvidenceVerdict.PASS
+            metrics_json = oos_decision_metrics_json(
+                raw_metrics_json,
+                result=promotion,
+                policy=promotion_policy,
+                search_cost=promotion_preflight.search_cost,
+            )
         _, oos_result = record_oos_result(
             conn,
             campaign=campaign,
@@ -3192,17 +3269,26 @@ def _step_optimized(
             max_drawdown=stored.max_drawdown,
             max_drawdown_percent=stored.max_drawdown_percent,
     )
+    raw_metrics_json = _metrics_json(metrics)
     if configs.oos_promotion_policy is None:
         passed = bool(configs.oos_criterion(metrics))
+        metrics_json = raw_metrics_json
     else:
         if promotion_preflight is None:
             raise DegradedInputError("OOS promotion preflight was not completed")
-        passed = _professional_oos_passes(
+        promotion = _professional_oos_result(
             conn,
             backtest_id=persisted_backtest_id,
             metrics=metrics,
             policy=configs.oos_promotion_policy,
             preflight=promotion_preflight,
+        )
+        passed = promotion.verdict is EvidenceVerdict.PASS
+        metrics_json = oos_decision_metrics_json(
+            raw_metrics_json,
+            result=promotion,
+            policy=configs.oos_promotion_policy,
+            search_cost=promotion_preflight.search_cost,
         )
     record_oos_result(
         conn,
@@ -3211,7 +3297,7 @@ def _step_optimized(
         usage=oos_usage,
         passed=passed,
         backtest_id=persisted_backtest_id,
-        metrics_json=_metrics_json(metrics),
+        metrics_json=metrics_json,
         now_utc=now_fn(),
     )
     return persisted_backtest_id
