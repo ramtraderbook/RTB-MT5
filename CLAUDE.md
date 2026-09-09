@@ -440,6 +440,7 @@ DISJOINT from the bound campaign's out-of-sample period.
 | `research_binding.py` | The fourth leaf. Reads and writes `config/active-research.json`, the per-machine record of which campaign the MCP server binds to. It imports nothing from `rtb`, which keeps `scripts/dev.py` outside the backend composition-root count. |
 | `serialization.py` | Canonical-JSON leaf. It imports nothing from `rtb` — keep it that way; `rtb.api` may not load `rtb.tester`. |
 | `reports_root.py` | The second leaf, same rule. Owns WHERE reports live and the `<stage>-<date>-<time>.html` filename contract, shared by `rtb.reporting` (which writes them) and `rtb.api` (which serves them) — two packages that may not import each other. When each parsed that filename on its own they disagreed within a day. |
+| `oos_metrics.py` | The fifth leaf, and it exists because the layering rule was broken again in exactly the documented way. `rtb.api.projections` imported one metrics helper from `rtb.campaign.professional_gates`; `rtb/campaign/__init__.py` eagerly re-exports the gates, so that single import loaded `rtb.tester` and the structural scan in `test_permissions.py` failed. Stdlib only — no `rtb` import at all. A deferred import would have hidden the coupling from that scan rather than removing it, which is why the helper MOVED. |
 
 The report's CSS/JS live in **`frontend/report/`**, not in Python string
 literals — one place for everything frontend, alongside the React shell.
@@ -665,7 +666,20 @@ progress/watchdog with 057's identity guards. Migration 058 adds the closed
 execution-fidelity policy, Model1 selection-only results, decisive Model4
 revalidation attempts, and calibration outcomes. Migration 059 records closed-bar
 divergence incidents and one audited disposition; migration 060 adds the opt-in
-screening checkpoint. Migration 030 has no
+screening checkpoint. Migration 061 is described under "Professional operator
+flow and process ownership" above. Migration 062 adds `shortlist_position` and
+`retry_ordinal` to `professional_stage_attempts` — the retry lineage a SECOND
+decisive revalidation needs, with a partial unique index scoped to
+`winner-revalidation` and the write-once triggers rebuilt around it; existing
+rows adopt `shortlist_position=ordinal, retry_ordinal=1`. Migration 063
+rederives the funnel calibration trigger's required attempt count from the
+frozen shortlist's OWN width instead of a literal two, so a shortlist that
+legitimately promoted one point can still reach a terminal verdict. Migration
+064 pins a campaign's OOS promotion policy write-once at creation
+(`campaign_oos_promotion_policies`), so the approval bar is chosen before any
+measurement exists rather than from whichever `--config` a later drive happened
+to pass; a campaign with no row keeps the pre-064 behaviour and nothing is
+backfilled. Migration 030 has no
 legacy backfill; candidate reads never reconstruct missing visualization evidence.
 
 ### Professional evidence HMAC authority
