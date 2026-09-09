@@ -7,9 +7,9 @@ import hashlib
 import json
 import sqlite3
 
-from rtb.campaign.professional_gates import raw_backtest_metrics_json
 from rtb.campaign.staged_optimization_gate import require_funnel_selection_authority
 from rtb.causality import AuthenticatedCausalityEnvelope
+from rtb.oos_metrics import raw_backtest_metrics_json
 from rtb.optimization.models import FunnelSelectionResult
 from rtb.storage.campaigns import (
     Campaign,

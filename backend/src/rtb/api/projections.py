@@ -30,7 +30,7 @@ from rtb.api.models import (
     StageProjection,
     ThresholdProjection,
 )
-from rtb.campaign.professional_gates import raw_backtest_metrics_json
+from rtb.oos_metrics import raw_backtest_metrics_json
 from rtb.robustness.errors import RobustnessError
 from rtb.robustness.models import (
     MAX_VISUALIZATION_JSON_BYTES,

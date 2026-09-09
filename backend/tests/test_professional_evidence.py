@@ -1466,13 +1466,13 @@ def test_oos_promotion_uses_net_significance_verdict_and_adequacy(
     assert result.verdict is expected
 
 
-def test_campaign_gate_does_not_import_reporting_and_rejects_unknown_envelopes() -> None:
+def test_oos_metrics_leaf_is_stdlib_only_and_rejects_unknown_envelopes() -> None:
     from pathlib import Path
 
-    from rtb.campaign.professional_gates import raw_backtest_metrics_json
+    from rtb.oos_metrics import raw_backtest_metrics_json
 
-    source = Path(__file__).parents[1] / "src" / "rtb" / "campaign" / "professional_gates.py"
-    assert "from rtb.reporting" not in source.read_text(encoding="utf-8")
+    source = Path(__file__).parents[1] / "src" / "rtb" / "oos_metrics.py"
+    assert "rtb." not in source.read_text(encoding="utf-8")
     raw = '{"gross_profit":2,"total_net_profit":1}'
     assert raw_backtest_metrics_json(raw) == '{"gross_profit":2,"total_net_profit":1}'
     for partial_envelope in (
@@ -1513,11 +1513,8 @@ def test_policy_adequacy_threshold_is_validated_against_reporting_authority() ->
 
 
 def test_oos_decision_envelope_rejects_every_structural_tamper() -> None:
-    from rtb.campaign.professional_gates import (
-        OOSPromotionResult,
-        oos_decision_metrics_json,
-        raw_backtest_metrics_json,
-    )
+    from rtb.campaign.professional_gates import OOSPromotionResult, oos_decision_metrics_json
+    from rtb.oos_metrics import raw_backtest_metrics_json
 
     encoded = oos_decision_metrics_json(
         '{"total_net_profit":1.0}',
