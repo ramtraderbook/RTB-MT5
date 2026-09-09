@@ -3616,6 +3616,8 @@ def _persist_professional_approval_evidence(
     if not attempts.has_authority():
         raise ValueError("professional approval authority is unavailable")
     if funnel:
+        from rtb.storage.funnel import FunnelCalibrationRepository
+
         selection = require_funnel_approval_authority(conn, campaign=campaign, candidate=candidate)
         staged_search = {
             "integrity": "PASS", "kind": "MODEL1_SELECTION",
@@ -3624,10 +3626,15 @@ def _persist_professional_approval_evidence(
             "result_sha256": hashlib.sha256(selection.canonical_json().encode()).hexdigest(),
         }
         attempt_rows = conn.execute(
-            "SELECT attempt_id,stage,ordinal FROM professional_stage_attempts "
-            "WHERE candidate_id=? AND stage='winner-revalidation' "
-            "ORDER BY ordinal,attempt_id", (candidate.id,),
+            "SELECT p.attempt_id,p.stage,p.ordinal FROM funnel_calibration_results AS f "
+            "JOIN decisive_revalidation_attempts AS d ON d.candidate_id=f.candidate_id "
+            "AND d.shortlist_position<=f.selected_shortlist_position "
+            "JOIN professional_stage_attempts AS p ON p.attempt_id=d.professional_attempt_id "
+            "WHERE f.candidate_id=? ORDER BY d.shortlist_position", (candidate.id,),
         ).fetchall()
+        calibrated = FunnelCalibrationRepository(conn).outcome(candidate.id)
+        if calibrated is None or len(attempt_rows) != calibrated.selected_shortlist_position:
+            raise ValueError("professional funnel selected attempt is absent or ambiguous")
     else:
         staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
         if staged_search is None or staged_search["integrity"] != "PASS":

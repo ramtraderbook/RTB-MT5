@@ -72,6 +72,34 @@ def require_funnel_approval_authority(
     ):
         raise ValueError("professional funnel calibration order differs")
     attempts = ProfessionalAttemptRepository(conn)
+    for index, decisive in enumerate(predecessors[:position], start=1):
+        assert decisive is not None  # Calibration order was checked above.
+        # Every required decisive pointer, including the rejected first choice,
+        # must name the unique latest retry rather than a convenient old PASS.
+        latest = conn.execute(
+            "SELECT attempt_id FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND stage='winner-revalidation' AND shortlist_position=? "
+            "AND retry_ordinal=(SELECT MAX(retry_ordinal) FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND stage='winner-revalidation' AND shortlist_position=?)",
+            (candidate.id, index, candidate.id, index),
+        ).fetchall()
+        if len(latest) != 1 or latest[0][0] != decisive.professional_attempt_id:
+            raise ValueError("professional funnel selected retry is absent, stale or ambiguous")
+        authenticated = attempts.require_passing_attempt(
+            attempt_id=decisive.professional_attempt_id,
+            candidate_id=candidate.id, stage="winner-revalidation",
+        )
+        receipt = TesterExecutionReceipt.from_json(authenticated.receipt_json or "")
+        identity = receipt.reservation_identity
+        if (
+            authenticated.shortlist_position != index
+            or authenticated.receipt_sha256 != decisive.receipt_sha256
+            or identity.requested_parameters_json != decisive.parameters_json
+            or identity.campaign_id != campaign.campaign_id
+            or decisive.parameters_json != promotion[index - 1]["parameters_json"]
+            or decisive.model1_ordinal != promotion[index - 1]["ordinal"]
+        ):
+            raise ValueError("professional funnel decisive predecessor binding differs")
     attempt = attempts.require_passing_attempt(
         attempt_id=selected.professional_attempt_id,
         candidate_id=candidate.id,

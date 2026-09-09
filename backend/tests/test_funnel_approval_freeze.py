@@ -1,4 +1,4 @@
-"""Native freezer with isolated synthetic receipts; no MT5 and no guard mocks."""
+"""Native freezer with isolated synthetic receipts; no MT5 execution."""
 
 import dataclasses
 import json
@@ -43,7 +43,9 @@ def _json(value):
 
 
 @pytest.fixture
-def funnel(monkeypatch):
+def funnel(monkeypatch, request):
+    retry_history = getattr(request, "param", False) is True
+    second_choice = getattr(request, "param", False) == "second"
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
     conn = _database()
     campaign = CampaignRepository(conn).get("c-1")
@@ -136,11 +138,84 @@ def funnel(monkeypatch):
         generation_seed_sha256="9" * 64,
         attestation_plan_sha256="a" * 64,
     )
+    if retry_history:
+        attempts = ProfessionalAttemptRepository(conn)
+        previous = attempts.reserve_durable(
+            candidate_id=1, stage="winner-revalidation", ordinal=1,
+            identity=dataclasses.replace(reservation, attempt_nonce="4" * 32),
+            shortlist_position=1, retry_ordinal=1,
+            dispatched_at_utc="2026-08-14T00:00:00Z",
+        )
+        attempts.claim_execution_durable(
+            previous.attempt_id, claim_token="5" * 64,
+            claimed_at_utc="2026-08-14T00:00:01Z",
+        )
+        attempts.commit(
+            previous.attempt_id,
+            outcome_json=_json({"status": "execution_failed", "error": {
+                "type": "RuntimeError", "message": "missing authenticated deadline",
+            }}),
+            verdict="INCONCLUSIVE", receipt=None,
+            committed_at_utc="2026-08-14T00:00:02Z", execution_claim_token="5" * 64,
+        )
+
+    def execution_for(attempt_id, identity):
+        execution = _execution(attempt_id, identity, schema_version=6)
+        receipt = dataclasses.replace(
+            execution.receipt,
+            post_run_evidence=dataclasses.replace(
+                execution.receipt.post_run_evidence,
+                effective_parameters_json=identity.requested_parameters_json,
+            ),
+        )
+        log = json.loads(execution.diagnostic_log)
+        log["receipt_sha256"] = receipt.canonical_sha256()
+        return dataclasses.replace(execution, receipt=receipt, diagnostic_log=_json(log).encode())
+
+    if second_choice:
+        failed = {}
+
+        def rejected(attempt_id, identity):
+            execution = execution_for(attempt_id, identity)
+            failed.update(attempt_id=attempt_id, receipt=execution.receipt)
+            return dataclasses.replace(execution, net_profit=-10.0, total_trades=30)
+
+        run_attested_diagnostic(
+            attempts=ProfessionalAttemptRepository(conn),
+            coordinator=ProfessionalEvidenceCoordinator(
+                CausalityEvidenceRepository(conn), HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+            ),
+            candidate_db_id=1, campaign_key="c-1", authority=authority,
+            reservation=reservation, ordinal=1, shortlist_position=1, retry_ordinal=1,
+            spawn=rejected, stage="winner-revalidation", accept_fn=lambda execution: False,
+            dispatched_at_utc="2026-08-14T00:00:00Z",
+            claimed_at_utc="2026-08-14T00:00:01Z",
+            committed_at_utc="2026-08-14T00:00:03Z",
+            recorded_at_utc="2026-08-14T00:00:04Z",
+        )
+        FunnelCalibrationRepository(conn).append_attempt(
+            candidate_id=1, shortlist_position=1, model1_ordinal=selection.winner_ordinal,
+            parameters_json=candidate.params_json, model1_objective=20.0,
+            professional_attempt_id=failed["attempt_id"], model4_objective=-1.0,
+            verdict="FAIL", receipt=failed["receipt"], recorded_at_utc="2026-08-14T00:00:04Z",
+        )
+        promoted = json.loads(conn.execute(
+            "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=1",
+        ).fetchone()[0])["shortlist"][1]
+        conn.execute(
+            "UPDATE candidates SET params_json=? WHERE id=1", (promoted["parameters_json"],),
+        )
+        candidate = CandidateRepository(conn).get("cand-1")
+        reservation = dataclasses.replace(
+            reservation, attempt_nonce="7" * 32,
+            requested_parameters_json=candidate.params_json,
+        )
+
     captured = {}
 
     def decisive(attempt_id, identity):
         execution = dataclasses.replace(
-            _execution(attempt_id, identity, schema_version=6),
+            execution_for(attempt_id, identity),
             net_profit=100.0,
             total_trades=30,
             max_drawdown=10.0,
@@ -157,9 +232,9 @@ def funnel(monkeypatch):
         campaign_key="c-1",
         authority=authority,
         reservation=reservation,
-        ordinal=1,
-        shortlist_position=1,
-        retry_ordinal=1,
+        ordinal=2 if retry_history or second_choice else 1,
+        shortlist_position=2 if second_choice else 1,
+        retry_ordinal=2 if retry_history else 1,
         spawn=decisive,
         dispatched_at_utc="2026-08-14T00:00:00Z",
         claimed_at_utc="2026-08-14T00:00:01Z",
@@ -171,8 +246,8 @@ def funnel(monkeypatch):
     calibration = FunnelCalibrationRepository(conn)
     calibration.append_attempt(
         candidate_id=1,
-        shortlist_position=1,
-        model1_ordinal=selection.winner_ordinal,
+        shortlist_position=2 if second_choice else 1,
+        model1_ordinal=promoted["ordinal"] if second_choice else selection.winner_ordinal,
         parameters_json=candidate.params_json,
         model1_objective=20.0,
         professional_attempt_id=captured["attempt_id"],
@@ -184,7 +259,7 @@ def funnel(monkeypatch):
     calibration.finalize(
         campaign_id=1,
         candidate_id=1,
-        outcome="FIRST_PASS",
+        outcome="SECOND_PASS" if second_choice else "FIRST_PASS",
         policy=policy,
         recorded_at_utc="2026-08-14T00:00:04Z",
     )
@@ -197,7 +272,7 @@ def funnel(monkeypatch):
         identity=oos_reservation,
         dispatched_at_utc="2026-08-14T00:00:00Z",
     )
-    receipt = _execution(attempt.attempt_id, oos_reservation, schema_version=6).receipt
+    receipt = execution_for(attempt.attempt_id, oos_reservation).receipt
     report = _make_profitable_report()
     attempts = ProfessionalAttemptRepository(conn)
     attempts.claim_execution_durable(
@@ -236,22 +311,24 @@ def funnel(monkeypatch):
     ):
         seed(conn, 1)
         conn.execute("UPDATE candidates SET state=? WHERE id=1", (state,))
-    ProfessionalApprovalEvidenceRepository(conn).append(
-        candidate_id=1,
-        policy_json=policy.canonical_json(),
-        lineage_json=_json({"schema_version": 3, "funnel_calibration": "PASS"}),
-        tester_profile_status="PASS",
-        statistical_status="PASS",
-        causality_status="PASS",
-        walk_forward_status="PASS",
-        recorded_at_utc="2026-08-14T00:00:05Z",
-    )
+    if not retry_history and not second_choice:
+        ProfessionalApprovalEvidenceRepository(conn).append(
+            candidate_id=1,
+            policy_json=policy.canonical_json(),
+            lineage_json=_json({"schema_version": 3, "funnel_calibration": "PASS"}),
+            tester_profile_status="PASS",
+            statistical_status="PASS",
+            causality_status="PASS",
+            walk_forward_status="PASS",
+            recorded_at_utc="2026-08-14T00:00:05Z",
+        )
     state = SimpleNamespace(
         conn=conn,
         campaign=campaign,
         candidate=CandidateRepository(conn).get("cand-1"),
         strategy=strategy,
         usage=usage,
+        second_choice=second_choice,
     )
     yield state
     conn.close()
@@ -369,3 +446,126 @@ def test_caller_json_funnel_pass_does_not_replace_native_selection(funnel):
     )
     with pytest.raises(IncompleteApprovalEvidenceError, match="funnel authority"):
         _freeze(funnel)
+
+
+@pytest.mark.parametrize("funnel", [True, "second"], indirect=True)
+def test_approval_closes_after_inconclusive_then_pass_without_reexecution(funnel, monkeypatch):
+    from pathlib import Path
+
+    from rtb.campaign.robustness_config_store import (
+        canonical_config_json,
+        canonical_monte_carlo_json,
+    )
+    from rtb.orchestrator.driver import _persist_professional_approval_evidence
+    from rtb.orchestrator.models import CandidateArtifacts
+
+    # This legacy synthetic profile has no captured field provenance. Adapt only
+    # its projection eligibility; receipt, retry, OOS and freeze guards stay real.
+    from rtb.storage.campaigns import CampaignRobustnessConfigRepository, ExecutionProfileRepository
+    from tests.test_orchestrator_driver import _configs
+
+    project = ExecutionProfileRepository.project_for_campaign
+    monkeypatch.setattr(
+        ExecutionProfileRepository, "project_for_campaign",
+        lambda self, campaign_id: dataclasses.replace(
+            project(self, campaign_id), decisive_status="PROFILE_ELIGIBLE",
+        ),
+    )
+    conn = funnel.conn
+    configs = _configs()
+    CampaignRobustnessConfigRepository(conn).put_once(
+        1, walk_forward_json=canonical_config_json(configs.walk_forward),
+        sensitivity_json=canonical_config_json(configs.sensitivity),
+        monte_carlo_json=canonical_monte_carlo_json(configs.monte_carlo),
+        optimization_json=canonical_config_json(configs.optimization),
+        recorded_at_utc="2026-08-14T00:00:05Z",
+    )
+    before = {
+        table: conn.execute(f"SELECT * FROM {table}").fetchall()
+        for table in ("professional_stage_attempts", "oos_results", "final_oos_bindings")
+    }
+    _persist_professional_approval_evidence(
+        conn, campaign=funnel.campaign, candidate=funnel.candidate,
+        strategy=funnel.strategy,
+        artifacts=CandidateArtifacts(Path("unused.ex5"), "EURUSD", "H1", "b" * 64),
+        recorded_at_utc="2026-08-14T00:00:05Z",
+    )
+    _freeze(funnel)
+    assert CandidateRepository(conn).get("cand-1").state == "APPROVED_FOR_DEMO"
+    lineage = json.loads(ProfessionalApprovalEvidenceRepository(conn).get(1).lineage_json)
+    expected = [("winner-revalidation", 2), ("final-oos", 1)]
+    if funnel.second_choice:
+        assert conn.execute(
+            "SELECT outcome,selected_shortlist_position FROM funnel_calibration_results",
+        ).fetchone() == ("SECOND_PASS", 2)
+        expected.insert(0, ("winner-revalidation", 1))
+        assert conn.execute(
+            "SELECT shortlist_position,verdict FROM decisive_revalidation_attempts "
+            "ORDER BY shortlist_position",
+        ).fetchall() == [(1, "FAIL"), (2, "PASS")]
+    assert [(a["stage"], a["ordinal"]) for a in lineage["attempts"]] == expected
+    assert conn.execute("SELECT COUNT(*) FROM approved_packages").fetchone()[0] == 1
+    for table, rows in before.items():
+        assert conn.execute(f"SELECT * FROM {table}").fetchall() == rows
+
+
+@pytest.mark.parametrize("ambiguous", [False, True], ids=["newer-pending", "duplicate-latest"])
+def test_funnel_authority_refuses_stale_or_ambiguous_selected_retry(funnel, ambiguous):
+    from rtb.campaign.professional_approval import require_funnel_approval_authority
+    from rtb.tester.receipt import ReservationIdentity
+
+    conn = funnel.conn
+    identity_json = conn.execute(
+        "SELECT identity_json FROM professional_stage_attempts "
+        "WHERE candidate_id=1 AND stage='winner-revalidation'",
+    ).fetchone()[0]
+    identity = ReservationIdentity(**json.loads(identity_json))
+    newer = ProfessionalAttemptRepository(conn).reserve_durable(
+        candidate_id=1, stage="winner-revalidation", ordinal=2,
+        shortlist_position=1, retry_ordinal=2,
+        identity=dataclasses.replace(identity, attempt_nonce="6" * 32),
+        dispatched_at_utc="2026-08-14T00:00:05Z",
+    )
+    if ambiguous:
+        # Simulate an invalid imported store with the uniqueness index missing.
+        conn.execute("DROP INDEX professional_stage_attempts_revalidation_retry")
+        _corrupt(
+            conn, "professional_stage_attempts",
+            "UPDATE professional_stage_attempts SET retry_ordinal=1 "
+            f"WHERE attempt_id='{newer.attempt_id}'",
+        )
+    before = conn.total_changes
+    with pytest.raises(ValueError, match="selected retry is absent, stale or ambiguous"):
+        require_funnel_approval_authority(
+            conn, campaign=funnel.campaign, candidate=funnel.candidate,
+        )
+    assert conn.total_changes == before
+    assert conn.execute("SELECT COUNT(*) FROM approved_packages").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("funnel", ["second"], indirect=True)
+@pytest.mark.parametrize("damage", ["missing", "verdict", "receipt", "pointer"])
+def test_second_pass_requires_authenticated_first_fail(funnel, damage):
+    from rtb.campaign.errors import IncompleteApprovalEvidenceError
+    from rtb.campaign.professional_approval import require_funnel_approval_authority
+
+    changes = {
+        "missing": "DELETE FROM decisive_revalidation_attempts WHERE shortlist_position=1",
+        "verdict": "UPDATE decisive_revalidation_attempts SET verdict='PASS' "
+                   "WHERE shortlist_position=1",
+        "receipt": "UPDATE decisive_revalidation_attempts SET receipt_sha256='" + "0" * 64
+                   + "' WHERE shortlist_position=1",
+        "pointer": "UPDATE decisive_revalidation_attempts SET professional_attempt_id="
+                   "(SELECT attempt_id FROM professional_stage_attempts WHERE stage='final-oos') "
+                   "WHERE shortlist_position=1",
+    }
+    _corrupt(funnel.conn, "decisive_revalidation_attempts", changes[damage])
+    before = funnel.conn.total_changes
+    with pytest.raises(ValueError):
+        require_funnel_approval_authority(
+            funnel.conn, campaign=funnel.campaign, candidate=funnel.candidate,
+        )
+    with pytest.raises(IncompleteApprovalEvidenceError):
+        _freeze(funnel)
+    assert funnel.conn.total_changes == before
+    assert funnel.conn.execute("SELECT COUNT(*) FROM approved_packages").fetchone()[0] == 0
