@@ -87,7 +87,7 @@ def test_migration_061_clean_upgrade_replay_and_immutable_claim_tables() -> None
         # historical SQL; this test only asserts the new tail is additive.
         historical = tuple(schema.MIGRATIONS[:60])
         assert tuple(schema.MIGRATIONS[:60]) == historical
-        assert schema.latest_version() == 62
+        assert {61, 62} <= dict(schema.MIGRATIONS).keys()
 
         previous = sqlite3.connect(":memory:")
         try:

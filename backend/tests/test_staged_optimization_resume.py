@@ -1230,6 +1230,82 @@ def test_funnel_selection_commits_model1_shortlist_without_decisive_result() -> 
     )
 
 
+def _funnel_grid(conn, calls, selectable=(1,), *, minimum_k=1, loss_validator=None):
+    def execute(stage, point, dispatch):
+        assert stage == "SCREENING_MODEL1_M1_OHLC"
+        calls.append(point["p"])
+        reservation = ExploratoryReservation(
+            "cand-1", dispatch.dispatch_id, dispatch.plan_sha256, "generation-1",
+            "a" * 64, "b" * 64,
+            json.dumps(point, sort_keys=True, separators=(",", ":")),
+            "EURUSD", "M1", "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z",
+            "c" * 64,
+        )
+        receipt = ExploratoryExecutionReceipt(
+            1, reservation, 1, "M1_OHLC", "c" * 64, "c" * 64, "c" * 64,
+            "d" * 64, "e" * 64, "f" * 64, "2026-08-27T00:00:00Z",
+        )
+        return (
+            {"objective": 9 - point["p"], "selectable": point["p"] in selectable},
+            json.loads(receipt.canonical_json()),
+        )
+
+    return run_funnel_selection(
+        StagedOptimizationRepository(conn), candidate_id=1,
+        points=({"p": 0}, {"p": 1}, {"p": 2}),
+        policy=dataclasses.replace(_policy(), minimum_k=minimum_k),
+        execute=execute, now_fn=lambda: "2026-08-27T00:00:00Z",
+        screening_loss_validator=loss_validator,
+    )
+
+
+@pytest.mark.parametrize("selectable", [(1,), (0, 2)])
+def test_funnel_shortlist_within_declared_bounds_advances_and_reuses(selectable) -> None:
+    conn = _db()
+    calls = []
+    result = _funnel_grid(conn, calls, selectable)
+    promotion = json.loads(conn.execute(
+        "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=1"
+    ).fetchone()[0])
+    assert [point["ordinal"] for point in promotion["shortlist"]] == list(selectable)
+    assert result.winner_ordinal == selectable[0]
+    assert calls == [0, 1, 2]
+    dispatches = StagedOptimizationRepository(conn).list_dispatches(1)
+    assert _funnel_grid(conn, calls, selectable) == result
+    assert calls == [0, 1, 2]
+    assert StagedOptimizationRepository(conn).list_dispatches(1) == dispatches
+    conn.execute("UPDATE candidates SET state='BACKTESTED' WHERE id=1")
+    candidate = evaluate_funnel_selection_gate(
+        conn, campaign=CampaignRepository(conn).get("c-1"),
+        candidate=CandidateRepository(conn).get("cand-1"), result=result,
+        usage=CampaignUsage(1, 1, 0, 1, 1, 1), now_utc="2026-08-27T00:00:01Z",
+    )
+    assert candidate.state == "OPTIMIZED"
+    assert candidate.params_json == json.dumps({"p": selectable[0]}, separators=(",", ":"))
+    assert candidate.optimization_passes == 1
+    assert conn.execute("SELECT COUNT(*) FROM staged_promotions").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM staged_selection_results").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM staged_decisive_results").fetchone()[0] == 0
+
+
+def test_funnel_zero_selectable_preserves_authenticated_loss_error() -> None:
+    from rtb.optimization.errors import AllPointsUnprofitableError
+
+    conn = _db()
+    calls = []
+    validated = []
+
+    def validate_loss():
+        validated.append(True)
+        return ()
+
+    with pytest.raises(AllPointsUnprofitableError, match="authenticated complete Model1 grid"):
+        _funnel_grid(conn, calls, (), loss_validator=validate_loss)
+    assert calls == [0, 1, 2]
+    assert validated == [True]
+    assert conn.execute("SELECT COUNT(*) FROM staged_promotions").fetchone()[0] == 0
+
+
 def test_staged_gate_refuses_incomplete_inflated_or_model1_decisive_evidence() -> None:
     conn = _db()
     result = _run(conn, [])

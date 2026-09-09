@@ -91,7 +91,10 @@ def reconstruct_funnel_selection(
         promotion.canonical_json(),
         promotion.canonical_sha256(),
     )
-    if stored is None or tuple(stored) != expected or len(promotion.shortlist) != 2:
+    if (
+        stored is None or tuple(stored) != expected
+        or not policy.minimum_k <= len(promotion.shortlist) <= policy.shortlist_k
+    ):
         raise ValueError("funnel promotion differs from recomputed Model1 evidence")
     winner = promotion.shortlist[0]
     fresh = FunnelSelectionResult(

@@ -61,7 +61,7 @@ class TestProfessionalAttemptRetryLineage:
             row[1] for row in conn.execute("PRAGMA table_info(professional_stage_attempts)")
         }
 
-        assert schema.latest_version() == 62
+        assert dict(schema.MIGRATIONS)[62] == schema._MIGRATION_062_PROFESSIONAL_RETRY_LINEAGE
         assert {"shortlist_position", "retry_ordinal"} <= columns
         with pytest.raises(sqlite3.IntegrityError, match="retry lineage"):
             conn.execute(

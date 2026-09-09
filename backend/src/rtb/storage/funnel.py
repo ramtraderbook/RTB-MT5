@@ -196,20 +196,36 @@ class FunnelCalibrationRepository:
         policy: ExecutionFidelityPolicy,
         recorded_at_utc: str,
     ) -> None:
+        promotion = self._conn.execute(
+            "SELECT policy_json,shortlist_json FROM staged_promotions WHERE candidate_id=?",
+            (candidate_id,),
+        ).fetchone()
+        if promotion is None:
+            raise ValueError("calibration requires the frozen promotion shortlist")
+        promotion_policy = json.loads(promotion[0])
+        width = len(json.loads(promotion[1])["shortlist"])
+        if (
+            not 1 <= promotion_policy["minimum_k"] <= width <= policy.shortlist_size
+            or promotion_policy["shortlist_k"] != policy.shortlist_size
+        ):
+            raise ValueError("calibration shortlist is outside frozen promotion bounds")
         attempts = tuple(
             attempt
             for position in (1, 2)
             if (attempt := self.get_attempt(candidate_id, position)) is not None
         )
-        expected_count = 1 if outcome == "FIRST_PASS" else 2
-        if len(attempts) != expected_count:
+        expected_count = width if outcome == "NONE_PASS" else 1 if outcome == "FIRST_PASS" else 2
+        if (
+            expected_count > width or len(attempts) != expected_count
+            or tuple(a.shortlist_position for a in attempts) != tuple(range(1, expected_count + 1))
+        ):
             raise ValueError("calibration outcome does not match attempted shortlist")
         if outcome == "FIRST_PASS" and attempts[0].verdict != "PASS":
             raise ValueError("FIRST_PASS requires a passing first attempt")
         if outcome == "SECOND_PASS" and [a.verdict for a in attempts] != ["FAIL", "PASS"]:
             raise ValueError("SECOND_PASS requires first FAIL and second PASS")
         if outcome == "NONE_PASS" and any(a.verdict != "FAIL" for a in attempts):
-            raise ValueError("NONE_PASS requires two failed attempts")
+            raise ValueError("NONE_PASS requires every shortlisted attempt to fail")
         rank: int | None = None
         relative_loss: float | None = None
         if len(attempts) == 2 and all(a.model4_objective is not None for a in attempts):

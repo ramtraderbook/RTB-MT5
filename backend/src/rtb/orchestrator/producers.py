@@ -1006,7 +1006,7 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
         if promotion_row is None or promotion_row[1] != selection.promotion_sha256:
             raise ValueError("revalidation shortlist authority is unavailable")
         shortlist = json.loads(promotion_row[0])["shortlist"]
-        if len(shortlist) != execution_fidelity.shortlist_size:
+        if not 1 <= len(shortlist) <= execution_fidelity.shortlist_size:
             raise ValueError("revalidation shortlist width differs from frozen policy")
 
         authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)

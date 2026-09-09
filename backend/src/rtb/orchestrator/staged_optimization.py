@@ -323,8 +323,8 @@ def run_funnel_selection(
             point_results=measured, min_trades_per_point=minimum_trades_per_point,
         )
     promotion = promote_stable_diverse(tuple(screening), policy)
-    if len(promotion.shortlist) != 2:
-        raise ValueError("funnel selection did not produce the required shortlist of two")
+    if not policy.minimum_k <= len(promotion.shortlist) <= policy.shortlist_k:
+        raise ValueError("funnel selection shortlist is outside frozen promotion bounds")
     repository.append_promotion(
         candidate_id, plan.plan_sha256, promotion.screening_root_sha256,
         policy.canonical_json(), promotion.canonical_json(),

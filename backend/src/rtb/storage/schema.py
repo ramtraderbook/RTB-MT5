@@ -4359,6 +4359,52 @@ OR (OLD.state='DISPATCHED' AND NEW.state='COMMITTED' AND OLD.attempt_id=NEW.atte
 ) BEGIN SELECT RAISE(ABORT,'professional attempt transition is write-once'); END;
 """
 
+_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS = """
+DROP TRIGGER funnel_calibration_requires_complete_attempts;
+CREATE TRIGGER funnel_calibration_requires_complete_attempts BEFORE INSERT
+ON funnel_calibration_results
+WHEN NOT EXISTS(
+    SELECT 1 FROM staged_promotions p
+    JOIN candidates c ON c.id=p.candidate_id
+    JOIN campaign_execution_fidelity_policies f ON f.campaign_id=c.campaign_id
+    WHERE NEW.candidate_id>0 AND p.candidate_id=NEW.candidate_id
+      AND c.campaign_id=NEW.campaign_id
+      AND f.policy_sha256=NEW.policy_sha256
+      AND json_type(p.shortlist_json,'$.shortlist')='array'
+      AND json_type(p.policy_json,'$.minimum_k')='integer'
+      AND json_extract(p.policy_json,'$.minimum_k')>=1
+      AND json_extract(p.policy_json,'$.shortlist_k')=
+          json_extract(f.policy_json,'$.decisive.shortlist_size')
+      AND json_array_length(p.shortlist_json,'$.shortlist') BETWEEN
+          json_extract(p.policy_json,'$.minimum_k') AND
+          json_extract(f.policy_json,'$.decisive.shortlist_size')
+      AND json_array_length(p.shortlist_json,'$.shortlist')>=
+          CASE NEW.outcome WHEN 'FIRST_PASS' THEN 1 WHEN 'SECOND_PASS' THEN 2
+          ELSE json_array_length(p.shortlist_json,'$.shortlist') END
+      AND (SELECT count(*) FROM decisive_revalidation_attempts a
+           WHERE a.candidate_id=NEW.candidate_id)=
+          CASE NEW.outcome WHEN 'FIRST_PASS' THEN 1 WHEN 'SECOND_PASS' THEN 2
+          ELSE json_array_length(p.shortlist_json,'$.shortlist') END
+      AND NOT EXISTS(
+          SELECT 1 FROM json_each(p.shortlist_json,'$.shortlist') member
+          WHERE member.key < CASE NEW.outcome WHEN 'FIRST_PASS' THEN 1
+                WHEN 'SECOND_PASS' THEN 2
+                ELSE json_array_length(p.shortlist_json,'$.shortlist') END
+            AND NOT EXISTS(
+                SELECT 1 FROM decisive_revalidation_attempts a
+                WHERE a.candidate_id=NEW.candidate_id
+                  AND a.shortlist_position=member.key+1
+                  AND a.verdict=CASE
+                      WHEN NEW.outcome='FIRST_PASS' THEN 'PASS'
+                      WHEN NEW.outcome='SECOND_PASS' AND member.key=1 THEN 'PASS'
+                      ELSE 'FAIL' END
+            )
+      )
+)
+BEGIN SELECT RAISE(ABORT,'calibration result lacks required revalidation attempts'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4422,6 +4468,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
     (60, _MIGRATION_060_SCREENING_CHECKPOINT),
         (61, _MIGRATION_061_PROFESSIONAL_CLAIM_RELEASE),
         (62, _MIGRATION_062_PROFESSIONAL_RETRY_LINEAGE),
+        (63, _MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS),
 )
 
 
