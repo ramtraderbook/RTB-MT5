@@ -20,6 +20,7 @@ from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.tester.journal import JournalAppendReader
 
 if TYPE_CHECKING:
+    from rtb.tester.mql_tick_reader import MqlTickCarryForward
     from rtb.tester.receipt import EffectiveRunInputs
 
 
@@ -193,8 +194,9 @@ event,InpAttestationAttemptId,InpAttestationReservationSha256);} string RTBField
 string value="{";for(int i=0;i<7;i++){if(i>0)value+=",";
 value+=StringFormat("\"%s\":[%I64u,\"%s\"]",g_snames[i],g_scount,
 RTBReduce("rtb.tick-segment.field/"+g_snames[i]+"/v2",i+1));} return value+"}";}
+long RTBSegmentCount(){return (g_wto-1)/86400000-g_wfrom/86400000+1;}
 bool RTBSegmentInit(){g_wfrom=InpAttestationWindowStartMsc;g_wto=InpAttestationWindowEndMsc;
-if(g_wfrom<0||g_wfrom>=g_wto||(g_wto-g_wfrom)/86400000+2>2048)return false;g_sfrom=g_wfrom;
+if(g_wfrom<0||g_wfrom>=g_wto||RTBSegmentCount()>2048)return false;g_sfrom=g_wfrom;
 g_sindex=0;RTBReset();PrintFormat("RTB_TICK_SEGMENT|{%s,\"symbol\":\"%s\",\"period\":%d,"
 "\"start_msc\":%I64d,\"end_msc\":%I64d}",RTBIdentity("START"),RTBJson(_Symbol),
 (int)_Period,g_wfrom,g_wto);return true;} void RTBSegmentEmit(){RTBState aggregate;
@@ -1184,6 +1186,7 @@ def copy_ticks_range_evidence(
     end_utc: datetime,
     selection_flags: int,
     timeframe: str | None = None,
+    carry_forward: MqlTickCarryForward | None = None,
 ) -> TickStreamEvidence:
     """Build evidence for one end-exclusive window using inclusive CopyTicksRange."""
     provider_start, provider_end = provider_inclusive_tick_bounds(start_utc, end_utc)
@@ -1203,7 +1206,8 @@ def copy_ticks_range_evidence(
         raise TickAttestationError("CopyTicksRange failed")
     from rtb.tester.mql_tick_reader import MqlTickCarryForward
 
-    rows = MqlTickCarryForward().apply(rows)
+    reader = MqlTickCarryForward() if carry_forward is None else carry_forward
+    rows = reader.apply(rows)
     start_msc = _epoch_milliseconds(provider_start)
     end_msc = _epoch_milliseconds(provider_end)
     if getattr(getattr(rows, "dtype", None), "names", None) is not None:
@@ -1437,16 +1441,58 @@ class CanonicalNumpyTickAccumulator:
         )
 
 
+def _numpy_integer_domain_mask(
+    source: Any, field: str, *, low: int, high: int,
+) -> Any:
+    """Identify rows that cannot satisfy the scalar integer encoder's domain."""
+    import numpy as np
+
+    values = source[field]
+    if values.dtype.kind not in "iu":
+        return np.ones(len(source), dtype=bool)
+    below = values < low if low > 0 or values.dtype.kind == "i" else np.zeros(len(source), bool)
+    return below | (values > high)
+
+
 def _first_invalid_numpy_tick(source: Any, *, block_offset: int) -> tuple[int, str] | None:
     """Return the first invalid row and category without exposing market values."""
     import numpy as np
 
+    integer_kinds = {
+        name: source[name].dtype.kind in "iu"
+        for name in ("time", "time_msc", "volume", "flags")
+    }
+    empty = np.zeros(len(source), dtype=bool)
     checks = (
-        ("time_msc:negative", source["time_msc"] < 0),
-        ("time:incoherent", source["time"] != source["time_msc"] // 1000),
+        (
+            "time:integer_domain",
+            _numpy_integer_domain_mask(
+                source, "time", low=-(1 << 63), high=(1 << 63) - 1
+            ),
+        ),
+        ("time_msc:negative", source["time_msc"] < 0 if integer_kinds["time_msc"] else empty),
+        (
+            "time_msc:integer_domain",
+            _numpy_integer_domain_mask(source, "time_msc", low=0, high=(1 << 63) - 1),
+        ),
+        (
+            "volume:integer_domain",
+            _numpy_integer_domain_mask(source, "volume", low=0, high=(1 << 64) - 1),
+        ),
+        (
+            "flags:integer_domain",
+            _numpy_integer_domain_mask(source, "flags", low=0, high=(1 << 32) - 1),
+        ),
+        (
+            "time:incoherent",
+            source["time"] != source["time_msc"] // 1000
+            if integer_kinds["time"] and integer_kinds["time_msc"] else empty,
+        ),
         (
             "flags:undefined_bits",
-            np.bitwise_and(source["flags"], np.uint32(~_ALLOWED_TICK_FLAG_MASK & 0xFFFFFFFF)) != 0,
+            np.bitwise_and(
+                source["flags"], np.uint32(~_ALLOWED_TICK_FLAG_MASK & 0xFFFFFFFF)
+            ) != 0 if integer_kinds["flags"] else empty,
         ),
         *(
             (f"{name}:nonfinite", ~np.isfinite(source[name]))

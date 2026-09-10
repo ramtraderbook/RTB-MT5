@@ -755,8 +755,10 @@ def _cover_real_tick_window(
     missing_start: datetime | None = None
     missing_end: datetime | None = None
     tradable_total = covered_total = 0
+    from rtb.tester.mql_tick_reader import MqlTickCarryForward
     from rtb.tester.provider_diagnostics import balanced_tick_windows
 
+    carry_forward = MqlTickCarryForward()
     for cursor, inclusive_end in balanced_tick_windows(
         start, end - timedelta(milliseconds=1), chunk_days=chunk_days
     ):
@@ -780,6 +782,7 @@ def _cover_real_tick_window(
             start_utc=cursor,
             end_utc=chunk_end,
             selection_flags=-1,
+            carry_forward=carry_forward,
         )
         tick_minutes = _observed_tick_minutes(rows, cursor, chunk_end)
         covered = 0

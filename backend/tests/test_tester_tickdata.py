@@ -264,6 +264,40 @@ class TestRealTickCoverageEngine:
             for index, chunk in enumerate(coverage.windows[0].chunks)
         ]
 
+    def test_mql_carry_forward_crosses_coverage_chunks(self) -> None:
+        boundary = self._minute("2024-01-02T00:00:00Z")
+        first = {
+            **_tick(int((boundary.timestamp() * 1000 - 1) // 1000)),
+            "time_msc": int(boundary.timestamp() * 1000) - 1,
+            "bid": 1.25,
+        }
+        second = {
+            **_tick(int(boundary.timestamp())),
+            "bid": 0.0,
+            "ask": 1.3,
+            "flags": 4,
+        }
+
+        def copy(_symbol, provider_start, provider_end, _flags):
+            return [
+                row for row in (first, second)
+                if provider_start.timestamp() * 1000
+                <= row["time_msc"]
+                <= provider_end.timestamp() * 1000
+            ]
+
+        coverage = tickdata.build_real_tick_coverage(
+            copy,
+            symbol="EURUSD",
+            windows=(("2024-01-01T00:00:00Z", "2024-01-03T00:00:00Z", ()),),
+            chunk_days=1,
+        )
+
+        expected_second = TickRecord(**{**second, "bid": 1.25})
+        chunks = coverage.windows[0].chunks
+        assert len(chunks) == 2
+        assert chunks[1].tick_sha256 == canonical_tick_stream((expected_second,)).digest
+
     def test_two_symbols_are_deterministic_without_a_whole_window_tick_union(self) -> None:
         window = ("2024-01-01T00:00:00Z", "2024-01-03T00:00:00Z")
         minutes = tuple(self._minute(value) for value in (

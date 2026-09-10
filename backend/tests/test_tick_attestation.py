@@ -848,6 +848,23 @@ def test_generated_mql_sha256_self_test_vectors_are_complete_and_match_expected_
     ]
 
 
+def test_generated_mql_caps_the_exact_number_of_emitted_utc_day_segments() -> None:
+    source = mql_tick_attestation_source()
+
+    assert "return (g_wto-1)/86400000-g_wfrom/86400000+1;" in source
+    assert "RTBSegmentCount()>2048" in source
+    assert "(g_wto-g_wfrom)/86400000+2>2048" not in source
+
+    day = 86_400_000
+
+    def segment_count(start: int, end: int) -> int:
+        return (end - 1) // day - start // day + 1
+    assert segment_count(0, 2048 * day) == 2048
+    assert segment_count(1, 2048 * day) == 2048
+    assert segment_count(0, 2048 * day + 1) == 2049
+    assert segment_count(1, 2048 * day + 1) == 2049
+
+
 def test_generated_mql_uses_matching_explicit_grammar_and_runtime_authorities() -> None:
     source = mql_tick_attestation_source(
         {"Risk": "double", "Enabled": "bool"},
@@ -1003,6 +1020,34 @@ def test_unapproved_tick_flag_bits_remain_fail_closed_across_numpy_paths(
     accumulator = CanonicalNumpyTickAccumulator()
     with pytest.raises(TickAttestationError, match="flags:undefined_bits"):
         accumulator.update(rows, start_msc=0, end_msc=2000)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("volume", -1), ("flags", 1 << 32)],
+)
+def test_numpy_tick_integer_domains_fail_closed_across_all_paths(
+    field: str, value: int,
+) -> None:
+    from rtb.tester.mql_tick_reader import MqlTickCarryForward
+
+    dtype = [
+        (name, "i8" if name == field else kind)
+        for name, kind in _NUMPY_TICK_DTYPE
+    ]
+    rows = np.zeros(1, dtype=dtype)
+    rows["time"] = 1
+    rows["time_msc"] = 1000
+    rows["flags"] = 0x82
+    rows[field] = value
+
+    for consume in (
+        lambda: attestation._canonical_numpy_tick_stream(rows),
+        lambda: CanonicalNumpyTickAccumulator().update(rows, start_msc=0, end_msc=2000),
+        lambda: MqlTickCarryForward().apply(rows),
+    ):
+        with pytest.raises(TickAttestationError, match=rf"{field}:integer_domain"):
+            consume()
 
 
 def test_copy_ticks_numpy_fast_path_is_byte_identical() -> None:
