@@ -1,13 +1,17 @@
 # Cobertura local de datos de mercado
 
-Este documento registra mediciones de cobertura del almacén local de datos de terminales MT5. **No describe la cobertura del mercado ni una propiedad permanente del instrumento.** Una descarga de historia, un cambio de terminal o una actualización del terminal puede cambiar cualquier cifra publicada acá.
+Este documento registra mediciones de cobertura del almacén local de datos de terminales MT5. **No describe la cobertura del mercado ni una propiedad permanente del instrumento.** Una descarga de historia, un cambio de terminal, una actualización del terminal o un **cambio de broker** puede cambiar cualquier cifra publicada acá.
 
-Cada medición debe leerse junto con su fecha, terminal, build y configuración. Los valores son derivados; nunca son constantes para copiar a configuraciones o a otros documentos.
+Los ticks se almacenan por servidor, en `bases/<Server>/ticks/<SÍMBOLO>/`. Por lo tanto la cobertura es del par **(instrumento, broker, terminal, build)**: una medición tomada en otro broker no vale para éste, aunque el símbolo se llame igual.
+
+Cada medición debe leerse junto con su fecha, broker, terminal, build y configuración. Los valores son derivados; nunca son constantes para copiar a configuraciones o a otros documentos.
 
 ## Cómo usar este registro
 
-1. Buscá el instrumento y verificá que la medición corresponda al terminal que vas a usar.
-2. Confirmá que la medición siga vigente antes de crear una campaña.
+**Antes de crear cualquier campaña, consultá este registro para el instrumento.**
+
+1. Si existe una medición vigente para el **broker**, terminal y build que vas a usar, adoptá su inicio viable derivado.
+2. Si no hay medición, o corresponde a otro broker, terminal o build, medir cobertura es parte de la misión de la campaña: ejecutá la auditoría, registrá fecha, terminal y build, y alertá al operador con los hallazgos **ANTES** de crear nada.
 3. Elegí una fecha de inicio a medianoche posterior al último hueco conocido, de modo que el primer día sea completo.
 4. Ejecutá la captura profesional con `real-ticks-only`; esa captura es la autoridad final para las ventanas concretas de la campaña.
 
@@ -19,6 +23,7 @@ La comparación se hace contra las barras M1 disponibles. Que una barra M1 esté
 
 | Campo | Valor |
 |---|---|
+| Broker / Servidor | `Darwinex-Demo` |
 | Terminal | `Research-01` |
 | Build | `6182` |
 | `maxbars` | `5000000` |
@@ -64,7 +69,7 @@ La declaración de campaña debe fijar `real_tick_admission_policy` en `real-tic
 
 ### Estado actual
 
-**No auditado por año.** Sólo se observó que los archivos `.tkc` locales comienzan en 2019-08 y que una campaña anterior utilizó `2020-02-06T00:00:00Z` como inicio.
+**No auditado por año.** Broker `Darwinex-Demo`, el único servidor con datos de ticks en esta máquina. Sólo se observó que los archivos `.tkc` locales comienzan en 2019-08 y que una campaña anterior utilizó `2020-02-06T00:00:00Z` como inicio.
 
 Eso no alcanza para publicar una tabla anual, identificar el último hueco ni afirmar una fecha de inicio viable actual. Antes de crear una nueva campaña GBPJPY con `real-ticks-only`, ejecutá una medición específica y agregala con el mismo nivel de procedencia usado para EURUSD.
 
@@ -73,7 +78,7 @@ Eso no alcanza para publicar una tabla anual, identificar el último hueco ni af
 Al agregar o actualizar un instrumento, registrá:
 
 - fecha de medición;
-- terminal, build y configuración relevante;
+- broker/servidor, terminal, build y configuración relevante;
 - tabla anual de minutos M1 observados, cubiertos y faltantes, y ticks;
 - final del último hueco encontrado;
 - fecha de inicio viable derivada, a medianoche y sobre un día completo;

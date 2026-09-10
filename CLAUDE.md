@@ -23,8 +23,10 @@ current status: `docs/ROADMAP.md`. Operator setup and execution:
 
 A campaign with `screening_opt_in=true` must declare the canonical
 `execution_fidelity` `funnel-v1` policy when it is created; the policy is
-pinned atomically with the campaign. Existing and newly created opt-out
-campaigns remain legacy-compatible and omit that policy.
+pinned atomically with the campaign. Opt-out campaigns omit that policy at
+creation. The unattended protocol may pin `funnel-v1` on its first drive from
+the predeclared pipeline configuration; see "Choose the operating mode at
+campaign creation".
 
 ## The safety invariant (read this before touching `backend/src/rtb/`)
 
@@ -1675,11 +1677,16 @@ creation-time robustness and OOS-promotion pins).
   into screening, require explicit confirmation on each drive, and honor all
   four stop-and-ask decisions below. This default is deliberate: silently
   spending the write-once OOS look is expensive to undo.
-- **`desatendido` must be fully decided at creation.** Do not opt into
-  screening; record OOS-spend authorization in advance; fix every write-once
-  pin; and record the operator's answers to every applicable decision below.
-  If something required is missing, do not create the campaign. Once valid,
-  run it to a terminal state and report without asking midway.
+- **`desatendido` must be fully decided at creation.** Create it with
+  `screening_opt_in=false` and without `execution_fidelity`; record OOS-spend
+  authorization in advance; fix every other write-once pin; and record the
+  operator's answers to every applicable decision below. Its predeclared
+  pipeline configuration must declare `funnel-v1`. Do not edit that pipeline
+  between campaign creation and its first drive. Immediately after that drive,
+  verify that the campaign has persisted the `funnel-v1` pin; if it is absent,
+  STOP there before any expensive legacy Model4 work. If something required is
+  missing, do not create the campaign. Once valid, run it to a terminal state
+  and report without asking midway.
 
 A declared `desatendido` campaign still stops if an undeclared decision appears
 at runtime. The alternative would be for the session to invent an operator
@@ -1788,6 +1795,13 @@ screening. Other campaigns retain the ordinary route, where a single
 invocation that clears the gates can still spend the look.
 
 #### The OOS window is PAST data. Never propose a future one.
+
+**Before selecting any campaign window or creating the campaign, consult
+`docs/DATA-COVERAGE.md` for the instrument.** If it has a current measurement
+for the terminal and build in use, use its viable start date. If it has no such
+measurement, coverage measurement is part of the campaign mission: run the
+audit, record the date, terminal and build, and alert the operator with its
+findings BEFORE creating anything. Do not copy mutable coverage figures here.
 
 **NEVER propose a campaign window, or any plan, whose evaluation requires
 waiting for real time to pass.** This was proposed twice in one session
