@@ -529,6 +529,7 @@ class OwnedProcess:
         self._closed = False
         self._completed = False
         self._termination_requested = threading.Event()
+        self._communication_lock = threading.Lock()
         self._operation_lock = threading.RLock()
         self._state_lock = threading.Lock()
 
@@ -713,6 +714,10 @@ class OwnedProcess:
                     self._observation_gaps.append(
                         f"packet-only PID {pid} lacked its EXIT_PROCESS observation"
                     )
+                elif self._termination_invoked:
+                    self._observation_gaps.append(
+                        f"packet-only PID {pid} had no verified exit code after termination"
+                    )
                 continue
             code = self.adapter.process_exit_code(observation.handle)
             if code is None:
@@ -769,7 +774,7 @@ class OwnedProcess:
         kill_after_root: bool = False,
         root_exit_grace: float = 0.0,
     ) -> tuple[int, str, str]:
-        with self._operation_lock:
+        with self._communication_lock:
             if root_exit_grace < 0:
                 raise ValueError("root_exit_grace must be non-negative")
             if not self._resumed and not self._termination_requested.is_set():
@@ -785,44 +790,52 @@ class OwnedProcess:
                 poll_seconds = _POLL_SECONDS
                 if deadline is not None:
                     poll_seconds = min(poll_seconds, max(0.0, deadline - time.monotonic()))
-                message = self.adapter.next_job_message(
-                    self.completion_port, self.completion_key, poll_seconds
-                )
-                if message is not None:
-                    self._observe(message)
+                finished = False
+                with self._operation_lock:
+                    message = self.adapter.next_job_message(
+                        self.completion_port, self.completion_key, poll_seconds
+                    )
+                    if message is not None:
+                        self._observe(message)
 
-                # ACTIVE_PROCESS_ZERO is delivery telemetry, not the authority
-                # for tree emptiness.  Accounting is queried on every pass so a
-                # dropped completion packet cannot hang natural execution.
-                accounting = self.adapter.job_accounting(self.job)
-                if (
-                    kill_after_root
-                    and accounting.active_processes > 0
-                    and self.adapter.process_exit_code(self.process) is not None
-                ):
-                    if root_exit_observed_at is None:
-                        root_exit_observed_at = time.monotonic()
-                    if time.monotonic() - root_exit_observed_at >= root_exit_grace:
-                        self.request_termination()
-                if accounting.active_processes == 0:
-                    self._drain_ready_messages()
+                    # Keep message consumption and accounting synchronized, but
+                    # release this lock between polls so the watchdog can sample.
                     accounting = self.adapter.job_accounting(self.job)
-                    if accounting.active_processes != 0:
-                        continue
-                    # ACTIVE_PROCESS_ZERO is queue-delivery telemetry, not
-                    # ownership authority. Exact verified process handles,
-                    # zero Job accounting, and readable final exit codes are
-                    # sufficient even when Windows drops this packet.
-                    break
-                if self._termination_requested.is_set() and not self._termination_invoked:
-                    self._drain_ready_messages()
-                    accounting = self.adapter.job_accounting(self.job)
+                    if (
+                        kill_after_root
+                        and accounting.active_processes > 0
+                        and self.adapter.process_exit_code(self.process) is not None
+                    ):
+                        if root_exit_observed_at is None:
+                            root_exit_observed_at = time.monotonic()
+                        if time.monotonic() - root_exit_observed_at >= root_exit_grace:
+                            self.request_termination()
                     if accounting.active_processes == 0:
-                        continue
-                    self.adapter.terminate_job(self.job, self.termination_token)
-                    self._termination_invoked = True
+                        self._drain_ready_messages()
+                        accounting = self.adapter.job_accounting(self.job)
+                        if accounting.active_processes == 0:
+                            # ACTIVE_PROCESS_ZERO is queue-delivery telemetry,
+                            # not ownership authority. Exact verified process
+                            # handles and zero Job accounting are sufficient.
+                            finished = True
+                    if (
+                        not finished
+                        and self._termination_requested.is_set()
+                        and not self._termination_invoked
+                    ):
+                        self._drain_ready_messages()
+                        accounting = self.adapter.job_accounting(self.job)
+                        if accounting.active_processes > 0:
+                            self.adapter.terminate_job(self.job, self.termination_token)
+                            self._termination_invoked = True
+                if finished:
+                    break
+                # Yield to accounting observers waiting for the operation lock
+                # before beginning the next bounded completion-port poll.
+                time.sleep(0)
             assert accounting is not None
-            root_exit = self._finish_evidence(accounting)
+            with self._operation_lock:
+                root_exit = self._finish_evidence(accounting)
             return root_exit, self._read(self.stdout_file), self._read(self.stderr_file)
 
     def terminate_tree(self, *, tree_timeout: float = 30.0) -> None:
@@ -839,7 +852,7 @@ class OwnedProcess:
         return stream.read().decode("utf-8", errors="replace")
 
     def close(self) -> None:
-        with self._operation_lock:
+        with self._communication_lock, self._operation_lock:
             if self._closed:
                 return
             self._closed = True

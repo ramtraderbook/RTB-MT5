@@ -1,12 +1,21 @@
 from __future__ import annotations
 
+import io
 import sqlite3
+import threading
+import time
+from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
 from rtb.operator_jobs import watchdog
-from rtb.owned_process import JobAccounting
+from rtb.owned_process import (
+    JobAccounting,
+    JobMessage,
+    OwnedProcess,
+    OwnedProcessMetadata,
+)
 from rtb.storage.operator_jobs import (
     OperatorJobProgress,
     OperatorJobProgressRepository,
@@ -123,6 +132,84 @@ def test_stall_evidence_is_persisted_and_read_back_before_kill_authority(
     assert event is not None and event.decision == "TERMINATE_REQUESTED"
     assert "tester tail" in event.evidence_json
     assert '"total_user_time_100ns":20' in event.evidence_json
+
+
+def test_watchdog_can_sample_while_communicate_tree_waits(tmp_path: Path, monkeypatch) -> None:
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    apply_migrations(conn)
+    job, current, progress = _running_job(conn, tmp_path)
+    repository = OperatorWatchdogRepository(conn)
+    policy = repository.ensure_policy(
+        job.id, mt5_stall_seconds=3600, tick_stall_seconds=60, sample_seconds=0.01,
+    )
+    monkeypatch.setattr(watchdog, "process_tree_info", lambda _pid: ())
+
+    class WaitingAdapter:
+        def __init__(self) -> None:
+            self.messages = deque([JobMessage("new", 123)])
+            self.polling = threading.Event()
+            self.allow_exit = threading.Event()
+            self.concurrent_adapter_calls: list[str] = []
+            self._adapter_call = threading.Lock()
+
+        def next_job_message(self, _port, _key, _timeout):
+            if not self._adapter_call.acquire(blocking=False):
+                self.concurrent_adapter_calls.append("message")
+                return None
+            try:
+                if self.messages:
+                    return self.messages.popleft()
+                self.polling.set()
+                time.sleep(0.002)
+                return None
+            finally:
+                self._adapter_call.release()
+
+        def job_accounting(self, _job):
+            if not self._adapter_call.acquire(blocking=False):
+                self.concurrent_adapter_calls.append("accounting")
+                return JobAccounting(1, 1)
+            try:
+                active = 0 if self.allow_exit.is_set() else 1
+                return JobAccounting(1, active, 10, 5)
+            finally:
+                self._adapter_call.release()
+
+        def process_exit_code(self, _process):
+            return 0 if self.allow_exit.is_set() else None
+
+    adapter = WaitingAdapter()
+    owned = OwnedProcess(
+        adapter=adapter, owner_name="Global\\owner", job="job", completion_port="port",
+        completion_key=7, process="process", thread="thread",
+        metadata=OwnedProcessMetadata(123, "now", "python", "command"),
+        stdout_file=io.BytesIO(), stderr_file=io.BytesIO(), termination_token=0x40001234,
+    )
+    owned._resumed = True
+    communication = threading.Thread(target=owned.communicate_tree, daemon=True)
+    communication.start()
+    assert adapter.polling.wait(1)
+
+    sampled: list[bool] = []
+    sampler = threading.Thread(
+        target=lambda: sampled.append(watchdog.capture_stall_decision(
+            job=job, owned=owned, progress=current, policy=policy,
+            progress_repository=progress, watchdog_repository=repository,
+            wait=lambda _seconds: False,
+        )),
+        daemon=True,
+    )
+    sampler.start()
+    try:
+        sampler.join(1)
+        assert not sampler.is_alive()
+        assert sampled == [True]
+        assert adapter.concurrent_adapter_calls == []
+    finally:
+        adapter.allow_exit.set()
+        communication.join(1)
+        sampler.join(1)
+    assert not communication.is_alive()
 
 
 def test_progress_during_evidence_sampling_disarms_termination(tmp_path: Path) -> None:

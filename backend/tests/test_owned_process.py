@@ -466,6 +466,29 @@ def test_observation_gap_or_accounting_mismatch_is_indeterminate(
     assert owned.termination_diagnostic is not None
 
 
+def test_packet_only_descendant_after_termination_is_indeterminate() -> None:
+    adapter = Adapter(
+        messages=[
+            JobMessage("new", 1),
+            JobMessage("new", 2),
+            JobMessage("exit", 2),
+            JobMessage("exit", 1),
+            JobMessage("empty", None),
+        ],
+        codes={"process": 0},
+        accounting=JobAccounting(2, 0),
+        open_failure=True,
+    )
+    owned = _owned(adapter)
+    owned._resumed = True
+    owned._termination_invoked = True
+
+    assert owned.communicate_tree()[0] == 0
+    assert owned.termination_evidence is TerminationEvidence.INDETERMINATE
+    assert owned.termination_forces_lost is True
+    assert "packet-only PID 2 had no verified exit code" in owned.termination_diagnostic
+
+
 def test_short_lived_descendant_is_covered_by_exact_job_packet_pair() -> None:
     adapter = Adapter(
         messages=[
