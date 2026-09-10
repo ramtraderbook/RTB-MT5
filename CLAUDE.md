@@ -1797,11 +1797,26 @@ invocation that clears the gates can still spend the look.
 #### The OOS window is PAST data. Never propose a future one.
 
 **Before selecting any campaign window or creating the campaign, consult
-`docs/DATA-COVERAGE.md` for the instrument.** If it has a current measurement
-for the terminal and build in use, use its viable start date. If it has no such
-measurement, coverage measurement is part of the campaign mission: run the
-audit, record the date, terminal and build, and alert the operator with its
-findings BEFORE creating anything. Do not copy mutable coverage figures here.
+`docs/DATA-COVERAGE.md` for the instrument.** Coverage is a property of
+(instrument, BROKER, terminal, build) -- ticks live at
+`bases/<Server>/ticks/<SYMBOL>/` -- so a measurement taken against another
+broker does not carry over even when the symbol name matches. If a current
+measurement exists for the broker, terminal and build in use, use its viable
+start date.
+
+If it does not, coverage measurement is part of the campaign mission: run the
+audit and record the date, broker, terminal and build. Measuring needs no human
+judgement -- the audit derives the viable start date on its own -- so what
+follows depends on the declared mode. In `acompañado`, alert the operator with
+the findings and wait BEFORE creating anything. In `desatendido`, adopt the
+derived date, continue, and report the finding in the final report; stopping
+there would void the mode over a value the machine resolves by itself.
+
+IN BOTH MODES, stop and report when the measurement shows the declared window
+is IMPOSSIBLE for that instrument -- too little real-tick history for the
+requested geometry, say. That is not a machine's call.
+
+Do not copy mutable coverage figures here.
 
 **NEVER propose a campaign window, or any plan, whose evaluation requires
 waiting for real time to pass.** This was proposed twice in one session

@@ -11,9 +11,12 @@ Cada medición debe leerse junto con su fecha, broker, terminal, build y configu
 **Antes de crear cualquier campaña, consultá este registro para el instrumento.**
 
 1. Si existe una medición vigente para el **broker**, terminal y build que vas a usar, adoptá su inicio viable derivado.
-2. Si no hay medición, o corresponde a otro broker, terminal o build, medir cobertura es parte de la misión de la campaña: ejecutá la auditoría, registrá fecha, terminal y build, y alertá al operador con los hallazgos **ANTES** de crear nada.
-3. Elegí una fecha de inicio a medianoche posterior al último hueco conocido, de modo que el primer día sea completo.
-4. Ejecutá la captura profesional con `real-ticks-only`; esa captura es la autoridad final para las ventanas concretas de la campaña.
+2. Si no hay medición, o corresponde a otro broker, terminal o build, medir cobertura es parte de la misión de la campaña: ejecutá la auditoría y registrá fecha, broker, terminal y build. Medir no requiere juicio humano —la auditoría deriva la fecha de inicio viable por sí sola—, así que el comportamiento posterior depende del modo declarado:
+   - **`acompañado`**: alertá al operador con los hallazgos y esperá su confirmación **ANTES** de crear nada.
+   - **`desatendido`**: adoptá la fecha viable derivada, seguí, e informá el hallazgo en el reporte final. Detenerse acá anularía el modo por un dato que la máquina resuelve sola.
+3. **En los dos modos**, si la medición revela que la ventana declarada es imposible para ese instrumento —por ejemplo, que no hay suficiente historia con ticks reales para la geometría pedida—, **detenete y reportá**. Eso no lo decide una máquina.
+4. Elegí una fecha de inicio a medianoche posterior al último hueco conocido, de modo que el primer día sea completo.
+5. Ejecutá la captura profesional con `real-ticks-only`; esa captura es la autoridad final para las ventanas concretas de la campaña.
 
 La comparación se hace contra las barras M1 disponibles. Que una barra M1 esté ausente no demuestra de forma independiente que el mercado estuviera cerrado en ese minuto.
 
