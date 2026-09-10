@@ -1414,16 +1414,15 @@ Two things to know, and the first is a limit on what the convention buys:
   keeps that name for its whole life. Recovery is a new campaign, and
   for a name alone that is not worth it.
 
-### Before authoring: ask the memory, and STOP if it MEASURED
+### Before authoring: ask the memory, and never silently repeat what was MEASURED
 
 **Call `check_prior_attempts` BEFORE writing a design, and act on a
 MEASURED answer** — `measured_count` non-zero, not merely a non-empty
-match; the exact predicate is spelled out below and the heading, this
-sentence and the taxative stop list must all name the same one, because
-a previous round changed the rule in one place and left the other two
-saying something different. This is the first act of work on an idea,
-ahead of
-`register_strategy_design` and well ahead of any MQL5.
+match; the exact predicate is spelled out below and the taxative stop
+list must name the same one, because a previous round changed the rule
+in one place and left the other two saying something different. This is
+the first act of work on an idea, ahead of `register_strategy_design`
+and well ahead of any MQL5.
 
 The machinery has existed since migration 017 and was, in practice,
 never used: `prior_attempts` arrived as a field in a payload that a
@@ -1437,7 +1436,10 @@ counts itself. Calling the standalone tool first is still worth it: it
 takes a rough design, needs no policy-clean shape, and costs nothing.
 
 **When a prior attempt actually SPENT MEASUREMENT — `measured_count`
-non-zero — report it and ask before continuing.**
+non-zero — report it. In `acompañado` mode, ask before continuing. In
+`desatendido` mode, continue only when the operator explicitly authorized
+this structurally matching rerun at campaign creation; otherwise stop because
+the required decision was not declared.**
 
 Read that field, not the others, and the reason is that both of the
 obvious predicates are wrong in opposite directions.
@@ -1455,9 +1457,11 @@ measured" about exactly that population.
 `BACKTESTED` or beyond, by state or by the stage their rejection came
 from. A design that never got past static checks is not in it.
 
-**Then report it and stop.** Name the date, the prior `design_id`, what the
-structure shares with the one at hand, how it ended, and the windows
-already swept — then stop. Shape:
+**Then report it before proceeding.** Name the date, the prior `design_id`,
+what the structure shares with the one at hand, how it ended, and the
+windows already swept. In `acompañado` mode, stop for the operator's answer;
+in `desatendido` mode, apply only the explicit creation-time decision described
+above. Shape:
 
 > El 2026-07-28 registramos `20260728-eurusd-h1-macd-rsi-001`, con la
 > misma huella estructural que ésta (EURUSD H1, `evaluate_on=bar_close`,
@@ -1467,14 +1471,15 @@ already swept — then stop. Shape:
 > llegó a optimizar sobre los ejes fast_period y slow_period. ¿Seguimos
 > igual?
 
-**This IS a new stop, and it is listed as one** rather than folded into
-an existing bullet. An earlier draft of this section claimed it was an
-instance of "changing the operator's own declared logic", which it is
-not — continuing with the operator's own idea is the opposite of
-changing it. It is a fourth stop, and it earns its place for the same
-reason the other three do: re-spending a campaign's budget on a family
-the factory already rejected is a decision about what the campaign is
-for.
+**This IS a distinct operator decision, and it is listed as one** rather
+than folded into an existing bullet. An earlier draft of this section
+claimed it was an instance of "changing the operator's own declared
+logic", which it is not — continuing with the operator's own idea is the
+opposite of changing it. It is the fourth stop in `acompañado` mode, and
+in `desatendido` mode it must be decided at creation. It earns its place
+for the same reason the other three do: re-spending a campaign's budget
+on a family the factory already rejected is a decision about what the
+campaign is for.
 
 **Two things the alert must say, because the fingerprint is coarse on
 purpose.** It ignores parameter VALUES and it ignores trade DIRECTION
@@ -1658,6 +1663,35 @@ the next-start binding; an open research MCP session instead calls its
 `activated: false`; a later bind fails rather than guess missing
 `symbol`/`timeframe`. `GET /research/binding` reports the next-start binding.
 
+### Choose the operating mode at campaign creation
+
+The operator declares one mode when the campaign is created. The mode is
+write-once as an operating protocol: do not reinterpret or switch it later.
+No program default changes here; the modes combine controls that already
+exist (`screening_opt_in`, drive-time `oos_spend_confirmed`, and the
+creation-time robustness and OOS-promotion pins).
+
+- **`acompañado` is the default.** Preserve today's human checkpoints: opt
+  into screening, require explicit confirmation on each drive, and honor all
+  four stop-and-ask decisions below. This default is deliberate: silently
+  spending the write-once OOS look is expensive to undo.
+- **`desatendido` must be fully decided at creation.** Do not opt into
+  screening; record OOS-spend authorization in advance; fix every write-once
+  pin; and record the operator's answers to every applicable decision below.
+  If something required is missing, do not create the campaign. Once valid,
+  run it to a terminal state and report without asking midway.
+
+A declared `desatendido` campaign still stops if an undeclared decision appears
+at runtime. The alternative would be for the session to invent an operator
+answer. Recovery is a new campaign with a complete declaration, never a mode
+change.
+
+Know the cost being authorized: one unattended run can spend **two Model4
+executions**, not one. The measured decisive `winner-revalidation` took 201
+minutes (178 in the MT5 backtest), and final OOS took 66 minutes (55 in the
+MT5 backtest). Grid exploration, sensitivity, walk-forward, full in-sample,
+and smoke already use Model1.
+
 ### Default: run the whole pipeline, stop only at a real decision
 
 Given a strategy idea, drive it as far as it will go without asking:
@@ -1667,7 +1701,8 @@ RTB-Flow front, up to a candidate sitting at `GENERATED`. Do not narrate
 a plan and wait for approval on steps that have an obvious correct
 answer.
 
-Stop and ask ONLY when the next action is genuinely the operator's call:
+In `acompañado` mode, stop and ask ONLY when the next action is genuinely
+the operator's call:
 
 - **A write-once, unamendable pin.** Chiefly the campaign robustness
   config (`campaign_robustness_configs`), which fixes the optimization
@@ -1692,8 +1727,14 @@ Stop and ask ONLY when the next action is genuinely the operator's call:
   decision about what the campaign is for, and because the alternative
   is the session silently repeating work the operator paid for once.
 
-**The third stop is a hard boundary on `python -m rtb.orchestrator`, not
-a checkpoint inside it.** `run_candidate_pipeline()` walks the candidate
+For `desatendido`, those are creation-time decisions rather than midway
+questions. Proceed only through answers the operator recorded when creating
+the campaign; an absent answer is the hard runtime stop described above.
+
+**In `acompañado` mode, the third stop is a hard boundary on
+`python -m rtb.orchestrator`, not a checkpoint inside it.** In
+`desatendido` mode, the same boundary may be crossed only by the OOS-spend
+authorization recorded at creation. `run_candidate_pipeline()` walks the candidate
 state machine in ONE loop, and the real order is `BACKTESTED` →
 `OPTIMIZED` → **`OUT_OF_SAMPLE_PASSED`** → `WALK_FORWARD_PASSED` →
 `SENSITIVITY_PASSED` → `MONTE_CARLO_PASSED` → `APPROVED_FOR_DEMO`
@@ -1736,10 +1777,15 @@ taken yet, so: **any invocation on a candidate not yet past
 what this line used to claim. Past that state it cannot, because a
 completed write-once step is never re-executed.
 
-Ask BEFORE any such invocation. For an opted-in screening campaign, the persisted screening pause follows completed Model1 robustness and precedes
-Model4 shortlist revalidation and the possible final OOS dispatch. A
-`continue` decision lets the next authorized drive resume from that pause;
-without it, no Model4 or OOS work is dispatched. Campaigns not opted into screening retain the ordinary route, where a single invocation that clears the gates can still spend the look.
+In `acompañado` mode, ask BEFORE any such invocation. In `desatendido` mode,
+verify the creation-time OOS-spend authorization and proceed without asking;
+if it is absent, stop. For an opted-in screening campaign, the persisted
+screening pause follows completed Model1 robustness and precedes Model4
+shortlist revalidation and the possible final OOS dispatch. A `continue`
+decision lets the next authorized drive resume from that pause; without it,
+no Model4 or OOS work is dispatched. `desatendido` campaigns do not opt into
+screening. Other campaigns retain the ordinary route, where a single
+invocation that clears the gates can still spend the look.
 
 #### The OOS window is PAST data. Never propose a future one.
 
