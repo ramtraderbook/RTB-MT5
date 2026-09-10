@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -67,6 +68,38 @@ _REGISTRY_CHANGED = threading.Condition(_REGISTRY_LOCK)
 _OWNED: dict[tuple[str, str], OwnedProcess] = {}
 _LOCAL_ACTIVE: set[tuple[str, str]] = set()
 _CLOSING_DATABASES: set[str] = set()
+# A compact operator-facing summary: enough for a qualified exception and useful
+# context, while keeping the existing stdout/stderr capture budget unchanged.
+_OPERATOR_JOB_ERROR_MAX_CODEPOINTS = 512
+_PYTHON_EXCEPTION_LINE = re.compile(
+    r"^(?:[A-Za-z_]\w*\.)*(?:[A-Za-z_]\w*(?:Error|Exception|Warning)|"
+    r"AssertionError|KeyboardInterrupt|SystemExit|StopIteration|GeneratorExit|"
+    r"BaseException(?:Group)?|ExceptionGroup)(?:\s*\([^)]*\))?(?::\s*.*)?$"
+)
+
+
+def _error_from_stderr(stderr: str | None) -> str | None:
+    """Return the final Python exception line, capped at 512 Unicode code points.
+
+    The 512-code-point cap keeps the existing operator-job error projection
+    concise while retaining an exception type and useful message context.
+    Truncation happens before a whitespace-delimited word and uses Python
+    ``str`` indexing, so it neither splits a Unicode code point nor a word.
+    """
+    if not isinstance(stderr, str):
+        return None
+    recognized = [line.strip() for line in stderr.splitlines()
+                  if _PYTHON_EXCEPTION_LINE.fullmatch(line.strip())]
+    if not recognized:
+        return None
+    error = recognized[-1]
+    if len(error) <= _OPERATOR_JOB_ERROR_MAX_CODEPOINTS:
+        return error
+    prefix = error[:_OPERATOR_JOB_ERROR_MAX_CODEPOINTS - 1]
+    boundary = max((index for index, char in enumerate(prefix) if char.isspace()), default=-1)
+    if boundary <= 0:
+        return "…"
+    return f"{prefix[:boundary].rstrip()}…"
 
 
 class DetachedOwnerLauncher:
@@ -324,6 +357,7 @@ def _finish_communicated(
         exit_code=exit_code,
         stdout=stdout,
         stderr=stderr,
+        error=_error_from_stderr(stderr) if state == "failed" else None,
         result_path=result_path,
     )
 

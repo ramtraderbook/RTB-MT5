@@ -72,6 +72,73 @@ def test_divergence_pause_and_operator_rejection_have_stable_supervisor_outcomes
     assert supervisor._terminal_outcome(arguments, 3, rejected) == ("refused", None)
 
 
+def test_error_from_stderr_preserves_the_final_python_exception_line() -> None:
+    stderr = """Traceback (most recent call last):
+  File \"worker.py\", line 7, in <module>
+    raise ValueError(\"first\")
+ValueError: first
+Traceback (most recent call last):
+  File \"worker.py\", line 11, in <module>
+    raise RuntimeError(\"final failure\")
+RuntimeError: final failure
+"""
+
+    assert supervisor._error_from_stderr(stderr) == "RuntimeError: final failure"
+
+
+@pytest.mark.parametrize("stderr", ["ordinary diagnostic output\n", None])
+def test_error_from_stderr_returns_none_without_a_python_exception(stderr: str | None) -> None:
+    assert supervisor._error_from_stderr(stderr) is None
+
+
+def test_error_from_stderr_limits_multibyte_messages_at_a_word_boundary() -> None:
+    stderr = "ValueError: " + "mañana " * 200
+
+    error = supervisor._error_from_stderr(stderr)
+
+    assert error is not None
+    assert len(error) <= supervisor._OPERATOR_JOB_ERROR_MAX_CODEPOINTS
+    assert error.endswith("…")
+    assert error.removesuffix("…").endswith("mañana")
+
+
+@pytest.mark.parametrize(("exit_code", "stderr", "expected_error"), [
+    (
+        1, "Traceback (most recent call last):\nRuntimeError: worker failed\n",
+        "RuntimeError: worker failed",
+    ),
+    (1, "ordinary diagnostic output\n", None),
+    (1, "", None),
+    (0, "Traceback (most recent call last):\nRuntimeError: worker failed\n", None),
+])
+def test_finish_communicated_persists_error_only_for_failed_jobs(
+    tmp_path: Path, exit_code: int, stderr: str, expected_error: str | None,
+) -> None:
+    conn = sqlite3.connect(tmp_path / "jobs.db")
+    schema.apply_migrations(conn)
+    repository = OperatorJobRepository(conn)
+    job = repository.create(
+        kind="drive", candidate_public_id="candidate", campaign_public_id="campaign",
+        terminal_id="research_01", arguments=(sys.executable, "-m", "rtb.orchestrator"),
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    repository.mark_running(
+        job.id, pid=1, process_started_at_utc="2026-01-01T00:00:00Z",
+        executable=sys.executable, fingerprint="f" * 64,
+    )
+
+    supervisor._finish_communicated(
+        repository, job.id, (sys.executable, "-m", "rtb.orchestrator"),
+        SimpleNamespace(termination_forces_lost=False), exit_code=exit_code,
+        stdout="", stderr=stderr,
+    )
+
+    persisted = repository.get(job.id)
+    conn.close()
+    assert persisted.state == ("failed" if exit_code else "succeeded")
+    assert persisted.error == expected_error
+
+
 @pytest.mark.parametrize("kind", ["drive", "staged_execution"])
 def test_deadline_watch_heartbeats_then_terminates_only_owned_tree(tmp_path, kind: str) -> None:
     path = tmp_path / "jobs.db"
