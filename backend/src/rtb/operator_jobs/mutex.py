@@ -11,16 +11,23 @@ from typing import Any
 def database_identity(db_path: Path) -> str:
     """Return one identity for every alias of an existing SQLite file.
 
-    Paths are only a creation-time fallback.  Once the file exists, the
-    filesystem's device/inode tuple makes hard links and symlink targets share
-    the same coordination identity.  This coordination does not make opening
+    The exact SQLite ``:memory:`` token is a non-filesystem destination with
+    its own deterministic identity; SQLite URIs are not supported here. Paths
+    are only a creation-time fallback.  Once the file exists, the filesystem's
+    device/inode tuple makes hard links and symlink targets share the same
+    coordination identity.  Only a missing file may use the weaker path
+    identity: any other stat failure must propagate because silently degrading
+    an existing database could assign it a different mutex and defeat
+    machine-wide exclusion.  This coordination does not make opening
     SQLite through a hard link safe: SQLite names WAL/SHM sidecars from the
     opened path, so offline recovery refuses multi-link files before connect.
     """
     path = Path(db_path)
+    if str(path) == ":memory:":
+        return "sqlite-memory"
     try:
         stat = path.stat()
-    except OSError:
+    except FileNotFoundError:
         return "path:" + os.path.normcase(os.path.realpath(path))
     return f"file:{stat.st_dev}:{stat.st_ino}"
 

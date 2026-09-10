@@ -13,7 +13,7 @@ import pytest
 
 from rtb.api import __main__ as api_main
 from rtb.operator_jobs import recovery
-from rtb.operator_jobs.mutex import ApiDatabaseMutex, mutex_name
+from rtb.operator_jobs.mutex import ApiDatabaseMutex, database_identity, mutex_name
 from rtb.operator_jobs.notifications import read_terminal_notification
 from rtb.operator_jobs.recovery import _instant_epoch, recover_legacy_jobs
 from rtb.operator_jobs.supervisor import reconcile_running_jobs
@@ -416,6 +416,52 @@ def test_api_database_mutex_refuses_same_database_peer(tmp_path: Path) -> None:
 
 def test_database_mutex_uses_machine_wide_namespace(tmp_path: Path) -> None:
     assert mutex_name(tmp_path / "same.db").startswith("Global\\RTB-MT5-API-")
+
+
+def test_database_identity_recognizes_exact_sqlite_memory_token_before_stat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_windows_path(_self: Path):
+        raise OSError(123, "The filename, directory name, or volume label syntax is incorrect")
+
+    monkeypatch.setattr(Path, "stat", invalid_windows_path)
+
+    assert database_identity(Path(":memory:")) == "sqlite-memory"
+
+
+def test_database_identity_propagates_non_enoent_stat_errors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "locked.db"
+
+    def denied_stat(_self: Path):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(Path, "stat", denied_stat)
+
+    with pytest.raises(PermissionError, match="sharing violation"):
+        database_identity(path)
+
+
+@pytest.mark.parametrize("db_path", [Path("other.db"), Path("file::memory:")])
+def test_database_identity_does_not_suppress_non_enoent_stat_errors(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_windows_path(_self: Path):
+        raise OSError(123, "The filename, directory name, or volume label syntax is incorrect")
+
+    monkeypatch.setattr(Path, "stat", invalid_windows_path)
+
+    with pytest.raises(OSError, match="filename") as exc_info:
+        database_identity(db_path)
+
+    assert exc_info.value.errno == 123
+
+
+def test_database_identity_uses_path_fallback_only_for_missing_files(tmp_path: Path) -> None:
+    path = tmp_path / "missing.db"
+
+    assert database_identity(path) == "path:" + os.path.normcase(os.path.realpath(path))
 
 
 def _failed_drive(path: Path, *, candidate: str = "candidate") -> str:
