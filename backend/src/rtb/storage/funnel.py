@@ -32,6 +32,15 @@ class RevalidationAttempt:
 
 @dataclass(frozen=True, slots=True)
 class CalibrationSummary:
+    """Global rates whose common denominator is every policy observation.
+
+    ``first_choice_pass_rate`` remains coherent across mixed shortlist widths:
+    every campaign tests a first choice, including a singleton's only choice.
+    ``second_choice_pass_rate`` is unconditional, so its denominator includes
+    singletons that could never produce ``SECOND_PASS``. ``no_pass_rate`` mixes
+    a singleton's sole-choice failure with both choices failing at width two.
+    """
+
     observations: int
     first_passes: int
     second_passes: int

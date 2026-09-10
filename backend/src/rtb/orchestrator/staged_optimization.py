@@ -293,7 +293,9 @@ def run_funnel_selection(
     minimum_trades_per_point: int = 1,
     screening_loss_validator: Callable[[], tuple] | None = None,
 ) -> FunnelSelectionResult:
-    """Run Model1 screening and freeze a selection-only shortlist of two."""
+    """Freeze an ordered selection shortlist whose length is between
+    ``minimum_k`` and the frozen ``shortlist_size``.
+    """
     if policy.shortlist_k != 2:
         raise ValueError("funnel selection requires a frozen shortlist of two")
     point_json = tuple(_json(dict(point)) for point in points)
