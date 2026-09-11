@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from rtb.causality.models import (
     AuthenticatedCausalityEnvelope,
     CausalDependency,
+    CausalityVerdict,
     CausalObservation,
     CausalRunIdentity,
     StrategyCausalityMetadata,
@@ -202,11 +203,19 @@ def run_attested_diagnostic(
         attempt = attempts.require_passing_attempt(
             attempt_id=attempt.attempt_id, candidate_id=candidate_db_id, stage=stage,
         )
+        outcome = json.loads(attempt.outcome_json or "{}")
+        if outcome.get("accepted") is False:
+            return None
+        causal_verdict_value = outcome.get("causal_verdict")
+        causal_verdict = (
+            CausalityVerdict(causal_verdict_value)
+            if causal_verdict_value is not None
+            else None
+        )
+        if causal_verdict is not None and causal_verdict is not CausalityVerdict.PASS:
+            return None
         saved = coordinator.repository.get(candidate_db_id)
         if saved is None:
-            outcome = json.loads(attempt.outcome_json or "{}")
-            if outcome.get("accepted") is False:
-                return None
             raise ValueError("committed diagnostic lacks causal evidence; refusing redispatch")
         envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
         expected_identity = _identity_from_attempt(
@@ -257,6 +266,27 @@ def run_attested_diagnostic(
             outcome["total_trades"] = execution.total_trades
         if execution.max_drawdown is not None:
             outcome["max_drawdown"] = execution.max_drawdown
+        provisional_outcome_json = json.dumps(
+            outcome, sort_keys=True, separators=(",", ":")
+        )
+        provisional_attempt = dataclasses.replace(
+            attempt,
+            outcome_json=provisional_outcome_json,
+            receipt_json=receipt.canonical_json(),
+        )
+        provisional_identity = _identity_from_attempt(
+            provisional_attempt,
+            campaign_key=campaign_key,
+            authority=authority,
+            reservation=reservation,
+        )
+        causal_verdict = coordinator.envelope(
+            identity=provisional_identity,
+            expected_identity=provisional_identity,
+            manifest=manifest,
+            metadata=metadata,
+        ).result.verdict
+        outcome["causal_verdict"] = causal_verdict.value
         committed = attempts.commit(
             attempt.attempt_id,
             outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
@@ -269,11 +299,19 @@ def run_attested_diagnostic(
             committed, campaign_key=campaign_key, authority=authority,
             reservation=reservation,
         )
-        if outcome["accepted"] is not True:
+        envelope = coordinator.envelope(
+            identity=identity,
+            expected_identity=identity,
+            manifest=manifest,
+            metadata=metadata,
+        )
+        if envelope.result.verdict is not causal_verdict:
+            raise ValueError("committed causal verdict differs from deterministic validation")
+        if outcome["accepted"] is not True or causal_verdict is not CausalityVerdict.PASS:
             return None
-        return coordinator.append_causality(
-            candidate_id=candidate_db_id, identity=identity, expected_identity=identity,
-            manifest=manifest, metadata=metadata,
+        return coordinator.repository.append(
+            candidate_id=candidate_db_id,
+            envelope=envelope,
             recorded_at_utc=completion_time or recorded_at_utc,
         )
     except Exception as exc:

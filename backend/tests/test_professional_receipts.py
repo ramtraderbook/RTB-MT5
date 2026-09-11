@@ -147,6 +147,7 @@ def _run_diagnostic(
     candidate_db_id: int = 1,
     campaign_key: str = "c-1",
     claimed_at_utc: str = "2026-08-14T00:00:01Z",
+    accept_fn=None,
 ):
     authority = authority or _causal_authority()
     CandidateCausalAuthorityRepository(conn).put_once(authority)
@@ -171,6 +172,7 @@ def _run_diagnostic(
         shortlist_position=shortlist_position,
         retry_ordinal=retry_ordinal,
         stage=stage,
+        accept_fn=accept_fn,
     )
 
 
@@ -347,11 +349,53 @@ def test_revalidation_combines_acceptance_and_causality_in_one_execution() -> No
         "WHERE candidate_id = 1 AND stage = 'winner-revalidation' AND ordinal = 1"
     ).fetchone()
     assert first[0:2] == ("COMMITTED", "PASS")
-    assert json.loads(first[2])["accepted"] is False
+    first_outcome = json.loads(first[2])
+    assert first_outcome["accepted"] is False
+    assert first_outcome["causal_verdict"] == "PASS"
 
     evidence = run(2, 10.0, 1)
     assert evidence is not None
     assert causal.get(1).verdict == "PASS"
+
+
+@pytest.mark.parametrize("expected_verdict", ["REJECT", "INCONCLUSIVE"])
+def test_nonpassing_causal_replay_uses_authenticated_attempt_outcome_without_redispatch(
+    expected_verdict: str,
+) -> None:
+    conn = _database()
+
+    def rejected(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        execution = _execution(attempt_id, reservation)
+        payload = json.loads(execution.diagnostic_log)
+        if expected_verdict == "REJECT":
+            payload["metadata"]["observations"][0]["decision_at_utc"] = (
+                "2025-01-02T19:00:00Z"
+            )
+        else:
+            payload["metadata"]["observations"] = []
+        return dataclasses.replace(
+            execution,
+            diagnostic_log=json.dumps(
+                payload, sort_keys=True, separators=(",", ":")
+            ).encode(),
+            net_profit=10.0,
+            total_trades=30,
+            max_drawdown=10.0,
+        )
+
+    assert _run_diagnostic(conn, rejected, accept_fn=lambda _execution: True) is None
+    attempt = ProfessionalAttemptRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).ledger(candidate_id=1, stage="causality").attempts[0]
+    assert json.loads(attempt.outcome_json or "{}")["causal_verdict"] == expected_verdict
+    assert CausalityEvidenceRepository(conn).get(1) is None
+
+    assert _run_diagnostic(
+        conn,
+        lambda *_args: pytest.fail("nonpassing causal replay spawned tester"),
+        accept_fn=lambda _execution: True,
+    ) is None
+    assert CausalityEvidenceRepository(conn).get(1) is None
 
 
 def _owned_evidence(root: Path, *, report_bytes: bytes):

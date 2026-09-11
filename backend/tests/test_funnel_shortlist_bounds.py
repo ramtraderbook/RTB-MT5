@@ -164,7 +164,9 @@ def test_revalidation_singleton_failure_never_attempts_a_second_member(monkeypat
     monkeypatch.setattr(
         "rtb.orchestrator.producers.FunnelCalibrationRepository",
         lambda _conn: SimpleNamespace(
-            outcome=lambda _id: None, finalize=lambda **kw: calls.append(kw["outcome"]),
+            outcome=lambda _id: None,
+            get_attempt=lambda _id, _position: SimpleNamespace(verdict="FAIL"),
+            finalize=lambda **kw: calls.append(kw["outcome"]),
         ),
     )
     monkeypatch.setattr(

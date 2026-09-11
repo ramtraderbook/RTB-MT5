@@ -17,7 +17,7 @@ from rtb.campaign.staged_optimization_gate import (
     require_staged_decisive_authority,
 )
 from rtb.causal_manifest import require_valid_causal_manifest
-from rtb.causality.models import CausalObservation, StrategyCausalityMetadata
+from rtb.causality.models import CausalityVerdict, CausalObservation, StrategyCausalityMetadata
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
 from rtb.operator_jobs.progress import claim_attribution_from_environment
@@ -1033,29 +1033,51 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 if attempt.shortlist_position == position
             )
             latest = at_position[-1] if at_position else None
+            calibrated = calibration.get_attempt(candidate.id, position)
+            if calibrated is not None and calibrated.verdict == "FAIL":
+                continue
             if latest is not None and latest.verdict == "FAIL" and latest.receipt_json is not None:
                 continue
+            replaying_committed = (
+                latest is not None
+                and latest.state == "COMMITTED"
+                and latest.verdict == "PASS"
+                and latest.receipt_json is not None
+            )
             retry_ordinal = (
-                latest.retry_ordinal + 1
+                latest.retry_ordinal
+                if replaying_committed
+                else latest.retry_ordinal + 1
                 if latest is not None and latest.verdict == "INCONCLUSIVE"
                 else 1
             )
             sequence_ordinal = (
-                max((attempt.ordinal for attempt in existing_attempts), default=0) + 1
+                latest.ordinal
+                if replaying_committed
+                else max((attempt.ordinal for attempt in existing_attempts), default=0) + 1
             )
             parameters_json = promoted["parameters_json"]
             parameters = json.loads(parameters_json)
-            reservation = _reservation(
-                conn,
-                campaign,
-                candidate,
-                artifacts,
-                parameters,
-                stage="winner-revalidation",
-                ordinal=sequence_ordinal,
-                from_date=date.fromisoformat(campaign.train_start_utc[:10]),
-                to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
+            reservation = (
+                ReservationIdentity(**json.loads(latest.identity_json))
+                if replaying_committed
+                else _reservation(
+                    conn,
+                    campaign,
+                    candidate,
+                    artifacts,
+                    parameters,
+                    stage="winner-revalidation",
+                    ordinal=sequence_ordinal,
+                    from_date=date.fromisoformat(campaign.train_start_utc[:10]),
+                    to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
+                )
             )
+            if (
+                replaying_committed
+                and reservation.requested_parameters_json != parameters_json
+            ):
+                raise ValueError("revalidation attempt parameters differ from frozen shortlist")
             observed_score: list[float | None] = []
             execution_for_divergence: ProfessionalBoundaryExecution | None = None
             attempt_id_for_divergence: str | None = None
@@ -1187,7 +1209,11 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     )
                 )
             )
-            passed = causal is not None and score is not None
+            passed = (
+                causal is not None
+                and causal.verdict == CausalityVerdict.PASS
+                and score is not None
+            )
             calibration.append_attempt(
                 candidate_id=candidate.id,
                 shortlist_position=position,
