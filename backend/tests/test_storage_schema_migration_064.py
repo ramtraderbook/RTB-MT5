@@ -7,7 +7,7 @@ import pytest
 
 from rtb.storage.campaigns import CampaignRepository
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
-from rtb.storage.schema import apply_migrations, latest_version
+from rtb.storage.schema import apply_migrations
 
 _LIMITS = {
     "max_candidates": 10,
@@ -80,7 +80,7 @@ def test_migration_064_upgrades_63_without_backfill() -> None:
         created_at_utc="2026-01-01T00:00:00Z",
     )
 
-    assert apply_migrations(conn) == 64 == latest_version()
+    assert apply_migrations(conn, target_version=64) == 64
     assert conn.execute("SELECT COUNT(*) FROM campaign_oos_promotion_policies").fetchone()[0] == 0
     assert OOSPromotionPolicyRepository(conn).get(campaign.id) is None
     triggers = conn.execute(
@@ -98,8 +98,8 @@ def test_migration_064_clean_schema_matches_upgrade_schema() -> None:
     upgraded = sqlite3.connect(":memory:")
     clean = sqlite3.connect(":memory:")
     apply_migrations(upgraded, target_version=63)
-    apply_migrations(upgraded)
-    apply_migrations(clean)
+    apply_migrations(upgraded, target_version=64)
+    apply_migrations(clean, target_version=64)
 
     def objects(conn: sqlite3.Connection) -> list[tuple[str, str, str]]:
         return conn.execute(

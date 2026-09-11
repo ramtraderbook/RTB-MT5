@@ -7,19 +7,20 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Mapping
-from decimal import Decimal, InvalidOperation
 
 from rtb.campaign.errors import CampaignClosedError, IllegalTransitionError
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
-from rtb.optimization.config import PromotionPolicyV1
 from rtb.optimization.models import (
     FunnelSelectionResult,
     OptimizationPointResult,
-    ScreeningPointV1,
     StagedOptimizationResult,
     whole_grid_unprofitable,
 )
-from rtb.optimization.promotion import promote_stable_diverse
+from rtb.optimization.staged_reconstruction import (
+    decisive_ranking_row,
+    reconstruct_funnel_promotion,
+    reconstruct_staged_result,
+)
 from rtb.storage.campaigns import (
     Campaign,
     Candidate,
@@ -58,44 +59,27 @@ def reconstruct_funnel_selection(
     document = json.loads(plan.plan_json)
     if document.get("selection_only") is not True or document.get("schema_version") != 3:
         raise ValueError("funnel selection plan is not selection-only")
-    points = tuple(json.loads(raw) for raw in document["points"])
-    policy = _policy(document["promotion_policy"])
-    if policy.shortlist_k != 2:
-        raise ValueError("funnel selection policy is not shortlist-two")
-    screening_rows = _resolved(
-        conn,
-        repository,
-        candidate_id,
-        "SCREENING_MODEL1_M1_OHLC",
-        tuple(range(len(points))),
-    )
-    screening = tuple(
-        ScreeningPointV1(
-            ordinal,
-            document["points"][ordinal],
-            str(_finite(screening_rows[ordinal][0].get("objective"))),
-            screening_rows[ordinal][0].get("selectable") is True,
-        )
-        for ordinal in range(len(points))
-    )
-    promotion = promote_stable_diverse(screening, policy)
     stored = conn.execute(
         "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
         "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
         (candidate_id,),
     ).fetchone()
-    expected = (
-        plan.plan_sha256,
-        promotion.screening_root_sha256,
-        policy.canonical_json(),
-        promotion.canonical_json(),
-        promotion.canonical_sha256(),
-    )
-    if (
-        stored is None or tuple(stored) != expected
-        or not policy.minimum_k <= len(promotion.shortlist) <= policy.shortlist_k
-    ):
+    if stored is None:
         raise ValueError("funnel promotion differs from recomputed Model1 evidence")
+
+    def resolve(stage: str, expected: tuple[int, ...]) -> dict[int, dict[str, object]]:
+        rows = _resolved(conn, repository, candidate_id, stage, expected)
+        return {ordinal: outcome for ordinal, (outcome, _receipt) in rows.items()}
+
+    document, promotion = reconstruct_funnel_promotion(
+        plan_json=plan.plan_json,
+        plan_sha256=plan.plan_sha256,
+        promotion_row=tuple(stored),
+        resolve=resolve,
+    )
+    policy = document["promotion_policy"]
+    if policy["shortlist_k"] != 2 or not policy["minimum_k"] <= len(promotion.shortlist):
+        raise ValueError("funnel selection policy is not shortlist-two")
     winner = promotion.shortlist[0]
     fresh = FunnelSelectionResult(
         plan.plan_sha256,
@@ -224,36 +208,6 @@ def _json(value: object) -> str:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
 
 
-def _policy(raw: object) -> PromotionPolicyV1:
-    if not isinstance(raw, dict):
-        raise ValueError("staged promotion policy is malformed")
-    return PromotionPolicyV1(
-        quantum=raw["quantum"],
-        normalization_bounds={
-            key: tuple(value) for key, value in raw["normalization_bounds"].items()
-        },
-        plateau_radius=raw["plateau_radius"],
-        plateau_epsilon=raw["plateau_epsilon"],
-        minimum_neighbours=raw["minimum_neighbours"],
-        shortlist_k=raw["shortlist_k"],
-        minimum_k=raw["minimum_k"],
-        objective_name=raw["objective_name"],
-        plateau_version=raw["plateau_version"],
-        diversity_version=raw["diversity_version"],
-        tie_order=tuple(raw["tie_order"]),
-    )
-
-
-def _finite(raw: object) -> Decimal:
-    try:
-        value = Decimal(str(raw))
-    except (InvalidOperation, TypeError) as exc:
-        raise ValueError("staged objective is invalid") from exc
-    if not value.is_finite():
-        raise ValueError("staged objective is non-finite")
-    return value
-
-
 def _resolved(
     conn: sqlite3.Connection,
     repository: StagedOptimizationRepository,
@@ -290,20 +244,6 @@ def _resolved(
             )
         resolved[ordinal] = (payload, outcome[2])
     return resolved
-
-
-def decisive_ranking_row(
-    outcome: Mapping[str, object], ordinal: int, parameters_json: str,
-) -> dict[str, object]:
-    """Preserve authenticated nonselectability without a numeric sentinel."""
-    objective = outcome.get("objective")
-    if outcome.get("selectable") is False and objective is None:
-        score = None
-    elif outcome.get("selectable") is True:
-        score = str(_finite(objective))
-    else:
-        raise ValueError("decisive selectability is malformed")
-    return {"objective": score, "ordinal": ordinal, "parameters_json": parameters_json}
 
 
 def require_staged_screening_loss(
@@ -467,66 +407,31 @@ def reconstruct_staged_optimization(
     plan = repository.get_plan(candidate_id)
     if plan is None or plan.plan_sha256 != supplied.plan_sha256:
         raise ValueError("staged plan identity is unavailable")
-    document = json.loads(plan.plan_json)
-    points = tuple(json.loads(raw) for raw in document["points"])
-    policy = _policy(document["promotion_policy"])
-    screening_rows = _resolved(
-        conn,
-        repository,
-        candidate_id,
-        "SCREENING_MODEL1_M1_OHLC",
-        tuple(range(len(points))),
-    )
-    screening = tuple(
-        ScreeningPointV1(
-            ordinal,
-            document["points"][ordinal],
-            str(_finite(screening_rows[ordinal][0].get("objective"))),
-            screening_rows[ordinal][0].get("selectable") is True,
-        )
-        for ordinal in range(len(points))
-    )
-    promotion = promote_stable_diverse(screening, policy)
-    stored = conn.execute(
+    promotion = conn.execute(
         "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
         "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
         (candidate_id,),
     ).fetchone()
-    expected_promotion = (
-        plan.plan_sha256,
-        promotion.screening_root_sha256,
-        policy.canonical_json(),
-        promotion.canonical_json(),
-        promotion.canonical_sha256(),
+    if promotion is None:
+        raise ValueError("staged promotion is unavailable")
+
+    def resolve(stage: str, expected: tuple[int, ...]) -> dict[int, dict[str, object]]:
+        rows = _resolved(conn, repository, candidate_id, stage, expected)
+        if stage == "DECISIVE_MODEL4":
+            for _ordinal, (_outcome, receipt_json) in rows.items():
+                try:
+                    TesterExecutionReceipt.from_json(receipt_json).require_decisive()
+                except ValueError as exc:
+                    raise ValueError("decisive Model4 receipt is inconclusive") from exc
+        return {ordinal: outcome for ordinal, (outcome, _receipt) in rows.items()}
+
+    return reconstruct_staged_result(
+        plan_json=plan.plan_json,
+        plan_sha256=plan.plan_sha256,
+        promotion_row=tuple(promotion),
+        supplied=supplied,
+        resolve=resolve,
     )
-    if stored is None or tuple(stored) != expected_promotion:
-        raise ValueError("staged promotion differs from recomputed ground truth")
-    ordinals = tuple(point.ordinal for point in promotion.shortlist)
-    decisive_rows = _resolved(conn, repository, candidate_id, "DECISIVE_MODEL4", ordinals)
-    decisive: list[dict[str, object]] = []
-    for ordinal in ordinals:
-        try:
-            TesterExecutionReceipt.from_json(decisive_rows[ordinal][1]).require_decisive()
-        except ValueError as exc:
-            raise ValueError("decisive Model4 receipt is inconclusive") from exc
-        decisive.append(decisive_ranking_row(
-            decisive_rows[ordinal][0], ordinal, document["points"][ordinal],
-        ))
-    selectable = [row for row in decisive if row["objective"] is not None]
-    if not selectable:
-        raise ValueError("staged result has no selectable point")
-    winner = min(selectable, key=lambda row: (-Decimal(row["objective"]), row["ordinal"]))
-    root = hashlib.sha256(_json(decisive).encode()).hexdigest()
-    fresh = StagedOptimizationResult(
-        plan.plan_sha256,
-        promotion.canonical_sha256(),
-        int(winner["ordinal"]),
-        str(winner["parameters_json"]),
-        root,
-    )
-    if fresh.canonical_json() != supplied.canonical_json():
-        raise ValueError("supplied staged result differs from recomputed staged result")
-    return document, decisive, ordinals.index(fresh.winner_ordinal)
 
 
 def require_staged_decisive_authority(

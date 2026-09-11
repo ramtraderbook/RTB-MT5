@@ -235,7 +235,7 @@ def test_shared_precondition_uses_persisted_candidate_authority(
     candidate_key: str,
     identity: CausalRunIdentity,
 ) -> None:
-    from rtb.causality import require_oos_causality_precondition
+    from rtb.causality.precondition import require_oos_causality_precondition
 
     conn = _database()
     authority = HmacEvidenceAuthority(b"causal-authority-key" + b"-" * 32)
@@ -252,7 +252,7 @@ def test_shared_precondition_uses_persisted_candidate_authority(
 
 
 def test_shared_precondition_refuses_signed_manual_evidence_and_accepts_only_real_legacy() -> None:
-    from rtb.causality import require_oos_causality_precondition
+    from rtb.causality.precondition import require_oos_causality_precondition
 
     conn = _database()
     coordinator, _ = _coordinator(conn)

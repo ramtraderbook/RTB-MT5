@@ -11,11 +11,7 @@ from rtb.causality.models import (
     CausalRunIdentity,
     StrategyCausalityMetadata,
 )
-from rtb.causality.storage import (
-    CausalityEvidenceRecord,
-    CausalityEvidenceRepository,
-    require_oos_causality_precondition,
-)
+from rtb.causality.storage import CausalityEvidenceRecord, CausalityEvidenceRepository
 from rtb.causality.validator import validate_causality, validate_professional_causality
 
 __all__ = [
@@ -30,7 +26,6 @@ __all__ = [
     "CausalityResult",
     "CausalityVerdict",
     "StrategyCausalityMetadata",
-    "require_oos_causality_precondition",
     "validate_causality",
     "validate_professional_causality",
 ]

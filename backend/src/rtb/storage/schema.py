@@ -4427,6 +4427,58 @@ BEGIN SELECT RAISE(ABORT,'OOS promotion policy identity is write-once'); END;
 """
 
 
+_MIGRATION_065_PROFESSIONAL_ATTEMPT_CAUSAL_EVIDENCE = """
+CREATE TABLE professional_attempt_causal_evidence (
+    id INTEGER PRIMARY KEY CHECK(id > 0),
+    attempt_id TEXT NOT NULL UNIQUE REFERENCES professional_stage_attempts(attempt_id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    verdict TEXT NOT NULL CHECK(verdict IN ('PASS','REJECT','INCONCLUSIVE')),
+    evidence_json TEXT NOT NULL CHECK(json_valid(evidence_json)),
+    receipt_json TEXT NOT NULL CHECK(json_valid(receipt_json)),
+    outcome_json TEXT NOT NULL CHECK(json_valid(outcome_json)),
+    evidence_sha256 TEXT NOT NULL UNIQUE CHECK(
+        length(evidence_sha256)=64
+        AND evidence_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND evidence_sha256=rtb_sha256(evidence_json)
+    ),
+    recorded_at_utc TEXT NOT NULL CHECK(recorded_at_utc GLOB '*Z')
+) STRICT;
+CREATE TRIGGER professional_attempt_causal_evidence_no_update BEFORE UPDATE
+ON professional_attempt_causal_evidence
+BEGIN SELECT RAISE(ABORT,'professional attempt causal evidence is write-once'); END;
+CREATE TRIGGER professional_attempt_causal_evidence_no_delete BEFORE DELETE
+ON professional_attempt_causal_evidence
+BEGIN SELECT RAISE(ABORT,'professional attempt causal evidence is write-once'); END;
+CREATE TRIGGER professional_attempt_causal_evidence_no_reinsert BEFORE INSERT
+ON professional_attempt_causal_evidence
+WHEN EXISTS(SELECT 1 FROM professional_attempt_causal_evidence
+    WHERE attempt_id=NEW.attempt_id
+       OR evidence_sha256=NEW.evidence_sha256
+       OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'professional attempt causal evidence identity is write-once'); END;
+CREATE TRIGGER professional_attempt_causal_evidence_authenticates_attempt BEFORE INSERT
+ON professional_attempt_causal_evidence
+WHEN NOT EXISTS(
+    SELECT 1 FROM professional_stage_attempts a
+    WHERE a.attempt_id=NEW.attempt_id
+      AND a.candidate_id=NEW.candidate_id
+      AND a.state='COMMITTED'
+      AND a.receipt_json=NEW.receipt_json
+      AND a.outcome_json=NEW.outcome_json
+      AND json_extract(NEW.evidence_json,'$.payload.identity.attempt_id')=a.attempt_id
+      AND json_extract(NEW.evidence_json,'$.payload.identity.candidate_id')=(
+          SELECT candidate_id FROM candidates WHERE id=a.candidate_id
+      )
+      AND json_extract(NEW.evidence_json,'$.payload.identity.receipt_sha256')=a.receipt_sha256
+      AND json_extract(NEW.evidence_json,'$.payload.identity.attempt_outcome_sha256')=rtb_sha256(
+          json_remove(a.outcome_json,'$.causal_envelope','$._pass_authority')
+      )
+      AND json_extract(NEW.evidence_json,'$.payload.result.verdict')=NEW.verdict
+      AND json_extract(a.outcome_json,'$.causal_verdict')=NEW.verdict
+)
+BEGIN SELECT RAISE(ABORT,'professional attempt causal evidence must match committed authenticated attempt'); END;
+"""
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -4492,6 +4544,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         (62, _MIGRATION_062_PROFESSIONAL_RETRY_LINEAGE),
         (63, _MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS),
         (64, _MIGRATION_064_CAMPAIGN_OOS_PROMOTION_POLICIES),
+            (65, _MIGRATION_065_PROFESSIONAL_ATTEMPT_CAUSAL_EVIDENCE),
 )
 
 

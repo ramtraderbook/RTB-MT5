@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+import os
 import sqlite3
+import subprocess
+import sys
+import textwrap
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Event, Thread
@@ -33,6 +38,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
+from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.tickdata import (
@@ -46,6 +52,11 @@ from rtb.tester.tickdata import (
 )
 from tests.test_api_campaign_create import _professional_profile_values
 from tests.test_orchestrator_driver import _setup_persisted_m1_robustness_for_screening
+from tests.test_professional_evidence import (
+    _DEFAULT_POST_RUN_EVIDENCE,
+    _DEFAULT_RESERVATION,
+    _receipt,
+)
 from tests.test_storage_lists import _setup_approved_package
 
 _LIMITS = {
@@ -306,6 +317,64 @@ def _setup(
     finally:
         conn.close()
     return client, database, settings
+
+
+def test_storage_safe_profile_projection_and_dossier_do_not_import_tester_in_fresh_process(
+    tmp_path: Path,
+) -> None:
+    """The API read path projects a bound READY v2 authority without tester code."""
+    _client, database, _settings = _setup(tmp_path)
+    source_root = Path(__file__).resolve().parents[2]
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join((
+            str(source_root / "backend" / "src"),
+            str(source_root / "backend"),
+            os.environ.get("PYTHONPATH", ""),
+        )),
+    }
+    probe = textwrap.dedent("""
+        import builtins
+        import sys
+
+        original_import = builtins.__import__
+        def deny_tester(name, *args, **kwargs):
+            if name == "rtb.tester" or name.startswith("rtb.tester."):
+                raise AssertionError(f"tester import escaped storage-safe API path: {name}")
+            return original_import(name, *args, **kwargs)
+        builtins.__import__ = deny_tester
+
+        from rtb.api.routes.campaigns import _candidate_dossier
+        from rtb.storage import db
+        from rtb.storage.campaigns import (
+            CampaignRepository, CandidateRepository, ExecutionProfileRepository,
+        )
+
+        conn = db.connect(sys.argv[1])
+        campaign = CampaignRepository(conn).get("20260813-flow-one")
+        candidate = CandidateRepository(conn).get("cand-one")
+        profiles = ExecutionProfileRepository(conn)
+        stored = profiles.list_stored()
+        projection = profiles.project_for_campaign(campaign.id)
+        assert len(stored) == 1
+        assert stored[0].readiness == "READY"
+        assert projection.decisive_status == "PROFILE_ELIGIBLE"
+        dossier = _candidate_dossier(conn, candidate, campaign)
+        assert dossier.professional_evidence.profile is not None
+        assert dossier.professional_evidence.profile.status == "PASS"
+        assert not any(
+            name == "rtb.tester" or name.startswith("rtb.tester.")
+            for name in sys.modules
+        )
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(database)],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        env=environment,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_readiness_reports_foreign_process_and_server_composes_command(
@@ -1067,34 +1136,65 @@ def test_api_entrypoint_loads_operator_decision_principal_only_from_environment(
 
 
 def test_tick_divergence_decision_is_candidate_scoped_and_exactly_idempotent(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
     client, database, _settings = _setup(tmp_path)
-    attempt_id = "d" * 64
-    payload = {
-        "attempt_id": attempt_id,
-        "candidate_id": 1,
+    material = {
+        "source_evidence": {},
         "divergence": {
             "net_profit_fraction": None,
             "gross_profit_fraction": None,
             "gross_loss_fraction": None,
         },
         "exposure": [{"divergent_day": "2021-06-01", "no_exposure": False}],
-        "source_evidence": {},
-        "stage": "causality",
-        "ordinal": 1,
     }
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
     with db.connect(database) as conn:
         candidate = CandidateRepository(conn).get("cand-one")
-        payload["candidate_id"] = candidate.id
-        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
-        conn.execute(
-            "INSERT INTO professional_stage_attempts "
-            "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
-            "state,identity_json,dispatched_at_utc) VALUES (?,?,?,?,?,?,?,?,?)",
-            (attempt_id, candidate.id, "causality", 1, 1, 1, "DISPATCHED", "{}", "now"),
+        reservation = dataclasses.replace(_DEFAULT_RESERVATION, candidate_id="cand-one")
+        receipt = _receipt(
+            reservation_identity=reservation,
+            post_run_evidence=dataclasses.replace(
+                _DEFAULT_POST_RUN_EVIDENCE,
+                reservation_sha256=reservation.canonical_sha256(),
+            ),
         )
+        attempts = ProfessionalAttemptRepository(conn)
+        attempt = attempts.reserve(
+            candidate_id=candidate.id,
+            stage="causality",
+            ordinal=1,
+            identity=reservation,
+            dispatched_at_utc="2026-08-14T00:00:00Z",
+        )
+        attempts.claim_execution_durable(
+            attempt.attempt_id,
+            claim_token="d" * 64,
+            claimed_at_utc="2026-08-14T00:00:01Z",
+        )
+        outcome = json.dumps(
+            {"market_divergence": material, "status": "completed"},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        attempts.commit(
+            attempt.attempt_id,
+            outcome_json=outcome,
+            verdict="PASS",
+            receipt=receipt,
+            committed_at_utc="2026-08-14T00:00:03Z",
+            execution_claim_token="d" * 64,
+        )
+        payload = {
+            "attempt_id": attempt.attempt_id,
+            "candidate_id": candidate.id,
+            "divergence": material["divergence"],
+            "exposure": material["exposure"],
+            "source_evidence": material["source_evidence"],
+            "stage": "causality",
+            "ordinal": 1,
+        }
+        canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
         incident_id = conn.execute(
             "INSERT INTO divergence_incidents "
             "(candidate_id,professional_attempt_id,stage,ordinal,source_evidence_json,"
@@ -1103,13 +1203,13 @@ def test_tick_divergence_decision_is_candidate_scoped_and_exactly_idempotent(
             "VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
             (
                 candidate.id,
-                attempt_id,
+                attempt.attempt_id,
                 "causality",
                 1,
                 "{}",
-                "a" * 64,
-                json.dumps(payload["divergence"], separators=(",", ":")),
-                json.dumps(payload["exposure"], separators=(",", ":")),
+                receipt.canonical_sha256(),
+                json.dumps(material["divergence"], separators=(",", ":")),
+                json.dumps(material["exposure"], separators=(",", ":")),
                 0,
                 "pending",
                 hashlib.sha256(canonical.encode()).hexdigest(),

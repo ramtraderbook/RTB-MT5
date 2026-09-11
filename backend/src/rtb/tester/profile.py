@@ -1,50 +1,27 @@
-"""Immutable Strategy Tester execution assumptions and provenance.
-
-The profile is a value object: its canonical JSON is the persisted identity.
-It does not launch MT5 and deliberately carries no process or terminal client.
-"""
+"""Immutable Strategy Tester execution assumptions and provenance."""
 
 from __future__ import annotations
 
 import dataclasses
 import hashlib
 import json
-import math
 from dataclasses import dataclass
 from typing import Literal, Self
 
 from rtb.broker_clock import BrokerClock
-from rtb.tester.errors import TickDataError
+from rtb.evaluation_dataset import EvaluationDatasetError, parse_evaluation_dataset_manifest
+from rtb.storage.profile_authority import validate_runtime_profile_values
 
-__all__ = [
-    "InconclusiveExecutionProfileError",
-    "TesterExecutionProfile",
-]
+__all__ = ["InconclusiveExecutionProfileError", "TesterExecutionProfile"]
 
 
 class InconclusiveExecutionProfileError(ValueError):
     """The profile cannot authorize evidence for a decisive stage."""
 
 
-def _require_text(name: str, value: str) -> None:
-    if not value or value.strip() != value:
-        raise ValueError(f"{name} must be non-empty and have no surrounding whitespace")
-
-
-def _require_finite(name: str, value: float, *, minimum: float | None = None) -> None:
-    if isinstance(value, bool) or not math.isfinite(value):
-        raise ValueError(f"{name} must be finite")
-    if minimum is not None and value < minimum:
-        raise ValueError(f"{name} must be >= {minimum}")
-
-
 @dataclass(frozen=True, slots=True)
 class TesterExecutionProfile:
-    """Canonical, versioned assumptions for one campaign's tester runs.
-
-    Model 4 is the only profile eligible for decisive evidence. Other MT5
-    models remain representable so exploratory work has honest provenance.
-    """
+    """Canonical, versioned assumptions for one campaign's tester runs."""
 
     schema_version: int
     model: int
@@ -79,60 +56,9 @@ class TesterExecutionProfile:
     broker_clock: BrokerClock | None = None
 
     def __post_init__(self) -> None:
-        if self.schema_version != 1:
-            raise ValueError("schema_version must be 1")
-        if self.broker_clock is None:
-            _require_text("timezone", self.timezone)  # type: ignore[arg-type]
-        elif not isinstance(self.broker_clock, BrokerClock) or self.timezone is not None:
-            raise ValueError("profile must declare exactly one of timezone or broker_clock")
-        if isinstance(self.model, bool) or self.model not in {0, 1, 2, 4}:
-            raise ValueError("model must be one of MT5 models 0, 1, 2, or 4")
-        _require_finite("deposit", self.deposit, minimum=0.01)
-        if isinstance(self.leverage, bool) or self.leverage <= 0:
-            raise ValueError("leverage must be a positive integer")
-        if isinstance(self.terminal_build, bool) or self.terminal_build <= 0:
-            raise ValueError("terminal_build must be a positive integer")
-        if self.account_mode not in {"netting", "hedging"}:
-            raise ValueError("account_mode must be 'netting' or 'hedging'")
-        for name in (
-            "currency",
-            "terminal_id",
-            "tester_agent",
-            "broker",
-            "data_server",
-            "symbol",
-            "dataset_snapshot_json",
-        ):
-            _require_text(name, getattr(self, name))
-        if self.currency != self.currency.upper():
-            raise ValueError("currency must be uppercase")
-        if self.symbol_suffix and not self.symbol.endswith(self.symbol_suffix):
-            raise ValueError("symbol must end with symbol_suffix")
-        if isinstance(self.symbol_digits, bool) or self.symbol_digits < 0:
-            raise ValueError("symbol_digits must be a non-negative integer")
-        for name in ("stops_level_points", "freeze_level_points"):
-            value = getattr(self, name)
-            if isinstance(value, bool) or value < 0:
-                raise ValueError(f"{name} must be a non-negative integer")
-        for name in ("point", "contract_size", "volume_min", "volume_max", "volume_step"):
-            _require_finite(name, getattr(self, name), minimum=0.000000000001)
-        if self.volume_max < self.volume_min:
-            raise ValueError("volume_max must be >= volume_min")
-        for name in ("spread_points", "commission_per_lot", "slippage_points"):
-            _require_finite(name, getattr(self, name), minimum=0.0)
-        for name in ("swap_long", "swap_short"):
-            _require_finite(name, getattr(self, name))
-        if not self.sessions:
-            raise ValueError("sessions must contain at least one declared session")
-        for session in self.sessions:
-            _require_text("sessions entry", session)
-        try:
-            json.loads(self.dataset_snapshot_json)
-        except json.JSONDecodeError as exc:
-            raise ValueError("dataset_snapshot_json must be valid JSON") from exc
-        expected_hash = hashlib.sha256(self.dataset_snapshot_json.encode("utf-8")).hexdigest()
-        if self.dataset_sha256 != expected_hash:
-            raise ValueError("dataset_sha256 must match the exact dataset_snapshot_json bytes")
+        values = dataclasses.asdict(self)
+        values.pop("broker_clock" if self.broker_clock is None else "timezone")
+        validate_runtime_profile_values(values)
 
     def canonical_json(self) -> str:
         """Stable JSON identity for persistence and cross-boundary comparison."""
@@ -151,9 +77,6 @@ class TesterExecutionProfile:
 
     @property
     def decisive_status(self) -> Literal["PROFILE_ELIGIBLE", "INCONCLUSIVE"]:
-        # Eligibility is deliberately not "complete": per-run environment and
-        # dataset attestations are separate evidence introduced at the MT5
-        # boundary. A profile alone must never claim a decisive run happened.
         return "PROFILE_ELIGIBLE" if self.model == 4 else "INCONCLUSIVE"
 
     def require_decisive(self) -> None:
@@ -167,10 +90,10 @@ class TesterExecutionProfile:
         """Require the scoped dataset identity used by new professional runs."""
         self.require_decisive()
         try:
-            from rtb.tester.tickdata import parse_evaluation_dataset_manifest
-
-            manifest = parse_evaluation_dataset_manifest(self.dataset_snapshot_json)
-        except (TypeError, ValueError, TickDataError) as exc:
+            manifest = parse_evaluation_dataset_manifest(
+                self.dataset_snapshot_json, decisive=True
+            )
+        except (EvaluationDatasetError, TypeError, ValueError) as exc:
             raise InconclusiveExecutionProfileError(
                 "professional evaluation requires an evaluation-scoped dataset manifest v2"
             ) from exc
@@ -200,5 +123,4 @@ class TesterExecutionProfile:
     def clock(self) -> BrokerClock:
         if self.broker_clock is None:
             return BrokerClock("iana", timezone=self.timezone)
-        assert self.broker_clock is not None
         return self.broker_clock

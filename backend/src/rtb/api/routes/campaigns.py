@@ -442,10 +442,14 @@ def _professional_evidence_projection(
     # Keep the read API import-safe: authenticated evidence types depend on the
     # tester package, so load them only when this dossier is actually requested.
     from rtb.causality.models import AuthenticatedCausalityEnvelope, CausalityPreconditionError
-    from rtb.causality.storage import CausalityEvidenceRepository
+    from rtb.causality.storage import (
+        AttemptCausalityEvidenceRepository,
+        CausalityEvidenceRepository,
+    )
     from rtb.storage.evidence import (
         ProfessionalApprovalEvidenceRepository,
         ProfessionalAttemptRepository,
+        ProfessionalAttemptSnapshotRepository,
         StagedOptimizationRepository,
     )
     from rtb.walkforward.config import ProfessionalWalkForwardConfig
@@ -504,6 +508,7 @@ def _professional_evidence_projection(
     )
     true_wfo = TrueWalkForwardEvidenceRepository(conn).get(candidate.id)
     true_wfo_valid = False
+    snapshot_attempts = ProfessionalAttemptSnapshotRepository(conn)
     if true_wfo is not None:
         try:
             if true_wfo.verdict == "PASS":
@@ -511,7 +516,7 @@ def _professional_evidence_projection(
                     conn,
                     campaign_id=campaign.id,
                     candidate_id=candidate.id,
-                    attempt_repository=ProfessionalAttemptRepository(conn),
+                    attempt_repository=snapshot_attempts,
                 )
             elif true_wfo.verdict == "FAIL":
                 require_authenticated_true_walk_forward_failure(
@@ -519,6 +524,7 @@ def _professional_evidence_projection(
                     campaign_id=campaign.id,
                     candidate_id=candidate.id,
                     config=ProfessionalWalkForwardConfig.from_persisted_json(true_wfo.config_json),
+                    attempt_repository=snapshot_attempts,
                 )
             else:
                 raise FoldExecutionError("stored true walk-forward verdict is unsupported")
@@ -545,9 +551,36 @@ def _professional_evidence_projection(
         ).fetchall()
     )
     ledgers = tuple(
-        attempt_repository.ledger(candidate_id=candidate.id, stage=stage) for stage in stages
+        attempt_repository.ledger(
+            candidate_id=candidate.id, stage=stage, snapshot_only=True
+        ) for stage in stages
     )
     attempts = tuple(attempt for ledger in ledgers for attempt in ledger.attempts)
+    attempt_by_id = {attempt.attempt_id: attempt for attempt in attempts}
+    attempt_causality: dict[str, PersistedEvidenceReference] = {}
+    attempt_causality_repository = CausalityEvidenceRepository(conn)
+    attempt_evidence_repository = AttemptCausalityEvidenceRepository(
+        conn, attempt_causality_repository._authority
+    )
+    for record in attempt_evidence_repository.list_for_candidate(candidate.id):
+        attempt = attempt_by_id.get(record.attempt_id)
+        try:
+            if attempt is None:
+                raise ValueError("attempt causal evidence is not in the candidate ledger")
+            attempt_evidence_repository.require_projectable(
+                record=record,
+                attempt=attempt,
+                campaign_key=campaign.campaign_id,
+                candidate_key=candidate.candidate_id,
+            )
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            continue
+        attempt_causality[record.attempt_id] = PersistedEvidenceReference(
+            record_id=record.id,
+            status=record.verdict,
+            sha256=record.evidence_sha256,
+            recorded_at_utc=record.recorded_at_utc,
+        )
     checkpoints = TrueWalkForwardCheckpointRepository(conn).list_for_candidate(candidate.id)
     summary = ProfessionalApprovalEvidenceRepository(conn).get(candidate.id)
     legacy_staged = {
@@ -561,7 +594,9 @@ def _professional_evidence_projection(
         "attempts": [],
     }
     try:
-        staged_search = StagedOptimizationRepository(conn).lineage_snapshot(candidate.id)
+        staged_search = StagedOptimizationRepository(conn).lineage_snapshot_storage_safe(
+            candidate.id
+        )
     except (TypeError, ValueError, json.JSONDecodeError):
         staged_search = {
             **legacy_staged,
@@ -614,10 +649,14 @@ def _professional_evidence_projection(
         else "INCONCLUSIVE"
     )
     selection_total = staged_search.get("selection_total")
+    ledger_total = sum(ledger.total_search_cost for ledger in ledgers)
+    # A partial staged projection can truthfully have zero dispatches while
+    # persisted professional ledger attempts already carry search cost.  Never
+    # let that empty projection erase the durable ledger fallback.
     total_search_cost = (
         selection_total
-        if isinstance(selection_total, int)
-        else sum(ledger.total_search_cost for ledger in ledgers)
+        if isinstance(selection_total, int) and (selection_total > 0 or ledger_total == 0)
+        else ledger_total
     )
     return ProfessionalEvidenceProjection(
         integrity=integrity,
@@ -645,6 +684,7 @@ def _professional_evidence_projection(
                 evidence_valid=item.evidence_valid,
                 dispatched_at_utc=item.dispatched_at_utc,
                 committed_at_utc=item.committed_at_utc,
+                causality=attempt_causality.get(item.attempt_id),
             )
             for item in attempts
         ],

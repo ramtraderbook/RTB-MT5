@@ -15,10 +15,10 @@ from rtb.causality import (
     CausalObservation,
     CausalRunIdentity,
     StrategyCausalityMetadata,
-    require_oos_causality_precondition,
     validate_causality,
     validate_professional_causality,
 )
+from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.orchestrator.professional import ProfessionalEvidenceCoordinator
 from rtb.storage.campaigns import Campaign, Candidate
 from rtb.storage.evidence import HmacEvidenceAuthority

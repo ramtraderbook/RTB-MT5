@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Protocol
 
 from rtb.audit.window import CANONICAL_UTC_FORMAT, parse_canonical_utc
+from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.storage.db import transaction
 from rtb.storage.operator_jobs import is_canonical_drive_recovery_lineage_member
 
@@ -29,11 +30,13 @@ __all__ = [
     "FinalOosRepository",
     "OptimizationTrialRecord", "OptimizationTrialRepository", "OptimizationTrialWrite",
     "ProfessionalAttemptLedger", "ProfessionalAttemptRecord", "ProfessionalAttemptRepository",
+    "ProfessionalAttemptSnapshotRepository",
     "ProfessionalApprovalEvidenceRecord", "ProfessionalApprovalEvidenceRepository",
     "StagedAttemptAdmission", "StagedAttemptAdmissionKind",
     "StagedDispatchRecord", "StagedOptimizationRepository", "StagedPlanRecord",
     "TesterReceiptRecord", "TesterReceiptRepository",
     "is_recoverable_attestation_failure", "load_professional_evidence_authority",
+    "professional_attempt_snapshot_is_authenticated",
 ]
 
 PROFESSIONAL_EVIDENCE_KEY_ENV = "RTB_PROFESSIONAL_EVIDENCE_KEY"
@@ -383,6 +386,102 @@ class ProfessionalAttemptLedger:
     attempts: tuple[ProfessionalAttemptRecord, ...]
 
 
+def _professional_attempt_pass_basis(
+    row: ProfessionalAttemptRecord, outcome: dict[str, object], receipt_recorded_at: str,
+) -> bytes:
+    """Build the HMAC basis shared by PASS commit and storage-only projections."""
+    payload = {
+        field.name: getattr(row, field.name)
+        for field in dataclasses.fields(row)
+        if field.name not in {"outcome_json", "evidence_valid"}
+    }
+    payload["outcome"] = outcome
+    payload["receipt_recorded_at_utc"] = receipt_recorded_at
+    return json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+    ).encode()
+
+
+def professional_attempt_snapshot_is_authenticated(
+    row: ProfessionalAttemptRecord, authority: EvidenceAuthority | None,
+) -> bool:
+    """Verify a committed PASS snapshot without importing tester execution code."""
+    if (
+        authority is None
+        or row.state != "COMMITTED"
+        or row.verdict != "PASS"
+        or row.outcome_json is None
+        or row.receipt_json is None
+        or row.receipt_sha256 is None
+    ):
+        return False
+    try:
+        identity = json.loads(row.identity_json)
+        if not isinstance(identity, dict) or json.dumps(
+            identity, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ) != row.identity_json:
+            return False
+        attempt_basis = json.dumps(
+            {
+                "candidate_id": row.candidate_id,
+                "identity": identity,
+                "ordinal": row.ordinal,
+                "stage": row.stage,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        if hashlib.sha256(attempt_basis.encode()).hexdigest() != row.attempt_id:
+            return False
+        outcome = json.loads(row.outcome_json)
+        if not isinstance(outcome, dict) or json.dumps(
+            outcome, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ) != row.outcome_json:
+            return False
+        signature = outcome.pop("_pass_authority", None)
+        if not isinstance(signature, str) or outcome.get("status") != "completed":
+            return False
+        try:
+            snapshot = ExecutionReceiptSnapshot.from_json(row.receipt_json)
+        except ValueError:
+            return False
+        receipt = json.loads(row.receipt_json)
+        if not isinstance(receipt, dict) or json.dumps(
+            receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+        ) != row.receipt_json:
+            return False
+        recorded_at_utc = (
+            snapshot.recorded_at_utc
+        )
+        if not _is_storage_canonical_utc(recorded_at_utc):
+            return False
+        if (
+            snapshot.canonical_sha256
+        ) != row.receipt_sha256:
+            return False
+        return authority.verify(
+            _professional_attempt_pass_basis(row, outcome, recorded_at_utc), signature
+        )
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return False
+
+
+def _is_storage_canonical_utc(value: object) -> bool:
+    """Validate the storage timestamp form without crossing into audit or tester code."""
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    return (
+        parsed.tzinfo is not None
+        and parsed.utcoffset() == UTC.utcoffset(None)
+        and parsed.microsecond == 0
+        and parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ") == value
+    )
+
+
 def _attempt_material(
     *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike
 ) -> tuple[str, str]:
@@ -403,6 +502,48 @@ def _attempt_material(
     return hashlib.sha256(basis.encode()).hexdigest(), identity_json
 
 
+class ProfessionalAttemptSnapshotRepository:
+    """Storage-only authority for authenticated committed PASS attempt snapshots.
+
+    This adapter deliberately validates only canonical persisted bytes and their HMAC.
+    It must remain independent of the tester-owned receipt model so API projections can
+    authenticate dossier evidence without importing execution code.
+    """
+
+    def __init__(
+        self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
+    ) -> None:
+        self._conn = conn
+        self._authority = (
+            authority if authority is not None else load_professional_evidence_authority()
+        )
+
+    def get(self, attempt_id: str) -> ProfessionalAttemptRecord | None:
+        row = self._conn.execute(
+            "SELECT attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,state,"
+            "identity_json,outcome_json,receipt_json,receipt_sha256,verdict,dispatched_at_utc,"
+            "committed_at_utc,execution_claim_token,execution_claimed_at_utc "
+            "FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,),
+        ).fetchone()
+        return ProfessionalAttemptRecord(*row) if row is not None else None
+
+    def require_passing_attempt_snapshot(
+        self, *, attempt_id: str, candidate_id: int, stage: str,
+    ) -> ProfessionalAttemptRecord:
+        row = self.get(attempt_id)
+        if (
+            row is None
+            or row.attempt_id != attempt_id
+            or row.candidate_id != candidate_id
+            or row.stage != stage
+            or row.state != "COMMITTED"
+            or row.verdict != "PASS"
+            or not professional_attempt_snapshot_is_authenticated(row, self._authority)
+        ):
+            raise ValueError("professional attempt is not an authenticated committed PASS snapshot")
+        return row
+
+
 class ProfessionalAttemptRepository:
     def __init__(
         self, conn: sqlite3.Connection, authority: EvidenceAuthority | None = None,
@@ -413,6 +554,10 @@ class ProfessionalAttemptRepository:
         )
     def has_authority(self) -> bool:
         return self._authority is not None
+
+    def snapshot_authority(self) -> ProfessionalAttemptSnapshotRepository:
+        """Return the explicitly storage-safe authority for read projections."""
+        return ProfessionalAttemptSnapshotRepository(self._conn, self._authority)
     def reserve(
         self, *, candidate_id: int, stage: str, ordinal: int, identity: ReservationLike,
         dispatched_at_utc: str, shortlist_position: int | None = None,
@@ -650,7 +795,9 @@ class ProfessionalAttemptRepository:
             "FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,),
         ).fetchone()
         return ProfessionalAttemptRecord(*row) if row is not None else None
-    def ledger(self, *, candidate_id: int, stage: str) -> ProfessionalAttemptLedger:
+    def ledger(
+        self, *, candidate_id: int, stage: str, snapshot_only: bool = False,
+    ) -> ProfessionalAttemptLedger:
         rows = self._conn.execute(
             "SELECT attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,state,"
             "identity_json,outcome_json,receipt_json,receipt_sha256,verdict,dispatched_at_utc,"
@@ -660,9 +807,9 @@ class ProfessionalAttemptRepository:
         ).fetchall()
         raw_attempts = tuple(ProfessionalAttemptRecord(*row) for row in rows)
         attempts = tuple(
-            row if self._evidence_is_valid(row) else dataclasses.replace(
-                row, verdict="INCONCLUSIVE", evidence_valid=False,
-            )
+            row
+            if self._evidence_is_valid(row, snapshot_only=snapshot_only)
+            else dataclasses.replace(row, verdict="INCONCLUSIVE", evidence_valid=False)
             for row in raw_attempts
         )
         complete = bool(attempts) and all(
@@ -686,9 +833,18 @@ class ProfessionalAttemptRepository:
         return row
 
     def _evidence_is_valid(
-        self, row: ProfessionalAttemptRecord,
+        self, row: ProfessionalAttemptRecord, *, snapshot_only: bool = False,
     ) -> ProfessionalEvidenceValidationResult:
-        """Revalidate persisted evidence with only closed, non-sensitive details."""
+        """Revalidate persisted evidence; projections use storage-safe receipt snapshots."""
+        if snapshot_only:
+            return (
+                ProfessionalEvidenceValidationResult()
+                if professional_attempt_snapshot_is_authenticated(row, self._authority)
+                else ProfessionalEvidenceValidationResult(
+                    ProfessionalEvidenceFailureCode.RECEIPT,
+                    ProfessionalEvidenceValidationCheck.RECEIPT_CANONICAL_JSON,
+                )
+            )
         code = ProfessionalEvidenceFailureCode.IDENTITY
         check = ProfessionalEvidenceValidationCheck.IDENTITY_PARSE
 
@@ -862,16 +1018,7 @@ class ProfessionalAttemptRepository:
     def _pass_basis(
         row: ProfessionalAttemptRecord, outcome: dict[str, object], receipt_recorded_at: str,
     ) -> bytes:
-        payload = {
-            field.name: getattr(row, field.name)
-            for field in dataclasses.fields(row)
-            if field.name not in {"outcome_json", "evidence_valid"}
-        }
-        payload["outcome"] = outcome
-        payload["receipt_recorded_at_utc"] = receipt_recorded_at
-        return json.dumps(
-            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
-        ).encode()
+        return _professional_attempt_pass_basis(row, outcome, receipt_recorded_at)
 
 
 class FinalOosRepository:
@@ -2571,6 +2718,357 @@ class StagedOptimizationRepository:
                 return
             raise ValueError("staged promotion authority conflicts with its lineage") from exc
 
+    def _storage_safe_authenticated_ranking(
+        self, dispatch: StagedDispatchRecord, *, objective_name: str, minimum_trades: int,
+    ) -> dict[str, object]:
+        """Validate a decisive ranking without crossing into the tester package."""
+        saved = self.outcome(dispatch.dispatch_id)
+        if saved is None or saved[0] != "PASS" or saved[2] is None:
+            raise ValueError("authenticated staged ranking evidence is unavailable")
+        try:
+            payload = json.loads(saved[1])
+            identity = json.loads(dispatch.identity_json)
+            attempt_id = payload["attempt_id"]
+            stage = identity["professional_stage"]
+            if not isinstance(attempt_id, str) or not isinstance(stage, str):
+                raise ValueError("staged ranking attempt binding is malformed")
+            attempt = ProfessionalAttemptRepository(self._conn, self._authority).get(attempt_id)
+            if (
+                attempt is None or attempt.candidate_id != dispatch.candidate_id
+                or attempt.stage != stage
+                or not professional_attempt_snapshot_is_authenticated(attempt, self._authority)
+            ):
+                raise ValueError("staged ranking attempt is not authenticated")
+            snapshot = ExecutionReceiptSnapshot.from_json(saved[2])
+            reservation = json.loads(snapshot.reservation_identity_json or "")
+            attempt_outcome = json.loads(attempt.outcome_json or "")
+            metrics = {
+                "max_drawdown": attempt_outcome["max_drawdown"],
+                "net_profit": attempt_outcome["net_profit"],
+                "total_trades": attempt_outcome["total_trades"],
+            }
+            expected_parameters = json.dumps(
+                identity["parameters"], sort_keys=True, separators=(",", ":"), allow_nan=False,
+            )
+            expected = {
+                "attempt_id": attempt_id,
+                "attempt_outcome_sha256": hashlib.sha256(
+                    (attempt.outcome_json or "").encode()
+                ).hexdigest(),
+                "metrics": metrics,
+                "receipt_sha256": attempt.receipt_sha256,
+                "reservation_sha256": snapshot.reservation_identity_sha256,
+            }
+            if any(payload.get(key) != value for key, value in expected.items()) or (
+                attempt.receipt_json != saved[2]
+                or reservation.get("requested_parameters_json") != expected_parameters
+                or reservation.get("requested_window_from_utc") != identity.get("window_from_utc")
+                or reservation.get("requested_window_to_utc") != identity.get("window_to_utc")
+                or reservation.get("requested_profile_sha256") != identity.get("profile_sha256")
+            ):
+                raise ValueError("staged ranking reservation binding differs")
+            net = float(metrics["net_profit"])
+            drawdown = float(metrics["max_drawdown"])
+            trades = int(metrics["total_trades"])
+            if objective_name == "net_profit_over_max_drawdown":
+                computed = (
+                    net / drawdown
+                    if trades >= minimum_trades and net > 0 and drawdown > 0
+                    else None
+                )
+            elif objective_name == "net_profit":
+                computed = net
+            else:
+                raise ValueError("unsupported staged ranking objective")
+            if computed is None:
+                valid = payload.get("objective") is None and payload.get("selectable") is False
+            else:
+                valid = (
+                    Decimal(str(payload.get("objective"))) == Decimal(str(computed))
+                    and payload.get("selectable") is True
+                )
+            if not valid:
+                raise ValueError("staged ranking objective differs from authenticated metrics")
+            return payload
+        except (
+            InvalidOperation, KeyError, TypeError, ValueError, json.JSONDecodeError,
+            ZeroDivisionError,
+        ) as exc:
+            raise ValueError("authenticated staged ranking binding is malformed") from exc
+
+    def _raw_dispatches(self, candidate_id: int) -> tuple[StagedDispatchRecord, ...]:
+        """Read persisted dispatch rows without authority validation for forensic projection."""
+        rows = self._conn.execute(
+            "SELECT dispatch_id,candidate_id,plan_sha256,stage,point_ordinal,attempt_ordinal,"
+            "identity_json,identity_sha256,search_cost_charge,dispatched_at_utc "
+            "FROM staged_attempt_dispatches WHERE candidate_id=? "
+            "ORDER BY stage,point_ordinal,attempt_ordinal", (candidate_id,),
+        ).fetchall()
+        return tuple(StagedDispatchRecord(*row) for row in rows)
+
+    def _stored_outcome(self, dispatch_id: str) -> tuple[str, str, str | None] | None:
+        return self._conn.execute(
+            "SELECT status,outcome_json,receipt_json FROM staged_attempt_outcomes "
+            "WHERE dispatch_id=?", (dispatch_id,),
+        ).fetchone()
+
+    def _stored_replacement(self, dispatch_id: str) -> str | None:
+        row = self._conn.execute(
+            "SELECT replacement_dispatch_id FROM staged_attempt_recoveries "
+            "WHERE dispatch_id=?", (dispatch_id,),
+        ).fetchone()
+        return row[0] if row is not None else None
+
+    def lineage_snapshot_storage_safe(self, candidate_id: int) -> dict[str, object] | None:
+        """Project staged evidence using only persisted canonical and signed material.
+
+        This is intentionally independent of the typed orchestrator path: it validates
+        receipt bindings and HMAC-authenticated professional attempts without importing
+        ``rtb.tester`` or ``rtb.campaign``.
+        """
+        from rtb.exploratory_receipt_snapshot import ExploratoryReceiptSnapshot
+        from rtb.optimization.models import StagedOptimizationResult
+        from rtb.optimization.staged_reconstruction import reconstruct_staged_result
+
+        plan = self.get_plan(candidate_id)
+        if plan is None:
+            return None
+        categories = {
+            "SCREENING_MODEL1_M1_OHLC": "screening_model1_m1_ohlc",
+            "DECISIVE_MODEL4": "decisive_model4",
+            "WFO_SELECTION_MODEL4": "wfo_selection_model4",
+        }
+        counts = {category: 0 for category in categories.values()}
+        attempts: list[dict[str, object]] = []
+        root_material: dict[str, list[dict[str, object]]] = {
+            category: [] for category in categories.values()
+        }
+        promotion = self._conn.execute(
+            "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
+            "promotion_sha256 FROM staged_promotions WHERE candidate_id=?", (candidate_id,),
+        ).fetchone()
+        decisive = self._conn.execute(
+            "SELECT promotion_sha256,decisive_root_sha256,result_json,result_sha256 "
+            "FROM staged_decisive_results WHERE candidate_id=?", (candidate_id,),
+        ).fetchone()
+        roots: dict[str, str | None] = {
+            "staged_plan_sha256": plan.plan_sha256,
+            "screening_root_sha256": promotion[1] if promotion else None,
+            "promotion_sha256": promotion[4] if promotion else None,
+            "decisive_root_sha256": decisive[1] if decisive else None,
+        }
+        # Every recognized persisted dispatch is projected before integrity checks.
+        # A corrupt predecessor must not erase later spent-search evidence.
+        dispatches = self._raw_dispatches(candidate_id)
+        for dispatch in dispatches:
+            category = categories.get(dispatch.stage)
+            if category is None:
+                continue
+            outcome = self._stored_outcome(dispatch.dispatch_id)
+            replacement = self._stored_replacement(dispatch.dispatch_id)
+            status = outcome[0] if outcome else "ABANDONED" if replacement else "CLAIMED"
+            evidence = {
+                "attempt_ordinal": dispatch.attempt_ordinal,
+                "category": category,
+                "dispatch_id": dispatch.dispatch_id,
+                "identity_sha256": dispatch.identity_sha256,
+                "point_ordinal": dispatch.point_ordinal,
+                "outcome_sha256": hashlib.sha256(outcome[1].encode()).hexdigest()
+                if outcome else None,
+                "receipt_sha256": hashlib.sha256(outcome[2].encode()).hexdigest()
+                if outcome is not None and outcome[2] is not None else None,
+                "search_cost_charge": dispatch.search_cost_charge,
+                "status": status,
+            }
+            attempts.append(evidence)
+            counts[category] += dispatch.search_cost_charge
+            root_material[category].append(evidence)
+        complete = True
+        try:
+            if promotion is None or decisive is None:
+                raise ValueError("staged terminal roots are absent")
+            if promotion[0] != plan.plan_sha256:
+                raise ValueError("staged promotion plan binding differs")
+            _canonical_document(promotion[2], "promotion policy")
+            _canonical_document(promotion[3], "promotion shortlist")
+            if _canonical_document(decisive[2], "decisive result") != decisive[3]:
+                raise ValueError("decisive result digest differs")
+            supplied = StagedOptimizationResult(**json.loads(decisive[2]))
+            # The reconstruction below checks promotion/root binding after all
+            # dispatch evidence has been projected, preserving useful tamper
+            # diagnostics instead of erasing the authenticated attempt list.
+
+            for dispatch in dispatches:
+                category = categories.get(dispatch.stage)
+                outcome = self._stored_outcome(dispatch.dispatch_id)
+                claim = self._conn.execute(
+                    "SELECT claim_token FROM staged_attempt_claims WHERE dispatch_id=?",
+                    (dispatch.dispatch_id,),
+                ).fetchone()
+                replacement = self._stored_replacement(dispatch.dispatch_id)
+                status = outcome[0] if outcome else "ABANDONED" if replacement else "CLAIMED"
+                if category is None or claim is None or (outcome is None and replacement is None):
+                    raise ValueError("staged dispatch is incomplete")
+                if category is None:
+                    continue
+                evidence = {
+                    "attempt_ordinal": dispatch.attempt_ordinal,
+                    "category": category,
+                    "dispatch_id": dispatch.dispatch_id,
+                    "identity_sha256": dispatch.identity_sha256,
+                    "point_ordinal": dispatch.point_ordinal,
+                    "outcome_sha256": None,
+                    "receipt_sha256": None,
+                    "search_cost_charge": dispatch.search_cost_charge,
+                    "status": status,
+                }
+                if outcome is not None:
+                    payload = json.loads(outcome[1])
+                    if payload.get("dispatch_id") != dispatch.dispatch_id or outcome[2] is None:
+                        raise ValueError("staged outcome dispatch binding differs")
+                    receipt_sha256 = hashlib.sha256(outcome[2].encode()).hexdigest()
+                    if dispatch.stage == "SCREENING_MODEL1_M1_OHLC":
+                        receipt = ExploratoryReceiptSnapshot.from_json(outcome[2])
+                        identity = json.loads(dispatch.identity_json)
+                        reservation = json.loads(receipt.reservation_json)
+                        if (
+                            receipt.dispatch_id != dispatch.dispatch_id
+                            or receipt.plan_sha256 != plan.plan_sha256
+                            or reservation.get("parameters_json") != json.dumps(
+                                identity.get("parameters"), sort_keys=True, separators=(",", ":"),
+                            )
+                        ):
+                            raise ValueError("screening receipt reservation binding differs")
+                    else:
+                        snapshot = ExecutionReceiptSnapshot.from_json(outcome[2])
+                        if snapshot.canonical_sha256 != receipt_sha256:
+                            raise ValueError("decisive receipt digest differs")
+                        linked = self._conn.execute(
+                            "SELECT attempt_id FROM professional_stage_attempts "
+                            "WHERE candidate_id=? "
+                            "AND receipt_sha256=?", (candidate_id, receipt_sha256),
+                        ).fetchone()
+                        if linked is None:
+                            raise ValueError("staged receipt has no authenticated attempt")
+                        attempt = ProfessionalAttemptRepository(
+                            self._conn, self._authority
+                        ).get(linked[0])
+                        if attempt is None or not professional_attempt_snapshot_is_authenticated(
+                            attempt, self._authority
+                        ):
+                            raise ValueError("staged receipt attempt is not authenticated")
+                        if (
+                            snapshot.reservation_identity_json != attempt.identity_json
+                            or snapshot.reservation_identity_sha256
+                            != hashlib.sha256(attempt.identity_json.encode()).hexdigest()
+                        ):
+                            raise ValueError("decisive receipt reservation binding differs")
+                        if (
+                            dispatch.stage == "WFO_SELECTION_MODEL4"
+                            and payload.get("attempt_id") != attempt.attempt_id
+                        ):
+                            raise ValueError("WFO search outcome attempt binding differs")
+                    evidence["outcome_sha256"] = hashlib.sha256(outcome[1].encode()).hexdigest()
+                    evidence["receipt_sha256"] = receipt_sha256
+                # Projection rows were built before validation; this temporary
+                # validation shape intentionally has no projection authority.
+                del evidence
+
+            def resolve(stage: str, expected: tuple[int, ...]) -> dict[int, dict[str, object]]:
+                rows = [row for row in self.list_dispatches(candidate_id) if row.stage == stage]
+                if {row.point_ordinal for row in rows} != set(expected):
+                    raise ValueError("staged dispatch set differs from frozen plan")
+                resolved_rows: dict[int, dict[str, object]] = {}
+                for ordinal in expected:
+                    history = [row for row in rows if row.point_ordinal == ordinal]
+                    for index, older in enumerate(history[:-1]):
+                        if self.outcome(older.dispatch_id) is None and (
+                            self.replacement_for(older.dispatch_id)
+                            != history[index + 1].dispatch_id
+                        ):
+                            raise ValueError("staged retry lineage is incomplete")
+                    final = history[-1]
+                    outcome = self.outcome(final.dispatch_id)
+                    if outcome is None or outcome[0] != "PASS" or outcome[2] is None:
+                        raise ValueError("staged terminal evidence is incomplete")
+                    payload = json.loads(outcome[1])
+                    if stage != "SCREENING_MODEL1_M1_OHLC":
+                        identity = json.loads(final.identity_json)
+                        objective_name = identity.get("objective_name")
+                        minimum_trades = identity.get("minimum_trades")
+                        if (
+                            not isinstance(objective_name, str)
+                            or not isinstance(minimum_trades, int)
+                        ):
+                            raise ValueError("staged ranking policy binding is malformed")
+                        payload = self._storage_safe_authenticated_ranking(
+                            final, objective_name=objective_name, minimum_trades=minimum_trades,
+                        )
+                    resolved_rows[ordinal] = payload
+                return resolved_rows
+
+            reconstruct_staged_result(
+                plan_json=plan.plan_json, plan_sha256=plan.plan_sha256,
+                promotion_row=tuple(promotion), supplied=supplied, resolve=resolve,
+            )
+            if (
+                decisive[0] != promotion[4]
+                or supplied.promotion_sha256 != promotion[4]
+                or supplied.decisive_root_sha256 != decisive[1]
+            ):
+                raise ValueError("staged terminal roots contradict")
+        except (AttributeError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+            complete = False
+
+        roots["wfo_selection_root_sha256"] = _canonical_document(
+            json.dumps(
+                root_material["wfo_selection_model4"], sort_keys=True, separators=(",", ":")
+            ),
+            "WFO selection root",
+        )
+        validation: list[dict[str, object]] = []
+        validation_counts = {"wfo_validation_model4": 0, "final_oos_model4": 0}
+        for attempt_id, stage, state, outcome_json, receipt_sha256 in self._conn.execute(
+            "SELECT attempt_id,stage,state,outcome_json,receipt_sha256 FROM "
+            "professional_stage_attempts WHERE candidate_id=? AND "
+            "(stage LIKE 'wfo-validate-%' OR stage=?) ORDER BY stage,ordinal",
+            (candidate_id, FinalOosRepository.STAGE),
+        ).fetchall():
+            category = (
+                "final_oos_model4"
+                if stage == FinalOosRepository.STAGE
+                else "wfo_validation_model4"
+            )
+            validation_counts[category] += 1
+            attempt = ProfessionalAttemptRepository(self._conn, self._authority).get(attempt_id)
+            if (
+                state != "COMMITTED"
+                or outcome_json is None
+                or receipt_sha256 is None
+                or attempt is None
+                or not professional_attempt_snapshot_is_authenticated(attempt, self._authority)
+            ):
+                complete = False
+            validation.append({
+                "attempt_id": attempt_id, "category": category,
+                "receipt_sha256": receipt_sha256, "state": state,
+            })
+        roots["validation_root_sha256"] = hashlib.sha256(
+            json.dumps(validation, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        return {
+            "attempts": attempts, "categories": counts,
+            "integrity": "PASS" if complete else "INCONCLUSIVE",
+            "policy": json.loads(promotion[2]) if complete and promotion else None,
+            "roots": roots, "selection_total": sum(counts.values()),
+            "shortlist": json.loads(promotion[3]) if complete and promotion else None,
+            "validation_counts": validation_counts,
+        }
+
+    # Retain the explicit adjective form for storage callers that do not know
+    # the historical method ordering.
+    storage_safe_lineage_snapshot = lineage_snapshot_storage_safe
+
     def lineage_snapshot(self, candidate_id: int) -> dict[str, object] | None:
         """Revalidate and project complete categorized v2 search evidence."""
         from rtb.campaign.staged_optimization_gate import reconstruct_staged_optimization
@@ -2581,9 +3079,16 @@ class StagedOptimizationRepository:
         )
         from rtb.tester.receipt import TesterExecutionReceipt
 
-        plan = self.get_plan(candidate_id)
-        if plan is None:
+        storage_snapshot = self.lineage_snapshot_storage_safe(candidate_id)
+        if storage_snapshot is None:
             return None
+        # The storage-safe pass owns the complete forensic projection.  A typed
+        # tester failure may only lower integrity; it must never recalculate or
+        # erase persisted attempt/category/search-cost evidence.
+        if storage_snapshot["integrity"] != "PASS":
+            return storage_snapshot
+        plan = self.get_plan(candidate_id)
+        assert plan is not None
         complete = _canonical_document(plan.plan_json, "staged plan") == plan.plan_sha256
         promotion = self._conn.execute(
             "SELECT screening_root_sha256,policy_json,shortlist_json,promotion_sha256 "
@@ -2599,8 +3104,6 @@ class StagedOptimizationRepository:
             "promotion_sha256": promotion[3] if promotion else None,
             "decisive_root_sha256": decisive[1] if decisive else None,
         }
-        policy: object = None
-        shortlist: object = None
         try:
             if promotion is None or decisive is None:
                 raise ValueError("staged terminal roots are absent")
@@ -2617,7 +3120,7 @@ class StagedOptimizationRepository:
                 raise ValueError("staged terminal roots contradict")
             supplied = StagedOptimizationResult(**decisive_payload)
             reconstruct_staged_optimization(self._conn, candidate_id, supplied)
-            policy, shortlist = json.loads(promotion[1]), json.loads(promotion[2])
+            # The storage-safe snapshot remains the sole projection authority.
         except (AttributeError, TypeError, ValueError, json.JSONDecodeError):
             complete = False
 
@@ -2740,8 +3243,6 @@ class StagedOptimizationRepository:
             json.dumps(validation, sort_keys=True, separators=(",", ":")).encode()
         ).hexdigest()
         return {
-            "attempts": attempts, "categories": counts,
+            **storage_snapshot,
             "integrity": "PASS" if complete else "INCONCLUSIVE",
-            "policy": policy, "roots": roots, "selection_total": sum(counts.values()),
-            "shortlist": shortlist, "validation_counts": validation_counts,
         }

@@ -36,6 +36,7 @@ from rtb.registry.models import Mode, TerminalConfig
 
 _REPO_RTB_SRC = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb"
 _REPO_CONFIG_TERMINALS = Path(__file__).resolve().parents[2] / "config" / "terminals.yaml"
+_DIVERGENCE_DECISIONS_SOURCE = _REPO_RTB_SRC / "storage" / "divergence_decisions.py"
 
 # Literal MT5 trade-mutation API calls. Spec `terminal-permissions`
 # testing strategy + tasks.md task 4.2: these must never be CALLED
@@ -574,6 +575,78 @@ class TestAuditModuleCoveredByStructuralScan:
             if forbidden_imports.search(text):
                 offending.append(str(py_file))
         assert not offending, "\n".join(offending)
+
+
+class TestStorageSafeProfileAuthorityCallPath:
+    """The API's stored-profile projection remains tester-free by structure."""
+
+    def test_profile_projection_authority_has_no_tester_imports(self) -> None:
+        campaigns_source = _REPO_RTB_SRC / "storage" / "campaigns.py"
+        authority_source = _REPO_RTB_SRC / "storage" / "profile_authority.py"
+        dataset_source = _REPO_RTB_SRC / "evaluation_dataset.py"
+        api_routes_source = _REPO_RTB_SRC / "api" / "routes" / "campaigns.py"
+
+        def assert_tester_free(path: Path, *, functions: set[str] | None = None) -> None:
+            source = path.read_text(encoding="utf-8")
+            tree = ast.parse(source, filename=str(path))
+            nodes = (
+                [
+                    node for node in ast.walk(tree)
+                    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+                    and node.name in functions
+                ]
+                if functions is not None else [tree]
+            )
+            assert nodes, f"expected guarded functions in {path}"
+            for root in nodes:
+                for node in ast.walk(root):
+                    if isinstance(node, ast.Import):
+                        assert all(not name.name.startswith("rtb.tester") for name in node.names)
+                    elif isinstance(node, ast.ImportFrom):
+                        assert node.module is None or not node.module.startswith("rtb.tester")
+                    elif isinstance(node, ast.Call):
+                        direct = isinstance(node.func, ast.Name) and node.func.id == "__import__"
+                        deferred = (
+                            isinstance(node.func, ast.Attribute)
+                            and node.func.attr == "import_module"
+                        )
+                        if direct or deferred:
+                            values = [*node.args, *(item.value for item in node.keywords)]
+                            assert not any(
+                                isinstance(value, ast.Constant)
+                                and isinstance(value.value, str)
+                                and value.value.startswith("rtb.tester")
+                                for value in values
+                            )
+
+        assert_tester_free(
+            campaigns_source,
+            functions={
+                "_validate_v2_profile_identity",
+                "_valid_v2_profile_record",
+                "list_stored",
+                "project_for_campaign",
+            },
+        )
+        assert_tester_free(authority_source)
+        assert_tester_free(dataset_source)
+        assert_tester_free(api_routes_source)
+
+
+class TestDivergenceStorageBoundary:
+    """Storage retains only primitive persistence authority, never analyzer types."""
+
+    def test_divergence_storage_has_no_tester_import_or_deferred_import_workaround(self) -> None:
+        source = _DIVERGENCE_DECISIONS_SOURCE.read_text(encoding="utf-8")
+        tree = ast.parse(source)
+        assert "rtb.tester" not in source
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                assert all(not alias.name.startswith("rtb.tester") for alias in node.names)
+            if isinstance(node, ast.ImportFrom):
+                assert node.module is None or not node.module.startswith("rtb.tester")
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id != "__import__"
 
 
 class TestApiModuleCoveredByStructuralScan:
@@ -1387,3 +1460,109 @@ class TestFlowVerificationModuleCoveredByStructuralScan:
                 if pattern.search(text):
                     offending.append(f"{py_file}: matches {pattern.pattern!r}")
         assert not offending, "\n".join(offending)
+
+
+
+def test_api_imported_divergence_repository_verifies_signed_snapshot_without_tester(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The API projection path must not dynamically execute tester receipt validation."""
+    import builtins
+    import dataclasses
+    import hashlib
+    import json
+    import sqlite3
+
+    from rtb.api.routes.campaigns import DivergenceDecisionRepository as ApiRepository
+    from rtb.storage.divergence_decisions import DivergenceIncident
+    from rtb.storage.evidence import (
+        HmacEvidenceAuthority,
+        ProfessionalAttemptRecord,
+        _professional_attempt_pass_basis,
+    )
+
+    identity_json = "{}"
+    attempt_id = hashlib.sha256(json.dumps(
+        {"candidate_id": 7, "identity": {}, "ordinal": 1, "stage": "winner-revalidation"},
+        sort_keys=True, separators=(",", ":"),
+    ).encode()).hexdigest()
+    receipt_json = '{"recorded_at_utc":"2026-08-27T00:00:00Z"}'
+    receipt_sha256 = hashlib.sha256(receipt_json.encode()).hexdigest()
+    unsigned = ProfessionalAttemptRecord(
+        attempt_id, 7, "winner-revalidation", 1, 1, 1, "COMMITTED", identity_json,
+        None, receipt_json, receipt_sha256, "PASS", "2026-08-27T00:00:00Z",
+        "2026-08-27T00:00:01Z", "a" * 64, "2026-08-27T00:00:00Z",
+    )
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    outcome = {
+        "status": "completed",
+        "market_divergence": {
+            "source_evidence": {"source": "a"},
+            "divergence": {"kind": "FIELD_VALUE"},
+            "exposure": [{"no_exposure": False}],
+        },
+    }
+    outcome["_pass_authority"] = authority.sign(
+        _professional_attempt_pass_basis(unsigned, outcome, "2026-08-27T00:00:00Z")
+    )
+    attempt = dataclasses.replace(
+        unsigned, outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":"))
+    )
+    conn = sqlite3.connect(":memory:")
+    conn.execute("""CREATE TABLE professional_stage_attempts (
+        attempt_id TEXT, candidate_id INTEGER, stage TEXT, ordinal INTEGER,
+        shortlist_position INTEGER, retry_ordinal INTEGER, state TEXT, identity_json TEXT,
+        outcome_json TEXT, receipt_json TEXT, receipt_sha256 TEXT, verdict TEXT,
+        dispatched_at_utc TEXT, committed_at_utc TEXT, execution_claim_token TEXT,
+        execution_claimed_at_utc TEXT)""")
+    fields = tuple(field.name for field in dataclasses.fields(ProfessionalAttemptRecord))
+    conn.execute(
+        "INSERT INTO professional_stage_attempts VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        tuple(getattr(attempt, field) for field in fields if field != "evidence_valid"),
+    )
+    material = {
+        "source_evidence": {"source": "a"},
+        "divergence": {"kind": "FIELD_VALUE"},
+        "exposure": [{"no_exposure": False}],
+    }
+    payload = {
+        "attempt_id": attempt_id, "candidate_id": 7, "divergence": material["divergence"],
+        "exposure": material["exposure"], "source_evidence": material["source_evidence"],
+        "stage": "winner-revalidation", "ordinal": 1,
+    }
+    incident = DivergenceIncident(
+        1, 7, attempt_id, "winner-revalidation", 1,
+        json.dumps(material["source_evidence"], sort_keys=True, separators=(",", ":")),
+        receipt_sha256,
+        json.dumps(material["divergence"], sort_keys=True, separators=(",", ":")),
+        json.dumps(material["exposure"], sort_keys=True, separators=(",", ":")),
+        False, "pending", hashlib.sha256(
+            json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest(), "2026-08-27T00:00:00Z",
+    )
+    original_import = builtins.__import__
+
+    def deny_tester(name: str, *args: object, **kwargs: object):
+        if name.startswith("rtb.tester"):
+            raise AssertionError("API divergence projection imported tester code")
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", deny_tester)
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    with pytest.raises(ValueError, match="cannot be safely projected"):
+        ApiRepository(conn)._require_projectable(incident)
+    conn.execute("UPDATE professional_stage_attempts SET outcome_json=?", ("{}",))
+    with pytest.raises(ValueError, match="cannot be safely projected"):
+        ApiRepository(conn)._require_projectable(incident)
+
+
+
+def test_storage_snapshot_authenticator_has_only_stdlib_and_storage_call_graph() -> None:
+    source = (_REPO_RTB_SRC / "storage" / "evidence.py").read_text(encoding="utf-8")
+    start = source.index("def professional_attempt_snapshot_is_authenticated(")
+    end = source.index("\ndef _is_storage_canonical_utc", start)
+    helper_source = source[start:end]
+    assert "rtb.tester" not in helper_source
+    assert "rtb.audit" not in helper_source
+    assert "__import__" not in helper_source
+    assert "import_module" not in helper_source

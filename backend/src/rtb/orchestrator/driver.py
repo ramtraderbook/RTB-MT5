@@ -163,7 +163,8 @@ from rtb.campaign.walk_forward_gate import (
     walk_forward_criterion_from_config,
 )
 from rtb.campaign_scope import required_evaluation_windows
-from rtb.causality import CausalityPreconditionError, require_oos_causality_precondition
+from rtb.causality import CausalityPreconditionError
+from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import RevalidationOutcome
 from rtb.optimization.errors import AllPointsUnprofitableError

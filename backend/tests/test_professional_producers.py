@@ -5,7 +5,7 @@ import dataclasses
 import hashlib
 import json
 from argparse import Namespace
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,7 +30,10 @@ from rtb.orchestrator.producers import (
     ExploratoryBoundaryExecution,
     OwnedMt5ProfessionalBoundary,
     ProfessionalBoundaryExecution,
+    _analyze_closed_bar_divergence,
+    _canonicalize_divergence_value,
     _causal_diagnostic_bundle,
+    _diagnostic_divergence,
     _professional_journal_date_stamp,
     _professional_journal_path,
     _reservation,
@@ -53,6 +56,12 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.db import connect
+from rtb.storage.divergence_decisions import (
+    DIVERGENCE_CANONICAL_BUDGET_BYTES,
+    DIVERGENCE_MAX_COLLECTION_ITEMS,
+    DivergenceDecisionRepository,
+    canonical_divergence_material,
+)
 from rtb.storage.evidence import (
     FinalOosRepository,
     ProfessionalAttemptRepository,
@@ -60,10 +69,12 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
+from rtb.tester.attestation import MarketDivergenceEvidence, TickStreamEvidence
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.tester.professional_profile import canonical_symbol_contract_sha256
 from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
 from rtb.tester.receipt import TesterExecutionReceipt as ExecutionReceipt
+from rtb.tester.tick_divergence import DailyReachability
 from rtb.tester.tickdata import (
     DatasetWindow,
     EvaluationDatasetManifestV2,
@@ -73,7 +84,12 @@ from rtb.tester.tickdata import (
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 from tests import test_orchestrator_driver as driver
 from tests.test_professional_evidence import _DEFAULT_RESERVATION, _profile
-from tests.test_professional_receipts import _causal_authority, _database, _execution
+from tests.test_professional_receipts import (
+    _causal_authority,
+    _database,
+    _execution,
+    _run_diagnostic,
+)
 from tests.test_staged_optimization_resume import _policy
 
 
@@ -561,7 +577,7 @@ def test_revalidation_reject_then_pass_persists_only_second_position_causality(
     assert outcome.selected_shortlist_position == 2
 
 
-def test_revalidation_replays_interruptions_without_model4_redispatch(
+def test_revalidation_candidate_pass_projection_crash_replays_without_model4_redispatch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn = _database()
@@ -709,41 +725,41 @@ def test_revalidation_replays_interruptions_without_model4_redispatch(
     ticks = iter(
         f"2026-08-14T00:00:{second:02d}Z" for second in range(1, 60)
     )
-    original_append = FunnelCalibrationRepository.append_attempt
-    append_interrupted = False
+    original_append = CausalityEvidenceRepository.append
+    projection_interrupted = False
 
-    def interrupt_first_append(self, **kwargs):
-        nonlocal append_interrupted
-        if kwargs["shortlist_position"] == 1 and not append_interrupted:
-            append_interrupted = True
-            raise RuntimeError("interrupted before calibration FAIL")
-        return original_append(self, **kwargs)
+    def interrupt_after_candidate_pass_projection(self, **kwargs):
+        nonlocal projection_interrupted
+        saved = original_append(self, **kwargs)
+        if not projection_interrupted:
+            projection_interrupted = True
+            raise RuntimeError("crashed after candidate PASS projection")
+        return saved
 
-    monkeypatch.setattr(FunnelCalibrationRepository, "append_attempt", interrupt_first_append)
-    with pytest.raises(RuntimeError, match="before calibration FAIL"):
-        producer(**call, now_fn=lambda: next(ticks))
-    assert len(dispatches) == 1
-    assert FunnelCalibrationRepository(conn).get_attempt(1, 1) is None
-
-    monkeypatch.setattr(FunnelCalibrationRepository, "append_attempt", original_append)
-    original_finalize = FunnelCalibrationRepository.finalize
-
-    def interrupt_finalize(self, **_kwargs):
-        raise RuntimeError("interrupted before finalization")
-
-    monkeypatch.setattr(FunnelCalibrationRepository, "finalize", interrupt_finalize)
-    with pytest.raises(RuntimeError, match="before finalization"):
+    monkeypatch.setattr(
+        CausalityEvidenceRepository, "append", interrupt_after_candidate_pass_projection
+    )
+    with pytest.raises(RuntimeError, match="after candidate PASS projection"):
         producer(**call, now_fn=lambda: next(ticks))
     assert len(dispatches) == 2
+    assert conn.execute(
+        "SELECT COUNT(*) FROM causal_validation_results WHERE candidate_id=1"
+    ).fetchone()[0] == 1
     assert [
         (row.shortlist_position, row.verdict)
-        for row in (
-            FunnelCalibrationRepository(conn).get_attempt(1, 1),
-            FunnelCalibrationRepository(conn).get_attempt(1, 2),
-        )
-    ] == [(1, "FAIL"), (2, "PASS")]
+        for row in (FunnelCalibrationRepository(conn).get_attempt(1, 1),)
+    ] == [(1, "FAIL")]
+    assert FunnelCalibrationRepository(conn).get_attempt(1, 2) is None
+    assert conn.execute("SELECT COUNT(*) FROM funnel_calibration_results").fetchone()[0] == 0
+    attempt_ids_before_replay = tuple(
+        row[0]
+        for row in conn.execute(
+            "SELECT attempt_id FROM professional_stage_attempts "
+            "WHERE candidate_id=1 AND stage='winner-revalidation' ORDER BY ordinal"
+        ).fetchall()
+    )
 
-    monkeypatch.setattr(FunnelCalibrationRepository, "finalize", original_finalize)
+    monkeypatch.setattr(CausalityEvidenceRepository, "append", original_append)
     outcome = producer(**call, now_fn=lambda: next(ticks))
     assert outcome.selected_shortlist_position == 2
     assert len(dispatches) == 2
@@ -754,12 +770,29 @@ def test_revalidation_replays_interruptions_without_model4_redispatch(
         (1, 1, 1),
         (2, 2, 1),
     ]
+    assert tuple(item.attempt_id for item in attempts) == attempt_ids_before_replay
+    calibration = FunnelCalibrationRepository(conn)
+    first = calibration.get_attempt(1, 1)
+    second = calibration.get_attempt(1, 2)
+    assert first is not None and second is not None
+    assert (first.professional_attempt_id, second.professional_attempt_id) == (
+        attempts[0].attempt_id,
+        attempts[1].attempt_id,
+    )
+    assert calibration.outcome(1) == outcome
+    assert conn.execute(
+        "SELECT COUNT(*) FROM decisive_revalidation_attempts WHERE candidate_id=1"
+    ).fetchone()[0] == 2
+    assert conn.execute(
+        "SELECT COUNT(*) FROM professional_attempt_causal_evidence WHERE candidate_id=1"
+    ).fetchone()[0] == 2
     causal = CausalityEvidenceRepository(conn).get(1)
     assert causal is not None
     assert json.loads(causal.evidence_json)["payload"]["identity"]["attempt_id"] == attempts[1].attempt_id
     assert conn.execute(
         "SELECT COUNT(*) FROM causal_validation_results WHERE candidate_id=1"
     ).fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM funnel_calibration_results").fetchone()[0] == 1
 
 
 def test_revalidation_receipt_backed_fail_at_position_one_spawns_position_two(
@@ -1106,6 +1139,130 @@ def test_professional_boundary_forwards_tester_timeout_to_execution_and_startup_
     assert captured == {"timeout": expected_timeout, "startup_wait": expected_timeout}
 
 
+def test_producer_rejects_analyzer_collection_before_primitive_list_construction() -> None:
+    evidence = MarketDivergenceEvidence(
+        TickStreamEvidence(None, 0, "a" * 64),
+        TickStreamEvidence(None, 0, "b" * 64),
+        (object(),) * (DIVERGENCE_MAX_COLLECTION_ITEMS + 1),
+    )
+    with pytest.raises(ValueError, match="collection exceeds"):
+        _canonicalize_divergence_value(evidence)
+
+
+def _diagnostic_with_material(value: object) -> SimpleNamespace:
+    return SimpleNamespace(
+        market_divergence=SimpleNamespace(evidence=value, weights={}, exposure=({"no_exposure": True},))
+    )
+
+
+def test_diagnostic_divergence_aborts_shared_list_expansion_at_node_budget() -> None:
+    shared = [0] * DIVERGENCE_MAX_COLLECTION_ITEMS
+    with pytest.raises(ValueError, match="node count exceeds"):
+        _diagnostic_divergence(_diagnostic_with_material({str(index): shared for index in range(5)}))
+
+
+def test_diagnostic_divergence_refuses_excess_depth_without_recursion_error() -> None:
+    value: object = "leaf"
+    for _ in range(13):
+        value = {"nested": value}
+    with pytest.raises(ValueError, match="nesting exceeds"):
+        _diagnostic_divergence(_diagnostic_with_material(value))
+
+
+def test_diagnostic_divergence_stops_before_over_budget_list_tail() -> None:
+    class ObservedList(list[object]):
+        consumed = 0
+
+        def __iter__(self):
+            for item in super().__iter__():
+                self.consumed += 1
+                yield item
+
+    values = ObservedList(["x" * DIVERGENCE_CANONICAL_BUDGET_BYTES, "unreachable-tail"])
+    with pytest.raises(ValueError, match="total canonical byte budget"):
+        _diagnostic_divergence(_diagnostic_with_material(values))
+    assert values.consumed == 1
+
+
+def test_real_divergence_analyzer_canonicalizes_supported_2048_day_geometry() -> None:
+    report = dataclasses.replace(
+        driver._optimization_probe_report(), orders=(), orders_evidence_complete=True
+    )
+    reachability = tuple(
+        DailyReachability(
+            f"{(date(2020, 1, 1) + timedelta(days=offset)).isoformat()}",
+            1.0,
+            2.0,
+            1.01,
+            2.01,
+            1.1,
+            2.1,
+            1.11,
+            2.11,
+        )
+        for offset in range(2048)
+    )
+    divergence = _analyze_closed_bar_divergence(
+        report,
+        MarketDivergenceEvidence(
+            TickStreamEvidence(None, 2048, "a" * 64),
+            TickStreamEvidence(None, 2048, "b" * 64),
+            reachability,
+        ),
+    )
+
+    assert len(divergence.evidence.reachability) == 2048
+    assert divergence.exposure == (
+        {
+            "no_exposure": True,
+            "operations": [],
+            "potentially_exposed_ids": [],
+            "unexposed_divergent_days": [item.day for item in reachability],
+        },
+    )
+    execution = ProfessionalBoundaryExecution(
+        _execution("unused", _DEFAULT_RESERVATION).receipt,
+        0.0,
+        0,
+        b"",
+        report,
+        divergence,
+    )
+    material = _diagnostic_divergence(execution)
+
+    def strict_primitive(value: object) -> bool:
+        if value is None or type(value) in {str, bool, int, float}:
+            return True
+        if type(value) is list:
+            return all(strict_primitive(item) for item in value)
+        if type(value) is dict:
+            return all(type(key) is str and strict_primitive(item) for key, item in value.items())
+        return False
+
+    assert strict_primitive(material)
+    canonical = canonical_divergence_material(material)
+    assert isinstance(canonical["source_evidence"]["reachability"], list)
+    assert len(canonical["source_evidence"]["reachability"]) == 2048
+    assert canonical["exposure"][0]["unexposed_divergent_days"] == [
+        item.day for item in reachability
+    ]
+
+    conn = _database()
+
+    def spawn(attempt_id, reservation):
+        return dataclasses.replace(
+            _execution(attempt_id, reservation), divergence=material,
+        )
+
+    committed = _run_diagnostic(conn, spawn)
+    assert committed is not None and committed.verdict == "PASS"
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    incident = DivergenceDecisionRepository(conn).get_incident(attempt.attempt_id)
+    assert incident is not None and incident.status == "continued"
+
+
 @pytest.mark.parametrize("losing_optimization_point", [False, True])
 def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     tmp_path,
@@ -1357,12 +1514,26 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
                 parsed_report,
                 metrics=dataclasses.replace(parsed_report.metrics, total_net_profit=-2.0),
             )
+        market_divergence = None
+        if kwargs["stage"] == "final-oos":
+            parsed_report = dataclasses.replace(parsed_report, orders_evidence_complete=True)
+            market_divergence = _analyze_closed_bar_divergence(
+                parsed_report,
+                MarketDivergenceEvidence(
+                    TickStreamEvidence(None, 3, "a" * 64),
+                    TickStreamEvidence(None, 3, "b" * 64),
+                    (DailyReachability(
+                        "2020-02-01", 1.0, 2.0, 1.0, 2.0, 1.1, 2.1, 1.1, 2.1
+                    ),),
+                ),
+            )
         execution = ProfessionalBoundaryExecution(
             receipt,
             parsed_report.metrics.total_net_profit,
             parsed_report.metrics.total_trades,
             diagnostic,
             parsed_report,
+            market_divergence,
         )
         if kwargs["stage"] == "final-oos" and crash_after_final_oos_seal:
             kwargs["seal_execution_fn"](execution)
@@ -1504,6 +1675,10 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     monkeypatch.setattr(FinalOosRepository, "append_binding", real_append_binding)
     outcome = driver._run(conn, **run_args)
     assert outcome.kind is OutcomeKind.APPROVED
+    assert conn.execute(
+        "SELECT status FROM divergence_incidents WHERE candidate_id=?",
+            (candidate.id,),
+        ).fetchone() == ("auto_continued",)
     final_attempt = ProfessionalAttemptRepository(conn).ledger(
         candidate_id=candidate.id, stage="final-oos"
     ).attempts[0]

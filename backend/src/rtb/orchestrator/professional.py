@@ -18,10 +18,22 @@ from rtb.causality.models import (
     CausalRunIdentity,
     StrategyCausalityMetadata,
 )
-from rtb.causality.storage import CausalityEvidenceRecord, CausalityEvidenceRepository
+from rtb.causality.storage import (
+    AttemptCausalityEvidenceRecord,
+    AttemptCausalityEvidenceRepository,
+    CausalityEvidenceRecord,
+    CausalityEvidenceRepository,
+)
 from rtb.causality.validator import validate_professional_causality
 from rtb.operator_jobs.progress import claim_attribution_from_environment
+from rtb.orchestrator.models import OperatorDecisionRequiredError
 from rtb.storage.campaigns import CandidateCausalAuthority
+from rtb.storage.db import transaction
+from rtb.storage.divergence_decisions import (
+    DivergenceDecisionRepository,
+    DivergenceIncident,
+    canonical_divergence_material,
+)
 from rtb.storage.evidence import (
     EvidenceAuthority,
     ProfessionalAttemptRecord,
@@ -60,6 +72,37 @@ class DiagnosticExecution:
     net_profit: float | None = None
     total_trades: int | None = None
     max_drawdown: float | None = None
+    divergence: dict[str, object] | None = None
+
+
+def _materialize_divergence(
+    attempts: ProfessionalAttemptRepository,
+    *, candidate_id: int, attempt_id: str, stage: str, ordinal: int,
+    outcome: dict[str, object], recorded_at_utc: str,
+) -> DivergenceIncident | None:
+    """Materialize the immutable incident from already-canonical attempt output."""
+    marker = outcome.get("market_divergence")
+    if marker is False:
+        return None
+    if not isinstance(marker, dict):
+        raise ValueError("professional attempt divergence status is missing or malformed")
+    material = canonical_divergence_material(marker)
+    if material != marker:
+        raise ValueError("professional attempt divergence material is not canonical")
+    return DivergenceDecisionRepository(attempts._conn, attempts._authority).record_incident(
+        candidate_id=candidate_id, attempt_id=attempt_id, stage=stage, ordinal=ordinal,
+        source_evidence=material["source_evidence"], divergence=material["divergence"],
+        exposure=material["exposure"], recorded_at_utc=recorded_at_utc,
+    )
+
+
+def _require_divergence_disposition(incident: DivergenceIncident | None) -> None:
+    if incident is None:
+        return
+    if incident.status == "pending":
+        raise OperatorDecisionRequiredError(incident.id)
+    if incident.status != "continued":
+        raise ValueError("professional attempt divergence was not continued")
 
 
 def _metadata_from_log(
@@ -87,6 +130,21 @@ def _metadata_from_log(
                 metadata_payload, sort_keys=True, separators=(",", ":"), allow_nan=False)):
         raise ValueError("diagnostic log attribution does not match claimed execution")
     return metadata
+
+
+def _outcome_digest(outcome_json: str) -> str:
+    """Bind all committed outcome facts while excluding only its self-contained envelope."""
+    try:
+        outcome = json.loads(outcome_json)
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise ValueError("diagnostic attempt outcome is malformed") from exc
+    if not isinstance(outcome, dict):
+        raise ValueError("diagnostic attempt outcome is malformed")
+    outcome.pop("causal_envelope", None)
+    outcome.pop("_pass_authority", None)
+    return hashlib.sha256(
+        json.dumps(outcome, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    ).hexdigest()
 
 
 def _identity_from_attempt(
@@ -122,7 +180,7 @@ def _identity_from_attempt(
         causal_authority_sha256=authority.authority_sha256, attempt_id=attempt.attempt_id,
         reservation_sha256=reservation.canonical_sha256(),
         receipt_sha256=receipt.canonical_sha256(),
-        attempt_outcome_sha256=hashlib.sha256(attempt.outcome_json.encode()).hexdigest(),
+        attempt_outcome_sha256=_outcome_digest(attempt.outcome_json),
         report_sha256=receipt.report_sha256, diagnostic_run_sha256=log_sha256,
         terminal_id=observed.terminal_id, terminal_build=observed.terminal_build,
         dataset_sha256=observed.dataset_sha256, model=observed.model,
@@ -152,6 +210,18 @@ class ProfessionalEvidenceCoordinator:
 
     def sign(self, envelope: AuthenticatedCausalityEnvelope) -> str:
         return self.authority.sign(envelope.payload_json().encode())
+
+    def append_attempt_causality(
+        self, *, attempt_id: str, candidate_id: int, envelope: AuthenticatedCausalityEnvelope,
+        receipt_json: str, outcome_json: str, recorded_at_utc: str,
+    ) -> AttemptCausalityEvidenceRecord:
+        return AttemptCausalityEvidenceRepository(
+            self.repository._conn, self.authority
+        ).append(
+            attempt_id=attempt_id, candidate_id=candidate_id, envelope=envelope,
+            receipt_json=receipt_json, outcome_json=outcome_json,
+            recorded_at_utc=recorded_at_utc,
+        )
 
     def append_causality(
         self, *, candidate_id: int, identity: CausalRunIdentity,
@@ -204,26 +274,63 @@ def run_attested_diagnostic(
             attempt_id=attempt.attempt_id, candidate_id=candidate_db_id, stage=stage,
         )
         outcome = json.loads(attempt.outcome_json or "{}")
-        if outcome.get("accepted") is False:
-            return None
         causal_verdict_value = outcome.get("causal_verdict")
-        causal_verdict = (
-            CausalityVerdict(causal_verdict_value)
-            if causal_verdict_value is not None
-            else None
-        )
-        if causal_verdict is not None and causal_verdict is not CausalityVerdict.PASS:
-            return None
-        saved = coordinator.repository.get(candidate_db_id)
-        if saved is None:
-            raise ValueError("committed diagnostic lacks causal evidence; refusing redispatch")
-        envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
+        legacy = "market_divergence" not in outcome and "causal_envelope" not in outcome
+        try:
+            causal_verdict = CausalityVerdict(causal_verdict_value)
+            if legacy:
+                envelope = coordinator.repository.require_legacy_attempt_envelope(
+                    attempt=attempt
+                )
+                incident = DivergenceDecisionRepository(
+                    attempts._conn, attempts._authority
+                ).record_legacy_absent_incident(
+                    candidate_id=candidate_db_id,
+                    attempt_id=attempt.attempt_id,
+                    stage=stage,
+                    ordinal=ordinal,
+                    recorded_at_utc=recorded_at_utc,
+                )
+                if incident.status == "pending":
+                    raise OperatorDecisionRequiredError(incident.id)
+            else:
+                incident = _materialize_divergence(
+                    attempts, candidate_id=candidate_db_id, attempt_id=attempt.attempt_id,
+                    stage=stage, ordinal=ordinal, outcome=outcome,
+                    recorded_at_utc=recorded_at_utc,
+                )
+                embedded = outcome["causal_envelope"]
+                envelope = AuthenticatedCausalityEnvelope.from_json(
+                    json.dumps(embedded, sort_keys=True, separators=(",", ":"), allow_nan=False)
+                )
+        except OperatorDecisionRequiredError:
+            raise
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ValueError("committed diagnostic lacks authenticated causal envelope") from exc
         expected_identity = _identity_from_attempt(
             attempt, campaign_key=campaign_key, authority=authority,
             reservation=reservation,
         )
-        if envelope.identity != expected_identity:
+        if envelope.identity != expected_identity or envelope.manifest != manifest:
             raise ValueError("causal replay does not match authenticated attempt material")
+        coordinator.repository._validate(envelope)
+        if envelope.result.verdict is not causal_verdict:
+            raise ValueError("committed causal verdict differs from authenticated envelope")
+        coordinator.append_attempt_causality(
+            attempt_id=attempt.attempt_id, candidate_id=candidate_db_id, envelope=envelope,
+            receipt_json=attempt.receipt_json or "", outcome_json=attempt.outcome_json or "",
+            recorded_at_utc=recorded_at_utc,
+        )
+        _require_divergence_disposition(incident)
+        if outcome.get("accepted") is not True or causal_verdict is not CausalityVerdict.PASS:
+            return None
+        saved = coordinator.repository.get(candidate_db_id)
+        if saved is not None and saved.evidence_json != envelope.canonical_json():
+            raise ValueError("causal replay does not match authenticated attempt material")
+        if saved is None:
+            saved = coordinator.repository.append(
+                candidate_id=candidate_db_id, envelope=envelope, recorded_at_utc=recorded_at_utc,
+            )
         coordinator.repository.require_pass(
             candidate_id=candidate_db_id, candidate_key=authority.candidate_key,
             expected_identity=expected_identity, expected_manifest=manifest,
@@ -266,6 +373,10 @@ def run_attested_diagnostic(
             outcome["total_trades"] = execution.total_trades
         if execution.max_drawdown is not None:
             outcome["max_drawdown"] = execution.max_drawdown
+        outcome["market_divergence"] = (
+            canonical_divergence_material(execution.divergence)
+            if execution.divergence is not None else False
+        )
         provisional_outcome_json = json.dumps(
             outcome, sort_keys=True, separators=(",", ":")
         )
@@ -287,26 +398,46 @@ def run_attested_diagnostic(
             metadata=metadata,
         ).result.verdict
         outcome["causal_verdict"] = causal_verdict.value
-        committed = attempts.commit(
-            attempt.attempt_id,
+        signed_attempt = dataclasses.replace(
+            attempt,
             outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
-            verdict="PASS", receipt=receipt,
-            committed_at_utc=completion_time or committed_at_utc,
-            execution_claim_token=claim,
+            receipt_json=receipt.canonical_json(),
         )
-        assert committed.outcome_json is not None
         identity = _identity_from_attempt(
-            committed, campaign_key=campaign_key, authority=authority,
+            signed_attempt, campaign_key=campaign_key, authority=authority,
             reservation=reservation,
         )
         envelope = coordinator.envelope(
-            identity=identity,
-            expected_identity=identity,
-            manifest=manifest,
-            metadata=metadata,
+            identity=identity, expected_identity=identity, manifest=manifest, metadata=metadata,
         )
         if envelope.result.verdict is not causal_verdict:
             raise ValueError("committed causal verdict differs from deterministic validation")
+        outcome["causal_envelope"] = json.loads(envelope.canonical_json())
+        with transaction(attempts._conn):
+            committed = attempts.commit(
+                attempt.attempt_id,
+                outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
+                verdict="PASS", receipt=receipt,
+                committed_at_utc=completion_time or committed_at_utc,
+                execution_claim_token=claim,
+            )
+            assert committed.outcome_json is not None
+            if _identity_from_attempt(
+                committed, campaign_key=campaign_key, authority=authority,
+                reservation=reservation,
+            ) != identity:
+                raise ValueError("committed causal identity differs from signed attempt material")
+            incident = _materialize_divergence(
+                attempts, candidate_id=candidate_db_id, attempt_id=attempt.attempt_id,
+                stage=stage, ordinal=ordinal, outcome=json.loads(committed.outcome_json),
+                recorded_at_utc=completion_time or recorded_at_utc,
+            )
+        coordinator.append_attempt_causality(
+            attempt_id=attempt.attempt_id, candidate_id=candidate_db_id, envelope=envelope,
+            receipt_json=receipt.canonical_json(), outcome_json=committed.outcome_json,
+            recorded_at_utc=completion_time or recorded_at_utc,
+        )
+        _require_divergence_disposition(incident)
         if outcome["accepted"] is not True or causal_verdict is not CausalityVerdict.PASS:
             return None
         return coordinator.repository.append(
@@ -314,6 +445,8 @@ def run_attested_diagnostic(
             envelope=envelope,
             recorded_at_utc=completion_time or recorded_at_utc,
         )
+    except OperatorDecisionRequiredError:
+        raise
     except Exception as exc:
         error = {
             "message": _persisted_error_message(exc),

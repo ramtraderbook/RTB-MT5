@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
+import os
+import subprocess
+import sys
+import textwrap
 from pathlib import Path
 
 import pytest
@@ -13,6 +18,14 @@ from rtb.api.models import ThresholdProjection
 from rtb.api.projections import candidate_dossier, design_dossier
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.machine import transition
+from rtb.causality.models import (
+    AuthenticatedCausalityEnvelope,
+    CausalDependency,
+    CausalObservation,
+    CausalRunIdentity,
+    StrategyCausalityMetadata,
+)
+from rtb.causality.validator import validate_professional_causality
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.storage import db
 from rtb.storage.campaigns import (
@@ -218,6 +231,379 @@ def test_professional_dossier_is_select_only_and_never_infers_pass_from_incomple
     assert path.read_bytes() == before
 
 
+def _signed_attempt_envelope(
+    *, attempt_id: str, campaign_id: str, candidate_id: str, receipt_json: str,
+    outcome_json: str, verdict: str,
+) -> str:
+    observation = CausalObservation(
+        "trend", "H4", "2025-01-02T16:00:00Z", "2025-01-02T20:00:00Z",
+        "2025-01-02T20:00:00Z", "2025-01-02T19:00:00Z" if verdict == "REJECT"
+        else "2025-01-02T20:00:00Z", 2,
+    )
+    metadata = StrategyCausalityMetadata(
+        required_warmup_bars=None if verdict == "INCONCLUSIVE" else 1,
+        available_warmup_bars=None if verdict == "INCONCLUSIVE" else 2,
+        observations=(observation,),
+    )
+    identity = CausalRunIdentity(
+        campaign_id=campaign_id,
+        campaign_profile_sha256="a" * 64,
+        profile_sha256="b" * 64,
+        candidate_id=candidate_id,
+        design_sha256="c" * 64,
+        code_sha256="d" * 64,
+        causal_authority_sha256="e" * 64,
+        attempt_id=attempt_id,
+        reservation_sha256="f" * 64,
+        receipt_sha256=TesterExecutionReceipt.from_json(receipt_json).canonical_sha256(),
+        attempt_outcome_sha256=hashlib.sha256(outcome_json.encode()).hexdigest(),
+        report_sha256="1" * 64,
+        diagnostic_run_sha256="2" * 64,
+        terminal_id="research_01",
+        terminal_build=6000,
+        dataset_sha256="3" * 64,
+        model=4,
+        parameters_json="{}",
+        period="H1",
+        window_from_utc="2025-01-01T00:00:00Z",
+        window_to_utc="2025-01-03T00:00:00Z",
+    )
+    manifest = (CausalDependency("trend", "H4", 1),)
+    result = validate_professional_causality(
+        metadata, identity=identity, manifest=manifest, expected_identity=identity
+    )
+    assert result.verdict.value == verdict
+    unsigned = AuthenticatedCausalityEnvelope(identity, manifest, metadata, result)
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    return dataclasses.replace(
+        unsigned, signature=authority.sign(unsigned.payload_json().encode())
+    ).canonical_json()
+
+
+def _insert_projected_attempt(
+    conn, *, candidate: Candidate, campaign_id: str, attempt_id: str, verdict: str,
+) -> tuple[str, str, str]:
+    from tests.test_professional_evidence import (
+        _DEFAULT_POST_RUN_EVIDENCE,
+        _DEFAULT_RESERVATION,
+        _receipt,
+    )
+
+    identity = dataclasses.replace(
+        _DEFAULT_RESERVATION,
+        candidate_id=candidate.candidate_id,
+        campaign_id=campaign_id,
+    )
+    post_run = dataclasses.replace(
+        _DEFAULT_POST_RUN_EVIDENCE,
+        reservation_sha256=identity.canonical_sha256(),
+    )
+    receipt = _receipt(reservation_identity=identity, post_run_evidence=post_run)
+    receipt_json = receipt.canonical_json()
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    attempts = ProfessionalAttemptRepository(conn, authority)
+    attempt = attempts.reserve_durable(
+        candidate_id=candidate.id,
+        stage="causality",
+        ordinal=1,
+        identity=identity,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    attempt_id = attempt.attempt_id
+    plain_outcome = json.dumps(
+        {"causal_verdict": verdict, "status": "completed"},
+        sort_keys=True, separators=(",", ":"),
+    )
+    evidence = _signed_attempt_envelope(
+        attempt_id=attempt_id,
+        campaign_id=campaign_id,
+        candidate_id=candidate.candidate_id,
+        receipt_json=receipt_json,
+        outcome_json=plain_outcome,
+        verdict=verdict,
+    )
+    outcome = json.dumps(
+        {
+            "causal_envelope": json.loads(evidence),
+            "causal_verdict": verdict,
+            "status": "completed",
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    claim_token = attempt_id
+    attempts.claim_execution_durable(
+        attempt_id,
+        claim_token=claim_token,
+        claimed_at_utc="2026-08-14T00:00:01Z",
+    )
+    committed = attempts.commit(
+        attempt_id,
+        outcome_json=outcome,
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim_token,
+    )
+    outcome_json = committed.outcome_json or ""
+    conn.execute(
+        "INSERT INTO professional_attempt_causal_evidence "
+        "(attempt_id,candidate_id,verdict,evidence_json,receipt_json,outcome_json,"
+        "evidence_sha256,recorded_at_utc) VALUES (?,?,?,?,?,?,?,?)",
+        (attempt_id, candidate.id, verdict, evidence, receipt_json, outcome_json,
+         hashlib.sha256(evidence.encode()).hexdigest(), "2020-01-03T00:00:02Z"),
+    )
+    return evidence, outcome_json, attempt_id
+
+
+@pytest.mark.parametrize("tamper", (None, "receipt", "outcome", "hmac"))
+def test_candidate_dossier_projects_signed_attempt_causality_without_tester_runtime(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tamper: str | None,
+) -> None:
+    """A fresh API process reaches the receipt leaf without loading tester code."""
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    case_path = tmp_path / (tamper or "valid")
+    case_path.mkdir()
+    _client(case_path)
+    database = case_path / "rtb.db"
+    conn = db.connect(database)
+    campaign = CampaignRepository(conn).get("camp-one")
+    candidate = CandidateRepository(conn).get("cand-one")
+    _, _, attempt_id = _insert_projected_attempt(
+        conn, candidate=candidate, campaign_id=campaign.campaign_id,
+        attempt_id="e" * 64, verdict="PASS",
+    )
+    if tamper is not None:
+        conn.execute("DROP TRIGGER professional_stage_attempts_commit_once")
+        conn.execute("DROP TRIGGER professional_attempt_causal_evidence_no_update")
+        if tamper == "receipt":
+            receipt = json.loads(conn.execute(
+                "SELECT receipt_json FROM professional_stage_attempts WHERE attempt_id=?",
+                (attempt_id,)
+            ).fetchone()[0])
+            receipt["recorded_at_utc"] = "2026-08-14T00:00:04Z"
+            receipt_json = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+            conn.execute(
+                "UPDATE professional_stage_attempts "
+                "SET receipt_json=?,receipt_sha256=? WHERE attempt_id=?",
+                (receipt_json, hashlib.sha256(receipt_json.encode()).hexdigest(), attempt_id),
+            )
+            conn.execute(
+                "UPDATE professional_attempt_causal_evidence SET receipt_json=? WHERE attempt_id=?",
+                (receipt_json, attempt_id),
+            )
+        else:
+            outcome = json.loads(conn.execute(
+                "SELECT outcome_json FROM professional_stage_attempts WHERE attempt_id=?",
+                (attempt_id,)
+            ).fetchone()[0])
+            if tamper == "outcome":
+                outcome["status"] = "rewritten"
+            else:
+                outcome["_pass_authority"] = "0" * 64
+            outcome_json = json.dumps(outcome, sort_keys=True, separators=(",", ":"))
+            conn.execute(
+                "UPDATE professional_stage_attempts SET outcome_json=? WHERE attempt_id=?",
+                (outcome_json, attempt_id),
+            )
+            conn.execute(
+                "UPDATE professional_attempt_causal_evidence SET outcome_json=? WHERE attempt_id=?",
+                (outcome_json, attempt_id),
+            )
+    conn.close()
+
+    source_root = Path(__file__).resolve().parents[2]
+    pythonpath = os.pathsep.join(
+        (
+            str(source_root / "backend" / "src"),
+            str(source_root / "backend"),
+            os.environ.get("PYTHONPATH", ""),
+        )
+    )
+    script = textwrap.dedent("""
+        import builtins
+        import sys
+
+        original_import = builtins.__import__
+        def deny_tester(name, *args, **kwargs):
+            if name == "rtb.tester" or name.startswith("rtb.tester."):
+                raise AssertionError(f"tester import escaped receipt leaf: {name}")
+            return original_import(name, *args, **kwargs)
+        builtins.__import__ = deny_tester
+
+        from rtb.api.routes.campaigns import _candidate_dossier
+        from rtb.storage import db
+        from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+
+        assert not any(
+            name == "rtb.tester" or name.startswith("rtb.tester.") for name in sys.modules
+        )
+        conn = db.connect(sys.argv[1])
+        candidate = CandidateRepository(conn).get("cand-one")
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+        dossier = _candidate_dossier(conn, candidate, campaign)
+        causality = dossier.professional_evidence.attempts[0].causality
+        assert (causality is not None) is (sys.argv[2] == "valid")
+        assert not any(
+            name == "rtb.tester" or name.startswith("rtb.tester.") for name in sys.modules
+        )
+    """)
+    environment = {
+        **os.environ,
+        "PYTHONPATH": pythonpath,
+        "RTB_PROFESSIONAL_EVIDENCE_KEY": "ab" * 32,
+    }
+    result = subprocess.run(
+        [sys.executable, "-c", script, str(database), "valid" if tamper is None else "tampered"],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        env=environment,
+    )
+
+    assert result.returncode == 0, result.stderr
+
+
+def test_professional_dossier_omits_transplanted_attempt_causality_and_candidate_mismatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    client, path = _client(tmp_path)
+    conn = db.connect(path)
+    campaign = CampaignRepository(conn).get("camp-one")
+    candidate_a = CandidateRepository(conn).get("cand-one")
+    candidate_b = CandidateRepository(conn).create(
+        campaign_id=campaign.id, candidate_id="cand-two", params_json="{}", generation=2,
+        parameter_count=1, complexity_score=1.0, created_at_utc="2020-01-03T00:00:00Z",
+    )
+    evidence_a, _, attempt_a = _insert_projected_attempt(
+        conn, candidate=candidate_a, campaign_id=campaign.campaign_id, attempt_id="a" * 64,
+        verdict="PASS",
+    )
+    _, _, attempt_b = _insert_projected_attempt(
+        conn, candidate=candidate_b, campaign_id=campaign.campaign_id, attempt_id="b" * 64,
+        verdict="PASS",
+    )
+    conn.execute("DROP TRIGGER professional_attempt_causal_evidence_authenticates_attempt")
+    conn.execute("DROP TRIGGER professional_attempt_causal_evidence_no_delete")
+    conn.execute("DROP TRIGGER professional_attempt_causal_evidence_no_reinsert")
+    conn.execute(
+        "DELETE FROM professional_attempt_causal_evidence WHERE attempt_id IN (?,?)",
+        (attempt_a, attempt_b),
+    )
+    receipt_b, outcome_b = conn.execute(
+        "SELECT receipt_json,outcome_json FROM professional_stage_attempts WHERE attempt_id=?",
+        (attempt_b,),
+    ).fetchone()
+    conn.execute(
+        "INSERT INTO professional_attempt_causal_evidence "
+        "(attempt_id,candidate_id,verdict,evidence_json,receipt_json,outcome_json,"
+        "evidence_sha256,recorded_at_utc) VALUES (?,?,?,?,?,?,?,?)",
+        (attempt_b, candidate_b.id, "PASS", evidence_a, receipt_b, outcome_b,
+         hashlib.sha256(evidence_a.encode()).hexdigest(), "2020-01-03T00:00:02Z"),
+    )
+    conn.close()
+
+    response_a = client.get("/candidates/cand-one/dossier")
+    response_b = client.get("/candidates/cand-two/dossier")
+
+    assert response_a.status_code == response_b.status_code == 200
+    assert response_b.json()["professional_evidence"]["attempts"][0]["causality"] is None
+
+
+@pytest.mark.parametrize("verdict", ("REJECT", "INCONCLUSIVE"))
+def test_professional_dossier_projects_valid_nonpassing_attempt_causality(
+    tmp_path: Path, verdict: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    client, path = _client(tmp_path)
+    conn = db.connect(path)
+    campaign = CampaignRepository(conn).get("camp-one")
+    candidate = CandidateRepository(conn).get("cand-one")
+    _insert_projected_attempt(
+        conn, candidate=candidate, campaign_id=campaign.campaign_id,
+        attempt_id=("c" if verdict == "REJECT" else "d") * 64, verdict=verdict,
+    )
+    conn.close()
+
+    response = client.get("/candidates/cand-one/dossier")
+
+    assert response.status_code == 200
+    assert response.json()["professional_evidence"]["attempts"][0]["causality"]["status"] == verdict
+
+
+@pytest.mark.parametrize(
+    "mutation", ("identity_json", "stage", "verdict", "outcome", "receipt", "hmac")
+)
+def test_professional_dossier_rejects_tampered_attempt_snapshot_for_causality(
+    tmp_path: Path, mutation: str, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    client, path = _client(tmp_path)
+    conn = db.connect(path)
+    campaign = CampaignRepository(conn).get("camp-one")
+    candidate = CandidateRepository(conn).get("cand-one")
+    _, _, attempt_id = _insert_projected_attempt(
+        conn, candidate=candidate, campaign_id=campaign.campaign_id,
+        attempt_id="e" * 64, verdict="PASS",
+    )
+    conn.execute("DROP TRIGGER professional_stage_attempts_commit_once")
+    conn.execute("DROP TRIGGER professional_attempt_causal_evidence_no_update")
+    if mutation == "identity_json":
+        conn.execute(
+            "UPDATE professional_stage_attempts SET identity_json=? WHERE attempt_id=?",
+            ('{"rewritten":true}', attempt_id),
+        )
+    elif mutation == "stage":
+        conn.execute(
+            "UPDATE professional_stage_attempts SET stage='final-oos' WHERE attempt_id=?",
+            (attempt_id,),
+        )
+    elif mutation == "verdict":
+        conn.execute(
+            "UPDATE professional_stage_attempts SET verdict='FAIL' WHERE attempt_id=?",
+            (attempt_id,),
+        )
+    elif mutation == "receipt":
+        receipt = json.loads(conn.execute(
+            "SELECT receipt_json FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()[0])
+        receipt["recorded_at_utc"] = "2026-08-14T00:00:04Z"
+        receipt_json = json.dumps(receipt, sort_keys=True, separators=(",", ":"))
+        receipt_sha256 = hashlib.sha256(receipt_json.encode()).hexdigest()
+        conn.execute(
+            "UPDATE professional_stage_attempts SET receipt_json=?,receipt_sha256=? "
+            "WHERE attempt_id=?", (receipt_json, receipt_sha256, attempt_id),
+        )
+        conn.execute(
+            "UPDATE professional_attempt_causal_evidence SET receipt_json=? WHERE attempt_id=?",
+            (receipt_json, attempt_id),
+        )
+    else:
+        outcome = json.loads(conn.execute(
+            "SELECT outcome_json FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,)
+        ).fetchone()[0])
+        if mutation == "hmac":
+            outcome["_pass_authority"] = "0" * 64
+        else:
+            outcome["status"] = "rewritten"
+        outcome_json = json.dumps(outcome, sort_keys=True, separators=(",", ":"))
+        conn.execute(
+            "UPDATE professional_stage_attempts SET outcome_json=? WHERE attempt_id=?",
+            (outcome_json, attempt_id),
+        )
+        conn.execute(
+            "UPDATE professional_attempt_causal_evidence SET outcome_json=? WHERE attempt_id=?",
+            (outcome_json, attempt_id),
+        )
+    conn.close()
+
+    response = client.get("/candidates/cand-one/dossier")
+
+    assert response.status_code == 200
+    assert response.json()["professional_evidence"]["attempts"][0]["causality"] is None
+
+
 def test_professional_dossier_projects_an_authenticated_persisted_true_wfo_fail(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -335,6 +721,13 @@ def test_professional_dossier_projects_an_authenticated_persisted_true_wfo_fail(
     assert stored is not None
     conn.close()
 
+    monkeypatch.setattr(
+        ProfessionalAttemptRepository,
+        "require_passing_attempt",
+        lambda *_args, **_kwargs: pytest.fail(
+            "API dossier selected tester-backed attempt validation"
+        ),
+    )
     response = client.get("/candidates/cand-one/dossier")
 
     assert response.status_code == 200
@@ -345,6 +738,47 @@ def test_professional_dossier_projects_an_authenticated_persisted_true_wfo_fail(
         "sha256": stored[1],
         "recorded_at_utc": "2020-01-03T00:00:00Z",
     }
+
+    source_root = Path(__file__).resolve().parents[2]
+    probe = textwrap.dedent("""
+        import builtins
+        import sys
+
+        original_import = builtins.__import__
+        def deny_tester(name, *args, **kwargs):
+            if name == "rtb.tester" or name.startswith("rtb.tester."):
+                raise AssertionError(f"tester import escaped WFO dossier: {name}")
+            return original_import(name, *args, **kwargs)
+        builtins.__import__ = deny_tester
+
+        from rtb.api.routes.campaigns import _candidate_dossier
+        from rtb.storage import db
+        from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+
+        conn = db.connect(sys.argv[1])
+        candidate = CandidateRepository(conn).get("cand-one")
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+        dossier = _candidate_dossier(conn, candidate, campaign)
+        assert dossier.professional_evidence.true_walk_forward.status == "FAIL"
+        assert not any(
+            name == "rtb.tester" or name.startswith("rtb.tester.") for name in sys.modules
+        )
+    """)
+    result = subprocess.run(
+        [sys.executable, "-c", probe, str(path)],
+        capture_output=True,
+        check=False,
+        encoding="utf-8",
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((
+                str(source_root / "backend" / "src"), str(source_root / "backend"),
+                os.environ.get("PYTHONPATH", ""),
+            )),
+            "RTB_PROFESSIONAL_EVIDENCE_KEY": "ab" * 32,
+        },
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_dossier_projects_global_policy_calibration_counts_rates_and_disclosures(
@@ -752,7 +1186,7 @@ def test_divergence_localization_survives_incident_storage_and_projection(locali
     conn.executescript("""
         CREATE TABLE professional_stage_attempts (
             attempt_id TEXT, candidate_id INTEGER, stage TEXT, ordinal INTEGER,
-            receipt_sha256 TEXT);
+            receipt_sha256 TEXT, state TEXT, outcome_json TEXT);
         CREATE TABLE divergence_decisions (
             id INTEGER, incident_id INTEGER, decision TEXT, actor TEXT, justification TEXT,
             request_identity TEXT, decision_sha256 TEXT, recorded_at_utc TEXT);
@@ -762,8 +1196,8 @@ def test_divergence_localization_survives_incident_storage_and_projection(locali
             divergence_json TEXT, exposure_json TEXT, is_oos INTEGER, status TEXT,
             payload_sha256 TEXT, recorded_at_utc TEXT);
     """)
-    conn.execute("INSERT INTO professional_stage_attempts VALUES (?,?,?,?,?)",
-                 ("a" * 64, 1, "optimization", 1, "b" * 64))
+    conn.execute("INSERT INTO professional_stage_attempts VALUES (?,?,?,?,?,?,?)",
+                 ("a" * 64, 1, "optimization", 1, "b" * 64, "COMMITTED", "{}"))
     localization = {"status": "localized", "classification": "FIELD_VALUE", "segments": [{
         "start_utc": "2025-01-01T00:00:00Z", "end_utc": "2025-01-02T00:00:00Z",
         "classification": "FIELD_VALUE", "differing_fields": ["last"],
@@ -771,6 +1205,10 @@ def test_divergence_localization_survives_incident_storage_and_projection(locali
     source = {"source": {"digest": "c" * 64}, "independent": {"digest": "d" * 64}}
     if localized:
         source["localization"] = localization
+    outcome = json.dumps({"market_divergence": {
+        "source_evidence": source, "divergence": {}, "exposure": [{"no_exposure": False}],
+    }}, sort_keys=True, separators=(",", ":"))
+    conn.execute("UPDATE professional_stage_attempts SET outcome_json=?", (outcome,))
     repository = DivergenceDecisionRepository(conn)
     try:
         incident = repository.record_incident(

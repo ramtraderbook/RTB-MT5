@@ -116,7 +116,7 @@ from rtb.campaign.errors import (
 )
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.states import CampaignState, CandidateState
-from rtb.causality import require_oos_causality_precondition
+from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.storage.campaigns import (
     Campaign,
     Candidate,

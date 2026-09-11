@@ -4,13 +4,16 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import json
+import sqlite3
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
+from rtb.api.projections import divergence_incident
 from rtb.audit.window import InvalidWindowBoundError
+from rtb.broker_clock import BrokerClock
 from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.optimization_gate import evaluate_optimization_gate
@@ -22,16 +25,21 @@ from rtb.causality import (
     CausalityPreconditionError,
     CausalObservation,
     StrategyCausalityMetadata,
-    require_oos_causality_precondition,
 )
+from rtb.causality.precondition import require_oos_causality_precondition
+from rtb.causality.storage import AttemptCausalityEvidenceRepository
+from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
 from rtb.optimization.objective import objective_from_config
 from rtb.orchestrator.driver import _produce_revalidation_or_reject_inconclusive
+from rtb.orchestrator.models import OperatorDecisionRequiredError
 from rtb.orchestrator.professional import (
     DiagnosticExecution,
     ProfessionalEvidenceCoordinator,
+    _identity_from_attempt,
+    _metadata_from_log,
     run_attested_diagnostic,
 )
 from rtb.owned_process import (
@@ -49,14 +57,17 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
 )
 from rtb.storage.db import connect
+from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 from rtb.storage.evidence import (
     HmacEvidenceAuthority,
     ProfessionalAttemptRepository,
     ProfessionalEvidenceValidationCheck,
-        ProfessionalEvidenceValidationError,
+    ProfessionalEvidenceValidationError,
 )
 from rtb.storage.schema import apply_migrations
 from rtb.tester.receipt import (
+    DatasetAttestation,
+    EffectiveTesterConfiguration,
     InconclusiveTesterReceiptError,
     PostRunEvidence,
     ReservationIdentity,
@@ -72,6 +83,191 @@ from tests.test_professional_evidence import (
 @pytest.fixture(autouse=True)
 def _professional_evidence_authority(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+
+def test_execution_receipt_snapshot_rejects_noncanonical_and_preserves_tester_hash() -> None:
+    receipt = _execution("a" * 64, _DEFAULT_RESERVATION).receipt
+    canonical = receipt.canonical_json()
+
+    snapshot = ExecutionReceiptSnapshot.from_json(canonical)
+
+    assert snapshot.canonical_json == canonical
+    assert snapshot.canonical_sha256 == receipt.canonical_sha256()
+    assert snapshot.reservation_identity_json == receipt.reservation_identity_json()
+    assert snapshot.reservation_identity_sha256 == receipt.reservation_identity_sha256()
+    with pytest.raises(ValueError, match="canonical"):
+        ExecutionReceiptSnapshot.from_json(canonical + " ")
+    with pytest.raises(ValueError, match="unknown"):
+        ExecutionReceiptSnapshot.from_json(json.dumps(
+            {**json.loads(canonical), "extra": True}, sort_keys=True, separators=(",", ":")
+        ))
+
+
+def _receipt_with_broker_clock(clock: BrokerClock):
+    profile = dataclasses.replace(_profile(), timezone=None, broker_clock=clock)
+    profile_sha256 = profile.canonical_sha256()
+    receipt = _receipt()
+    reservation = dataclasses.replace(
+        receipt.reservation_identity, requested_profile_sha256=profile_sha256,
+    )
+    assert reservation is not None
+    observed = dataclasses.replace(
+        receipt.post_run_evidence, reservation_sha256=reservation.canonical_sha256(),
+    )
+    return dataclasses.replace(
+        receipt,
+        requested_profile_json=profile.canonical_json(),
+        requested_profile_sha256=profile_sha256,
+        effective=EffectiveTesterConfiguration.from_profile(profile),
+        reservation_identity=reservation,
+        post_run_evidence=observed,
+    )
+
+
+@pytest.mark.parametrize("clock", [
+    BrokerClock("iana", timezone="UTC"),
+    BrokerClock(
+        "dst_schedule", standard_utc_offset_minutes=120,
+        daylight_utc_offset_minutes=180, daylight_schedule_timezone="Europe/Athens",
+    ),
+])
+def test_execution_receipt_snapshot_accepts_canonical_broker_clock_receipts(
+    clock: BrokerClock,
+) -> None:
+    receipt = _receipt_with_broker_clock(clock)
+    receipt.require_decisive()
+
+    snapshot = ExecutionReceiptSnapshot.from_json(receipt.canonical_json())
+
+    assert snapshot.canonical_json == receipt.canonical_json()
+    assert snapshot.canonical_sha256 == receipt.canonical_sha256()
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda clock: {key: value for key, value in clock.items() if key != "timezone"},
+    lambda clock: {**clock, "unknown": None},
+    lambda clock: {**clock, "timezone": "UTC"},
+    lambda clock: {**clock, "standard_utc_offset_minutes": None},
+    lambda clock: {**clock, "standard_utc_offset_minutes": True},
+    lambda clock: {**clock, "daylight_utc_offset_minutes": 120},
+    lambda clock: {**clock, "daylight_schedule_timezone": " Europe/Athens"},
+])
+def test_execution_receipt_snapshot_rejects_noncanonical_broker_clock_shapes(mutation) -> None:
+    receipt = _receipt_with_broker_clock(BrokerClock(
+        "dst_schedule", standard_utc_offset_minutes=120,
+        daylight_utc_offset_minutes=180, daylight_schedule_timezone="Europe/Athens",
+    ))
+    payload = json.loads(receipt.canonical_json())
+    payload["requested_profile_json"] = json.dumps(
+        {
+            **json.loads(payload["requested_profile_json"]),
+            "broker_clock": mutation(
+                json.loads(payload["requested_profile_json"])["broker_clock"]
+            ),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    payload["requested_profile_sha256"] = hashlib.sha256(
+        payload["requested_profile_json"].encode()
+    ).hexdigest()
+    payload["reservation_identity"]["requested_profile_sha256"] = payload[
+        "requested_profile_sha256"
+    ]
+    payload["post_run_evidence"]["reservation_sha256"] = hashlib.sha256(json.dumps(
+        payload["reservation_identity"], sort_keys=True, separators=(",", ":")
+    ).encode()).hexdigest()
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+
+    with pytest.raises(ValueError, match="broker clock|unknown|missing"):
+        ExecutionReceiptSnapshot.from_json(canonical)
+
+
+@pytest.mark.parametrize("mutation", [
+    lambda clock: {**clock, "timezone": None},
+    lambda clock: {**clock, "standard_utc_offset_minutes": 0},
+    lambda clock: {**clock, "timezone": "Unknown/Nowhere"},
+])
+def test_execution_receipt_snapshot_rejects_invalid_iana_clock_values(mutation) -> None:
+    receipt = _receipt_with_broker_clock(BrokerClock("iana", timezone="UTC"))
+    payload = json.loads(receipt.canonical_json())
+    profile = json.loads(payload["requested_profile_json"])
+    profile["broker_clock"] = mutation(profile["broker_clock"])
+    payload["requested_profile_json"] = json.dumps(
+        profile, sort_keys=True, separators=(",", ":")
+    )
+    payload["requested_profile_sha256"] = hashlib.sha256(
+        payload["requested_profile_json"].encode()
+    ).hexdigest()
+    payload["reservation_identity"]["requested_profile_sha256"] = payload[
+        "requested_profile_sha256"
+    ]
+    payload["post_run_evidence"]["reservation_sha256"] = hashlib.sha256(json.dumps(
+        payload["reservation_identity"], sort_keys=True, separators=(",", ":")
+    ).encode()).hexdigest()
+
+    with pytest.raises(ValueError, match="broker clock"):
+        ExecutionReceiptSnapshot.from_json(json.dumps(
+            payload, sort_keys=True, separators=(",", ":")
+        ))
+
+
+def test_execution_receipt_snapshot_rejects_ambiguous_profile_clock_fields() -> None:
+    receipt = _receipt_with_broker_clock(BrokerClock("iana", timezone="UTC"))
+    payload = json.loads(receipt.canonical_json())
+    profile = json.loads(payload["requested_profile_json"])
+    profile["timezone"] = "UTC"
+    payload["requested_profile_json"] = json.dumps(
+        profile, sort_keys=True, separators=(",", ":")
+    )
+    payload["requested_profile_sha256"] = hashlib.sha256(
+        payload["requested_profile_json"].encode()
+    ).hexdigest()
+
+    with pytest.raises(ValueError, match="unknown fields"):
+        ExecutionReceiptSnapshot.from_json(json.dumps(
+            payload, sort_keys=True, separators=(",", ":")
+        ))
+
+
+def test_execution_receipt_snapshot_mirrors_scoped_dataset_attestation() -> None:
+    profile = _profile()
+    window_sha256 = "f" * 64
+    receipt = dataclasses.replace(
+        _receipt(),
+        dataset=DatasetAttestation(
+            pinned_sha256=profile.dataset_sha256,
+            pre_run_sha256=window_sha256,
+            consumed_sha256=window_sha256,
+            post_run_sha256=window_sha256,
+            window_from_utc="2025-01-01T00:00:00Z",
+            window_to_utc="2025-02-01T00:00:00Z",
+            pinned_window_sha256=window_sha256,
+            pinned_count=100,
+            pre_run_count=100,
+            consumed_count=100,
+            post_run_count=100,
+        ),
+    )
+
+    assert receipt.dataset.conclusive
+    ExecutionReceiptSnapshot.from_json(receipt.canonical_json())
+
+    manifest_drifted = dataclasses.replace(
+        receipt,
+        dataset=dataclasses.replace(receipt.dataset, pinned_sha256="a" * 64),
+    )
+    assert manifest_drifted.dataset.conclusive
+    with pytest.raises(ValueError, match="profile dataset"):
+        ExecutionReceiptSnapshot.from_json(manifest_drifted.canonical_json())
+
+    window_drifted = dataclasses.replace(
+        receipt,
+        dataset=dataclasses.replace(receipt.dataset, pre_run_sha256="b" * 64),
+    )
+    assert not window_drifted.dataset.conclusive
+    with pytest.raises(ValueError, match="dataset identity drifted"):
+        ExecutionReceiptSnapshot.from_json(window_drifted.canonical_json())
 
 
 def _identity(**changes: object) -> ReservationIdentity:
@@ -389,6 +585,12 @@ def test_nonpassing_causal_replay_uses_authenticated_attempt_outcome_without_red
     ).ledger(candidate_id=1, stage="causality").attempts[0]
     assert json.loads(attempt.outcome_json or "{}")["causal_verdict"] == expected_verdict
     assert CausalityEvidenceRepository(conn).get(1) is None
+    per_attempt = AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt.attempt_id)
+    assert per_attempt is not None
+    assert per_attempt.verdict == expected_verdict
+    assert per_attempt.evidence_sha256 == hashlib.sha256(per_attempt.evidence_json.encode()).hexdigest()
 
     assert _run_diagnostic(
         conn,
@@ -396,6 +598,9 @@ def test_nonpassing_causal_replay_uses_authenticated_attempt_outcome_without_red
         accept_fn=lambda _execution: True,
     ) is None
     assert CausalityEvidenceRepository(conn).get(1) is None
+    assert AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt.attempt_id) == per_attempt
 
 
 def _owned_evidence(root: Path, *, report_bytes: bytes):
@@ -1458,3 +1663,443 @@ def test_concurrent_receipt_claim_has_one_winner_and_exact_replay_is_idempotent(
         == 1
     )
     verify.close()
+
+
+def test_replay_repairs_attempt_evidence_after_commit_without_redispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _database()
+    calls = 0
+    original = ProfessionalEvidenceCoordinator.append_attempt_causality
+    interrupted = False
+
+    def interrupt_once(self, **kwargs):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise RuntimeError("interrupted before per-attempt evidence")
+        return original(self, **kwargs)
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return _execution(attempt_id, reservation)
+
+    monkeypatch.setattr(ProfessionalEvidenceCoordinator, "append_attempt_causality", interrupt_once)
+    with pytest.raises(RuntimeError, match="before per-attempt evidence"):
+        _run_diagnostic(conn, spawn)
+    assert calls == 1
+    assert conn.execute("SELECT COUNT(*) FROM professional_attempt_causal_evidence").fetchone()[0] == 0
+    assert CausalityEvidenceRepository(conn).get(1) is None
+
+    replay = _run_diagnostic(conn, lambda *_: pytest.fail("replay dispatched Model4"))
+    assert replay is not None and replay.verdict == "PASS"
+    assert calls == 1
+    assert conn.execute("SELECT COUNT(*) FROM professional_attempt_causal_evidence").fetchone()[0] == 1
+    assert CausalityEvidenceRepository(conn).get(1).verdict == "PASS"
+
+
+def test_replay_repairs_candidate_pass_after_attempt_evidence_without_redispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _database()
+    calls = 0
+    original = CausalityEvidenceRepository.append
+
+    def interrupt_candidate_projection(self, **kwargs):
+        raise RuntimeError("interrupted before candidate PASS projection")
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return _execution(attempt_id, reservation)
+
+    monkeypatch.setattr(CausalityEvidenceRepository, "append", interrupt_candidate_projection)
+    with pytest.raises(RuntimeError, match="before candidate PASS projection"):
+        _run_diagnostic(conn, spawn)
+    assert calls == 1
+    assert conn.execute("SELECT COUNT(*) FROM professional_attempt_causal_evidence").fetchone()[0] == 1
+    assert CausalityEvidenceRepository(conn).get(1) is None
+
+    monkeypatch.setattr(CausalityEvidenceRepository, "append", original)
+    replay = _run_diagnostic(conn, lambda *_: pytest.fail("replay dispatched Model4"))
+    assert replay is not None and replay.verdict == "PASS"
+    assert calls == 1
+    assert CausalityEvidenceRepository(conn).get(1).verdict == "PASS"
+
+
+def test_divergence_incident_append_failure_rolls_back_pass_and_incident(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _database()
+    calls = 0
+    original = DivergenceDecisionRepository.record_incident
+    divergence = {
+        "source_evidence": {"source": "independent"},
+        "divergence": {"net_profit_upper_bound": 1.0},
+        "exposure": [{"no_exposure": False, "potentially_exposed_ids": ["1"]}],
+    }
+
+    def interrupt_after_persist(self, **kwargs):
+        original(self, **kwargs)
+        raise RuntimeError("crashed after divergence incident persistence")
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return dataclasses.replace(_execution(attempt_id, reservation), divergence=divergence)
+
+    monkeypatch.setattr(DivergenceDecisionRepository, "record_incident", interrupt_after_persist)
+    with pytest.raises(RuntimeError, match="after divergence incident persistence"):
+        _run_diagnostic(conn, spawn)
+    assert calls == 1
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    assert attempt.verdict == "INCONCLUSIVE"
+    assert attempt.receipt_json is None
+    assert conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM professional_attempt_causal_evidence").fetchone()[0] == 0
+    assert CausalityEvidenceRepository(conn).get(1) is None
+
+
+def test_exact_supported_divergence_bound_commits_and_replays_after_disposition() -> None:
+    conn = _database()
+    calls = 0
+    divergence = {
+        "source_evidence": {"source": "independent"},
+        "divergence": {"items": list(range(2048))},
+        "exposure": [{"no_exposure": False, "potentially_exposed_ids": ["1"]}],
+    }
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return dataclasses.replace(_execution(attempt_id, reservation), divergence=divergence)
+
+    with pytest.raises(OperatorDecisionRequiredError) as required:
+        _run_diagnostic(conn, spawn)
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    incident = DivergenceDecisionRepository(conn).get_incident(attempt.attempt_id)
+    assert incident is not None and incident.id == required.value.incident_id
+    assert json.loads(attempt.outcome_json or "{}")['market_divergence'] == divergence
+    pending_evidence = AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt.attempt_id)
+    assert pending_evidence is not None and pending_evidence.verdict == "PASS"
+
+    DivergenceDecisionRepository(conn).record_decision(
+        incident_id=incident.id,
+        decision="continue",
+        actor="operator",
+        justification="reviewed",
+        request_identity="request-exact-bound",
+        recorded_at_utc="2026-08-14T00:00:05Z",
+    )
+    replay = _run_diagnostic(conn, lambda *_: pytest.fail("replay dispatched Model4"))
+    assert replay is not None and replay.verdict == "PASS"
+    assert calls == 1
+    assert AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt.attempt_id) == pending_evidence
+
+
+def test_rejected_divergence_retains_signed_attempt_causality_without_redispatch() -> None:
+    conn = _database()
+    calls = 0
+    divergence = {
+        "source_evidence": {"source": "independent"},
+        "divergence": {"classification": "FIELD_VALUE"},
+        "exposure": [{"no_exposure": False, "potentially_exposed_ids": ["1"]}],
+    }
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return dataclasses.replace(_execution(attempt_id, reservation), divergence=divergence)
+
+    with pytest.raises(OperatorDecisionRequiredError):
+        _run_diagnostic(conn, spawn)
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    incident = DivergenceDecisionRepository(conn).get_incident(attempt.attempt_id)
+    assert incident is not None
+    evidence = AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt.attempt_id)
+    assert evidence is not None and evidence.verdict == "PASS"
+    DivergenceDecisionRepository(conn).record_decision(
+        incident_id=incident.id,
+        decision="reject",
+        actor="operator",
+        justification="reviewed",
+        request_identity="request-reject",
+        recorded_at_utc="2026-08-14T00:00:05Z",
+    )
+
+    with pytest.raises(ValueError, match="was not continued"):
+        _run_diagnostic(conn, lambda *_: pytest.fail("replay dispatched Model4"))
+    assert calls == 1
+    assert AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt.attempt_id) == evidence
+
+
+def test_over_bound_divergence_allows_one_valid_new_ordinal_retry() -> None:
+    conn = _database()
+    calls = 0
+    divergence = {
+        "source_evidence": {"padding": "x" * (17 * 1024 * 1024)},
+        "divergence": {"classification": "FIELD_VALUE"},
+        "exposure": [{"no_exposure": False, "potentially_exposed_ids": ["1"]}],
+    }
+
+    def spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return dataclasses.replace(_execution(attempt_id, reservation), divergence=divergence)
+
+    with pytest.raises(ValueError, match="total canonical byte budget"):
+        _run_diagnostic(conn, spawn)
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    assert attempt.verdict == "INCONCLUSIVE"
+    assert json.loads(attempt.outcome_json or "{}")["status"] == "execution_failed"
+    assert conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0] == 0
+
+    valid = {
+        "source_evidence": {"source": "independent"},
+        "divergence": {"classification": "FIELD_VALUE"},
+        "exposure": [{"no_exposure": True, "potentially_exposed_ids": []}],
+    }
+
+    def retry_spawn(attempt_id: str, reservation: ReservationIdentity) -> DiagnosticExecution:
+        nonlocal calls
+        calls += 1
+        return dataclasses.replace(_execution(attempt_id, reservation), divergence=valid)
+
+    retry = _run_diagnostic(
+        conn, retry_spawn, ordinal=2, shortlist_position=1, retry_ordinal=2,
+    )
+    assert retry is not None and retry.verdict == "PASS"
+    assert calls == 2
+    attempts = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts
+    assert [(row.ordinal, row.retry_ordinal, row.verdict) for row in attempts] == [
+        (1, 1, "INCONCLUSIVE"),
+        (2, 2, "PASS"),
+    ]
+    replay = _run_diagnostic(
+        conn, lambda *_: pytest.fail("valid retry replay dispatched Model4"),
+        ordinal=2, shortlist_position=1, retry_ordinal=2,
+    )
+    assert replay == retry
+    assert calls == 2
+
+
+def _authentic_pre_065_attempt(*, ordinal: int = 1):
+    conn = sqlite3.connect(":memory:", isolation_level=None)
+    apply_migrations(conn, target_version=64)
+    limits_json = json.dumps({
+        "max_campaign_runtime_seconds": 1000, "max_candidates": 10,
+        "max_generations": 10, "max_optimization_passes": 10,
+        "max_parameter_count": 10, "max_strategy_complexity_score": 10.0,
+    }, sort_keys=True, separators=(",", ":"))
+    conn.execute(
+        "INSERT INTO campaigns (id,campaign_id,spec_json,limits_json,train_start_utc,"
+        "train_end_utc,validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,"
+        "state,created_at_utc) VALUES (1,'c-1','{}',?,"
+        "'2024-01-01','2024-02-01','2024-02-01','2024-03-01','2024-03-01',"
+        "'2024-04-01','ACTIVE','now')", (limits_json,),
+    )
+    conn.execute(
+        "INSERT INTO candidates (id,campaign_id,candidate_id,state,params_json,generation,"
+        "optimization_passes,parameter_count,complexity_score,created_at_utc) "
+        "VALUES (1,1,'cand-1','IDEA','{\"period\":14}',1,0,1,1.0,'now')"
+    )
+    authority = _causal_authority()
+    CandidateCausalAuthorityRepository(conn).put_once(authority)
+    reservation = dataclasses.replace(
+        _DEFAULT_RESERVATION, causal_authority_sha256=authority.authority_sha256
+    )
+    key = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    attempts = ProfessionalAttemptRepository(conn, key)
+    attempt = attempts.reserve_durable(
+        candidate_id=1, stage="causality", ordinal=ordinal, identity=reservation,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    claim = f"{ordinal:x}" * 64
+    attempts.claim_execution_durable(
+        attempt.attempt_id, claim_token=claim, claimed_at_utc="2026-08-14T00:00:01Z"
+    )
+    execution = _execution(attempt.attempt_id, reservation)
+    receipt = execution.receipt
+    metadata = _metadata_from_log(
+        execution.diagnostic_log, attempt_id=attempt.attempt_id,
+        reservation=reservation, receipt=receipt,
+    )
+    outcome = {
+        "accepted": True,
+        "attempt_id": attempt.attempt_id,
+        "causal_authority_sha256": authority.authority_sha256,
+        "diagnostic_log_sha256": hashlib.sha256(execution.diagnostic_log).hexdigest(),
+        "receipt_sha256": receipt.canonical_sha256(),
+        "report_sha256": receipt.report_sha256,
+        "reservation_sha256": reservation.canonical_sha256(),
+        "status": "completed",
+    }
+    provisional = dataclasses.replace(
+        attempt, outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
+        receipt_json=receipt.canonical_json(),
+    )
+    coordinator = ProfessionalEvidenceCoordinator(CausalityEvidenceRepository(conn, key), key)
+    identity = _identity_from_attempt(
+        provisional, campaign_key="c-1", authority=authority, reservation=reservation,
+    )
+    outcome["causal_verdict"] = coordinator.envelope(
+        identity=identity, expected_identity=identity,
+        manifest=(CausalDependency("trend", "H4", 1),), metadata=metadata,
+    ).result.verdict.value
+    unsigned_attempt = dataclasses.replace(
+        attempt, outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
+        receipt_json=receipt.canonical_json(),
+    )
+    identity = _identity_from_attempt(
+        unsigned_attempt, campaign_key="c-1", authority=authority, reservation=reservation,
+    )
+    envelope = coordinator.envelope(
+        identity=identity, expected_identity=identity,
+        manifest=(CausalDependency("trend", "H4", 1),), metadata=metadata,
+    )
+    committed = attempts.commit(
+        attempt.attempt_id,
+        outcome_json=json.dumps(outcome, sort_keys=True, separators=(",", ":")),
+        verdict="PASS", receipt=receipt, committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim,
+    )
+    coordinator.repository.append(
+        candidate_id=1, envelope=envelope, recorded_at_utc="2026-08-14T00:00:04Z"
+    )
+    original_outcome = committed.outcome_json
+    apply_migrations(conn)
+    return conn, committed.attempt_id, original_outcome
+
+
+@pytest.mark.parametrize("decision", ["continue", "reject"])
+def test_authentic_pre_065_replay_requires_decision_and_never_redispatches(decision: str) -> None:
+    conn, attempt_id, original_outcome = _authentic_pre_065_attempt()
+    calls = 0
+
+    def forbidden(*_):
+        nonlocal calls
+        calls += 1
+        pytest.fail("legacy replay dispatched Model4")
+
+    with pytest.raises(OperatorDecisionRequiredError):
+        _run_diagnostic(conn, forbidden)
+    incident = DivergenceDecisionRepository(conn).get_incident(attempt_id)
+    assert incident is not None
+    assert json.loads(incident.source_evidence_json)["classification"] == "legacy_absent"
+    assert json.loads(incident.divergence_json) == {
+        "classification": "legacy_absent", "status": "unverifiable"
+    }
+    projected = divergence_incident(incident, None).model_dump()
+    assert projected["source_evidence"]["classification"] == "legacy_absent"
+    assert projected["source_evidence"]["status"] == "unverifiable"
+    assert projected["active_facts"] == [{
+        "classification": "legacy_absent", "no_exposure": False,
+        "status": "unverifiable",
+    }]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM professional_attempt_causal_evidence WHERE attempt_id=?",
+        (attempt_id,),
+    ).fetchone()[0] == 0
+    DivergenceDecisionRepository(conn).record_decision(
+        incident_id=incident.id, decision=decision, actor="operator",
+        justification="reviewed historical absence",
+        request_identity=f"legacy-{decision}", recorded_at_utc="2026-08-14T00:00:05Z",
+    )
+
+    if decision == "continue":
+        resumed = _run_diagnostic(conn, forbidden)
+        assert resumed is not None and resumed.verdict == "PASS"
+    else:
+        with pytest.raises(ValueError, match="was not continued"):
+            _run_diagnostic(conn, forbidden)
+    assert calls == 0
+    repaired = AttemptCausalityEvidenceRepository(
+        conn, HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    ).get(attempt_id)
+    assert repaired is not None and repaired.verdict == "PASS"
+    assert conn.execute(
+        "SELECT outcome_json FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,)
+    ).fetchone()[0] == original_outcome
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM funnel_calibration_results").fetchone()[0] == 0
+
+
+def test_legacy_replay_without_signed_candidate_envelope_fails_before_incident() -> None:
+    conn, attempt_id, _ = _authentic_pre_065_attempt()
+    conn.execute("DROP TRIGGER causal_validation_results_no_delete")
+    conn.execute("DELETE FROM causal_validation_results")
+
+    with pytest.raises(ValueError, match="authenticated causal envelope"):
+        _run_diagnostic(conn, lambda *_: pytest.fail("missing evidence dispatched Model4"))
+
+    assert DivergenceDecisionRepository(conn).get_incident(attempt_id) is None
+    assert conn.execute("SELECT COUNT(*) FROM professional_attempt_causal_evidence").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM funnel_calibration_results").fetchone()[0] == 0
+
+
+def test_legacy_sentinel_tamper_is_rejected_before_operator_decision() -> None:
+    conn, attempt_id, _ = _authentic_pre_065_attempt()
+    with pytest.raises(OperatorDecisionRequiredError):
+        _run_diagnostic(conn, lambda *_: pytest.fail("legacy replay dispatched Model4"))
+    incident = DivergenceDecisionRepository(conn).get_incident(attempt_id)
+    assert incident is not None
+    conn.execute("DROP TRIGGER divergence_incidents_no_update")
+    conn.execute(
+        "UPDATE divergence_incidents SET source_evidence_json=? WHERE id=?",
+        ('{"classification":"legacy_absent","status":"unverifiable"}', incident.id),
+    )
+
+    with pytest.raises(ValueError, match="authenticated attempt material"):
+        DivergenceDecisionRepository(conn).record_decision(
+            incident_id=incident.id, decision="continue", actor="operator",
+            justification="must not admit tamper", request_identity="legacy-tamper",
+            recorded_at_utc="2026-08-14T00:00:05Z",
+        )
+    assert conn.execute("SELECT COUNT(*) FROM divergence_decisions").fetchone()[0] == 0
+
+
+def test_legacy_sentinel_rejects_new_attempt_and_signed_envelope_transplant() -> None:
+    current = _database()
+    assert _run_diagnostic(current, _execution) is not None
+    current_attempt = ProfessionalAttemptRepository(current).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    with pytest.raises(ValueError, match="not admissible"):
+        DivergenceDecisionRepository(current).record_legacy_absent_incident(
+            candidate_id=1, attempt_id=current_attempt.attempt_id, stage="causality", ordinal=1,
+            recorded_at_utc="2026-08-14T00:00:05Z",
+        )
+
+    target, target_attempt, _ = _authentic_pre_065_attempt(ordinal=1)
+    donor, _, _ = _authentic_pre_065_attempt(ordinal=2)
+    transplanted = donor.execute(
+        "SELECT evidence_json FROM causal_validation_results WHERE candidate_id=1"
+    ).fetchone()[0]
+    target.execute("DROP TRIGGER causal_validation_results_no_update")
+    target.execute(
+        "UPDATE causal_validation_results SET evidence_json=?,evidence_sha256=? WHERE candidate_id=1",
+        (transplanted, hashlib.sha256(transplanted.encode()).hexdigest()),
+    )
+    with pytest.raises(ValueError, match="authenticated causal envelope"):
+        _run_diagnostic(target, lambda *_: pytest.fail("transplant dispatched Model4"))
+    assert DivergenceDecisionRepository(target).get_incident(target_attempt) is None

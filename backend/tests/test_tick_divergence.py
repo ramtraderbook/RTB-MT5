@@ -1,8 +1,23 @@
+import hashlib
+import json
+import math
+import sqlite3
+from collections import UserDict
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
+from rtb.orchestrator.models import OperatorDecisionRequiredError
+from rtb.storage.divergence_decisions import (
+    DIVERGENCE_CANONICAL_BUDGET_BYTES,
+    DIVERGENCE_MAX_COLLECTION_ITEMS,
+    DIVERGENCE_MAX_NODES,
+    DivergenceDecisionRepository,
+    canonical_divergence_material,
+)
+from rtb.storage.evidence import HmacEvidenceAuthority, ProfessionalAttemptRepository
 from rtb.tester.attestation import TickRecord
 from rtb.tester.tick_divergence import (
     DailyReachability,
@@ -15,6 +30,365 @@ from rtb.tester.tick_divergence import (
     compare_tick_segment_evidence,
     parse_tick_segment_evidence_json,
 )
+from tests.test_professional_receipts import _database, _execution, _run_diagnostic
+
+
+def _divergence_material(*, exposed: bool = True) -> dict[str, object]:
+    return {
+        "source_evidence": {
+            "baseline": {"digest": "a" * 64, "count": 12},
+            "independent": {"digest": "b" * 64, "count": 12},
+        },
+        "divergence": {"classification": "FIELD_VALUE", "net_profit_upper_bound": 1.25},
+        "exposure": [{"no_exposure": not exposed, "potentially_exposed_ids": ["order-1"]}],
+    }
+
+
+def _divergence_repository() -> tuple[
+    sqlite3.Connection, DivergenceDecisionRepository, dict[str, object]
+]:
+    conn = _database()
+    material = _divergence_material()
+
+    def spawn(attempt_id, reservation):
+        return replace(_execution(attempt_id, reservation), divergence=material)
+
+    with pytest.raises(OperatorDecisionRequiredError):
+        _run_diagnostic(conn, spawn)
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    return conn, DivergenceDecisionRepository(conn, authority), material
+
+
+def _bind_attempt_material(conn: sqlite3.Connection, material: dict[str, object]) -> None:
+    attempt_id = conn.execute(
+        "SELECT attempt_id FROM professional_stage_attempts ORDER BY ordinal LIMIT 1"
+    ).fetchone()[0]
+    outcome = json.loads(conn.execute(
+        "SELECT outcome_json FROM professional_stage_attempts WHERE attempt_id=?", (attempt_id,)
+    ).fetchone()[0])
+    outcome["market_divergence"] = material
+    conn.execute(
+        "UPDATE professional_stage_attempts SET outcome_json=? WHERE attempt_id=?",
+        (json.dumps(outcome, sort_keys=True, separators=(",", ":")), attempt_id),
+    )
+
+
+def _record_incident(repository: DivergenceDecisionRepository, material: dict[str, object]):
+    attempt = repository._conn.execute(
+        "SELECT attempt_id,candidate_id,stage,ordinal FROM professional_stage_attempts "
+        "ORDER BY ordinal LIMIT 1"
+    ).fetchone()
+    return repository.record_incident(
+        candidate_id=attempt[1], attempt_id=attempt[0], stage=attempt[2], ordinal=attempt[3],
+        source_evidence=material["source_evidence"], divergence=material["divergence"],
+        exposure=material["exposure"], recorded_at_utc="2026-08-27T00:00:00Z",
+    )
+
+
+def _nested_payload(depth: int) -> dict[str, object]:
+    payload: object = "leaf"
+    for _ in range(depth):
+        payload = {"nested": payload}
+    assert isinstance(payload, dict)
+    return payload
+
+
+def _material_at_total_budget(delta: int) -> dict[str, object]:
+    material = {
+        "source_evidence": {"padding": ""},
+        "divergence": {"classification": "FIELD_VALUE"},
+        "exposure": [{"no_exposure": True}],
+    }
+    compact = json.dumps(material, sort_keys=True, separators=(",", ":"))
+    material["source_evidence"]["padding"] = "x" * (
+        DIVERGENCE_CANONICAL_BUDGET_BYTES - len(compact.encode("utf-8")) + delta
+    )
+    return material
+
+
+def test_divergence_payload_accepts_exact_total_canonical_budget() -> None:
+    material = _material_at_total_budget(0)
+    assert len(
+        json.dumps(material, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ) == DIVERGENCE_CANONICAL_BUDGET_BYTES
+    assert canonical_divergence_material(material) == material
+
+
+def test_divergence_payload_rejects_one_byte_over_total_canonical_budget() -> None:
+    with pytest.raises(ValueError, match="total canonical byte budget"):
+        canonical_divergence_material(_material_at_total_budget(1))
+
+
+def test_divergence_normalization_aborts_before_over_byte_tail_is_consumed() -> None:
+    class TailList(list[object]):
+        consumed = 0
+
+        def __iter__(self):
+            for item in super().__iter__():
+                self.consumed += 1
+                yield item
+
+    tail = TailList(["x" * DIVERGENCE_CANONICAL_BUDGET_BYTES, "must-not-be-read"])
+    material = _divergence_material()
+    material["exposure"] = tail
+
+    with pytest.raises(ValueError, match="total canonical byte budget"):
+        canonical_divergence_material(material)
+    assert tail.consumed == 1
+
+
+@pytest.mark.parametrize(("count", "accepted"), [
+    (DIVERGENCE_MAX_COLLECTION_ITEMS, True),
+    (DIVERGENCE_MAX_COLLECTION_ITEMS + 1, False),
+])
+def test_divergence_collection_limit_is_exact(count: int, accepted: bool) -> None:
+    exposure = [{"no_exposure": True}] * count
+    material = _divergence_material()
+    material["exposure"] = exposure
+    if accepted:
+        assert canonical_divergence_material(material)["exposure"] == exposure
+    else:
+        with pytest.raises(ValueError, match="collection exceeds"):
+            canonical_divergence_material(material)
+
+
+@pytest.mark.parametrize(("count", "accepted"), [
+    (DIVERGENCE_MAX_NODES - 12, True),
+    (DIVERGENCE_MAX_NODES - 11, False),
+])
+def test_divergence_node_limit_is_exact(count: int, accepted: bool) -> None:
+    groups = [list(range(start, min(start + 16_384, count))) for start in range(0, count, 16_384)]
+    material = {
+        "source_evidence": {"items": {str(index): group for index, group in enumerate(groups)}},
+        "divergence": {"classification": "FIELD_VALUE"},
+        "exposure": [{"no_exposure": True}],
+    }
+    if accepted:
+        assert canonical_divergence_material(material)["source_evidence"]["items"] == {
+            str(index): group for index, group in enumerate(groups)
+        }
+    else:
+        with pytest.raises(ValueError, match="node count exceeds"):
+            canonical_divergence_material(material)
+
+
+def test_divergence_storage_source_has_no_tester_dependency_or_deferred_import() -> None:
+    path = Path(__file__).parents[1] / "src" / "rtb" / "storage" / "divergence_decisions.py"
+    source = path.read_text(encoding="utf-8")
+    assert "rtb.tester" not in source
+    assert "__import__" not in source
+    assert "import_module" not in source
+
+
+@pytest.mark.parametrize(("depth", "accepted"), [(11, True), (12, False)])
+def test_divergence_nesting_limit_is_exact(depth: int, accepted: bool) -> None:
+    material = _divergence_material()
+    material["divergence"] = _nested_payload(depth)
+    if accepted:
+        assert canonical_divergence_material(material)["divergence"] == _nested_payload(depth)
+    else:
+        with pytest.raises(ValueError, match="nesting exceeds"):
+            canonical_divergence_material(material)
+
+
+def test_divergence_payload_rejects_excessive_nesting_before_persistence() -> None:
+    conn, repository, material = _divergence_repository()
+    try:
+        before = conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0]
+        material["divergence"] = _nested_payload(12)
+        with pytest.raises(ValueError, match="nesting exceeds"):
+            _record_incident(repository, material)
+        assert conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0] == before
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("payload", [
+    {"nested": ("tuple",)},
+    {"nested": UserDict({"mapping": "not-a-dict"})},
+    {"price": math.nan},
+    {"price": math.inf},
+    {"price": -math.inf},
+])
+def test_divergence_payload_rejects_noncanonical_values_before_persistence(payload: object) -> None:
+    conn, repository, material = _divergence_repository()
+    try:
+        before = conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0]
+        material["divergence"] = payload
+        with pytest.raises(ValueError, match="canonical JSON|unsupported JSON"):
+            _record_incident(repository, material)
+        assert conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0] == before
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(("column", "value"), [
+    ("source_evidence_json", '{"altered":true}'),
+    ("divergence_json", '{"altered":true}'),
+    ("exposure_json", '[{"no_exposure":true}]'),
+    ("stage", "final-oos"),
+    ("ordinal", 2),
+    ("payload_sha256", "0" * 64),
+])
+def test_incident_replay_rejects_tampering_against_authenticated_attempt_material(
+    column: str, value: object,
+) -> None:
+    conn, repository, material = _divergence_repository()
+    try:
+        _record_incident(repository, material)
+        conn.execute("DROP TRIGGER divergence_incidents_no_update")
+        conn.execute(f"UPDATE divergence_incidents SET {column}=?", (value,))
+        with pytest.raises(ValueError, match="authenticated.*material"):
+            repository.record_decision(
+                incident_id=1, decision="continue", actor="operator", justification="reviewed",
+                request_identity="request-001", recorded_at_utc="2026-08-27T00:01:00Z",
+            )
+    finally:
+        conn.close()
+
+
+def _real_incident(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    conn = _database()
+    material = _divergence_material()
+
+    def spawn(attempt_id, reservation):
+        return replace(_execution(attempt_id, reservation), divergence=material)
+
+    with pytest.raises(OperatorDecisionRequiredError):
+        _run_diagnostic(conn, spawn)
+    attempt = ProfessionalAttemptRepository(conn).ledger(
+        candidate_id=1, stage="causality"
+    ).attempts[0]
+    incident = DivergenceDecisionRepository(conn).get_incident(attempt.attempt_id)
+    assert incident is not None
+    return conn, attempt, incident, material
+
+
+def _incident_payload_sha256(incident, material: dict[str, object]) -> str:
+    payload = {
+        "attempt_id": incident.professional_attempt_id,
+        "candidate_id": incident.candidate_id,
+        "divergence": material["divergence"],
+        "exposure": material["exposure"],
+        "source_evidence": material["source_evidence"],
+        "stage": incident.stage,
+        "ordinal": incident.ordinal,
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def test_real_incident_projection_rejects_material_not_in_signed_attempt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn, _, incident, material = _real_incident(monkeypatch)
+    altered = {**material, "source_evidence": {"source": "rewritten"}}
+    conn.execute("DROP TRIGGER divergence_incidents_no_update")
+    conn.execute(
+        "UPDATE divergence_incidents SET source_evidence_json=?,payload_sha256=? WHERE id=?",
+        (
+            json.dumps(altered["source_evidence"], sort_keys=True, separators=(",", ":")),
+            _incident_payload_sha256(incident, altered),
+            incident.id,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="cannot be safely projected"):
+        DivergenceDecisionRepository(conn).list_for_candidate(incident.candidate_id)
+
+
+def test_real_decision_rejects_consistent_marker_and_incident_rewrite_with_invalid_hmac(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn, attempt, incident, material = _real_incident(monkeypatch)
+    altered = {**material, "source_evidence": {"source": "rewritten"}}
+    outcome = json.loads(attempt.outcome_json or "")
+    outcome["market_divergence"] = altered
+    conn.execute("DROP TRIGGER professional_stage_attempts_commit_once")
+    conn.execute("DROP TRIGGER divergence_incidents_no_update")
+    conn.execute(
+        "UPDATE professional_stage_attempts SET outcome_json=? WHERE attempt_id=?",
+        (
+            json.dumps(outcome, sort_keys=True, separators=(",", ":")),
+            attempt.attempt_id,
+        ),
+    )
+    conn.execute(
+        "UPDATE divergence_incidents SET source_evidence_json=?,payload_sha256=? WHERE id=?",
+        (
+            json.dumps(altered["source_evidence"], sort_keys=True, separators=(",", ":")),
+            _incident_payload_sha256(incident, altered),
+            incident.id,
+        ),
+    )
+
+    with pytest.raises(ValueError, match="authenticated attempt material"):
+        DivergenceDecisionRepository(conn).record_decision(
+            incident_id=incident.id,
+            decision="continue",
+            actor="operator",
+            justification="reviewed",
+            request_identity="request-rewritten",
+            recorded_at_utc="2026-08-14T00:00:05Z",
+        )
+
+
+def test_exact_incident_and_continue_decision_replays_are_idempotent() -> None:
+    conn, repository, material = _divergence_repository()
+    try:
+        incident = _record_incident(repository, material)
+        assert _record_incident(repository, material) == incident
+        decision = repository.record_decision(
+            incident_id=incident.id,
+            decision="continue",
+            actor="operator",
+            justification="reviewed",
+            request_identity="request-001",
+            recorded_at_utc="2026-08-27T00:01:00Z",
+        )
+        assert repository.record_decision(
+            incident_id=incident.id,
+            decision="continue",
+            actor="operator",
+            justification="reviewed",
+            request_identity="request-001",
+            recorded_at_utc="2026-08-27T00:01:00Z",
+        ) == decision
+        assert conn.execute("SELECT COUNT(*) FROM divergence_incidents").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM divergence_decisions").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(("column", "value"), [
+    ("decision", "reject"),
+    ("actor", "other-operator"),
+    ("request_identity", "request-002"),
+    ("decision_sha256", "0" * 64),
+])
+def test_decision_tampering_is_rejected_before_status_or_continue_is_trusted(
+    column: str, value: str,
+) -> None:
+    conn, repository, material = _divergence_repository()
+    try:
+        incident = _record_incident(repository, material)
+        repository.record_decision(
+            incident_id=incident.id,
+            decision="continue",
+            actor="operator",
+            justification="reviewed",
+            request_identity="request-001",
+            recorded_at_utc="2026-08-27T00:01:00Z",
+        )
+        conn.execute("DROP TRIGGER divergence_decisions_no_update")
+        conn.execute(f"UPDATE divergence_decisions SET {column}=?", (value,))
+        with pytest.raises(ValueError, match="decision cannot be safely projected"):
+            repository.get_incident_by_id(incident.id)
+        with pytest.raises(ValueError, match="decision cannot be safely projected"):
+            repository.decision_for(incident.id)
+    finally:
+        conn.close()
 
 _START = datetime(2024, 2, 28, 23, 59, 59, 123000, tzinfo=UTC)
 _END = datetime(2024, 3, 1, 0, 0, 0, 456000, tzinfo=UTC)

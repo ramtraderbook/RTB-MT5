@@ -2,58 +2,30 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 from collections.abc import Iterable
 
+from rtb.storage.profile_authority import (
+    canonical_symbol_contract_sha256 as _canonical_symbol_contract_sha256,
+)
+from rtb.storage.profile_authority import symbol_contract_sha256
 from rtb.tester.profile import InconclusiveExecutionProfileError, TesterExecutionProfile
 from rtb.tester.tickdata import EvaluationDatasetManifestV2, parse_evaluation_dataset_manifest
 
 
-def symbol_contract_sha256(
-    *,
-    name: str,
-    digits: int,
-    point: float,
-    trade_contract_size: float,
-    volume_min: float,
-    volume_max: float,
-    volume_step: float,
-    trade_stops_level: int,
-    trade_freeze_level: int,
-) -> str:
-    """Hash the canonical MT5 symbol-contract facts."""
-    payload = json.dumps(
-        {
-            "name": name,
-            "digits": digits,
-            "point": point,
-            "trade_contract_size": trade_contract_size,
-            "volume_min": volume_min,
-            "volume_max": volume_max,
-            "volume_step": volume_step,
-            "trade_stops_level": trade_stops_level,
-            "trade_freeze_level": trade_freeze_level,
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-        ensure_ascii=False,
-        allow_nan=False,
-    )
-    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
-
-
 def canonical_symbol_contract_sha256(profile: TesterExecutionProfile) -> str:
-    return symbol_contract_sha256(
-        name=profile.symbol,
-        digits=profile.symbol_digits,
-        point=profile.point,
-        trade_contract_size=profile.contract_size,
-        volume_min=profile.volume_min,
-        volume_max=profile.volume_max,
-        volume_step=profile.volume_step,
-        trade_stops_level=profile.stops_level_points,
-        trade_freeze_level=profile.freeze_level_points,
+    """Hash the persisted symbol facts through the storage-safe authority."""
+    return _canonical_symbol_contract_sha256(
+        {
+            "symbol": profile.symbol,
+            "symbol_digits": profile.symbol_digits,
+            "point": profile.point,
+            "contract_size": profile.contract_size,
+            "volume_min": profile.volume_min,
+            "volume_max": profile.volume_max,
+            "volume_step": profile.volume_step,
+            "stops_level_points": profile.stops_level_points,
+            "freeze_level_points": profile.freeze_level_points,
+        }
     )
 
 

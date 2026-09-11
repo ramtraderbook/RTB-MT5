@@ -8,9 +8,11 @@ import json
 import re
 import secrets
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import datetime
 from typing import Any, Self, cast
 
+from rtb.execution_receipt import parse_canonical_utc
+from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.tester.errors import TickDataError
 from rtb.tester.profile import TesterExecutionProfile
 
@@ -30,15 +32,8 @@ _ATTEMPT_NONCE = re.compile(r"^[0-9a-f]{32}$")
 
 
 def _parse_canonical_utc(text: str) -> datetime:
-    """Parse the receipt's exact UTC format without importing ``rtb.audit``."""
-    parsed = datetime.fromisoformat(text)
-    if (
-        parsed.tzinfo is None
-        or parsed.utcoffset() != timedelta(0)
-        or parsed.microsecond != 0
-    ):
-        raise ValueError("timestamp is not an exactly representable UTC instant")
-    return parsed.astimezone(UTC)
+    """Compatibility wrapper for the root canonical receipt primitive."""
+    return parse_canonical_utc(text)
 
 
 class InconclusiveTesterReceiptError(ValueError):
@@ -407,6 +402,14 @@ class TesterExecutionReceipt:
         return self.reservation_identity.canonical_sha256(legacy=self.schema_version == 3)
 
     def require_decisive(self) -> None:
+        # Keep JSON-visible cross-field authority in the stdlib-only snapshot so
+        # storage projections and typed execution cannot drift.  The checks below
+        # intentionally retain tester-only manifest-window and owned-artifact
+        # semantics.
+        try:
+            ExecutionReceiptSnapshot.from_json(self.canonical_json())
+        except ValueError as exc:
+            raise InconclusiveTesterReceiptError(str(exc)) from exc
         try:
             profile = TesterExecutionProfile.from_json(self.requested_profile_json)
         except (TypeError, ValueError, json.JSONDecodeError) as exc:
@@ -525,7 +528,8 @@ class TesterExecutionReceipt:
 
     @classmethod
     def from_json(cls, value: str) -> Self:
-        payload = json.loads(value)
+        snapshot = ExecutionReceiptSnapshot.from_json(value)
+        payload = json.loads(snapshot.canonical_json)
         if isinstance(payload["effective"].get("sessions"), list):
             payload["effective"]["sessions"] = tuple(payload["effective"]["sessions"])
         payload["effective"] = EffectiveTesterConfiguration(**payload["effective"])

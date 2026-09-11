@@ -12,7 +12,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from rtb.storage.db import transaction
-from rtb.storage.evidence import ProfessionalAttemptRepository
+from rtb.storage.evidence import (
+    ProfessionalAttemptRepository,
+    ProfessionalAttemptSnapshotRepository,
+)
 from rtb.walkforward.config import ProfessionalWalkForwardConfig, WalkForwardMode  # noqa: F401
 from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
 from rtb.walkforward.folds import parse_utc_date
@@ -637,7 +640,7 @@ def run_resumable_true_walk_forward(
 
 
 def _require_authenticated_outcome(
-    repository: ProfessionalAttemptRepository | None,
+    repository: ProfessionalAttemptRepository | ProfessionalAttemptSnapshotRepository | None,
     attempt_id: str,
     receipt_sha256: str,
     *,
@@ -649,11 +652,18 @@ def _require_authenticated_outcome(
     if not attempt_id:
         raise FoldExecutionError("walk-forward outcome lacks authenticated attempt identity")
     try:
-        attempt = repository.require_passing_attempt(
-            attempt_id=attempt_id,
-            candidate_id=candidate_id,
-            stage=stage,
-        )
+        if isinstance(repository, ProfessionalAttemptSnapshotRepository):
+            attempt = repository.require_passing_attempt_snapshot(
+                attempt_id=attempt_id,
+                candidate_id=candidate_id,
+                stage=stage,
+            )
+        else:
+            attempt = repository.require_passing_attempt(
+                attempt_id=attempt_id,
+                candidate_id=candidate_id,
+                stage=stage,
+            )
     except ValueError as exc:
         raise FoldExecutionError("walk-forward outcome is not an authenticated PASS") from exc
     if attempt.receipt_sha256 != receipt_sha256:
@@ -765,7 +775,9 @@ def _rehash_completed_result(
     config: ProfessionalWalkForwardConfig,
     saved_json: str,
     saved_sha256: str,
-    attempt_repository: ProfessionalAttemptRepository | None = None,
+    attempt_repository: (
+        ProfessionalAttemptRepository | ProfessionalAttemptSnapshotRepository | None
+    ) = None,
 ) -> TrueWalkForwardResult:
     if hashlib.sha256(saved_json.encode()).hexdigest() != saved_sha256:
         raise FoldExecutionError("completed true walk-forward summary digest mismatch")
@@ -786,7 +798,7 @@ def require_authenticated_true_walk_forward_result(
     *,
     campaign_id: int,
     candidate_id: int,
-    attempt_repository: ProfessionalAttemptRepository,
+    attempt_repository: ProfessionalAttemptRepository | ProfessionalAttemptSnapshotRepository,
 ) -> TrueWalkForwardResult:
     """Rebuild and authenticate the persisted PASS before approval or freeze."""
     saved = TrueWalkForwardEvidenceRepository(conn).get(candidate_id)
@@ -818,6 +830,9 @@ def require_authenticated_true_walk_forward_failure(
     campaign_id: int,
     candidate_id: int,
     config: ProfessionalWalkForwardConfig,
+    attempt_repository: (
+        ProfessionalAttemptRepository | ProfessionalAttemptSnapshotRepository | None
+    ) = None,
 ) -> TrueWalkForwardResult:
     """Rebuild an authenticated checkpoint chain before accepting a persisted FAIL."""
     saved = TrueWalkForwardEvidenceRepository(conn).get(candidate_id)
@@ -835,7 +850,11 @@ def require_authenticated_true_walk_forward_failure(
         config=config,
         saved_json=saved.result_json,
         saved_sha256=saved.result_sha256,
-        attempt_repository=ProfessionalAttemptRepository(conn),
+        attempt_repository=(
+            attempt_repository
+            if attempt_repository is not None
+            else ProfessionalAttemptRepository(conn)
+        ),
     )
     if true_walk_forward_verdict(result, config) != "FAIL":
         raise FoldExecutionError("completed true walk-forward FAIL disagrees with its evidence")
@@ -848,7 +867,9 @@ def _build_authenticated_checkpoint_result(
     campaign_id: int,
     candidate_id: int,
     config: ProfessionalWalkForwardConfig,
-    attempt_repository: ProfessionalAttemptRepository | None,
+    attempt_repository: (
+        ProfessionalAttemptRepository | ProfessionalAttemptSnapshotRepository | None
+    ),
 ) -> TrueWalkForwardResult:
     rows = repo.list_for_candidate(candidate_id)
     for row in rows:

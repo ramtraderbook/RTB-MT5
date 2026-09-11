@@ -3732,27 +3732,69 @@ def test_pending_divergence_pause_precedes_policy_preflight_without_campaign_aut
 
 
 def test_rejected_divergence_policy_mismatch_refuses_before_state_transition(
-    conn: sqlite3.Connection,
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
     campaign, candidate, strategy, _ = _setup(
         conn, name="rejected_divergence_policy_mismatch", entry_state=CandidateState.OPTIMIZED
     )
-    attempt_id = "d" * 64
+    from rtb.storage.evidence import ProfessionalAttemptRepository
+    from tests.test_professional_evidence import (
+        _DEFAULT_POST_RUN_EVIDENCE,
+        _DEFAULT_RESERVATION,
+        _receipt,
+    )
+
+    material = {
+        "source_evidence": {},
+        "divergence": {},
+        "exposure": [{"divergent_day": "2021-06-01", "no_exposure": False}],
+    }
+    reservation = dataclasses.replace(
+        _DEFAULT_RESERVATION, candidate_id=candidate.candidate_id
+    )
+    receipt = _receipt(
+        reservation_identity=reservation,
+        post_run_evidence=dataclasses.replace(
+            _DEFAULT_POST_RUN_EVIDENCE,
+            reservation_sha256=reservation.canonical_sha256(),
+        ),
+    )
+    attempts = ProfessionalAttemptRepository(conn)
+    attempt = attempts.reserve(
+        candidate_id=candidate.id,
+        stage="causality",
+        ordinal=1,
+        identity=reservation,
+        dispatched_at_utc="2026-08-14T00:00:00Z",
+    )
+    attempts.claim_execution_durable(
+        attempt.attempt_id,
+        claim_token="d" * 64,
+        claimed_at_utc="2026-08-14T00:00:01Z",
+    )
+    attempts.commit(
+        attempt.attempt_id,
+        outcome_json=json.dumps(
+            {"market_divergence": material, "status": "completed"},
+            sort_keys=True,
+            separators=(",", ":"),
+        ),
+        verdict="PASS",
+        receipt=receipt,
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token="d" * 64,
+    )
+    attempt_id = attempt.attempt_id
     payload = {
         "attempt_id": attempt_id,
         "candidate_id": candidate.id,
-        "divergence": {},
-        "exposure": [{"divergent_day": "2021-06-01", "no_exposure": False}],
-        "source_evidence": {},
+        "divergence": material["divergence"],
+        "exposure": material["exposure"],
+        "source_evidence": material["source_evidence"],
         "stage": "causality",
         "ordinal": 1,
     }
-    conn.execute(
-        "INSERT INTO professional_stage_attempts "
-        "(attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,"
-        "state,identity_json,dispatched_at_utc) VALUES (?,?,?,?,?,?,?,?,?)",
-        (attempt_id, candidate.id, "causality", 1, 1, 1, "DISPATCHED", "{}", "now"),
-    )
     incident_id = conn.execute(
         "INSERT INTO divergence_incidents "
         "(candidate_id,professional_attempt_id,stage,ordinal,source_evidence_json,"
@@ -3764,7 +3806,7 @@ def test_rejected_divergence_policy_mismatch_refuses_before_state_transition(
             "causality",
             1,
             "{}",
-            "a" * 64,
+            receipt.canonical_sha256(),
             "{}",
             json.dumps(payload["exposure"], separators=(",", ":")),
             0,
@@ -3775,11 +3817,28 @@ def test_rejected_divergence_policy_mismatch_refuses_before_state_transition(
             "2026-01-01T00:00:00Z",
         ),
     ).fetchone()[0]
+    decision = {
+        "incident_id": incident_id,
+        "decision": "reject",
+        "actor": "operator",
+        "justification": "reviewed",
+        "request_identity": "request",
+    }
     conn.execute(
         "INSERT INTO divergence_decisions "
         "(incident_id,decision,actor,justification,request_identity,decision_sha256,"
         "recorded_at_utc) VALUES (?,?,?,?,?,?,?)",
-        (incident_id, "reject", "operator", "reviewed", "request", "b" * 64, "2026-01-01T00:00:00Z"),
+        (
+            incident_id,
+            "reject",
+            "operator",
+            "reviewed",
+            "request",
+            hashlib.sha256(
+                json.dumps(decision, sort_keys=True, separators=(",", ":")).encode()
+            ).hexdigest(),
+            "2026-01-01T00:00:00Z",
+        ),
     )
     fake = FakeTester([_make_profitable_report()])
     configs = dataclasses.replace(

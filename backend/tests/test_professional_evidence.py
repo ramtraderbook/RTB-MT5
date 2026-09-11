@@ -683,6 +683,49 @@ def _claimed_attempt(repository: ProfessionalAttemptRepository) -> tuple[str, st
     return attempt.attempt_id, claim_token
 
 
+def test_snapshot_authority_returns_only_authenticated_exact_passing_attempt_without_tester_import(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repository = _attempt_repository()
+    attempt_id, claim_token = _claimed_attempt(repository)
+    committed = repository.commit(
+        attempt_id,
+        outcome_json='{"status":"completed"}',
+        verdict="PASS",
+        receipt=_receipt(),
+        committed_at_utc="2026-08-14T00:00:03Z",
+        execution_claim_token=claim_token,
+    )
+    snapshot = repository.snapshot_authority()
+    monkeypatch.setattr(
+        repository,
+        "_evidence_is_valid",
+        lambda *_args, **_kwargs: pytest.fail("snapshot authority imported tester validation"),
+    )
+
+    assert snapshot.require_passing_attempt_snapshot(
+        attempt_id=committed.attempt_id, candidate_id=1, stage="optimization"
+    ) == committed
+    for tampered in (
+        dataclasses.replace(committed, receipt_sha256="0" * 64),
+        dataclasses.replace(committed, outcome_json='{"status":"rewritten"}'),
+        dataclasses.replace(
+            committed,
+            outcome_json=json.dumps(
+                {**json.loads(committed.outcome_json or "{}"), "_pass_authority": "0" * 64},
+                sort_keys=True,
+                separators=(",", ":"),
+            ),
+        ),
+        dataclasses.replace(committed, candidate_id=2),
+    ):
+        monkeypatch.setattr(snapshot, "get", lambda _attempt_id, row=tampered: row)
+        with pytest.raises(ValueError, match="authenticated committed PASS snapshot"):
+            snapshot.require_passing_attempt_snapshot(
+                attempt_id=committed.attempt_id, candidate_id=1, stage="optimization"
+            )
+
+
 def test_evidence_validation_returns_closed_reason_for_identity_and_caught_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

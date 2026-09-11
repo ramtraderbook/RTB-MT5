@@ -235,12 +235,16 @@ def test_selection_rejects_returned_shortlist_outside_bounds(monkeypatch, width)
     assert conn.execute("SELECT COUNT(*) FROM staged_promotions").fetchone()[0] == 0
 
 
-@pytest.mark.parametrize("width", [0, 3])
-def test_reconstruction_rejects_returned_shortlist_outside_bounds(monkeypatch, width):
-    import rtb.campaign.staged_optimization_gate as gate
+@pytest.mark.parametrize(
+    ("width", "diagnostic"),
+    [(0, "funnel selection policy is not shortlist-two"),
+     (3, "supplied funnel selection differs from recomputed evidence")],
+)
+def test_reconstruction_rejects_returned_shortlist_outside_bounds(monkeypatch, width, diagnostic):
+    import rtb.optimization.staged_reconstruction as reconstruction
 
     conn, selection, _ = _selection()
-    original = gate.promote_stable_diverse
+    original = reconstruction.promote_stable_diverse
     document, promotion = reconstruct_funnel_selection(conn, 1, selection)
     invalid = dataclasses.replace(promotion, shortlist=(promotion.shortlist * 3)[:width])
     # Keep stored/recomputed bytes equal so the cardinality check itself must reject.
@@ -249,10 +253,10 @@ def test_reconstruction_rejects_returned_shortlist_outside_bounds(monkeypatch, w
         "UPDATE staged_promotions SET shortlist_json=?,promotion_sha256=? WHERE candidate_id=1",
         (invalid.canonical_json(), invalid.canonical_sha256()),
     )
-    monkeypatch.setattr(gate, "promote_stable_diverse", lambda points, policy: (
+    monkeypatch.setattr(reconstruction, "promote_stable_diverse", lambda points, policy: (
         invalid if original(points, policy) == promotion else pytest.fail("unexpected promotion")
     ))
-    with pytest.raises(ValueError, match="differs from recomputed Model1 evidence"):
+    with pytest.raises(ValueError, match=diagnostic):
         reconstruct_funnel_selection(conn, 1, selection)
     assert document["promotion_policy"]["shortlist_k"] == 2
 

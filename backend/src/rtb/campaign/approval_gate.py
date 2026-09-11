@@ -180,7 +180,7 @@ from rtb.campaign.manifest import (
     validate_code_sha256,
 )
 from rtb.campaign.states import CANDIDATE_TRANSITIONS, CampaignState, CandidateState
-from rtb.causality import require_oos_causality_precondition
+from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.storage.campaigns import (
     ApprovedPackageRecord,
     ApprovedPackageRepository,

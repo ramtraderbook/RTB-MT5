@@ -45,7 +45,13 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.db import transaction
-from rtb.storage.divergence_decisions import DivergenceDecisionRepository
+from rtb.storage.divergence_decisions import (
+    DIVERGENCE_CANONICAL_BUDGET_BYTES,
+    DIVERGENCE_MAX_COLLECTION_ITEMS,
+    DIVERGENCE_MAX_NESTING,
+    DIVERGENCE_MAX_NODES,
+    DivergenceDecisionRepository,
+)
 from rtb.storage.evidence import (
     FinalOosRepository,
     ProfessionalAttemptRepository,
@@ -54,6 +60,11 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
+from rtb.tester.attestation import (
+    DailyBidExtrema,
+    MarketDivergenceEvidence,
+    TickStreamEvidence,
+)
 from rtb.tester.backtest import (
     execute_attested_diagnostic_backtest,
     make_owned_process_runner,
@@ -71,6 +82,7 @@ from rtb.tester.receipt import (
 )
 from rtb.tester.report import BacktestMetrics, BacktestReport, TesterDeal, TesterOrder, parse_report
 from rtb.tester.tick_divergence import (
+    DailyReachability,
     DivergenceWeights,
     ExposureOperation,
     analyze_exposure,
@@ -223,7 +235,7 @@ def _analyze_closed_bar_divergence(
         )
         for order in report.orders
     )
-    exposure = tuple(
+    exposure_facts = tuple(
         _exposure_fact(item, operations) if report.orders_evidence_complete else {
             **_exposure_fact(item, ()),
             "potentially_exposed_ids": ["orders-evidence-unavailable"],
@@ -233,7 +245,7 @@ def _analyze_closed_bar_divergence(
     )
     exposed = {
         identifier
-        for item in exposure
+        for item in exposure_facts
         for identifier in item["potentially_exposed_ids"]
     }
     weights = calculate_divergence_weights(
@@ -242,6 +254,19 @@ def _analyze_closed_bar_divergence(
         report.metrics.gross_loss,
         (deal.profit for deal in report.deals if str(deal.order) in exposed),
     )
+    unexposed_days = [
+        str(item["divergent_day"])
+        for item in exposure_facts
+        if item["no_exposure"] is True
+    ]
+    exposure = tuple(item for item in exposure_facts if item["no_exposure"] is not True)
+    if unexposed_days:
+        exposure += ({
+            "no_exposure": True,
+            "operations": [],
+            "potentially_exposed_ids": [],
+            "unexposed_divergent_days": unexposed_days,
+        },)
     return ProfessionalMarketDivergence(evidence, exposure, weights)
 
 
@@ -305,22 +330,125 @@ def _exposure_fact(reachability, operations: tuple[ExposureOperation, ...]) -> d
 ProfessionalBoundary = Callable[..., ProfessionalBoundaryExecution]
 
 
+_DIVERGENCE_ANALYZER_TYPES = (
+    DailyBidExtrema,
+    DailyReachability,
+    DivergenceWeights,
+    MarketDivergenceEvidence,
+    TickStreamEvidence,
+)
+
+
+class _DivergencePrimitiveCanonicalizer:
+    """Build one primitive tree while charging the storage canonical budget."""
+
+    def __init__(self) -> None:
+        self._bytes = 0
+        self._nodes = 0
+
+    def convert(self, value: object) -> object:
+        return self._convert(value, depth=0)
+
+    def _charge(self, token: str) -> None:
+        self._bytes += len(token.encode("utf-8"))
+        if self._bytes > DIVERGENCE_CANONICAL_BUDGET_BYTES:
+            raise ValueError("divergence material exceeds the total canonical byte budget")
+
+    def _enter_node(self, depth: int) -> None:
+        if depth > DIVERGENCE_MAX_NESTING:
+            raise ValueError("divergence payload nesting exceeds the production limit")
+        self._nodes += 1
+        if self._nodes > DIVERGENCE_MAX_NODES:
+            raise ValueError("divergence payload node count exceeds the production limit")
+
+    def _convert(self, value: object, *, depth: int) -> object:
+        self._enter_node(depth)
+        if type(value) in _DIVERGENCE_ANALYZER_TYPES:
+            fields = dataclasses.fields(value)
+            if len(fields) > DIVERGENCE_MAX_COLLECTION_ITEMS:
+                raise ValueError("divergence analyzer collection exceeds the production limit")
+            self._charge("{")
+            result: dict[str, object] = {}
+            for index, field in enumerate(sorted(fields, key=lambda item: item.name)):
+                if index:
+                    self._charge(",")
+                self._charge(json.dumps(field.name, ensure_ascii=False))
+                self._charge(":")
+                result[field.name] = self._convert(getattr(value, field.name), depth=depth + 1)
+            self._charge("}")
+            return result
+        if type(value) is tuple or isinstance(value, list):
+            if len(value) > DIVERGENCE_MAX_COLLECTION_ITEMS:
+                raise ValueError("divergence analyzer collection exceeds the production limit")
+            self._charge("[")
+            result_list: list[object] = []
+            for index, item in enumerate(value):
+                if index:
+                    self._charge(",")
+                result_list.append(self._convert(item, depth=depth + 1))
+            self._charge("]")
+            return result_list
+        if type(value) is dict:
+            if len(value) > DIVERGENCE_MAX_COLLECTION_ITEMS or not all(
+                type(key) is str for key in value
+            ):
+                raise ValueError("divergence analyzer payload is not strict primitive material")
+            self._charge("{")
+            result_dict: dict[str, object] = {}
+            for index, key in enumerate(sorted(value)):
+                if index:
+                    self._charge(",")
+                self._charge(json.dumps(key, ensure_ascii=False))
+                self._charge(":")
+                result_dict[key] = self._convert(value[key], depth=depth + 1)
+            self._charge("}")
+            return result_dict
+        if value is None or type(value) in {str, bool, int, float}:
+            try:
+                encoded = json.dumps(value, ensure_ascii=False, allow_nan=False)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    "divergence analyzer payload is not strict primitive material"
+                ) from exc
+            self._charge(encoded)
+            return value
+        raise ValueError("divergence analyzer payload is not strict primitive material")
+
+
+def _canonicalize_divergence_value(value: object) -> object:
+    """Convert sanctioned analyzer records into one bounded primitive JSON tree."""
+    return _DivergencePrimitiveCanonicalizer().convert(value)
+
+
+def _diagnostic_divergence(execution: ProfessionalBoundaryExecution) -> dict[str, object] | None:
+    divergence = execution.market_divergence
+    if divergence is None:
+        return None
+    material = _canonicalize_divergence_value({
+        "source_evidence": divergence.evidence,
+        "divergence": divergence.weights,
+        "exposure": divergence.exposure,
+    })
+    assert type(material) is dict
+    return material
+
+
 def _record_market_divergence(
     conn, *, candidate_id: int, attempt_id: str, stage: str, ordinal: int,
     execution: ProfessionalBoundaryExecution, recorded_at_utc: str,
 ):
     """Append a divergence incident after its professional attempt is durable."""
-    divergence = execution.market_divergence
-    if divergence is None:
+    material = _diagnostic_divergence(execution)
+    if material is None:
         return None
     return DivergenceDecisionRepository(conn).record_incident(
         candidate_id=candidate_id,
         attempt_id=attempt_id,
         stage=stage,
         ordinal=ordinal,
-        source_evidence=divergence.evidence,
-        divergence=divergence.weights,
-        exposure=divergence.exposure,
+        source_evidence=material["source_evidence"],
+        divergence=material["divergence"],
+        exposure=material["exposure"],
         recorded_at_utc=recorded_at_utc,
     )
 
@@ -880,6 +1008,9 @@ def _reservation(
     )
 
 
+PROFESSIONAL_TECHNICAL_RETRY_LIMIT = 1
+
+
 def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
         require_staged_decisive_authority(conn, candidate.id)
@@ -889,6 +1020,19 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             projection.profile_id
         )
         profile = runtime_projection.runtime_profile
+        evidence_authority = load_professional_evidence_authority(required=True)
+        assert evidence_authority is not None
+        attempts = ProfessionalAttemptRepository(conn, evidence_authority)
+        prior = attempts.ledger(candidate_id=candidate.id, stage="causality").attempts
+        latest = prior[-1] if prior else None
+        if latest is not None and latest.verdict == "INCONCLUSIVE":
+            if latest.retry_ordinal > PROFESSIONAL_TECHNICAL_RETRY_LIMIT:
+                raise ValueError("standalone causality technical retry limit is exhausted")
+            ordinal = max(item.ordinal for item in prior) + 1
+            retry_ordinal = latest.retry_ordinal + 1
+        else:
+            ordinal = latest.ordinal if latest is not None else 1
+            retry_ordinal = latest.retry_ordinal if latest is not None else 1
         reservation = _reservation(
             conn,
             campaign,
@@ -896,44 +1040,36 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             artifacts,
             parameters,
             stage="causality",
-            ordinal=1,
+            ordinal=ordinal,
             from_date=date.fromisoformat(campaign.train_start_utc[:10]),
             to_date=date.fromisoformat(campaign.validation_end_utc[:10]),
         )
-        evidence_authority = load_professional_evidence_authority(required=True)
-        assert evidence_authority is not None
-        attempts = ProfessionalAttemptRepository(conn, evidence_authority)
         coordinator = ProfessionalEvidenceCoordinator(
             CausalityEvidenceRepository(conn, evidence_authority), evidence_authority
         )
         if not attempts.has_authority():
             raise ValueError("professional evidence authority is unavailable")
 
-        execution_for_divergence: ProfessionalBoundaryExecution | None = None
-        attempt_id_for_divergence: str | None = None
-
         def spawn(attempt_id, identity):
-            nonlocal attempt_id_for_divergence, execution_for_divergence
-            attempt_id_for_divergence = attempt_id
             execution = boundary(
                 approved=approved,
                 artifacts=artifacts,
                 profile=identity,
                 reservation=identity,
                 stage="causality",
-                ordinal=1,
+                ordinal=ordinal,
                 attempt_id=attempt_id,
                 evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                 professional_profile=profile,
                 recorded_at_utc=moment,
             )
-            execution_for_divergence = execution
             return DiagnosticExecution(
                 execution.receipt,
                 execution.diagnostic_log,
                 execution.net_profit,
                 execution.total_trades,
                 execution.report.metrics.max_drawdown if execution.report is not None else None,
+                _diagnostic_divergence(execution),
             )
 
         moment = now_fn()
@@ -944,32 +1080,22 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
             campaign_key=campaign.campaign_id,
             authority=authority,
             reservation=reservation,
-            ordinal=1,
+            ordinal=ordinal,
             spawn=spawn,
             dispatched_at_utc=moment,
             claimed_at_utc=moment,
             committed_at_utc=moment,
             recorded_at_utc=moment,
             completed_at_fn=now_fn,
+            shortlist_position=1,
+            retry_ordinal=retry_ordinal,
         )
-        if execution_for_divergence is not None and attempt_id_for_divergence is not None:
-            incident = _record_market_divergence(
-                conn,
-                candidate_id=candidate.id,
-                attempt_id=attempt_id_for_divergence,
-                stage="causality",
-                ordinal=1,
-                execution=execution_for_divergence,
-                recorded_at_utc=now_fn(),
-            )
-            if incident is not None and incident.status == "pending":
-                raise OperatorDecisionRequiredError(incident.id)
         return result
 
     return produce
 
 
-WINNER_REVALIDATION_TECHNICAL_RETRY_LIMIT = 1
+WINNER_REVALIDATION_TECHNICAL_RETRY_LIMIT = PROFESSIONAL_TECHNICAL_RETRY_LIMIT
 
 
 def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
@@ -1044,6 +1170,14 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 and latest.verdict == "PASS"
                 and latest.receipt_json is not None
             )
+            if (
+                latest is not None
+                and latest.verdict == "INCONCLUSIVE"
+                and latest.retry_ordinal > WINNER_REVALIDATION_TECHNICAL_RETRY_LIMIT
+            ):
+                raise WinnerRevalidationTechnicalInconclusiveError(
+                    "winner revalidation technical retry limit is exhausted"
+                )
             retry_ordinal = (
                 latest.retry_ordinal
                 if replaying_committed
@@ -1079,8 +1213,6 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
             ):
                 raise ValueError("revalidation attempt parameters differ from frozen shortlist")
             observed_score: list[float | None] = []
-            execution_for_divergence: ProfessionalBoundaryExecution | None = None
-            attempt_id_for_divergence: str | None = None
             moment = now_fn()
 
             def accept(
@@ -1111,8 +1243,6 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                 attempt_id, identity, *, position=position,
                 sequence_ordinal=sequence_ordinal, moment=moment,
             ):
-                nonlocal attempt_id_for_divergence, execution_for_divergence
-                attempt_id_for_divergence = attempt_id
                 execution = boundary(
                     approved=approved,
                     artifacts=artifacts,
@@ -1124,13 +1254,13 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     professional_profile=profile,
                     recorded_at_utc=moment,
                 )
-                execution_for_divergence = execution
                 return DiagnosticExecution(
                     execution.receipt,
                     execution.diagnostic_log,
                     execution.net_profit,
                     execution.total_trades,
                     execution.report.metrics.max_drawdown if execution.report is not None else None,
+                    _diagnostic_divergence(execution),
                 )
 
             def run_revalidation_attempt(
@@ -1174,18 +1304,8 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     raise
 
             causal = run_revalidation_attempt()
-            if execution_for_divergence is not None and attempt_id_for_divergence is not None:
-                incident = _record_market_divergence(
-                    conn,
-                    candidate_id=candidate.id,
-                    attempt_id=attempt_id_for_divergence,
-                    stage="winner-revalidation",
-                    ordinal=sequence_ordinal,
-                    execution=execution_for_divergence,
-                    recorded_at_utc=now_fn(),
-                )
-                if incident is not None and incident.status == "pending":
-                    raise OperatorDecisionRequiredError(incident.id)
+            # Preserve the post-attempt observation boundary without owning incidents here.
+            now_fn()
             attempt_row = conn.execute(
                 "SELECT attempt_id,outcome_json,receipt_json FROM professional_stage_attempts "
                 "WHERE candidate_id=? AND stage='winner-revalidation' AND shortlist_position=? "
@@ -1276,7 +1396,8 @@ def _execute_attempt(
         )
         receipt = TesterExecutionReceipt.from_json(saved.receipt_json or "")
         outcome = json.loads(saved.outcome_json or "{}")
-        if outcome.get("market_divergence") is True:
+        marker = outcome.get("market_divergence")
+        if marker is True or isinstance(marker, dict):
             incident = DivergenceDecisionRepository(conn).get_incident(saved.attempt_id)
             if incident is None:
                 raise ValueError("committed market divergence incident is unavailable")
@@ -1311,9 +1432,13 @@ def _execute_attempt(
     execution.receipt.require_decisive()
     if execution.receipt.reservation_identity != reservation:
         raise ValueError("professional boundary receipt differs from reservation")
+    divergence_material = (
+        _diagnostic_divergence(execution)
+        if execution.market_divergence is not None else False
+    )
     outcome = json.dumps(
         {
-            "market_divergence": execution.market_divergence is not None,
+            "market_divergence": divergence_material,
             "max_drawdown": (
                 execution.report.metrics.max_drawdown if execution.report is not None else None
             ),
@@ -1518,7 +1643,8 @@ def build_final_oos_producer(
                 outcome.get("report_sha256") != receipt.report_sha256
             ):
                 raise ValueError("committed final OOS outcome binding differs")
-            if outcome.get("market_divergence") is True:
+            marker = outcome.get("market_divergence")
+            if marker is True or isinstance(marker, dict):
                 incident = DivergenceDecisionRepository(conn).get_incident(saved.attempt_id)
                 if incident is None:
                     raise ValueError("committed market divergence incident is unavailable")
@@ -1603,9 +1729,13 @@ def build_final_oos_producer(
             execution.report.metrics.total_trades,
         ) != (execution.net_profit, execution.total_trades):
             raise ValueError("professional final OOS report differs from execution outcome")
+        divergence_material = (
+            _diagnostic_divergence(execution)
+            if execution.market_divergence is not None else False
+        )
         outcome = json.dumps(
             {
-                "market_divergence": execution.market_divergence is not None,
+                "market_divergence": divergence_material,
                 "report": _report_payload(execution.report),
                 "report_sha256": execution.receipt.report_sha256,
                 "status": "completed",

@@ -1130,6 +1130,55 @@ def test_gate_refuses_self_consistent_decisive_metric_or_receipt_substitution() 
             _run(conn, [])
 
 
+@pytest.mark.parametrize(
+    "branch, expected_attempts",
+    (("screening_only", 3), ("decisive_pending", 5), ("complete", 5)),
+)
+def test_storage_safe_lineage_keeps_the_full_spent_dispatch_projection(
+    branch: str, expected_attempts: int,
+) -> None:
+    """Root absence or a pending decisive row cannot erase spent staged attempts."""
+    conn = _db()
+    if branch == "screening_only":
+        _funnel_grid(conn, [], (0, 1, 2))
+    elif branch == "decisive_pending":
+        with pytest.raises(RuntimeError, match="injected crash"):
+            _run(conn, [], crash=("DECISIVE_MODEL4", 2))
+    else:
+        _run(conn, [])
+    repository = StagedOptimizationRepository(conn)
+
+    storage_safe = repository.lineage_snapshot_storage_safe(1)
+    full = repository.lineage_snapshot(1)
+
+    assert storage_safe is not None
+    assert storage_safe["selection_total"] == expected_attempts
+    assert len(storage_safe["attempts"]) == expected_attempts
+    assert full == storage_safe
+
+
+def test_storage_safe_lineage_keeps_later_attempts_after_an_invalid_receipt() -> None:
+    """Receipt validation is per dispatch; a corrupt row cannot truncate the ledger."""
+    conn = _db()
+    _run(conn, [])
+    repository = StagedOptimizationRepository(conn)
+    dispatches = repository.list_dispatches(1)
+    conn.execute("DROP TRIGGER staged_outcomes_no_update")
+    conn.execute(
+        "UPDATE staged_attempt_outcomes SET receipt_json='{}' WHERE dispatch_id=?",
+        (dispatches[0].dispatch_id,),
+    )
+
+    storage_safe = repository.lineage_snapshot_storage_safe(1)
+    full = repository.lineage_snapshot(1)
+
+    assert storage_safe is not None
+    assert storage_safe["integrity"] == "INCONCLUSIVE"
+    assert storage_safe["selection_total"] == len(dispatches)
+    assert len(storage_safe["attempts"]) == len(dispatches)
+    assert full == storage_safe
+
+
 def test_plan_or_policy_substitution_is_refused_before_dispatch() -> None:
     conn = _db()
     _run(conn, [])

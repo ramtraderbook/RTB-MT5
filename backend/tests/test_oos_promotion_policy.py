@@ -50,8 +50,8 @@ def test_professional_policy_pin_preserves_v3_canonical_bytes() -> None:
     assert pin.policy_json == policy.canonical_json()
 
 
-def test_latest_schema_is_migration_064() -> None:
-    assert latest_version() == 64
+def test_migration_064_is_available() -> None:
+    assert latest_version() >= 64
 
 
 @pytest.mark.parametrize(

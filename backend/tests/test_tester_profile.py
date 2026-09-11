@@ -14,12 +14,10 @@ from rtb.storage.campaigns import (
     CampaignRepository,
     ExecutionProfileRepository,
 )
-from rtb.tester.profile import (
-    InconclusiveExecutionProfileError,
-)
-from rtb.tester.profile import (
-    TesterExecutionProfile as ExecutionProfile,
-)
+from rtb.storage.profile_authority import profile_is_professionally_eligible
+from rtb.tester.professional_profile import require_professional_profile, symbol_contract_sha256
+from rtb.tester.profile import InconclusiveExecutionProfileError
+from rtb.tester.profile import TesterExecutionProfile as ExecutionProfile
 from rtb.tester.receipt import EffectiveTesterConfiguration
 
 
@@ -96,6 +94,73 @@ def _v2_binding(payload: dict[str, dict[str, object]], *, model: int = 4):
     )
 
 
+def _professional_v2_profile() -> tuple[dict[str, object], dict[str, dict[str, object]]]:
+    profile = _profile()
+    values = json.loads(profile.canonical_json())
+    manifest = {
+        "manifest_version": 2,
+        "terminal_id": values["terminal_id"],
+        "terminal_build": values["terminal_build"],
+        "model": 4,
+        "symbol": str(values["symbol"]).casefold(),
+        "symbol_contract_sha256": symbol_contract_sha256(
+            name=values["symbol"],
+            digits=values["symbol_digits"],
+            point=values["point"],
+            trade_contract_size=values["contract_size"],
+            volume_min=values["volume_min"],
+            volume_max=values["volume_max"],
+            volume_step=values["volume_step"],
+            trade_stops_level=values["stops_level_points"],
+            trade_freeze_level=values["freeze_level_points"],
+        ),
+        "period": "H1",
+        "windows": [{
+            "start_utc": "2025-01-01T00:00:00Z",
+            "end_utc": "2025-02-01T00:00:00Z",
+            "count": 1,
+            "tick_sha256": "a" * 64,
+        }],
+    }
+    dataset_json = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+    values["dataset_snapshot_json"] = dataset_json
+    values["dataset_sha256"] = hashlib.sha256(dataset_json.encode()).hexdigest()
+    runtime = ExecutionProfile.from_json(json.dumps(values, sort_keys=True, separators=(",", ":")))
+    return values, _v2_payload(runtime)
+
+
+def _professional_v2_arguments(
+    payload: dict[str, dict[str, object]], *, schema_version: int = 2, model: int = 4,
+) -> dict[str, object]:
+    profile_json = json.dumps(payload, sort_keys=True, separators=(",", ":"))
+    return {
+        "schema_version": schema_version,
+        "model": model,
+        "profile_json": profile_json,
+        "profile_sha256": hashlib.sha256(profile_json.encode()).hexdigest(),
+    }
+
+
+def _typed_professional_eligibility(arguments: dict[str, object]) -> bool:
+    try:
+        profile_json = str(arguments["profile_json"])
+        payload = json.loads(profile_json)
+        values = {name: field["value"] for name, field in payload.items()}
+        runtime_json = json.dumps(values, sort_keys=True, separators=(",", ":"))
+        runtime = ExecutionProfile.from_json(runtime_json)
+        require_professional_profile(
+            runtime,
+            terminal_id="research_01",
+            terminal_build=5370,
+            symbol="EURUSD",
+            period="H1",
+            windows=(("2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"),),
+        )
+    except (TypeError, ValueError, KeyError):
+        return False
+    return True
+
+
 def _create_campaign(
     conn: sqlite3.Connection,
     *,
@@ -122,6 +187,152 @@ def _create_campaign(
         created_at_utc="2026-08-14T00:00:00Z",
         execution_profile=_binding(profile) if profile else None,
     )
+
+
+def _assert_valid_professional_v2_control(arguments: dict[str, object]) -> None:
+    assert profile_is_professionally_eligible(
+        **arguments,
+        symbol="EURUSD",
+        period="H1",
+        windows=(("2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"),),
+    )
+    assert _typed_professional_eligibility(arguments)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "missing_exact_field",
+        "dataset_window_drift",
+        "symbol_contract_drift",
+        "model_drift",
+    ),
+)
+def test_storage_safe_professional_eligibility_matches_typed_runtime_validation(
+    mutation: str,
+) -> None:
+    """Runtime-value mutations reject through both validation authorities."""
+    _values, payload = _professional_v2_profile()
+    arguments = _professional_v2_arguments(payload)
+    _assert_valid_professional_v2_control(arguments)
+
+    if mutation == "missing_exact_field":
+        del payload["broker"]
+    elif mutation == "dataset_window_drift":
+        manifest = json.loads(str(payload["dataset_snapshot_json"]["value"]))
+        manifest["windows"][0]["end_utc"] = "2025-02-02T00:00:00Z"
+        dataset = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+        payload["dataset_snapshot_json"]["value"] = dataset
+        payload["dataset_sha256"]["value"] = hashlib.sha256(dataset.encode()).hexdigest()
+    elif mutation == "symbol_contract_drift":
+        manifest = json.loads(str(payload["dataset_snapshot_json"]["value"]))
+        manifest["symbol_contract_sha256"] = "0" * 64
+        dataset = json.dumps(manifest, sort_keys=True, separators=(",", ":"))
+        payload["dataset_snapshot_json"]["value"] = dataset
+        payload["dataset_sha256"]["value"] = hashlib.sha256(dataset.encode()).hexdigest()
+    else:
+        payload["model"]["value"] = 1
+        arguments["model"] = 1
+
+    arguments = _professional_v2_arguments(payload, model=int(arguments["model"]))
+    assert not profile_is_professionally_eligible(
+        **arguments,
+        symbol="EURUSD",
+        period="H1",
+        windows=(("2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"),),
+    )
+    assert not _typed_professional_eligibility(arguments)
+
+
+@pytest.mark.parametrize(
+    "mutation",
+    (
+        "invalid_provenance",
+        "noncanonical_envelope",
+        "stored_hash_drift",
+        "broker_clock_timezone_envelope_shape",
+        "schema_version_drift",
+    ),
+)
+def test_storage_safe_professional_eligibility_rejects_persisted_envelope_authority(
+    mutation: str,
+) -> None:
+    """Storage owns provenance, canonical bytes, hashes, and envelope field shape."""
+    _values, payload = _professional_v2_profile()
+    arguments = _professional_v2_arguments(payload)
+    _assert_valid_professional_v2_control(arguments)
+
+    if mutation == "invalid_provenance":
+        payload["broker"]["source_identity"] = "another-terminal"
+        arguments = _professional_v2_arguments(payload)
+    elif mutation == "noncanonical_envelope":
+        profile_json = json.dumps(payload, indent=2, sort_keys=True)
+        arguments = {
+            **arguments,
+            "profile_json": profile_json,
+            "profile_sha256": hashlib.sha256(profile_json.encode()).hexdigest(),
+        }
+    elif mutation == "stored_hash_drift":
+        arguments["profile_sha256"] = "0" * 64
+    elif mutation == "broker_clock_timezone_envelope_shape":
+        # Extracted values remain a valid legacy timezone runtime profile. Adding
+        # broker_clock changes only the schema-v2 envelope field-set, so storage
+        # authority—not runtime semantic validation—must reject it.
+        payload["broker_clock"] = {
+            "value": {"kind": "iana", "timezone": "UTC"},
+            "source_kind": "declared",
+            "source_identity": "operator",
+            "captured_at": "2026-08-15T00:00:00Z",
+            "verification": "verified",
+        }
+        arguments = _professional_v2_arguments(payload)
+    else:
+        arguments["schema_version"] = 1
+
+    assert not profile_is_professionally_eligible(
+        **arguments,
+        symbol="EURUSD",
+        period="H1",
+        windows=(("2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z"),),
+    )
+    assert _typed_professional_eligibility(arguments)
+
+
+def test_supersession_revokes_storage_selection_without_rewriting_profile_authority() -> None:
+    _values, payload = _professional_v2_profile()
+    first = _v2_binding(payload)
+    replacement_payload = json.loads(json.dumps(payload))
+    replacement_payload["spread_points"]["value"] = 13.0
+    replacement = _v2_binding(replacement_payload)
+    conn = db.connect(":memory:")
+    profiles = ExecutionProfileRepository(conn)
+    old = profiles.put_once(profile=first, recorded_at_utc="2026-08-15T00:00:00Z")
+    new = profiles.put_once(profile=replacement, recorded_at_utc="2026-08-15T00:01:00Z")
+    for record, fields in ((old, payload), (new, replacement_payload)):
+        conn.executemany(
+            "INSERT INTO execution_profile_fields VALUES (?,?,?,?,?,?,?)",
+            [
+                (record.id, name, json.dumps(field["value"], separators=(",", ":")),
+                 field["source_kind"], field["source_identity"], field["captured_at"],
+                 field["verification"])
+                for name, field in fields.items()
+            ],
+        )
+    conn.execute(
+        "INSERT INTO execution_profile_supersessions VALUES (?,?,?,?,?)",
+        (old.id, new.id, "corrected capture", "operator", "2026-08-15T00:02:00Z"),
+    )
+
+    stored = {item.record.id: item for item in profiles.list_stored()}
+
+    assert profile_is_professionally_eligible(
+        schema_version=old.schema_version,
+        model=old.model,
+        profile_json=old.profile_json,
+        profile_sha256=old.profile_sha256,
+    )
+    assert stored[old.id].readiness == "INCONCLUSIVE"
+    assert stored[new.id].readiness == "READY"
 
 
 def test_profile_has_stable_canonical_hash_and_is_frozen() -> None:

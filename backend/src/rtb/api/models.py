@@ -849,7 +849,7 @@ class ProfessionalDecisionSummary(BaseModel):
 
 class PersistedEvidenceReference(BaseModel):
     record_id: int
-    status: Literal["PASS", "FAIL", "INCONCLUSIVE", "LEGACY"]
+    status: Literal["PASS", "FAIL", "REJECT", "INCONCLUSIVE", "LEGACY"]
     sha256: str
     recorded_at_utc: str
 
@@ -872,6 +872,7 @@ class ProfessionalAttemptProjection(BaseModel):
     evidence_valid: bool
     dispatched_at_utc: str
     committed_at_utc: str | None
+    causality: PersistedEvidenceReference | None = None
 
 
 class WalkForwardCheckpointProjection(BaseModel):

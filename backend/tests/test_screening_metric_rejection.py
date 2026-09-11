@@ -11,6 +11,7 @@ import pytest
 
 from rtb.campaign import staged_optimization_gate as gate
 from rtb.optimization.errors import AllPointsUnprofitableError
+from rtb.optimization.staged_reconstruction import _policy
 from rtb.orchestrator.staged_optimization import run_staged_optimization
 from rtb.storage.evidence import StagedOptimizationRepository
 from tests.test_staged_optimization_resume import _db
@@ -76,7 +77,7 @@ def _replay(captured, execute=None):
         StagedOptimizationRepository(conn),
         candidate_id=1,
         points=points,
-        policy=gate._policy(document["promotion_policy"]),
+        policy=_policy(document["promotion_policy"]),
         execute=execute
         or (lambda *_: pytest.fail("a measured screening rejection must not dispatch MT5")),
         now_fn=lambda: "2026-09-05T03:23:03Z",

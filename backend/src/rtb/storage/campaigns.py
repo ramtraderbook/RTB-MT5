@@ -65,6 +65,7 @@ from typing import Any, Literal
 
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
+from rtb.evaluation_dataset import EvaluationDatasetError
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.serialization import canonical_json_matches
@@ -77,6 +78,12 @@ from rtb.storage.errors import (
 )
 from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
+from rtb.storage.profile_authority import (
+    profile_is_professionally_eligible,
+    require_professionally_eligible,
+    valid_v2_profile_record,
+    validate_v2_profile_identity,
+)
 
 __all__ = [
     "REQUIRED_LIMIT_KEYS",
@@ -434,6 +441,14 @@ def _is_utc_timestamp(value: object) -> bool:
 
 
 def _validate_v2_profile_identity(model: int, payload: object) -> None:
+    """Compatibility wrapper; storage authority is tester-free."""
+    try:
+        validate_v2_profile_identity(model, payload)
+    except ValueError as exc:
+        raise ValueError(f"profile_json v2 {exc}") from exc
+
+
+def _legacy_validate_v2_profile_identity(model: int, payload: object) -> None:
     if model != 4 or isinstance(model, bool):
         raise ValueError("profile_json v2 authority requires MT5 Model 4")
     if not isinstance(payload, dict) or "schema_version" not in payload:
@@ -502,21 +517,12 @@ def _validate_v2_profile_identity(model: int, payload: object) -> None:
 
 
 def _valid_v2_profile_record(record: ExecutionProfileRecord) -> bool:
-    if record.schema_version != 2:
-        return True
-    if hashlib.sha256(record.profile_json.encode("utf-8")).hexdigest() != record.profile_sha256:
-        return False
-    try:
-        payload = json.loads(record.profile_json)
-        canonical = json.dumps(
-            payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
-        )
-        if canonical != record.profile_json:
-            return False
-        _validate_v2_profile_identity(record.model, payload)
-    except (TypeError, ValueError, json.JSONDecodeError):
-        return False
-    return True
+    return valid_v2_profile_record(
+        schema_version=record.schema_version,
+        model=record.model,
+        profile_json=record.profile_json,
+        profile_sha256=record.profile_sha256,
+    )
 
 
 def _has_observed_dataset_provenance(record: ExecutionProfileRecord) -> bool:
@@ -2953,34 +2959,35 @@ class ExecutionProfileRepository:
             raise ExecutionProfileSelectionError(
                 f"stored profile {profile_id!r} has invalid authority"
             ) from exc
-        valid = (
-            record.schema_version == 2
-            and _valid_v2_profile_record(record)
-            and _has_observed_dataset_provenance(record)
-            and self._has_persisted_field_authority(record)
-        )
+        valid = profile_is_professionally_eligible(
+            schema_version=record.schema_version,
+            model=record.model,
+            profile_json=record.profile_json,
+            profile_sha256=record.profile_sha256,
+        ) and self._has_persisted_field_authority(record)
         if not valid:
             raise ExecutionProfileSelectionError(
                 f"tester execution profile row {profile_id!r} is not a stored READY "
                 "schema-v2 Model-4 provenance-valid profile"
             )
+        try:
+            require_professionally_eligible(
+                schema_version=record.schema_version,
+                model=record.model,
+                profile_json=record.profile_json,
+                profile_sha256=record.profile_sha256,
+                symbol=symbol,
+                period=period,
+                windows=windows,
+            )
+        except (EvaluationDatasetError, TypeError, ValueError, json.JSONDecodeError) as exc:
+            raise ExecutionProfileSelectionError(str(exc)) from exc
         replacements = self._superseding_profile_ids(profile_id)
         if replacements:
             raise ExecutionProfileSelectionError(
                 f"tester execution profile row {profile_id!r} was superseded by "
                 f"profile(s) {replacements!r}"
             )
-        try:
-            from rtb.tester.professional_profile import require_professional_profile
-
-            require_professional_profile(
-                self.runtime_projection(profile_id).runtime_profile,
-                symbol=symbol,
-                period=period,
-                windows=windows,
-            )
-        except ValueError as exc:
-            raise ExecutionProfileSelectionError(str(exc)) from exc
         return record
 
     def list_stored(self) -> tuple[StoredExecutionProfileProjection, ...]:
@@ -2999,19 +3006,15 @@ class ExecutionProfileRepository:
             record = ExecutionProfileRecord(*row)
             replacements = tuple(supersessions.get(record.id, []))
             valid = (
-                record.schema_version == 2
-                and _valid_v2_profile_record(record)
-                and _has_observed_dataset_provenance(record)
+                profile_is_professionally_eligible(
+                    schema_version=record.schema_version,
+                    model=record.model,
+                    profile_json=record.profile_json,
+                    profile_sha256=record.profile_sha256,
+                )
                 and self._has_persisted_field_authority(record)
                 and not replacements
             )
-            if valid:
-                try:
-                    from rtb.tester.professional_profile import require_professional_profile
-
-                    require_professional_profile(self.runtime_projection(record.id).runtime_profile)
-                except ValueError:
-                    valid = False
             if replacements:
                 replacement_text = ", ".join(str(item) for item in replacements)
                 blockers = (
@@ -3075,19 +3078,12 @@ class ExecutionProfileRepository:
             profile_sha256,
             recorded_at_utc,
         )
-        current = (
-            schema_version == 2
-            and _valid_v2_profile_record(record)
-            and _has_observed_dataset_provenance(record)
-            and self._has_persisted_field_authority(record)
-        )
-        if current:
-            try:
-                from rtb.tester.professional_profile import require_professional_profile
-
-                require_professional_profile(self.runtime_projection(profile_id).runtime_profile)
-            except ValueError:
-                current = False
+        current = profile_is_professionally_eligible(
+            schema_version=record.schema_version,
+            model=record.model,
+            profile_json=record.profile_json,
+            profile_sha256=record.profile_sha256,
+        ) and self._has_persisted_field_authority(record)
         return CampaignExecutionProfileProjection(
             campaign_id=campaign_id,
             profile_id=profile_id,
