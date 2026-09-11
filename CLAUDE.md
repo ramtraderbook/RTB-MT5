@@ -1693,6 +1693,48 @@ at runtime. The alternative would be for the session to invent an operator
 answer. Recovery is a new campaign with a complete declaration, never a mode
 change.
 
+### An isolated campaign database is created EMPTY. Always.
+
+"Isolated" is not a judgement call, and it used to be one: a run seeded its
+isolated database from a full copy of `research.db` so that
+`check_prior_attempts` would not come back blind. The reason was legitimate
+and the decision was not the session's to make, which is exactly why the rule
+below is an assertion rather than prose.
+
+**Before creating a campaign in an isolated database, assert it holds ZERO
+campaigns.** One row means the database was seeded; stop there. This is one
+line of verification, not an interpretation, and `desatendido` cannot run on
+an interpretation.
+
+Seeding contaminates one thing that cannot be un-contaminated:
+`funnel_calibration_results` is GLOBAL across campaigns sharing a
+`policy_sha256`, so a seeded run inherits another campaign's calibration
+observations instead of starting at `CALIBRATING` with none. Once a drive
+commits its own outcome the two are mixed for good, and recovery is a new
+campaign on a new database.
+
+**The prior-attempts check does not need to live inside that database.** It is
+a READ, and `rtb.storage.attempt_memory` is read-only and coverage-only by
+construction. Run it as a separate read-only query against `research.db`
+(`sqlite3.connect('file:research.db?mode=ro', uri=True)` -- never
+`db.connect()`, which migrates) BEFORE authoring, and keep its answer as an
+artifact in the run's evidence directory. The tension between a clean
+calibration and a useful memory is therefore false: take the memory as a
+reading, and let the campaign's own database stay empty.
+
+What an empty database genuinely blinds, measured: `prior_trial_count` and
+`measured_count` report 0, no historical windows, no rejection stage, no
+declared or swept axes, and `trial_count_for_deflation` reports 1. That last
+one matters for honesty rather than for any verdict -- the trial count is
+evidence and is never wired into a gate -- but a deflated Sharpe computed at
+trial 1 understates the search cost, which is the permissive direction. The
+separate artifact carries the true count, so quote it from there.
+
+Market measurements are NOT lost, because that memory never held them:
+`oos_results`, `backtests`, `deals`, optimization, Monte Carlo, walk-forward,
+sensitivity and approved packages are excluded from it deliberately, and so is
+`candidates.params_json`.
+
 Know the cost being authorized: one unattended run can spend **two Model4
 executions**, not one. The measured decisive `winner-revalidation` took 201
 minutes (178 in the MT5 backtest), and final OOS took 66 minutes (55 in the
