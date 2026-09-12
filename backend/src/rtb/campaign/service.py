@@ -125,6 +125,7 @@ from rtb.storage.campaigns import (
     TransitionLogRepository,
 )
 from rtb.storage.db import transaction
+from rtb.storage.operator_job_oos import bind_current_operator_job_oos
 
 __all__ = [
     "guard_candidate_generation_allowed",
@@ -305,6 +306,7 @@ def record_oos_result(
             metrics_json=metrics_json,
             recorded_at_utc=now_utc,
         )
+        bind_current_operator_job_oos(conn, campaign, candidate, oos_result.id, now_utc)
 
         candidate_update = conn.execute(
             "UPDATE candidates SET state = ? WHERE id = ? AND state = ? AND campaign_id = ?",

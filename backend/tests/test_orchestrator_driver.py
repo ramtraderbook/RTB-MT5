@@ -58,6 +58,7 @@ from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
 from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
+from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult, build_optimization_result
@@ -127,6 +128,7 @@ from rtb.storage.campaigns import (
     WalkForwardResultRepository,
 )
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
+from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.storage.repositories import DealRepository, Strategy, StrategyRepository
 from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
@@ -846,6 +848,22 @@ def _run(
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
     )
+
+
+def _supervise_oos_driver(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch, campaign: Campaign, candidate: Candidate
+) -> str:
+    job = OperatorJobRepository(conn).create(
+        kind="drive", candidate_public_id=candidate.candidate_id, campaign_public_id=campaign.campaign_id,
+        terminal_id="research_01", arguments=(), deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    OperatorJobRepository(conn).mark_running(
+        job.id, pid=1, process_started_at_utc="2026-01-01T00:00:00Z",
+        executable="python", fingerprint="a" * 64,
+    )
+    monkeypatch.setenv(JOB_ID_ENV, job.id)
+    monkeypatch.setenv(JOB_OWNER_ENV, job.owner_name)
+    return job.id
 
 
 def _setup(
@@ -2233,6 +2251,73 @@ def test_optimization_evidence_error_fails_closed_as_inconclusive_not_crash(
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.BACKTESTED.value
     assert OptimizationResultRepository(conn).list_for_candidate(candidate.id) == ()
+
+
+def test_legacy_driver_oos_binds_the_single_supervised_job_evidence(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    campaign, candidate, strategy, _ = _setup(
+        conn, name="legacy_oos_job_binding", entry_state=CandidateState.OPTIMIZED
+    )
+    job_id = _supervise_oos_driver(conn, monkeypatch, campaign, candidate)
+    tester = FakeTester([_make_profitable_report()])
+
+    outcome = _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=tester.deps())
+
+    oos = OOSResultRepository(conn).get(campaign.id)
+    assert outcome.oos_backtest_id == oos.backtest_id
+    assert sum(
+        call.from_date == date(2021, 6, 1) and call.to_date == date(2022, 1, 1)
+        for call in tester.calls
+    ) == 1
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone() == (1,)
+    assert conn.execute(
+        "SELECT operator_job_id,campaign_id,candidate_id,oos_result_id FROM operator_job_oos_bindings"
+    ).fetchall() == [(job_id, campaign.id, candidate.id, oos.id)]
+
+
+def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class StopAfterOos(Exception):
+        pass
+
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn, monkeypatch, name="profiled_oos_job_binding", screening_opt_in=True
+    )
+    ScreeningRepository(conn).record(
+        candidate_id=candidate.id, campaign_id=campaign.id, decision="continue",
+        actor="operator", recorded_at_utc="2020-01-03T00:00:00Z",
+    )
+    job_id = _supervise_oos_driver(conn, monkeypatch, campaign, candidate)
+    import rtb.orchestrator.driver as driver_module
+
+    final_oos_calls: list[str] = []
+    monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition", lambda *_a, **_k: None)
+    monkeypatch.setattr(driver_module, "require_oos_causality_precondition", lambda *_a, **_k: None)
+    monkeypatch.setattr(driver_module.FinalOosRepository, "active_attempt", lambda *_a, **_k: SimpleNamespace(attempt_id="attempt"))
+    monkeypatch.setattr(driver_module.ProfessionalAttemptRepository, "require_passing_attempt", lambda *_a, **_k: SimpleNamespace(receipt_json="{}", receipt_sha256="receipt", outcome_json="{}"))
+    monkeypatch.setattr(driver_module.TesterExecutionReceipt, "from_json", lambda *_a: SimpleNamespace(report_sha256="report"))
+    monkeypatch.setattr(driver_module.FinalOosRepository, "append_binding", lambda *_a, **_k: None)
+    monkeypatch.setattr(driver_module, "_require_profiled_final_oos_binding", lambda *_a, **_k: None)
+    monkeypatch.setattr(driver_module, "_step_out_of_sample_passed", lambda *_a, **_k: (_ for _ in ()).throw(StopAfterOos))
+    deps = dataclasses.replace(
+        FakeTester([]).deps(),
+        revalidation_producer_fn=lambda **_: RevalidationOutcome("PASS", candidate.params_json, 1),
+        final_oos_fn=lambda **_: final_oos_calls.append("final-oos") or _make_profitable_report(),
+    )
+
+    with pytest.raises(StopAfterOos):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs, deps=deps)
+    oos = OOSResultRepository(conn).get(campaign.id)
+    assert final_oos_calls == ["final-oos"]
+    assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone() == (1,)
+    assert conn.execute("SELECT operator_job_id,campaign_id,candidate_id,oos_result_id FROM operator_job_oos_bindings").fetchall() == [(job_id, campaign.id, candidate.id, oos.id)]
+
+    with pytest.raises(StopAfterOos):
+        _run(conn, campaign=campaign, candidate=CandidateRepository(conn).get(candidate.candidate_id), strategy=strategy, configs=configs, deps=deps)
+    assert final_oos_calls == ["final-oos"]
+    assert conn.execute("SELECT COUNT(*) FROM operator_job_oos_bindings").fetchone() == (1,)
 
 
 def test_optimized_step_ingests_oos_and_threads_backtest_id(conn: sqlite3.Connection) -> None:

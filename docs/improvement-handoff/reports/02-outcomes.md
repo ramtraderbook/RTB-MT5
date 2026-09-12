@@ -61,3 +61,77 @@ The matching hashes were `47ed1df64779075c0383fec5125d47ce2c68535a`, `46a4cc475a
 ## Resume boundary and rollback
 
 Same-prompt Step 02 resume requires a separately designed shared launcher/evidence authority, immutable job-time approval/rejection/pause identities, then unique-evaluation and complete-scope aggregation. No statistical or pilot authorization was supplied or inferred. Roll back only these owned files through non-destructive review/edit.
+
+## Slice 2B-a — immutable operator-job OOS binding
+
+**Status: partial.** Base/HEAD/CWD: `04d44799e7cf9e6bd6ad8cf13795248b75511c77`; `C:/Users/Administrator/Desktop/RTB-MT5`. Migration 066 adds `operator_job_oos_bindings`, an append-only normalized relation from one running supervised `drive` job to the exact campaign, candidate, and `oos_results` row. Existing data is not backfilled. `record_oos_result()` inserts it inside its existing transaction after the OOS row and before the candidate transition. Direct CLI writes no relation; incomplete or unauthenticated attribution aborts the transaction. OOS pass remains `OUT_OF_SAMPLE_PASSED`, never approval.
+
+The relation uses immutable relational identity, not a caller hash. Database guards require a running drive and matching public campaign/candidate subjects; Python reuses `claim_attribution_from_environment()` and owner authentication. Exact replay is idempotent; a conflicting identity is refused.
+
+### TDD and verification
+
+RED: attempted before implementation, but the new test failed at fixture discovery (`conn` absent) rather than observing the intended behavior; strict RED evidence is therefore incomplete. GREEN:
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_066.py backend/tests/test_operator_job_oos_binding.py backend/tests/test_campaign_service.py
+```
+
+Observed: `47 passed in 10.85s`.
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_local_migration_gates.py
+```
+
+Observed: `5 passed in 5.03s`.
+
+Ruff and final whitespace validation are recorded with the final transaction evidence below. Tests used isolated in-memory and temporary on-disk databases. No production DB, MT5, audit, OOS execution, order action, download, review, commit, or push occurred.
+
+### Deferred work and rollback
+
+2B-a2 adds the two real driver-path attribution tests without changing current driver behavior. Next boundary: 2B-b may classify/consume bindings; until then `outcomes.py` and projections continue returning research `unknown` and stage `null`. Identity/aggregates and the rest of Step 02 remain deferred. Roll back only migration 066, the binding authority, service call, these tests, and this appended evidence by non-destructive review/edit.
+
+```text
+./.venv/Scripts/python.exe -m ruff check backend/src/rtb/storage/schema.py backend/src/rtb/storage/operator_job_oos.py backend/src/rtb/campaign/service.py backend/tests/test_storage_schema_migration_066.py backend/tests/test_operator_job_oos_binding.py
+```
+
+Observed: `All checks passed!`
+`git diff --check`: passed; only the existing LF-to-CRLF Git warning for this report. Writer diff: **267 additions, 0 deletions** (six allowed paths, including three untracked files).
+
+### Independent verification
+
+The invalid initial RED above was not reused. A verifier extracted base `04d44799` into `/tmp/rtb-step2b-red-kt97cg`, applied only `backend/tests/test_storage_schema_migration_066.py`, and ran:
+
+```text
+C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_066.py
+```
+
+Observed on base production code: exit 1 with `sqlite3.OperationalError: no such table: operator_job_oos_bindings`. This is the intended behavior-first RED; the disposable workspace was removed. Against the current candidate, the verifier executed the GREEN and migration commands shown above and observed `47 passed in 10.87s` and `5 passed in 4.97s`, respectively. It additionally executed:
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_permissions.py
+```
+
+Observed: `112 passed in 4.88s`. The verifier reran the exact Ruff command above (`All checks passed!`) and `git diff --check` (exit 0 with LF-to-CRLF informational warnings). All six candidate hashes remained unchanged during verification. Broader backend/frontend suites, live terminals, production databases, audits, and real OOS execution remain unverified by design.
+
+## Slice 2B-a2 — driver-path OOS binding proof
+
+**Status: partial.** `test_orchestrator_driver.py` proves both real driver writers delegate to shared `record_oos_result()` under complete supervised-job attribution: legacy/non-profile and profile-bound funnel `_run()` routes each produce exactly one binding with exact job, campaign, candidate, and OOS-result identity. The profile route resumes without another OOS producer call or rebind. Direct CLI remains covered by 2B-a's authority test and is not duplicated.
+
+No production code changed. The profile test reaches `_step_optimized()` through `_run()` and uses real selection, OOS ingestion, and shared authority; it mocks causal-precondition reads, committed professional-attempt/final-binding reads, and the post-OOS state handler. It therefore proves driver-route integration and resume behavior, not the complete professional persistence path. Its final-OOS producer returns a direct report fixture, not `FakeTester`. All tests use isolated databases; migration gates use temporary on-disk databases. No MT5, audit, production DB, OOS execution, order action, or download occurred.
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_orchestrator_driver.py::test_legacy_driver_oos_binds_the_single_supervised_job_evidence backend/tests/test_orchestrator_driver.py::test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch
+```
+Observed: `2 passed in 1.64s`.
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_orchestrator_driver.py
+```
+Observed: `126 passed in 25.71s`; safe and isolated: in-memory SQLite and fake/direct report fixtures only, with no MT5/OOS execution.
+
+The inherited 2B-a focused evidence reran green (`47 passed in 10.85s`); local migration plus permissions gates were green (`117 passed in 8.23s`).
+
+```text
+./.venv/Scripts/python.exe -m ruff check backend/src/rtb/campaign/service.py backend/src/rtb/storage/schema.py backend/src/rtb/storage/operator_job_oos.py backend/tests/test_orchestrator_driver.py backend/tests/test_operator_job_oos_binding.py backend/tests/test_storage_schema_migration_066.py
+```
+Observed: `All checks passed!` `git diff --check` passed with only the existing LF-to-CRLF informational warning. Final cumulative tracked-plus-untracked change: **391 additions, 0 deletions**. The deferred boundary is **2B-b**: outcomes/projections remain research `unknown` with stage `null`; no classification or consumer work is included.

@@ -4427,6 +4427,32 @@ BEGIN SELECT RAISE(ABORT,'OOS promotion policy identity is write-once'); END;
 """
 
 
+_MIGRATION_066_OPERATOR_JOB_OOS_BINDINGS = """
+CREATE TABLE operator_job_oos_bindings (
+    operator_job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    oos_result_id INTEGER NOT NULL UNIQUE REFERENCES oos_results(id),
+    bound_at_utc TEXT NOT NULL CHECK(bound_at_utc GLOB '*Z')
+) STRICT;
+CREATE TRIGGER operator_job_oos_bindings_no_update BEFORE UPDATE ON operator_job_oos_bindings
+BEGIN SELECT RAISE(ABORT,'operator job OOS binding is write-once'); END;
+CREATE TRIGGER operator_job_oos_bindings_no_delete BEFORE DELETE ON operator_job_oos_bindings
+BEGIN SELECT RAISE(ABORT,'operator job OOS binding is write-once'); END;
+CREATE TRIGGER operator_job_oos_bindings_no_reinsert BEFORE INSERT ON operator_job_oos_bindings
+WHEN EXISTS(SELECT 1 FROM operator_job_oos_bindings WHERE operator_job_id=NEW.operator_job_id
+    OR oos_result_id=NEW.oos_result_id OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'operator job OOS binding identity is write-once'); END;
+CREATE TRIGGER operator_job_oos_bindings_subjects BEFORE INSERT ON operator_job_oos_bindings
+WHEN NOT EXISTS(SELECT 1 FROM operator_jobs j JOIN campaigns p ON p.id=NEW.campaign_id
+    JOIN candidates c ON c.id=NEW.candidate_id JOIN oos_results o ON o.id=NEW.oos_result_id
+    WHERE j.id=NEW.operator_job_id AND j.kind='drive' AND j.state='running'
+      AND j.campaign_public_id=p.campaign_id AND j.candidate_public_id=c.candidate_id
+      AND c.campaign_id=p.id AND o.campaign_id=p.id AND o.candidate_id=c.id)
+BEGIN SELECT RAISE(ABORT,'operator job OOS binding subjects are invalid'); END;
+"""
+
+
 _MIGRATION_065_PROFESSIONAL_ATTEMPT_CAUSAL_EVIDENCE = """
 CREATE TABLE professional_attempt_causal_evidence (
     id INTEGER PRIMARY KEY CHECK(id > 0),
@@ -4545,6 +4571,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         (63, _MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS),
         (64, _MIGRATION_064_CAMPAIGN_OOS_PROMOTION_POLICIES),
             (65, _MIGRATION_065_PROFESSIONAL_ATTEMPT_CAUSAL_EVIDENCE),
+                (66, _MIGRATION_066_OPERATOR_JOB_OOS_BINDINGS),
 )
 
 
