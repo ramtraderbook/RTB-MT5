@@ -97,6 +97,10 @@ def test_progress_projection_uses_only_persisted_select_data() -> None:
         "created_at_utc": "now", "finished_at_utc": None, "exit_code": None,
         "phase": "model1", "completed_units": 2, "total_units": 4,
         "unit": "runs", "recorded_at_utc": "then",
+            "outcome": {
+                "execution": "active", "research": "unknown", "stage": None,
+                "reason": "research_evidence_unavailable",
+            },
     }
     assert not set(writes) & {
         sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
@@ -775,7 +779,11 @@ def test_real_server_rebind_serializes_dispatch_and_keeps_prior_attempts_cross_c
     monkeypatch.setattr(research_workflow, "write_binding", lambda path, values: path.write_text(json.dumps(values), encoding="utf-8"))  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.require_bound_design", lambda _conn, campaign, _design: observed.append(campaign.public_id))  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id: {"status": "ok", "identity": deps.tag})  # noqa: E501
-    monkeypatch.setattr("rtb.mcp.authoring.check_prior_attempts", lambda _workspace, *, design: {"prior_attempts": ["campaign-a"]})  # noqa: E501
+    monkeypatch.setattr(
+        "rtb.mcp.authoring.CampaignRepository",
+        lambda _conn: SimpleNamespace(get=lambda _id: SimpleNamespace(id=2)),
+    )
+    monkeypatch.setattr("rtb.mcp.authoring.check_prior_attempts", lambda _workspace, *, design, campaign: {"prior_attempts": ["campaign-a"], "pre_mint_structural_complexity": {"status": "unknown", "reason": "test"}})  # noqa: E501
     server = _real_rebind_server(ref, binding_path)
 
     bind_thread = threading.Thread(target=lambda: server.dispatch("bind_campaign", {"campaign_id": "campaign-b"}))  # noqa: E501
