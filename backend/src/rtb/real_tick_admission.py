@@ -56,7 +56,7 @@ def require_real_tick_admission(
     symbol: str,
     period: str,
     windows: Iterable[tuple[str, str]],
-) -> None:
+) -> CoverageAvailabilityTable:
     """Require an explicit policy and current, scope-bound complete v3 evidence."""
     from rtb.storage.campaigns import (
         CampaignRobustnessConfigRepository,
@@ -93,7 +93,7 @@ def require_real_tick_admission(
         raise RealTickAdmissionError(
             "real-tick coverage unavailable: bound v3 authority does not match campaign scope"
         ) from exc
-    require_complete_real_tick_coverage(coverage)
+    return require_complete_real_tick_coverage(coverage)
 
 
 __all__ = [

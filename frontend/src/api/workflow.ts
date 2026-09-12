@@ -2,8 +2,44 @@ import { apiFetch, type ApiResult } from "./client";
 import { isDivergenceDecisionResponse, isScreeningDecisionResponse } from "./guards";
 import type { DivergenceDecisionRequest, DivergenceDecisionResponse, ScreeningDecisionRequest, ScreeningDecisionResponse } from "./types";
 
+interface EvaluationWindow {
+  start_utc: string;
+  end_exclusive_utc: string;
+}
+
+interface CoverageWindow extends EvaluationWindow {
+  tradable_minutes: number;
+  covered_minutes: number;
+  missing_ranges: EvaluationWindow[];
+}
+
+type PrerequisiteStatus = "ready" | "missing" | "unknown";
+
+interface UnattendedPrerequisitesPreview {
+  status: PrerequisiteStatus;
+  oos_spend_authorization: { status: PrerequisiteStatus; reason: string | null };
+  required_operator_decisions: { status: PrerequisiteStatus; reason: string | null };
+  execution_fidelity: {
+    status: PrerequisiteStatus;
+    reason: string | null;
+    campaign_policy: { status: PrerequisiteStatus; name: string | null };
+    selected_profile: { status: PrerequisiteStatus; name: string | null };
+  };
+}
+
 export interface ReadinessResponse {
   candidate_state: string;
+  preview?: {
+    complexity: { observed: number; limit: number | null; status: "below" | "equal" | "above" | "unknown" };
+    tick_coverage: { status: "covered" | "missing" | "unknown"; windows: CoverageWindow[]; reason: string | null };
+    requested: { status: "known" | "unknown"; terminal_id: string | null; profile: string | null; symbol: string | null; period: string | null; windows: EvaluationWindow[] };
+    predeclared: {
+      immutable_robustness_config_pin: boolean;
+      real_tick_admission_policy: string | null;
+      screening_opt_in: boolean;
+      unattended?: UnattendedPrerequisitesPreview;
+    };
+  };
   next_stage: string | null;
   binding_matches: boolean;
   ready: boolean;
@@ -100,17 +136,58 @@ export interface AuthoringGuidanceResponse {
 const object = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 const PROCESS_CLASSES = new Set(["FOREIGN", "REGISTERED_OTHER", "UNREGISTERED"]);
+const COMPLEXITY_STATUSES = new Set(["below", "equal", "above", "unknown"]);
+const COVERAGE_STATUSES = new Set(["covered", "missing", "unknown"]);
+const REQUESTED_STATUSES = new Set(["known", "unknown"]);
+const PREREQUISITE_STATUSES = new Set(["ready", "missing", "unknown"]);
+const nullableString = (value: unknown): boolean => value === null || typeof value === "string";
+const evaluationWindow = (value: unknown): value is EvaluationWindow & Record<string, unknown> => object(value) &&
+  typeof value.start_utc === "string" && typeof value.end_exclusive_utc === "string";
+const coverageWindow = (value: unknown): boolean => evaluationWindow(value) &&
+  typeof value.tradable_minutes === "number" && typeof value.covered_minutes === "number" &&
+  Array.isArray(value.missing_ranges) && value.missing_ranges.every(evaluationWindow);
+const prerequisite = (value: unknown): boolean => object(value) &&
+  typeof value.status === "string" && PREREQUISITE_STATUSES.has(value.status) &&
+  nullableString(value.reason);
+const fidelitySource = (value: unknown): boolean => object(value) &&
+  typeof value.status === "string" && PREREQUISITE_STATUSES.has(value.status) &&
+  nullableString(value.name);
+const unattended = (value: unknown): boolean => object(value) &&
+  typeof value.status === "string" && PREREQUISITE_STATUSES.has(value.status) &&
+  prerequisite(value.oos_spend_authorization) && prerequisite(value.required_operator_decisions) &&
+  object(value.execution_fidelity) && typeof value.execution_fidelity.status === "string" &&
+  PREREQUISITE_STATUSES.has(value.execution_fidelity.status) &&
+  nullableString(value.execution_fidelity.reason) && fidelitySource(value.execution_fidelity.campaign_policy) &&
+  fidelitySource(value.execution_fidelity.selected_profile);
+const readinessPreview = (value: unknown): boolean => object(value) &&
+  object(value.complexity) && typeof value.complexity.observed === "number" &&
+  (value.complexity.limit === null || typeof value.complexity.limit === "number") &&
+  typeof value.complexity.status === "string" && COMPLEXITY_STATUSES.has(value.complexity.status) &&
+  object(value.tick_coverage) && typeof value.tick_coverage.status === "string" &&
+  COVERAGE_STATUSES.has(value.tick_coverage.status) && nullableString(value.tick_coverage.reason) &&
+  Array.isArray(value.tick_coverage.windows) && value.tick_coverage.windows.every(coverageWindow) &&
+  object(value.requested) && typeof value.requested.status === "string" &&
+  REQUESTED_STATUSES.has(value.requested.status) && nullableString(value.requested.terminal_id) &&
+  nullableString(value.requested.profile) && nullableString(value.requested.symbol) &&
+  nullableString(value.requested.period) && Array.isArray(value.requested.windows) &&
+  value.requested.windows.every(evaluationWindow) && object(value.predeclared) &&
+  typeof value.predeclared.immutable_robustness_config_pin === "boolean" &&
+  nullableString(value.predeclared.real_tick_admission_policy) &&
+  typeof value.predeclared.screening_opt_in === "boolean" &&
+  (value.predeclared.unattended === undefined || unattended(value.predeclared.unattended));
 const processRow = (value: unknown): boolean => object(value) &&
   typeof value.pid === "number" && typeof value.executable_path === "string" &&
   typeof value.command_line === "string" && typeof value.blocks_selected_terminal === "boolean" &&
-  typeof value.guard_classification === "string" && PROCESS_CLASSES.has(value.guard_classification);
+  nullableString(value.registered_terminal_id) && typeof value.guard_classification === "string" &&
+  PROCESS_CLASSES.has(value.guard_classification);
 const readiness = (value: unknown): value is ReadinessResponse =>
   object(value) && typeof value.candidate_state === "string" &&
   typeof value.ready === "boolean" && Array.isArray(value.blockers) &&
   value.blockers.every((item) => typeof item === "string") &&
   (value.next_stage === null || typeof value.next_stage === "string") &&
   (value.powershell_command === null || typeof value.powershell_command === "string") &&
-  Array.isArray(value.processes) && value.processes.every(processRow);
+  Array.isArray(value.processes) && value.processes.every(processRow) &&
+  (value.preview === undefined || readinessPreview(value.preview));
 const JOB_KINDS = new Set(["drive", "export", "staged_execution"]);
 const JOB_STATES = new Set(["queued", "running", "succeeded", "refused", "failed", "lost"]);
 const job = (value: unknown): value is OperatorJobResponse =>

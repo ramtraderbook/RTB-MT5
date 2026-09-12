@@ -273,7 +273,23 @@ describe("CandidateDetailPage", () => {
           : url.includes("/readiness?")
             ? { candidate_state: "GENERATED", next_stage: "COMPILED", binding_matches: true,
                 ready: true, blockers: [], powershell_command: "python -m rtb.orchestrator --period H1",
-                processes: [] }
+                processes: [], preview: {
+                  complexity: { observed: 49, limit: 50, status: "below" },
+                  tick_coverage: { status: "covered", windows: [
+                    { start_utc: "2025-01-01T00:00:00Z", end_exclusive_utc: "2025-02-01T00:00:00Z", tradable_minutes: 120, covered_minutes: 120, missing_ranges: [] },
+                  ], reason: null },
+                  requested: { status: "known", terminal_id: "research_01", profile: "config/pipeline.json", symbol: "EURUSD", period: "H1", windows: [
+                    { start_utc: "2025-01-01T00:00:00Z", end_exclusive_utc: "2025-02-01T00:00:00Z" },
+                  ] },
+                  predeclared: { immutable_robustness_config_pin: true, real_tick_admission_policy: "real-ticks-only", screening_opt_in: false,
+                    unattended: { status: "unknown",
+                      oos_spend_authorization: { status: "unknown", reason: "campaign-scoped unattended OOS authorization is not persisted; oos_spend_confirmed is supplied to each drive" },
+                      required_operator_decisions: { status: "unknown", reason: "creation-time unattended operator decisions and their applicability are not persisted as campaign facts" },
+                      execution_fidelity: { status: "ready", reason: null,
+                        campaign_policy: { status: "ready", name: "funnel-v1" },
+                        selected_profile: { status: "ready", name: "funnel-v1" } },
+                    } },
+                } }
             : init?.method === "POST"
               ? { job_id: "job-1", kind: "drive", state: "refused", stdout: "",
                   stderr: "foreign terminal", error: null, result_path: null }
@@ -291,11 +307,54 @@ describe("CandidateDetailPage", () => {
 
     await user.click(screen.getByRole("button", { name: "Check readiness" }));
     expect(await screen.findByText(/python -m rtb.orchestrator/)).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "Current preview" })).toBeInTheDocument();
+        expect(screen.getByText("Complexity: 49 / 50 (below)")).toBeInTheDocument();
+        expect(screen.getByText("Tick coverage: covered")).toBeInTheDocument();
+            expect(screen.getByText(/immutable robustness-config pin: true/)).toBeInTheDocument();
+        expect(screen.getByText("2025-01-01T00:00:00Z → 2025-02-01T00:00:00Z (end exclusive)")).toBeInTheDocument();
+        expect(screen.getByText("Covered minutes: 120 / 120 tradable minutes")).toBeInTheDocument();
+        expect(screen.getByRole("heading", { name: "Unattended prerequisites" })).toBeInTheDocument();
+        expect(screen.getByText("Overall unattended declaration: unknown")).toBeInTheDocument();
+        expect(screen.getByText("Execution fidelity: ready")).toBeInTheDocument();
+        expect(screen.getByText(/campaign-scoped unattended OOS authorization is not persisted/)).toBeInTheDocument();
+        expect(screen.getByText(/creation-time unattended operator decisions.*are not persisted/)).toBeInTheDocument();
+        expect(screen.getByText(/Preview only\. Dispatch rechecks authoritative conditions/)).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Drive pipeline" }));
 
     expect(await screen.findByText(/Job job-1: refused/)).toBeInTheDocument();
     expect(screen.getByText(/refused this run before completion/)).toBeInTheDocument();
     expect(screen.getByText("foreign terminal")).toBeInTheDocument();
+  });
+
+  it("does not describe an unknown requested scope as zero windows", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.endsWith("/reports") ? []
+        : url.endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : url.includes("/readiness?")
+            ? { candidate_state: "GENERATED", next_stage: "COMPILED", binding_matches: true,
+                ready: false, blockers: [], powershell_command: null, processes: [], preview: {
+                  complexity: { observed: 49, limit: 50, status: "below" },
+                  tick_coverage: { status: "unknown", windows: [], reason: "A compatible profile is required." },
+                  requested: { status: "unknown", terminal_id: "research_01", profile: null, symbol: "EURUSD", period: "H1", windows: [] },
+                  predeclared: { immutable_robustness_config_pin: true, real_tick_admission_policy: "real-ticks-only", screening_opt_in: false },
+                } }
+            : dossier;
+      return new Response(JSON.stringify(body), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }));
+    const user = userEvent.setup();
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+    await screen.findByRole("heading", { name: "cand-5" });
+
+    await user.click(screen.getByRole("button", { name: "Check readiness" }));
+
+    expect(await screen.findByText("Requested scope: unknown; a compatible selected terminal and pipeline profile are required.")).toBeInTheDocument();
+    expect(screen.queryByText(/0 evaluation windows/)).not.toBeInTheDocument();
   });
 
   it("shows readiness failures returned by the API", async () => {

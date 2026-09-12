@@ -26,6 +26,10 @@ interface RouteValue<T> {
   value: T;
 }
 
+function unattendedPreview(readiness: ReadinessResponse | null) {
+  return readiness?.preview?.predeclared.unattended ?? null;
+}
+
 function displayEvidence(value: unknown): string {
   if (value === null) return "Not recorded";
   if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") return String(value);
@@ -81,6 +85,7 @@ export function CandidateDetailPage() {
   const readiness = readinessState?.candidateId === routeCandidateId
     ? readinessState.value : null;
   const job = jobState?.candidateId === routeCandidateId ? jobState.value : null;
+  const unattended = unattendedPreview(readiness);
   const awaitingOosConsent = readiness?.candidate_state === "OPTIMIZED" &&
     isOosConsentPause(job, routeCandidateId);
   const refreshedDossier = refreshedDossierState?.candidateId === routeCandidateId &&
@@ -300,6 +305,35 @@ export function CandidateDetailPage() {
         {readiness && <div role="status">
           <p>Current: {readiness.candidate_state}; next: {readiness.next_stage ?? "none"}</p>
           {readiness.blockers.map((blocker) => <p key={blocker}>{blocker}</p>)}
+          {readiness.preview && <section aria-labelledby="readiness-preview-heading">
+            <h4 id="readiness-preview-heading">Current preview</h4>
+            <p>Complexity: {readiness.preview.complexity.observed} / {readiness.preview.complexity.limit ?? "unknown"} ({readiness.preview.complexity.status})</p>
+            <p>Tick coverage: {readiness.preview.tick_coverage.status}</p>
+            {readiness.preview.tick_coverage.reason && <p>{readiness.preview.tick_coverage.reason}</p>}
+            {readiness.preview.requested.status !== "known" ?
+              <p>Requested scope: unknown; a compatible selected terminal and pipeline profile are required.</p> : <>
+                <p>Requested: {readiness.preview.requested.symbol ?? "unknown"} {readiness.preview.requested.period ?? "unknown"}; {readiness.preview.requested.windows.length} evaluation windows.</p>
+                <ol>{readiness.preview.requested.windows.map((window, index) =>
+                  <li key={`${window.start_utc}:${window.end_exclusive_utc}:${index}`}>{window.start_utc} → {window.end_exclusive_utc} (end exclusive)</li>)}</ol>
+              </>}
+            {readiness.preview.tick_coverage.windows.length > 0 && <table>
+              <thead><tr><th>Coverage start</th><th>Coverage end (exclusive)</th><th>Covered minutes</th></tr></thead>
+              <tbody>{readiness.preview.tick_coverage.windows.map((window, index) => <tr key={`${window.start_utc}:${window.end_exclusive_utc}:${index}`}>
+                <td>{window.start_utc}</td><td>{window.end_exclusive_utc}</td><td>Covered minutes: {window.covered_minutes} / {window.tradable_minutes} tradable minutes</td>
+              </tr>)}</tbody>
+            </table>}
+            <p>Predeclared policy: {readiness.preview.predeclared.real_tick_admission_policy ?? "unknown"}; immutable robustness-config pin: {String(readiness.preview.predeclared.immutable_robustness_config_pin)}.</p>
+            {unattended && <section aria-labelledby="unattended-prerequisites-heading">
+              <h5 id="unattended-prerequisites-heading">Unattended prerequisites</h5>
+              <p>Overall unattended declaration: {unattended.status}</p>
+              <p>Execution fidelity: {unattended.execution_fidelity.status}</p>
+              <p>Campaign policy: {unattended.execution_fidelity.campaign_policy.name ?? "not recorded"} ({unattended.execution_fidelity.campaign_policy.status}); selected profile: {unattended.execution_fidelity.selected_profile.name ?? "not declared"} ({unattended.execution_fidelity.selected_profile.status}).</p>
+              {unattended.execution_fidelity.reason && <p>{unattended.execution_fidelity.reason}</p>}
+              <p>OOS authorization: {unattended.oos_spend_authorization.status}. {unattended.oos_spend_authorization.reason}</p>
+              <p>Required operator decisions: {unattended.required_operator_decisions.status}. {unattended.required_operator_decisions.reason}</p>
+            </section>}
+            <p>Preview only. Dispatch rechecks authoritative conditions.</p>
+          </section>}
           {readiness.processes.length > 0 && <table><thead><tr>
             <th>PID</th><th>Executable</th><th>Command line</th><th>Launch guard</th>
           </tr></thead><tbody>{readiness.processes.map((process) => <tr key={process.pid}>

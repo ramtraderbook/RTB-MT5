@@ -21,9 +21,14 @@ from rtb.api.models import (
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
+from rtb.operator_jobs.readiness import (
+    complexity_preview,
+    tick_coverage_preview,
+    unattended_prerequisites_preview,
+)
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
-from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
+from rtb.real_tick_admission import require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
 from rtb.research_binding import ActiveBindingError, load_active_binding
@@ -34,6 +39,7 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.divergence_decisions import DivergenceDecisionRepository
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.screening import ScreeningRepository
 
 router = APIRouter()
@@ -164,6 +170,45 @@ def candidate_readiness(
     campaign = CampaignRepository(conn).get(str(campaign_row[0]))
     spec = json.loads(campaign.spec_json)
     blockers: list[str] = []
+    pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+    symbol = str(spec.get("symbol") or "")
+    period = str(spec.get("timeframe") or spec.get("period") or "")
+    fidelity_row = conn.execute(
+        "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+        (campaign.id,),
+    ).fetchone()
+    campaign_fidelity = None
+    campaign_fidelity_error = None
+    if fidelity_row is not None:
+        try:
+            campaign_fidelity = ExecutionFidelityRepository(conn).require(campaign.id).name
+        except ValueError as error:
+            campaign_fidelity_error = f"persisted execution-fidelity authority is invalid: {error}"
+    preview: dict[str, object] = {
+        "complexity": complexity_preview(candidate.complexity_score, campaign.limits),
+        "tick_coverage": {
+            "status": "unknown",
+            "windows": (),
+            "reason": "a compatible selected terminal and pipeline profile are required",
+        },
+        "requested": {
+            "status": "unknown",
+            "terminal_id": terminal_id,
+            "profile": profile,
+            "symbol": symbol or None,
+            "period": period or None,
+            "windows": (),
+        },
+        "predeclared": {
+            "immutable_robustness_config_pin": pin is not None,
+            "real_tick_admission_policy": pin.real_tick_admission_policy if pin else None,
+            "screening_opt_in": campaign.screening_opt_in,
+            "unattended": unattended_prerequisites_preview(
+                campaign_execution_fidelity=campaign_fidelity,
+                campaign_execution_fidelity_error=campaign_fidelity_error,
+            ),
+        },
+    }
 
     try:
         binding = load_active_binding(Path(str(settings.research_binding_path)))  # type: ignore[attr-defined]
@@ -208,7 +253,6 @@ def candidate_readiness(
             )
 
     root = Path(str(settings.pipeline_profile_root)).resolve()  # type: ignore[attr-defined]
-    pin = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     profile_bound = (
         ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is not None
     )
@@ -234,6 +278,18 @@ def candidate_readiness(
             except Exception as error:  # malformed operator-owned profile
                 blockers.append(f"pipeline profile is invalid: {error}")
             else:
+                predeclared = preview["predeclared"]
+                assert isinstance(predeclared, dict)
+                predeclared["unattended"] = unattended_prerequisites_preview(
+                    campaign_execution_fidelity=campaign_fidelity,
+                    campaign_execution_fidelity_error=campaign_fidelity_error,
+                    selected_profile_execution_fidelity=(
+                        loaded.execution_fidelity.name
+                        if loaded.execution_fidelity is not None
+                        else None
+                    ),
+                    selected_profile_evaluated=True,
+                )
                 if pin is None or not profile_matches(loaded, pin):
                     blockers.append("pipeline profile does not match the campaign's immutable pin")
                 if profile_bound and loaded.true_walk_forward is None:
@@ -250,21 +306,33 @@ def candidate_readiness(
                     m1_capacity = capacity.as_dict() if capacity else None
                 except M1CapacityError as error:
                     blockers.append(str(error))
-                symbol = str(spec.get("symbol") or "")
-                period = str(spec.get("timeframe") or spec.get("period") or "")
                 if not symbol or not period:
                     blockers.append("campaign spec does not declare symbol and timeframe")
                 elif loaded.true_walk_forward is not None:
-                    try:
-                        require_real_tick_admission(
+                    windows = required_evaluation_windows_for_configs(
+                        campaign, walk_forward=loaded.walk_forward,
+                        true_walk_forward=loaded.true_walk_forward,
+                    )
+                    preview["requested"] = {
+                        "status": "known",
+                        "terminal_id": selected.id,
+                        "profile": profile,
+                        "symbol": symbol,
+                        "period": period,
+                        "windows": tuple(
+                            {"start_utc": start, "end_exclusive_utc": end}
+                            for start, end in windows
+                        ),
+                    }
+                    tick_coverage = tick_coverage_preview(
+                        lambda: require_real_tick_admission(
                             conn, campaign.id, terminal_id=selected.id, symbol=symbol,
-                            period=period, windows=required_evaluation_windows_for_configs(
-                                campaign, walk_forward=loaded.walk_forward,
-                                true_walk_forward=loaded.true_walk_forward,
-                            ),
+                            period=period, windows=windows,
                         )
-                    except (RealTickAdmissionError, TypeError, ValueError) as error:
-                        blockers.append(str(error))
+                    )
+                    preview["tick_coverage"] = tick_coverage
+                    if tick_coverage["status"] != "covered":
+                        blockers.append(str(tick_coverage["reason"]))
                 args = [
                     sys.executable,
                     "-m",
@@ -297,6 +365,7 @@ def candidate_readiness(
         "terminals": [item.model_dump() for item in terminals],
         "compatible_profiles": compatible_profiles,
         "m1_capacity": m1_capacity,
+        "preview": preview,
         "processes": process_rows,
         "blockers": blockers,
         "ready": bool(args) and not blockers,
