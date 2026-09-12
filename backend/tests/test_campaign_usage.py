@@ -30,7 +30,7 @@ from rtb.campaign.errors import (
     CampaignUsageComputationError,
 )
 from rtb.campaign.limits import CampaignUsageInputs, enforce_campaign_limits
-from rtb.campaign.usage import compute_campaign_usage, make_usage_fn
+from rtb.campaign.usage import compute_campaign_usage, make_usage_fn, strategy_complexity
 from rtb.flow.generation import GenerationOutcomeKind, GenerationResult
 from rtb.flow.minting import mint_generated_candidate
 from rtb.flow.models import (
@@ -241,6 +241,7 @@ class TestAuthoritativeFields:
         )
         # parameters + capabilities + examples + condition keys +
         # expected fields + tolerance keys + scale keys
+        assert strategy_complexity(design) == usage.complexity_score
         assert usage.complexity_score == 2 + 3 + 2 + 3 + 2 + 1 + 1 == 14.0
 
     def test_concurrent_drafts_receive_unique_immutable_ordinals(self, tmp_path: Path) -> None:

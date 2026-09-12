@@ -56,6 +56,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
+from rtb.campaign.limits import CampaignLimits
+from rtb.campaign.usage import strategy_complexity
 from rtb.flow.errors import (
     DesignRegistrationError,
     ProjectFileNotFoundError,
@@ -72,12 +74,14 @@ from rtb.flow.workspace_paths import (
     reject_symlinked_design_root,
 )
 from rtb.storage.attempt_memory import AttemptMemoryRepository, FamilyMemory, PriorAttempt
+from rtb.storage.campaigns import Campaign
 from rtb.storage.db import transaction
 from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
 
 __all__ = [
     "AuthoringWorkspace",
     "check_prior_attempts",
+    "pre_mint_structural_complexity_preview",
     "list_project_files",
     "read_project_file",
     "register_strategy_design",
@@ -500,8 +504,32 @@ def register_strategy_design(
     return result
 
 
+def pre_mint_structural_complexity_preview(
+    design: StrategyDesign, *, campaign: Campaign
+) -> dict[str, object]:
+    """Return the read-only complexity portion of the later mint check.
+
+    The score is calculated by the same public structural formula used by
+    compute_campaign_usage().  This is advisory only: minting still
+    recomputes full usage and calls enforce_campaign_limits().
+    """
+    calculated = strategy_complexity(design)
+    maximum = CampaignLimits.from_mapping(campaign.limits).max_strategy_complexity_score
+    relation = "below" if calculated < maximum else "equal" if calculated == maximum else "above"
+    return {
+        "status": "available",
+        "calculated": calculated,
+        "maximum": maximum,
+        "relation": relation,
+        "explanation": "Calculated from the same structural formula enforced at mint.",
+    }
+
+
 def check_prior_attempts(
-    workspace: AuthoringWorkspace, *, design: StrategyDesign | Mapping[str, object]
+    workspace: AuthoringWorkspace,
+    *,
+    design: StrategyDesign | Mapping[str, object],
+    campaign: Campaign | None = None,
 ) -> dict[str, object]:
     """PURELY ADVISORY, read-only anti-repetition check (change
     `rtb-flow-generation-front`, Slice 5, design-slice5.md § 6.2): parse
@@ -530,11 +558,16 @@ def check_prior_attempts(
     fingerprint = strategy_fingerprint(strategy_design)
     prior_attempts = StrategyDesignRepository(workspace.conn).prior_attempts_for(fingerprint)
     family_memory = AttemptMemoryRepository(workspace.conn).family_memory(fingerprint)
-    return {
+    result: dict[str, object] = {
         "fingerprint": fingerprint,
         "prior_attempts": [_prior_attempt_payload(record) for record in prior_attempts],
         "family_memory": _family_memory_payload(family_memory),
     }
+    if campaign is not None:
+        result["pre_mint_structural_complexity"] = pre_mint_structural_complexity_preview(
+            strategy_design, campaign=campaign
+        )
+    return result
 
 
 def list_project_files(workspace: AuthoringWorkspace, *, design_id: str) -> dict[str, object]:

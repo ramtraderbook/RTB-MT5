@@ -64,10 +64,10 @@ from rtb.storage.strategy_designs import StrategyDesignRepository
 if TYPE_CHECKING:
     from rtb.flow.models import StrategyDesign
 
-__all__ = ["compute_campaign_usage", "make_usage_fn"]
+__all__ = ["compute_campaign_usage", "make_usage_fn", "strategy_complexity"]
 
 
-def _strategy_complexity(design: StrategyDesign) -> float:
+def strategy_complexity(design: StrategyDesign) -> float:
     """Return the code-owned structural complexity score.
 
     Every term is a unit count.  Prose and numeric magnitudes are ignored,
@@ -165,7 +165,7 @@ def compute_campaign_usage(
       clock, not jitter).
     - `generation`: derived from the persisted design's ordinal within its
       campaign. `design_row_id` disambiguates byte-identical designs when needed.
-    - `complexity_score`: derived deterministically by `_strategy_complexity()`
+    - `complexity_score`: derived deterministically by `strategy_complexity()`
       from structural design counts. Compatibility-only caller declarations for
       both fields are ignored."""
     try:
@@ -204,7 +204,7 @@ def compute_campaign_usage(
         optimization_passes=0,
         elapsed_runtime_seconds=elapsed_runtime_seconds,
         parameter_count=len(design.parameters),
-        complexity_score=_strategy_complexity(design),
+        complexity_score=strategy_complexity(design),
     )
 
 

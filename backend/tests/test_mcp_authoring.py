@@ -113,11 +113,16 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_mcp_authoring"):
+def _make_campaign(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: str = "camp_mcp_authoring",
+    limits: dict[str, float] | None = None,
+):
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
-        limits=_LIMITS,
+        limits=_LIMITS if limits is None else limits,
         train_start_utc="2020-01-01T00:00:00Z",
         train_end_utc="2021-01-01T00:00:00Z",
         validation_start_utc="2021-01-01T00:00:00Z",
@@ -755,6 +760,32 @@ class TestCheckPriorAttemptsTool:
             "check_prior_attempts",
         }
 
+    def test_check_prior_attempts_previews_bound_campaign_complexity_before_mint(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(
+            conn,
+            limits=dict(_LIMITS, max_strategy_complexity_score=2.0),
+        )
+        server = _research_server(fake_mt5, conn, tmp_path, terminal_id="check-complexity")
+
+        payload = _result_payload(
+            server.dispatch(
+                "check_prior_attempts", {"design": _design_payload("check-complexity-design")}
+            )
+        )
+
+        assert payload["pre_mint_structural_complexity"] == {
+            "status": "available",
+            "calculated": 2.0,
+            "maximum": 2.0,
+            "relation": "equal",
+            "explanation": "Calculated from the same structural formula enforced at mint.",
+        }
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+        assert campaign.id == 1
+
+
     def test_check_prior_attempts_no_match_returns_empty_list(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
@@ -767,6 +798,68 @@ class TestCheckPriorAttemptsTool:
         payload = _result_payload(result)
         assert re.fullmatch(r"[0-9a-f]{64}", payload["fingerprint"])
         assert payload["prior_attempts"] == []
+
+
+    @pytest.mark.parametrize(
+        ("maximum", "relation"),
+        ((3.0, "below"), (2.0, "equal"), (1.0, "above")),
+    )
+    def test_check_prior_attempts_previews_all_complexity_boundaries_without_mutation(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, maximum: float, relation: str
+    ) -> None:
+        _make_campaign(conn, limits=dict(_LIMITS, max_strategy_complexity_score=maximum))
+        spy = _CallCountingMT5Spy(fake_mt5)
+        ctx = _authoring_context(conn, tmp_path)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, f"check-complexity-{relation}"),
+            _connected(spy),
+            authoring_context=ctx,
+            verification_context=_verification_context(conn, tmp_path),
+        )
+        calls_before = spy.call_count
+        changes_before = conn.total_changes
+
+        first = _result_payload(server.dispatch(
+            "check_prior_attempts", {"design": _design_payload(f"check-{relation}-design")}
+        ))
+        second = _result_payload(server.dispatch(
+            "check_prior_attempts", {"design": _design_payload(f"check-{relation}-design")}
+        ))
+
+        preview = first["pre_mint_structural_complexity"]
+        assert preview["calculated"] == 2.0
+        assert preview["maximum"] == maximum
+        assert preview["relation"] == relation
+        assert first == second
+        assert conn.total_changes == changes_before
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+        assert spy.call_count == calls_before
+
+    def test_check_prior_attempts_reports_unknown_for_incompatible_bound_campaign(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        incompatible = BoundCampaign(row_id=campaign.id + 1, public_id=campaign.campaign_id)
+        ctx = _authoring_context(conn, tmp_path, campaign=incompatible)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "check-incompatible-binding"),
+            _connected(fake_mt5),
+            authoring_context=ctx,
+            verification_context=_verification_context(conn, tmp_path, campaign=incompatible),
+        )
+        changes_before = conn.total_changes
+
+        payload = _result_payload(server.dispatch(
+            "check_prior_attempts", {"design": _design_payload("check-incompatible-design")}
+        ))
+
+        assert payload["pre_mint_structural_complexity"] == {
+            "status": "unknown",
+            "reason": "The MCP-bound campaign identity is incompatible with its persisted limits.",
+        }
+        assert conn.total_changes == changes_before
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
 
     def test_check_prior_attempts_surfaces_a_prior_registration_and_never_raises(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path

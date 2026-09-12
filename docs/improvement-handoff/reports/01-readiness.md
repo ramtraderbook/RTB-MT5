@@ -1,120 +1,93 @@
-# 01-readiness implementation report
+# Step 01 readiness — closure report
 
-## Status
+## Outcome
 
-**new bounded candidate pending fresh Judgment Day** — this candidate retains the previously approved readiness work and adds two explicitly authorized informational findings: the predeclared presence flag is now `immutable_robustness_config_pin`, and the frontend validates the complete optional preview contract at the API boundary. The working tree already contained the partial readiness implementation plus untracked `%TEMP%jd_scope.diff` and `docs/improvement-handoff/`; the unrelated diff and all handoff source documents were preserved. No commit, push, production database, terminal/audit execution, download, OOS spend, minting, or order operation occurred.
+**Ready for parent-owned RDD inspection after documentation normalization.** Step 01 adds an observational structural-complexity preview to the existing MCP `check_prior_attempts` tool; it creates no new tool and does not change mint-time enforcement.
 
-## Inputs and discoveries
+This Step 01 unit changes **five code/test files plus this report (six files total)**:
 
-Read completely:
+- `backend/src/rtb/campaign/usage.py`
+- `backend/src/rtb/flow/authoring.py`
+- `backend/src/rtb/mcp/authoring.py`
+- `backend/tests/test_campaign_usage.py`
+- `backend/tests/test_mcp_authoring.py`
+- `docs/improvement-handoff/reports/01-readiness.md`
 
-- `docs/improvement-handoff/README.md`
-- `docs/improvement-handoff/proposal.md`
-- `docs/improvement-handoff/design.md`
-- `docs/improvement-handoff/prompts/01-readiness.md`
-- `docs/improvement-handoff/reports/README.md`
+No commit, push, production database access, terminal/audit action, download, OOS spend, candidate mint, policy change, or order operation occurred. Parent owns review; this report claims no RDD or Judgment Day verdict.
 
-The existing readiness route was already a read projection but separately repeated the real-tick coverage predicate. `admit_candidate_drive()` remains the dispatch authority and repeats all admission checks. The existing predicate was read-only but returned no coverage table on success, so the smallest additive change was to return its already-built table without changing failures.
+## Change contract
 
-The round-1 inspection confirmed that execution fidelity is available from the write-once `campaign_execution_fidelity_policies` row and the selected pipeline profile. Campaign-scoped unattended OOS authorization and the applicability/answers for creation-time unattended operator decisions are not persisted. The correction therefore projects those facts as `unknown` with reasons instead of inferring authorization.
+| Topic | Result |
+| --- | --- |
+| Existing tool | `check_prior_attempts` keeps its existing tool identity and gains an additive `pre_mint_structural_complexity` output contract. No new tool was created. |
+| Preview | `available` returns `calculated`, immutable `maximum`, `relation` (`below`, `equal`, or `above`), and explanation. `unknown` returns an explicit reconciliation reason. |
+| Authority | `strategy_complexity()` is the public pure helper; `compute_campaign_usage()` and mint-time `enforce_campaign_limits()` remain the later authoritative enforcement path. |
+| Scope | The MCP handler reconciles only the bound `AuthoringContext` campaign identity. The caller supplies neither campaign nor complexity score. |
 
-## Changed files and behavior
+The preview is informational only: it never rejects, mints, authorizes a later mint, or changes campaign usage behavior.
 
-- `backend/src/rtb/operator_jobs/readiness.py`: added pure, non-authoritative complexity, tick-coverage, and unattended-prerequisite preview helpers. Coverage distinguishes complete (`covered`), incomplete (`missing`), and unavailable/incompatible authority (`unknown`). The unattended projection distinguishes execution-fidelity readiness from unpersisted authorization/decision facts.
-- `backend/src/rtb/real_tick_admission.py`: successful read-only coverage validation now returns the existing sanitized availability table; callers that ignore it retain their behavior.
-- `backend/src/rtb/api/routes/workflow.py`: `GET /candidates/{candidate_id}/readiness` exposes the current preview: structural complexity against the immutable campaign limit, requested terminal/profile/symbol/period/evaluation windows, persisted policy facts, coverage, and truthful unattended prerequisites. `immutable_robustness_config_pin` precisely names presence of `CampaignRobustnessConfigRecord`; persistence and policy are unchanged. It validates persisted and selected-profile `funnel-v1` facts but does not call `admit_candidate_drive()`.
-- `backend/tests/test_real_tick_admission.py`: covers coverage states, complexity below/equal/above boundaries, immutable database bytes across preview, no dispatch or launcher call, and a covered preview becoming stale before the later dispatch. It also covers unknown unpersisted unattended facts, missing versus ready execution fidelity, and the supported first-drive case where the selected profile declares `funnel-v1` before the campaign row is pinned. The dispatch remains refused before a job launch.
-- `frontend/src/api/workflow.ts`: types and validates the complete optional preview contract. Exact status enums, nullable values, requested scope, every window and missing range, coverage minute counts, predeclared fields, and optional unattended/fidelity records are checked before the page receives them. A legacy response with no `preview` remains accepted; a malformed or version-skewed preview is rejected at the API boundary.
-- `frontend/src/pages/CandidateDetailPage.tsx` and `.test.tsx`: display the preview, including unattended unknown reasons and execution-fidelity source statuses, and explicitly state that dispatch rechecks authoritative conditions. The UI uses the accurately named immutable robustness-config pin. The `JD2-A-001` correction distinguishes unknown requested scope from a known window set, lists every requested start/end-exclusive range, and renders the available covered/tradable-minute evidence for each returned coverage row.
+## Current independent evidence
 
-No API response model, candidate dossier projection, campaign-usage, M1-capacity, admission, minting, terminal, or mutable readiness-state behavior was changed.
+The independent verifier recorded the following evidence for this Step 01 implementation. It is separate from the historical readiness evidence below.
 
-## Verification
+### RED: isolated baseline
 
-CWD: repository root unless stated otherwise.
+- **Method/base:** `git archive HEAD 4cef3536`, applying the test-only diff in an OS temporary directory and using the original venv.
+- **Command:**
 
-```text
-./.venv/Scripts/python.exe -m pytest -q backend/tests/test_real_tick_admission.py
-```
+  ```text
+  ./.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_authoring.py::TestCheckPriorAttemptsTool::test_check_prior_attempts_previews_bound_campaign_complexity_before_mint
+  ```
 
-Initial result: **7 passed**. After the `JD-A-001` correction: **10 passed**. The correction's strict RED run was **2 failed, 7 deselected** because `predeclared.unattended` was absent; the same focused selection then passed **2 passed, 7 deselected**. The final GREEN includes complete/incomplete/legacy coverage, 49/50/51 complexity boundaries, no preview dispatch/launcher invocation, byte-for-byte unchanged temporary database, stale-before-dispatch refusal, unpersisted prerequisite unknowns, and execution-fidelity source states.
+- **Observed result:** exit **1**, `KeyError: 'pre_mint_structural_complexity'`.
 
-```text
-./.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_operator_workflow.py backend/tests/test_m1_capacity.py
-```
-
-Result: **54 passed**. One pre-existing Starlette TestClient deprecation warning was emitted.
-
-A diagnostic combined invocation adding `backend/tests/test_real_tick_admission.py` selected 64 tests and produced **63 passed, 1 failed**: the legacy-coverage case's physical database-byte assertion observed an order-dependent SQLite file-layout/checkpoint change. That same three-case test passed in isolation, and the complete focused module passed. This correction did not broaden into the unrelated test-order/physical-file issue.
+### GREEN and static checks
 
 ```text
-cd frontend && npm test -- CandidateDetailPage.test.tsx
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_mcp_authoring.py::TestCheckPriorAttemptsTool backend/tests/test_flow_authoring.py::TestCheckPriorAttempts backend/tests/test_campaign_usage.py
 ```
 
-Result before NEW Judgment Day: **20 passed**. The focused `JD-A-001` UI assertion first produced **1 failed, 19 skipped** because the unattended section was absent, then produced **1 passed, 19 skipped** after rendering the projection.
-
-For `JD2-A-001`, the backend RED selection produced **3 failed, 7 deselected** because requested scope had no known/unknown status. The frontend RED selection produced **2 failed, 19 skipped** because exact ranges and covered-minute evidence were absent and unknown scope still rendered as zero windows. After the bounded correction:
+Independent GREEN: **38 passed**. Coverage includes unregistered MCP designs, below/equal/above relations, incompatible bound identity, deterministic repeated reads, immutable/no-write behavior, no MT5 call during dispatch, and existing mint-limit coverage.
 
 ```text
-./.venv/Scripts/python.exe -m pytest -q backend/tests/test_real_tick_admission.py backend/tests/test_api_operator_workflow.py backend/tests/test_m1_capacity.py
+./.venv/Scripts/python.exe -m ruff check backend/src/rtb/campaign/usage.py backend/src/rtb/flow/authoring.py backend/src/rtb/mcp/authoring.py backend/tests/test_campaign_usage.py backend/tests/test_flow_authoring.py backend/tests/test_mcp_authoring.py
 ```
 
-Result: **64 passed**, with one pre-existing Starlette TestClient deprecation warning.
+Independent result: **All checks passed**.
 
 ```text
-cd frontend && npm test -- CandidateDetailPage.test.tsx
+git diff --check
 ```
 
-Result: **21 passed**. The added assertions cover a known non-empty requested range, its returned covered/tradable-minute evidence, and an unavailable profile rendered as unknown scope rather than zero windows.
+Independent result: exit **0**.
+
+The verifier also confirmed no live mutation: no production database, MT5/terminal, audit, download, OOS, mint, or order operation occurred. Broad backend, live-terminal, frontend, and frontend E2E suites remain **unverified** for this bounded Step 01 unit.
+
+## Closure-normalization validation
+
+No behavioral tests were rerun for this documentation-only closure correction. The current focused checks are limited to the permitted edit surfaces:
 
 ```text
-./.venv/Scripts/python.exe -m ruff check backend/src/rtb/api/routes/workflow.py backend/src/rtb/operator_jobs/readiness.py backend/src/rtb/real_tick_admission.py backend/tests/test_real_tick_admission.py
+./.venv/Scripts/python.exe -m ruff check backend/src/rtb/campaign/usage.py
 ```
-
-Result: **passed** after removing one extra import-block blank line found by the first focused run.
 
 ```text
-cd frontend && npm run lint
+git diff --check
 ```
 
-Result: exit 0, with four existing `no-unsafe-optional-chaining` warnings in `CandidateDetailPage.test.tsx` (now at lines 189, 190, 728, and 731); this correction did not change those expressions.
+## Historical evidence and limitations (not current evidence)
 
-```text
-cd frontend && npm exec tsc -- --noEmit
-```
+The prior readiness work remains historical context only; it does not validate this MCP-only additive preview. Its recorded evidence included:
 
-Result: exit 0.
+- Focused backend results of **7 passed**, then **10 passed** after `JD-A-001`; API/M1 focused results of **54 passed**; later focused backend results of **64 passed**; frontend focused results of **20 passed**, then **21 passed**; and an independent read-only verifier result of **61 passed**.
+- A diagnostic combined invocation with `backend/tests/test_real_tick_admission.py` that selected 64 tests and recorded **63 passed, 1 failed**. The failure was order-dependent: the legacy-coverage physical SQLite-byte assertion observed a file-layout/checkpoint change. The isolated three-case test and complete focused module passed. That diagnostic remains non-green and was not broadened into an unrelated test-order/physical-file change.
+- Historical focused Ruff, frontend lint, TypeScript, and `git diff --check` evidence, including the recorded pre-existing Starlette TestClient deprecation warning and four existing frontend optional-chaining warnings.
+- Prior Judgment Day terminal outcomes remain historical records only: this closure neither alters them nor creates a new Judgment Day outcome.
 
-An independent read-only verifier reran the combined focused backend suite (**61 passed**), Ruff, the focused frontend suite (**20 passed**), and TypeScript (**exit 0**). It also confirmed by source inspection that readiness does not dispatch or launch, while dispatch independently rechecks stale authority. Verification left the working tree unchanged.
+Historical readiness limitations also remain unchanged: preview is observational; later dispatch rechecks authority; no-trade capabilities, OOS safeguards, immutable campaign pins, and M1 capacity checks are unchanged; and unpersisted unattended authorization/decision facts remain `unknown` rather than inferred.
 
-`git diff --check` exited 0. Git emitted line-ending conversion warnings for the two edited frontend files; no whole-file line-ending normalization was performed. The full backend suite and frontend E2E suite were not run; focused regression, lint, and type evidence is the available proof for this bounded unit. The order-dependent combined diagnostic above remains non-green and is reported rather than hidden.
+## Review boundary
 
-## New candidate verification
+Review the additive `check_prior_attempts` output contract and the public helper name first. Do not treat this as a production behavior expansion: there is no new MCP tool, state-machine change, persistence change, route change, capability change, campaign-policy change, or external launch behavior change.
 
-```text
-cd frontend && npm test -- workflow.test.ts CandidateDetailPage.test.tsx
-```
-
-RED: before the complete guard, 9 malformed nested-preview cases were accepted (`9 failed, 6 passed`). GREEN: after the guard, **36 passed**. The tests cover malformed statuses, coverage minutes and missing ranges, requested scope/windows, predeclared pin type, unattended status, nullable fidelity name, and a valid legacy response without `preview`.
-
-```text
-./.venv/Scripts/python.exe -m pytest -q backend/tests/test_real_tick_admission.py
-```
-
-GREEN: **10 passed** with one pre-existing Starlette TestClient deprecation warning. The readiness response asserts the exact `immutable_robustness_config_pin` name and rejects the retired name.
-
-This is a new nine-file candidate and requires a fresh Judgment Day before commit; it is not a correction of the closed prior Judgment Day.
-
-## Invariants and limitations
-
-- Preview is observational. It reads current evidence and does not create a job, invoke `admit_candidate_drive()`, launch a terminal, mint, download data, or write readiness state.
-- The later dispatch still evaluates its own admission checks. The changed-condition test proves a covered preview does not authorize a drive after profile authority becomes stale.
-- No-trade capabilities, OOS safeguards, immutable campaign pins, and existing M1 capacity checks remain unchanged.
-- Preview does not promise terminal availability, active-job exclusivity, runtime authority, OOS authorization, or any other dispatch-time condition. Unpersisted unattended OOS authorization and required operator decisions are explicitly `unknown`; those remain runtime/operator facts rather than inferred readiness.
-- Top-level `ready` remains the existing immediate-drive preview and is not an unattended-mode declaration. The nested unattended status is independently `unknown` while required authorization/decision facts are not persisted.
-
-## Rollback boundary and next step
-
-Rollback is limited to the seven source/test/UI files listed above and this report; remove only those owned changes with a non-destructive review/edit process. Do not touch `%TEMP%jd_scope.diff` or handoff source documents.
-
-The authorized `JD2-A-001` fix is ready for controller-owned scoped re-judgment. This fix agent did not launch re-judgment. `JD2-A-002` and `JD2-A-003` remain informational and unmodified. Stop here. Run prompt 02 only if the user explicitly supplies it.
+Rollback is limited to the five listed code/test files and this report, using non-destructive review/edit only. Preserve all unrelated and concurrent working-tree changes. Stop after parent-owned RDD inspection; do not advance to Step 02 without explicit user instruction.

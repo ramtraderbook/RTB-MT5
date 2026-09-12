@@ -80,6 +80,7 @@ from rtb.mcp.campaign_binding import BoundCampaign, CampaignBindingError, requir
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
+from rtb.storage.campaigns import CampaignRepository
 from rtb.storage.errors import StorageError
 
 __all__ = ["AuthoringContext", "build_authoring_tool_definitions"]
@@ -374,13 +375,43 @@ def _make_write_handler(current_session: Callable[[], AuthoringContext]) -> _Aut
     return _handler
 
 
-def _make_check_handler(workspace: AuthoringWorkspace) -> _AuthoringToolHandler:
+def _bound_campaign_complexity_preview(
+    ctx: AuthoringContext,
+) -> tuple[object | None, dict[str, object] | None]:
+    """Resolve the bound campaign for an advisory pre-mint preview.
+
+    BoundCampaign intentionally carries only immutable identity. Read the
+    immutable limits from that identity's row here; a mismatched or missing
+    row is unavailable information, never a caller-selectable campaign.
+    """
+    try:
+        campaign = CampaignRepository(ctx.workspace.conn).get(ctx.campaign.public_id)
+    except KeyError:
+        return None, {
+            "status": "unknown",
+            "reason": "The MCP-bound campaign is no longer available for complexity preview.",
+        }
+    if campaign.id != ctx.campaign.row_id:
+        return None, {
+            "status": "unknown",
+            "reason": "The MCP-bound campaign identity is incompatible with its persisted limits.",
+        }
+    return campaign, None
+
+
+def _make_check_handler(
+    current_session: Callable[[], AuthoringContext], workspace: AuthoringWorkspace
+) -> _AuthoringToolHandler:
     def _handler(
         connection: MT5Connection, arguments: dict[str, object]
     ) -> list[types.TextContent]:
         del connection  # authoring handlers never touch the MT5 connection
         try:
-            result = check_prior_attempts(workspace, design=arguments["design"])
+            ctx = current_session()
+            campaign, unavailable_preview = _bound_campaign_complexity_preview(ctx)
+            result = check_prior_attempts(workspace, design=arguments["design"], campaign=campaign)
+            if unavailable_preview is not None:
+                result["pre_mint_structural_complexity"] = unavailable_preview
         except KeyError as exc:
             return _missing_argument_result(exc)
         except (FlowError, ValidationError) as exc:
@@ -548,7 +579,10 @@ _CHECK_TOOL = types.Tool(
         "with its own earlier attempts on purpose. "
         "COVERAGE ONLY: it reports where the search has already been and NEVER what "
         "was measured there; no profit, drawdown, or out-of-sample figure can reach "
-        "this payload. "
+        "this payload. It additionally reports `pre_mint_structural_complexity`, an "
+        "observational comparison of this unregistered design against the MCP-bound "
+        "campaign's immutable complexity ceiling. The caller supplies neither campaign "
+        "nor score. `unknown` means the bound identity cannot be reconciled to limits. "
         "Read-only; NEVER blocks or rejects -- a match is information, not a veto. "
         "NON-TRADE."
         + OK_CONTRACT_NOTE
@@ -594,6 +628,7 @@ def build_authoring_tool_definitions(
             tool=_WRITE_TOOL, handler=_map_database_error(_make_write_handler(current_session))
         ),
         _AuthoringToolDefinition(
-            tool=_CHECK_TOOL, handler=_map_database_error(_make_check_handler(workspace))
+            tool=_CHECK_TOOL,
+            handler=_map_database_error(_make_check_handler(current_session, workspace)),
         ),
     )
