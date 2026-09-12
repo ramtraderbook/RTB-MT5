@@ -99,7 +99,7 @@ def test_progress_projection_uses_only_persisted_select_data() -> None:
         "unit": "runs", "recorded_at_utc": "then",
             "outcome": {
                 "execution": "active", "research": "unknown", "stage": None,
-                "reason": "research_evidence_unavailable",
+                "reason": "oos_binding_unavailable_legacy_schema",
             },
     }
     assert not set(writes) & {

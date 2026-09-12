@@ -134,4 +134,61 @@ The inherited 2B-a focused evidence reran green (`47 passed in 10.85s`); local m
 ```text
 ./.venv/Scripts/python.exe -m ruff check backend/src/rtb/campaign/service.py backend/src/rtb/storage/schema.py backend/src/rtb/storage/operator_job_oos.py backend/tests/test_orchestrator_driver.py backend/tests/test_operator_job_oos_binding.py backend/tests/test_storage_schema_migration_066.py
 ```
-Observed: `All checks passed!` `git diff --check` passed with only the existing LF-to-CRLF informational warning. Final cumulative tracked-plus-untracked change: **391 additions, 0 deletions**. The deferred boundary is **2B-b**: outcomes/projections remain research `unknown` with stage `null`; no classification or consumer work is included.
+Observed: `All checks passed!` `git diff --check` passed with only the existing LF-to-CRLF informational warning. Final cumulative tracked-plus-untracked change: **391 additions, 0 deletions**. The deferred boundary was **2B-b**: outcomes/projections remained research `unknown` with stage `null` until a separately scoped read-side classification slice.
+
+## Slice 2B-b — bound OOS outcome projection
+
+**Status: partial.** Base/HEAD/CWD: `be9705623d0820912afb52be7bbb814cd35ad0d1`; `C:/Users/Administrator/Desktop/RTB-MT5`.
+
+This slice consumes only immutable `operator_job_oos_bindings` and its exact joined `oos_results.passed` value. A supervised `drive` job with one consistent binding reports `research: oos_passed` or `oos_failed`, `stage: out_of_sample`, and `reason: bound_oos_result`. Execution remains a separate raw job-state classification.
+
+OOS pass is not `APPROVED_FOR_DEMO`; OOS failure is not terminal strategy rejection. The projection does not read candidate state, launcher stdout/stderr, exit code, timestamps, or inferred lifecycle state.
+
+Non-drive jobs stay `unknown` / `not_a_drive_job`. Direct CLI or unbound drives stay `unknown` / `no_supervised_oos_binding`; a missing job subject, legacy database without the migration-066 table, missing result, inconsistent subjects, invalid `passed`, or multiple tampered bindings each remains `unknown` with an explicit reason. The SELECT-only projection repairs, backfills, and mutates nothing. API and frontend consumers remain untouched.
+
+### TDD and focused evidence
+
+RED, before production change:
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_outcomes.py
+```
+
+Observed: `1 failed, 2 passed`; the bound pass assertion observed the prior `research: unknown`, `stage: null`, and `research_evidence_unavailable`, rather than a fixture error.
+
+GREEN and triangulation:
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_outcomes.py backend/tests/test_one_session_research_flow.py::test_progress_projection_uses_only_persisted_select_data backend/tests/test_one_session_research_flow.py::test_mcp_progress_is_select_only_does_not_reconcile_and_has_default_index_url
+```
+
+Observed: `10 passed in 1.17s`. Isolated in-memory schemas cover exact passed/failed binding, later candidate terminal state, unbound/direct and non-drive jobs, legacy table absence, missing/malformed/conflicting tampered bindings, stdout/exit/timestamp irrelevance, execution mapping, stable `to_dict()`, and SELECT-only one-session compatibility.
+
+Independent final verification ran the exact commands below:
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_outcomes.py backend/tests/test_one_session_research_flow.py
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_storage_schema_migration_066.py backend/tests/test_operator_job_oos_binding.py
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_observability.py
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_projections.py backend/tests/test_api_operator_workflow.py
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_permissions.py
+```
+
+Observed, respectively: `36 passed in 2.67s`; `11 passed in 3.73s`; `8 passed, 1 warning in 3.60s`; `68 passed, 3 warnings in 33.81s`; and `112 passed in 4.94s` — **235 passed, 0 failed, 4 warnings** across the selected modules.
+
+```text
+./.venv/Scripts/python.exe -m ruff check backend/src/rtb/operator_jobs/outcomes.py backend/tests/test_operator_job_outcomes.py backend/tests/test_one_session_research_flow.py
+git diff --check
+```
+
+Observed: Ruff passed on the three changed Python files; `git diff --check` exited 0 with LF-to-CRLF informational warnings only. Pre-judgment slice diff: **253 additions, 9 deletions** across the four changed paths.
+
+### Independent Judgment Day
+
+Receipt-driven development is explicitly `disabled/unmanaged` for this repository; no RDD approval or receipt is claimed. Independent Judgment Day froze tree `3933e483176e81f2245fd2f1db4445c8f021eb35`. Judge A raised `JD-A-001`: incomplete OOS evidence schemas could propagate a bounded query `OperationalError` instead of returning `unknown`; Judge B returned no rows.
+
+The surgical correction recognizes only missing OOS evidence tables or columns as schema-unavailable, while unrelated operational errors still propagate. Focused RED observed `1 failed, 10 passed`; GREEN observed outcomes `11 passed`, one-session projections `27 passed`, migration-066/binding `11 passed`, Ruff and diff-check clean. Both blind judges independently resolved `JD-A-001` as `verified`; no severe finding survives.
+
+### Limitations and next boundary
+
+This remains a partial Step 02 report. It establishes no unique evaluation identity, aggregate, indicator, rollup, historical reconstruction, API/frontend consumer, or Step 3 work. The next same-prompt slice is **unique evaluation identity/aggregates**, not Step 3. Roll back only this slice's owned files through non-destructive review/edit.
