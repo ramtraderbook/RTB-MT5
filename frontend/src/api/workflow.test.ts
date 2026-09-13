@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mockFetch } from "../test/mockFetch";
 import { decideScreening, decideTickDivergence, getOperatorJob, getReadiness, listOperatorJobs } from "./workflow";
 
@@ -47,6 +47,169 @@ describe("operator workflow API", () => {
     mockFetch(200, { items: [], next_cursor: null });
     expect(await listOperatorJobs(undefined, undefined, undefined, 200)).toEqual({ kind: "ok", data: { items: [], next_cursor: null } });
     expect(globalThis.fetch).toHaveBeenCalledWith("/api/operator-jobs?limit=200", undefined);
+  });
+
+  type Contract = Record<string, unknown>;
+
+  function completeAdditiveContract(): Contract {
+    return {
+      row: {
+        job_id: "job-1", kind: "drive", state: "succeeded", campaign_public_id: "campaign-1",
+        candidate_public_id: "candidate-1", created_at_utc: "2026-08-27T16:00:00Z", finished_at_utc: null,
+        exit_code: 0, phase: null, completed_units: null, total_units: null, unit: null, recorded_at_utc: null,
+        execution_outcome: "completed", research_outcome: "oos_passed", research_stage: "final-oos",
+        research_reason: "Verified", evaluation_identity: { kind: "oos_result", id: 3 },
+        family_fingerprint: "f".repeat(64), diagnostic_category: "present",
+      },
+      summary: {
+        execution_jobs_total: 4, execution_state_counts: { succeeded: 4 }, execution_outcome_counts: { completed: 4 },
+        verified_evaluations_total: 2, oos_passed: 1, oos_failed: 1, unknown_jobs: 2,
+        oos_pass_percent: 50, oos_failed_percent: 50, distinct_candidates: 3, distinct_families: 2,
+        unknown_family_jobs: 1, execution_unit: "operator_job", evaluation_unit: "database_local_oos_evaluation",
+        family_unit: "advisory_structural_family_fingerprint", database_local: true,
+        family_is_economic_independence: false,
+      },
+    };
+  }
+
+  function operatorJobPage(contract: Contract): Record<string, unknown> {
+    return { items: [contract.row], next_cursor: "cursor+next", summary: contract.summary };
+  }
+
+  function leafPaths(value: unknown, prefix = ""): string[] {
+    if (value !== null && typeof value === "object") {
+      return Object.entries(value).flatMap(([key, child]) => leafPaths(child, prefix ? `${prefix}.${key}` : key));
+    }
+    return [prefix];
+  }
+
+  function readLeaf(contract: Contract, path: string): unknown {
+    return path.split(".").reduce<unknown>((value, key) => (value as Contract)[key], contract);
+  }
+
+  function setLeaf(contract: Contract, path: string, replacement: unknown): void {
+    const keys = path.split(".");
+    const parent = keys.slice(0, -1).reduce<Contract>((value, key) => value[key] as Contract, contract);
+    parent[keys.at(-1)!] = replacement;
+  }
+
+  function deleteLeaf(contract: Contract, path: string): void {
+    const keys = path.split(".");
+    const parent = keys.slice(0, -1).reduce<Contract>((value, key) => value[key] as Contract, contract);
+    delete parent[keys.at(-1)!];
+  }
+
+  const contractLeafPaths = leafPaths(completeAdditiveContract());
+  const invalidLeafMutations = contractLeafPaths.map((path) => [path, (contract: Contract) => {
+    const value = readLeaf(contract, path);
+    setLeaf(contract, path, value === null ? true : typeof value === "string" ? 1 : typeof value === "number" ? "invalid" : "invalid");
+  }] as const);
+
+  it("derives exhaustive malformed leaf coverage from the complete contract", () => {
+    expect(new Set(invalidLeafMutations.map(([path]) => path))).toEqual(new Set(contractLeafPaths));
+  });
+
+  it("accepts the complete additive operator-job contract", async () => {
+    mockFetch(200, operatorJobPage(completeAdditiveContract()));
+    await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok", data: { summary: { oos_passed: 1 } } });
+  });
+
+  it.each(invalidLeafMutations)("fails closed for malformed additive %s", async (_path, mutate) => {
+    const contract = completeAdditiveContract();
+    mutate(contract);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  const summaryLeafPaths = Object.keys(completeAdditiveContract().summary as Contract)
+    .map((key) => `summary.${key}`);
+  it.each(summaryLeafPaths)("rejects partial summary missing %s", async (path) => {
+    const contract = completeAdditiveContract();
+    deleteLeaf(contract, path);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it.each([0, -1, 1.5])("rejects non-positive evaluation identity id %s", async (id) => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, "row.evaluation_identity.id", id);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  const countLeafPaths = contractLeafPaths.filter((path) => path.startsWith("summary.") &&
+    !path.endsWith("percent") && Number.isInteger(readLeaf(completeAdditiveContract(), path)));
+  it.each(countLeafPaths.flatMap((path) => [[path, -1], [path, 1.5]] as const))(
+    "rejects non-integer or negative count %s", async (path, value) => {
+      const contract = completeAdditiveContract();
+      setLeaf(contract, path, value);
+      mockFetch(200, operatorJobPage(contract));
+      await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+    },
+  );
+
+  const fixedLabelPaths = Object.entries(completeAdditiveContract().summary as Contract)
+    .filter(([, value]) => typeof value === "string").map(([key]) => `summary.${key}`);
+  it.each(fixedLabelPaths)("rejects altered fixed label %s", async (path) => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, path, "incorrect");
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  const fixedBooleanPaths = Object.entries(completeAdditiveContract().summary as Contract)
+    .filter(([, value]) => typeof value === "boolean").map(([key]) => `summary.${key}`);
+  it.each(fixedBooleanPaths)("rejects altered fixed boolean %s", async (path) => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, path, !readLeaf(contract, path));
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it.each([-1, 101, Number.NaN])("rejects out-of-range OOS percentage %s", async (percentage) => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, "summary.oos_pass_percent", percentage);
+    if (Number.isNaN(percentage)) {
+      vi.stubGlobal("fetch", vi.fn(async () => ({
+        ok: true, status: 200, json: async () => operatorJobPage(contract), text: async () => "",
+      } as Response)));
+    } else {
+      mockFetch(200, operatorJobPage(contract));
+    }
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("accepts nullable OOS percentages", async () => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, "summary.oos_pass_percent", null);
+    setLeaf(contract, "summary.oos_failed_percent", null);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok" });
+  });
+
+  it.each([0, 100])("accepts OOS percentage boundary %s", async (percentage) => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, "summary.oos_pass_percent", percentage);
+    setLeaf(contract, "summary.oos_failed_percent", percentage);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok" });
+  });
+
+  it("encodes trailing operator-job options without changing positional calls", async () => {
+    mockFetch(200, { items: [], next_cursor: null });
+    await listOperatorJobs("candidate/a", "running", undefined, 10, {
+      kind: "drive", research: "oos_passed", created_from_utc: "2026-08-01T00:00:00Z",
+      created_to_utc: "2026-09-01T00:00:00Z", cursor: "cursor+next",
+    });
+    expect(globalThis.fetch).toHaveBeenCalledWith(
+      "/api/operator-jobs?limit=10&candidate=candidate%2Fa&state=running&kind=drive&research=oos_passed&created_from=2026-08-01T00%3A00%3A00Z&created_to=2026-09-01T00%3A00%3A00Z&cursor=cursor%2Bnext",
+      undefined,
+    );
+  });
+
+  it("accepts a legacy operator-job page without additive fields", async () => {
+    mockFetch(200, { items: [], next_cursor: null });
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "ok", data: { items: [], next_cursor: null } });
   });
 
   it("accepts a legacy readiness response without the additive preview", async () => {

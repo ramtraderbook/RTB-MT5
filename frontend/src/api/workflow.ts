@@ -105,12 +105,15 @@ export function decideScreening(
   );
 }
 
+export type OperatorJobKind = "drive" | "export" | "staged_execution";
+export type OperatorJobResearchOutcome = "oos_passed" | "oos_failed" | "unknown";
+
 export interface OperatorJobListItem {
   job_id: string;
-  kind: "drive" | "export" | "staged_execution";
+  kind: OperatorJobKind;
   state: OperatorJobResponse["state"];
   campaign_public_id: string | null;
-  candidate_public_id: string;
+  candidate_public_id: string | null;
   created_at_utc: string;
   finished_at_utc: string | null;
   exit_code: number | null;
@@ -119,11 +122,47 @@ export interface OperatorJobListItem {
   total_units: number | null;
   unit: string | null;
   recorded_at_utc: string | null;
+  execution_outcome?: "active" | "completed" | "failed" | "lost" | "unknown";
+  research_outcome?: OperatorJobResearchOutcome;
+  research_stage?: string | null;
+  research_reason?: string;
+  evaluation_identity?: { kind: "oos_result"; id: number } | null;
+  family_fingerprint?: string | null;
+  diagnostic_category?: "none" | "present";
+}
+
+export interface OperatorJobOutcomeSummary {
+  execution_jobs_total: number;
+  execution_state_counts: Record<string, number>;
+  execution_outcome_counts: Record<string, number>;
+  verified_evaluations_total: number;
+  oos_passed: number;
+  oos_failed: number;
+  unknown_jobs: number;
+  oos_pass_percent: number | null;
+  oos_failed_percent: number | null;
+  distinct_candidates: number;
+  distinct_families: number;
+  unknown_family_jobs: number;
+  execution_unit: "operator_job";
+  evaluation_unit: "database_local_oos_evaluation";
+  family_unit: "advisory_structural_family_fingerprint";
+  database_local: true;
+  family_is_economic_independence: false;
 }
 
 export interface OperatorJobListResponse {
   items: OperatorJobListItem[];
   next_cursor: string | null;
+  summary?: OperatorJobOutcomeSummary;
+}
+
+export interface OperatorJobListOptions {
+  kind?: OperatorJobKind;
+  research?: OperatorJobResearchOutcome;
+  created_from_utc?: string;
+  created_to_utc?: string;
+  cursor?: string;
 }
 
 export interface AuthoringGuidanceResponse {
@@ -190,6 +229,15 @@ const readiness = (value: unknown): value is ReadinessResponse =>
   (value.preview === undefined || readinessPreview(value.preview));
 const JOB_KINDS = new Set(["drive", "export", "staged_execution"]);
 const JOB_STATES = new Set(["queued", "running", "succeeded", "refused", "failed", "lost"]);
+const EXECUTION_OUTCOMES = new Set(["active", "completed", "failed", "lost", "unknown"]);
+const RESEARCH_OUTCOMES = new Set(["oos_passed", "oos_failed", "unknown"]);
+const DIAGNOSTIC_CATEGORIES = new Set(["none", "present"]);
+const isNonNegativeInteger = (value: unknown): boolean =>
+  typeof value === "number" && Number.isInteger(value) && value >= 0;
+const isPositiveInteger = (value: unknown): boolean =>
+  typeof value === "number" && Number.isInteger(value) && value > 0;
+const isPercentage = (value: unknown): boolean =>
+  typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
 const job = (value: unknown): value is OperatorJobResponse =>
   object(value) && typeof value.job_id === "string" && typeof value.kind === "string" &&
   JOB_KINDS.has(value.kind) && typeof value.state === "string" && JOB_STATES.has(value.state) &&
@@ -199,21 +247,34 @@ const job = (value: unknown): value is OperatorJobResponse =>
   (value.terminal_id === undefined || value.terminal_id === null || typeof value.terminal_id === "string") &&
   (value.idempotency_key === undefined || value.idempotency_key === null || typeof value.idempotency_key === "string");
 const listedJob = (value: unknown): value is OperatorJobListItem => object(value) &&
-  typeof value.job_id === "string" && typeof value.kind === "string" &&
-  JOB_KINDS.has(value.kind) &&
-  typeof value.state === "string" && JOB_STATES.has(value.state) &&
-  typeof value.candidate_public_id === "string" && typeof value.created_at_utc === "string" &&
-  (value.campaign_public_id === null || typeof value.campaign_public_id === "string") &&
-  (value.finished_at_utc === null || typeof value.finished_at_utc === "string") &&
-  (value.exit_code === null || typeof value.exit_code === "number") &&
-  (value.phase === null || typeof value.phase === "string") &&
-  (value.completed_units === null || typeof value.completed_units === "number") &&
-  (value.total_units === null || typeof value.total_units === "number") &&
-  (value.unit === null || typeof value.unit === "string") &&
-  (value.recorded_at_utc === null || typeof value.recorded_at_utc === "string");
+  typeof value.job_id === "string" && typeof value.kind === "string" && JOB_KINDS.has(value.kind) &&
+  typeof value.state === "string" && JOB_STATES.has(value.state) && nullableString(value.candidate_public_id) &&
+  typeof value.created_at_utc === "string" && nullableString(value.campaign_public_id) &&
+  nullableString(value.finished_at_utc) && (value.exit_code === null || typeof value.exit_code === "number") &&
+  nullableString(value.phase) && (value.completed_units === null || isNonNegativeInteger(value.completed_units)) &&
+  (value.total_units === null || isNonNegativeInteger(value.total_units)) && nullableString(value.unit) &&
+  nullableString(value.recorded_at_utc) &&
+  (value.execution_outcome === undefined || typeof value.execution_outcome === "string" && EXECUTION_OUTCOMES.has(value.execution_outcome)) &&
+  (value.research_outcome === undefined || typeof value.research_outcome === "string" && RESEARCH_OUTCOMES.has(value.research_outcome)) &&
+  (value.research_stage === undefined || nullableString(value.research_stage)) &&
+  (value.research_reason === undefined || typeof value.research_reason === "string") &&
+  (value.evaluation_identity === undefined || value.evaluation_identity === null || object(value.evaluation_identity) &&
+    value.evaluation_identity.kind === "oos_result" && isPositiveInteger(value.evaluation_identity.id)) &&
+  (value.family_fingerprint === undefined || nullableString(value.family_fingerprint)) &&
+  (value.diagnostic_category === undefined || typeof value.diagnostic_category === "string" && DIAGNOSTIC_CATEGORIES.has(value.diagnostic_category));
+const countMap = (value: unknown): boolean => object(value) && Object.values(value).every(isNonNegativeInteger);
+const summary = (value: unknown): value is OperatorJobOutcomeSummary => object(value) &&
+  [value.execution_jobs_total, value.verified_evaluations_total, value.oos_passed, value.oos_failed,
+    value.unknown_jobs, value.distinct_candidates, value.distinct_families, value.unknown_family_jobs]
+    .every(isNonNegativeInteger) && countMap(value.execution_state_counts) && countMap(value.execution_outcome_counts) &&
+  (value.oos_pass_percent === null || isPercentage(value.oos_pass_percent)) &&
+  (value.oos_failed_percent === null || isPercentage(value.oos_failed_percent)) &&
+  value.execution_unit === "operator_job" && value.evaluation_unit === "database_local_oos_evaluation" &&
+  value.family_unit === "advisory_structural_family_fingerprint" && value.database_local === true &&
+  value.family_is_economic_independence === false;
 const jobList = (value: unknown): value is OperatorJobListResponse => object(value) &&
-  Array.isArray(value.items) && value.items.every(listedJob) &&
-  (value.next_cursor === null || typeof value.next_cursor === "string");
+  Array.isArray(value.items) && value.items.every(listedJob) && nullableString(value.next_cursor) &&
+  (value.summary === undefined || summary(value.summary));
 const guidance = (value: unknown): value is AuthoringGuidanceResponse =>
   object(value) && typeof value.binding_matches === "boolean" && Array.isArray(value.checklist);
 
@@ -249,11 +310,20 @@ export function getOperatorJob(jobId: string, signal?: AbortSignal) {
 }
 
 export function listOperatorJobs(
-  candidate?: string, state?: OperatorJobState, signal?: AbortSignal, limit = 50,
+  candidate?: string,
+  state?: OperatorJobState,
+  signal?: AbortSignal,
+  limit = 50,
+  options: OperatorJobListOptions = {},
 ) {
   const query = new URLSearchParams({ limit: String(limit) });
   if (candidate) query.set("candidate", candidate);
   if (state) query.set("state", state);
+  if (options.kind) query.set("kind", options.kind);
+  if (options.research) query.set("research", options.research);
+  if (options.created_from_utc) query.set("created_from", options.created_from_utc);
+  if (options.created_to_utc) query.set("created_to", options.created_to_utc);
+  if (options.cursor) query.set("cursor", options.cursor);
   return apiFetch(
     `/operator-jobs?${query}`,
     signal ? { signal } : undefined,
