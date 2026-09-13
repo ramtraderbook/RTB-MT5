@@ -44,6 +44,14 @@ _OOS_QUERY_SCHEMA_ERRORS = frozenset(
 
 
 @dataclass(frozen=True, slots=True)
+class EvaluationIdentity:
+    """Database-local identity of one immutable OOS decision row."""
+
+    kind: str
+    id: int
+
+
+@dataclass(frozen=True, slots=True)
 class OperatorJobOutcome:
     """A bounded interpretation; raw job state and output remain authoritative."""
 
@@ -51,8 +59,9 @@ class OperatorJobOutcome:
     research: ResearchOutcome
     stage: str | None
     reason: str
+    evaluation_identity: EvaluationIdentity | None = None
 
-    def to_dict(self) -> dict[str, str | None]:
+    def to_dict(self) -> dict[str, object]:
         return asdict(self)
 
 
@@ -120,12 +129,16 @@ def interpret_operator_job_outcome(
         return OperatorJobOutcome(
             execution, ResearchOutcome.UNKNOWN, None, "oos_binding_subject_mismatch"
         )
-    if type(passed) is not int or passed not in (0, 1):
+    if type(oos_id) is not int or oos_id <= 0 or type(passed) is not int or passed not in (0, 1):
         return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "oos_result_invalid")
     research = ResearchOutcome.OOS_PASSED if passed else ResearchOutcome.OOS_FAILED
-    return OperatorJobOutcome(execution, research, "out_of_sample", "bound_oos_result")
+    return OperatorJobOutcome(
+        execution, research, "out_of_sample", "bound_oos_result",
+        EvaluationIdentity(kind="oos_result", id=oos_id),
+    )
 
 
 __all__ = [
-    "ExecutionOutcome", "OperatorJobOutcome", "ResearchOutcome", "interpret_operator_job_outcome",
+    "EvaluationIdentity", "ExecutionOutcome", "OperatorJobOutcome", "ResearchOutcome",
+    "interpret_operator_job_outcome",
 ]

@@ -192,3 +192,38 @@ The surgical correction recognizes only missing OOS evidence tables or columns a
 ### Limitations and next boundary
 
 This remains a partial Step 02 report. It establishes no unique evaluation identity, aggregate, indicator, rollup, historical reconstruction, API/frontend consumer, or Step 3 work. The next same-prompt slice is **unique evaluation identity/aggregates**, not Step 3. Roll back only this slice's owned files through non-destructive review/edit.
+
+## Slice 2C — OOS-scoped evaluation identity
+
+**Pre-code design.** The proposed `evaluation_identity` is either `{"kind":"oos_result","id":<positive oos_results.id>}` or `null`. Its authority is the existing immutable `oos_results.id`, reached only through one complete, consistent migration-066 job binding. No table, hash, or parallel identity system is added.
+
+This key names one persisted OOS decision/evidence row—not a job, candidate, family, complete evaluation, or approval. Re-query and resume preserve it; unbound, legacy, malformed, contradictory, or insufficient evidence remains `null`. Current schema permits one OOS row per campaign, so distinct-decision tests use separate campaigns and candidates rather than inventing an impossible same-candidate history.
+
+The integer is unique only inside the current database. Copies may reuse row IDs, so cross-database merging remains unsupported without separate database-scope authority. Reads stay SELECT-only and never reconcile, repair, backfill, or mutate evidence. Step 02 remains partial; aggregates and Step 3 are out of scope.
+
+### Implementation and evidence
+
+`OperatorJobOutcome.evaluation_identity` is additive and defaults to `null`; the frozen nested value is emitted only after the existing binding, campaign, candidate, OOS-row, and passed-value validation succeeds. It is therefore independent of candidate/job state, stdout, exit code, and timestamps. Consumers must count tagged `evaluation_identity` values, never jobs or candidates.
+
+**Forecast:** this cohesive Slice 2C was estimated below 250 changed lines, safely inside the 400-line hard budget. Final diff from `9b29d8721191b8c7f1badf2f1338e448f4e1ab5c`: **93 additions, 16 deletions (109 lines)** across the four allowed paths.
+
+**RED** (before production edit):
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_outcomes.py -k evaluation_identity
+```
+
+Observed: `1 failed, 11 deselected`; the focused assertion failed with `KeyError: 'evaluation_identity'`, proving current absent behavior rather than setup/import failure.
+
+**GREEN:** the same command observed `1 passed, 11 deselected`. Regression commands/results:
+
+```text
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_outcomes.py backend/tests/test_one_session_research_flow.py  # 39 passed in 2.57s
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_oos_binding.py backend/tests/test_storage_schema_migration_066.py backend/tests/test_orchestrator_driver.py -k 'operator_job_oos_bindings or oos_binding or migration_066'  # 11 passed in 3.47s
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_operator_job_observability.py  # 8 passed, 1 warning in 3.32s
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_projections.py backend/tests/test_api_operator_workflow.py  # 68 passed, 3 warnings in 31.13s
+./.venv/Scripts/python.exe -m pytest -q backend/tests/test_permissions.py  # 112 passed in 4.50s
+./.venv/Scripts/python.exe -m ruff check backend/src/rtb/operator_jobs/outcomes.py backend/tests/test_operator_job_outcomes.py backend/tests/test_one_session_research_flow.py  # passed
+```
+
+Warnings are existing third-party/pytest collection warnings; all databases were in-memory or test-isolated. `git diff --check` is recorded after this report update. RDD: **disabled/unmanaged**. Status: **partial**. The next boundary is aggregates/indicators; do not implement it in this slice.

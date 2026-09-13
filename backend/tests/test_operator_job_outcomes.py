@@ -45,12 +45,13 @@ def _conn() -> sqlite3.Connection:
 
 def _job(
     conn: sqlite3.Connection, *, job_id: str, state: str = "succeeded", job_kind: str = "drive",
-    campaign: str | None = "campaign", launcher_kind: object = "APPROVED",
+    campaign: str | None = "campaign", candidate: str | None = "candidate",
+    launcher_kind: object = "APPROVED",
 ) -> None:
     stdout = json.dumps({"kind": launcher_kind, "exit_code": 0, "candidate_id": "candidate"})
     conn.execute(
         "INSERT INTO operator_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
-        (job_id, job_kind, state, campaign, "candidate", "created", "finished", 0, stdout,
+        (job_id, job_kind, state, campaign, candidate, "created", "finished", 0, stdout,
          "", None),
     )
 
@@ -76,8 +77,29 @@ def test_bound_oos_result_maps_pass_and_fail_without_execution_inference() -> No
 
         assert _outcome(conn, job_id) == {
             "execution": "lost", "research": expected, "stage": "out_of_sample",
-            "reason": "bound_oos_result",
+            "reason": "bound_oos_result", "evaluation_identity": {"kind": "oos_result", "id": 3},
         }
+
+
+def test_bound_oos_outcomes_expose_stable_database_local_evaluation_identity() -> None:
+    conn = _conn()
+    _job(conn, job_id="passed")
+    _bind_oos(conn, "passed", passed=1)
+    _job(conn, job_id="failed", campaign="campaign-2", candidate="candidate-2")
+    conn.execute("INSERT INTO campaigns VALUES (4, 'campaign-2')")
+    conn.execute("INSERT INTO candidates VALUES (5, 4, 'candidate-2', 'OPTIMIZED')")
+    conn.execute("INSERT INTO oos_results VALUES (6, 4, 5, 0)")
+    conn.execute("INSERT INTO operator_job_oos_bindings VALUES ('failed', 4, 5, 6)")
+    _job(conn, job_id="historical")
+
+    passed = _outcome(conn, "passed")
+    failed = _outcome(conn, "failed")
+
+    assert passed["evaluation_identity"] == {"kind": "oos_result", "id": 3}
+    assert _outcome(conn, "passed")["evaluation_identity"] == passed["evaluation_identity"]
+    assert failed["evaluation_identity"] == {"kind": "oos_result", "id": 6}
+    assert failed["evaluation_identity"] != passed["evaluation_identity"]
+    assert _outcome(conn, "historical")["evaluation_identity"] is None
 
 
 def test_drive_research_remains_unknown_for_every_launcher_claim() -> None:
@@ -97,11 +119,11 @@ def test_drive_research_remains_unknown_for_every_launcher_claim() -> None:
     ):
         assert _outcome(conn, job_id) == {
             "execution": "completed", "research": "unknown", "stage": None,
-            "reason": "no_supervised_oos_binding",
+            "reason": "no_supervised_oos_binding", "evaluation_identity": None,
         }
     assert _outcome(conn, "missing-campaign") == {
         "execution": "completed", "research": "unknown", "stage": None,
-        "reason": "missing_job_subject",
+        "reason": "missing_job_subject", "evaluation_identity": None,
     }
 
 
@@ -113,6 +135,7 @@ def test_candidate_terminal_state_does_not_reinterpret_bound_oos_decision() -> N
 
     assert _outcome(conn, "passed")["research"] == "oos_passed"
     assert _outcome(conn, "passed")["stage"] == "out_of_sample"
+    assert _outcome(conn, "passed")["evaluation_identity"] == {"kind": "oos_result", "id": 3}
 
 
 def test_stdout_exit_and_timestamp_do_not_change_bound_research_classification() -> None:
@@ -121,15 +144,18 @@ def test_stdout_exit_and_timestamp_do_not_change_bound_research_classification()
     _bind_oos(conn, "bound", passed=0)
     before = _outcome(conn, "bound")
     conn.execute(
-        "UPDATE operator_jobs SET stdout=?, exit_code=?, created_at_utc=?, finished_at_utc=? "
-        "WHERE id='bound'",
-        ('{"kind":"APPROVED"}', 99, "other-created", "other-finished"),
+        "UPDATE operator_jobs SET state=?, stdout=?, exit_code=?, "
+        "created_at_utc=?, finished_at_utc=? WHERE id='bound'",
+        ("lost", '{"kind":"APPROVED"}', 99, "other-created", "other-finished"),
     )
     after = _outcome(conn, "bound")
 
     assert before["research"] == after["research"] == "oos_failed"
     assert before["stage"] == after["stage"] == "out_of_sample"
     assert before["reason"] == after["reason"] == "bound_oos_result"
+    assert before["evaluation_identity"] == after["evaluation_identity"] == {
+        "kind": "oos_result", "id": 3,
+    }
 
 
 def test_non_drive_jobs_remain_explicitly_outside_research_interpretation() -> None:
@@ -138,7 +164,7 @@ def test_non_drive_jobs_remain_explicitly_outside_research_interpretation() -> N
 
     assert _outcome(conn, "export") == {
         "execution": "failed", "research": "unknown", "stage": None,
-        "reason": "not_a_drive_job",
+        "reason": "not_a_drive_job", "evaluation_identity": None,
     }
 
 
@@ -153,7 +179,7 @@ def test_malformed_oos_evidence_schema_stays_explicitly_unknown() -> None:
 
     assert _outcome(conn, "malformed") == {
         "execution": "completed", "research": "unknown", "stage": None,
-        "reason": "oos_binding_schema_unavailable",
+        "reason": "oos_binding_schema_unavailable", "evaluation_identity": None,
     }
 
 
@@ -189,7 +215,9 @@ def test_legacy_schema_and_unbound_direct_cli_stay_unknown() -> None:
     _job(direct, job_id="direct")
 
     assert _outcome(legacy, "legacy")["reason"] == "oos_binding_unavailable_legacy_schema"
+    assert _outcome(legacy, "legacy")["evaluation_identity"] is None
     assert _outcome(direct, "direct")["reason"] == "no_supervised_oos_binding"
+    assert _outcome(direct, "direct")["evaluation_identity"] is None
 
 
 def test_tampered_binding_subject_result_and_multiplicity_fail_closed() -> None:
@@ -205,6 +233,7 @@ def test_tampered_binding_subject_result_and_multiplicity_fail_closed() -> None:
         conn.execute(tamper)
         assert _outcome(conn, job_id) == {
             "execution": "completed", "research": "unknown", "stage": None, "reason": reason,
+            "evaluation_identity": None,
         }
 
     conn = _conn()
@@ -255,5 +284,5 @@ def test_execution_mapping_and_outcome_dict_shape_remain_stable() -> None:
         ExecutionOutcome.COMPLETED, ResearchOutcome.OOS_PASSED, "out_of_sample", "bound_oos_result"
     ).to_dict() == {
         "execution": "completed", "research": "oos_passed", "stage": "out_of_sample",
-        "reason": "bound_oos_result",
+        "reason": "bound_oos_result", "evaluation_identity": None,
     }
