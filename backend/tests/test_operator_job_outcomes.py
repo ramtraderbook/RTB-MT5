@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 
 from rtb.operator_jobs.outcomes import (
     ExecutionOutcome,
+    JoinedOosEvidence,
     OperatorJobOutcome,
     ResearchOutcome,
+    interpret_joined_operator_job_outcome,
     interpret_operator_job_outcome,
 )
 from rtb.operator_jobs.projections import operator_job_progress_projection
@@ -269,6 +272,40 @@ def test_bound_oos_projection_is_select_only() -> None:
         sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
         sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_PRAGMA,
     }
+
+
+def test_typed_joined_evidence_interpreter_is_pure_and_fails_closed() -> None:
+    evidence = JoinedOosEvidence(
+        binding_campaign_id=1, binding_candidate_id=2, binding_oos_result_id=3,
+        oos_result_id=3, oos_campaign_id=1, oos_candidate_id=2, passed=1,
+        public_campaign_id="campaign", public_candidate_id="candidate", candidate_campaign_id=1,
+    )
+    def interpret(rows, reason=None):
+        return interpret_joined_operator_job_outcome(
+            kind="drive", state="succeeded", candidate_id="candidate", campaign_id="campaign",
+            evidence_rows=rows, schema_reason=reason,
+        )
+    passed = interpret((evidence,))
+    assert passed.to_dict() == {
+        "execution": "completed", "research": "oos_passed", "stage": "out_of_sample",
+        "reason": "bound_oos_result", "evaluation_identity": {"kind": "oos_result", "id": 3},
+    }
+    assert interpret(()).reason == "no_supervised_oos_binding"
+    assert interpret((evidence, evidence)).reason == "conflicting_oos_bindings"
+    for mismatch in (
+        {"binding_campaign_id": 9}, {"binding_candidate_id": 9},
+        {"binding_oos_result_id": 9}, {"oos_campaign_id": 9},
+        {"oos_candidate_id": 9}, {"public_campaign_id": "other"},
+        {"public_candidate_id": "other"}, {"candidate_campaign_id": 9},
+    ):
+        assert interpret((replace(evidence, **mismatch),)).reason == "oos_binding_subject_mismatch"
+    for invalid in (
+        {"binding_oos_result_id": 0, "oos_result_id": 0}, {"passed": 2},
+    ):
+        assert interpret((replace(evidence, **invalid),)).reason == "oos_result_invalid"
+    assert interpret((evidence,), "oos_binding_unavailable_legacy_schema").reason == (
+        "oos_binding_unavailable_legacy_schema"
+    )
 
 
 def test_execution_mapping_and_outcome_dict_shape_remain_stable() -> None:

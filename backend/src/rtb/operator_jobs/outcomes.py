@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 
@@ -52,6 +53,22 @@ class EvaluationIdentity:
 
 
 @dataclass(frozen=True, slots=True)
+class JoinedOosEvidence:
+    """One named row from the exact supervised OOS evidence join."""
+
+    binding_campaign_id: object
+    binding_candidate_id: object
+    binding_oos_result_id: object
+    oos_result_id: object
+    oos_campaign_id: object
+    oos_candidate_id: object
+    passed: object
+    public_campaign_id: object
+    public_candidate_id: object
+    candidate_campaign_id: object
+
+
+@dataclass(frozen=True, slots=True)
 class OperatorJobOutcome:
     """A bounded interpretation; raw job state and output remain authoritative."""
 
@@ -76,17 +93,65 @@ def _execution(state: object) -> ExecutionOutcome:
     }.get(state, ExecutionOutcome.UNKNOWN)
 
 
+def interpret_joined_operator_job_outcome(
+    *, kind: object, state: object, candidate_id: object, campaign_id: object,
+    evidence_rows: Sequence[JoinedOosEvidence], schema_reason: str | None = None,
+) -> OperatorJobOutcome:
+    """Classify named, already-joined evidence without issuing SQL."""
+    execution = _execution(state)
+    if kind != "drive":
+        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "not_a_drive_job")
+    if not isinstance(campaign_id, str) or not isinstance(candidate_id, str):
+        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "missing_job_subject")
+    if schema_reason is not None:
+        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, schema_reason)
+    if not evidence_rows:
+        return OperatorJobOutcome(
+            execution, ResearchOutcome.UNKNOWN, None, "no_supervised_oos_binding"
+        )
+    if len(evidence_rows) != 1:
+        return OperatorJobOutcome(
+            execution, ResearchOutcome.UNKNOWN, None, "conflicting_oos_bindings"
+        )
+    evidence = evidence_rows[0]
+    if evidence.oos_result_id is None:
+        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "oos_result_missing")
+    if (
+        evidence.binding_campaign_id != evidence.oos_campaign_id
+        or evidence.binding_candidate_id != evidence.oos_candidate_id
+        or evidence.binding_oos_result_id != evidence.oos_result_id
+        or evidence.public_campaign_id != campaign_id
+        or evidence.public_candidate_id != candidate_id
+        or evidence.candidate_campaign_id != evidence.binding_campaign_id
+    ):
+        return OperatorJobOutcome(
+            execution, ResearchOutcome.UNKNOWN, None, "oos_binding_subject_mismatch"
+        )
+    if (
+        type(evidence.oos_result_id) is not int
+        or evidence.oos_result_id <= 0
+        or type(evidence.passed) is not int
+        or evidence.passed not in (0, 1)
+    ):
+        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "oos_result_invalid")
+    research = ResearchOutcome.OOS_PASSED if evidence.passed else ResearchOutcome.OOS_FAILED
+    return OperatorJobOutcome(
+        execution, research, "out_of_sample", "bound_oos_result",
+        EvaluationIdentity(kind="oos_result", id=evidence.oos_result_id),
+    )
+
+
 def interpret_operator_job_outcome(
     conn: sqlite3.Connection, *, job_id: str, kind: object, state: object, exit_code: object,
     stdout: object, candidate_id: object, campaign_id: object,
 ) -> OperatorJobOutcome:
     """Classify only an exact immutable OOS binding; never infer a strategy verdict."""
     del exit_code, stdout
-    execution = _execution(state)
-    if kind != "drive":
-        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "not_a_drive_job")
-    if not isinstance(campaign_id, str) or not isinstance(candidate_id, str):
-        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "missing_job_subject")
+    if kind != "drive" or not isinstance(campaign_id, str) or not isinstance(candidate_id, str):
+        return interpret_joined_operator_job_outcome(
+            kind=kind, state=state, candidate_id=candidate_id, campaign_id=campaign_id,
+            evidence_rows=(),
+        )
     try:
         rows = conn.execute(
             "SELECT b.campaign_id,b.candidate_id,b.oos_result_id,o.id,o.campaign_id,"
@@ -106,39 +171,25 @@ def interpret_operator_job_outcome(
             reason = "oos_binding_schema_unavailable"
         else:
             raise
-        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, reason)
-    if not rows:
-        return OperatorJobOutcome(
-            execution, ResearchOutcome.UNKNOWN, None, "no_supervised_oos_binding"
+        return interpret_joined_operator_job_outcome(
+            kind=kind, state=state, candidate_id=candidate_id, campaign_id=campaign_id,
+            evidence_rows=(), schema_reason=reason,
         )
-    if len(rows) != 1:
-        return OperatorJobOutcome(
-            execution, ResearchOutcome.UNKNOWN, None, "conflicting_oos_bindings"
+    evidence_rows = tuple(
+        JoinedOosEvidence(
+            binding_campaign_id=row[0], binding_candidate_id=row[1], binding_oos_result_id=row[2],
+            oos_result_id=row[3], oos_campaign_id=row[4], oos_candidate_id=row[5], passed=row[6],
+            public_campaign_id=row[7], public_candidate_id=row[8], candidate_campaign_id=row[9],
         )
-    (
-        binding_campaign, binding_candidate, binding_oos, oos_id, oos_campaign, oos_candidate,
-        passed, public_campaign, public_candidate, candidate_campaign,
-    ) = rows[0]
-    if oos_id is None:
-        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "oos_result_missing")
-    if (
-        binding_campaign != oos_campaign or binding_candidate != oos_candidate
-        or binding_oos != oos_id or public_campaign != campaign_id
-        or public_candidate != candidate_id or candidate_campaign != binding_campaign
-    ):
-        return OperatorJobOutcome(
-            execution, ResearchOutcome.UNKNOWN, None, "oos_binding_subject_mismatch"
-        )
-    if type(oos_id) is not int or oos_id <= 0 or type(passed) is not int or passed not in (0, 1):
-        return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "oos_result_invalid")
-    research = ResearchOutcome.OOS_PASSED if passed else ResearchOutcome.OOS_FAILED
-    return OperatorJobOutcome(
-        execution, research, "out_of_sample", "bound_oos_result",
-        EvaluationIdentity(kind="oos_result", id=oos_id),
+        for row in rows
+    )
+    return interpret_joined_operator_job_outcome(
+        kind=kind, state=state, candidate_id=candidate_id, campaign_id=campaign_id,
+        evidence_rows=evidence_rows,
     )
 
 
 __all__ = [
-    "EvaluationIdentity", "ExecutionOutcome", "OperatorJobOutcome", "ResearchOutcome",
-    "interpret_operator_job_outcome",
+    "EvaluationIdentity", "ExecutionOutcome", "JoinedOosEvidence", "OperatorJobOutcome",
+    "ResearchOutcome", "interpret_joined_operator_job_outcome", "interpret_operator_job_outcome",
 ]
