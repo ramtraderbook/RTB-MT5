@@ -14,7 +14,7 @@ from pathlib import Path
 from rtb.storage import db
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.rowid_audit import audit_non_positive_rowids
-from rtb.storage.schema import latest_version
+from rtb.storage.schema import latest_version, register_sqlite_functions
 
 
 class MigrationSafetyError(RuntimeError):
@@ -76,6 +76,7 @@ def verify_database(path: str | Path) -> dict[str, object]:
     database = _require_offline_regular(Path(path))
     conn = sqlite3.connect(f"file:{database.as_posix()}?mode=ro&immutable=1", uri=True)
     try:
+        register_sqlite_functions(conn)
         version = int(conn.execute("PRAGMA user_version").fetchone()[0])
         if version != latest_version():
             raise MigrationSafetyError(

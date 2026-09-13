@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7,13 +8,14 @@ from pathlib import Path
 import pytest
 
 import rtb.storage.migration_cli as migration_cli
+from rtb.storage.errors import MigrationLedgerMismatchError
 from rtb.storage.migration_cli import (
     MigrationSafetyError,
     migrate_database,
     restore_database,
     verify_database,
 )
-from rtb.storage.schema import apply_migrations, latest_version
+from rtb.storage.schema import apply_migrations, latest_version, register_sqlite_functions
 
 
 def _schema_26(path: Path) -> bytes:
@@ -21,6 +23,114 @@ def _schema_26(path: Path) -> bytes:
     apply_migrations(conn, target_version=26)
     conn.close()
     return path.read_bytes()
+
+
+def _latest_database_requiring_rtb_sha256(path: Path) -> None:
+    conn = sqlite3.connect(path, isolation_level=None)
+    try:
+        apply_migrations(conn)
+        conn.execute(
+            "INSERT INTO operator_jobs "
+            "(id,kind,state,candidate_public_id,arguments_json,created_at_utc,deadline_at_utc) "
+            "VALUES ('job-1','drive','succeeded','candidate-1','{}','2026-01-01T00:00:00Z',"
+            "'2026-01-02T00:00:00Z')"
+        )
+        proof_json = '{"tree":"ended"}'
+        conn.execute(
+            "INSERT INTO operator_job_tree_end_authorities "
+            "(authority_id,operator_job_id,owner_name,proof_kind,source,proof_json,"
+            "proof_sha256,observed_at_utc) VALUES (?,?,?,?,?,?,?,?)",
+            (
+                "a" * 64,
+                "job-1",
+                "owner-1",
+                "windows_job_owner_absent_kill_on_close",
+                "reconcile",
+                proof_json,
+                hashlib.sha256(proof_json.encode()).hexdigest(),
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+    finally:
+        conn.close()
+
+
+def test_shared_registrar_prepares_raw_stdlib_backup_connections_for_schema_function_use(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "backup-source.db"
+    _latest_database_requiring_rtb_sha256(database)
+    source = sqlite3.connect(database)
+    destination = sqlite3.connect(":memory:")
+    try:
+        source.backup(destination)
+        for conn in (source, destination):
+            with pytest.raises(sqlite3.OperationalError, match="no such function: rtb_sha256"):
+                conn.execute("SELECT rtb_sha256('verified')")
+        for conn in (source, destination):
+            register_sqlite_functions(conn)
+            assert conn.execute("SELECT rtb_sha256('verified')").fetchone() == (
+                hashlib.sha256(b"verified").hexdigest(),
+            )
+    finally:
+        destination.close()
+        source.close()
+
+
+def test_verify_refuses_unattested_schema_inconsistency_via_attestation(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "unattested-schema.db"
+    _latest_database_requiring_rtb_sha256(database)
+    conn = sqlite3.connect(database, isolation_level=None)
+    try:
+        conn.execute("CREATE TABLE untracked_integrity_probe (id INTEGER PRIMARY KEY)")
+    finally:
+        conn.close()
+
+    with pytest.raises(MigrationLedgerMismatchError, match="live schema canonical hash"):
+        verify_database(database)
+
+
+def test_verify_latest_hash_bound_database_registers_functions_and_preserves_data(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    database = tmp_path / "latest.db"
+    _latest_database_requiring_rtb_sha256(database)
+    before = sqlite3.connect(database)
+    try:
+        expected_row = before.execute(
+            "SELECT authority_id,proof_sha256 FROM operator_job_tree_end_authorities"
+        ).fetchone()
+        expected_version = before.execute("PRAGMA user_version").fetchone()[0]
+    finally:
+        before.close()
+
+    registered: list[str] = []
+    real_register = migration_cli.register_sqlite_functions
+
+    def register_then_prove_available(conn: sqlite3.Connection) -> None:
+        real_register(conn)
+        registered.append(conn.execute("SELECT rtb_sha256('verified')").fetchone()[0])
+
+    monkeypatch.setattr(migration_cli, "register_sqlite_functions", register_then_prove_available)
+
+    assert verify_database(database) == {
+        "version": latest_version(),
+        "integrity": "ok",
+        "attestation": "verified",
+        "rowids": "clean",
+    }
+    assert registered == [hashlib.sha256(b"verified").hexdigest()]
+
+    after = sqlite3.connect(database)
+    try:
+        assert after.execute(
+            "SELECT authority_id,proof_sha256 FROM operator_job_tree_end_authorities"
+        ).fetchone() == expected_row
+        assert after.execute("PRAGMA user_version").fetchone()[0] == expected_version
+    finally:
+        after.close()
 
 
 def test_migrate_26_to_latest_and_restore_exact_bytes(tmp_path: Path) -> None:

@@ -630,16 +630,24 @@ from rtb.storage.errors import (
     UnsupportedMigrationShapeError,
 )
 
-__all__ = ["MIGRATIONS", "apply_migrations", "current_version", "latest_version"]
+__all__ = [
+    "MIGRATIONS",
+    "apply_migrations",
+    "current_version",
+    "latest_version",
+    "register_sqlite_functions",
+]
 
 
-def _register_sqlite_functions(conn: sqlite3.Connection) -> None:
-    """Register deterministic functions required by migration triggers.
+def register_sqlite_functions(conn: sqlite3.Connection) -> None:
+    """Register deterministic functions required by schema constraints.
 
     Registration is connection-local. ``apply_migrations()`` calls this for
     every sanctioned connection, and the attestation scratch/replay
-    connections do the same. An unregistered external SQLite connection
-    therefore fails closed when a trigger needs this function.
+    connections do the same. Read-only verifiers must call this before
+    running SQLite checks that can evaluate schema constraints. An
+    unregistered external SQLite connection therefore fails closed when a
+    trigger needs this function.
     """
     conn.create_function(
         "rtb_sha256",
@@ -4659,7 +4667,7 @@ def _canonical_schema_sha256_after(conn: sqlite3.Connection, version: int, extra
             "applying migrations"
         )
     scratch = sqlite3.connect(":memory:")
-    _register_sqlite_functions(scratch)
+    register_sqlite_functions(scratch)
     try:
         conn.backup(scratch)
         try:
@@ -4769,7 +4777,7 @@ def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
     1, `rtb-storage-attestation-pr2`) so the replay-loop logic is
     written exactly once rather than reimplemented per caller."""
     replay_conn = sqlite3.connect(":memory:")
-    _register_sqlite_functions(replay_conn)
+    register_sqlite_functions(replay_conn)
     try:
         lineage: list[str] = []
         for version, sql_script in MIGRATIONS:
@@ -5040,7 +5048,7 @@ def apply_migrations(
     makes this call a no-op for the affected migration(s) rather than
     an error; see the loop body's own comment for the exact reasoning.
     """
-    _register_sqlite_functions(conn)
+    register_sqlite_functions(conn)
     current = current_version(conn)
     target = latest_version() if target_version is None else target_version
 
