@@ -90,6 +90,7 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     RetryPolicy,
     SmokeConfig,
+    TerminalRetryDisposition,
 )
 from rtb.orchestrator.models import (
     TesterDeps as _TesterDeps,
@@ -4440,6 +4441,7 @@ def test_retryable_error_exhausted_returns_inconclusive_no_mutation(
     )
     assert document["retry_hint"] == "retry-may-help"
     assert document["retry_hint"] != "relaunch-authorized-drive"
+    assert outcome.terminal_retry_disposition is TerminalRetryDisposition.RETRYABLE
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.OPTIMIZED.value
 
@@ -4540,6 +4542,7 @@ def test_mixed_retryable_then_nonretryable_reports_true_attempt_count(
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.attempts == 2
     assert "InsufficientFoldTradesError" in outcome.failure
+    assert outcome.terminal_retry_disposition is TerminalRetryDisposition.NONRETRYABLE
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.OPTIMIZED.value
 

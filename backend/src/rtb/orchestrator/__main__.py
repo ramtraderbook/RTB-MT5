@@ -54,29 +54,21 @@ comment for why `CandidateOwnershipError` is NOT listed alongside it.
 
 An `INCONCLUSIVE` result carries one extra key, `retry_hint`, valued
 `"retry-may-help"`, `"retry-will-not-help"`, or
-`"relaunch-authorized-drive"`. It is present ONLY on
-`INCONCLUSIVE` and is OMITTED entirely otherwise -- not emitted as
-`null` -- so a consumer must test for the key's presence rather than for
-a non-null value. Every other key is always present, `null` where
-inapplicable.
+`"relaunch-authorized-drive"`. It is present ONLY on `INCONCLUSIVE`
+and is OMITTED entirely otherwise -- not emitted as `null` -- so a
+consumer must test for the key's presence rather than for a non-null value.
+Every other key is always present, `null` where inapplicable.
 
-**The hint can be wrong, and the operator must not treat it as
-authoritative.** `rtb.tester.errors` gained a backtest-side transient
-subtype mirroring `CompileLaunchError` on 2026-07-29
-(`BacktestLaunchError`), and it does NOT make this hint trustworthy:
-it narrows a LAUNCH fault only, it subclasses `BacktestError`, and
-`models.py` lists `BacktestError` in `RETRYABLE` -- so a launch fault
-and a genuine no-report failure (the pending-MT5-LiveUpdate signature,
-deliberately left un-narrowed) still collapse into the same `RETRYABLE`
-classification inside the driver. `PipelineOutcome` does not carry that
-classification at all, so the hint is derived from `attempts >=
-max_attempts` -- and a NONRETRYABLE error preceded by retryable failures
-on the same step can reach `attempts == max_attempts` and be reported as
-`"retry-may-help"` when retrying will not help (`models.py`'s FIX-5
-edge). `bootstrap.py` documents the derivation; the caveat is restated
-here because this module, not `bootstrap`, is what an operator actually
-runs and reads. The verbatim `failure` string stays authoritative for
-any decision that matters.
+**The hint is not universally authoritative.** When present,
+`PipelineOutcome.terminal_retry_disposition` is the authoritative fact
+for ordinary retry guidance: the driver records whether the actual
+terminal failure was `RETRYABLE` or `NONRETRYABLE`. Legacy direct
+constructions leave that field `None`, retaining the compatible
+attempt-count fallback. The remaining BEST-EFFORT limitation is the
+deliberately broad `BacktestError` retry taxonomy: `BacktestLaunchError`
+narrows a launch fault but remains a `BacktestError`, so it and a
+genuine no-report failure still share `RETRYABLE`. The verbatim
+`failure` string remains available for operator diagnosis.
 
 ## Refused vs. failed (the ONE dispatch decision this module makes)
 

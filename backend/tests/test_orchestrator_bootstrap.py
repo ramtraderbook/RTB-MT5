@@ -47,6 +47,7 @@ from rtb.orchestrator.models import (
     PipelineOutcome,
     SensitivityConfig,
     SmokeConfig,
+    TerminalRetryDisposition,
     WalkForwardConfig,
     default_oos_criterion,
 )
@@ -912,30 +913,39 @@ class TestOutcomeToDocument:
 
         assert doc["retry_hint"] == "retry-may-help"
 
-    def test_d9_edge_case_nonretryable_after_retryable_misreports_hint_but_failure_stays_verbatim(
-        self,
-    ) -> None:
-        """Honest pin of the documented D9 edge case (tasks.md 4.4): a
-        NONRETRYABLE failure that happens to land on the LAST of
-        `max_attempts` total attempts (two prior RETRYABLE failures on
-        the SAME step, per `RetryPolicy`'s own accounting) still produces
-        `"retry-may-help"`, even though retrying would NOT help -- the
-        hint is derived from `attempts >= max_attempts` alone, with no
-        visibility into WHICH exception type ended the step. This test
-        does not hide that misreport; it pins it, and pins that
-        `failure`'s raw text survives unchanged regardless."""
+    def test_legacy_positional_oos_retry_hint_serializes_unchanged(self) -> None:
+        outcome = PipelineOutcome(
+            OutcomeKind.OPERATOR_DECISION_REQUIRED,
+            "OPTIMIZED",
+            None,
+            "OPTIMIZED",
+            None,
+            1,
+            None,
+            "confirm-oos-spend",
+        )
+
+        doc, _exit_code = outcome_to_document(
+            outcome, candidate_id="c1", campaign_id="camp1", strategy=None, max_attempts=2
+        )
+
+        assert doc["retry_hint"] == "confirm-oos-spend"
+
+    def test_nonretryable_terminal_fact_overrides_attempt_ceiling(self) -> None:
+        """The terminal classification, rather than attempt count, controls the hint."""
         outcome = PipelineOutcome(
             kind=OutcomeKind.INCONCLUSIVE,
             final_state="BACKTESTED",
             failure="InsufficientTradesError: fewer than 5 trades in the Monte Carlo resample",
             attempts=3,
+            terminal_retry_disposition=TerminalRetryDisposition.NONRETRYABLE,
         )
 
         doc, _exit_code = outcome_to_document(
             outcome, candidate_id="c1", campaign_id="camp1", strategy=None, max_attempts=3
         )
 
-        assert doc["retry_hint"] == "retry-may-help"
+        assert doc["retry_hint"] == "retry-will-not-help"
         assert doc["failure"] == outcome.failure
 
     def test_operator_decision_required_serializes_incident_as_a_clean_pause(self) -> None:

@@ -29,22 +29,18 @@ both wired by `__main__.py` in PR2 -- nothing in `rtb/src/rtb` calls
 into any of PR1a's or PR1b's functions yet, so this module stays INERT
 until PR2 exists.
 
-D9's `retry_hint` is BEST-EFFORT, not a diagnosis. `rtb.tester.errors`
-now DOES have a `BacktestLaunchError` transient subtype mirroring
-`CompileLaunchError` (added 2026-07-29), but that does not change this
-caveat, and the distinction is worth stating precisely rather than
-letting the new type read as a fix for it: the subtype narrows a LAUNCH
-fault only, it is a SUBCLASS of `BacktestError`, and `models.py` lists
-`BacktestError` in `RETRYABLE` -- so a launch fault and a genuine
-no-report failure still collapse into the SAME `RETRYABLE`
-classification inside the driver. (The no-report case is deliberately
-NOT narrowed at all; see `BacktestLaunchError`'s own docstring for why
-that is honest rather than incomplete.) `outcome_to_document()` can only
-infer "worth retrying" from `attempts >= max_attempts`, which a
-NONRETRYABLE error immediately following retryable failures on the same
-step can also reach (a false `"retry-may-help"`); `PipelineOutcome.
-failure`'s verbatim text is always present in the document and stays
-the authoritative signal, never replaced or summarized by the hint.
+D9's `retry_hint` is BEST-EFFORT, not a diagnosis. A typed
+`PipelineOutcome.terminal_retry_disposition` is authoritative when
+present: the driver records whether the actual terminal failure was
+`RETRYABLE` or `NONRETRYABLE`, and `outcome_to_document()` maps that
+fact to its ordinary retry guidance. Legacy direct constructions leave
+the field `None`; only then does the launcher retain the compatible
+`attempts >= max_attempts` fallback. Neither path makes the hint
+universally authoritative. The remaining limitation is deliberately
+broad `BacktestError` taxonomy: `BacktestLaunchError` narrows a launch
+fault but remains a `BacktestError`, so it and a genuine no-report
+failure still share the driver's `RETRYABLE` classification. The
+verbatim `failure` text remains available for operator diagnosis.
 
 D10 (entry-state pre-check) is CLOSED, not a residual, in this change's
 design: `__main__.py` (PR2) will import `rtb.orchestrator.driver.
@@ -94,6 +90,7 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     PipelineOutcome,
     SmokeConfig,
+    TerminalRetryDisposition,
     default_oos_criterion,
 )
 from rtb.robustness.config import MonteCarloConfig
@@ -1034,24 +1031,28 @@ def outcome_to_document(
     strategy: Strategy | None,
     max_attempts: int,
 ) -> tuple[dict[str, object], int]:
-    """Map a real `PipelineOutcome` (`run_candidate_pipeline()`'s own
-    return value -- `kind` is one of `APPROVED`/`REJECTED_BY_GATE`/
-    `INCONCLUSIVE`) into the launcher's stdout JSON document plus exit
-    code. An operator pause preserves its explicit consent continuation hint.
-    For `INCONCLUSIVE` (D9), `retry_hint` defaults to:
-    `"retry-may-help"` iff `outcome.attempts >= max_attempts` (the
-    step's own retry budget was exhausted), else `"retry-will-not-
-    help"`. BEST-EFFORT, not authoritative (D9, and this module's own
-    docstring): a NONRETRYABLE error immediately after retryable
-    failures on the SAME step can also land exactly at `attempts ==
-    max_attempts` -- `outcome.failure`'s verbatim text is always present
-    in the document and stays the authoritative signal regardless."""
+    """Map a real `PipelineOutcome` into the launcher's stdout document.
+
+    An operator pause preserves its explicit continuation hint. For an
+    `INCONCLUSIVE` outcome, an explicit terminal retry disposition is
+    authoritative when present: `RETRYABLE` maps to `"retry-may-help"`
+    and `NONRETRYABLE` maps to `"retry-will-not-help"`. Legacy direct
+    constructions retain `None` and use the compatible attempt-count
+    fallback. The hint remains best-effort rather than universally
+    authoritative because `BacktestError` intentionally remains a broad
+    retry taxonomy; the verbatim failure is preserved for diagnosis."""
     retry_hint = None
     if outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED:
         retry_hint = outcome.retry_hint
     elif outcome.kind is OutcomeKind.INCONCLUSIVE:
         retry_hint = outcome.retry_hint or (
-            "retry-may-help" if outcome.attempts >= max_attempts else "retry-will-not-help"
+            "retry-may-help"
+                if outcome.terminal_retry_disposition is TerminalRetryDisposition.RETRYABLE
+                or (
+                    outcome.terminal_retry_disposition is None
+                    and outcome.attempts >= max_attempts
+                )
+                else "retry-will-not-help"
         )
     return build_result_document(
         LauncherOutcomeKind(outcome.kind.value),

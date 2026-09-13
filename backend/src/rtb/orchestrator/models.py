@@ -20,7 +20,9 @@ applies to every step (design decision "Retry classification"):
   condition (too few trades, an empty/degraded/misconfigured input) --
   a retry over the SAME deterministic inputs could never produce a
   different outcome, so this is immediate `INCONCLUSIVE`
-  (`attempts=1`, no retry attempted).
+  (`attempts=1` on its first attempt; after earlier retryable failures,
+  it reports true cumulative attempts while its terminal retry
+  disposition remains `NONRETRYABLE`).
 - Everything else (a `CampaignError` guard refusal, `TypeError`,
   `ValueError`, `sqlite3.IntegrityError`, ...) is NEITHER of the above
   -- it propagates out of `run_candidate_pipeline()` unchanged. Masking
@@ -96,6 +98,7 @@ __all__ = [
     "PipelineConfigs",
     "PipelineOutcome",
     "RetryPolicy",
+    "TerminalRetryDisposition",
     "RunBacktestFn",
     "SmokeConfig",
     "TesterDeps",
@@ -197,6 +200,13 @@ class OutcomeKind(StrEnum):
     INCONCLUSIVE = "INCONCLUSIVE"
 
 
+class TerminalRetryDisposition(StrEnum):
+    """Terminal retry classification for a typed inconclusive pipeline stop."""
+
+    RETRYABLE = "RETRYABLE"
+    NONRETRYABLE = "NONRETRYABLE"
+
+
 class OperatorDecisionRequiredError(Exception):
     """An evidence or consent checkpoint requires an operator decision."""
 
@@ -247,6 +257,7 @@ class PipelineOutcome:
     attempts: int = 1
     divergence_incident_id: int | None = None
     retry_hint: str | None = None
+    terminal_retry_disposition: TerminalRetryDisposition | None = None
 
 
 class TrueWalkForwardInconclusiveError(Exception):

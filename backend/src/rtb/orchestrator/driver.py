@@ -188,6 +188,7 @@ from rtb.orchestrator.models import (
     PipelineConfigs,
     PipelineOutcome,
     RetryPolicy,
+    TerminalRetryDisposition,
     TesterDeps,
     TrackingConfig,
     TrueWalkForwardInconclusiveError,
@@ -469,10 +470,17 @@ class _InconclusiveStop(Exception):
     `NONRETRYABLE_INCONCLUSIVE` one), carrying the `repr()` of the
     terminal exception and the attempt count."""
 
-    def __init__(self, *, failure: str, attempts: int) -> None:
+    def __init__(
+        self,
+        *,
+        failure: str,
+        attempts: int,
+        terminal_retry_disposition: TerminalRetryDisposition | None = None,
+    ) -> None:
         super().__init__(failure)
         self.failure = failure
         self.attempts = attempts
+        self.terminal_retry_disposition = terminal_retry_disposition
 
 
 def _parse_date(text: str) -> date:
@@ -956,7 +964,11 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
             failure = repr(exc)
             if last_retryable_failure is not None:
                 failure = f"{failure} (after prior transient failure: {last_retryable_failure})"
-            stop = _InconclusiveStop(failure=failure, attempts=attempts)
+            stop = _InconclusiveStop(
+                    failure=failure,
+                    attempts=attempts,
+                    terminal_retry_disposition=TerminalRetryDisposition.NONRETRYABLE,
+                )
             if first_retryable_error is not None:
                 stop.add_note(_first_retryable_diagnostic(first_retryable_error))
             raise stop from exc
@@ -965,7 +977,11 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
                 first_retryable_error = exc
             last_retryable_failure = repr(exc)
             if attempts >= retry_policy.max_attempts:
-                raise _InconclusiveStop(failure=last_retryable_failure, attempts=attempts) from exc
+                raise _InconclusiveStop(
+                    failure=last_retryable_failure,
+                    attempts=attempts,
+                    terminal_retry_disposition=TerminalRetryDisposition.RETRYABLE,
+                ) from exc
         except Exception as exc:
             if first_retryable_error is not None:
                 exc.add_note(_first_retryable_diagnostic(first_retryable_error))
@@ -4416,6 +4432,7 @@ def run_candidate_pipeline(
             stopped_at=last_step,
             failure=stop.failure,
             attempts=stop.attempts,
+            terminal_retry_disposition=stop.terminal_retry_disposition,
             retry_hint=(
                 "relaunch-authorized-drive"
                 if isinstance(stop.__cause__, WinnerRevalidationTechnicalInconclusiveError)
