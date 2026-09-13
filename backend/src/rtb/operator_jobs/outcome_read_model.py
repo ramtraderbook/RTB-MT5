@@ -129,8 +129,8 @@ def _empty_evidence() -> str:
 
 def _designs() -> str:
     return (
-        "SELECT candidate_id,CASE count(*) WHEN 1 THEN max(fingerprint) END fingerprint "
-        "FROM strategy_designs GROUP BY candidate_id"
+        "SELECT d.candidate_id,CASE count(*) WHEN 1 THEN max(d.fingerprint) END fingerprint "
+        "FROM strategy_designs d GROUP BY d.candidate_id"
     )
 
 
@@ -258,7 +258,7 @@ def _optional_schema_error(error: sqlite3.OperationalError) -> bool:
     column = message.removeprefix("no such column: ")
     return message.startswith("no such column: ") and (
         column == "fingerprint"
-        or column.startswith(("b.", "o.", "campaign.", "candidate.", "designs."))
+        or column.startswith(("b.", "d.", "o.", "campaign.", "candidate.", "designs."))
     )
 
 

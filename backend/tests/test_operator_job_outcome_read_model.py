@@ -281,7 +281,7 @@ def test_optional_oos_tables_fall_back_without_hiding_core_schema_errors(missing
     (
         ("operator_job_oos_bindings", "oos_result_id"), ("oos_results", "passed"),
         ("campaigns", "campaign_id"), ("candidates", "candidate_id"),
-        ("strategy_designs", "fingerprint"),
+        ("strategy_designs", "candidate_id"), ("strategy_designs", "fingerprint"),
     ),
 )
 def test_optional_oos_columns_fall_back(table: str, column: str) -> None:
