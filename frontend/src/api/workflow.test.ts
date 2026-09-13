@@ -114,6 +114,15 @@ describe("operator workflow API", () => {
     await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok", data: { summary: { oos_passed: 1 } } });
   });
 
+  it("accepts nullable additive outcome values", async () => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, "row.research_stage", null);
+    setLeaf(contract, "row.evaluation_identity", null);
+    setLeaf(contract, "row.family_fingerprint", null);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok" });
+  });
+
   it.each(invalidLeafMutations)("fails closed for malformed additive %s", async (_path, mutate) => {
     const contract = completeAdditiveContract();
     mutate(contract);
@@ -123,6 +132,25 @@ describe("operator workflow API", () => {
 
   const summaryLeafPaths = Object.keys(completeAdditiveContract().summary as Contract)
     .map((key) => `summary.${key}`);
+  const additiveOutcomeKeys = Object.keys(completeAdditiveContract().row as Contract).filter((key) => ![
+    "job_id", "kind", "state", "campaign_public_id", "candidate_public_id", "created_at_utc",
+    "finished_at_utc", "exit_code", "phase", "completed_units", "total_units", "unit", "recorded_at_utc",
+  ].includes(key));
+
+  it.each(additiveOutcomeKeys)("rejects partial additive operator-job row missing %s", async (key) => {
+    const contract = completeAdditiveContract();
+    delete (contract.row as Contract)[key];
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs()).resolves.toEqual({ kind: "backendError", status: 0, message: "Invalid response body" });
+  });
+
+  it("accepts a legacy operator-job row with all additive outcome fields absent", async () => {
+    const contract = completeAdditiveContract();
+    for (const key of additiveOutcomeKeys) delete (contract.row as Contract)[key];
+    mockFetch(200, { items: [contract.row], next_cursor: null });
+    await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok" });
+  });
+
   it.each(summaryLeafPaths)("rejects partial summary missing %s", async (path) => {
     const contract = completeAdditiveContract();
     deleteLeaf(contract, path);

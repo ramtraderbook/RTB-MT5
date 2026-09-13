@@ -162,4 +162,3 @@ def test_list_caps_page_at_200_without_capping_the_summary(tmp_path: Path) -> No
     assert first["summary"]["execution_jobs_total"] == 201
     assert second["summary"]["execution_jobs_total"] == 201
     assert client.get("/operator-jobs?limit=201").status_code == 422
-

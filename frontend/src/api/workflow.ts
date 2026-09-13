@@ -108,7 +108,17 @@ export function decideScreening(
 export type OperatorJobKind = "drive" | "export" | "staged_execution";
 export type OperatorJobResearchOutcome = "oos_passed" | "oos_failed" | "unknown";
 
-export interface OperatorJobListItem {
+export interface OperatorJobOutcomeFields {
+  execution_outcome: "active" | "completed" | "failed" | "lost" | "unknown";
+  research_outcome: OperatorJobResearchOutcome;
+  research_stage: string | null;
+  research_reason: string;
+  evaluation_identity: { kind: "oos_result"; id: number } | null;
+  family_fingerprint: string | null;
+  diagnostic_category: "none" | "present";
+}
+
+export interface OperatorJobListItem extends Partial<OperatorJobOutcomeFields> {
   job_id: string;
   kind: OperatorJobKind;
   state: OperatorJobResponse["state"];
@@ -122,13 +132,6 @@ export interface OperatorJobListItem {
   total_units: number | null;
   unit: string | null;
   recorded_at_utc: string | null;
-  execution_outcome?: "active" | "completed" | "failed" | "lost" | "unknown";
-  research_outcome?: OperatorJobResearchOutcome;
-  research_stage?: string | null;
-  research_reason?: string;
-  evaluation_identity?: { kind: "oos_result"; id: number } | null;
-  family_fingerprint?: string | null;
-  diagnostic_category?: "none" | "present";
 }
 
 export interface OperatorJobOutcomeSummary {
@@ -238,6 +241,20 @@ const isPositiveInteger = (value: unknown): boolean =>
   typeof value === "number" && Number.isInteger(value) && value > 0;
 const isPercentage = (value: unknown): boolean =>
   typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
+const operatorJobOutcomeValidators: { [Key in keyof OperatorJobOutcomeFields]: (value: unknown) => boolean } = {
+  execution_outcome: (value) => typeof value === "string" && EXECUTION_OUTCOMES.has(value),
+  research_outcome: (value) => typeof value === "string" && RESEARCH_OUTCOMES.has(value),
+  research_stage: nullableString,
+  research_reason: (value) => typeof value === "string",
+  evaluation_identity: (value) => value === null || object(value) && value.kind === "oos_result" && isPositiveInteger(value.id),
+  family_fingerprint: nullableString,
+  diagnostic_category: (value) => typeof value === "string" && DIAGNOSTIC_CATEGORIES.has(value),
+};
+const hasValidOperatorJobOutcomeFields = (value: Record<string, unknown>): boolean => {
+  const keys = Object.keys(operatorJobOutcomeValidators) as (keyof OperatorJobOutcomeFields)[];
+  const present = keys.filter((key) => key in value);
+  return present.length === 0 || present.length === keys.length && keys.every((key) => operatorJobOutcomeValidators[key](value[key]));
+};
 const job = (value: unknown): value is OperatorJobResponse =>
   object(value) && typeof value.job_id === "string" && typeof value.kind === "string" &&
   JOB_KINDS.has(value.kind) && typeof value.state === "string" && JOB_STATES.has(value.state) &&
@@ -253,15 +270,7 @@ const listedJob = (value: unknown): value is OperatorJobListItem => object(value
   nullableString(value.finished_at_utc) && (value.exit_code === null || typeof value.exit_code === "number") &&
   nullableString(value.phase) && (value.completed_units === null || isNonNegativeInteger(value.completed_units)) &&
   (value.total_units === null || isNonNegativeInteger(value.total_units)) && nullableString(value.unit) &&
-  nullableString(value.recorded_at_utc) &&
-  (value.execution_outcome === undefined || typeof value.execution_outcome === "string" && EXECUTION_OUTCOMES.has(value.execution_outcome)) &&
-  (value.research_outcome === undefined || typeof value.research_outcome === "string" && RESEARCH_OUTCOMES.has(value.research_outcome)) &&
-  (value.research_stage === undefined || nullableString(value.research_stage)) &&
-  (value.research_reason === undefined || typeof value.research_reason === "string") &&
-  (value.evaluation_identity === undefined || value.evaluation_identity === null || object(value.evaluation_identity) &&
-    value.evaluation_identity.kind === "oos_result" && isPositiveInteger(value.evaluation_identity.id)) &&
-  (value.family_fingerprint === undefined || nullableString(value.family_fingerprint)) &&
-  (value.diagnostic_category === undefined || typeof value.diagnostic_category === "string" && DIAGNOSTIC_CATEGORIES.has(value.diagnostic_category));
+  nullableString(value.recorded_at_utc) && hasValidOperatorJobOutcomeFields(value);
 const countMap = (value: unknown): boolean => object(value) && Object.values(value).every(isNonNegativeInteger);
 const summary = (value: unknown): value is OperatorJobOutcomeSummary => object(value) &&
   [value.execution_jobs_total, value.verified_evaluations_total, value.oos_passed, value.oos_failed,
