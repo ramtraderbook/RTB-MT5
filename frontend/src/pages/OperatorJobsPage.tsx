@@ -106,19 +106,30 @@ export function OperatorJobsPage() {
   const pollingPausedRef = useRef(false);
   const pollTimerRef = useRef<number | undefined>(undefined);
   const currentScope = scopeKey(stateFilter, kindFilter, outcomeFilter, createdFrom, createdTo, reload);
-  const scopeRef = useRef(currentScope);
-  scopeRef.current = currentScope;
+  const scopeGenerationRef = useRef({ key: currentScope, value: 0 });
+  if (scopeGenerationRef.current.key !== currentScope) {
+    scopeGenerationRef.current = { key: currentScope, value: scopeGenerationRef.current.value + 1 };
+  }
+  const currentGeneration = scopeGenerationRef.current.value;
+  const loadMoreGenerationRef = useRef<number | null>(null);
+  const [isLoadingMore, setIsLoadingMore] = useState(false);
 
   useEffect(() => {
     pollingPausedRef.current = false;
-    const requestScope = currentScope;
+    loadMoreGenerationRef.current = null;
+    setIsLoadingMore(false);
+    const requestGeneration = currentGeneration;
     const filters = listOptions(kindFilter, outcomeFilter, createdFrom, createdTo);
     const controller = new AbortController();
     let timer: number | undefined;
 
     async function loadFirstPage() {
       const result = await listOperatorJobs(undefined, stateFilter || undefined, controller.signal, 200, filters);
-      if (controller.signal.aborted || pollingPausedRef.current || scopeRef.current !== requestScope) return;
+      if (
+        controller.signal.aborted
+        || pollingPausedRef.current
+        || scopeGenerationRef.current.value !== requestGeneration
+      ) return;
       if (result.kind !== "ok") {
         setError(result);
         return;
@@ -134,6 +145,7 @@ export function OperatorJobsPage() {
     }
 
     setJobs(null);
+    setSummary(undefined);
     setError(null);
     setNextCursor(null);
     void loadFirstPage();
@@ -142,11 +154,13 @@ export function OperatorJobsPage() {
       if (timer !== undefined) window.clearTimeout(timer);
       if (pollTimerRef.current !== undefined) window.clearTimeout(pollTimerRef.current);
     };
-  }, [stateFilter, kindFilter, outcomeFilter, createdFrom, createdTo, reload, currentScope]);
+  }, [stateFilter, kindFilter, outcomeFilter, createdFrom, createdTo, reload, currentGeneration]);
 
   async function loadMore() {
-    if (nextCursor === null) return;
-    const requestScope = scopeRef.current;
+    if (nextCursor === null || loadMoreGenerationRef.current !== null) return;
+    const requestGeneration = scopeGenerationRef.current.value;
+    loadMoreGenerationRef.current = requestGeneration;
+    setIsLoadingMore(true);
     pollingPausedRef.current = true;
     if (pollTimerRef.current !== undefined) {
       window.clearTimeout(pollTimerRef.current);
@@ -157,15 +171,18 @@ export function OperatorJobsPage() {
       ...filters,
       cursor: nextCursor,
     });
-    if (scopeRef.current !== requestScope) return;
+    if (scopeGenerationRef.current.value !== requestGeneration) return;
     if (result.kind !== "ok") {
       setError(result);
-      return;
+    } else {
+      setError(null);
+      setJobs((current) => [...(current ?? []), ...result.data.items]);
+      setNextCursor(result.data.next_cursor);
     }
-    setError(null);
-    setJobs((current) => [...(current ?? []), ...result.data.items]);
-    setSummary(result.data.summary);
-    setNextCursor(result.data.next_cursor);
+    if (loadMoreGenerationRef.current === requestGeneration) {
+      loadMoreGenerationRef.current = null;
+      setIsLoadingMore(false);
+    }
   }
 
   return (
@@ -270,7 +287,7 @@ export function OperatorJobsPage() {
           </table>
         </div>
       )}
-      {nextCursor !== null && <button type="button" onClick={() => void loadMore()}>Load more</button>}
+      {nextCursor !== null && <button type="button" onClick={() => void loadMore()} disabled={isLoadingMore}>Load more</button>}
     </div>
   );
 }

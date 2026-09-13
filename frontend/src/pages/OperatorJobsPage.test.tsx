@@ -175,7 +175,7 @@ describe("OperatorJobsPage", () => {
     expect(cells[2]).toHaveTextContent("Unknown");
   });
 
-  it("preserves filters, appends the cursor page, and uses the latest server summary", async () => {
+  it("preserves filters, appends the cursor page, and keeps the first-page full-scope summary", async () => {
     vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => Promise.resolve(
       options?.cursor === "next+cursor"
         ? ok([{ ...running, job_id: "second", candidate_public_id: "candidate-2", research_outcome: "oos_failed" }], null, { ...summary, execution_jobs_total: 9 })
@@ -197,14 +197,152 @@ describe("OperatorJobsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "Load more" }));
     expect(await screen.findByText("candidate-2")).toBeInTheDocument();
     expect(screen.getByText("OOS failed")).toBeInTheDocument();
-    expect(screen.getByText("Execution jobs: 9")).toBeInTheDocument();
+    expect(screen.getByText("Execution jobs: 7")).toBeInTheDocument();
+      expect(screen.queryByText("Execution jobs: 9")).not.toBeInTheDocument();
     expect(vi.mocked(listOperatorJobs)).toHaveBeenLastCalledWith(
       undefined, "running", undefined, 200,
       { kind: "drive", research: "oos_passed", created_from_utc: "2026-08-01T00:00:00Z", created_to_utc: "2026-09-01T00:00:00Z", cursor: "next+cursor" },
     );
   });
 
-  it("pauses first-page polling after load more so appended rows remain intact", async () => {
+  it("clears the old summary immediately for a failed filter request and its retry", async () => {
+      let resolveFilter!: (value: { kind: "backendError"; status: number; message: string }) => void;
+      let resolveRetry!: (value: { kind: "backendError"; status: number; message: string }) => void;
+      let isRetryRequest = false;
+      vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => {
+        if (options?.kind === "export") {
+          return new Promise((resolve) => {
+            if (isRetryRequest) resolveRetry = resolve;
+            else resolveFilter = resolve;
+          });
+        }
+        return Promise.resolve(ok([running], null, summary));
+      });
+      renderPage();
+
+      await screen.findByText("Execution jobs: 7");
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "export" } });
+      expect(screen.queryByText("Execution jobs: 7")).not.toBeInTheDocument();
+      await act(async () => resolveFilter({ kind: "backendError", status: 0, message: "Network error" }));
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(screen.queryByText("Execution jobs: 7")).not.toBeInTheDocument();
+
+      isRetryRequest = true;
+      fireEvent.click(screen.getByRole("button", { name: "Retry request" }));
+      expect(screen.queryByText("Execution jobs: 7")).not.toBeInTheDocument();
+      await act(async () => resolveRetry({ kind: "backendError", status: 0, message: "Network error" }));
+      expect(screen.getByRole("alert")).toBeInTheDocument();
+      expect(screen.queryByText("Execution jobs: 7")).not.toBeInTheDocument();
+    });
+
+    it("admits one load-more request while it is pending", async () => {
+      let resolveMore!: (value: ReturnType<typeof ok>) => void;
+      vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => (
+        options?.cursor === "next+cursor"
+          ? new Promise((resolve) => { resolveMore = resolve; })
+          : Promise.resolve(ok([running], "next+cursor", summary))
+      ));
+      renderPage();
+
+      await screen.findByText("candidate-1");
+      const button = screen.getByRole("button", { name: "Load more" });
+      fireEvent.click(button);
+      fireEvent.click(button);
+      expect(listOperatorJobs).toHaveBeenCalledTimes(2);
+      expect(button).toBeDisabled();
+      await act(async () => resolveMore(ok([{ ...running, job_id: "second", candidate_public_id: "candidate-2" }], null, summary)));
+      expect(screen.getByText("candidate-2")).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Load more" })).not.toBeInTheDocument();
+    });
+
+    it("ignores an old repeated filter scope page after that scope is reset", async () => {
+      let resolveOldMore!: (value: ReturnType<typeof ok>) => void;
+      vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => {
+        if (options?.cursor === "next+cursor") return new Promise((resolve) => { resolveOldMore = resolve; });
+        if (options?.kind === "export") return Promise.resolve(ok([{ ...running, candidate_public_id: "candidate-b" }], null, { ...summary, execution_jobs_total: 8 }));
+        return Promise.resolve(ok([{ ...running, candidate_public_id: "candidate-a" }], options?.kind === "drive" ? "next+cursor" : null, { ...summary, execution_jobs_total: 6 }));
+      });
+      renderPage();
+
+      await screen.findByText("candidate-a");
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "drive" } });
+      await screen.findByRole("button", { name: "Load more" });
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "export" } });
+      await screen.findByText("candidate-b");
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "drive" } });
+      await screen.findByText("candidate-a");
+      await act(async () => resolveOldMore(ok([{ ...running, candidate_public_id: "stale" }], "stale-cursor", { ...summary, execution_jobs_total: 99 })));
+
+      expect(screen.queryByText("stale")).not.toBeInTheDocument();
+      expect(screen.getByText("Execution jobs: 6")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Load more" })).toBeInTheDocument();
+    });
+
+    it("ignores a stale repeated-scope load-more failure without changing current state", async () => {
+      let resolveOldMore!: (value: { kind: "backendError"; status: number; message: string }) => void;
+      let driveFirstPageCount = 0;
+      vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => {
+        if (options?.cursor === "old-cursor") return new Promise((resolve) => { resolveOldMore = resolve; });
+        if (options?.kind === "export") {
+          return Promise.resolve(ok([{ ...running, candidate_public_id: "candidate-b" }], null, { ...summary, execution_jobs_total: 20 }));
+        }
+        if (options?.kind === "drive") {
+          driveFirstPageCount += 1;
+          return Promise.resolve(ok(
+            [{ ...running, candidate_public_id: driveFirstPageCount === 1 ? "candidate-a-old" : "candidate-a-new" }],
+            driveFirstPageCount === 1 ? "old-cursor" : "new-cursor",
+            { ...summary, execution_jobs_total: driveFirstPageCount === 1 ? 10 : 30 },
+          ));
+        }
+        return Promise.resolve(ok([{ ...running, candidate_public_id: "candidate-initial" }], null, summary));
+      });
+      renderPage();
+
+      await screen.findByText("candidate-initial");
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "drive" } });
+      await screen.findByText("candidate-a-old");
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "export" } });
+      await screen.findByText("candidate-b");
+      fireEvent.change(screen.getByLabelText("Kind"), { target: { value: "drive" } });
+      await screen.findByText("candidate-a-new");
+      await act(async () => resolveOldMore({ kind: "backendError", status: 0, message: "Network error" }));
+
+      expect(screen.queryByText("candidate-a-old")).not.toBeInTheDocument();
+      expect(screen.getByText("candidate-a-new")).toBeInTheDocument();
+      expect(screen.getByText("Execution jobs: 30")).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Load more" })).toBeEnabled();
+    });
+
+    it("clears a visible pagination summary before a deferred retry first page resolves", async () => {
+      let resolveRetry!: (value: ReturnType<typeof ok>) => void;
+      let firstPageCount = 0;
+      vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => {
+        if (options?.cursor === "next-cursor") {
+          return Promise.resolve({ kind: "backendError", status: 0, message: "Network error" });
+        }
+        firstPageCount += 1;
+        if (firstPageCount === 2) return new Promise((resolve) => { resolveRetry = resolve; });
+        return Promise.resolve(ok([{ ...running, candidate_public_id: "candidate-original" }], "next-cursor", summary));
+      });
+      renderPage();
+
+      await screen.findByText("Execution jobs: 7");
+      fireEvent.click(screen.getByRole("button", { name: "Load more" }));
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+      expect(screen.getByText("Execution jobs: 7")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: "Retry request" }));
+      expect(screen.queryByText("Execution jobs: 7")).not.toBeInTheDocument();
+      await act(async () => resolveRetry(ok([{ ...running, candidate_public_id: "candidate-retried" }], null, { ...summary, execution_jobs_total: 12 })));
+
+      expect(screen.getByText("candidate-retried")).toBeInTheDocument();
+      expect(screen.getByText("Execution jobs: 12")).toBeInTheDocument();
+    });
+
+    it("pauses first-page polling after load more so appended rows remain intact", async () => {
     vi.useFakeTimers();
     vi.mocked(listOperatorJobs).mockImplementation((_candidate, _state, _signal, _limit, options) => Promise.resolve(
       options?.cursor === "next+cursor"
