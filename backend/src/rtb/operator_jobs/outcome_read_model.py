@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from dataclasses import asdict, dataclass
 from typing import Literal
@@ -90,59 +91,46 @@ def _where(filters: OutcomeFilters) -> tuple[str, list[object]]:
     values: list[object] = []
     for column, value in (
         ("j.state", filters.state), ("j.candidate_public_id", filters.candidate_public_id),
-        ("j.kind", filters.kind), ("j.created_at_utc >=", filters.created_from_utc),
-        ("j.created_at_utc <", filters.created_to_utc),
+        ("j.kind", filters.kind),
+        ("replace(j.created_at_utc,'Z','!') >= replace(?,'Z','!')", filters.created_from_utc),
+        ("replace(j.created_at_utc,'Z','!') < replace(?,'Z','!')", filters.created_to_utc),
     ):
         if value is not None:
-            operator = "" if column.endswith((">=", "<")) else " ="
-            clauses.append(f"{column}{operator} ?")
+            clauses.append(column if "?" in column else f"{column} = ?")
             values.append(value)
     return (" AND " + " AND ".join(clauses)) if clauses else "", values
 
 
-def _select(bindings: str, designs: str, filters: OutcomeFilters) -> tuple[str, list[object]]:
-    where, values = _where(filters)
-    query = f"""
-    WITH latest_progress AS (
-      SELECT job_id, max(sequence) sequence FROM operator_job_progress GROUP BY job_id
-    ), bindings AS ({bindings}), designs AS ({designs})
-    SELECT j.id,j.kind,j.state,j.campaign_public_id,j.candidate_public_id,j.created_at_utc,
-      j.finished_at_utc,j.exit_code,p.phase,p.completed_units,p.total_units,p.unit,p.recorded_at_utc,
-      CASE WHEN nullif(j.stderr,'') IS NULL AND nullif(j.error,'') IS NULL
-        THEN 'none' ELSE 'present' END,
-      b.n,b.campaign_id,b.candidate_id,b.oos_result_id,o.id,o.campaign_id,o.candidate_id,o.passed,
-      campaign.campaign_id,candidate.candidate_id,candidate.campaign_id,designs.fingerprint
-    FROM operator_jobs j
-    LEFT JOIN latest_progress latest ON latest.job_id=j.id
-    LEFT JOIN operator_job_progress p ON p.job_id=latest.job_id AND p.sequence=latest.sequence
-    LEFT JOIN bindings b ON b.operator_job_id=j.id
+def _evidence() -> str:
+    return """
+    SELECT b.operator_job_id,count(*) n,max(b.campaign_id) binding_campaign_id,
+      max(b.candidate_id) binding_candidate_id,max(b.oos_result_id) binding_oos_result_id,
+      max(o.id) oos_result_id,max(o.campaign_id) oos_campaign_id,
+      max(o.candidate_id) oos_candidate_id,max(o.passed) passed,
+      max(campaign.campaign_id) public_campaign_id,
+      max(candidate.candidate_id) public_candidate_id,
+      max(candidate.campaign_id) candidate_campaign_id
+    FROM operator_job_oos_bindings b
     LEFT JOIN oos_results o ON o.id=b.oos_result_id
     LEFT JOIN campaigns campaign ON campaign.id=b.campaign_id
     LEFT JOIN candidates candidate ON candidate.id=b.candidate_id
-    LEFT JOIN designs ON designs.candidate_id=candidate.id
-    WHERE 1=1 {where}
+    GROUP BY b.operator_job_id
     """
-    return query, values
 
 
-def _optional_bindings() -> str:
+def _empty_evidence() -> str:
     return """
-    SELECT operator_job_id,count(*) n,max(campaign_id) campaign_id,max(candidate_id) candidate_id,
-      max(oos_result_id) oos_result_id FROM operator_job_oos_bindings GROUP BY operator_job_id
+    SELECT NULL operator_job_id,NULL n,NULL binding_campaign_id,NULL binding_candidate_id,
+      NULL binding_oos_result_id,NULL oos_result_id,NULL oos_campaign_id,
+      NULL oos_candidate_id,NULL passed,NULL public_campaign_id,NULL public_candidate_id,
+      NULL candidate_campaign_id WHERE 0
     """
 
 
-def _optional_designs() -> str:
-    return """
-    SELECT candidate_id,CASE count(*) WHEN 1 THEN max(fingerprint) END fingerprint
-    FROM strategy_designs GROUP BY candidate_id
-    """
-
-
-def _empty_bindings() -> str:
+def _designs() -> str:
     return (
-        "SELECT NULL operator_job_id,NULL n,NULL campaign_id,NULL candidate_id,"
-        "NULL oos_result_id WHERE 0"
+        "SELECT candidate_id,CASE count(*) WHEN 1 THEN max(fingerprint) END fingerprint "
+        "FROM strategy_designs GROUP BY candidate_id"
     )
 
 
@@ -150,41 +138,192 @@ def _empty_designs() -> str:
     return "SELECT NULL candidate_id,NULL fingerprint WHERE 0"
 
 
+def _select(
+    evidence: str, designs: str, filters: OutcomeFilters, *, legacy: bool,
+    cursor_created_at_utc: str | None, cursor_job_id: str | None, limit: int,
+) -> tuple[str, list[object]]:
+    where, values = _where(filters)
+    page_where = ""
+    page_values: list[object] = []
+    if cursor_created_at_utc is not None and cursor_job_id is not None:
+        page_where = (
+            " AND (created_at < replace(?,'Z','!') OR "
+            "(created_at = replace(?,'Z','!') AND job_id < ?))"
+        )
+        page_values.extend((cursor_created_at_utc, cursor_created_at_utc, cursor_job_id))
+    values.extend((filters.research_outcome, filters.research_outcome, *page_values, limit + 1))
+    legacy_sql = "1" if legacy else "0"
+    query = f"""
+    WITH latest_progress AS (
+      SELECT job_id,max(sequence) sequence FROM operator_job_progress GROUP BY job_id
+    ), evidence AS ({evidence}), designs AS ({designs}), base AS (
+      SELECT j.id job_id,j.kind,j.state,j.campaign_public_id,j.candidate_public_id,j.created_at_utc,
+        replace(j.created_at_utc,'Z','!') created_at,j.finished_at_utc,j.exit_code,
+        p.phase,p.completed_units,p.total_units,p.unit,p.recorded_at_utc,
+        CASE WHEN nullif(j.stderr,'') IS NULL AND nullif(j.error,'') IS NULL
+          THEN 'none' ELSE 'present' END diagnostic_category,
+        e.n,e.binding_campaign_id,e.binding_candidate_id,e.binding_oos_result_id,e.oos_result_id,
+        e.oos_campaign_id,e.oos_candidate_id,e.passed,e.public_campaign_id,e.public_candidate_id,
+        e.candidate_campaign_id,designs.fingerprint
+      FROM operator_jobs j
+      LEFT JOIN latest_progress latest ON latest.job_id=j.id
+      LEFT JOIN operator_job_progress p ON p.job_id=latest.job_id AND p.sequence=latest.sequence
+      LEFT JOIN evidence e ON e.operator_job_id=j.id
+      LEFT JOIN designs ON designs.candidate_id=e.binding_candidate_id
+      WHERE 1=1 {where}
+    ), classification AS (
+      SELECT *,
+        CASE state WHEN 'queued' THEN 'active' WHEN 'running' THEN 'active'
+          WHEN 'succeeded' THEN 'completed' WHEN 'refused' THEN 'completed'
+          WHEN 'failed' THEN 'failed' WHEN 'lost' THEN 'lost' ELSE 'unknown' END sql_execution,
+        CASE
+          WHEN kind != 'drive' OR typeof(campaign_public_id) != 'text'
+            OR typeof(candidate_public_id) != 'text' THEN 'unknown'
+          WHEN {legacy_sql} THEN 'unknown'
+          WHEN n IS NULL OR n != 1 OR oos_result_id IS NULL THEN 'unknown'
+          WHEN binding_campaign_id != oos_campaign_id OR binding_candidate_id != oos_candidate_id
+            OR binding_oos_result_id != oos_result_id OR public_campaign_id != campaign_public_id
+            OR public_candidate_id != candidate_public_id
+            OR candidate_campaign_id != binding_campaign_id THEN 'unknown'
+          WHEN typeof(oos_result_id) != 'integer' OR oos_result_id <= 0
+            OR typeof(passed) != 'integer' OR passed NOT IN (0,1) THEN 'unknown'
+          WHEN passed = 1 THEN 'oos_passed' ELSE 'oos_failed' END sql_research,
+        CASE
+          WHEN kind != 'drive' THEN 'not_a_drive_job'
+          WHEN typeof(campaign_public_id) != 'text'
+            OR typeof(candidate_public_id) != 'text' THEN 'missing_job_subject'
+          WHEN {legacy_sql} THEN 'oos_binding_unavailable_legacy_schema'
+          WHEN n IS NULL THEN 'no_supervised_oos_binding'
+          WHEN n != 1 THEN 'conflicting_oos_bindings'
+          WHEN oos_result_id IS NULL THEN 'oos_result_missing'
+          WHEN binding_campaign_id != oos_campaign_id OR binding_candidate_id != oos_candidate_id
+            OR binding_oos_result_id != oos_result_id OR public_campaign_id != campaign_public_id
+            OR public_candidate_id != candidate_public_id
+            OR candidate_campaign_id != binding_campaign_id THEN 'oos_binding_subject_mismatch'
+          WHEN typeof(oos_result_id) != 'integer' OR oos_result_id <= 0
+            OR typeof(passed) != 'integer' OR passed NOT IN (0,1) THEN 'oos_result_invalid'
+          ELSE 'bound_oos_result' END sql_reason
+      FROM base
+    ), filtered AS (
+      SELECT *,CASE WHEN sql_research IN ('oos_passed','oos_failed')
+        THEN oos_result_id END sql_evaluation_id,
+        CASE WHEN sql_research != 'unknown' THEN fingerprint END sql_fingerprint
+      FROM classification WHERE ? IS NULL OR sql_research = ?
+    ), evaluations AS (
+      SELECT sql_evaluation_id,max(sql_research) research FROM filtered
+      WHERE sql_evaluation_id IS NOT NULL GROUP BY sql_evaluation_id
+    ), summary AS (
+      SELECT count(*) total,
+        coalesce((SELECT json_group_object(state,n) FROM (
+          SELECT state,count(*) n FROM filtered GROUP BY state
+        )), '{{}}') state_counts,
+        coalesce((SELECT json_group_object(sql_execution,n) FROM (
+          SELECT sql_execution,count(*) n FROM filtered GROUP BY sql_execution
+        )), '{{}}') execution_counts,
+        (SELECT count(*) FROM evaluations) evaluations_total,
+        (SELECT count(*) FROM evaluations WHERE research='oos_passed') passed,
+        (SELECT count(*) FROM evaluations WHERE research='oos_failed') failed,
+        coalesce(sum(sql_research='unknown'),0) unknown_jobs,
+        count(DISTINCT candidate_public_id) distinct_candidates,
+        count(DISTINCT sql_fingerprint) distinct_families,
+        coalesce(sum(sql_fingerprint IS NULL),0) unknown_family_jobs
+      FROM filtered
+    ), page AS (
+      SELECT * FROM filtered WHERE 1=1 {page_where}
+      ORDER BY created_at DESC,job_id DESC LIMIT ?
+    )
+    SELECT 1 summary_row,
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+      total,state_counts,execution_counts,evaluations_total,passed,failed,unknown_jobs,distinct_candidates,distinct_families,unknown_family_jobs
+    FROM summary
+    UNION ALL
+    SELECT 0,
+      job_id,kind,state,campaign_public_id,candidate_public_id,created_at_utc,finished_at_utc,exit_code,
+      phase,completed_units,total_units,unit,recorded_at_utc,diagnostic_category,n,binding_campaign_id,
+      binding_candidate_id,binding_oos_result_id,oos_result_id,oos_campaign_id,oos_candidate_id,passed,
+      public_campaign_id,public_candidate_id,candidate_campaign_id,fingerprint,sql_execution,sql_research,
+      sql_reason,sql_evaluation_id,
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL
+    FROM page
+    """
+    return query, values
+
+
+def _optional_schema_error(error: sqlite3.OperationalError) -> bool:
+    message = str(error)
+    if message.removeprefix("no such table: ") in {
+        "operator_job_oos_bindings", "oos_results", "campaigns", "candidates", "strategy_designs",
+    }:
+        return True
+    column = message.removeprefix("no such column: ")
+    return message.startswith("no such column: ") and (
+        column == "fingerprint"
+        or column.startswith(("b.", "o.", "campaign.", "candidate.", "designs."))
+    )
+
+
 def _load(
-    conn: sqlite3.Connection, filters: OutcomeFilters,
+    conn: sqlite3.Connection, filters: OutcomeFilters, cursor_created_at_utc: str | None,
+    cursor_job_id: str | None, limit: int,
 ) -> tuple[list[tuple[object, ...]], bool]:
     try:
-        query, values = _select(_optional_bindings(), _optional_designs(), filters)
+        query, values = _select(
+            _evidence(), _designs(), filters, legacy=False,
+            cursor_created_at_utc=cursor_created_at_utc, cursor_job_id=cursor_job_id, limit=limit,
+        )
         return conn.execute(query, values).fetchall(), False
     except sqlite3.OperationalError as error:
-        if str(error) not in {
-            "no such table: operator_job_oos_bindings", "no such table: strategy_designs",
-        }:
+        if not _optional_schema_error(error):
             raise
-    query, values = _select(_empty_bindings(), _empty_designs(), filters)
+    query, values = _select(
+        _empty_evidence(), _empty_designs(), filters, legacy=True,
+        cursor_created_at_utc=cursor_created_at_utc, cursor_job_id=cursor_job_id, limit=limit,
+    )
     return conn.execute(query, values).fetchall(), True
 
 
 def _row(raw: tuple[object, ...], legacy: bool) -> OperatorJobOutcomeRow:
-    evidence = JoinedOosEvidence(*raw[15:25])
-    count = raw[14]
+    evidence = JoinedOosEvidence(*raw[16:26])
+    count = raw[15]
     count = count if type(count) is int and count > 0 else 2
     outcome = interpret_joined_operator_job_outcome(
-        kind=raw[1], state=raw[2], candidate_id=raw[4], campaign_id=raw[3],
-        evidence_rows=(evidence,) * count if raw[14] is not None else (),
+        kind=raw[2], state=raw[3], candidate_id=raw[5], campaign_id=raw[4],
+        evidence_rows=(evidence,) * count if raw[15] is not None else (),
         schema_reason="oos_binding_unavailable_legacy_schema" if legacy else None,
     )
-    fingerprint = raw[25] if outcome.research != "unknown" and isinstance(raw[25], str) else None
+    sql_outcome = (raw[27], raw[28], raw[29], raw[30])
+    pure_outcome = (
+        str(outcome.execution), str(outcome.research), outcome.reason,
+        outcome.evaluation_identity.id if outcome.evaluation_identity is not None else None,
+    )
+    assert sql_outcome == pure_outcome, (sql_outcome, pure_outcome)
+    fingerprint = raw[26] if outcome.research != "unknown" and isinstance(raw[26], str) else None
     return OperatorJobOutcomeRow(
-        job_id=raw[0], kind=raw[1], state=raw[2], campaign_public_id=raw[3],
-        candidate_public_id=raw[4], created_at_utc=raw[5], finished_at_utc=raw[6], exit_code=raw[7],
-        progress_phase=raw[8], progress_completed_units=raw[9], progress_total_units=raw[10],
-        progress_unit=raw[11], progress_recorded_at_utc=raw[12],
+        job_id=raw[1], kind=raw[2], state=raw[3], campaign_public_id=raw[4],
+        candidate_public_id=raw[5], created_at_utc=raw[6], finished_at_utc=raw[7], exit_code=raw[8],
+        progress_phase=raw[9], progress_completed_units=raw[10], progress_total_units=raw[11],
+        progress_unit=raw[12], progress_recorded_at_utc=raw[13],
         execution_outcome=outcome.execution, research_outcome=outcome.research,
         research_stage=outcome.stage, research_reason=outcome.reason,
-        evaluation_identity=outcome.evaluation_identity,
-        family_fingerprint=fingerprint,
-        diagnostic_category=raw[13],
+        evaluation_identity=outcome.evaluation_identity, family_fingerprint=fingerprint,
+        diagnostic_category=raw[14],
+    )
+
+
+def _summary(raw: tuple[object, ...]) -> OperatorJobOutcomeSummary:
+    states = {name: 0 for name in ("queued", "running", "succeeded", "refused", "failed", "lost")}
+    states.update(json.loads(raw[32]))
+    executions = {name: 0 for name in ("active", "completed", "failed", "lost", "unknown")}
+    executions.update(json.loads(raw[33]))
+    evaluations = raw[34]
+    passed, failed = raw[35], raw[36]
+    return OperatorJobOutcomeSummary(
+        execution_jobs_total=raw[31], execution_state_counts=states,
+        execution_outcome_counts=executions, verified_evaluations_total=evaluations,
+        oos_passed=passed, oos_failed=failed, unknown_jobs=raw[37],
+        oos_pass_percent=None if not evaluations else 100 * passed / evaluations,
+        oos_failed_percent=None if not evaluations else 100 * failed / evaluations,
+        distinct_candidates=raw[38], distinct_families=raw[39], unknown_family_jobs=raw[40],
     )
 
 
@@ -192,51 +331,15 @@ def read_operator_job_outcomes(
     conn: sqlite3.Connection, *, filters: OutcomeFilters | None = None,
     cursor_created_at_utc: str | None = None, cursor_job_id: str | None = None, limit: int = 50,
 ) -> OperatorJobOutcomePage:
-    """Read one bulk snapshot; Python applies shared interpretation and pagination."""
+    """Read one bulk snapshot with SQL aggregation and pure row interpretation."""
     if limit < 1:
         raise ValueError("limit must be positive")
     filters = filters or OutcomeFilters()
-    raw_rows, legacy = _load(conn, filters)
-    rows = [_row(raw, legacy) for raw in raw_rows]
-    if filters.research_outcome is not None:
-        rows = [row for row in rows if row.research_outcome == filters.research_outcome]
-    states = {name: 0 for name in ("queued", "running", "succeeded", "refused", "failed", "lost")}
-    executions = {name: 0 for name in ("active", "completed", "failed", "lost", "unknown")}
-    for row in rows:
-        states[row.state] = states.get(row.state, 0) + 1
-        executions[row.execution_outcome] = executions.get(row.execution_outcome, 0) + 1
-    evaluations = {
-        (row.evaluation_identity.kind, row.evaluation_identity.id): row
-        for row in rows
-        if row.evaluation_identity is not None
-    }
-    passed = sum(row.research_outcome == "oos_passed" for row in evaluations.values())
-    failed = sum(row.research_outcome == "oos_failed" for row in evaluations.values())
-    known_families = {row.family_fingerprint for row in rows if row.family_fingerprint is not None}
-    summary = OperatorJobOutcomeSummary(
-        execution_jobs_total=len(rows),
-        execution_state_counts=states,
-        execution_outcome_counts=executions,
-        verified_evaluations_total=len(evaluations),
-        oos_passed=passed,
-        oos_failed=failed,
-        unknown_jobs=sum(row.research_outcome == "unknown" for row in rows),
-        oos_pass_percent=None if not evaluations else 100 * passed / len(evaluations),
-        oos_failed_percent=None if not evaluations else 100 * failed / len(evaluations),
-        distinct_candidates=len({
-            row.candidate_public_id
-            for row in rows
-            if row.candidate_public_id is not None
-        }),
-        distinct_families=len(known_families),
-        unknown_family_jobs=sum(row.family_fingerprint is None for row in rows),
-    )
-    rows.sort(key=lambda row: (row.created_at_utc, row.job_id), reverse=True)
-    if cursor_created_at_utc is not None and cursor_job_id is not None:
-        cursor = (cursor_created_at_utc, cursor_job_id)
-        rows = [row for row in rows if (row.created_at_utc, row.job_id) < cursor]
-    page_rows = rows[:limit]
+    raw_rows, legacy = _load(conn, filters, cursor_created_at_utc, cursor_job_id, limit)
+    summary = _summary(next(raw for raw in raw_rows if raw[0] == 1))
+    rows = [_row(raw, legacy) for raw in raw_rows if raw[0] == 0]
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
     next_cursor = None
     if has_more:
         next_cursor = OutcomeCursor(page_rows[-1].created_at_utc, page_rows[-1].job_id)

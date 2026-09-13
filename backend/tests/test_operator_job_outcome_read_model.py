@@ -64,13 +64,19 @@ def test_bulk_page_limit_summary_and_safe_latest_progress() -> None:
     conn = _conn()
     for number in range(205):
         _job(conn, str(number), state="failed" if number % 2 else "succeeded",
-             created=f"2026-01-01T00:00:{number:03d}Z")
+             created=f"2026-01-01T00:{number // 60:02d}:{number % 60:02d}Z")
     conn.executemany(
         "INSERT INTO operator_job_progress VALUES ('204',?,?,?,?,?,?)",
         [(1, "RUN", 0, 2, "units", "old"), (2, "RUN", 2, 2, "units", "new")],
     )
+    statements: list[str] = []
+    materialized: list[object] = []
+    conn.set_trace_callback(statements.append)
+    conn.row_factory = lambda _cursor, row: materialized.append(row) or row
     page = read_operator_job_outcomes(conn, limit=2)
     assert len(page.items) == 2 and page.has_more is True
+    assert len(statements) == 1
+    assert len(materialized) <= 2 + 1 + 1  # page probe, plus one bounded summary row
     assert page.next_cursor is not None
     assert page.summary.execution_jobs_total == 205
     assert page.items[0].diagnostic_category == "present"
@@ -131,6 +137,43 @@ def test_filters_are_independent_and_time_bounds_are_half_open() -> None:
     assert [row.job_id for row in read_operator_job_outcomes(
         conn, filters=OutcomeFilters(created_to_utc="2026-01-03T00:00:00Z")
     ).items] == ["candidate", "state"]
+
+
+def test_empty_page_keeps_full_filtered_summary() -> None:
+    conn = _conn()
+    for number in range(205):
+        _job(conn, str(number), created=f"2026-01-01T00:{number // 60:02d}:{number % 60:02d}Z")
+    page = read_operator_job_outcomes(
+        conn, cursor_created_at_utc="2026-01-01T00:00:00Z", cursor_job_id="0", limit=2,
+    )
+    assert page.items == () and page.has_more is False and page.next_cursor is None
+    assert page.summary.execution_jobs_total == 205
+
+
+def test_fractional_timestamps_use_chronological_bounds_and_cursor() -> None:
+    conn = _conn()
+    _job(conn, "whole", created="2026-01-01T00:00:00Z")
+    _job(conn, "fraction-a", created="2026-01-01T00:00:00.100000Z")
+    _job(conn, "fraction-b", created="2026-01-01T00:00:00.100000Z")
+    _job(conn, "next", created="2026-01-01T00:00:01Z")
+    bounded = read_operator_job_outcomes(
+        conn,
+        filters=OutcomeFilters(
+            created_from_utc="2026-01-01T00:00:00Z",
+            created_to_utc="2026-01-01T00:00:01Z",
+        ),
+        limit=10,
+    )
+    assert [row.job_id for row in bounded.items] == ["fraction-b", "fraction-a", "whole"]
+    first = read_operator_job_outcomes(conn, limit=1)
+    assert first.items[0].job_id == "next" and first.next_cursor is not None
+    second = read_operator_job_outcomes(
+        conn,
+        cursor_created_at_utc=first.next_cursor.created_at_utc,
+        cursor_job_id=first.next_cursor.job_id,
+        limit=1,
+    )
+    assert second.items[0].job_id == "fraction-b"
 
 
 def test_cursor_tie_uses_descending_job_id_without_changing_summary() -> None:
@@ -213,6 +256,50 @@ def test_nonpositive_oos_result_id_is_observable_then_unknown(result_id: int) ->
     row = result.items[0]
     assert row.research_outcome == "unknown" and row.evaluation_identity is None
     assert result.summary.verified_evaluations_total == 0
+
+
+@pytest.mark.parametrize(
+    "missing",
+    (
+        "operator_job_oos_bindings", "oos_results", "campaigns", "candidates", "strategy_designs",
+    ),
+)
+def test_optional_oos_tables_fall_back_without_hiding_core_schema_errors(missing: str) -> None:
+    conn = _conn(
+        bindings=missing != "operator_job_oos_bindings", designs=missing != "strategy_designs"
+    )
+    if missing in {"oos_results", "campaigns", "candidates"}:
+        conn.execute(f"DROP TABLE {missing}")
+    _job(conn, "legacy")
+    page = read_operator_job_outcomes(conn)
+    assert page.items[0].research_outcome == "unknown"
+    assert page.summary.execution_jobs_total == 1
+
+
+@pytest.mark.parametrize(
+    ("table", "column"),
+    (
+        ("operator_job_oos_bindings", "oos_result_id"), ("oos_results", "passed"),
+        ("campaigns", "campaign_id"), ("candidates", "candidate_id"),
+        ("strategy_designs", "fingerprint"),
+    ),
+)
+def test_optional_oos_columns_fall_back(table: str, column: str) -> None:
+    conn = _conn()
+    _job(conn, "legacy")
+    conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+    page = read_operator_job_outcomes(conn)
+    assert page.items[0].research_outcome == "unknown"
+    assert page.summary.execution_jobs_total == 1
+
+
+@pytest.mark.parametrize("table", ("operator_jobs", "operator_job_progress"))
+def test_missing_core_schema_propagates(table: str) -> None:
+    conn = _conn()
+    _job(conn, "job")
+    conn.execute(f"DROP TABLE {table}")
+    with pytest.raises(sqlite3.OperationalError, match=f"no such table: {table}"):
+        read_operator_job_outcomes(conn)
 
 
 @pytest.mark.parametrize("bindings,designs", ((False, True), (True, False), (False, False)))
