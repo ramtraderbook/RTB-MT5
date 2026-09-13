@@ -179,6 +179,67 @@ def test_independent_references_match_public_statistics() -> None:
     ).measurable
 
 
+def _significance_samples(
+    *, seed: int, repetitions: int, n: int, payoff: str, p: float, block: int
+) -> np.ndarray:
+    """Generate one predeclared significance batch in the matrix seed order."""
+    rng = np.random.Generator(np.random.PCG64(seed))
+    shape = (repetitions // 10, math.ceil(n / block))
+    signs = np.repeat(rng.random(shape) < p, block, axis=1)[:, :n]
+    magnitude: float | np.ndarray = 1.0
+    if payoff == "lognormal":
+        magnitude = np.repeat(rng.lognormal(-0.5, 1.0, shape), block, axis=1)[:, :n]
+    return np.where(signs, magnitude, -magnitude)
+
+
+def _optional(values: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    result = np.empty(len(values), dtype=object)
+    result[:] = None
+    result[valid] = values[valid]
+    return result
+
+
+def _significance_sample_metrics(values: np.ndarray) -> dict[str, np.ndarray]:
+    """Vectorized harness-side counterpart for bounded differential samples."""
+    n = values.shape[1]
+    finite = np.isfinite(values).all(axis=1)
+    wins, losses = values > 0.0, values < 0.0
+    win_count, loss_count = wins.sum(axis=1), losses.sum(axis=1)
+    observed = 100.0 * win_count / n if n else np.full(len(values), np.nan)
+    empty = np.full(len(values), np.nan)
+    average_win = np.divide(
+        (values * wins).sum(axis=1), win_count, out=empty.copy(), where=win_count != 0
+    )
+    average_loss = np.divide(
+        (values * losses).sum(axis=1), loss_count, out=empty.copy(), where=loss_count != 0
+    )
+    payoff_valid = finite & (win_count > 0) & (loss_count > 0)
+    payoff = np.divide(average_win, -average_loss, out=empty.copy(), where=payoff_valid)
+    breakeven = 100.0 / (1.0 + payoff)
+    se = 100.0 * np.sqrt((observed / 100.0) * (1.0 - observed / 100.0) / n) if n else observed
+    usable = finite & (se > 0.0)
+    low, high = np.maximum(0.0, observed - Z_95 * se), np.minimum(100.0, observed + Z_95 * se)
+    measurable = payoff_valid & usable
+    margin = observed - breakeven
+    margin_in_se = np.divide(margin, se, out=np.full(len(values), np.nan), where=usable)
+    crosses = np.empty(len(values), dtype=object)
+    crosses[:] = None
+    crosses[measurable] = ((low <= breakeven) & (breakeven <= high))[measurable]
+    verdict = np.empty(len(values), dtype=object)
+    verdict[:] = None
+    verdict[measurable] = np.where(
+        crosses[measurable], "CROSSES", np.where(margin[measurable] > 0.0, "ABOVE", "BELOW")
+    )
+    return {
+        "observed": _optional(observed, finite), "payoff": _optional(payoff, payoff_valid),
+        "breakeven": _optional(breakeven, payoff_valid), "margin": _optional(margin, payoff_valid),
+        "se": _optional(se, finite), "low": _optional(low, usable), "high": _optional(high, usable),
+        "margin_in_se": _optional(margin_in_se, measurable), "measurable": measurable,
+        "crosses": crosses, "verdict": verdict, "adequate": (win_count >= 5) & (loss_count >= 5),
+        "trade_count": np.full(len(values), n), "win_count": win_count,
+    }
+
+
 def _significance_rows(repetitions: int) -> list[dict[str, object]]:
     rows = []
     count_names = ("coverage", "above", "crosses", "below", "unmeasurable", "adequate")
@@ -188,31 +249,14 @@ def _significance_rows(repetitions: int) -> list[dict[str, object]]:
                 for dependence, block in DEPENDENCE:
                     counts = dict.fromkeys(count_names, 0)
                     for seed in SEEDS:
-                        rng = np.random.Generator(np.random.PCG64(seed))
-                        shape = (repetitions // 10, math.ceil(n / block))
-                        signs = np.repeat(rng.random(shape) < p, block, axis=1)[:, :n]
-                        magnitude = 1.0
-                        if payoff == "lognormal":
-                            magnitude = np.repeat(
-                                rng.lognormal(-0.5, 1.0, shape), block, axis=1
-                            )[:, :n]
-                        returns = np.where(signs, magnitude, -magnitude)
-                        rate = signs.mean(axis=1)
-                        se = np.sqrt(rate * (1 - rate) / n)
-                        low = np.maximum(0, rate - Z_95 * se)
-                        high = np.minimum(1, rate + Z_95 * se)
-                        mean_win = np.where(signs, returns, 0).sum(1) / np.maximum(signs.sum(1), 1)
-                        mean_loss = np.where(~signs, -returns, 0).sum(1) / np.maximum(
-                            (~signs).sum(1), 1
+                        values = _significance_samples(
+                            seed=seed, repetitions=repetitions, n=n, payoff=payoff, p=p, block=block
                         )
-                        ratio = np.divide(
-                            mean_win,
-                            mean_loss,
-                            out=np.full_like(mean_win, np.inf),
-                            where=mean_loss != 0,
-                        )
-                        breakeven = 1 / (1 + ratio)
-                        measurable = (signs.sum(1) > 0) & ((~signs).sum(1) > 0)
+                        metrics = _significance_sample_metrics(values)
+                        low = np.asarray(metrics["low"], dtype=float) / 100.0
+                        high = np.asarray(metrics["high"], dtype=float) / 100.0
+                        breakeven = np.asarray(metrics["breakeven"], dtype=float) / 100.0
+                        measurable = metrics["measurable"]
                         counts["coverage"] += int(((low <= p) & (p <= high) & measurable).sum())
                         counts["above"] += int(((low > breakeven) & measurable).sum())
                         counts["crosses"] += int(
@@ -220,9 +264,7 @@ def _significance_rows(repetitions: int) -> list[dict[str, object]]:
                         )
                         counts["below"] += int(((high < breakeven) & measurable).sum())
                         counts["unmeasurable"] += int((~measurable).sum())
-                        counts["adequate"] += int(
-                            ((signs.sum(1) >= 5) & ((~signs).sum(1) >= 5)).sum()
-                        )
+                        counts["adequate"] += int(metrics["adequate"].sum())
                     rates = {
                         key: {"value": value / repetitions, "wilson95": _wilson(value, repetitions)}
                         for key, value in counts.items()
@@ -259,6 +301,70 @@ def test_signed_lognormal_uses_independent_sign_and_magnitude_latents() -> None:
     assert np.allclose(np.abs(changed_signs), np.abs(values), rtol=1e-12, atol=1e-12)
 
 
+def _sharpe_samples(
+    *, seed: int, repetitions: int, n: int, m: int, rho: float, mechanism: str, edge: str
+) -> np.ndarray:
+    """Generate one predeclared Sharpe batch in the matrix seed order."""
+    rng = np.random.Generator(np.random.PCG64(seed))
+    if mechanism == "gaussian":
+        latent = _correlated_latents(rng, repetitions=repetitions, n=n, m=m, rho=rho)
+        return latent + (0.15 if edge == "positive" else 0.0)
+    sign_latent = _correlated_latents(rng, repetitions=repetitions, n=n, m=m, rho=rho)
+    magnitude_latent = _correlated_latents(rng, repetitions=repetitions, n=n, m=m, rho=rho)
+    return _signed_lognormal_returns(
+        sign_latent, magnitude_latent, p=0.6 if edge == "positive" else 0.5
+    )
+
+
+def _sharpe_sample_metrics(values: np.ndarray, *, trial_count: int) -> dict[str, np.ndarray]:
+    """Vectorized harness-side selected-trial metrics for bounded samples."""
+    repetitions, n, _ = values.shape
+    finite = np.isfinite(values).all(axis=1)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        means = values.mean(axis=1)
+        sd = values.std(axis=1, ddof=1) if n >= 2 else np.full_like(means, np.nan)
+        sharpes = means / sd
+    valid = finite & np.isfinite(sharpes) & (sd > 0.0)
+    selected_index = np.argmax(np.where(valid, sharpes, -np.inf), axis=1)
+    index = np.arange(repetitions)
+    observed = sharpes[index, selected_index]
+    with np.errstate(divide="ignore", invalid="ignore"):
+        population_sd = values.std(axis=1, ddof=0)
+        centred = (values - means[:, None, :]) / population_sd[:, None, :]
+    skew = (centred**3).mean(axis=1)[index, selected_index]
+    kurt = (centred**4).mean(axis=1)[index, selected_index]
+    selected_valid = valid[index, selected_index] & np.isfinite(skew) & np.isfinite(kurt)
+    bar = _expected_reference(trial_count, math.sqrt(1 / (n - 1))) if n >= 2 else None
+    if bar is None:
+        bar_values = np.full(repetitions, np.nan)
+    else:
+        bar_values = np.full(repetitions, bar)
+    variance = 1.0 - skew * observed + (kurt - 1.0) * observed**2 / 4.0
+    psr_valid = selected_valid & np.isfinite(variance) & (variance > 0.0)
+    deflated = np.array([
+        NORMAL.cdf((value - bar_value) * math.sqrt(n - 1) / math.sqrt(variance_value))
+        if is_valid and bar is not None else math.nan
+        for value, bar_value, variance_value, is_valid in zip(
+            observed, bar_values, variance, psr_valid, strict=True
+        )
+    ])
+    undeflated = np.array([
+        NORMAL.cdf(value * math.sqrt(n - 1) / math.sqrt(variance_value)) if is_valid else math.nan
+        for value, variance_value, is_valid in zip(observed, variance, psr_valid, strict=True)
+    ])
+    clears = np.empty(repetitions, dtype=object)
+    clears[:] = None
+    bar_available = selected_valid & (bar_values == bar_values)
+    clears[bar_available] = observed[bar_available] > bar_values[bar_available]
+    return {
+        "selected_index": selected_index, "observed": _optional(observed, selected_valid),
+        "skewness": _optional(skew, selected_valid), "kurtosis": _optional(kurt, selected_valid),
+        "selection_bar": _optional(bar_values, selected_valid & (bar_values == bar_values)),
+        "deflated": _optional(deflated, psr_valid & (bar_values == bar_values)),
+        "undeflated": _optional(undeflated, psr_valid), "clears": clears,
+    }
+
+
 def _sharpe_rows(repetitions: int) -> list[dict[str, object]]:
     rows = []
     for n in SHARPE_N:
@@ -270,48 +376,19 @@ def _sharpe_rows(repetitions: int) -> list[dict[str, object]]:
                         maxima: list[float] = []
                         gaps: list[float] = []
                         for seed in SEEDS:
-                            rng = np.random.Generator(np.random.PCG64(seed))
-                            if mechanism == "gaussian":
-                                latent = _correlated_latents(
-                                    rng, repetitions=repetitions // 10, n=n, m=m, rho=rho
-                                )
-                                values = latent + (0.15 if edge == "positive" else 0.0)
-                            else:
-                                sign_latent = _correlated_latents(
-                                    rng, repetitions=repetitions // 10, n=n, m=m, rho=rho
-                                )
-                                magnitude_latent = _correlated_latents(
-                                    rng, repetitions=repetitions // 10, n=n, m=m, rho=rho
-                                )
-                                p = 0.6 if edge == "positive" else 0.5
-                                values = _signed_lognormal_returns(
-                                    sign_latent, magnitude_latent, p=p
-                                )
-                            means = values.mean(axis=1)
-                            sd = values.std(axis=1, ddof=1)
-                            sharpes = means / sd
-                            selected = sharpes.max(axis=1)
-                            bar = _expected_reference(m, math.sqrt(1 / (n - 1)))
+                            values = _sharpe_samples(
+                                seed=seed, repetitions=repetitions // 10, n=n, m=m, rho=rho,
+                                mechanism=mechanism, edge=edge,
+                            )
+                            metrics = _sharpe_sample_metrics(values, trial_count=m)
+                            selected = np.asarray(metrics["observed"], dtype=float)
+                            bar = np.asarray(metrics["selection_bar"], dtype=float)
+                            deflated = np.asarray(metrics["deflated"], dtype=float)
                             maxima.extend(selected.tolist())
                             gaps.extend((selected - bar).tolist())
-                            counts["clears_bar"] += int((selected > bar).sum())
-                            population_sd = values.std(axis=1, ddof=0)
-                            centred = (values - means[:, None, :]) / population_sd[:, None, :]
-                            skew = (centred**3).mean(axis=1)
-                            kurt = (centred**4).mean(axis=1)
-                            selected_index = sharpes.argmax(axis=1)
-                            index = np.arange(len(selected))
-                            variance = 1 - skew[index, selected_index] * selected
-                            variance += (kurt[index, selected_index] - 1) * selected**2 / 4
-                            dsr = np.array([
-                                NORMAL.cdf(
-                                    (value - bar) * math.sqrt(n - 1) / math.sqrt(variance_value)
-                                )
-                                if variance_value > 0
-                                else math.nan
-                                for value, variance_value in zip(selected, variance, strict=True)
-                            ])
-                            counts["dsr_ge_95"] += int((dsr >= 0.95).sum())
+                            clears = np.asarray(metrics["clears"], dtype=bool)
+                            counts["clears_bar"] += int(clears.sum())
+                            counts["dsr_ge_95"] += int((deflated >= 0.95).sum())
                         rates = {
                             key: {"value": value / repetitions,
                                   "wilson95": _wilson(value, repetitions)}
