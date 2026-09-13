@@ -181,10 +181,12 @@ def _select(
             OR typeof(candidate_public_id) != 'text' THEN 'unknown'
           WHEN {legacy_sql} THEN 'unknown'
           WHEN n IS NULL OR n != 1 OR oos_result_id IS NULL THEN 'unknown'
-          WHEN binding_campaign_id != oos_campaign_id OR binding_candidate_id != oos_candidate_id
-            OR binding_oos_result_id != oos_result_id OR public_campaign_id != campaign_public_id
-            OR public_candidate_id != candidate_public_id
-            OR candidate_campaign_id != binding_campaign_id THEN 'unknown'
+          WHEN binding_campaign_id IS NOT oos_campaign_id
+            OR binding_candidate_id IS NOT oos_candidate_id
+            OR binding_oos_result_id IS NOT oos_result_id
+            OR public_campaign_id IS NOT campaign_public_id
+            OR public_candidate_id IS NOT candidate_public_id
+            OR candidate_campaign_id IS NOT binding_campaign_id THEN 'unknown'
           WHEN typeof(oos_result_id) != 'integer' OR oos_result_id <= 0
             OR typeof(passed) != 'integer' OR passed NOT IN (0,1) THEN 'unknown'
           WHEN passed = 1 THEN 'oos_passed' ELSE 'oos_failed' END sql_research,
@@ -196,10 +198,12 @@ def _select(
           WHEN n IS NULL THEN 'no_supervised_oos_binding'
           WHEN n != 1 THEN 'conflicting_oos_bindings'
           WHEN oos_result_id IS NULL THEN 'oos_result_missing'
-          WHEN binding_campaign_id != oos_campaign_id OR binding_candidate_id != oos_candidate_id
-            OR binding_oos_result_id != oos_result_id OR public_campaign_id != campaign_public_id
-            OR public_candidate_id != candidate_public_id
-            OR candidate_campaign_id != binding_campaign_id THEN 'oos_binding_subject_mismatch'
+          WHEN binding_campaign_id IS NOT oos_campaign_id
+            OR binding_candidate_id IS NOT oos_candidate_id
+            OR binding_oos_result_id IS NOT oos_result_id
+            OR public_campaign_id IS NOT campaign_public_id
+            OR public_candidate_id IS NOT candidate_public_id
+            OR candidate_campaign_id IS NOT binding_campaign_id THEN 'oos_binding_subject_mismatch'
           WHEN typeof(oos_result_id) != 'integer' OR oos_result_id <= 0
             OR typeof(passed) != 'integer' OR passed NOT IN (0,1) THEN 'oos_result_invalid'
           ELSE 'bound_oos_result' END sql_reason

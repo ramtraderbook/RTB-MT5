@@ -244,6 +244,34 @@ def test_each_malformed_wiring_is_unknown_and_excluded(case: str, statement: str
     assert result.summary.verified_evaluations_total == 0, case
 
 
+@pytest.mark.parametrize("table", ("campaigns", "candidates"))
+def test_missing_referenced_subject_is_unknown(table: str) -> None:
+    conn = _conn()
+    _job(conn, "job")
+    _evidence(conn, "job", 1, 1)
+    conn.execute(f"DELETE FROM {table} WHERE id=1")
+    row = read_operator_job_outcomes(conn).items[0]
+    assert row.research_outcome == "unknown"
+    assert row.evaluation_identity is None
+
+
+def test_missing_reference_is_summarized_and_filterable_beyond_page() -> None:
+    conn = _conn()
+    _job(conn, "valid", created="2026-01-02T00:00:00Z")
+    _job(conn, "missing", created="2026-01-01T00:00:00Z")
+    _evidence(conn, "valid", 1, 1)
+    _evidence(conn, "missing", 2, 0, candidate="other")
+    conn.execute("DELETE FROM campaigns WHERE id=2")
+    page = read_operator_job_outcomes(conn, limit=1)
+    assert [row.job_id for row in page.items] == ["valid"]
+    assert (page.summary.verified_evaluations_total, page.summary.unknown_jobs) == (1, 1)
+    unknown = read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(research_outcome="unknown")
+    )
+    assert [row.job_id for row in unknown.items] == ["missing"]
+    assert unknown.items[0].evaluation_identity is None
+
+
 @pytest.mark.parametrize("result_id", (0, -1))
 def test_nonpositive_oos_result_id_is_observable_then_unknown(result_id: int) -> None:
     """Both linked IDs change solely to retain the SQL join for this invalid identity."""
