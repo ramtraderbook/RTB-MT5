@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import sqlite3
+from dataclasses import asdict
 
 import pytest
 
 from rtb.operator_jobs.outcome_read_model import OutcomeFilters, read_operator_job_outcomes
 
 
-def _conn(*, optional: bool = True) -> sqlite3.Connection:
+def _conn(*, bindings: bool = True, designs: bool = True) -> sqlite3.Connection:
     conn = sqlite3.connect(":memory:")
     conn.executescript("""
         CREATE TABLE operator_jobs (id TEXT PRIMARY KEY, kind TEXT, state TEXT,
@@ -22,10 +23,13 @@ def _conn(*, optional: bool = True) -> sqlite3.Connection:
         CREATE TABLE oos_results (id INTEGER PRIMARY KEY, campaign_id INTEGER, candidate_id INTEGER,
           passed INTEGER);
     """)
-    if optional:
+    if bindings:
         conn.executescript("""
             CREATE TABLE operator_job_oos_bindings (operator_job_id TEXT, campaign_id INTEGER,
               candidate_id INTEGER, oos_result_id INTEGER);
+        """)
+    if designs:
+        conn.executescript("""
             CREATE TABLE strategy_designs (id INTEGER PRIMARY KEY, candidate_id INTEGER,
               fingerprint TEXT);
         """)
@@ -102,6 +106,145 @@ def test_identity_denominators_candidates_families_and_empty_scope() -> None:
     ) == (0, 0, None)
 
 
+def test_filters_are_independent_and_time_bounds_are_half_open() -> None:
+    conn = _conn()
+    _job(conn, "state", state="failed", candidate="one", created="2026-01-01T00:00:00Z")
+    _job(conn, "candidate", candidate="two", created="2026-01-02T00:00:00Z")
+    _job(conn, "kind", kind="export", candidate="three", created="2026-01-03T00:00:00Z")
+    _job(conn, "research", candidate="four", created="2026-01-04T00:00:00Z")
+    _evidence(conn, "research", 4, 0, candidate="four")
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(state="failed")
+    ).items] == ["state"]
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(candidate_public_id="two")
+    ).items] == ["candidate"]
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(kind="export")
+    ).items] == ["kind"]
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(research_outcome="oos_failed")
+    ).items] == ["research"]
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(created_from_utc="2026-01-02T00:00:00Z")
+    ).items] == ["research", "kind", "candidate"]
+    assert [row.job_id for row in read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(created_to_utc="2026-01-03T00:00:00Z")
+    ).items] == ["candidate", "state"]
+
+
+def test_cursor_tie_uses_descending_job_id_without_changing_summary() -> None:
+    conn = _conn()
+    for job_id in ("a", "b", "c"):
+        _job(conn, job_id, created="2026-01-01T00:00:00Z")
+    first = read_operator_job_outcomes(conn, limit=1)
+    assert [row.job_id for row in first.items] == ["c"]
+    assert first.next_cursor is not None
+    second = read_operator_job_outcomes(
+        conn, cursor_created_at_utc=first.next_cursor.created_at_utc,
+        cursor_job_id=first.next_cursor.job_id, limit=1,
+    )
+    assert [row.job_id for row in second.items] == ["b"]
+    assert second.summary == first.summary
+
+
+@pytest.mark.parametrize("stderr,error", ((None, None), ("", "")))
+def test_diagnostic_categories_do_not_expose_raw_values(
+    stderr: str | None, error: str | None,
+) -> None:
+    conn = _conn()
+    sentinels = ("STDOUT-SENTINEL", "STDERR-SENTINEL", "ERROR-SENTINEL")
+    _job(conn, "reported")
+    conn.execute(
+        "UPDATE operator_jobs SET stdout=?,stderr=?,error=? WHERE id='reported'", sentinels
+    )
+    _job(conn, "absent")
+    conn.execute("UPDATE operator_jobs SET stderr=?,error=? WHERE id='absent'", (stderr, error))
+    rows = {row.job_id: row for row in read_operator_job_outcomes(conn).items}
+    reported = rows["reported"]
+    assert reported.diagnostic_category == "present"
+    assert all(not hasattr(reported, name) for name in ("error", "stderr", "stdout", "message"))
+    projected = asdict(reported)
+    assert all(sentinel not in repr(reported) for sentinel in sentinels)
+    assert all(sentinel not in repr(projected) for sentinel in sentinels)
+    assert all(sentinel not in str(tuple(projected.values())) for sentinel in sentinels)
+    assert rows["absent"].diagnostic_category == "none"
+
+
+_MALFORMED_WIRING = (
+    ("duplicate_binding", "INSERT INTO operator_job_oos_bindings VALUES ('job', 1, 1, 1)"),
+    ("public_campaign", "UPDATE operator_jobs SET campaign_public_id='other'"),
+    ("public_candidate", "UPDATE operator_jobs SET candidate_public_id='other'"),
+    ("binding_campaign", "UPDATE operator_job_oos_bindings SET campaign_id=9"),
+    ("binding_candidate", "UPDATE operator_job_oos_bindings SET candidate_id=9"),
+    ("result_campaign", "UPDATE oos_results SET campaign_id=9"),
+    ("result_candidate", "UPDATE oos_results SET candidate_id=9"),
+    ("candidate_campaign", "UPDATE candidates SET campaign_id=9"),
+    ("invalid_passed", "UPDATE oos_results SET passed=2"),
+    ("binding_campaign_zero", "UPDATE operator_job_oos_bindings SET campaign_id=0"),
+    ("binding_campaign_negative", "UPDATE operator_job_oos_bindings SET campaign_id=-1"),
+    ("binding_candidate_zero", "UPDATE operator_job_oos_bindings SET candidate_id=0"),
+    ("binding_candidate_negative", "UPDATE operator_job_oos_bindings SET candidate_id=-1"),
+)
+
+
+@pytest.mark.parametrize(("case", "statement"), _MALFORMED_WIRING)
+def test_each_malformed_wiring_is_unknown_and_excluded(case: str, statement: str) -> None:
+    conn = _conn()
+    _job(conn, "job")
+    _evidence(conn, "job", 1, 1)
+    conn.execute(statement)
+    result = read_operator_job_outcomes(conn)
+    row = result.items[0]
+    assert row.research_outcome == "unknown", case
+    assert row.evaluation_identity is None, case
+    assert result.summary.verified_evaluations_total == 0, case
+
+
+@pytest.mark.parametrize("result_id", (0, -1))
+def test_nonpositive_oos_result_id_is_observable_then_unknown(result_id: int) -> None:
+    """Both linked IDs change solely to retain the SQL join for this invalid identity."""
+    conn = _conn()
+    _job(conn, "job")
+    _evidence(conn, "job", 1, 1)
+    conn.execute("UPDATE oos_results SET id=?", (result_id,))
+    conn.execute("UPDATE operator_job_oos_bindings SET oos_result_id=?", (result_id,))
+    result = read_operator_job_outcomes(conn)
+    row = result.items[0]
+    assert row.research_outcome == "unknown" and row.evaluation_identity is None
+    assert result.summary.verified_evaluations_total == 0
+
+
+@pytest.mark.parametrize("bindings,designs", ((False, True), (True, False), (False, False)))
+def test_legacy_optional_schema_fallback_is_select_only_and_unknown(
+    bindings: bool, designs: bool,
+) -> None:
+    conn = _conn(bindings=bindings, designs=designs)
+    _job(conn, "legacy")
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    denied = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
+              sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_PRAGMA}
+
+    def authorizer(action: int, *_args: object) -> int:
+        return sqlite3.SQLITE_DENY if action in denied else sqlite3.SQLITE_OK
+
+    conn.set_authorizer(authorizer)
+    page = read_operator_job_outcomes(conn)
+    row = page.items[0]
+    assert row.research_outcome == "unknown"
+    assert row.research_stage is None and row.evaluation_identity is None
+    assert row.research_reason == "oos_binding_unavailable_legacy_schema"
+    assert page.summary.execution_jobs_total == 1
+    assert page.summary.execution_state_counts["succeeded"] == 1
+    assert page.summary.execution_outcome_counts["completed"] == 1
+    assert page.summary.unknown_jobs == 1 and page.summary.verified_evaluations_total == 0
+    assert page.summary.oos_passed == page.summary.oos_failed == 0
+    assert page.summary.oos_pass_percent is None and page.summary.oos_failed_percent is None
+    assert page.summary.distinct_candidates == 1
+    assert page.summary.distinct_families == 0 and page.summary.unknown_family_jobs == 1
+    assert len(statements) == 1 and statements[0].lstrip().upper().startswith("WITH")
+
 
 def test_select_only_one_query_and_unrelated_error_propagates() -> None:
     conn = _conn()
@@ -110,6 +253,7 @@ def test_select_only_one_query_and_unrelated_error_propagates() -> None:
     conn.set_trace_callback(statements.append)
     denied = {sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
               sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_PRAGMA}
+
     def authorizer(action: int, *_args: object) -> int:
         return sqlite3.SQLITE_DENY if action in denied else sqlite3.SQLITE_OK
 
