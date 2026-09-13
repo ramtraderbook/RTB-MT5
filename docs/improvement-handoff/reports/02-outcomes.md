@@ -1,14 +1,14 @@
-# Step 02 outcomes — slice 2A report
+# Step 02 outcomes — closure report
 
-## Status: partial
+## Status: ready
 
-**Scope/base/HEAD/CWD:** narrow persisted per-job projection only; base and HEAD `e5a553680f68644c6fd39fa247d254a9b79573fe`; `C:/Users/Administrator/Desktop/RTB-MT5`.
+**Current bounded scope/base/HEAD/CWD:** persisted OOS interpretation only; implementation candidate tree `26d45cc2a44f50bc776d2f48003fde5ca6e30da5`; published base/HEAD `9b29d872`; `C:/Users/Administrator/Desktop/RTB-MT5`. Historical slice status and evidence below are preserved as recorded.
 
-## Inputs and predecessor
+## Historical Slice 2A — inputs and predecessor
 
 Read `proposal.md`, `design.md`, prompt `02-outcomes.md`, reports README, and `01-readiness.md`. Step 01 remains a separate observational MCP preview; this slice neither depends on nor changes its authority.
 
-## Changed paths and behavior
+## Historical Slice 2A — changed paths and behavior
 
 - `backend/src/rtb/operator_jobs/outcomes.py`
 - `backend/src/rtb/operator_jobs/projections.py`
@@ -20,9 +20,9 @@ The projection now reports only persisted execution status. Drive research/stage
 
 No migration, ledger, reconciliation, production DB operation, MT5/audit/retry/OOS action, history rewrite, trade capability, or policy change occurred. Frontend suites, the remainder of the backend suite beyond the named 332-test selection, production databases, MT5, live terminals, audits, downloads, and OOS execution were intentionally skipped.
 
-## Evidence attribution
+## Historical Slice 2A — evidence attribution
 
-### Current pre-Judgment verification
+### Historical Slice 2A pre-Judgment verification
 
 Executed from `C:/Users/Administrator/Desktop/RTB-MT5` against base and HEAD `e5a553680f68644c6fd39fa247d254a9b79573fe` before this passive report-only normalization.
 
@@ -58,7 +58,7 @@ for f in backend/tests/test_one_session_research_flow.py backend/src/rtb/flow/au
 
 The matching hashes were `47ed1df64779075c0383fec5125d47ce2c68535a`, `46a4cc475a7ba8c69d12e36217600e88f8ed55a2`, and `275a3fb2c48d81af5f7c44ff6b13a569494db927`, respectively. The repaired mock accepts the Step 1 campaign argument and returns `pre_mint_structural_complexity`; its concurrency assertions remain present.
 
-## Resume boundary and rollback
+## Historical Slice 2A — resume boundary and rollback
 
 Same-prompt Step 02 resume requires a separately designed shared launcher/evidence authority, immutable job-time approval/rejection/pause identities, then unique-evaluation and complete-scope aggregation. No statistical or pilot authorization was supplied or inferred. Roll back only these owned files through non-destructive review/edit.
 
@@ -227,3 +227,43 @@ Observed: `1 failed, 11 deselected`; the focused assertion failed with `KeyError
 ```
 
 Warnings are existing third-party/pytest collection warnings; all databases were in-memory or test-isolated. `git diff --check` is recorded after this report update. RDD: **disabled/unmanaged**. Status: **partial**. The next boundary is aggregates/indicators; do not implement it in this slice.
+
+## Step 02 completion — slices 2D–2G
+
+**Current status: ready for the bounded Step 02 scope.** This closes persisted OOS interpretation, not comprehensive evaluation, approval/rejection authority, statistical or economic assessment, a pilot, or Step 03. Historical slice statuses above remain historical records.
+
+### Delivered boundary
+
+A shared read model exposes execution, bound OOS result/stage/reason, database-local tagged `oos_results.id`, and complete-filtered-scope aggregates. API and MCP share that authority; frontend compatibility uses typed pages and guards pagination polling/stale responses. The API uses half-open UTC filters, full-scope totals, maximum-200 keyset pages, and safe diagnostic presence.
+
+| Unit | Before tree | After tree | Lines |
+| --- | --- | --- | ---: |
+| 2C | `0fe8e6a440465d34124fce4fcd31fd2f0b4ea248` | `ff2c561dac579807d4d9d91ac3b121daae2673f8` | 109 |
+| 2D-a | `ff2c561dac579807d4d9d91ac3b121daae2673f8` | `81bcd03ede1aaf0a1c5bba744456be772d18d292` | 156 |
+| 2D-b | `81bcd03ede1aaf0a1c5bba744456be772d18d292` | `5a3079bc11415c20079e63a9c3765c868f97b4fd` | 374 |
+| 2D-c | `5a3079bc11415c20079e63a9c3765c868f97b4fd` | `fae221b7873a19c76f5345c45ab6e75e5de30c08` | 148 |
+| 2E | `fae221b7873a19c76f5345c45ab6e75e5de30c08` | `07ac1d52190f5d01903b1beff7e1e6e0937895e1` | 323 |
+| 2F-A | `07ac1d52190f5d01903b1beff7e1e6e0937895e1` | `499b39a489e992fec1192cd93e9fcc1a397f0c20` | 269 |
+| 2F-B | `499b39a489e992fec1192cd93e9fcc1a397f0c20` | `4c6d7a9ac26262a1e06322420f2677e6c4345bbc` | 362 |
+| 2G | `4c6d7a9ac26262a1e06322420f2677e6c4345bbc` | `26d45cc2a44f50bc776d2f48003fde5ca6e30da5` | 72 |
+
+Every object-derived unit is at or below 400 lines; these are per-unit counts, not a cumulative single-unit claim. The implementation delta from published base/HEAD `9b29d872` to pre-documentation tree `26d45cc2a44f50bc776d2f48003fde5ca6e30da5` is **+1635/-128 = 1763 changed lines across 13 paths**.
+
+The final post-documentation candidate tree and its count are necessarily frozen externally after this self-referential report; they belong in the final handoff, not here. Owned-path inventory:
+
+- `backend/src/rtb/api/models.py`; `backend/src/rtb/api/routes/jobs.py`; `backend/src/rtb/operator_jobs/outcome_read_model.py`; `backend/src/rtb/operator_jobs/outcomes.py`
+- `backend/tests/test_api_operator_jobs.py`; `backend/tests/test_one_session_research_flow.py`; `backend/tests/test_operator_job_outcome_read_model.py`; `backend/tests/test_operator_job_outcomes.py`
+- `frontend/src/api/workflow.ts`; `frontend/src/api/workflow.test.ts`; `frontend/src/pages/OperatorJobsPage.tsx`; `frontend/src/pages/OperatorJobsPage.test.tsx`
+- `docs/improvement-handoff/prompts/02-outcomes.md`; `docs/improvement-handoff/reports/02-outcomes.md`
+
+### Integrated evidence and corrections
+
+The integrated backend selection recorded **514 passed, 3 warnings, 98.60s**. After 2G, the affected API selection recorded **4 passed, 1 warning**; full Ruff passed. After 2G, frontend tests recorded **553 passed across 39 files**, build passed, and lint succeeded with four pre-existing `CandidateDetailPage.test.tsx` warnings. `git diff --check` passed after the EOF correction.
+
+Earlier intermediate verifier findings were corrected rather than hidden: the partial additive envelope, pagination polling/stale response handling, and whitespace/EOF issue. These results are command-attributed implementation evidence; no operational `research.db`, MT5/live terminal, audit, download, trade, OOS execution, installation, commit, push, Step 03, receipt, or RDD review occurred. RDD remains **disabled/unmanaged**; no receipt is claimed.
+
+### Limits, rollback, and next boundary
+
+This surface interprets persisted OOS evidence only. Database-local IDs are not cross-copy mergeable. Structural fingerprints are advisory/coarse and do not establish economic independence. Legacy or malformed evidence remains unknown; diagnostics report safe presence only. The normal read path bulk-loads the complete filtered set in one SELECT before Python page/summary work. Optional-schema fallback remains limited for legacy schemas. No production metrics or counts are asserted.
+
+Rollback is limited to the owned paths above and is non-destructive review/edit only. Final independent Judgment Day must run on the post-documentation frozen candidate; its result belongs to the final handoff. The next boundary is explicit user authorization for Step 03; do not advance.
