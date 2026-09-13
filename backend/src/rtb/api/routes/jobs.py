@@ -7,6 +7,7 @@ import binascii
 import hashlib
 import json
 import math
+import re
 import sqlite3
 import sys
 from argparse import Namespace
@@ -17,6 +18,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
 from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.api.models import OperatorJobOutcomeItemResponse, OperatorJobOutcomeSummaryResponse
+from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
 from rtb.operator_jobs.admission import (
     AdmissionConflictError,
     AdmissionForbiddenError,
@@ -27,6 +30,7 @@ from rtb.operator_jobs.admission import (
     CandidateDriveRequest,
     admit_candidate_drive,
 )
+from rtb.operator_jobs.outcome_read_model import OutcomeFilters, read_operator_job_outcomes
 from rtb.operator_jobs.staged import enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job, reconcile_job
 from rtb.owned_process import OwnedProcessLauncher
@@ -43,6 +47,8 @@ router = APIRouter()
 
 _JOB_KINDS = {"drive", "export", "staged_execution"}
 _JOB_STATES = {"queued", "running", "succeeded", "refused", "failed", "lost"}
+_RESEARCH_OUTCOMES = {"unknown", "oos_passed", "oos_failed"}
+_CANONICAL_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _ADMISSION_HTTP_STATUS = {
     AdmissionNotFoundError: 404,
     AdmissionInvalidRequestError: 422,
@@ -152,56 +158,82 @@ def _decode_job_cursor(cursor: str) -> tuple[str, str]:
         raise HTTPException(status_code=422, detail="invalid operator-job cursor") from error
 
 
+def _canonical_utc(value: str | None, *, name: str) -> str | None:
+    if value is None:
+        return None
+    try:
+        if _CANONICAL_UTC.fullmatch(value) is None:
+            raise InvalidWindowBoundError("timestamp is not canonical UTC")
+        parse_canonical_utc(value)
+    except InvalidWindowBoundError as error:
+        raise HTTPException(status_code=422, detail=f"invalid {name}") from error
+    return value
+
+
+def _outcome_item(row: object) -> dict[str, object]:
+    identity = row.evaluation_identity
+    return OperatorJobOutcomeItemResponse(
+        job_id=row.job_id, kind=row.kind, state=row.state,
+        campaign_public_id=row.campaign_public_id, candidate_public_id=row.candidate_public_id,
+        created_at_utc=row.created_at_utc, finished_at_utc=row.finished_at_utc,
+        exit_code=row.exit_code,
+        phase=row.progress_phase, completed_units=row.progress_completed_units,
+        total_units=row.progress_total_units, unit=row.progress_unit,
+        recorded_at_utc=row.progress_recorded_at_utc, execution_outcome=row.execution_outcome,
+        research_outcome=row.research_outcome, research_stage=row.research_stage,
+        research_reason=row.research_reason,
+        evaluation_identity=(
+            None if identity is None else {"kind": identity.kind, "id": identity.id}
+        ),
+        family_fingerprint=row.family_fingerprint, diagnostic_category=row.diagnostic_category,
+    ).model_dump()
+
+
 @router.get("/operator-jobs")
 def list_operator_jobs(
     state: str | None = Query(default=None),
     candidate: str | None = Query(default=None, min_length=1),
+    kind: str | None = Query(default=None),
+    research: str | None = Query(default=None),
+    created_from: str | None = Query(default=None),
+    created_to: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     cursor: str | None = Query(default=None),
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> dict[str, object]:
-    """Pure keyset-paginated projection; deliberately performs no reconciliation."""
+    """Pure paginated snapshot; never reconciles or reads a second summary query."""
     if state is not None and state not in _JOB_STATES:
         raise HTTPException(status_code=422, detail="invalid operator-job state")
-    clauses: list[str] = []
-    parameters: list[object] = []
-    if state is not None:
-        clauses.append("j.state=?")
-        parameters.append(state)
-    if candidate is not None:
-        clauses.append("j.candidate_public_id=?")
-        parameters.append(candidate)
+    if kind is not None and kind not in _JOB_KINDS:
+        raise HTTPException(status_code=422, detail="invalid operator-job kind")
+    if research is not None and research not in _RESEARCH_OUTCOMES:
+        raise HTTPException(status_code=422, detail="invalid operator-job research outcome")
+    created_from = _canonical_utc(created_from, name="created_from")
+    created_to = _canonical_utc(created_to, name="created_to")
+    if created_from is not None and created_to is not None:
+        if parse_canonical_utc(created_from) >= parse_canonical_utc(created_to):
+            raise HTTPException(status_code=422, detail="created_from must be before created_to")
+    cursor_created_at, cursor_job_id = (None, None)
     if cursor is not None:
-        created_at, job_id = _decode_job_cursor(cursor)
-        clauses.append("(j.created_at_utc<? OR (j.created_at_utc=? AND j.id<?))")
-        parameters.extend((created_at, created_at, job_id))
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-    rows = conn.execute(
-        "SELECT j.id,j.kind,j.state,j.campaign_public_id,j.candidate_public_id,"
-        "j.created_at_utc,j.finished_at_utc,j.exit_code,p.phase,p.completed_units,"
-        "p.total_units,p.unit,p.recorded_at_utc "
-        "FROM operator_jobs j LEFT JOIN operator_job_progress p ON p.job_id=j.id "
-        "AND p.sequence=(SELECT MAX(latest.sequence) FROM operator_job_progress latest "
-        "WHERE latest.job_id=j.id) "
-        f"{where} ORDER BY j.created_at_utc DESC,j.id DESC LIMIT ?",
-        (*parameters, limit + 1),
-    ).fetchall()
-    page = rows[:limit]
-    items = [
-        {
-            "job_id": row[0], "kind": row[1], "state": row[2],
-            "campaign_public_id": row[3], "candidate_public_id": row[4],
-            "created_at_utc": row[5], "finished_at_utc": row[6], "exit_code": row[7],
-            "phase": row[8], "completed_units": row[9], "total_units": row[10],
-            "unit": row[11], "recorded_at_utc": row[12],
-        }
-        for row in page
-    ]
-    next_cursor = (
-        _encode_job_cursor(str(page[-1][5]), str(page[-1][0]))
-        if len(rows) > limit else None
+        cursor_created_at, cursor_job_id = _decode_job_cursor(cursor)
+    page = read_operator_job_outcomes(
+        conn,
+        filters=OutcomeFilters(
+            state=state, candidate_public_id=candidate, kind=kind, research_outcome=research,
+            created_from_utc=created_from, created_to_utc=created_to,
+        ),
+        cursor_created_at_utc=cursor_created_at, cursor_job_id=cursor_job_id, limit=limit,
     )
-    return {"items": items, "next_cursor": next_cursor}
+    next_cursor = None if page.next_cursor is None else _encode_job_cursor(
+        page.next_cursor.created_at_utc, page.next_cursor.job_id
+    )
+    return {
+        "items": [_outcome_item(row) for row in page.items],
+        "next_cursor": next_cursor,
+        "summary": OperatorJobOutcomeSummaryResponse.model_validate(
+            page.summary.to_dict()
+        ).model_dump(),
+    }
 
 
 @router.get("/operator-jobs/{job_id}")

@@ -248,6 +248,8 @@ __all__ = [
     "OptimizationAxisRequest",
     "OptimizationConfigRequest",
     "OptimizationResultResponse",
+    "OperatorJobOutcomeItemResponse",
+    "OperatorJobOutcomeSummaryResponse",
     "ParameterPerturbationRequest",
     "RobustnessConfigRequest",
     "SensitivityConfigRequest",
@@ -281,6 +283,54 @@ __all__ = [
 # fail-closed direction -- a JSON string or boolean is never a value any
 # of these fields legitimately holds.
 _JsonNumber = StrictInt | StrictFloat
+
+
+class OperatorJobEvaluationIdentityResponse(BaseModel):
+    kind: Literal["oos_result"]
+    id: int
+
+
+class OperatorJobOutcomeItemResponse(BaseModel):
+    job_id: str
+    kind: str
+    state: str
+    campaign_public_id: str | None
+    candidate_public_id: str | None
+    created_at_utc: str
+    finished_at_utc: str | None
+    exit_code: int | None
+    phase: str | None
+    completed_units: int | None
+    total_units: int | None
+    unit: str | None
+    recorded_at_utc: str | None
+    execution_outcome: Literal["active", "completed", "failed", "lost", "unknown"]
+    research_outcome: Literal["oos_passed", "oos_failed", "unknown"]
+    research_stage: str | None
+    research_reason: str
+    evaluation_identity: OperatorJobEvaluationIdentityResponse | None
+    family_fingerprint: str | None
+    diagnostic_category: Literal["none", "present"]
+
+
+class OperatorJobOutcomeSummaryResponse(BaseModel):
+    execution_jobs_total: int
+    execution_state_counts: dict[str, int]
+    execution_outcome_counts: dict[str, int]
+    verified_evaluations_total: int
+    oos_passed: int
+    oos_failed: int
+    unknown_jobs: int
+    oos_pass_percent: float | None
+    oos_failed_percent: float | None
+    distinct_candidates: int
+    distinct_families: int
+    unknown_family_jobs: int
+    execution_unit: Literal["operator_job"]
+    evaluation_unit: Literal["database_local_oos_evaluation"]
+    family_unit: Literal["advisory_structural_family_fingerprint"]
+    database_local: Literal[True]
+    family_is_economic_independence: Literal[False]
 
 
 class ReportSearchCostResponse(BaseModel):
