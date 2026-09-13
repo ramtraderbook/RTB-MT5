@@ -46,6 +46,7 @@ from rtb.storage.errors import MigrationLedgerMismatchError
 __all__ = ["AttestationReport", "verify_migration_attestation"]
 
 AttestationVerdict = Literal["verified", "verified-blessed-genesis", "ledger-absent-pre-019"]
+Migration063Provenance = Literal["canonical", "historical-exact", "not-applicable"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,10 +67,9 @@ class AttestationReport:
         database's genesis (migration 019's one-shot adoption) recorded
         an ACKNOWLEDGED, permanent deviation from what a clean replay
         would produce (see `schema._migration_019_backfill_sql()`'s own
-        docstring). The live schema must still equal EITHER a clean
-        replay OR the `schema_sha256` recorded on the ledger's
-        version-19 row at adoption time (JD1 fix, Judgment Day round 1,
-        `rtb-storage-attestation-pr2`) -- a blessed genesis excuses only
+        docstring). The live schema must equal the immutable `schema_sha256`
+        on the current ledger row; intermediate blessed-lineage hashes are
+        not replayable or independently adjudicated. A blessed genesis excuses only
         that SPECIFIC, acknowledged deviation, never an arbitrary later
         one; any other live schema on a blessed database still raises.
         A legitimate, verified state -- not a failure -- but a reader
@@ -91,6 +91,7 @@ class AttestationReport:
     executed_count: int
     backfilled_count: int
     blessed_count: int
+    migration_063_provenance: Migration063Provenance
 
 
 def _ledger_table_exists(conn: sqlite3.Connection) -> bool:
@@ -161,19 +162,16 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
        "nothing to attest yet".
     2. Ledger present, exact row coverage 1..`schema_version`, every
        row's `script_sha256` matches this codebase's current
-       `MIGRATIONS` constants, and:
+       `MIGRATIONS` constants, except exact historical migration 063, and:
        (a) NO `source='blessed'` row exists and the live schema's
            canonical hash equals a fresh replay of those same
            constants (`verdict='verified'`); or
-       (b) a `source='blessed'` row exists (JD1 fix) and the live
-           schema's canonical hash equals EITHER that fresh replay OR
-           the `schema_sha256` recorded on this ledger's version-19
-           row -- the exact hash the live database was expected to
-           report immediately after migration 019 committed, on both
-           the match and the bless path (`verdict=
-           'verified-blessed-genesis'`; a blessed database is NEVER
-           reported as plain `'verified'`, regardless of which of the
-           two hashes matched).
+       (b) a `source='blessed'` row exists and the live schema's
+           canonical hash equals the immutable `schema_sha256` on the
+           current ledger row (`verdict='verified-blessed-genesis'`).
+           Intermediate blessed-lineage schema hashes are not replayed or
+           independently validated; a blessed database is NEVER reported as
+           plain `'verified'`.
     3. Any other disagreement -- missing/extra ledger rows, a
        `script_sha256` that no longer matches this codebase's own
        constants, a `schema_version >= 19` database with NO ledger
@@ -182,10 +180,9 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
        version bump; its absence here means the table was dropped or
        `PRAGMA user_version` was tampered with directly), a
        live-vs-replay schema disagreement with no `'blessed'` row to
-       explain it, or (JD1 fix) a live schema on a BLESSED database
-       that matches neither the clean replay nor the version-19 row's
-       own recorded expectation (i.e. a deviation the ledger never
-       acknowledged) -- raises `MigrationLedgerMismatchError`.
+       explain it, or a live schema on a BLESSED database that does not
+       match its current immutable ledger anchor -- raises
+       `MigrationLedgerMismatchError`.
 
     POST-COMMIT DETECTION, NOT PREVENTION (see `errors.
     MigrationLedgerMismatchError`'s own docstring): every mismatch this
@@ -203,6 +200,7 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
                 executed_count=0,
                 backfilled_count=0,
                 blessed_count=0,
+                migration_063_provenance="not-applicable",
             )
         raise MigrationLedgerMismatchError(
             f"schema_version is {schema_version} (>= 19) but no schema_migrations "
@@ -225,9 +223,47 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
             "-- whatever produced this gap already committed (audit finding R2-C7)."
         )
 
+    if schema_version < 1:
+        _replay_canonical_hash_through(schema_version)
     migrations_by_version = dict(schema.MIGRATIONS)
-    for version, script_hash, _schema_hash, _source in rows:
+    blessed = any(row[3] == "blessed" for row in rows)
+    provenance: Migration063Provenance = "not-applicable"
+    if schema_version >= 63:
+        historical_lineage = schema._replay_migrations_1_through(
+            schema_version, historical_migration_063=True
+        )
+        row63 = rows[62]
+        historical_tuple = (
+            schema._script_sha256(schema.HISTORICAL_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS),
+            historical_lineage[62],
+            "executed",
+        )
+        canonical_tuple = (
+            schema._script_sha256(schema._MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS),
+            _replay_canonical_hash_through(63),
+            "executed",
+        )
+        if (row63[1], row63[3]) == (historical_tuple[0], "executed") and (
+            blessed or tuple(row63[1:]) == historical_tuple
+        ):
+            provenance = "historical-exact"
+        elif (row63[1], row63[3]) == (canonical_tuple[0], "executed") and (
+            blessed or tuple(row63[1:]) == canonical_tuple
+        ):
+            provenance = "canonical"
+        else:
+            raise MigrationLedgerMismatchError(
+                "migration-063 ledger tuple is neither canonical nor the exact historical lineage"
+            )
+    lineage = (
+        schema._replay_migrations_1_through(schema_version, historical_migration_063=True)
+        if provenance == "historical-exact"
+        else schema._replay_migrations_1_through(schema_version)
+    )
+    for version, script_hash, schema_hash, source in rows:
         constant_text = migrations_by_version.get(version)
+        if provenance == "historical-exact" and version == 63:
+            constant_text = schema.HISTORICAL_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS
         if constant_text is None:
             raise MigrationLedgerMismatchError(
                 f"schema_migrations row for version {version} has no matching entry "
@@ -235,7 +271,12 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
                 "this codebase does not know about (audit finding R2-C7)."
             )
         expected_script_hash = schema._script_sha256(constant_text)
-        if script_hash != expected_script_hash:
+        expected_source = "backfilled" if version < 19 else "executed"
+        if version == 18 and blessed:
+            expected_source = "blessed"
+        if script_hash != expected_script_hash or source != expected_source or (
+            not blessed and schema_hash != lineage[version - 1]
+        ):
             raise MigrationLedgerMismatchError(
                 f"schema_migrations row for version {version} records "
                 f"script_sha256={script_hash!r}, but this codebase's current "
@@ -270,20 +311,12 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
                 "attestation."
             )
 
-    replay_hash = _replay_canonical_hash_through(schema_version)
+    replay_hash = lineage[-1]
     live_hash = schema._canonical_schema_sha256(conn)
 
     verdict: AttestationVerdict
     if blessed_count > 0:
-        # JD1 fix (Judgment Day round 1, `rtb-storage-attestation-pr2`):
-        # a bare `blessed_count > 0` row count used to be sufficient to
-        # excuse ANY live-vs-replay mismatch. Version 19 anchors the
-        # acknowledged genesis; each later immutable ledger row carries
-        # the exact schema result for that lineage. The current row is
-        # therefore the valid checkpoint after superseding migrations,
-        # while a clean replay remains valid when the deviation was
-        # naturally eliminated. A blessed database is never reported as
-        # plain `'verified'`; the origin remains visible.
+        # Blessed lineage validates only its immutable current ledger anchor.
         # JD-R1 fix (Judgment Day round 2, `rtb-storage-attestation-pr2`,
         # R2-C7): the `next(...)` lookup above used to have no `default=`,
         # so on a ledger carrying a blessed row but no version-19 row it
@@ -315,13 +348,12 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
         # checkpoint that preserves the blessed deviation while still
         # detecting any post-commit edit.
         recorded_current_schema_sha256 = rows[-1][2]
-        if live_hash in (recorded_current_schema_sha256, replay_hash):
+        if live_hash == recorded_current_schema_sha256:
             verdict = "verified-blessed-genesis"
         else:
             raise MigrationLedgerMismatchError(
-                f"live schema canonical hash ({live_hash}) matches neither a fresh "
-                f"in-memory replay of MIGRATIONS 1..{schema_version} ({replay_hash}) "
-                "nor the schema_sha256 recorded on this ledger's current version "
+                f"live schema canonical hash ({live_hash}) does not match the "
+                "schema_sha256 recorded on this ledger's current version "
                 f"({recorded_current_schema_sha256}) -- this blessed "
                 "genesis excuses only the SPECIFIC, acknowledged deviation recorded "
                 "when migration 019 committed, never an arbitrary later drift. "
@@ -346,4 +378,5 @@ def verify_migration_attestation(conn: sqlite3.Connection) -> AttestationReport:
         executed_count=executed_count,
         backfilled_count=backfilled_count,
         blessed_count=blessed_count,
+        migration_063_provenance=provenance,
     )

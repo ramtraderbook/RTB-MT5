@@ -119,6 +119,7 @@ def test_verify_latest_hash_bound_database_registers_functions_and_preserves_dat
         "version": latest_version(),
         "integrity": "ok",
         "attestation": "verified",
+        "migration_063_provenance": "canonical",
         "rowids": "clean",
     }
     assert registered == [hashlib.sha256(b"verified").hexdigest()]
@@ -143,6 +144,7 @@ def test_migrate_26_to_latest_and_restore_exact_bytes(tmp_path: Path) -> None:
         "version": latest_version(),
         "integrity": "ok",
         "attestation": "verified",
+        "migration_063_provenance": "canonical",
         "rowids": "clean",
     }
     assert verify_database(database)["version"] == latest_version()

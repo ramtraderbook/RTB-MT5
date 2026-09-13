@@ -624,6 +624,7 @@ import sqlite3
 from datetime import UTC, datetime
 
 from rtb.storage.errors import (
+    MigrationLedgerMismatchError,
     SchemaAttestationMismatchError,
     SchemaDowngradeError,
     UnknownSchemaVersionError,
@@ -4412,6 +4413,15 @@ WHEN NOT EXISTS(
 BEGIN SELECT RAISE(ABORT,'calibration result lacks required revalidation attempts'); END;
 """
 
+# This script was shipped before the canonical migration-063 predicate was fixed.
+# It is compatibility evidence only: it never belongs in MIGRATIONS.
+HISTORICAL_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS = _MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS.replace(
+    "WHERE NEW.candidate_id>0 AND p.candidate_id=NEW.candidate_id\n"
+    "      AND c.campaign_id=NEW.campaign_id",
+    "WHERE p.candidate_id=NEW.candidate_id AND c.campaign_id=NEW.campaign_id",
+)
+
+
 _MIGRATION_064_CAMPAIGN_OOS_PROMOTION_POLICIES = """
 CREATE TABLE campaign_oos_promotion_policies (
     campaign_id INTEGER PRIMARY KEY REFERENCES campaigns(id),
@@ -4458,6 +4468,52 @@ WHEN NOT EXISTS(SELECT 1 FROM operator_jobs j JOIN campaigns p ON p.id=NEW.campa
       AND j.campaign_public_id=p.campaign_id AND j.candidate_public_id=c.candidate_id
       AND c.campaign_id=p.id AND o.campaign_id=p.id AND o.candidate_id=c.id)
 BEGIN SELECT RAISE(ABORT,'operator job OOS binding subjects are invalid'); END;
+"""
+
+
+_MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER = """
+DROP TRIGGER funnel_calibration_requires_complete_attempts;
+CREATE TRIGGER funnel_calibration_requires_complete_attempts BEFORE INSERT
+ON funnel_calibration_results
+WHEN NOT EXISTS(
+    SELECT 1 FROM staged_promotions p
+    JOIN candidates c ON c.id=p.candidate_id
+    JOIN campaign_execution_fidelity_policies f ON f.campaign_id=c.campaign_id
+    WHERE NEW.candidate_id>0 AND p.candidate_id=NEW.candidate_id
+      AND c.campaign_id=NEW.campaign_id
+      AND f.policy_sha256=NEW.policy_sha256
+      AND json_type(p.shortlist_json,'$.shortlist')='array'
+      AND json_type(p.policy_json,'$.minimum_k')='integer'
+      AND json_extract(p.policy_json,'$.minimum_k')>=1
+      AND json_extract(p.policy_json,'$.shortlist_k')=
+          json_extract(f.policy_json,'$.decisive.shortlist_size')
+      AND json_array_length(p.shortlist_json,'$.shortlist') BETWEEN
+          json_extract(p.policy_json,'$.minimum_k') AND
+          json_extract(f.policy_json,'$.decisive.shortlist_size')
+      AND json_array_length(p.shortlist_json,'$.shortlist')>=
+          CASE NEW.outcome WHEN 'FIRST_PASS' THEN 1 WHEN 'SECOND_PASS' THEN 2
+          ELSE json_array_length(p.shortlist_json,'$.shortlist') END
+      AND (SELECT count(*) FROM decisive_revalidation_attempts a
+           WHERE a.candidate_id=NEW.candidate_id)=
+          CASE NEW.outcome WHEN 'FIRST_PASS' THEN 1 WHEN 'SECOND_PASS' THEN 2
+          ELSE json_array_length(p.shortlist_json,'$.shortlist') END
+      AND NOT EXISTS(
+          SELECT 1 FROM json_each(p.shortlist_json,'$.shortlist') member
+          WHERE member.key < CASE NEW.outcome WHEN 'FIRST_PASS' THEN 1
+                WHEN 'SECOND_PASS' THEN 2
+                ELSE json_array_length(p.shortlist_json,'$.shortlist') END
+            AND NOT EXISTS(
+                SELECT 1 FROM decisive_revalidation_attempts a
+                WHERE a.candidate_id=NEW.candidate_id
+                  AND a.shortlist_position=member.key+1
+                  AND a.verdict=CASE
+                      WHEN NEW.outcome='FIRST_PASS' THEN 'PASS'
+                      WHEN NEW.outcome='SECOND_PASS' AND member.key=1 THEN 'PASS'
+                      ELSE 'FAIL' END
+            )
+      )
+)
+BEGIN SELECT RAISE(ABORT,'calibration result lacks required revalidation attempts'); END;
 """
 
 
@@ -4580,6 +4636,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
         (64, _MIGRATION_064_CAMPAIGN_OOS_PROMOTION_POLICIES),
             (65, _MIGRATION_065_PROFESSIONAL_ATTEMPT_CAUSAL_EVIDENCE),
                 (66, _MIGRATION_066_OPERATOR_JOB_OOS_BINDINGS),
+                (67, _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER),
 )
 
 
@@ -4763,7 +4820,9 @@ def _migration_sql_for_connection(conn: sqlite3.Connection, version: int, declar
     return declared_sql
 
 
-def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
+def _replay_migrations_1_through(
+    target_version: int, *, historical_migration_063: bool = False
+) -> tuple[str, ...]:
     """Replay migrations 1..`target_version` against a fresh in-memory
     database, snapshotting the canonical schema hash after EACH step.
     Returns a `target_version`-element tuple where element `i` is the
@@ -4783,6 +4842,8 @@ def _replay_migrations_1_through(target_version: int) -> tuple[str, ...]:
         for version, sql_script in MIGRATIONS:
             if version > target_version:
                 break
+            if historical_migration_063 and version == 63:
+                sql_script = HISTORICAL_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS
             replay_conn.executescript(
                 _migration_sql_for_connection(replay_conn, version, sql_script)
             )
@@ -4989,6 +5050,64 @@ def _prepared_migration_statements(conn: sqlite3.Connection, version: int) -> tu
     return tuple(statements[1:-1])
 
 
+def _validate_migration_067_preflight(conn: sqlite3.Connection) -> bool:
+    """Validate the locked v66 predecessor; return its historical-063 status."""
+    rows = conn.execute(
+        "SELECT version,script_sha256,schema_sha256,source FROM schema_migrations ORDER BY version"
+    ).fetchall()
+    if [row[0] for row in rows] != list(range(1, 67)):
+        raise MigrationLedgerMismatchError("migration 067 requires a complete v66 attestation ledger")
+    blessed = any(row[3] == "blessed" for row in rows)
+    canonical = _replay_migrations_1_through(66)
+    historical = _replay_migrations_1_through(66, historical_migration_063=True)
+    row63 = rows[62]
+    historical_63 = row63[1] == _script_sha256(HISTORICAL_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS) and row63[3] == "executed"
+    canonical_63 = row63[1] == _script_sha256(_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS) and row63[3] == "executed"
+    if not (historical_63 or canonical_63):
+        raise MigrationLedgerMismatchError("migration 067 refuses a non-canonical migration-063 ledger tuple")
+    lineage = historical if historical_63 else canonical
+    for version, script_hash, schema_hash, source in rows:
+        script = HISTORICAL_MIGRATION_063_FUNNEL_SHORTLIST_BOUNDS if historical_63 and version == 63 else dict(MIGRATIONS)[version]
+        expected_source = "backfilled" if version < 19 else "executed"
+        if version == 18 and blessed:
+            expected_source = "blessed"
+        if script_hash != _script_sha256(script) or source != expected_source:
+            raise MigrationLedgerMismatchError("migration 067 refuses a non-attested v66 ledger")
+        if not blessed and schema_hash != lineage[version - 1]:
+            raise MigrationLedgerMismatchError("migration 067 refuses a non-attested v66 ledger")
+    live_hash = _canonical_schema_sha256(conn)
+    expected_hash = rows[-1][2] if blessed else lineage[-1]
+    if live_hash != expected_hash:
+        raise MigrationLedgerMismatchError("migration 067 refuses a v66 schema outside its attested lineage")
+    return historical_63
+
+
+def _apply_migration_067(conn: sqlite3.Connection) -> int:
+    """Lock, attest, and canonicalize v67 without executescript's implicit commit."""
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        version = current_version(conn)
+        if version == 67:
+            conn.execute("COMMIT")
+            return version
+        if version != 66:
+            raise MigrationLedgerMismatchError("migration 067 requires a v66 predecessor")
+        _validate_migration_067_preflight(conn)
+        drop_sql, create_sql = _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER.strip().split(";\n", 1)
+        conn.execute(drop_sql)
+        conn.execute(create_sql)
+        conn.execute(
+            "INSERT INTO schema_migrations (version,script_sha256,schema_sha256,applied_at_utc,source) VALUES (?,?,?,?,?)",
+            (67, _script_sha256(_MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER), _canonical_schema_sha256(conn), datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "executed"),
+        )
+        conn.execute("PRAGMA user_version = 67")
+        conn.execute("COMMIT")
+        return 67
+    except BaseException:
+        conn.rollback()
+        raise
+
+
 def apply_migrations(
     conn: sqlite3.Connection,
     *,
@@ -5066,6 +5185,14 @@ def apply_migrations(
 
     for version, sql_script in MIGRATIONS:
         if current < version <= target:
+            if version == 67:
+                try:
+                    _apply_migration_067(conn)
+                except Exception:
+                    conn.rollback()
+                    if current_version(conn) < 67:
+                        raise
+                continue
             # `executescript()` bypasses the connection's own transaction
             # management entirely — it runs the raw SQL text as-is, so
             # under `isolation_level=None` (true autocommit,

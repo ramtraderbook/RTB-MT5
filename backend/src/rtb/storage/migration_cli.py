@@ -93,6 +93,7 @@ def verify_database(path: str | Path) -> dict[str, object]:
             "version": version,
             "integrity": integrity,
             "attestation": attestation.verdict,
+            "migration_063_provenance": attestation.migration_063_provenance,
             "rowids": rowids.verdict,
         }
     finally:
