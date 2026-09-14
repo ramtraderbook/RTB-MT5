@@ -12,7 +12,7 @@ from rtb.campaign.robustness_config_store import (
     canonical_monte_carlo_json,
 )
 from rtb.campaign_scope import required_evaluation_windows
-from rtb.orchestrator.bootstrap import load_pipeline_config_file
+from rtb.orchestrator.bootstrap import load_pipeline_config_file, resolve_pipeline_jobs_root
 from rtb.orchestrator.models import PipelineConfigs
 from rtb.process_inventory import list_terminal_processes, same_executable
 from rtb.registry import Mode, load_registry
@@ -171,6 +171,7 @@ def diagnose(*, registry_path: Path, database: Path, pipeline: Path) -> dict[str
         blockers.append("pipeline configuration does not exist")
     else:
         try:
+            resolve_pipeline_jobs_root(pipeline)
             configs = load_pipeline_config_file(pipeline)
         except Exception as error:  # noqa: BLE001 - doctor reports every setup blocker
             blockers.append(f"pipeline configuration is unusable: {type(error).__name__}: {error}")

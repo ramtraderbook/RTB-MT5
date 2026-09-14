@@ -168,7 +168,7 @@ from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import RevalidationOutcome
 from rtb.optimization.errors import AllPointsUnprofitableError
-from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
+from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import FunnelSelectionResult, StagedOptimizationResult
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.bootstrap import compose_campaign_usage
@@ -176,7 +176,6 @@ from rtb.orchestrator.errors import (
     HandoffConflictError,
     InputBindingError,
     UnsupportedEntryStateError,
-    UnusableRobustnessConfigError,
 )
 from rtb.orchestrator.handoff import claim_handoff
 from rtb.orchestrator.models import (
@@ -193,6 +192,10 @@ from rtb.orchestrator.models import (
     TrackingConfig,
     TrueWalkForwardInconclusiveError,
     WinnerRevalidationTechnicalInconclusiveError,
+)
+from rtb.orchestrator.preflight import (
+    _resolve_effective_params,
+    verify_robustness_config_usable,
 )
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, assess_net_results
@@ -231,7 +234,6 @@ from rtb.storage.campaigns import (
     MonteCarloResultRepository,
     MonteCarloVisualizationArtifactRepository,
     OOSResultRepository,
-    OptimizationResultRepository,
     SensitivityResultRepository,
     TransitionLogRepository,
     WalkForwardResultRepository,
@@ -261,8 +263,7 @@ from rtb.tester.tickdata import (
     snapshot_tick_dataset,
     tick_dataset_sha256,
 )
-from rtb.walkforward.config import WalkForwardConfig
-from rtb.walkforward.errors import FoldExecutionError, FoldWindowError
+from rtb.walkforward.errors import FoldExecutionError
 from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
 from rtb.walkforward.models import FoldResult, FoldWindow, build_walk_forward_result
 from rtb.walkforward.professional import (
@@ -274,6 +275,11 @@ from rtb.walkforward.professional import (
 from rtb.walkforward.runner import run_walk_forward
 
 __all__ = ["run_candidate_pipeline", "verify_robustness_config_usable"]
+
+
+_DEFAULT_RETRY_POLICY = RetryPolicy()
+_DEFAULT_TESTER_DEPS = TesterDeps()
+_RETRYABLE_DIAGNOSTIC_PREFIX = "Prior retryable failure: "
 
 
 _ENTRY_STATES: frozenset[CandidateState] = frozenset(
@@ -297,105 +303,6 @@ now input-bind for the compile + smoke-test front. `IDEA` still carries
 no evidence to input-bind (generation truthing is out of scope, a
 future generation orchestrator's job); `APPROVED_FOR_DEMO`/
 `CANDIDATE_REJECTED` are already terminal."""
-
-_OPTIMIZATION_TRAVERSING_ENTRY_STATES: frozenset[CandidateState] = frozenset(
-    {
-        CandidateState.GENERATED,
-        CandidateState.COMPILED,
-        CandidateState.SMOKE_TEST_PASSED,
-        CandidateState.BACKTESTED,
-    }
-)
-"""The entry states from which the dispatch loop below still has to
-traverse the `BACKTESTED -> OPTIMIZED` edge, and therefore still has to
-BUILD an optimization grid (`_step_backtested()`, via
-`generate_optimization_grid()`). Derived from the loop's own `elif state
-is ...` chain: every state at or below `BACKTESTED` reaches that step;
-`OPTIMIZED` and later never do.
-
-Deliberately a subset of `_ENTRY_STATES`, not a copy of it. A candidate
-resuming at `WALK_FORWARD_PASSED` never generates an optimization grid,
-so refusing its drive over a config it will never consult would be a new
-outage, not caution -- exactly the over-strict failure mode this
-codebase has already paid for once."""
-
-_SENSITIVITY_TRAVERSING_ENTRY_STATES: frozenset[CandidateState] = (
-    _OPTIMIZATION_TRAVERSING_ENTRY_STATES
-    | frozenset(
-        {
-            CandidateState.OPTIMIZED,
-            CandidateState.OUT_OF_SAMPLE_PASSED,
-            CandidateState.WALK_FORWARD_PASSED,
-        }
-    )
-)
-"""The same idea one edge further down: the entry states that still have
-to traverse `WALK_FORWARD_PASSED -> SENSITIVITY_PASSED`, and therefore
-still have to BUILD an OAT perturbation grid
-(`_step_walk_forward_passed()`, via `generate_perturbation_grid()`).
-
-`rtb.sensitivity.grid` carries the SAME int-base/float-step refusal as
-`rtb.optimization.grid` (`sensitivity/grid.py` vs `optimization/grid.py`,
-identical shape), so the `sensitivity` section of a pipeline config can
-wedge a campaign by exactly the same route as the `optimization` one --
-one edge later, and therefore after considerably more spent runtime.
-Guarding only `optimization` would have closed one spelling of the
-defect and left its twin open."""
-
-_WALK_FORWARD_TRAVERSING_ENTRY_STATES: frozenset[CandidateState] = (
-    _OPTIMIZATION_TRAVERSING_ENTRY_STATES
-    | frozenset(
-        {
-            CandidateState.OPTIMIZED,
-            CandidateState.OUT_OF_SAMPLE_PASSED,
-        }
-    )
-)
-"""The entry states that still have to traverse `OUT_OF_SAMPLE_PASSED ->
-WALK_FORWARD_PASSED`, and therefore still have to build FOLD WINDOWS
-(`_step_out_of_sample_passed()`, via `generate_fold_windows()`).
-
-Note what this set does NOT contain, and why it is not a copy of
-`_SENSITIVITY_TRAVERSING_ENTRY_STATES`: `WALK_FORWARD_PASSED` is in that
-one and must be absent from this one. A candidate resuming AT
-`WALK_FORWARD_PASSED` has already crossed this edge and will never call
-`generate_fold_windows()` again, so refusing its drive over a fold
-geometry it will never build would be a fresh outage rather than
-caution -- the same over-strict failure mode the two sets above are
-each careful to avoid.
-
-Unlike the two grid sections, the fold check this set gates is NOT
-candidate-specific at all: `generate_fold_windows()` is a pure function
-of `campaign.train_start_utc`, `campaign.oos_start_utc` and
-`configs.walk_forward`, all three of which are knowable before the
-write-once pin. That is precisely why its absence from the preflight
-mattered -- and it also means this check, unlike the `sensitivity` one,
-carries no candidate-specific residual."""
-
-_LOOSEST_FOLD_CONFIG = WalkForwardConfig(n_folds=2, min_fold_days=1)
-"""The most permissive fold geometry `WalkForwardConfig` can even be
-CONSTRUCTED with: `n_folds` is validated into `[2, MAX_N_FOLDS]` and
-`min_fold_days` into `[1, ...)`, and `generate_fold_windows()` computes
-`total_days // n_folds >= min_fold_days`, which is easiest to satisfy
-when both are at their minimum.
-
-Used for ONE question, in refusal-message attribution only: could ANY
-config have built folds for this campaign? If even this one cannot, the
-fault is the campaign's own date shape and no `--config` edit will ever
-help -- telling an operator to go edit one would send them to a fault
-that is not there.
-
-Deliberately a PROBE through the real `generate_fold_windows()` rather
-than an arithmetic threshold (`in_sample_days < 2 * min_fold_days`, say).
-The first version of this attribution did reason arithmetically, from
-`in_sample_days <= 0`, and was wrong at exactly one value: a 1-day range
-is unbuildable under every legal config, yet got told to edit the config.
-Both blind judges caught it independently. Asking the function itself
-cannot drift from what the function does."""
-
-_DEFAULT_RETRY_POLICY = RetryPolicy()
-_DEFAULT_TESTER_DEPS = TesterDeps()
-
 
 def _model_kwargs(
     artifacts: CandidateArtifacts, configs: PipelineConfigs, *, robustness: bool = False
@@ -574,367 +481,6 @@ def _elapsed_seconds(start_utc: str, now_utc: str) -> float:
     strings -- never a wall-clock read, always derived from the two
     supplied, caller/`now_fn`-sourced timestamps (Judgment Day FIX-6)."""
     return (_parse_datetime(now_utc) - _parse_datetime(start_utc)).total_seconds()
-
-
-def _resolve_effective_params(conn: sqlite3.Connection, current: Candidate) -> dict[str, object]:
-    """The candidate's EFFECTIVE parameters for every step from this
-    point on -- change `phase-9b-candidate-optimization`, fixing the
-    driver.py:500 capture-once bug (`params = json.loads(candidate.
-    params_json)`, read ONCE before the state-dispatch loop and reused
-    stale by every later step, even after the optimization gate wrote a
-    DIFFERENT best-point params for this candidate).
-
-    Reads `OptimizationResultRepository.latest_passed(current.id)` --
-    the `passed=1` `optimization_results` row with the highest
-    `pass_number` -- fresh, EVERY loop iteration (never cached): if one
-    exists, its `best_params_json` is the effective params (spec
-    `research-orchestrator-driver`, requirement "Effective Params Are
-    Re-Read Before Every Post-Optimization Step", scenario "OOS uses
-    optimized params, not the stale capture"); otherwise falls back to
-    the candidate's own original `params_json` unchanged (scenario
-    "no-evidence case falls back to original params_json") -- covers
-    every entry state up to and including `BACKTESTED` itself, before
-    any optimization pass has ever been recorded."""
-    latest = OptimizationResultRepository(conn).latest_passed(current.id)
-    if latest is None:
-        return json.loads(current.params_json)
-    return json.loads(latest.best_params_json)
-
-
-def _fold_refusal_remedy(campaign: Campaign, in_sample_days: int | None) -> str:
-    """The action half of a `walk_forward` refusal message: is this
-    fixable by editing `--config`, or is it the campaign's own shape?
-
-    Answered by PROBING `generate_fold_windows()` with
-    `_LOOSEST_FOLD_CONFIG` rather than by comparing `in_sample_days`
-    against a threshold. The threshold version got this wrong at exactly
-    one value (a 1-day in-sample range is unbuildable under every legal
-    config, but is not "non-positive"), and both blind judges found it
-    independently -- a boundary that has to be re-derived by hand is a
-    boundary that will be re-derived wrong. `in_sample_days` is used only
-    to make the message concrete, never to decide the branch.
-
-    Never raises: every path returns a string, so this can be called
-    from inside an exception handler without replacing a typed refusal
-    with a raw traceback."""
-    if in_sample_days is None:
-        return (
-            "This is the CAMPAIGN's own shape, not this config: its stored "
-            "train_start_utc/oos_start_utc could not be read as UTC calendar days "
-            "at all, so no --config edit can satisfy it."
-        )
-    try:
-        generate_fold_windows(
-            campaign.train_start_utc, campaign.oos_start_utc, _LOOSEST_FOLD_CONFIG
-        )
-    except FoldWindowError:
-        return (
-            "This is the CAMPAIGN's own shape, not this config: its in-sample range "
-            f"is {in_sample_days} day(s), which not even the most permissive fold "
-            "geometry WalkForwardConfig can be constructed with "
-            f"(n_folds={_LOOSEST_FOLD_CONFIG.n_folds}, "
-            f"min_fold_days={_LOOSEST_FOLD_CONFIG.min_fold_days}) can serve. No "
-            "--config edit can satisfy it; a new campaign with a longer in-sample "
-            "range is the only fix."
-        )
-    return (
-        f"The campaign's in-sample range is {in_sample_days} day(s), which a "
-        "different 'walk_forward' section CAN serve -- editing this config to fit "
-        "it resolves the refusal."
-    )
-
-
-def verify_robustness_config_usable(
-    conn: sqlite3.Connection, *, candidate: Candidate, configs: PipelineConfigs
-) -> None:
-    """Read-only: refuse a drive whose `configs` provably cannot build a
-    structure `candidate` still has to traverse -- either of the two
-    parameter grids, or the walk-forward fold windows -- BEFORE the
-    campaign's write-once canonical robustness config is pinned to those
-    same `configs`.
-
-    The `walk_forward` section was added by change
-    `orchestrator-walkforward-preflight`. It is the odd one of the three
-    and worth stating plainly: fold geometry is a pure function of
-    `campaign.train_start_utc`, `campaign.oos_start_utc` and
-    `configs.walk_forward`, so unlike the two grids it needs no
-    candidate-specific input and was ALWAYS knowable before the pin. Its
-    absence was the worst of the three gaps because its failure lands one
-    edge later than either grid's -- at `OUT_OF_SAMPLE_PASSED`, AFTER the
-    campaign's single write-once out-of-sample look is spent -- leaving a
-    campaign that no candidate can advance, that no replacement candidate
-    can be created in, and whose config can never be amended. It is
-    reachable with the DEFAULT `WalkForwardConfig`: `n_folds=5`,
-    `min_fold_days=30` and any in-sample range under 150 days.
-
-    Shared by `run_candidate_pipeline()` (the structural backstop, which
-    every non-CLI caller also gets) and by `rtb.orchestrator.__main__`'s
-    own preflight (which refuses earlier still, before the launcher's
-    first durable write, so the operator gets `REFUSED` with no allocated
-    magic number rather than `FAILED` with one). ONE predicate, called
-    from both -- and the predicate is `generate_optimization_grid()` /
-    `generate_perturbation_grid()` THEMSELVES, never a parallel
-    re-implementation of their checks, so this preflight can never drift
-    out of agreement with the steps it guards. The generated grids are
-    discarded: only their buildability is asserted here, and each step
-    rebuilds its own grid later from freshly re-read effective params.
-
-    Each section is checked only if `candidate`'s entry state still has
-    to reach the step that consults it
-    (`_OPTIMIZATION_TRAVERSING_ENTRY_STATES` /
-    `_SENSITIVITY_TRAVERSING_ENTRY_STATES` /
-    `_WALK_FORWARD_TRAVERSING_ENTRY_STATES`), so a candidate resuming
-    past a structure is never refused over a config it will never build.
-
-    On the `sensitivity` check for an entry state that has not yet
-    traversed `BACKTESTED -> OPTIMIZED`: the real step will run on the
-    post-optimization best params, which this preflight cannot read
-    because the optimization gate has not written them yet. So the
-    reachable set is ENUMERATED rather than approximated by the
-    candidate's current params -- the perturbation grid is built once
-    per point of the optimization grid, which is by definition the set
-    of points that gate may select. The candidate's current params are
-    covered too: they ARE the all-zeros offset combination
-    (`optimization/grid.py`'s `range(-n_steps, n_steps + 1)` includes
-    0), and they are checked FIRST and directly, with that one point
-    then dropped from the enumeration so it is not rebuilt twice. Set of
-    bases checked, and therefore the set of configs refused, is exactly
-    "every reachable point" either way; the ordering exists purely so a
-    base-INDEPENDENT refusal names the candidate's own params rather
-    than a synthesised point (see the comment at the loop below).
-
-    That makes the refusal SOUND in the direction that matters: if this
-    passes, no reachable best point can make the real perturbation grid
-    unbuildable, so the value-dependent refusals (a declared
-    `min_value`/`max_value` bound, and the extreme-overflow guard) can
-    no longer fire after `put_once()` has pinned the config. It is
-    deliberately NOT exact in the other direction: the gate selects ONE
-    best point, and refusing because SOME OTHER reachable point breaks
-    the perturbation grid rejects a config the real drive might have
-    survived. That asymmetry is the point rather than a defect -- a
-    refusal here precedes every write and is fixed by editing
-    `--config`, whereas a post-pin failure is permanent and costs a
-    whole new campaign. Over-refusing is recoverable; under-refusing
-    wedges.
-
-    Cost is bounded by construction, not by sampling: the optimization
-    grid is capped at `OptimizationConfig.max_grid_points` (<= 2000 since change
-    `grid-ceiling-and-honest-count`; 100 by default) and
-    each perturbation grid at `SensitivityConfig.max_grid_points`
-    (<= 50), both validated before any point is generated, both pure.
-
-    RESIDUAL, disclosed rather than closed (change
-    `campaign-robustness-config-preflight`): the pinned config is
-    CAMPAIGN-wide, while this check is CANDIDATE-specific. A campaign
-    whose first driven candidate carries float parameters pins a
-    float-step config cleanly, and a LATER candidate with int parameters
-    is then wedged exactly as before -- its own drive is refused here,
-    but the campaign stays unusable and only a new campaign recovers.
-    Closing that would mean making the pinned row amendable while no
-    candidate has advanced under it, which reopens the write-once
-    invariant Judgment Day placed deliberately (see
-    `run_candidate_pipeline()`'s own "Residual A closure" comment). That
-    is a bigger, riskier change than the wedge it would close, and it is
-    not attempted here.
-
-    Second, smaller residual: a candidate that would have been REJECTED
-    by a gate BEFORE reaching one of these grids is now refused up front
-    over a config it would never have reached. That is deliberate -- the
-    refusal costs nothing (it happens before any write) and the config
-    was going to be unusable for the campaign either way."""
-    entry_state = CandidateState(candidate.state)
-    checks_optimization = entry_state in _OPTIMIZATION_TRAVERSING_ENTRY_STATES
-    checks_sensitivity = entry_state in _SENSITIVITY_TRAVERSING_ENTRY_STATES
-    checks_walk_forward = entry_state in _WALK_FORWARD_TRAVERSING_ENTRY_STATES
-
-    # `walk_forward` FIRST, and deliberately outside the params-dependent
-    # block below. Fold geometry is a pure function of the campaign's own
-    # immutable dates and the config -- it needs no effective params, no
-    # optimization result, and no candidate-specific reasoning at all --
-    # so it is both the cheapest check here and the one whose absence was
-    # worst. `FoldWindowError` is in `NONRETRYABLE_INCONCLUSIVE`, so an
-    # unbuildable geometry is deterministic: every re-drive returns the
-    # identical INCONCLUSIVE, and it lands at `OUT_OF_SAMPLE_PASSED` --
-    # AFTER the campaign's single write-once OOS look has been spent and
-    # `oos_results` has locked the campaign. At that point the wedged
-    # candidate can never advance, `CampaignClosedError` blocks creating
-    # a replacement, and `RobustnessConfigMismatchError` blocks amending
-    # the pinned config, so only a brand-new campaign recovers. That is
-    # strictly worse than the two grid wedges this predicate already
-    # guarded, both of which are caught BEFORE the OOS look.
-    if checks_walk_forward:
-        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
-        # Parsed INSIDE the try, deliberately. `parse_utc_date` raises
-        # `FoldWindowError` on a malformed or non-UTC stored date, and
-        # doing this in the handler instead would let that escape the
-        # `except` UNCAUGHT -- turning a typed refusal into a raw
-        # traceback out of a preflight whose whole contract is to refuse
-        # cleanly. `None` here therefore means "the campaign's own dates
-        # could not be read", which is itself the attribution.
-        in_sample_days: int | None = None
-        try:
-            in_sample_days = (
-                parse_utc_date(campaign.oos_start_utc) - parse_utc_date(campaign.train_start_utc)
-            ).days
-            # The step's OWN function, with the step's OWN arguments
-            # (`_step_out_of_sample_passed()` calls exactly this), never a
-            # parallel re-implementation of its checks -- the same
-            # discipline the two grid sections below follow, and the
-            # reason this preflight cannot drift out of agreement with
-            # what it guards. The windows are discarded; only their
-            # buildability is asserted.
-            generate_fold_windows(
-                campaign.train_start_utc, campaign.oos_start_utc, configs.walk_forward
-            )
-        except FoldWindowError as exc:
-            # WHICH fault this is decides what the operator should do, so
-            # the two are named separately instead of both being blamed on
-            # the config -- the same discipline `_refuse()` below applies
-            # to its own base/step hint, and for the same reason: a
-            # refusal that sends someone to a fault that is not there
-            # costs more than one that says less.
-            #
-            # Attribution ONLY. Whether to refuse was already decided,
-            # entirely by `generate_fold_windows()` above.
-            remedy = _fold_refusal_remedy(campaign, in_sample_days)
-            raise UnusableRobustnessConfigError(
-                f"the 'walk_forward' section cannot build fold windows for campaign "
-                f"{campaign.campaign_id!r} ({exc}) -- refusing to drive rather than "
-                "letting this surface at the walk-forward step, which is AFTER the "
-                "campaign's one write-once out-of-sample look has been spent; at "
-                "that point no candidate can advance, no replacement candidate can "
-                "be created, and the pinned config can never be amended, so only a "
-                "brand-new campaign recovers. Fold geometry depends only on the "
-                "campaign's own train_start_utc/oos_start_utc and this config, so "
-                f"it is fully knowable now. {remedy}"
-            ) from exc
-
-    if not (checks_optimization or checks_sensitivity):
-        return
-
-    def _refuse(section: str, exc: Exception, *, at: str) -> UnusableRobustnessConfigError:
-        # The base/step hint is stated CONDITIONALLY. `exc` above already
-        # names the real cause, and that cause is often nothing to do with
-        # typing -- a declared bound, an over-cap spec total, an absent
-        # parameter name. Appending the hint as a flat assertion made a
-        # pure bounds refusal end on advice to audit step types, sending
-        # the operator to a fault that is not there.
-        return UnusableRobustnessConfigError(
-            f"the {section!r} config cannot build its grid for candidate "
-            f"{candidate.candidate_id!r}'s {at} ({exc}) -- refusing to drive before "
-            "this config is bound to the campaign write-once, because every later "
-            "drive would then be refused against that binding and only a new "
-            "campaign would recover. If (and only if) the message above names a "
-            "base/step type mismatch: JSON '1' decodes to an int step and '1.0' to "
-            "a float one, and both grids reject a float step against an int base "
-            "parameter."
-        )
-
-    params = _resolve_effective_params(conn, candidate)
-
-    # The params the `sensitivity` step could actually run on. For an
-    # entry state that has NOT yet traversed `BACKTESTED -> OPTIMIZED`,
-    # that is NOT `params`: the optimization gate writes a best point
-    # and every later step re-reads it (`_resolve_effective_params()`
-    # above), so the real perturbation grid is built from a base this
-    # preflight has not seen yet. Checking only `params` left the
-    # value-dependent refusals -- a declared `min_value`/`max_value`
-    # bound, and the extreme-overflow guard -- free to fire AFTER
-    # `put_once()` had already pinned the config, wedging the campaign
-    # in exactly the way this predicate exists to prevent. So the
-    # reachable set is enumerated instead of assumed: the optimization
-    # grid IS the set of points the gate may select, and `params` itself
-    # is one of them -- the all-zeros offset combination
-    # (`optimization/grid.py`'s `range(-n_steps, n_steps + 1)` includes
-    # 0). `params` is checked directly rather than through that point;
-    # the two together cover exactly the same bases, and the reason for
-    # the split is message attribution, spelled out below.
-    #
-    # Bounded by construction, not by a sampling cap: the optimization
-    # grid is capped at `OptimizationConfig.max_grid_points` -- 100 for a
-    # config that declares nothing, up to `MAX_GRID_POINTS` (2000 since
-    # change `grid-ceiling-and-honest-count`) for one that declares the
-    # ceiling -- and each perturbation grid at
-    # `SensitivityConfig.max_grid_points` (<= 50), and both builders are
-    # pure functions that validate before generating. The worst case is
-    # therefore `max_grid_points` bounded, side-effect-free calls: 100 by
-    # default, 2000 for a campaign that asked for the bigger search.
-    sensitivity_bases: list[tuple[str, Mapping[str, object]]] = []
-
-    if checks_optimization:
-        try:
-            optimization_grid = generate_optimization_grid(params, configs.optimization)
-        except OptimizationGridError as exc:
-            raise _refuse("optimization", exc, at="own effective params") from exc
-        # The candidate's OWN params go first, then the shifted points.
-        # Order is load-bearing for the MESSAGE, not for the verdict --
-        # the set of bases fed to `generate_perturbation_grid()` is
-        # unchanged, so exactly the same configs are refused as before.
-        #
-        # Why it matters: three of that builder's refusals do not depend
-        # on the base, each for its OWN reason, and they are not the same
-        # reason:
-        #   - the spec-total-over-cap check is a pure function of
-        #     `configs.sensitivity` and never reads `base_params`;
-        #   - the absent-name check reads only the KEY SET, which every
-        #     grid point shares with `params` (`optimization/grid.py`
-        #     copies `dict(base_params)` and rewrites only axis values,
-        #     never adding or removing a key);
-        #   - the non-numeric check reads the VALUE's type, not the key
-        #     set -- it is base-independent because non-axis values are
-        #     copied through untouched and axis values stay numeric and
-        #     non-bool (`optimization/grid.py` refuses a non-numeric or
-        #     bool base before generating, and `base + offset*step`
-        #     preserves int-ness once an int base has forced an int step).
-        # All three therefore fire identically for every base, so
-        # enumerating first would blame the earliest synthesised point for
-        # a fault that is not about that point at all. Checking the
-        # identity base first makes such a refusal say "own effective
-        # params", and leaves per-point attribution for faults that really
-        # are per-point.
-        #
-        # The identity point is then skipped rather than checked twice:
-        # `params` IS the all-zeros offset combination. Every axis `step`
-        # is positive, so under exact arithmetic no other combination
-        # reproduces it. That is not quite universal -- float absorption
-        # at extreme magnitudes (`1e300 + 1.0 == 1e300`) lets a non-zero
-        # offset land back on the base -- but the skip is keyed on the
-        # OFFSETS, so such a point is simply not skipped: it is rebuilt
-        # once, purely, and nothing is ever missed. The failure direction
-        # is redundant work, never an unchecked base.
-        #
-        # The base params are interpolated, not just the offsets: an
-        # operator whose `--config` says `period=14` should not have to
-        # recompute `base + offset*step` by hand to discover that the
-        # refusal is about `period=16`. The offsets stay too, because
-        # they are what points at the AXIS to widen or bound.
-        sensitivity_bases = [("own effective params", params)]
-        sensitivity_bases += [
-            (
-                f"params {dict(point.params)!r} -- optimization grid point "
-                f"{point.index}, offsets {dict(point.offsets)!r} from its own "
-                "effective params",
-                point.params,
-            )
-            for point in optimization_grid
-            if any(offset != 0 for offset in point.offsets.values())
-        ]
-    elif checks_sensitivity:
-        # Optimization is already behind this candidate, so
-        # `_resolve_effective_params()` has ALREADY returned the gate's
-        # persisted best point -- the same base the real step will
-        # re-read. One base, and the check is exact.
-        sensitivity_bases = [("own effective params", params)]
-
-    if checks_sensitivity:
-        for at, base in sensitivity_bases:
-            try:
-                generate_perturbation_grid(base, configs.sensitivity)
-            except GridSpecError as exc:
-                raise _refuse("sensitivity", exc, at=at) from exc
-
-
-_RETRYABLE_DIAGNOSTIC_PREFIX = "Prior retryable failure: "
 
 
 def _first_retryable_diagnostic(error: BaseException) -> str:

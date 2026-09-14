@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from datetime import datetime, timedelta
@@ -263,6 +264,51 @@ def test_sanctioned_capture_service_closes_the_missing_product_caller(
         period="H1",
         windows=service.required_evaluation_windows(campaign, configs),
     )
+
+
+def \
+    test_incompatible_pipeline_windows_refuse_before_availability_capture_and_profile_campaign_creation(
+    monkeypatch,
+) -> None:
+    conn = db.connect(":memory:")
+    calls: list[object] = []
+    availability_probes: list[object] = []
+    monkeypatch.setattr(service, "capture_profile", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(
+        service,
+        "require_profile_capture_available",
+        lambda *args, **kwargs: availability_probes.append(args),
+    )
+    configs = load_pipeline_configs(
+        {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 30, "min_smoke_trades": 1}}
+    )
+    request = dataclasses.replace(
+        _request("20260913-incompatible-windows"),
+        train_start_utc="2021-01-01T00:00:00Z",
+        train_end_utc="2021-02-01T00:00:00Z",
+        validation_start_utc="2021-02-01T00:00:00Z",
+        validation_end_utc="2021-02-15T00:00:00Z",
+        oos_start_utc="2021-03-01T00:00:00Z",
+        oos_end_utc="2021-04-01T00:00:00Z",
+    )
+
+    with pytest.raises(Exception, match="fold"):
+        service.capture_professional_campaign(
+            conn,
+            TerminalConfig(
+                id="research_01", path="C:/MT5/Research-01/terminal64.exe",
+                mode=Mode.RESEARCH, installed=True,
+            ),
+            request,
+            {"symbol": "EURUSD", "base_symbol": "EURUSD", "model": 4},
+            configs,
+            launcher=OwnedProcessLauncher(),
+        )
+
+    assert availability_probes == []
+    assert calls == []
+    assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (0,)
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
 
 
 def test_invalid_policy_fails_before_capture_or_persistence(monkeypatch) -> None:

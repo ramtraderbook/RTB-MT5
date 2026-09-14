@@ -682,6 +682,41 @@ class TestVerifyRobustnessConfig:
             conn.close()
 
 
+def test_orchestrator_facade_and_bootstrap_preflight_compatibility() -> None:
+    import rtb.orchestrator as orchestrator
+    from rtb.orchestrator import bootstrap, driver, preflight
+
+    expected_exports = {
+        "NONRETRYABLE_INCONCLUSIVE",
+        "RETRYABLE",
+        "CandidateArtifacts",
+        "AutonomousDeps",
+        "AutonomousOutcome",
+        "AutonomousOutcomeKind",
+        "AutonomousRequest",
+        "CandidateDriveInput",
+        "HandoffConflictError",
+        "InputBindingError",
+        "OrchestratorError",
+        "OutcomeKind",
+        "PipelineConfigs",
+        "PipelineOutcome",
+        "RetryPolicy",
+        "TesterDeps",
+        "UnsupportedEntryStateError",
+        "UnusableRobustnessConfigError",
+        "default_oos_criterion",
+        "run_candidate_pipeline",
+        "run_autonomous_design_pipeline",
+        "verify_robustness_config_usable",
+    }
+    assert set(orchestrator.__all__) == expected_exports
+    assert all(getattr(orchestrator, name) is not None for name in expected_exports)
+    assert bootstrap.resolve_pipeline_jobs_root is preflight.resolve_pipeline_jobs_root
+    assert bootstrap.ConfigLoadError is preflight.ConfigLoadError
+    assert driver.verify_robustness_config_usable is preflight.verify_robustness_config_usable
+
+
 # ---------------------------------------------------------------------------
 # `_drive()`/`main()` integration -- refusal ordering, stdout purity, exit
 # codes (tasks 5.5, 6.4, 8.1, 8.2, 8.4)

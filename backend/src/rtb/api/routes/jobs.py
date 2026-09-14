@@ -32,7 +32,7 @@ from rtb.operator_jobs.admission import (
 )
 from rtb.operator_jobs.outcome_read_model import OutcomeFilters, read_operator_job_outcomes
 from rtb.operator_jobs.staged import enqueue_staged_execution
-from rtb.operator_jobs.supervisor import launch_job, reconcile_job
+from rtb.operator_jobs.supervisor import launch_job
 from rtb.owned_process import OwnedProcessLauncher
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
@@ -240,13 +240,10 @@ def list_operator_jobs(
 def get_operator_job(
     job_id: str, conn: sqlite3.Connection = Depends(get_conn)
 ) -> dict[str, object]:
-    """Return a job after reconcile-on-read may persist lost/error evidence."""
+    """Return the persisted job projection without reconciling owner state."""
     try:
         repository = OperatorJobRepository(conn)
-        found = repository.get(job_id)
-        reconcile_job(repository, found.id)
-        found = repository.get(found.id)
-        return _job_readback(repository, found)
+        return _job_readback(repository, repository.get(job_id))
     except KeyError as error:
         raise HTTPException(status_code=404, detail=f"job {job_id!r} not found") from error
 

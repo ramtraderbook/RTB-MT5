@@ -100,9 +100,6 @@ def capture_professional_campaign(
     if profile_declarations.get("symbol") != request.symbol:
         raise ValueError("profile symbol differs from campaign symbol")
 
-    timeout = request.capture_wall_clock_seconds
-    require_profile_capture_available(conn, terminal, launcher=launcher, timeout=timeout)
-
     transient = Campaign(
         0,
         request.campaign_id,
@@ -118,6 +115,8 @@ def capture_professional_campaign(
         "",
     )
     windows = required_evaluation_windows(transient, configs)
+    timeout = request.capture_wall_clock_seconds
+    require_profile_capture_available(conn, terminal, launcher=launcher, timeout=timeout)
     # The same authority required by professional execution must exist before
     # starting an owned terminal or observing external data.
     load_professional_evidence_authority(required=True)

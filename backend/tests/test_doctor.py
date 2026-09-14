@@ -150,6 +150,7 @@ def test_professional_capture_json_reports_the_created_campaign_and_screening_op
     monkeypatch.setattr(
         doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: object())
     )
+    monkeypatch.setattr(doctor_main, "resolve_pipeline_jobs_root", lambda _path: tmp_path)
     monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: object())
     captured_requests: list[object] = []
 
@@ -274,7 +275,8 @@ def test_doctor_professional_capture_persists_the_screening_funnel(
         ),
         encoding="utf-8",
     )
-    pipeline = tmp_path / "pipeline.json"
+    pipeline = tmp_path / "config" / "pipeline.json"
+    pipeline.parent.mkdir()
     pipeline.write_text(
         json.dumps({**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 5}}), encoding="utf-8"
     )
@@ -317,7 +319,8 @@ def test_doctor_rejects_partial_or_malformed_profile() -> None:
 
 
 def test_doctor_accepts_pipeline_content_accepted_by_production_loader(tmp_path: Path) -> None:
-    pipeline = tmp_path / "pipeline.json"
+    pipeline = tmp_path / "config" / "pipeline.json"
+    pipeline.parent.mkdir()
     pipeline.write_text(json.dumps(_VALID_PIPELINE_CONFIG), encoding="utf-8")
 
     result = diagnose(

@@ -26,6 +26,11 @@ from rtb.operator_jobs.readiness import (
     tick_coverage_preview,
     unattended_prerequisites_preview,
 )
+from rtb.orchestrator.errors import UnusableRobustnessConfigError
+from rtb.orchestrator.preflight import (
+    resolve_pipeline_jobs_root,
+    verify_robustness_config_usable,
+)
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
 from rtb.real_tick_admission import require_real_tick_admission
@@ -41,6 +46,7 @@ from rtb.storage.campaigns import (
 from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.screening import ScreeningRepository
+from rtb.walkforward.errors import FoldWindowError
 
 router = APIRouter()
 
@@ -274,8 +280,9 @@ def candidate_readiness(
             blockers.append("pipeline profile is missing or outside the repository")
         else:
             try:
+                resolve_pipeline_jobs_root(profile_path)
                 loaded = load_profile(profile_path)
-            except Exception as error:  # malformed operator-owned profile
+            except Exception as error:
                 blockers.append(f"pipeline profile is invalid: {error}")
             else:
                 predeclared = preview["predeclared"]
@@ -296,6 +303,20 @@ def candidate_readiness(
                     blockers.append(
                         "profile-bound campaign requires true_walk_forward configuration"
                     )
+                evaluation_windows = None
+                if loaded.true_walk_forward is not None:
+                    try:
+                        evaluation_windows = required_evaluation_windows_for_configs(
+                            campaign,
+                            walk_forward=loaded.walk_forward,
+                            true_walk_forward=loaded.true_walk_forward,
+                        )
+                    except (FoldWindowError, ValueError) as error:
+                        blockers.append(str(error))
+                try:
+                    verify_robustness_config_usable(conn, candidate=candidate, configs=loaded)
+                except UnusableRobustnessConfigError as error:
+                    blockers.append(str(error))
                 try:
                     capacity = validate_m1_capacity(
                         profile_bound=profile_bound, candidate_state=candidate.state,
@@ -308,11 +329,8 @@ def candidate_readiness(
                     blockers.append(str(error))
                 if not symbol or not period:
                     blockers.append("campaign spec does not declare symbol and timeframe")
-                elif loaded.true_walk_forward is not None:
-                    windows = required_evaluation_windows_for_configs(
-                        campaign, walk_forward=loaded.walk_forward,
-                        true_walk_forward=loaded.true_walk_forward,
-                    )
+                elif evaluation_windows is not None:
+                    windows = evaluation_windows
                     preview["requested"] = {
                         "status": "known",
                         "terminal_id": selected.id,

@@ -75,7 +75,6 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.professional_gates import OOSPromotionPolicy
 from rtb.campaign.states import CandidateState
 from rtb.fidelity import parse_execution_fidelity
-from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.errors import (
     ArtifactMissingError,
@@ -93,6 +92,7 @@ from rtb.orchestrator.models import (
     TerminalRetryDisposition,
     default_oos_criterion,
 )
+from rtb.orchestrator.preflight import ConfigLoadError, resolve_pipeline_jobs_root
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
@@ -124,27 +124,6 @@ __all__ = [
 # configures via `logging.basicConfig()` on the root logger, so records
 # emitted here still reach the same stderr-only handler.
 logger = logging.getLogger(__name__)
-
-
-class ConfigLoadError(OrchestratorError):
-    """Raised by `load_pipeline_configs()` when the caller-supplied
-    `--config` JSON fails ANY of the loader's own fail-closed checks --
-    an unknown key at the top level or inside a section, a section/item
-    that is not a JSON object where one is required, a section that
-    could not be constructed from its own declared fields (typically a
-    missing required key), or an `oos_criterion` name absent from
-    `OOS_CRITERION_REGISTRY`. Every message names the exact section (and
-    nested item, where applicable) plus the offending key(s) -- design
-    D6's own contract: "the launcher contract is actionable refusals
-    naming section + key", never a bare `TypeError` traceback.
-
-    Deliberately does NOT subclass any per-engine config error
-    (`WalkForwardError`/`SensitivityError`/`MonteCarloConfig`'s
-    `RobustnessError`/`OptimizationError`) -- a VALUE a section's own
-    `__post_init__` rejects (e.g. `n_folds=0`) is that engine's own
-    typed error, raised unchanged by `load_pipeline_configs()` (design
-    D6: "each dataclass's own `__post_init__` validates values"); this
-    class exists only for the SHAPE checks this loader itself owns."""
 
 
 # -- Section registry ------------------------------------------------
@@ -429,15 +408,6 @@ def load_pipeline_config_file(path: str | Path) -> PipelineConfigs:
     data = json.loads(supplied.read_text(encoding="utf-8"))
     return load_pipeline_configs(data)
 
-
-def resolve_pipeline_jobs_root(config_path: str | Path) -> Path:
-    supplied = Path(config_path)
-    _reject_symlinked_pipeline_ancestry(supplied)
-    path = supplied.resolve()
-    if not path.is_file() or path.parent.name != "config":
-        raise ConfigLoadError("pipeline config location is missing or ambiguous")
-    load_pipeline_config_file(path)
-    return (path.parent.parent / DEFAULT_JOBS_ROOT).resolve()
 
 
 # -- Identity resolution (design D3/D4, PR1b) -------------------------

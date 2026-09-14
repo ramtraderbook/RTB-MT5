@@ -90,3 +90,11 @@ Rollback is documentation-only and non-destructive: review/edit this uncommitted
 - Approval or rejection of the proposed operational 9/10 target; no target, member count, or budget is invented by this report.
 
 **Stop:** no next implementation prompt and no runtime authorization follows from this acceptance report.
+
+## 2026-09-13 operational -002 closure
+
+This isolated run began with the documented failed attempt: its pipeline copy was outside an immediate `config/` directory, so it failed before tester dispatch ([final observation](../../../backend/var/pilots/20260913-gbpjpy-h1-r2-runtime-pilot-002/final-observation.json), [initial supervision](../../../backend/var/pilots/20260913-gbpjpy-h1-r2-runtime-pilot-002/drive-supervision.json)). The original failure remains preserved. An explicitly bounded [recovery authorization](../../../backend/var/pilots/20260913-gbpjpy-h1-r2-runtime-pilot-002/recovery-authorization.json) permitted one replacement drive only, with unchanged identities, criteria, and evidence.
+
+That recovery took **4h28**; total elapsed operation was approximately **5h54**. It supervised exactly one OOS dispatch, which was rejected by the frozen policy, as recorded in the [recovery supervision](../../../backend/var/pilots/20260913-gbpjpy-h1-r2-runtime-pilot-002/recovery-drive-supervision.json) and its [SHA-256 sidecar](../../../backend/var/pilots/20260913-gbpjpy-h1-r2-runtime-pilot-002/recovery-drive-supervision.sha256). This was not failure-free or unattended-without-rescue. The original ten-member pilot remains deferred, not completed by this isolated run.
+
+The run does not establish statistical validity, independence, profitability, or freedom from historical exposure; those limitations remain. `research.db` was read for authoring, not claimed never accessed. Early checks occur before capture and profile/campaign/job creation, not before every database initialization or migration; current GREEN exists, but complete chronological RED→GREEN evidence was not independently observed. The operational review also found the monitoring defect: repeated detail GETs reconciled live owners and accumulated identical errors. The linked runtime artifacts and [operational-admission fixture provenance](../../../backend/tests/fixtures/operational_admission/provenance.json) remain unchanged and are not rehashed here.

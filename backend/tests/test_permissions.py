@@ -742,6 +742,30 @@ class TestApiModuleCoveredByStructuralScan:
             f"(stdout={result.stdout!r}, stderr={result.stderr!r})"
         )
 
+    def test_preflight_resolver_call_does_not_load_tester_or_reporting(
+        self, tmp_path: Path
+    ) -> None:
+        config_path = tmp_path / "config" / "pipeline.json"
+        config_path.parent.mkdir()
+        config_path.write_text("{}", encoding="utf-8")
+        probe = (
+            "import sys\n"
+            "from rtb.orchestrator.preflight import resolve_pipeline_jobs_root\n"
+            f"resolve_pipeline_jobs_root({str(config_path)!r})\n"
+            "assert not any(name == 'rtb.tester' or name.startswith('rtb.tester.') "
+            "or name == 'rtb.reporting' or name.startswith('rtb.reporting.') "
+            "for name in sys.modules), sorted(name for name in sys.modules "
+            "if name.startswith('rtb.'))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(_REPO_RTB_SRC.parent),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, result.stderr
+
 
 class TestPortfolioModuleCoveredByStructuralScan:
     """Change `phase-8d-skfolio-portfolio`: mirrors

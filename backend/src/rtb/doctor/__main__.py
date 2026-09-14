@@ -10,7 +10,7 @@ from rtb.doctor.professional_capture import (
     capture_professional_campaign,
 )
 from rtb.doctor.service import diagnose
-from rtb.orchestrator.bootstrap import load_pipeline_config_file
+from rtb.orchestrator.bootstrap import load_pipeline_config_file, resolve_pipeline_jobs_root
 from rtb.owned_process import OwnedProcessLauncher
 from rtb.registry import load_registry
 from rtb.storage import db
@@ -44,6 +44,7 @@ def main() -> int:
         request = ProfessionalCampaignRequest(**campaign_payload, screening_opt_in=args.screening)
         declarations = json.loads(args.capture.read_text(encoding="utf-8"))
         terminal = load_registry(args.registry).get(args.terminal_id)
+        resolve_pipeline_jobs_root(args.pipeline)
         configs = load_pipeline_config_file(args.pipeline)
         conn = db.connect(args.database)
         try:

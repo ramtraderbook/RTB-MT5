@@ -15,6 +15,11 @@ from pathlib import Path
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
 from rtb.operator_jobs.supervisor import _validate
+from rtb.orchestrator.errors import UnusableRobustnessConfigError
+from rtb.orchestrator.preflight import (
+    resolve_pipeline_jobs_root,
+    verify_robustness_config_usable,
+)
 from rtb.pipeline_config import load_profile, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
 from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
@@ -33,6 +38,7 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+from rtb.walkforward.errors import FoldWindowError
 
 
 class OperatorJobAdmissionError(Exception):
@@ -130,11 +136,12 @@ def admit_candidate_drive(
     profile_path = (root / request.profile).resolve()
     if root not in profile_path.parents or not profile_path.is_file():
         raise AdmissionInvalidRequestError("profile is missing or outside repository")
-    record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     try:
+        resolve_pipeline_jobs_root(profile_path)
         loaded = load_profile(profile_path)
     except Exception as error:
         raise AdmissionInvalidRequestError(f"invalid profile: {error}") from error
+    record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     if record is None or not profile_matches(loaded, record):
         raise AdmissionInvalidRequestError("profile does not match immutable campaign pin")
     try:
@@ -148,6 +155,19 @@ def admit_candidate_drive(
         raise AdmissionInvalidRequestError(
             "profile-bound campaign requires true_walk_forward configuration"
         )
+    if loaded.true_walk_forward is not None:
+        try:
+            required_evaluation_windows_for_configs(
+                campaign,
+                walk_forward=loaded.walk_forward,
+                true_walk_forward=loaded.true_walk_forward,
+            )
+        except (FoldWindowError, ValueError) as error:
+            raise AdmissionInvalidRequestError(str(error)) from error
+    try:
+        verify_robustness_config_usable(conn, candidate=candidate, configs=loaded)
+    except UnusableRobustnessConfigError as error:
+        raise AdmissionInvalidRequestError(str(error)) from error
     try:
         validate_m1_capacity(profile_bound=profile_bound, candidate_state=candidate.state, terminal_path=terminal.path, train_start_utc=campaign.train_start_utc, oos_start_utc=campaign.oos_start_utc)  # noqa: E501
     except M1CapacityError as error:

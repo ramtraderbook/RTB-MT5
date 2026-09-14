@@ -29,6 +29,7 @@ from rtb.operator_jobs.admission import (
     CandidateDriveRequest,
     admit_candidate_drive,
 )
+from rtb.operator_jobs.supervisor import reconcile_running_jobs
 from rtb.process_inventory import ProcessInfo
 from rtb.registry.loader import load_registry
 from rtb.storage import db
@@ -606,6 +607,58 @@ def test_drive_rejects_client_selected_timeout(tmp_path: Path, monkeypatch) -> N
     launch.assert_not_called()
 
 
+def test_drive_refuses_unusable_windows_and_non_config_profile_before_job(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    with db.connect(database) as conn:
+        conn.execute(
+            "UPDATE campaigns SET train_start_utc='2021-01-01T00:00:00Z', "
+            "oos_start_utc='2021-03-01T00:00:00Z'"
+        )
+        conn.commit()
+    outside = Path(settings.pipeline_profile_root) / "profiles" / "pipeline.json"
+    outside.parent.mkdir()
+    outside.write_text(
+        (Path(settings.pipeline_profile_root) / "config" / "pipeline.json").read_text(),
+        encoding="utf-8",
+    )
+
+    readiness = client.get(
+        "/candidates/cand-one/readiness",
+        params={"terminal_id": "research_01", "profile": "config/pipeline.json"},
+    )
+    incompatible = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+    misplaced = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "profiles/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    assert readiness.status_code == 200
+    assert readiness.json()["ready"] is False
+    assert any("computed fold length" in item for item in readiness.json()["blockers"])
+    assert incompatible.status_code == 422
+    assert "computed fold length" in incompatible.json()["detail"]
+    assert misplaced.status_code == 422
+    assert misplaced.json()["detail"] == (
+        "invalid profile: pipeline config location is missing or ambiguous"
+    )
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
 def test_profile_bound_drive_refuses_missing_true_walk_forward_before_launch(
     tmp_path: Path, monkeypatch
 ) -> None:
@@ -727,6 +780,72 @@ def test_staged_execution_submission_is_durable_idempotent_and_queryable(
         assert "--owned-worker" in job.arguments
     finally:
         conn.close()
+
+
+def test_repeated_job_get_is_passive_for_a_live_owned_job(tmp_path: Path, monkeypatch) -> None:
+    client, database, _settings = _setup(tmp_path)
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", Mock())
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.OwnedProcessLauncher.owner_exists", lambda *_: True,
+    )
+    created = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+
+    first = client.get(f"/operator-jobs/{created.json()['job_id']}")
+    second = client.get(f"/operator-jobs/{created.json()['job_id']}")
+
+    assert first.status_code == second.status_code == 200
+    assert first.json()["state"] == second.json()["state"] == "queued"
+    assert first.json()["error"] is None
+    assert second.json()["error"] is None
+    with db.connect(database) as conn:
+        assert OperatorJobRepository(conn).get(created.json()["job_id"]).error is None
+
+
+def test_detail_get_is_passive_for_finished_and_startup_reconciled_lost_jobs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", Mock())
+    first = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+    with db.connect(database) as conn:
+        OperatorJobRepository(conn).finish(
+            first.json()["job_id"], state="succeeded", exit_code=0, stdout="complete", stderr=""
+        )
+    finished = client.get(f"/operator-jobs/{first.json()['job_id']}")
+
+    with db.connect(database) as conn:
+        repository = OperatorJobRepository(conn)
+        lost_job = repository.create(
+            kind="drive",
+            candidate_public_id="cand-lost",
+            campaign_public_id="20260813-flow-one",
+            terminal_id="research_01",
+            arguments=("python",),
+            deadline_at_utc="2099-01-01T00:00:00Z",
+        )
+    monkeypatch.setattr(
+        "rtb.operator_jobs.supervisor.OwnedProcessLauncher.owner_exists", lambda *_: False,
+    )
+    reconcile_running_jobs(database)
+    lost_readback = client.get(f"/operator-jobs/{lost_job.id}")
+
+    assert finished.json()["state"] == "succeeded"
+    assert lost_readback.json()["state"] == "lost"
+    with db.connect(database) as conn:
+        assert OperatorJobRepository(conn).get(lost_job.id).state == "lost"
 
 
 def test_get_does_not_reconcile_a_locally_launching_job_as_lost(
