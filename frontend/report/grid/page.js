@@ -211,7 +211,7 @@
             detail: cellDetail(cell)
           };
         })
-      }, { digits: 0 });
+      }, { digits: 0, tableId: "tbl-points" });
     });
 
     var legend = document.getElementById("surface-legend");
@@ -271,7 +271,7 @@
             .replace("{trades}", String(point.trade_count))
         };
       }),
-      { caption: F.label("grid_scatter_caption") }
+      { caption: F.label("grid_scatter_caption"), tableId: "tbl-points" }
     );
   } else {
     hide("panel-points");
@@ -394,7 +394,9 @@
             { text: F.nf(point.max_stagnation_days, 1) }
           );
         }
-        cells.push({ text: F.nf(point.score, 4) });
+        cells.push({ text: point.score === null && SURF.scoring
+              ? F.label("grid_surface_legend_discarded")
+              : F.nf(point.score, 4) });
         return {
           className: point.selected ? "selected" : null,
           tag: point.selected

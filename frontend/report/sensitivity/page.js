@@ -134,7 +134,7 @@
               ))
           };
         }),
-        { baseline: D.baseline_net_profit }
+        { baseline: D.baseline_net_profit, tableId: "tbl-points" }
       );
     });
   })();

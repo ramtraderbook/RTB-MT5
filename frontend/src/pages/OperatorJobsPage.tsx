@@ -243,7 +243,7 @@ export function OperatorJobsPage() {
       {error && <ErrorMessage result={error} onRetry={() => setReload((value) => value + 1)} />}
       {jobs !== null && jobs.length === 0 && <EmptyState message="No operator jobs recorded." />}
       {jobs !== null && jobs.length > 0 && (
-        <div className="job-table-wrap">
+        <div className="job-table-wrap" tabIndex={0} aria-label="Operator job results">
           <table className="job-table">
             <caption>Latest operator jobs and their recorded outcomes</caption>
             <thead>

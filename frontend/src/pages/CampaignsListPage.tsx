@@ -1,9 +1,11 @@
+import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useCampaigns, useResearchBinding } from "../api/hooks";
 import { Loading } from "../components/Loading";
 import { ErrorMessage } from "../components/ErrorMessage";
-import { EmptyState } from "../components/EmptyState";
 import type { CampaignResponse } from "../api/types";
+
+const CAMPAIGNS_PER_PAGE = 25;
 
 /** Which campaign the NEXT research session will bind to.
  *
@@ -35,12 +37,6 @@ import type { CampaignResponse } from "../api/types";
 export function ResearchBinding() {
   const state = useResearchBinding();
 
-  // NO SECOND SPINNER. This panel is one line of supplementary context
-  // beside the list the page exists for, and two spinners racing on one
-  // screen is noise rather than information -- it renders nothing until
-  // it has something to say. An ERROR still shows, because a binding
-  // that cannot be read is exactly the thing this panel exists to
-  // surface.
   if (state.loading) return null;
   if (state.kind !== "ok") return <ErrorMessage result={state} />;
 
@@ -54,8 +50,6 @@ export function ResearchBinding() {
     );
   }
 
-  // Named for what it is, not `window` -- which shadowed the global for
-  // the whole component body.
   const evidenceWindow =
     binding.from_date && binding.to_date ? `${binding.from_date} → ${binding.to_date}` : null;
 
@@ -75,31 +69,121 @@ export function CampaignsListPage() {
   const state = useCampaigns();
 
   return (
-    <>
-      <ResearchBinding />
-      {state.loading ? (
-        <Loading />
-      ) : state.kind !== "ok" ? (
-        <ErrorMessage result={state} />
-      ) : state.data.length === 0 ? (
-        <EmptyState />
-      ) : (
-        <CampaignList campaigns={state.data} />
-      )}
-    </>
+    <div className="page-stack">
+      <section aria-labelledby="campaigns-heading">
+        <h2 id="campaigns-heading">Campaigns</h2>
+        <p>Browse persisted campaign context. Open a campaign to inspect its results.</p>
+        {state.loading ? (
+          <Loading />
+        ) : state.kind !== "ok" ? (
+          <ErrorMessage result={state} />
+        ) : state.data.length === 0 ? (
+          <p>No campaigns are available.</p>
+        ) : (
+          <CampaignList campaigns={state.data} />
+        )}
+      </section>
+      <section aria-label="Research binding context">
+        <ResearchBinding />
+      </section>
+    </div>
   );
 }
 
 function CampaignList({ campaigns }: { campaigns: CampaignResponse[] }) {
+  const [search, setSearch] = useState("");
+  const [selectedState, setSelectedState] = useState("");
+  const [page, setPage] = useState(1);
+  const states = useMemo(() => [...new Set(campaigns.map((campaign) => campaign.state))], [campaigns]);
+  const matchingCampaigns = useMemo(
+    () => campaigns.filter((campaign) => (
+      campaign.campaign_id.toLocaleLowerCase().includes(search.toLocaleLowerCase())
+      && (selectedState === "" || campaign.state === selectedState)
+    )),
+    [campaigns, search, selectedState],
+  );
+  const pageCount = Math.max(1, Math.ceil(matchingCampaigns.length / CAMPAIGNS_PER_PAGE));
+  const currentPage = Math.min(page, pageCount);
+  const first = (currentPage - 1) * CAMPAIGNS_PER_PAGE;
+  const visibleCampaigns = matchingCampaigns.slice(first, first + CAMPAIGNS_PER_PAGE);
+  const rangeStart = matchingCampaigns.length === 0 ? 0 : first + 1;
+  const rangeEnd = first + visibleCampaigns.length;
+
+  function updateSearch(value: string) {
+    setSearch(value);
+    setPage(1);
+  }
+
+  function updateState(value: string) {
+    setSelectedState(value);
+    setPage(1);
+  }
+
+  function clearFilters() {
+    setSearch("");
+    setSelectedState("");
+    setPage(1);
+  }
+
   return (
-    <ul>
-      {campaigns.map((campaign) => (
-        <li key={campaign.id}>
-          <Link to={`/campaigns/${encodeURIComponent(campaign.campaign_id)}`}>
-            {campaign.campaign_id} ({campaign.state})
-          </Link>
-        </li>
-      ))}
-    </ul>
+    <div className="campaign-list">
+      <div className="campaign-toolbar">
+        <label>
+          Campaign ID search
+          <input
+            value={search}
+            onChange={(event) => updateSearch(event.target.value)}
+            type="search"
+          />
+        </label>
+        <label>
+          State
+          <select value={selectedState} onChange={(event) => updateState(event.target.value)}>
+            <option value="">All states</option>
+            {states.map((state) => <option key={state} value={state}>{state}</option>)}
+          </select>
+        </label>
+        <button type="button" onClick={clearFilters}>Clear filters</button>
+      </div>
+      <p aria-live="polite">
+        Showing {rangeStart}-{rangeEnd} of {matchingCampaigns.length} matching campaigns ({campaigns.length} loaded)
+      </p>
+      {matchingCampaigns.length === 0 ? (
+        <p>No campaigns match the current filters.</p>
+      ) : (
+        <div className="campaign-table-wrap" tabIndex={0} aria-label="Campaign results">
+          <table className="campaign-table">
+            <caption>Persisted campaign context</caption>
+            <thead>
+              <tr>
+                <th scope="col">Campaign ID / open details</th>
+                <th scope="col">Operational state</th>
+                <th scope="col">Created (UTC)</th>
+                <th scope="col">Training (UTC)</th>
+                <th scope="col">Validation (UTC)</th>
+                <th scope="col">OOS (UTC)</th>
+              </tr>
+            </thead>
+            <tbody>
+              {visibleCampaigns.map((campaign) => (
+                <tr key={campaign.id}>
+                  <th scope="row"><Link to={`/campaigns/${encodeURIComponent(campaign.campaign_id)}`}>{campaign.campaign_id}</Link></th>
+                  <td>{campaign.state}</td>
+                  <td>{campaign.created_at_utc}</td>
+                  <td>{campaign.train_start_utc} → {campaign.train_end_utc}</td>
+                  <td>{campaign.validation_start_utc} → {campaign.validation_end_utc}</td>
+                  <td>{campaign.oos_start_utc} → {campaign.oos_end_utc}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <nav className="campaign-pagination" aria-label="Campaign pagination">
+        <button type="button" onClick={() => setPage(currentPage - 1)} disabled={currentPage === 1}>Previous</button>
+        <span>Page {currentPage} of {pageCount}</span>
+        <button type="button" onClick={() => setPage(currentPage + 1)} disabled={currentPage === pageCount}>Next</button>
+      </nav>
+    </div>
   );
 }

@@ -18,7 +18,7 @@ import {
 
 const SKELETON = `${HEAD}
     <section class="panel" id="panel-drawdown">
-      <figure><div class="chart" id="c-drawdown"></div></figure>
+      <header><h2 id="drawdown-h">El drawdown real contra el simulado</h2></header><figure><div class="chart" id="c-drawdown"></div></figure>
       <p class="note tight" id="drawdown-verdict"></p>
     </section>
     <section class="panel" id="panel-expectancy">
@@ -33,10 +33,10 @@ const SKELETON = `${HEAD}
       <figure><div class="chart" id="c-expectancy"></div></figure>
     </section>
     <section class="panel" id="panel-profit">
-      <figure><div class="chart" id="c-profit"></div></figure>
+      <header><h2 id="profit-h">Resultado simulado</h2></header><figure><div class="chart" id="c-profit"></div></figure>
     </section>
     <section class="panel" id="panel-streak">
-      <figure><div class="chart" id="c-streak"></div></figure>
+      <header><h2 id="streak-h">Racha perdedora simulada</h2></header><figure><div class="chart" id="c-streak"></div></figure>
     </section>
 ${FOOT}`;
 
@@ -134,7 +134,19 @@ describe("the Monte Carlo page", () => {
     expect(document.querySelectorAll("svg").length).toBe(4);
   });
 
-  it("names the rung the real drawdown cleared", () => {
+  it("offers each percentile ladder through one keyboard disclosure", () => {
+      render(payload());
+      const drawdown = document.querySelector("#c-drawdown details");
+      expect(drawdown.querySelector("summary").textContent).toBe("El drawdown real contra el simulado");
+      expect(drawdown.textContent).toContain("p90");
+      expect(drawdown.textContent).toContain("208,00");
+      expect(drawdown.textContent).toContain("el drawdown real supera el p90 simulado");
+      expect(drawdown.textContent).toContain("215,10");
+      expect(drawdown.querySelectorAll("summary")).toHaveLength(1);
+      expect(document.querySelectorAll("details")).toHaveLength(4);
+    });
+
+    it("names the rung the real drawdown cleared", () => {
     render(payload());
     const headline = document.getElementById("outcome-headline").textContent;
     expect(headline).toContain("p90");

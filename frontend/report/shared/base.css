@@ -385,6 +385,40 @@ figcaption {
   gap: var(--s3);
 }
 
+/* One native disclosure per simple chart exposes its bounded values without
+   * turning every SVG mark into a tab stop. */
+.chart-data {
+  margin-top: 0.45rem;
+  font-size: 12px;
+}
+
+.chart-data summary {
+  cursor: pointer;
+  color: var(--ink-2);
+  font-family: var(--f-data);
+}
+
+.chart-data table {
+  margin-top: 0.45rem;
+}
+
+.chart-data-pages {
+  display: flex;
+  gap: var(--s2);
+  align-items: center;
+  margin-top: 0.45rem;
+}
+
+.chart-data-pages button {
+  max-width: 100%;
+}
+
+.chart-data caption {
+  text-align: left;
+  color: var(--ink-3);
+  padding: 0.35rem 0.65rem;
+}
+
 .tip {
   position: absolute;
   pointer-events: none;

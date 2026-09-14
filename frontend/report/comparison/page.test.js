@@ -63,7 +63,8 @@ const SKELETON = `
       <p class="note tight" id="edge-note"></p>
     </section>
     <section class="panel" id="panel-dist">
-      <div class="grid2" id="dist"></div>
+      <header><h2 id="dist-h">Distribución por operación</h2></header>
+          <div class="grid2" id="dist"></div>
     </section>
     <section class="panel" id="panel-costs">
       <p class="note tight" id="costs-assumption"></p>
@@ -132,6 +133,9 @@ const COPY = {
   sig_approximation_thin: "Aproximación grosera.",
   sig_independence_note: "Las operaciones no son independientes.",
   hist_caption: "resultado neto por operación",
+      range_join: "a",
+      trade_one: "operación",
+      trade_many: "operaciones",
   cost_assumption_none: "Sin costo declarado.",
   cost_assumption: "{slippage} pips, pip {pip}, comisión {commission}, spread {spread}",
   cost_base_note: "Ambas columnas sobre neto.",
@@ -301,7 +305,31 @@ describe("the comparison page", () => {
     expect(legend.querySelector(".sw.dash")).not.toBeNull();
   });
 
-  it("links to both source reports", () => {
+  it("exposes both balance series in one ordered keyboard disclosure", () => {
+      render(payload());
+      const disclosure = document.querySelector("#c-curves details");
+      expect(disclosure.querySelectorAll("summary")).toHaveLength(1);
+      expect(disclosure.textContent).toContain("Base · 2021-01-01");
+      expect(disclosure.textContent).toContain("Optimizada · 2021-01-01");
+      expect(disclosure.textContent).toContain("100.150,00");
+    });
+
+    it("offers each histogram's values through one keyboard disclosure", () => {
+      render(payload());
+      const disclosures = document.querySelectorAll("#dist details");
+      expect(disclosures).toHaveLength(2);
+      expect(disclosures[0].querySelector("summary").textContent).toBe(
+        "Base · Distribución por operación"
+      );
+      expect(disclosures[1].querySelector("summary").textContent).toBe(
+        "Optimizada · Distribución por operación"
+      );
+      expect(disclosures[0].textContent).toContain("-10,00 a 0,00");
+      expect(disclosures[1].textContent).toContain("6 operaciones");
+
+    });
+
+    it("links to both source reports", () => {
     render(payload());
     const links = [...document.querySelectorAll("#idstrip a")].map((a) =>
       a.getAttribute("href")

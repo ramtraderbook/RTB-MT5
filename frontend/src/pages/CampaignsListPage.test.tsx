@@ -1,6 +1,7 @@
 import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CampaignsListPage, ResearchBinding } from "./CampaignsListPage";
 import { mockFetch, mockFetchByPath, mockFetchPending } from "../test/mockFetch";
 import { campaignResponse, researchBindingResponse } from "../test/fixtures";
@@ -17,28 +18,110 @@ describe("CampaignsListPage", () => {
   it("shows a loading state before the fetch resolves", () => {
     mockFetchPending();
     renderPage();
-    // Assertion runs synchronously, before the mocked fetch promise settles.
     expect(screen.getByRole("status")).toHaveTextContent("Loading");
   });
 
-  it("renders campaigns once loaded", async () => {
-    mockFetch(200, [campaignResponse({ id: 1, campaign_id: "camp-1", state: "IDEA" })]);
+  it("renders supported campaign context in true response order without per-row requests", async () => {
+    const campaigns = [
+      campaignResponse({ id: 1, campaign_id: "20260805-eurusd-h4-alpha-001", state: "IDEA" }),
+      campaignResponse({
+        id: 2,
+        campaign_id: "20260806-eurusd-h4-beta-001",
+        state: "BACKTESTED",
+        train_start_utc: "2025-01-01T00:00:00Z",
+        train_end_utc: "2025-02-01T00:00:00Z",
+      }),
+    ];
+    mockFetchByPath({
+      "/api/campaigns": { status: 200, body: campaigns },
+      "/api/research/binding": { status: 200, body: researchBindingResponse() },
+    });
     renderPage();
-    expect(await screen.findByText("camp-1 (IDEA)")).toBeInTheDocument();
+
+    expect(await screen.findByRole("link", { name: campaigns[0].campaign_id })).toBeInTheDocument();
+    expect(screen.getByText("Created (UTC)")).toBeInTheDocument();
+    expect(screen.getByText("Training (UTC)")).toBeInTheDocument();
+    expect(screen.getByText("Validation (UTC)")).toBeInTheDocument();
+    expect(screen.getByText("OOS (UTC)")).toBeInTheDocument();
+    expect(screen.getAllByText(campaigns[0].created_at_utc)).not.toHaveLength(0);
+    expect(screen.getByText(`${campaigns[0].train_start_utc} → ${campaigns[0].train_end_utc}`)).toBeInTheDocument();
+    expect(screen.getAllByRole("link").map((link) => link.textContent)).toEqual(
+      campaigns.map((campaign) => campaign.campaign_id),
+    );
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 
-  it("shows an empty state when the list is empty", async () => {
+  it("renders long encoded IDs and preserves their encoded detail URL", async () => {
+    const campaign = campaignResponse({
+      campaign_id: "20260805-eurusd-h4-a very long/encoded?campaign=1&state=IDEA-001",
+    });
+    mockFetchByPath({
+      "/api/campaigns": { status: 200, body: [campaign] },
+      "/api/research/binding": { status: 200, body: researchBindingResponse() },
+    });
+    renderPage();
+
+    const link = await screen.findByRole("link", { name: campaign.campaign_id });
+    expect(link).toHaveAttribute("href", `/campaigns/${encodeURIComponent(campaign.campaign_id)}`);
+  });
+
+  it("keeps successful campaign results visible when the independent binding request fails", async () => {
+    const campaign = campaignResponse({ campaign_id: "camp-1" });
+    mockFetchByPath({
+      "/api/campaigns": { status: 200, body: [campaign] },
+      "/api/research/binding": { status: 503, body: { detail: "unavailable" } },
+    });
+    renderPage();
+
+    expect(await screen.findByRole("link", { name: campaign.campaign_id })).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+  });
+
+  it("distinguishes an empty source from filters with no matches", async () => {
     mockFetch(200, []);
     renderPage();
-    expect(await screen.findByText("No data")).toBeInTheDocument();
+    expect(await screen.findByText("No campaigns are available.")).toBeInTheDocument();
+
+    mockFetch(200, [campaignResponse({ campaign_id: "camp-1", state: "IDEA" })]);
+    renderPage();
+    await screen.findByRole("link", { name: "camp-1" });
+    await userEvent.type(screen.getByLabelText("Campaign ID search"), "missing");
+    expect(screen.getByText("No campaigns match the current filters.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Clear filters" })).toBeInTheDocument();
+  });
+
+  it("filters locally, resets filters, and clamps pagination while preserving order", async () => {
+    const campaigns = Array.from({ length: 26 }, (_, index) =>
+      campaignResponse({
+        id: index + 1,
+        campaign_id: `20260805-eurusd-h4-${String(index + 1).padStart(3, "0")}`,
+        state: index < 25 ? "IDEA" : "BACKTESTED",
+      }),
+    );
+    mockFetchByPath({
+      "/api/campaigns": { status: 200, body: campaigns },
+      "/api/research/binding": { status: 200, body: researchBindingResponse() },
+    });
+    renderPage();
+    const user = userEvent.setup();
+
+    expect(await screen.findByText("Showing 1-25 of 26 matching campaigns (26 loaded)")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: campaigns[0].campaign_id })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Showing 26-26 of 26 matching campaigns (26 loaded)")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: campaigns[25].campaign_id })).toBeInTheDocument();
+
+    await user.selectOptions(screen.getByLabelText("State"), "IDEA");
+    expect(screen.getByText("Showing 1-25 of 25 matching campaigns (26 loaded)")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: campaigns[0].campaign_id })).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: campaigns[25].campaign_id })).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Clear filters" }));
+    expect(screen.getByText("Showing 1-25 of 26 matching campaigns (26 loaded)")).toBeInTheDocument();
+    expect(vi.mocked(fetch)).toHaveBeenCalledTimes(2);
   });
 
   it("shows a backend-unavailable error on 5xx", async () => {
-    /* THE BINDING PANEL ANSWERS HEALTHILY, so the single alert this
-       asserts on can only be the campaign list's. A first version drove
-       BOTH fetches to the same failure and relaxed the assertion to
-       `alerts.some(...)` -- which the sibling panel satisfied on its own,
-       so deleting the list's entire error branch left the test green. */
     mockFetchByPath({
       "/api/campaigns": { status: 503, body: { detail: "leaked", error: "TerminalNotInstalledError" } },
       "/api/research/binding": { status: 200, body: researchBindingResponse() },
@@ -47,9 +130,6 @@ describe("CampaignsListPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Audit service unavailable");
   });
 
-  // A 200 whose body violates the backend's own `response_model` used to
-  // reach `.map()` and throw, with no error state and no boundary to catch
-  // it. It must surface as an ordinary error banner instead.
   it("shows an error banner, not a crash, when a 200 body is an object instead of a list", async () => {
     mockFetchByPath({
       "/api/campaigns": { status: 200, body: campaignResponse() },
@@ -59,10 +139,6 @@ describe("CampaignsListPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Invalid response body");
   });
 
-  // `phase-8-round2`: same requirement one level deeper. A LIST of objects
-  // that are not campaigns passed the shape-only guard and reached the view,
-  // which then rendered blank `<Link>` entries built from `undefined`
-  // fields. The contract guard makes it an honest error banner.
   it("shows an error banner when the 200 list contains objects that are not campaigns", async () => {
     mockFetchByPath({
       "/api/campaigns": { status: 200, body: [{ unrelated: true }] },
@@ -73,12 +149,6 @@ describe("CampaignsListPage", () => {
   });
 });
 
-/* WHICH CAMPAIGN THE NEXT RESEARCH SESSION WILL USE.
- *
- * The one backend route this shell did not consume, and it answers a
- * question that misled real work: an MCP stdio server is spawned
- * by its CLIENT and never re-reads its arguments, so creating a campaign
- * does not move a session already open. */
 describe("ResearchBinding", () => {
   it("names the bound campaign, its window and the file it came from", async () => {
     mockFetch(200, researchBindingResponse());
@@ -87,18 +157,10 @@ describe("ResearchBinding", () => {
     expect(text).toHaveTextContent("20260805-eurusd-h4-turtle-donchian-001");
     expect(text).toHaveTextContent("EURUSD H4");
     expect(text).toHaveTextContent("2017-10-10 → 2025-01-01");
-    /* The file is the SUBJECT of the claim, so it is named. A first
-       version fetched `path`, guarded it, and rendered it nowhere. */
     expect(text).toHaveTextContent("config/active-research.json");
   });
 
   it("scopes the claim to a session that does not name its own campaign", async () => {
-    /* THE CORRECTNESS OF THE WORDING. The binding supplies DEFAULTS for
-       flags an invocation OMITS -- `_apply_active_binding_or_exit()`
-       returns without opening the file when nothing is missing, and
-       `merge_into()` never overwrites a flag that was passed. A first
-       version said "Next research session binds to X" flatly, which is
-       false for any `.mcp.json` carrying its own `--campaign-id`. */
     mockFetch(200, researchBindingResponse());
     render(<ResearchBinding />);
     expect(
@@ -107,11 +169,6 @@ describe("ResearchBinding", () => {
   });
 
   it("prescribes no remedy for a session already running", async () => {
-    /* Whether a respawn suffices or the session must be reopened depends
-       on whether THAT session's `.mcp.json` carries the flags, which this
-       panel cannot see -- and the two backend docs describing it each
-       assume a different answer. Saying nothing is the only honest
-       option, so this pins the absence. */
     mockFetch(200, researchBindingResponse());
     render(<ResearchBinding />);
     await screen.findByText(/will bind to/);
@@ -120,10 +177,6 @@ describe("ResearchBinding", () => {
   });
 
   it("says which file is empty when nothing is declared, and what that costs", async () => {
-    /* NOT "the next session will refuse to start", which a first version
-       claimed: an invocation that passes the seven research flags never
-       reads this file and starts normally. The refusal is real only for
-       a session that does NOT name its own campaign. */
     mockFetch(200, researchBindingResponse({ campaign_id: null }));
     render(<ResearchBinding />);
     const text = await screen.findByText(/No campaign is declared/);

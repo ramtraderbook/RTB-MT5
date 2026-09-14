@@ -313,7 +313,15 @@ describe("the grid page", () => {
     expect(saturated).toHaveLength(1);
   });
 
-  it("prints the value of every measured cell, discarded ones too", () => {
+  it("reuses the complete point table for surface and scatter values", () => {
+        render(payload());
+        expect(document.querySelector("#surface svg").getAttribute("aria-describedby")).toBe("tbl-points");
+        expect(document.querySelector("#c-points svg").getAttribute("aria-describedby")).toBe("tbl-points");
+        expect(document.querySelector("#surface details")).toBeNull();
+        expect(document.querySelector("#c-points details")).toBeNull();
+      });
+
+      it("prints the value of every measured cell, discarded ones too", () => {
     render(payload());
     const values = [...document.querySelectorAll("#surface .cell-value")].map(
       (node) => node.textContent
@@ -388,7 +396,15 @@ describe("the grid page", () => {
     expect(document.getElementById("axes-note").textContent).toContain("MEDIO");
   });
 
-  it("declares an absent surface for a structure with no axes", () => {
+  it("names each axis bar chart from its existing eje caption", () => {
+      render(payload());
+      const chart = document.querySelector("#axes .chart");
+      expect(chart.querySelector("summary").textContent).toBe("eje x");
+      expect(chart.querySelector("svg").getAttribute("aria-label")).toBe("eje x");
+      expect(chart.querySelector("details").textContent).toContain("62,50");
+    });
+
+    it("declares an absent surface for a structure with no axes", () => {
     render(
       payload({
         axis_names: [],

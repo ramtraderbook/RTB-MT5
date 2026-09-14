@@ -239,7 +239,7 @@
     C.multiSeries("c-curves", [
       { label: D.base_label, color: BASE_COLOR, points: base, dashed: true },
       { label: D.variant_label, color: VARIANT_COLOR, points: variant }
-    ]);
+    ], { name: D.base_label + " · " + D.variant_label });
 
     /* A LEGEND IS ALWAYS PRESENT for two or more series -- identity can
      * never rest on colour alone. The base swatch is a dashed rule so it

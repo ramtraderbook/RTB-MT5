@@ -1,3 +1,5 @@
+
+
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
@@ -102,13 +104,92 @@ describe("MonteCarloFanChart", () => {
     render(<MonteCarloFanChart artifact={artifact} />);
     const chart = screen.getByRole("img", { name: /Monte Carlo realized-balance fan chart/i });
     expect(chart).toHaveAttribute("viewBox");
-    expect(within(chart).getByText("Observed")).toBeInTheDocument();
+    expect(screen.getAllByText("Observed")).not.toHaveLength(0);
     expect(screen.getByText(/p05–p95/)).toBeInTheDocument();
     expect(screen.getByText(/Trade slots include flat dropout positions/)).toBeInTheDocument();
     expect(screen.getByText(/Schema version 1/)).toBeInTheDocument();
     expect(screen.getByText("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).toBeInTheDocument();
     expect(screen.getByRole("checkbox", { name: /Show 20 persisted representative sample paths/i })).not.toBeChecked();
     expect(screen.getByRole("table", { name: /Monte Carlo values by balance step/i })).toHaveTextContent("1010");
+  });
+
+  it("keeps percentile-band geometry decorative while preserving the named chart, legend, and numeric evidence", () => {
+      const { container } = render(<MonteCarloFanChart artifact={artifact} />);
+
+      expect(screen.getByRole("img", { name: /Monte Carlo realized-balance fan chart/i })).toBeInTheDocument();
+      expect(screen.getByRole("list", { name: /Monte Carlo chart legend/i })).toHaveTextContent("p05–p95 (outlined band)");
+      expect(screen.getByRole("table", { name: /Monte Carlo values by balance step/i })).toHaveTextContent("1010");
+      for (const band of container.querySelectorAll(".monte-carlo-band")) {
+        expect(band).toHaveAttribute("aria-hidden", "true");
+        expect(band).not.toHaveAttribute("aria-label");
+      }
+    });
+
+    it("renders middle and inner bands with SVG pattern fills", () => {
+    const { container } = render(<MonteCarloFanChart artifact={artifact} />);
+
+    expect(container.querySelector(".monte-carlo-band-middle")).toHaveAttribute("fill", expect.stringMatching(/^url\(#monte-carlo-stripes-/));
+    expect(container.querySelector(".monte-carlo-band-inner")).toHaveAttribute("fill", expect.stringMatching(/^url\(#monte-carlo-dots-/));
+  });
+
+  it("renders finite labelled axes, unit-aware legend keys, and unique SVG descriptions", () => {
+    const { container } = render(<>
+      <MonteCarloFanChart artifact={artifact} />
+      <MonteCarloFanChart artifact={artifact} />
+    </>);
+    const charts = screen.getAllByRole("img", { name: /Monte Carlo realized-balance fan chart/i });
+
+    expect(charts).toHaveLength(2);
+    expect(within(charts[0]).getByText("Persisted trade slot")).toBeInTheDocument();
+    expect(within(charts[0]).getByText(`Realized balance (${artifact.unit})`)).toBeInTheDocument();
+    expect(within(charts[0]).getByText("0")).toBeInTheDocument();
+    expect(within(charts[0]).getByText("2")).toBeInTheDocument();
+    expect(within(charts[0]).getByText("970")).toBeInTheDocument();
+    expect(within(charts[0]).getByText("1030")).toBeInTheDocument();
+    const legends = screen.getAllByRole("list", { name: /Monte Carlo chart legend/i });
+    expect(legends).toHaveLength(2);
+    for (const legend of legends) {
+      expect(within(legend).getByText("Observed")).toBeInTheDocument();
+      expect(within(legend).getByText("p50 (dashed line)")).toBeInTheDocument();
+      expect(within(legend).getByText("p05–p95 (outlined band)")).toBeInTheDocument();
+      expect(within(legend).getByText("p10–p90 (striped band)")).toBeInTheDocument();
+      expect(within(legend).getByText("p25–p75 (dotted band)")).toBeInTheDocument();
+    }
+
+    const titleIds = container.querySelectorAll("svg title[id]");
+    const descriptionIds = container.querySelectorAll("svg desc[id]");
+    expect(titleIds).toHaveLength(2);
+    expect(descriptionIds).toHaveLength(2);
+    expect(new Set([...titleIds].map((element) => element.id)).size).toBe(2);
+    expect(new Set([...descriptionIds].map((element) => element.id)).size).toBe(2);
+    for (const chart of charts) {
+      expect(chart).toHaveAttribute("aria-labelledby", expect.stringContaining("monte-carlo-chart-title"));
+      expect(chart).toHaveAttribute("aria-describedby", expect.stringContaining("monte-carlo-chart-description"));
+    }
+  });
+
+  it("keeps a finite domain for negative, constant, and one-slot artifacts regardless of path visibility", async () => {
+    const user = userEvent.setup();
+    const negativeConstant: MonteCarloVisualizationArtifact = {
+      ...artifact,
+      step_axis: [0],
+      observed: [-10],
+      percentiles: { p05: [-10], p10: [-10], p25: [-10], p50: [-10], p75: [-10], p90: [-10], p95: [-10] },
+      representative_paths: artifact.representative_paths.map((path) => ({ ...path, values: [-10] })),
+    };
+    const { container } = render(<MonteCarloFanChart artifact={negativeConstant} />);
+    const before = [...container.querySelectorAll(".monte-carlo-band, .monte-carlo-median, .monte-carlo-observed")]
+      .map((element) => element.getAttribute("points"));
+
+    for (const element of container.querySelectorAll("[points]")) {
+      expect(element.getAttribute("points")).not.toMatch(/NaN|Infinity/);
+    }
+    expect(screen.getAllByText("0")).not.toHaveLength(0);
+    expect(screen.getAllByText("-10")).not.toHaveLength(0);
+    await user.click(screen.getByRole("checkbox", { name: /Show 20 persisted representative sample paths/i }));
+    expect(screen.getByText("Representative paths (thin line)")).toBeInTheDocument();
+    expect([...container.querySelectorAll(".monte-carlo-band, .monte-carlo-median, .monte-carlo-observed")]
+      .map((element) => element.getAttribute("points"))).toEqual(before);
   });
 
   it.each(["legacy_absent", "malformed", "unsupported"] as const)(

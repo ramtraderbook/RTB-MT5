@@ -134,7 +134,8 @@
       {
         digits: band.digits,
         observed: band.observed,
-        observedLabel: band.observed === null ? null : F.nf(band.observed, band.digits)
+        observedLabel: band.observed === null ? null : F.nf(band.observed, band.digits),
+            observedName: hostId === "c-drawdown" ? headline(D.drawdown_verdict) : null
       }
     );
   }

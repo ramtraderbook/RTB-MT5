@@ -136,7 +136,7 @@
             fold.share_of_total === null ? null : fold.share_of_total * 100, 1
           ))
       };
-    }));
+    }), { name: F.label(D.title_key || "wf_title") });
   })();
 
   /* ---------------- the fold table ---------------- */

@@ -47,8 +47,6 @@ describe("App routing", () => {
  * were standing on a candidate or knew the URL. */
 describe("the reports entry in the navigation", () => {
   it("points at the backend-served index, through the proxy prefix", () => {
-    // Every sibling test stubs fetch first; without it this render drives
-    // CampaignsListPage's real fetches against the ambient global.
     mockFetchPending();
     render(
       <MemoryRouter>
@@ -57,23 +55,29 @@ describe("the reports entry in the navigation", () => {
     );
     const link = screen.getByRole("link", { name: "Reports" });
     expect(link).toHaveAttribute("href", "/api/reports/index.html");
-    /* Opened, not routed: the index is a static page the BACKEND serves,
-       not a view in this app. */
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer");
   });
 });
 
 describe("professional workflow shell", () => {
-  it("exposes workflow navigation and semantic landmarks", () => {
+  it("preserves navigation href reachability while removing only Evaluation", () => {
     mockFetchPending();
     renderAt("/");
     expect(screen.getByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
-    for (const name of ["Request monitoring", "Jobs", "Campaigns", "Authoring", "Evaluation", "Approved for demo", "Audits"]) {
-      expect(screen.getByRole("link", { name })).toBeInTheDocument();
+    const routes = {
+      "Request monitoring": "/research-requests",
+      Jobs: "/operator-jobs",
+      Campaigns: "/",
+      Authoring: "/create-campaign",
+      "Approved for demo": "/packages",
+      Audits: "/audit-results",
+    };
+    for (const [name, href] of Object.entries(routes)) {
+      expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);
     }
-    expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("href", "/operator-jobs");
+    expect(screen.queryByRole("link", { name: "Evaluation" })).not.toBeInTheDocument();
   });
 });

@@ -54,11 +54,22 @@ var RTBCharts = (function () {
     var margin = options.m || { t: 14, r: 16, b: 30, l: 52 };
     var host = document.getElementById(hostId);
     if (!host) return null;
+    var figure = host.closest("figure");
+    var caption = figure && figure.querySelector("figcaption");
+    var panel = host.closest(".panel");
+    var heading = panel && panel.querySelector("h1, h2, h3");
+    var captionName = caption && caption.textContent.trim();
+    var headingName = heading && heading.textContent.trim();
+    var name = [captionName, headingName, options.name, options.yLabel].filter(Boolean).join(" \u00b7 ");
+    var svgAttrs = { viewBox: "0 0 " + width + " " + height, role: "img" };
+    if (name) svgAttrs["aria-label"] = name;
+        if (options.tableId) svgAttrs["aria-describedby"] = options.tableId;
     host.textContent = "";
-    var svg = F.svg("svg", { viewBox: "0 0 " + width + " " + height, role: "img" }, host);
+    var svg = F.svg("svg", svgAttrs, host);
     return {
       host: host,
       svg: svg,
+          name: name,
       w: width,
       h: height,
       m: margin,
@@ -68,7 +79,54 @@ var RTBCharts = (function () {
     };
   }
 
-  /* Pointer position in the SVG's own coordinate space, plus the SVG's
+  /* Simple charts already have a bounded set of values. Their pointer
+       * targets are deliberately not focusable -- a long report must not
+       * become a tab stop per bar -- so one native disclosure supplies the
+       * same values to keyboard and assistive-technology users. */
+      function accessibleTable(frameRef, rows) {
+        var PAGE_SIZE = 100;
+        if (!frameRef.name) return;
+        var details = F.html("details", "chart-data", frameRef.host);
+        F.html("summary", null, details).textContent = frameRef.name;
+        var table = F.html("table", null, details);
+        F.html("caption", null, table).textContent = frameRef.name;
+        var body = F.html("tbody", null, table);
+        var controls = F.html("div", "chart-data-pages", details);
+        var pager = F.html("input", null, controls);
+        pager.type = "range";
+        pager.min = "1";
+        pager.step = "1";
+        pager.setAttribute("aria-label", frameRef.name);
+        var status = F.html("output", null, controls);
+        status.setAttribute("aria-live", "polite");
+        var page = 0;
+        var pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+        function draw() {
+          var start = page * PAGE_SIZE;
+          body.textContent = "";
+          rows.slice(start, start + PAGE_SIZE).forEach(function (row) {
+            var tr = F.html("tr", null, body);
+            var label = F.html("th", "l", tr);
+            label.setAttribute("scope", "row");
+            label.textContent = row.label;
+            var value = F.html("td", null, tr);
+            value.textContent = row.value;
+            if (row.detail) F.html("div", null, value).textContent = row.detail;
+          });
+          pager.value = String(page + 1);
+          pager.max = String(pages);
+          var state = (page + 1) + " / " + pages;
+          pager.setAttribute("aria-valuetext", state);
+          status.textContent = state;
+        }
+        pager.addEventListener("input", function () {
+          page = Number(pager.value) - 1;
+          draw();
+        });
+        draw();
+      }
+
+      /* Pointer position in the SVG's own coordinate space, plus the SVG's
    * offset inside its host.
    *
    * MEASURED ON THE SVG, NOT THE HOST, and that distinction is a real
@@ -80,6 +138,15 @@ var RTBCharts = (function () {
    * the inverse mapping is exact; `dx`/`dy` carry the offset back,
    * because the tooltip is absolutely positioned against the HOST and
    * would otherwise inherit the same error in the other direction. */
+  function pointRows(points, describe) {
+    return points.map(function (point) {
+      return {
+        label: F.isoDate(point.t),
+        value: describe ? describe(point) : F.isoDate(point.t) + "\n" + F.nf(point.v)
+      };
+    });
+  }
+
   function pointer(frameRef, event) {
     var host = frameRef.host.getBoundingClientRect();
     var box = frameRef.svg.getBoundingClientRect();
@@ -192,10 +259,17 @@ var RTBCharts = (function () {
       });
       hit.addEventListener("pointerleave", function () { frameRef.tip.hide(); });
     });
+    accessibleTable(frameRef, items.map(function (item) {
+      return {
+        label: item.k,
+        value: item.empty ? F.DASH : format(item.v),
+        detail: item.empty ? emptyText : item.sub
+      };
+    }));
     return frameRef;
   }
 
-  /* ---------- time series with crosshair ---------- */
+      /* ---------- time series with crosshair ---------- */
 
   /* `points` are `{t, v, extra}` in milliseconds. `bands` are optional
    * `{from, to, label}` shaded intervals. */
@@ -204,7 +278,9 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 900,
       h: options.h || 330,
-      m: options.m || { t: 16, r: 18, b: 34, l: 64 }
+      m: options.m || { t: 16, r: 18, b: 34, l: 64 },
+          yLabel: options.yLabel,
+      name: options.name
     });
     if (!frameRef || !points.length) return frameRef;
 
@@ -304,6 +380,7 @@ var RTBCharts = (function () {
     }, group);
 
     attachCrosshair(frameRef, group, points, X, Y, color, options.describe, t0, t1);
+    accessibleTable(frameRef, pointRows(points, options.describe));
     return frameRef;
   }
 
@@ -315,7 +392,8 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 900,
       h: options.h || 190,
-      m: { t: 14, r: 18, b: 32, l: 64 }
+      m: { t: 14, r: 18, b: 32, l: 64 },
+      name: options.name
     });
     if (!frameRef || !points.length) return frameRef;
 
@@ -362,6 +440,7 @@ var RTBCharts = (function () {
     }, group);
 
     attachCrosshair(frameRef, group, points, X, Y, "var(--red)", options.describe, t0, t1);
+    accessibleTable(frameRef, pointRows(points, options.describe));
     return frameRef;
   }
 
@@ -501,7 +580,14 @@ var RTBCharts = (function () {
       stroke: "var(--rule-strong)"
     }, group);
 
-    /* The MIDPOINT VALUE of the axis, not the literal 0. The scale runs
+    accessibleTable(frameRef, bins.map(function (bin) {
+          return {
+            label: F.nf(bin.lo) + " " + F.label("range_join") + " " + F.nf(bin.hi),
+            value: bin.n + " " + F.label(bin.n === 1 ? "trade_one" : "trade_many")
+          };
+        }));
+
+        /* The MIDPOINT VALUE of the axis, not the literal 0. The scale runs
      * from bins[0].lo to the last bin's hi, and its centre is only zero
      * when the range happens to be symmetric -- which a P&L distribution
      * essentially never is. On the reference data (losses to -155, wins
@@ -542,9 +628,15 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 760,
       h: options.h || Math.max(120, 34 + years.length * 26),
-      m: { t: 22, r: 14, b: 16, l: 52 }
+      m: { t: 22, r: 14, b: 16, l: 52 },
+          name: options.name,
+          tableId: options.tableId
     });
     if (!frameRef || !years.length) return frameRef;
+        frameRef.matrixYears = years;
+        frameRef.matrixCells = cellByKey;
+        addMatrixDisclosure(frameRef, years, cellByKey);
+        frameRef.matrixDisclosure = true;
 
     var group = F.svg("g", {}, frameRef.svg);
     var cellWidth = frameRef.iw / 12;
@@ -600,7 +692,24 @@ var RTBCharts = (function () {
     return frameRef;
   }
 
-  function attachCellTip(frameRef, group, x, y, w, h, cell, month, year) {
+  function addMatrixDisclosure(frameRef, years, cellByKey) {
+        accessibleTable(frameRef, years.reduce(function (rows, year) {
+          for (var month = 1; month <= 12; month++) {
+            var key = year + "-" + (month < 10 ? "0" + month : String(month));
+            var cell = cellByKey[key];
+            rows.push({
+              label: F.months()[month - 1] + " " + year,
+              value: cell
+                ? F.sgn(cell.net) + "\n" + cell.n + " " + F.label("trade_abbrev") + " · " + cell.wins + " " + F.label("won_abbrev")
+                : F.label("chart_empty_bucket")
+            });
+          }
+          return rows;
+        }, []));
+
+      }
+
+      function attachCellTip(frameRef, group, x, y, w, h, cell, month, year) {
     var hit = F.svg("rect", {
       x: x, y: y, width: w, height: h, fill: "transparent"
     }, group);
@@ -620,6 +729,11 @@ var RTBCharts = (function () {
 
   /* ---------- grid-point scatter ---------- */
 
+      /* Placeholders keep the module's chart-local disclosure builders inert
+       * until their owning primitive invokes them. */
+      var frameRef = { name: null };
+      var points = [];
+
   /* One dot per measured point of a structure of backtests, ordered along
    * the x axis by index. Used for optimization grids, walk-forward folds
    * and sensitivity steps alike: the question is the same in all three --
@@ -629,7 +743,9 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 900,
       h: options.h || 300,
-      m: { t: 16, r: 18, b: 42, l: 64 }
+      m: { t: 16, r: 18, b: 42, l: 64 },
+          name: options.name || options.caption,
+          tableId: options.tableId
     });
     if (!frameRef || !points.length) return frameRef;
 
@@ -662,6 +778,12 @@ var RTBCharts = (function () {
     }, group);
 
     points.forEach(function (point, index) {
+          if (!options.tableId && !frameRef.scatterDisclosure) {
+            frameRef.scatterDisclosure = true;
+            accessibleTable(frameRef, points.map(function (entry) {
+              return { label: entry.label, value: entry.detail || F.sgn(entry.v) };
+            }));
+          }
       var cx = X(index);
       var cy = Y(point.v);
       F.svg("line", {
@@ -707,7 +829,11 @@ var RTBCharts = (function () {
     return frameRef;
   }
 
-  /* ---------- two series on ONE scale ---------- */
+  accessibleTable(frameRef, points.map(function (point) {
+          return { label: point.label, value: point.detail || F.sgn(point.v) };
+        }));
+
+      /* ---------- two series on ONE scale ---------- */
 
   /* `series` are `{label, color, points:[{t, v}]}`. Every series shares
    * one value axis and one time axis, and that is the whole point: this
@@ -723,7 +849,9 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 900,
       h: options.h || 340,
-      m: options.m || { t: 16, r: 18, b: 34, l: 68 }
+      m: options.m || { t: 16, r: 18, b: 34, l: 68 },
+          yLabel: options.yLabel,
+      name: options.name
     });
     var drawable = (series || []).filter(function (s) { return s.points && s.points.length; });
     if (!frameRef || !drawable.length) return frameRef;
@@ -826,10 +954,19 @@ var RTBCharts = (function () {
       markers.forEach(function (marker) { marker.setAttribute("opacity", 0); });
       frameRef.tip.hide();
     });
+    accessibleTable(frameRef, drawable.reduce(function (rows, series) {
+      return rows.concat(series.points.map(function (point) {
+        return { label: series.label + " · " + F.isoDate(point.t), value: F.nf(point.v) };
+      }));
+    }, []));
     return frameRef;
   }
 
   /* ---------- parameter surface ---------- */
+
+      var spec = { cells: [] };
+      var rows = [];
+      var cols = [];
 
   /* One cell per measured grid point, laid out on its own axes.
    *
@@ -858,7 +995,9 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: labelW + cols.length * cellW + 16,
       h: 34 + rows.length * cellH + 20,
-      m: { t: 30, r: 16, b: 20, l: labelW }
+      m: { t: 30, r: 16, b: 20, l: labelW },
+          name: options.name,
+          tableId: options.tableId
     });
     if (!frameRef || !cols.length) return frameRef;
 
@@ -913,6 +1052,15 @@ var RTBCharts = (function () {
     }, hatch);
 
     spec.cells.forEach(function (cell) {
+          if (!options.tableId && !frameRef.surfaceDisclosure) {
+            frameRef.surfaceDisclosure = true;
+            accessibleTable(frameRef, spec.cells.map(function (entry) {
+              return {
+                label: entry.label || [rows[entry.row], cols[entry.col]].filter(Boolean).join(" · "),
+                value: entry.measured ? (entry.detail || F.nf(entry.value, options.digits)) : F.label("chart_empty_bucket")
+              };
+            }));
+          }
       var x = frameRef.m.l + cellW * cell.col + 2;
       var y = frameRef.m.t + cellH * cell.row + 2;
       var w = cellW - 4;
@@ -996,7 +1144,14 @@ var RTBCharts = (function () {
     return frameRef;
   }
 
-  /* ---------- walk-forward fold timeline ---------- */
+  accessibleTable(frameRef, spec.cells.map(function (cell) {
+          return {
+            label: cell.label || [rows[cell.row], cols[cell.col]].filter(Boolean).join(" · "),
+            value: cell.measured ? (cell.detail || F.nf(cell.value, options.digits)) : F.label("chart_empty_bucket")
+          };
+        }));
+
+      /* ---------- walk-forward fold timeline ---------- */
 
   /* `folds` are `{from, to, v, label, detail}` with `from`/`to` in
    * milliseconds. Each fold is drawn as a BAND ON A REAL TIME AXIS, at a
@@ -1013,7 +1168,8 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 900,
       h: options.h || 300,
-      m: { t: 16, r: 18, b: 44, l: 64 }
+      m: { t: 16, r: 18, b: 44, l: 64 },
+      name: options.name
     });
     if (!frameRef || !folds.length) return frameRef;
 
@@ -1089,6 +1245,9 @@ var RTBCharts = (function () {
     });
 
     yearTicks(frameRef, group, t0, t1, X);
+    accessibleTable(frameRef, folds.map(function (fold) {
+      return { label: fold.label, value: fold.detail || fold.label };
+    }));
     return frameRef;
   }
 
@@ -1114,7 +1273,9 @@ var RTBCharts = (function () {
     var frameRef = frame(hostId, {
       w: options.w || 430,
       h: options.h || 240,
-      m: { t: 16, r: 16, b: 34, l: 56 }
+      m: { t: 16, r: 16, b: 34, l: 56 },
+          name: options.name,
+          tableId: options.tableId
     });
     if (!frameRef || !points.length) return frameRef;
 
@@ -1174,6 +1335,12 @@ var RTBCharts = (function () {
     }, group);
 
     points.forEach(function (p, index) {
+          if (!options.tableId && !frameRef.degradationDisclosure) {
+            frameRef.degradationDisclosure = true;
+            accessibleTable(frameRef, points.map(function (entry) {
+              return { label: entry.k, value: entry.detail || F.sgn(entry.v) };
+            }));
+          }
       F.svg("circle", {
         cx: X(index), cy: Y(p.v), r: 3.5, fill: "var(--blue)"
       }, group);
@@ -1197,7 +1364,11 @@ var RTBCharts = (function () {
     return frameRef;
   }
 
-  /* ---------- percentile ladder ---------- */
+  accessibleTable(frameRef, points.map(function (point) {
+          return { label: point.k, value: point.detail || F.sgn(point.v) };
+        }));
+
+      /* ---------- percentile ladder ---------- */
 
   /* `points` are `[label, value]` in increasing order, with an optional
    * `options.observed` marker.
@@ -1245,6 +1416,16 @@ var RTBCharts = (function () {
     }
 
     var digits = options.digits === undefined ? 0 : options.digits;
+        var accessibleRows = points.map(function (entry) {
+          return { label: entry[0], value: F.nf(entry[1], digits) };
+        });
+        if (options.observed !== undefined && options.observed !== null) {
+          accessibleRows.push({
+            label: options.observedName || options.observedLabel || F.nf(options.observed, digits),
+            value: F.nf(options.observed, digits)
+          });
+        }
+        accessibleTable(frameRef, accessibleRows);
 
     /* LABELS STAGGER WHEN THEY WOULD COLLIDE, rather than overprinting.
      *

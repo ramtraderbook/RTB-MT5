@@ -93,7 +93,17 @@ describe("the walk-forward page", () => {
     expect(document.querySelectorAll("#c-timeline svg")).toHaveLength(1);
   });
 
-  it("names the concentration fold rather than only scoring it", () => {
+  it("exposes fold windows and their pointer details through one keyboard disclosure", () => {
+      render(payload());
+      const disclosure = document.querySelector("#c-timeline details");
+      expect(disclosure.querySelectorAll("summary")).toHaveLength(1);
+      expect(disclosure.textContent).toContain("fold 1");
+      expect(disclosure.textContent).toContain("2019-01-01 → 2019-12-31");
+      expect(disclosure.textContent).toContain("neto +42,10");
+
+    });
+
+    it("names the concentration fold rather than only scoring it", () => {
     /* "The run failed on profit share" is far less useful than "one fold
      * produced 72% of it, and it was fold 3". */
     render(payload());
@@ -160,4 +170,11 @@ describe("the walk-forward page", () => {
     render(payload());
     assertCopyIsComplete(expect);
   });
+    it("renders intended UTF-8 text without mojibake", () => {
+      render(payload());
+      const text = document.querySelector(".wrap").textContent;
+      expect(text).toContain("·");
+      expect(text).not.toMatch(/[ÂâÎ�]/);
+    });
+
 });

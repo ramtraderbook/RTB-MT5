@@ -24,7 +24,6 @@ export function App() {
         <Link to="/operator-jobs">Jobs</Link>
         <Link to="/">Campaigns</Link>
         <Link to="/create-campaign">Authoring</Link>
-        <Link to="/">Evaluation</Link>
         <Link to="/packages">Approved for demo</Link>
         <Link to="/audit-results">Audits</Link>
         {/* THE WHOLE REPORT TREE, reachable from the menu.

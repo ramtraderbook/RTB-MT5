@@ -164,7 +164,17 @@ describe("OperatorJobsPage", () => {
     expect(screen.queryByText(/stdout|stderr|raw error/i)).not.toBeInTheDocument();
   });
 
-  it("uses explicit unknown fallbacks when a legacy server omits outcomes", async () => {
+  it("makes the scrollable job results region keyboard-focusable and named without adding controls", async () => {
+      vi.mocked(listOperatorJobs).mockResolvedValue(ok([running]));
+      renderPage();
+
+      const results = await screen.findByLabelText("Operator job results");
+      expect(results).toHaveAttribute("tabindex", "0");
+      expect(results).toHaveTextContent("candidate-1");
+      expect(within(results).queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("uses explicit unknown fallbacks when a legacy server omits outcomes", async () => {
     vi.mocked(listOperatorJobs).mockResolvedValue(ok([running]));
     renderPage();
 

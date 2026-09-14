@@ -95,7 +95,16 @@ describe("the sensitivity page", () => {
     expect(captions).toEqual(["parámetro period", "parámetro threshold"]);
   });
 
-  it("paints a FALL red and a gain green on the degradation column", () => {
+  it("reuses the complete point table for every degradation curve", () => {
+      render(payload());
+      expect(document.querySelectorAll("#curves svg")).toHaveLength(2);
+      document.querySelectorAll("#curves svg").forEach((chart) => {
+        expect(chart.getAttribute("aria-describedby")).toBe("tbl-points");
+      });
+      expect(document.querySelector("#curves details")).toBeNull();
+    });
+
+    it("paints a FALL red and a gain green on the degradation column", () => {
     /* THE INVERSION. `degradation` is positive when the perturbed point
      * did WORSE, so its tone is the opposite of every neighbouring
      * column's. */
