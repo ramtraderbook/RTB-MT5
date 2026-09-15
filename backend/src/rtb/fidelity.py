@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -104,10 +105,38 @@ class RevalidationOutcome:
             raise ValueError("failed revalidation cannot select parameters")
 
 
+def default_execution_fidelity() -> ExecutionFidelityPolicy:
+    """Return the sole supported policy for every new production path."""
+    return ExecutionFidelityPolicy()
+
+
+def require_fidelity_shortlist_size(
+    shortlist_size: object, execution_fidelity: ExecutionFidelityPolicy | None,
+) -> None:
+    """Bind a pipeline's promotion width to its declared closed policy."""
+    if execution_fidelity is not None and shortlist_size != execution_fidelity.shortlist_size:
+        raise ValueError(
+            "optimization.promotion_shortlist_k must equal the closed "
+            "execution_fidelity shortlist_size"
+        )
+
+
+def canonical_execution_fidelity_document() -> dict[str, object]:
+    """Return a fresh wire-safe representation of the sole policy."""
+    return json.loads(default_execution_fidelity().canonical_json())
+
+
+def pipeline_profile_sha256(path: str | Path) -> str:
+    """Bind a queued drive to the exact profile bytes admission reviewed."""
+    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+
+
 def parse_execution_fidelity(raw: object) -> ExecutionFidelityPolicy:
+    if raw is None:
+        raise ValueError("execution_fidelity must not be null; omit it to use funnel-v1")
     if not isinstance(raw, Mapping):
         raise ValueError("execution_fidelity must be a JSON object")
-    policy = ExecutionFidelityPolicy()
+    policy = default_execution_fidelity()
     try:
         supplied = json.dumps(raw, sort_keys=True, separators=(",", ":"), allow_nan=False)
     except (TypeError, ValueError) as exc:
@@ -120,5 +149,9 @@ def parse_execution_fidelity(raw: object) -> ExecutionFidelityPolicy:
 __all__ = [
     "ExecutionFidelityPolicy",
     "RevalidationOutcome",
+    "canonical_execution_fidelity_document",
+    "default_execution_fidelity",
     "parse_execution_fidelity",
+    "pipeline_profile_sha256",
+    "require_fidelity_shortlist_size",
 ]

@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -14,8 +15,10 @@ from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.process_inventory import ProcessInfo, process_fingerprint, same_executable
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 
 from .progress import JOB_ID_ENV, JOB_OWNER_ENV
@@ -23,6 +26,16 @@ from .progress import JOB_ID_ENV, JOB_OWNER_ENV
 
 class StagedExecutionRefusal(RuntimeError):
     """The exact staged execution was not safely admissible."""
+
+
+_PROFILE_SHA256 = re.compile(r"[0-9a-f]{64}\Z")
+
+
+def require_profile_sha256(value: object) -> str:
+    """Reject absent or malformed profile admission identity before persistence."""
+    if not isinstance(value, str) or _PROFILE_SHA256.fullmatch(value) is None:
+        raise StagedExecutionRefusal("profile-sha256 must be a lowercase SHA-256 digest")
+    return value
 
 
 def validate_wall_clock(value: object) -> float:
@@ -41,14 +54,16 @@ def worker_arguments(args: argparse.Namespace, *, workspace_root: Path) -> tuple
         ("db", str(Path(args.db).resolve())),
         ("registry", str(Path(args.registry).resolve())),
         ("terminal-id", args.terminal_id),
-        ("config", str(Path(args.config).resolve())), ("symbol", args.symbol),
+        ("config", str(Path(args.config).resolve())),
+        ("profile-sha256", require_profile_sha256(getattr(args, "profile_sha256", None))),
+        ("symbol", args.symbol),
         ("period", args.period),
         ("tick-pin-terminal-dir", str(Path(args.tick_pin_terminal_dir).resolve())),
         ("workspace-root", str(root.resolve())),
         ("strategy-version", str(args.strategy_version)),
         ("wall-clock-seconds", str(args.wall_clock_seconds)),
     )
-    arguments = [sys.executable, "-m", "rtb.orchestrator.staged_execution"]
+    arguments = [os.path.realpath(sys.executable), "-m", "rtb.orchestrator.staged_execution"]
     for flag, value in values:
         arguments.extend((f"--{flag}", value))
     arguments.extend(("--authorize-execution", "--json", "--owned-worker"))
@@ -62,16 +77,34 @@ def _intent(arguments: tuple[str, ...]) -> str:
     ).encode()).hexdigest()
 
 
+def require_campaign_execution_fidelity(
+    conn: sqlite3.Connection, *, campaign_id: int, effective: ExecutionFidelityPolicy,
+) -> None:
+    """Require the staged profile to match the campaign's immutable policy."""
+    try:
+        persisted = ExecutionFidelityRepository(conn).require(campaign_id)
+    except ValueError as error:
+        raise StagedExecutionRefusal(
+            "campaign has no persisted execution fidelity policy"
+        ) from error
+    if persisted != effective:
+        raise StagedExecutionRefusal(
+            "pipeline execution fidelity differs from the immutable campaign policy"
+        )
+
+
 def enqueue_staged_execution(
     conn: sqlite3.Connection,
     args: argparse.Namespace,
     *,
     database: Path,
     workspace_root: Path,
+    execution_fidelity: ExecutionFidelityPolicy,
     launch: Callable[[Path, str, tuple[str, ...]], None],
 ) -> OperatorJob:
     if not args.idempotency_key:
         raise StagedExecutionRefusal("idempotency-key is required for durable execution")
+    args.profile_sha256 = require_profile_sha256(getattr(args, "profile_sha256", None))
     arguments = worker_arguments(args, workspace_root=workspace_root)
     repository = OperatorJobRepository(conn)
     intent = _intent(arguments)
@@ -82,6 +115,9 @@ def enqueue_staged_execution(
         return existing
     candidate = CandidateRepository(conn).get(args.candidate_id)
     campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    require_campaign_execution_fidelity(
+        conn, campaign_id=campaign.id, effective=execution_fidelity,
+    )
     deadline = (datetime.now(UTC) + timedelta(
         seconds=validate_wall_clock(args.wall_clock_seconds)
     )).isoformat().replace("+00:00", "Z")

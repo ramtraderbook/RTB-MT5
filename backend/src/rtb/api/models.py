@@ -45,6 +45,7 @@ from typing import Any, Literal
 from pydantic import (
     BaseModel,
     ConfigDict,
+    Field,
     StrictFloat,
     StrictInt,
     StrictStr,
@@ -54,7 +55,11 @@ from pydantic import (
 
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
 from rtb.broker_clock import BrokerClock
-from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
+from rtb.fidelity import (
+    ExecutionFidelityPolicy,
+    canonical_execution_fidelity_document,
+    parse_execution_fidelity,
+)
 from rtb.identifiers import validate_identifier
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import OptimizationError
@@ -1538,25 +1543,21 @@ class CampaignCreateRequest(BaseModel):
         "legacy-unspecified"
     )
     screening_opt_in: bool = False
-    execution_fidelity: dict[str, Any] | None = None
+    execution_fidelity: dict[str, Any] | None = Field(
+        default_factory=canonical_execution_fidelity_document
+    )
     oos_promotion_policy: Literal["professional", "none"]
 
     @model_validator(mode="after")
     def _require_canonical_screening_fidelity(self) -> CampaignCreateRequest:
-        if self.screening_opt_in:
-            if self.execution_fidelity is None:
-                raise ValueError("screening_opt_in requires execution_fidelity")
-            parse_execution_fidelity(self.execution_fidelity)
-        elif self.execution_fidelity is not None:
-            raise ValueError("execution_fidelity is only valid when screening_opt_in is true")
+        if self.execution_fidelity is None:
+            raise ValueError("execution_fidelity must not be null; omit it to use funnel-v1")
+        parse_execution_fidelity(self.execution_fidelity)
         return self
 
-    def to_execution_fidelity_policy(self) -> ExecutionFidelityPolicy | None:
-        return (
-            parse_execution_fidelity(self.execution_fidelity)
-            if self.execution_fidelity is not None
-            else None
-        )
+    def to_execution_fidelity_policy(self) -> ExecutionFidelityPolicy:
+        assert self.execution_fidelity is not None
+        return parse_execution_fidelity(self.execution_fidelity)
 
     @field_validator("campaign_id")
     @classmethod

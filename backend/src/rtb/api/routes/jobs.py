@@ -31,9 +31,10 @@ from rtb.operator_jobs.admission import (
     admit_candidate_drive,
 )
 from rtb.operator_jobs.outcome_read_model import OutcomeFilters, read_operator_job_outcomes
-from rtb.operator_jobs.staged import enqueue_staged_execution
+from rtb.operator_jobs.staged import StagedExecutionRefusal, enqueue_staged_execution
 from rtb.operator_jobs.supervisor import launch_job
 from rtb.owned_process import OwnedProcessLauncher
+from rtb.pipeline_config import load_profile_document
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode
 from rtb.storage.campaigns import (
@@ -44,6 +45,29 @@ from rtb.storage.campaigns import (
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 
 router = APIRouter()
+
+
+def _require_recoverable_profile(job: OperatorJob) -> None:
+    """Refuse legacy or drifted drive authority before recovery mutates state."""
+    arguments = job.arguments
+    try:
+        sha_index = arguments.index("--profile-sha256")
+        config_index = arguments.index("--config")
+        if arguments.count("--profile-sha256") != 1 or arguments.count("--config") != 1:
+            raise ValueError
+        admitted = arguments[sha_index + 1]
+        config = Path(arguments[config_index + 1])
+    except (IndexError, ValueError) as error:
+        raise ValueError("historical pre-SHA failed drives cannot be recovered") from error
+    if not re.fullmatch(r"[0-9a-f]{64}", admitted):
+        raise ValueError("historical pre-SHA failed drives cannot be recovered")
+    try:
+        observed = load_profile_document(config).sha256
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise ValueError("failed drive pipeline profile is unavailable or invalid") from error
+    if observed != admitted:
+        raise ValueError("pipeline profile changed after failed drive admission")
+
 
 _JOB_KINDS = {"drive", "export", "staged_execution"}
 _JOB_STATES = {"queued", "running", "succeeded", "refused", "failed", "lost"}
@@ -260,6 +284,10 @@ def recover_failed_drive(
         predecessor = repository.get(job_id)
     except KeyError as error:
         raise HTTPException(status_code=404, detail=f"job {job_id!r} not found") from error
+    try:
+        _require_recoverable_profile(predecessor)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     owner_absent = False
     if predecessor.owner_kind == "windows-job" and predecessor.owner_name:
         try:
@@ -300,6 +328,10 @@ def submit_staged_execution(
     profile = (root / request.profile).resolve()
     if root not in profile.parents or not profile.is_file():
         raise HTTPException(status_code=422, detail="profile is missing or outside repository")
+    try:
+        loaded_profile = load_profile_document(profile)
+    except (OSError, ValueError, json.JSONDecodeError) as error:
+        raise HTTPException(status_code=422, detail="profile is unavailable or invalid") from error
     spec = json.loads(campaign.spec_json)
     symbol = str(spec.get("symbol") or "")
     period = str(spec.get("timeframe") or spec.get("period") or "")
@@ -307,16 +339,18 @@ def submit_staged_execution(
         candidate_id=candidate_id, dispatch_id=request.dispatch_id,
         db=str(Path(str(settings.db_path)).resolve()),
         registry=str(Path(str(settings.registry_path)).resolve()),  # type: ignore[attr-defined]
-        terminal_id=terminal.id, config=str(profile), symbol=symbol, period=period,
+        terminal_id=terminal.id, config=str(profile),
+        profile_sha256=loaded_profile.sha256, symbol=symbol, period=period,
         tick_pin_terminal_dir=str(Path(terminal.path).resolve().parent),
         strategy_version=1, wall_clock_seconds=request.wall_clock_seconds,
         workspace_root=None, idempotency_key=request.idempotency_key,
     )
     try:
         job = enqueue_staged_execution(
-            conn, args, database=Path(args.db), workspace_root=root, launch=launch_job,
+            conn, args, database=Path(args.db), workspace_root=root,
+            execution_fidelity=loaded_profile.profile.execution_fidelity, launch=launch_job,
         )
-    except (ValueError, sqlite3.IntegrityError) as error:
+    except (StagedExecutionRefusal, ValueError, sqlite3.IntegrityError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     return _job(OperatorJobRepository(conn).get(job.id))
 

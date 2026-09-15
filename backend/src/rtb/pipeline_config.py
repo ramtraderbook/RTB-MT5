@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
-from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
+from rtb.fidelity import (
+    ExecutionFidelityPolicy,
+    default_execution_fidelity,
+    parse_execution_fidelity,
+)
 from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.robustness.config import MonteCarloConfig
@@ -31,7 +36,7 @@ class PipelineProfile:
     true_walk_forward: ProfessionalWalkForwardConfig | None
     oos_criterion_name: str
     oos_promotion_policy_name: str | None = None
-    execution_fidelity: ExecutionFidelityPolicy | None = None
+    execution_fidelity: ExecutionFidelityPolicy = field(default_factory=default_execution_fidelity)
 
     def to_oos_promotion_policy(self) -> OOSPromotionPolicy | None:
         return (
@@ -39,6 +44,33 @@ class PipelineProfile:
             if self.oos_promotion_policy_name == "professional"
             else None
         )
+
+    def to_pipeline_configs(self):
+        """Adapt this already-parsed document for the legacy driver seam."""
+        from rtb.orchestrator.models import PipelineConfigs, SmokeConfig, default_oos_criterion
+
+        return PipelineConfigs(
+            walk_forward=self.walk_forward,
+            sensitivity=self.sensitivity,
+            monte_carlo=self.monte_carlo,
+            optimization=self.optimization,
+            smoke=SmokeConfig(
+                window_days=self.smoke.window_days,
+                min_smoke_trades=self.smoke.min_smoke_trades,
+            ),
+            true_walk_forward=self.true_walk_forward,
+            oos_criterion=default_oos_criterion,
+            oos_promotion_policy=self.to_oos_promotion_policy(),
+            execution_fidelity=self.execution_fidelity,
+        )
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedPipelineProfile:
+    """A profile parsed from, and cryptographically bound to, one byte read."""
+
+    profile: PipelineProfile
+    sha256: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -65,8 +97,10 @@ class SmokeProfile:
             )
 
 
-def load_profile(path: Path) -> PipelineProfile:
-    document = json.loads(path.read_text(encoding="utf-8"))
+def load_profile_document(path: Path) -> LoadedPipelineProfile:
+    """Read, validate, and digest a profile atomically from one byte sequence."""
+    raw = path.read_bytes()
+    document = json.loads(raw)
     if not isinstance(document, dict):
         raise ValueError("pipeline profile must be a JSON object")
     required = {"walk_forward", "sensitivity", "monte_carlo", "optimization", "smoke"}
@@ -112,27 +146,32 @@ def load_profile(path: Path) -> PipelineProfile:
     execution_fidelity = (
         parse_execution_fidelity(document["execution_fidelity"])
         if "execution_fidelity" in document
-        else None
+        else default_execution_fidelity()
     )
-    if (
-        execution_fidelity is not None
-        and optimization_config.promotion_shortlist_k != execution_fidelity.shortlist_size
-    ):
+    if optimization_config.promotion_shortlist_k != execution_fidelity.shortlist_size:
         raise ValueError(
             "optimization.promotion_shortlist_k must equal the closed "
             "execution_fidelity shortlist_size"
         )
-    return PipelineProfile(
-        walk_forward=WalkForwardConfig(**document["walk_forward"]),
-        sensitivity=SensitivityConfig(**sensitivity),
-        monte_carlo=MonteCarloConfig(**monte_carlo),
-        optimization=optimization_config,
-        smoke=SmokeProfile(**document["smoke"]),
-        true_walk_forward=professional,
-        oos_criterion_name=oos_criterion_name,
-        oos_promotion_policy_name=oos_promotion_policy_name,
-        execution_fidelity=execution_fidelity,
+    return LoadedPipelineProfile(
+        profile=PipelineProfile(
+            walk_forward=WalkForwardConfig(**document["walk_forward"]),
+            sensitivity=SensitivityConfig(**sensitivity),
+            monte_carlo=MonteCarloConfig(**monte_carlo),
+            optimization=optimization_config,
+            smoke=SmokeProfile(**document["smoke"]),
+            true_walk_forward=professional,
+            oos_criterion_name=oos_criterion_name,
+            oos_promotion_policy_name=oos_promotion_policy_name,
+            execution_fidelity=execution_fidelity,
+        ),
+        sha256=hashlib.sha256(raw).hexdigest(),
     )
+
+
+def load_profile(path: Path) -> PipelineProfile:
+    """Load a profile for callers that do not need its byte identity."""
+    return load_profile_document(path).profile
 
 
 def profile_matches(profile: PipelineProfile, record: CampaignRobustnessConfigRecord) -> bool:
@@ -153,8 +192,10 @@ def profile_matches(profile: PipelineProfile, record: CampaignRobustnessConfigRe
 
 
 __all__ = [
+    "LoadedPipelineProfile",
     "PipelineProfile",
     "SmokeProfile",
     "load_profile",
+    "load_profile_document",
     "profile_matches",
 ]

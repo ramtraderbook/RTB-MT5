@@ -14,7 +14,6 @@ from pathlib import Path
 from urllib.parse import quote
 
 from rtb.operator_jobs.mutex import ApiDatabaseMutex, database_identity
-from rtb.operator_jobs.supervisor import _validate
 from rtb.process_inventory import ProcessInfo, list_processes, process_fingerprint, same_executable
 from rtb.storage.errors import OperatorJobRecoveryError
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
@@ -42,10 +41,10 @@ def _blocker(
         or not job.command_fingerprint
     ):
         return "running work has incomplete identity evidence"
-    try:
-        _validate(job.arguments)
-    except ValueError as error:
-        return f"stored root command is outside the sanctioned grammar: {error}"
+    # Offline recovery never relaunches legacy roots. Their exact argv is
+    # evidence only, and v31/v32 predate the current closed grammar (including
+    # profile SHA), so validating it against today's launcher would reinterpret
+    # history rather than preserve it.
     expected_module = "rtb.orchestrator" if job.kind == "drive" else "rtb.approved"
     if job.arguments[2] != expected_module:
         return "stored command module does not match the operator-job kind"

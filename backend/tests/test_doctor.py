@@ -23,7 +23,10 @@ _VALID_PIPELINE_CONFIG = {
     "walk_forward": {},
     "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
     "monte_carlo": {},
-    "optimization": {"axes": [{"name": "period", "step": 1.0}]},
+    "optimization": {
+        "axes": [{"name": "period", "step": 1.0}],
+        "promotion_shortlist_k": 2,
+    },
     "smoke": {"window_days": 5},
 }
 
@@ -222,7 +225,7 @@ def test_professional_capture_json_reports_the_created_campaign_and_screening_op
     ((True, True), (False, False)),
     ids=("screening", "default"),
 )
-def test_doctor_professional_capture_persists_the_screening_funnel(
+def test_doctor_professional_capture_persists_the_canonical_funnel(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     screening_flag: bool,
@@ -294,16 +297,13 @@ def test_doctor_professional_capture_persists_the_screening_funnel(
     with db.connect(db_path) as verification_conn:
         stored = CampaignRepository(verification_conn).get("20260821-doctor-screening")
         assert bool(stored.screening_opt_in) is expected_opt_in
-        if expected_opt_in:
-            assert (
-                ExecutionFidelityRepository(verification_conn).require(stored.id).name
-                == ExecutionFidelityPolicy().name
-            )
-        else:
-            assert verification_conn.execute(
-                "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
-                (stored.id,)
-            ).fetchone() is None
+        # Both screening modes create a NEW campaign, so both atomically pin
+        # the canonical funnel. The capture itself is mocked; no terminal or
+        # Doctor process is invoked by this behavior test.
+        assert (
+            ExecutionFidelityRepository(verification_conn).require(stored.id).name
+            == ExecutionFidelityPolicy().name
+        )
 
 
 def test_doctor_rejects_partial_or_malformed_profile() -> None:

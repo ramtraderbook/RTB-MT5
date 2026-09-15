@@ -27,6 +27,7 @@ from rtb.storage.campaigns import (
     CampaignRobustnessConfigRepository,
 )
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
+from rtb.storage.schema import apply_migrations
 
 _LIMITS = {
     "max_candidates": 10,
@@ -42,6 +43,8 @@ _LIMITS = {
 # decoding them -- so literals are the honest fixture here; producing them
 # from real engine dataclasses is `rtb.api.models`' job and is pinned in
 # `test_api_campaign_create.py`.
+_OMITTED = object()
+
 _CONFIG = CampaignRobustnessConfigInput(
     walk_forward_json='{"n_folds":5}',
     sensitivity_json='{"perturbations":[]}',
@@ -65,8 +68,12 @@ def _create(
     campaign_id: str = "camp_001",
     robustness_config: CampaignRobustnessConfigInput | None = None,
     screening_opt_in: bool = False,
-    execution_fidelity: ExecutionFidelityPolicy | None = None,
+    execution_fidelity: ExecutionFidelityPolicy | None | object = _OMITTED,
 ):
+    kwargs = (
+        {} if execution_fidelity is _OMITTED
+        else {"execution_fidelity": execution_fidelity}
+    )
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -80,17 +87,28 @@ def _create(
         created_at_utc="2020-01-01T00:00:00Z",
         robustness_config=robustness_config,
         screening_opt_in=screening_opt_in,
-        execution_fidelity=execution_fidelity,
+        **kwargs,
     )
 
 
 class TestScreeningExecutionFidelityAtCreation:
-    def test_opt_in_requires_fidelity_before_campaign_insert(
+    def test_omitted_fidelity_pins_canonical_policy(self, conn: sqlite3.Connection) -> None:
+        campaign = _create(conn)
+        policy = ExecutionFidelityPolicy()
+        assert conn.execute(
+            "SELECT policy_json, policy_sha256 FROM campaign_execution_fidelity_policies "
+            "WHERE campaign_id=?", (campaign.id,)
+        ).fetchone() == (policy.canonical_json(), policy.canonical_sha256())
+
+    def test_explicit_null_fidelity_refuses_before_campaign_insert(
         self, conn: sqlite3.Connection
     ) -> None:
-        with pytest.raises(ValueError, match="requires execution_fidelity"):
-            _create(conn, screening_opt_in=True)
+        with pytest.raises(ValueError, match="must not be null"):
+            _create(conn, execution_fidelity=None)
         assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+    def test_opt_in_omission_pins_canonical_policy(self, conn: sqlite3.Connection) -> None:
+        assert _create(conn, screening_opt_in=True).screening_opt_in == 1
 
     def test_opt_in_pins_policy_in_the_creation_transaction(self, conn: sqlite3.Connection) -> None:
         policy = ExecutionFidelityPolicy()
@@ -104,15 +122,57 @@ class TestScreeningExecutionFidelityAtCreation:
         ).fetchone() == (
             policy.canonical_json(),
             policy.canonical_sha256(),
-            campaign.created_at_utc,
+            "2020-01-01T00:00:00Z",
         )
 
-    def test_opt_out_allows_omitted_fidelity(self, conn: sqlite3.Connection) -> None:
-        campaign = _create(conn)
+    def test_fidelity_pin_normalizes_legacy_campaign_timestamp(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        policy = ExecutionFidelityPolicy()
+        campaign = CampaignRepository(conn).create(
+            campaign_id="fidelity-normalized-timestamp",
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z",
+            train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z",
+            validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z",
+            oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00+00:00",
+            execution_fidelity=policy,
+        )
+
+        assert campaign.created_at_utc == "2020-01-01T00:00:00+00:00"
         assert conn.execute(
-            "SELECT COUNT(*) FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
+            "SELECT recorded_at_utc FROM campaign_execution_fidelity_policies "
+            "WHERE campaign_id=?",
             (campaign.id,),
-        ).fetchone() == (0,)
+        ).fetchone() == ("2020-01-01T00:00:00Z",)
+
+    def test_pre_fidelity_schema_keeps_direct_campaign_creation_legacy_compatible(self) -> None:
+        conn = sqlite3.connect(":memory:")
+        apply_migrations(conn, target_version=57)
+
+        campaign = CampaignRepository(conn).create(
+            campaign_id="pre-fidelity",
+            spec_json="{}",
+            limits=_LIMITS,
+            train_start_utc="2020-01-01T00:00:00Z",
+            train_end_utc="2021-01-01T00:00:00Z",
+            validation_start_utc="2021-01-01T00:00:00Z",
+            validation_end_utc="2021-06-01T00:00:00Z",
+            oos_start_utc="2021-06-01T00:00:00Z",
+            oos_end_utc="2022-01-01T00:00:00Z",
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+
+        assert campaign.campaign_id == "pre-fidelity"
+        assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (1,)
+        assert conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='campaign_execution_fidelity_policies'"
+        ).fetchone() is None
 
 
 class TestCreationTimeBindingIsAtomic:

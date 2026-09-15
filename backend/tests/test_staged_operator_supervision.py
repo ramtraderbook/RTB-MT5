@@ -24,7 +24,8 @@ def _args(symbol: str = "EURUSD") -> SimpleNamespace:
     return SimpleNamespace(
         candidate_id="candidate", dispatch_id="d" * 64, db="C:/repo/research.db",
         registry="C:/repo/config/terminals.yaml", terminal_id="research_01",
-        config="C:/repo/config/pipeline.json", symbol=symbol, period="H1",
+        config="C:/repo/config/pipeline.json", profile_sha256="a" * 64,
+        symbol=symbol, period="H1",
         tick_pin_terminal_dir="C:/MT5/Research-01", strategy_version=1,
         wall_clock_seconds=60.0, workspace_root=None, idempotency_key=None,
     )

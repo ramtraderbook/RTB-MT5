@@ -40,7 +40,11 @@ from typing import TYPE_CHECKING
 
 from rtb.campaign.errors import OptimizationEvidenceError
 from rtb.campaign.professional_gates import OOSPromotionPolicy
-from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.fidelity import (
+    ExecutionFidelityPolicy,
+    default_execution_fidelity,
+    require_fidelity_shortlist_size,
+)
 from rtb.optimization.config import OptimizationConfig
 from rtb.optimization.errors import (
     NoSelectablePointError,
@@ -449,7 +453,14 @@ class PipelineConfigs:
     true_walk_forward: ProfessionalWalkForwardConfig | None = None
     oos_criterion: Callable[[BacktestMetrics], bool] = default_oos_criterion
     oos_promotion_policy: OOSPromotionPolicy | None = None
-    execution_fidelity: ExecutionFidelityPolicy | None = None
+    execution_fidelity: ExecutionFidelityPolicy | None = field(
+        default_factory=default_execution_fidelity
+    )
+
+    def __post_init__(self) -> None:
+        require_fidelity_shortlist_size(
+            self.optimization.promotion_shortlist_k, self.execution_fidelity
+        )
 
 
 RunBacktestFn = Callable[..., Path]

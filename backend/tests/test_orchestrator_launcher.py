@@ -34,6 +34,7 @@ from rtb.campaign.errors import CandidateOwnershipError, IncompleteApprovalEvide
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
+from rtb.fidelity import ExecutionFidelityPolicy, pipeline_profile_sha256
 from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.orchestrator import driver
 from rtb.orchestrator.models import OutcomeKind, PipelineOutcome
@@ -80,7 +81,7 @@ _VALID_CONFIG: dict[str, object] = {
     # Do not "tidy" these back to `1.0`.
     "sensitivity": {"perturbations": [{"name": "period", "step": 1}]},
     "monte_carlo": {},
-    "optimization": {"axes": [{"name": "period", "step": 1}]},
+    "optimization": {"axes": [{"name": "period", "step": 1}], "promotion_shortlist_k": 2},
     "smoke": {"window_days": 5},
 }
 
@@ -104,6 +105,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_001") -
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        execution_fidelity=ExecutionFidelityPolicy(),
     )
 
 
@@ -234,6 +236,9 @@ def _argv(
         "--registry", "unused.yaml",
         "--terminal-id", terminal_id,
         "--config", str(config_path),
+        "--profile-sha256", (
+            pipeline_profile_sha256(config_path) if config_path.is_file() else "a" * 64
+        ),
         "--symbol", symbol,
         "--period", period,
     ]
@@ -613,7 +618,15 @@ class TestVerifyRobustnessConfig:
     @pytest.mark.parametrize(
         ("section", "override"),
         [
-            ("optimization", {"optimization": {"axes": [{"name": "period", "step": 1.0}]}}),
+            (
+                "optimization",
+                {
+                    "optimization": {
+                        "axes": [{"name": "period", "step": 1.0}],
+                        "promotion_shortlist_k": 2,
+                    }
+                },
+            ),
             (
                 "sensitivity",
                 {"sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]}},

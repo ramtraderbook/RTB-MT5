@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -24,7 +25,10 @@ from rtb.storage.evidence import StagedAttemptAdmissionKind
 def _args(symbol: str = "EURUSD", config: str = "config/pipeline.json"):
     return SimpleNamespace(
         candidate_id="candidate", dispatch_id="d" * 64, terminal_id="research_01",
-        symbol=symbol, config=config,
+        symbol=symbol, config=config, profile_sha256="a" * 64,
+        loaded_profile=SimpleNamespace(
+            sha256="a" * 64, profile=SimpleNamespace(execution_fidelity=object()),
+        ),
     )
 
 
@@ -65,6 +69,9 @@ def _admit(monkeypatch: pytest.MonkeyPatch, dispatch, *, claimed=False, outcome=
                        "target_final_bindings": 0},
     )
     monkeypatch.setattr(staged_execution, "_report_guard", lambda *_args: None)
+    monkeypatch.setattr(
+        staged_execution, "require_campaign_execution_fidelity", lambda *_args, **_kwargs: None,
+    )
 
 
 @pytest.mark.parametrize("symbol", ["EURUSD", "USDJPY"])
@@ -148,6 +155,34 @@ def test_exact_execution_refuses_claimed_or_completed_dispatch(
         )
 
 
+@pytest.mark.parametrize("reason", ["missing", "mismatched"])
+def test_exact_execution_refuses_campaign_policy_before_tester_dispatch(
+    monkeypatch: pytest.MonkeyPatch, reason: str,
+) -> None:
+    candidate, campaign, dispatch = _objects()
+    _admit(monkeypatch, dispatch)
+    monkeypatch.setattr(
+        staged_execution,
+        "require_campaign_execution_fidelity",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            StagedExecutionRefusal(f"campaign policy is {reason}")
+        ),
+        raising=False,
+    )
+    monkeypatch.setattr(
+        staged_execution,
+        "build_optimization_producer",
+        lambda *_args, **_kwargs: pytest.fail("tester dispatch must not occur"),
+    )
+
+    with pytest.raises(StagedExecutionRefusal, match=f"campaign policy is {reason}"):
+        execute_exact_dispatch(
+            object(), args=_args(), approved=None, campaign=campaign,
+            candidate=candidate, artifacts=None,
+            configs=SimpleNamespace(optimization=None, execution_fidelity=object()), boundary=None,
+        )
+
+
 def test_execution_failure_leaves_claimed_pair_for_recovery(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -166,12 +201,36 @@ def test_execution_failure_leaves_claimed_pair_for_recovery(
         )
 
 
+def test_worker_profile_document_is_read_once_and_second_bytes_cannot_change_execution_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "config" / "pipeline.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    args = _args(config=str(path))
+    args.profile_sha256 = hashlib.sha256(json.dumps(_valid_config()).encode()).hexdigest()
+    original = staged_execution.load_profile_document
+    reads: list[Path] = []
+    monkeypatch.setattr(
+        staged_execution,
+        "load_profile_document",
+        lambda supplied: reads.append(supplied) or original(supplied),
+    )
+
+    loaded = staged_execution._load_admitted_profile(args)
+    path.write_text("{}", encoding="utf-8")
+    configs = loaded.profile.to_pipeline_configs()
+
+    assert reads == [path]
+    assert configs.optimization.axes[0].name == "period"
+
+
 def test_command_requires_explicit_authorization_and_json() -> None:
     base = [
         "--candidate-id", "c", "--dispatch-id", "d", "--db", "db",
         "--registry", "registry", "--terminal-id", "t", "--config", "config",
-        "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir", "terminal",
-        "--wall-clock-seconds", "60",
+        "--profile-sha256", "a" * 64, "--symbol", "EURUSD", "--period", "H1",
+        "--tick-pin-terminal-dir", "terminal", "--wall-clock-seconds", "60",
     ]
     with pytest.raises(SystemExit):
         _parser().parse_args([*base, "--json"])

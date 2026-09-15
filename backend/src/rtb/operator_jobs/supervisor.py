@@ -50,6 +50,7 @@ _DRIVE_FLAGS = (
     "--registry",
     "--terminal-id",
     "--config",
+    "--profile-sha256",
     "--symbol",
     "--period",
     "--tick-pin-terminal-dir",
@@ -59,7 +60,7 @@ _DRIVE_GRAMMARS = (_DRIVE_FLAGS, (*_DRIVE_FLAGS, "--workspace-root"))
 _EXPORT_FLAGS = ("--candidate-id", "--db", "--dest", "--generation-root")
 _STAGED_FLAGS = (
     "--candidate-id", "--dispatch-id", "--db", "--registry", "--terminal-id",
-    "--config", "--symbol", "--period", "--tick-pin-terminal-dir",
+    "--config", "--profile-sha256", "--symbol", "--period", "--tick-pin-terminal-dir",
     "--workspace-root", "--strategy-version", "--wall-clock-seconds",
 )
 _STAGED_TAIL = ("--authorize-execution", "--json", "--owned-worker")

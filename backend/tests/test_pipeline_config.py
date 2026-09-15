@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 
 from rtb.api.models import RobustnessConfigRequest
-from rtb.pipeline_config import load_profile, profile_matches
+from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.pipeline_config import load_profile, load_profile_document, profile_matches
 from rtb.serialization import canonical_json_matches
 from rtb.storage.campaigns import CampaignRobustnessConfigRecord
 
@@ -28,7 +30,10 @@ def test_profile_matches_api_pin_when_equivalent_float_values_use_integer_json(
             "ruin_threshold_pct": 50,
             "starting_balance": 10000,
         },
-        "optimization": {"axes": [{"name": "fast_period", "step": 2}]},
+        "optimization": {
+            "axes": [{"name": "fast_period", "step": 2}],
+            "promotion_shortlist_k": 2,
+        },
         "true_walk_forward": {
             "mode": "ROLLING",
             "n_windows": 2,
@@ -85,6 +90,47 @@ def test_profile_matches_api_pin_when_equivalent_float_values_use_integer_json(
     assert not profile_matches(
         profile, replace(record, monte_carlo_json='{"starting_balance":NaN}')
     )
+
+
+def test_omitted_execution_fidelity_resolves_to_the_canonical_funnel(tmp_path) -> None:
+    profile_path = tmp_path / "profile.json"
+    profile_path.write_text(
+        json.dumps(
+            {
+                "walk_forward": {},
+                "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
+                "monte_carlo": {},
+                "optimization": {
+                    "axes": [{"name": "period", "step": 1.0}],
+                    "promotion_shortlist_k": 2,
+                },
+                "smoke": {"window_days": 1},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    assert load_profile(profile_path).execution_fidelity == ExecutionFidelityPolicy()
+
+
+def test_profile_document_binds_the_validated_profile_to_the_same_bytes(tmp_path) -> None:
+    profile_path = tmp_path / "profile.json"
+    payload = {
+        "walk_forward": {},
+        "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
+        "monte_carlo": {},
+        "optimization": {
+            "axes": [{"name": "period", "step": 1.0}],
+            "promotion_shortlist_k": 2,
+        },
+        "smoke": {"window_days": 1},
+    }
+    profile_path.write_text(json.dumps(payload), encoding="utf-8")
+
+    loaded = load_profile_document(profile_path)
+
+    assert loaded.profile == load_profile(profile_path)
+    assert loaded.sha256 == hashlib.sha256(profile_path.read_bytes()).hexdigest()
 
 
 def test_canonical_json_matches_requires_canonical_shape_except_numeric_type() -> None:

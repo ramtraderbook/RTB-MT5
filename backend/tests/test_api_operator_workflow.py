@@ -72,7 +72,10 @@ _PROFILE = {
     "walk_forward": {"n_folds": 4, "min_fold_days": 30},
     "sensitivity": {"perturbations": [{"name": "period", "step": 1, "n_steps": 2}]},
     "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
-    "optimization": {"axes": [{"name": "period", "step": 1, "n_steps": 3}]},
+    "optimization": {
+            "axes": [{"name": "period", "step": 1, "n_steps": 3}],
+            "promotion_shortlist_k": 2,
+        },
     "smoke": {"window_days": 30, "min_smoke_trades": 1},
     "true_walk_forward": {
         "mode": "ROLLING",
@@ -752,6 +755,53 @@ def test_readiness_and_drive_accept_profile_json_integer_policy_radius(
     launch.assert_called_once()
 
 
+@pytest.mark.parametrize("contents", ("{", "[]"))
+def test_staged_execution_refuses_invalid_profile_before_job_or_worker(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, contents: str,
+) -> None:
+    client, database, settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    profile = Path(settings.pipeline_profile_root) / "config" / "pipeline.json"
+    profile.write_text(contents, encoding="utf-8")
+
+    response = client.post("/candidates/cand-one/staged-executions", json={
+        "dispatch_id": "d" * 64, "terminal_id": "research_01",
+        "profile": "config/pipeline.json", "wall_clock_seconds": 600,
+        "idempotency_key": "invalid-staged-profile",
+    })
+
+    assert response.status_code == 422
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("reason", ["missing", "mismatched"])
+def test_staged_execution_refuses_campaign_policy_before_job_creation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.staged.require_campaign_execution_fidelity",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(ValueError(f"campaign policy is {reason}")),
+        raising=False,
+    )
+
+    response = client.post("/candidates/cand-one/staged-executions", json={
+        "dispatch_id": "d" * 64, "terminal_id": "research_01",
+        "profile": "config/pipeline.json", "wall_clock_seconds": 600,
+        "idempotency_key": f"staged-policy-{reason}",
+    })
+
+    assert response.status_code == 409
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+
+
 def test_staged_execution_submission_is_durable_idempotent_and_queryable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1217,6 +1267,89 @@ def test_failed_drive_recovery_replaces_once_without_rewriting_evidence(
         assert conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (1,)
         assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == before
     assert launch.call_count == 2
+
+
+def test_failed_drive_recovery_refuses_pre_sha_or_drifted_profile_before_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: False)
+    admitted = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+    assert admitted.status_code == 202
+    with db.connect(database) as conn:
+        repository = OperatorJobRepository(conn)
+        repository.finish(
+            admitted.json()["job_id"], state="failed", exit_code=1, stdout="", stderr=""
+        )
+        before_jobs = conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0]
+        before_recoveries = conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone()[0]
+    profile_path = Path(settings.pipeline_profile_root) / "config" / "pipeline.json"
+    profile_path.write_text("{}", encoding="utf-8")
+
+    response = client.post(f"/operator-jobs/{admitted.json()['job_id']}/recover")
+
+    assert response.status_code == 409
+    assert "profile is unavailable or invalid" in response.json()["detail"]
+    assert launch.call_count == 1
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == before_jobs
+        assert (
+            conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone()[0]
+            == before_recoveries
+        )
+
+
+def test_failed_drive_recovery_refuses_pre_sha_evidence_without_mutation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    admitted = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+    assert admitted.status_code == 202
+    with db.connect(database) as conn:
+        repository = OperatorJobRepository(conn)
+        original = repository.get(admitted.json()["job_id"])
+        repository.finish(original.id, state="failed", exit_code=1, stdout="", stderr="")
+        arguments = list(original.arguments)
+        sha_index = arguments.index("--profile-sha256")
+        del arguments[sha_index:sha_index + 2]
+        legacy = repository.create(
+            kind="drive",
+            candidate_public_id=original.candidate_public_id,
+            campaign_public_id=original.campaign_public_id,
+            terminal_id=original.terminal_id,
+            arguments=tuple(arguments),
+            intent_sha256="b" * 64,
+            deadline_at_utc=original.deadline_at_utc,
+        )
+        repository.finish(legacy.id, state="failed", exit_code=1, stdout="", stderr="")
+        before_jobs = conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0]
+
+    response = client.post(f"/operator-jobs/{legacy.id}/recover")
+
+    assert response.status_code == 409
+    assert "pre-SHA" in response.json()["detail"]
+    assert launch.call_count == 1
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == before_jobs
+        assert conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone()[0] == 0
 
 
 def test_failed_drive_recovery_refuses_a_persisted_owned_tree(tmp_path: Path, monkeypatch) -> None:

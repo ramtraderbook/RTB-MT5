@@ -5,11 +5,15 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 
 from rtb.campaign_scope import required_evaluation_windows_for_configs
-from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
+from rtb.fidelity import (
+    ExecutionFidelityPolicy,
+    canonical_execution_fidelity_document,
+    parse_execution_fidelity,
+)
 from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.storage.campaigns import (
     Campaign,
@@ -54,17 +58,19 @@ class CampaignCreationRequest:
     execution_profile_id: int
     screening_opt_in: bool
     real_tick_admission_policy: str
-    execution_fidelity: dict[str, object] | None
     oos_promotion_policy: str
+    execution_fidelity: dict[str, object] | None = field(
+        default_factory=canonical_execution_fidelity_document
+    )
     symbol: str | None = None
     timeframe: str | None = None
 
-    def to_execution_fidelity_policy(self) -> ExecutionFidelityPolicy | None:
-        return (
-            parse_execution_fidelity(self.execution_fidelity)
-            if self.execution_fidelity is not None
-            else None
-        )
+    def to_execution_fidelity_policy(self) -> ExecutionFidelityPolicy:
+        if self.execution_fidelity is None:
+            raise CampaignCreationError(
+                "execution_fidelity must not be null; omit it to use funnel-v1"
+            )
+        return parse_execution_fidelity(self.execution_fidelity)
 
     def to_oos_promotion_policy(self) -> OOSPromotionPolicy | None:
         if self.oos_promotion_policy == "none":
@@ -101,16 +107,16 @@ def require_past_only_oos(
 def spec_with_instrument(request: CampaignCreationRequest) -> dict[str, object]:
     """Merge the typed instrument fields into the write-once campaign spec."""
     spec = dict(request.spec)
-    for field, value in (("symbol", request.symbol), ("timeframe", request.timeframe)):
+    for name, value in (("symbol", request.symbol), ("timeframe", request.timeframe)):
         if not value:
             continue
-        declared = spec.get(field)
+        declared = spec.get(name)
         if declared is not None and declared != value:
             raise CampaignCreationError(
-                f"{field} is declared twice and the two disagree: {field}={value!r} and "
-                f"spec[{field!r}]={declared!r}. spec_json is write-once, so name it once."
+                f"{name} is declared twice and the two disagree: {name}={value!r} and "
+                f"spec[{name!r}]={declared!r}. spec_json is write-once, so name it once."
             )
-        spec[field] = value
+        spec[name] = value
     return spec
 
 

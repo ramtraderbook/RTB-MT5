@@ -80,6 +80,49 @@ def _legacy_db(path: Path, *, queued: bool = False, second: bool = False) -> Non
     conn.close()
 
 
+def test_recovery_preserves_profile_sha256_in_legacy_drive_argv(tmp_path: Path) -> None:
+    """Recovery preserves legacy argv as evidence, including the durable profile digest."""
+    path = tmp_path / "legacy-drive.db"
+    arguments = (
+        sys.executable, "-m", "rtb.orchestrator", "--candidate-id", "cand-a", "--db",
+        str(path.resolve()), "--registry", str(path.with_suffix(".yaml").resolve()),
+        "--terminal-id", "research_01", "--config", str(path.with_suffix(".json").resolve()),
+        "--profile-sha256",
+        "a" * 64, "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir",
+        str(path.parent.resolve()), "--oos-spend-confirmed", "true",
+    )
+    conn = sqlite3.connect(path)
+    apply_migrations(conn, target_version=31)
+    identity = ProcessInfo(
+        41, sys.executable, subprocess.list2cmdline(arguments), "2020-01-01T00:00:00Z"
+    )
+    conn.execute(
+        "INSERT INTO operator_jobs (id,kind,state,candidate_public_id,campaign_public_id,"
+        "terminal_id,arguments_json,pid,process_started_at_utc,executable_path,"
+        "command_fingerprint,created_at_utc,stdout,stderr,result_path,error) "
+        "VALUES ('drive','drive','running','cand-a','campaign','research_01',"
+        "?,?,?,?,?,'now','','','',NULL)",
+        (
+            json.dumps(arguments),
+            41,
+            identity.started_at_utc,
+            sys.executable,
+            process_fingerprint(identity),
+        ),
+    )
+    conn.commit()
+    conn.close()
+
+    assert recover_legacy_jobs(
+        path, inventory=lambda: (), boot_time=lambda: "2021-01-01T00:00:00Z"
+    ) == ("drive",)
+    conn = db.connect(path)
+    try:
+        assert OperatorJobRepository(conn).get("drive").arguments == arguments
+    finally:
+        conn.close()
+
+
 @pytest.fixture(autouse=True)
 def _no_real_mutex(monkeypatch):
     monkeypatch.setattr("rtb.operator_jobs.recovery.ApiDatabaseMutex", lambda _path: nullcontext())

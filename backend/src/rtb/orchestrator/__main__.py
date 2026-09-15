@@ -254,7 +254,6 @@ from rtb.orchestrator.bootstrap import (
     build_result_document,
     compose_campaign_usage,
     compose_candidate_artifacts,
-    load_pipeline_config_file,
     outcome_to_document,
     resolve_pipeline_jobs_root,
     resolve_strategy_identity,
@@ -278,6 +277,7 @@ from rtb.orchestrator.models import (
 )
 from rtb.orchestrator.screening import screening_review_document
 from rtb.orchestrator.service import drive_candidate
+from rtb.pipeline_config import LoadedPipelineProfile, load_profile_document
 from rtb.registry.loader import TerminalRegistry, load_registry
 from rtb.reports_root import DEFAULT_REPORT_BASE_URL
 from rtb.serialization import canonical_json_matches
@@ -299,6 +299,7 @@ from rtb.storage.evidence import (
     ProfessionalEvidenceAuthorityConfigurationError,
     load_professional_evidence_authority,
 )
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.repositories import Strategy
 from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
@@ -471,6 +472,7 @@ def _build_parser() -> argparse.ArgumentParser:
             "drive or resume alike (spec: neither smoke nor oos_criterion is persisted)."
         ),
     )
+    parser.add_argument("--profile-sha256", default=None, help=argparse.SUPPRESS)
     parser.add_argument(
         "--symbol", required=True, help="Symbol this candidate's identity/backtests bind to."
     )
@@ -832,7 +834,7 @@ def _check_entry_state(candidate: Candidate) -> None:
         )
 
 
-def _load_configs(config_path: str) -> PipelineConfigs:
+def _load_configs(config_path: str) -> LoadedPipelineProfile:
     """Parse `--config` into a `PipelineConfigs` via `bootstrap.
     load_pipeline_configs()`. This function performs ZERO I/O beyond
     reading the one file and ZERO database access, so ANY exception it
@@ -844,7 +846,8 @@ def _load_configs(config_path: str) -> PipelineConfigs:
     deliberate and safe, not a shortcut: by this function's own contract,
     every exception it can raise belongs in the `REFUSED` bucket."""
     try:
-        return load_pipeline_config_file(config_path)
+        resolve_pipeline_jobs_root(config_path)
+        return load_profile_document(Path(config_path))
     except Exception as exc:
         raise _Refusal(
             f"--config {config_path!r} could not be parsed into a valid pipeline config "
@@ -1055,6 +1058,7 @@ def _close_quietly(conn: sqlite3.Connection) -> None:
 def _dry_compose(
     args: argparse.Namespace, *, workspace_root: Path,
     expected_dispatch_id: str | None = None,
+    loaded_profile: LoadedPipelineProfile | None = None,
 ) -> tuple[dict[str, object], int]:
     """Aggregate real pre-dispatch composition against a read-only database."""
     from rtb.campaign_scope import required_evaluation_windows
@@ -1135,7 +1139,11 @@ def _dry_compose(
         for name in ("schema_current", "candidate", "campaign", "campaign_active",
                      "generated_design", "entry_state"):
             check(name, lambda: unavailable("database unavailable"))
-    configs = check("pipeline_config", lambda: _load_configs(args.config))
+    loaded = check(
+        "pipeline_config",
+        lambda: loaded_profile if loaded_profile is not None else _load_configs(args.config),
+    )
+    configs = None if loaded is None else loaded.profile.to_pipeline_configs()
     if conn is not None and campaign is not None and candidate is not None and configs is not None:
         check("campaign_config", lambda: _verify_campaign_config(conn, campaign, configs))
         check("robustness_geometry", lambda: _verify_robustness_config(conn, candidate, configs))
@@ -1404,7 +1412,22 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             _check_campaign_is_active(campaign)
             design = _resolve_design(conn, candidate)
             _check_entry_state(candidate)
-            configs = _load_configs(args.config)
+            loaded_profile = _load_configs(args.config)
+            if (
+                args.profile_sha256 is not None
+                and loaded_profile.sha256 != args.profile_sha256
+            ):
+                raise _Refusal("pipeline profile changed after durable admission")
+            configs = loaded_profile.profile.to_pipeline_configs()
+            try:
+                persisted_fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
+            except ValueError as exc:
+                raise _Refusal(
+                    "campaign has no persisted execution fidelity policy; refusing unsafe "
+                    "legacy resume before tester dispatch"
+                ) from exc
+            if persisted_fidelity != configs.execution_fidelity:
+                raise _Refusal("pipeline execution fidelity differs from immutable campaign policy")
             _verify_campaign_config(conn, campaign, configs)
             _verify_robustness_config(conn, candidate, configs)
             # Ordering is load-bearing, not incidental. `_compose_artifacts`

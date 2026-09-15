@@ -77,7 +77,7 @@ def test_process_inventory_is_read_only_and_classifies_executable(monkeypatch) -
 
 def _drive_arguments(tmp_path: Path) -> tuple[str, ...]:
     return (
-        sys.executable,
+        str(Path(sys.executable).resolve()),
         "-m",
         "rtb.orchestrator",
         "--candidate-id",
@@ -90,6 +90,8 @@ def _drive_arguments(tmp_path: Path) -> tuple[str, ...]:
         "research_01",
         "--config",
         str((tmp_path / "pipeline.json").resolve()),
+        "--profile-sha256",
+        "a" * 64,
         "--symbol",
         "EURUSD",
         "--period",
@@ -103,7 +105,7 @@ def _drive_arguments(tmp_path: Path) -> tuple[str, ...]:
 
 def _export_arguments(tmp_path: Path) -> tuple[str, ...]:
     return (
-        sys.executable,
+        str(Path(sys.executable).resolve()),
         "-m",
         "rtb.approved",
         "--candidate-id",

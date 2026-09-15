@@ -385,8 +385,9 @@ def build_research_workflow_tool_definitions(
                 description=(
                     "Create a profile-bound campaign. screening_opt_in is write-once; "
                     "correction requires a new campaign. Robustness axes are forever pinned "
-                    "at creation; OOS windows are past-only. True requires canonical funnel-v1 "
-                    "fidelity; false forbids it."
+                    "at creation; OOS windows are past-only. Every new campaign atomically "
+                    "pins canonical funnel-v1 when execution_fidelity is omitted; explicit null, "
+                    "malformed data, or a conflicting policy is refused."
                     + OK_CONTRACT_NOTE
                 ),
                 inputSchema={

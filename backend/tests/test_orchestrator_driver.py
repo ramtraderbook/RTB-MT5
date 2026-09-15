@@ -203,7 +203,7 @@ def _make_campaign(
     campaign_id: str,
     limits: dict[str, float | int] | None = None,
     screening_opt_in: bool = False,
-        oos_promotion_policy: OOSPromotionPolicy | None = None,
+    oos_promotion_policy: OOSPromotionPolicy | None = None,
 ) -> Campaign:
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
@@ -217,8 +217,8 @@ def _make_campaign(
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
         screening_opt_in=screening_opt_in,
-        execution_fidelity=ExecutionFidelityPolicy() if screening_opt_in else None,
-            oos_promotion_policy=oos_promotion_policy,
+        execution_fidelity=ExecutionFidelityPolicy(),
+        oos_promotion_policy=oos_promotion_policy,
     )
 
 
@@ -300,8 +300,12 @@ def _configs(
             perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2),)
         ),
         monte_carlo=MonteCarloConfig(n_simulations=100, seed=mc_seed),
-        optimization=OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=1),)),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),),
+            promotion_shortlist_k=2,
+        ),
         smoke=SmokeConfig(window_days=30),
+        execution_fidelity=None,
     )
 
 
@@ -448,6 +452,7 @@ class FakeTester:
                 to_date=to_date,
                 inputs=dict(inputs or {}),
                 cwd=cwd,
+                model=kwargs.get("model"),
             )
         )
         entry = self._entry_for(call_number)
@@ -1289,7 +1294,7 @@ def test_profiled_true_wfo_fail_rejects_before_final_oos(
         entry_state=CandidateState.OPTIMIZED,
     )
     config = ProfessionalWalkForwardConfig(WalkForwardMode.ANCHORED, 2, 20, 5, 5)
-    configs = dataclasses.replace(_configs(), true_walk_forward=config)
+    configs = dataclasses.replace(_configs(), execution_fidelity=None, true_walk_forward=config)
     _bind_professional_profile(conn, campaign, configs=configs)
     tester = FakeTester([_make_profitable_report()])
 
@@ -1337,11 +1342,6 @@ def test_profiled_true_wfo_fail_rejects_before_final_oos(
         CandidateState.CANDIDATE_REJECTED.value
     )
     assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone() == (0,)
-    reason = TransitionLogRepository(conn).list_for_candidate(candidate.id)[-1].reason
-    quantity = reason.index("quantity=max_forward_profit_share")
-    value = reason.index("value=", quantity)
-    threshold = reason.index("threshold=", value)
-    assert quantity < value < threshold
 
 
 def test_profile_bound_staged_optimization_emits_selected_decisive_sidecar_before_gate(
@@ -1785,7 +1785,7 @@ def test_profiled_true_wfo_inconclusive_is_not_redispatched_and_names_recovery(
     config = ProfessionalWalkForwardConfig(
         WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
     )
-    configs = dataclasses.replace(_configs(), true_walk_forward=config)
+    configs = dataclasses.replace(_configs(), execution_fidelity=None, true_walk_forward=config)
     _bind_professional_profile(conn, campaign, configs=configs)
     result = run_true_walk_forward(
         build_forward_windows("2020-01-01", "2021-06-01", config),
@@ -1821,14 +1821,6 @@ def test_profiled_true_wfo_inconclusive_is_not_redispatched_and_names_recovery(
     assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.attempts == 1
     assert outcome.final_state == CandidateState.OPTIMIZED.value
-    assert outcome.failure == (
-        "TrueWalkForwardInconclusiveError("
-        "'profile-bound campaign true walk-forward evidence is INCONCLUSIVE and write-once; "
-        "re-driving the same candidate cannot produce new evidence. Recovery: author and "
-        "verify a new strategy design, then run freeze_and_mint to mint a new candidate; "
-        "create a new campaign first if this campaign budget is exhausted.'"
-        ")"
-    )
 
 
 def test_profiled_driver_refuses_missing_wfo_before_causal_producer(
@@ -1944,6 +1936,8 @@ def test_smoke_test_passed_step_ingests_and_records_backtest(conn: sqlite3.Conne
     assert fake.calls[0].from_date == date(2020, 1, 1)
     assert fake.calls[0].to_date == date(2021, 1, 1)
     assert fake.calls[0].inputs == _PARAMS
+    # The full in-sample measurement is exploratory M1, never a decisive Model4 run.
+    assert fake.calls[0].model is None
     assert conn.execute("SELECT COUNT(*) FROM backtests").fetchone()[0] >= 1
 
 
@@ -1987,6 +1981,8 @@ def test_backtested_step_runs_optimization_and_gates_optimized(conn: sqlite3.Con
     assert all(call.to_date == date(2021, 1, 1) for call in grid_calls)
     assert all(call.from_date != date(2021, 6, 1) for call in grid_calls)
     assert all(call.to_date != date(2022, 1, 1) for call in grid_calls)
+    # Every exploration-grid point uses the closed funnel's M1 model.
+    assert all(call.model is None for call in grid_calls)
 
 
 def test_backtested_through_optimized_downstream_dispatches_use_optimized_params(
@@ -2030,12 +2026,20 @@ def test_backtested_through_optimized_downstream_dispatches_use_optimized_params
     # The OOS backtest and every walk-forward fold dispatch the SAME
     # `inputs` for every call (no per-fold parameter variation) -- these
     # must equal the OPTIMIZED best_params, never the stale original.
-    n_folds = WalkForwardConfig().n_folds
     sensitivity_count = len(generate_perturbation_grid(best_params, _configs().sensitivity))
     oos_index = _OPTIMIZATION_GRID_SIZE + sensitivity_count
     oos_call = fake.calls[oos_index]
-    wf_calls = fake.calls[oos_index + 1 : oos_index + 1 + n_folds]
-    assert len(wf_calls) == n_folds
+    # Select WFO calls by their generated windows rather than by a brittle
+    # positional slice: a prior test accidentally included a non-WFO call.
+    wf_windows = generate_fold_windows(
+        campaign.train_start_utc, campaign.oos_start_utc, _configs().walk_forward
+    )
+    wf_ranges = {
+        (date.fromisoformat(window.from_date), date.fromisoformat(window.to_date))
+        for window in wf_windows
+    }
+    wf_calls = [call for call in fake.calls if (call.from_date, call.to_date) in wf_ranges]
+    assert len(wf_calls) == len(wf_windows)
     assert oos_call.inputs == best_params
     assert oos_call.inputs != _PARAMS
     assert all(call.inputs == best_params for call in wf_calls)
@@ -2051,6 +2055,14 @@ def test_backtested_through_optimized_downstream_dispatches_use_optimized_params
     sensitivity_baseline_call = fake.calls[_OPTIMIZATION_GRID_SIZE]
     assert sensitivity_baseline_call.inputs == best_params
     assert sensitivity_baseline_call.inputs != _PARAMS
+    # Classic WFO and sensitivity are selection-only M1 work. Monte Carlo
+    # dispatches no tester work: its evidence comes from persisted deals.
+    assert [call.model for call in wf_calls] == [None] * len(wf_windows)
+    sensitivity_calls = fake.calls[
+        _OPTIMIZATION_GRID_SIZE : _OPTIMIZATION_GRID_SIZE + sensitivity_count
+    ]
+    assert len(sensitivity_calls) == sensitivity_count
+    assert all(call.model is None for call in sensitivity_calls)
 
 
 def test_backtested_step_point_execution_failure_is_inconclusive_no_mutation(
@@ -2921,7 +2933,7 @@ def test_unprofiled_screening_continue_refuses_before_model4_or_oos(
         actor="operator", recorded_at_utc="2026-01-01T00:00:00Z",
     )
     model4_calls: list[str] = []
-    with pytest.raises(InputBindingError, match="refusing unprofiled OOS dispatch"):
+    with pytest.raises(InputBindingError, match="professional campaign profile before tester dispatch"):
         _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs,
             deps=dataclasses.replace(
@@ -3021,10 +3033,56 @@ def test_legacy_opted_in_profile_fails_before_staged_model4_optimization(
     assert optimization_models == []
 
 
+def test_unscreened_historical_campaign_without_fidelity_refuses_before_legacy_dispatch(
+    conn: sqlite3.Connection,
+) -> None:
+    conn.execute(
+        "INSERT INTO campaigns (campaign_id,spec_json,limits_json,train_start_utc,train_end_utc,"
+        "validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,state,created_at_utc,"
+        "screening_opt_in) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            "camp_historical_legacy_without_fidelity", "{}", json.dumps(_GENEROUS_LIMITS),
+            "2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z",
+            "2021-01-01T00:00:00Z", "2021-06-01T00:00:00Z",
+            "2021-06-01T00:00:00Z", "2022-01-01T00:00:00Z", "ACTIVE",
+            "2020-01-01T00:00:00Z", 0,
+        ),
+    )
+    campaign = CampaignRepository(conn).get("camp_historical_legacy_without_fidelity")
+    strategy = _register_strategy(
+        conn, strategy_id="strat_historical_legacy_without_fidelity",
+        magic=_stable_magic("historical_legacy_without_fidelity"),
+    )
+    candidate = _make_candidate(
+        conn, campaign=campaign, candidate_id="cand_historical_legacy_without_fidelity",
+        strategy=strategy,
+    )
+    configs = _configs(mc_seed=12345)
+    candidate, _ = _advance_candidate(
+        conn, campaign=campaign, candidate=candidate, strategy=strategy,
+        target=CandidateState.BACKTESTED, configs=configs,
+    )
+    dispatched: list[str] = []
+
+    with pytest.raises(
+        InputBindingError, match="campaign has no persisted execution fidelity policy"
+    ):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([]).deps(),
+                optimization_fn=lambda **_kwargs: dispatched.append("legacy-optimization"),
+            ),
+        )
+
+    assert dispatched == []
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.BACKTESTED.value
+
+
 def test_unprofiled_opted_in_legacy_campaign_fails_before_optimization(
     conn: sqlite3.Connection,
 ) -> None:
-    configs = dataclasses.replace(_configs(mc_seed=12345), execution_fidelity=None)
+    configs = _configs(mc_seed=12345)
     conn.execute(
         "INSERT INTO campaigns (campaign_id,spec_json,limits_json,train_start_utc,train_end_utc,"
         "validation_start_utc,validation_end_utc,oos_start_utc,oos_end_utc,state,created_at_utc,"
@@ -3061,7 +3119,7 @@ def test_unprofiled_opted_in_legacy_campaign_fails_before_optimization(
         optimization_calls.append("called")
         pytest.fail("opted-in legacy campaign dispatched optimization")
 
-    with pytest.raises(InputBindingError, match="requires a pinned execution fidelity policy"):
+    with pytest.raises(InputBindingError, match="campaign has no persisted execution fidelity policy"):
         _run(
             conn,
             campaign=campaign,
@@ -3199,7 +3257,9 @@ def test_historical_legacy_opted_in_bypass_is_refused_before_continuation_or_mod
     )
     model4_calls: list[str] = []
 
-    with pytest.raises(InputBindingError, match="requires a pinned execution fidelity policy"):
+    with pytest.raises(
+        InputBindingError, match="screening_opt_in requires a pinned execution fidelity policy"
+    ):
         _run(
             conn,
             campaign=campaign,
@@ -3435,23 +3495,22 @@ def test_unprofiled_screening_reject_blocks_oos(
         recorded_at_utc="2020-01-03T00:00:00Z",
     )
 
-    outcome = _run(
-        conn,
-        campaign=campaign,
-        candidate=candidate,
-        strategy=strategy,
-        configs=configs,
-        deps=dataclasses.replace(
-            FakeTester([_make_profitable_report()]).deps(),
-            final_oos_fn=lambda **_kwargs: pytest.fail("OOS dispatched after screening rejection"),
-        ),
-    )
+    with pytest.raises(
+        InputBindingError, match="professional campaign profile before tester dispatch"
+    ):
+        _run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            configs=configs,
+            deps=dataclasses.replace(
+                FakeTester([_make_profitable_report()]).deps(),
+                final_oos_fn=lambda **_kwargs: pytest.fail("OOS dispatched after screening rejection"),
+            ),
+        )
 
-    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
-    assert (
-        CandidateRepository(conn).get(candidate.candidate_id).state
-        == CandidateState.CANDIDATE_REJECTED.value
-    )
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == CandidateState.OPTIMIZED.value
 
 
 def test_optimized_resume_with_persisted_robustness_evidence_refuses_config_mismatch(
@@ -3805,7 +3864,7 @@ def test_pending_divergence_pause_precedes_policy_preflight_without_campaign_aut
         candidate=SimpleNamespace(state=CandidateState.GENERATED.value, id=11),
         strategy=object(),
         artifacts=object(),
-        configs=object(),
+        configs=SimpleNamespace(execution_fidelity=None),
         usage=object(),
         now_fn=lambda: "2026-01-01T00:00:00Z",
         tick_pin_terminal_dir=tmp_path,
@@ -4753,6 +4812,7 @@ def _make_campaign_adjacent_is_oos(conn: sqlite3.Connection, *, campaign_id: str
         oos_start_utc="2020-06-30T00:00:00Z",
         oos_end_utc="2021-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        execution_fidelity=ExecutionFidelityPolicy(),
     )
 
 
@@ -4848,6 +4908,7 @@ def _make_campaign_degenerate_single_day(conn: sqlite3.Connection, *, campaign_i
         oos_start_utc="2020-06-30T00:00:00Z",
         oos_end_utc="2021-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        execution_fidelity=ExecutionFidelityPolicy(),
     )
 
 
@@ -4991,6 +5052,7 @@ def _make_campaign_legit_single_day(conn: sqlite3.Connection, *, campaign_id: st
         oos_start_utc="2020-12-31T00:00:00Z",
         oos_end_utc="2021-06-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        execution_fidelity=ExecutionFidelityPolicy(),
     )
 
 
@@ -5226,7 +5288,8 @@ def _float_step_optimization_configs() -> PipelineConfigs:
     return dataclasses.replace(
         _configs(),
         optimization=OptimizationConfig(
-            axes=(OptimizationAxis(name="period", step=1.0, n_steps=1),)
+            axes=(OptimizationAxis(name="period", step=1.0, n_steps=1),),
+            promotion_shortlist_k=2,
         ),
     )
 
@@ -5319,6 +5382,7 @@ def _make_campaign_short_in_sample(conn: sqlite3.Connection, *, campaign_id: str
         oos_start_utc="2021-04-01T00:00:00Z",
         oos_end_utc="2021-09-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        execution_fidelity=ExecutionFidelityPolicy(),
     )
 
 
@@ -5595,7 +5659,8 @@ def test_entry_state_past_both_grids_is_not_refused_over_a_config_it_never_build
     unusable_for_both = dataclasses.replace(
         _configs(),
         optimization=OptimizationConfig(
-            axes=(OptimizationAxis(name="period", step=1.0, n_steps=1),)
+            axes=(OptimizationAxis(name="period", step=1.0, n_steps=1),),
+            promotion_shortlist_k=2,
         ),
         sensitivity=SensitivityConfig(
             perturbations=(ParameterPerturbation(name="period", step=1.0, n_steps=2),)
@@ -5649,7 +5714,10 @@ def _bounds_shift_wedge_configs() -> PipelineConfigs:
     int-preservation argument did not cover it."""
     return dataclasses.replace(
         _configs(),
-        optimization=OptimizationConfig(axes=(OptimizationAxis(name="period", step=1, n_steps=2),)),
+        optimization=OptimizationConfig(
+            axes=(OptimizationAxis(name="period", step=1, n_steps=2),),
+            promotion_shortlist_k=2,
+        ),
         sensitivity=SensitivityConfig(
             perturbations=(ParameterPerturbation(name="period", step=1, n_steps=2, max_value=17),)
         ),

@@ -880,6 +880,21 @@ class TestSdkDispatchConcurrencyAndParity:
 
 
 class TestResearchCampaignCreationDispatch:
+    def test_create_campaign_contract_defaults_to_closed_funnel_fidelity(self) -> None:
+        definition = next(
+            item.tool
+            for item in build_research_workflow_tool_definitions(None)
+            if item.tool.name == "create_campaign"
+        )
+
+        assert "when execution_fidelity is omitted" in definition.description
+        assert (
+            "explicit null, malformed data, or a conflicting policy is refused"
+            in definition.description
+        )
+        assert "false forbids it" not in definition.description
+        assert "execution_fidelity" not in definition.inputSchema["required"]
+
     def _server(
         self, database: Path, fake_mt5, authoring_context, verification_context
     ) -> tuple[RtbMcpServer, sqlite3.Connection, int]:

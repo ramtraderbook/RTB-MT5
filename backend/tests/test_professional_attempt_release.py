@@ -23,7 +23,7 @@ _OWNER_ABSENT_DIAGNOSTIC = "persisted owner is absent; kill-on-close ended its t
 
 def _drive_arguments(path: Path) -> tuple[str, ...]:
     return (
-        sys.executable,
+        str(Path(sys.executable).resolve()),
         "-m",
         "rtb.orchestrator",
         "--candidate-id",
@@ -36,6 +36,8 @@ def _drive_arguments(path: Path) -> tuple[str, ...]:
         "research_01",
         "--config",
         str((path.parent / "pipeline.json").resolve()),
+        "--profile-sha256",
+        "a" * 64,
         "--symbol",
         "EURUSD",
         "--period",

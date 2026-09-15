@@ -9,7 +9,9 @@ import pytest
 from backend.tests.test_orchestrator_bootstrap import _valid_config
 from backend.tests.test_staged_optimization_resume import _db, _receipt, _run
 
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.operator_jobs.staged import _intent
+from rtb.orchestrator import staged_recovery
 from rtb.orchestrator.staged_recovery import (
     StagedRecoveryRefusal,
     _parser,
@@ -20,6 +22,7 @@ from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
     StagedOptimizationRepository,
 )
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.operator_jobs import OperatorJobRepository
 
 
@@ -66,6 +69,7 @@ def _failed_staged_job(conn, database: Path, dispatch_id: str, *, result_path=No
         "--candidate-id", "cand-1", "--dispatch-id", dispatch_id,
         "--db", str(database.resolve()), "--terminal-id", "research_01",
         "--config", str(config.resolve()),
+        "--profile-sha256", hashlib.sha256(config.read_bytes()).hexdigest(),
         "--tick-pin-terminal-dir", str((database.parent / "Research-01").resolve()),
     )
     repository = OperatorJobRepository(conn)
@@ -98,6 +102,7 @@ def _failed_drive_job(conn, database: Path, *, attestation_failure: str | None =
         sys.executable, "-m", "rtb.orchestrator", "--candidate-id", "cand-1",
         "--db", str(database.resolve()), "--registry", "terminals.yaml",
         "--terminal-id", "research_01", "--config", str(config.resolve()),
+        "--profile-sha256", hashlib.sha256(config.read_bytes()).hexdigest(),
         "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir",
         str((database.parent / "Research-01").resolve()),
     )
@@ -153,11 +158,47 @@ def _failed_drive_recovery_job(conn, database: Path, *, append_later_successor: 
 
 
 def _recover(conn, database: Path, dispatch_id: str, job_id: str, processes=(), now="now"):
+    ExecutionFidelityRepository(conn).pin(
+        campaign_id=1, policy=ExecutionFidelityPolicy(), recorded_at_utc="2026-01-01T00:00:00Z",
+    )
     return recover_staged_dispatch(
         conn, database=database, candidate_public_id="cand-1",
         dispatch_id=dispatch_id, failed_job_id=job_id, inventory=lambda: processes,
         now_fn=lambda: now,
     )
+
+
+def test_recovery_consumes_the_same_profile_bytes_it_admits(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn = _db()
+    dispatch = _stuck(conn)
+    database = tmp_path / "research.db"
+    job = _failed_staged_job(conn, database, dispatch.dispatch_id)
+    config = database.parent / "config" / "pipeline.json"
+    initial = json.loads(config.read_text(encoding="utf-8"))
+    replacement = {**initial, "smoke": {**initial["smoke"], "window_days": 31}}
+    original_loader = staged_recovery.load_profile_document
+    loaded: list[Path] = []
+    consumed: list[int] = []
+
+    def load_once(path: Path):
+        document = original_loader(path)
+        loaded.append(path)
+        path.write_text(json.dumps(replacement), encoding="utf-8")
+        return document
+
+    monkeypatch.setattr(staged_recovery, "load_profile_document", load_once, raising=False)
+    monkeypatch.setattr(
+        "rtb.orchestrator.__main__._verify_campaign_config",
+        lambda _conn, _campaign, configs: consumed.append(configs.smoke.window_days),
+    )
+
+    result = _recover(conn, database, dispatch.dispatch_id, job.id)
+
+    assert result["status"] == "recovered"
+    assert loaded == [config]
+    assert consumed == [initial["smoke"]["window_days"]]
 
 
 def test_exact_offline_recovery_is_idempotent_and_does_not_touch_oos(tmp_path: Path) -> None:
@@ -219,8 +260,9 @@ def test_offline_recovery_atomically_replaces_linked_professional_attempt(
 
     ambiguous = config.parent.parent / "backend/var/tester_jobs/professional" / attempt.attempt_id
     config.write_text("{}", encoding="utf-8")
-    with pytest.raises(StagedRecoveryRefusal, match="config is missing or malformed"):
+    with pytest.raises(StagedRecoveryRefusal, match="profile changed after failed job admission"):
         recover()
+    assert StagedOptimizationRepository(conn).replacement_for(dispatch.dispatch_id) is None
     config.write_text(json.dumps(_valid_config()), encoding="utf-8")
     ambiguous.mkdir(parents=True)
     with pytest.raises(StagedRecoveryRefusal, match="tester config is absent or ambiguous"):
@@ -374,7 +416,7 @@ def test_legacy_recovery_requires_verified_post_claim_reboot(tmp_path: Path) -> 
     terminal = tmp_path / "Research-01"
     terminal.mkdir()
 
-    with pytest.raises(StagedRecoveryRefusal, match="post-claim reboot"):
+    with pytest.raises(StagedRecoveryRefusal, match="historical pre-SHA jobs are evidence only"):
         recover_staged_dispatch(
             conn, database=tmp_path / "research.db", candidate_public_id="cand-1",
             dispatch_id=dispatch.dispatch_id, failed_job_id=None, inventory=lambda: (),
@@ -386,16 +428,20 @@ def test_legacy_recovery_requires_verified_post_claim_reboot(tmp_path: Path) -> 
     config = tmp_path / "config" / "pipeline.json"
     config.parent.mkdir()
     config.write_text(json.dumps(_valid_config()), encoding="utf-8")
-    assert recover_staged_dispatch(
-        conn, database=tmp_path / "research.db", candidate_public_id="cand-1",
-        dispatch_id=dispatch.dispatch_id, failed_job_id=None, inventory=lambda: (),
-        now_fn=lambda: "later", terminal_dir=terminal, terminal_id="research_01",
-        config_path=config, boot_time_fn=lambda: "2099-01-01T00:00:00Z",
-    )["replacement_attempt_ordinal"] == 2
+    with pytest.raises(StagedRecoveryRefusal, match="historical pre-SHA jobs are evidence only"):
+        recover_staged_dispatch(
+            conn, database=tmp_path / "research.db", candidate_public_id="cand-1",
+            dispatch_id=dispatch.dispatch_id, failed_job_id=None, inventory=lambda: (),
+            now_fn=lambda: "later", terminal_dir=terminal, terminal_id="research_01",
+            config_path=config, boot_time_fn=lambda: "2099-01-01T00:00:00Z",
+        )
 
 @pytest.mark.parametrize("blocker", ["process", "report", "job", "drive", "candidate", "dispatch"])
 def test_recovery_refusal_matrix_mutates_nothing(tmp_path: Path, blocker: str) -> None:
     conn = _db()
+    ExecutionFidelityRepository(conn).pin(
+        campaign_id=1, policy=ExecutionFidelityPolicy(), recorded_at_utc="2026-01-01T00:00:00Z",
+    )
     dispatch = _stuck(conn)
     database = tmp_path / "research.db"
     job = (_failed_job(conn, database) if blocker == "drive" else _failed_staged_job(

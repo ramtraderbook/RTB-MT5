@@ -14,7 +14,9 @@ from pathlib import Path
 from rtb.operator_jobs.mutex import ApiDatabaseMutex, database_identity
 from rtb.operator_jobs.recovery import reboot_proves_tree_dead, system_boot_time_utc
 from rtb.operator_jobs.staged import _intent as staged_execution_intent
-from rtb.orchestrator.bootstrap import load_pipeline_config_file, resolve_pipeline_jobs_root
+from rtb.operator_jobs.staged import require_campaign_execution_fidelity, require_profile_sha256
+from rtb.orchestrator.bootstrap import resolve_pipeline_jobs_root
+from rtb.pipeline_config import LoadedPipelineProfile, load_profile_document
 from rtb.process_inventory import (
     ProcessInfo,
     canonical_command_line,
@@ -47,6 +49,25 @@ def _argument(arguments: tuple[str, ...], flag: str) -> str:
     if len(positions) != 1 or positions[0] + 1 >= len(arguments):
         raise StagedRecoveryRefusal(f"failed job does not bind exactly one {flag}")
     return arguments[positions[0] + 1]
+
+
+def _bound_profile_document(job: OperatorJob, config_path: Path) -> LoadedPipelineProfile:
+    """Load profile bytes once, then bind both SHA and recovery composition to them."""
+    try:
+        admitted = require_profile_sha256(_argument(job.arguments, "--profile-sha256"))
+    except Exception as error:
+        raise StagedRecoveryRefusal(
+            "historical pre-SHA jobs are evidence only and cannot be recovered"
+        ) from error
+    try:
+        loaded = load_profile_document(config_path)
+    except Exception as error:
+        raise StagedRecoveryRefusal(
+            "pipeline profile changed after failed job admission"
+        ) from error
+    if loaded.sha256 != admitted:
+        raise StagedRecoveryRefusal("pipeline profile changed after failed job admission")
+    return loaded
 
 
 def _utc_timestamp(value: str) -> datetime:
@@ -393,6 +414,7 @@ def recover_staged_dispatch(
     if staged_claim is None:
         raise StagedRecoveryRefusal("dispatch has no durable claim")
     job = None
+    loaded_profile: LoadedPipelineProfile | None = None
     if failed_job_id is not None:
         try:
             job = OperatorJobRepository(conn).get(failed_job_id)
@@ -407,6 +429,10 @@ def recover_staged_dispatch(
         terminal_dir = _job_terminal_dir(job)
         terminal_id = job.terminal_id
         config_path = Path(_argument(job.arguments, "--config"))
+        loaded_profile = _bound_profile_document(job, config_path)
+        require_campaign_execution_fidelity(
+            conn, campaign_id=campaign.id, effective=loaded_profile.profile.execution_fidelity,
+        )
         failure_authority: dict[str, str] = {
             "kind": authority_kind, "job_id": job.id,
             "intent_sha256": job.intent_sha256 or "", "request_public_id": dispatch_id,
@@ -420,6 +446,9 @@ def recover_staged_dispatch(
             or config_path is None
         ):
             raise StagedRecoveryRefusal("legacy recovery requires one approved terminal")
+        raise StagedRecoveryRefusal(
+            "historical pre-SHA jobs are evidence only and cannot be recovered"
+        )
         failure_authority = _legacy_failure_authority(
             conn, dispatch_id=dispatch_id, staged_claimed_at=staged_claim[0],
             professional_claimed_at=professional[7] if professional else None,
@@ -427,8 +456,9 @@ def recover_staged_dispatch(
         )
         root_pid = None
     jobs_root = _jobs_root(config_path)
+    assert loaded_profile is not None
     from rtb.orchestrator.__main__ import _verify_campaign_config
-    _verify_campaign_config(conn, campaign, load_pipeline_config_file(config_path))
+    _verify_campaign_config(conn, campaign, loaded_profile.profile.to_pipeline_configs())
     blocker, untrusted_report_sha256 = _report_evidence(
         professional[0] if professional else None,
         terminal_dir,

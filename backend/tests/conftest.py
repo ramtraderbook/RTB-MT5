@@ -11,6 +11,7 @@ absence of trade capability.
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -217,6 +218,22 @@ def fake_mt5() -> FakeMT5:
     """A fresh `FakeMT5` double with `initialize_result=True` and sample
     account/history/market/position data."""
     return FakeMT5()
+
+
+@pytest.fixture(autouse=True)
+def _deterministic_professional_evidence_authority() -> object:
+    """Keep authenticated test-only professional evidence out of operator state."""
+    key = "RTB_PROFESSIONAL_EVIDENCE_KEY"
+    absent = object()
+    previous = os.environ.get(key, absent)
+    os.environ[key] = "ab" * 32
+    try:
+        yield
+    finally:
+        if previous is absent:
+            os.environ.pop(key, None)
+        else:
+            os.environ[key] = previous
 
 
 @pytest.fixture(autouse=True)

@@ -1,6 +1,8 @@
 """Offline drive binding: owned argv, legacy compatibility, and real source guard."""
 
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -15,6 +17,10 @@ def test_drive_binds_workspace_and_idempotency_without_bypassing_source_receipt(
     tmp_path, monkeypatch
 ):
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.admission.sys",
+        SimpleNamespace(executable=str(Path(sys.executable).resolve())),
+    )
     client, database, _ = _setup(tmp_path)
     launch = Mock()
     monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
@@ -93,6 +99,10 @@ def test_drive_reuses_supervisor_path_refusal_before_persistence(
     tmp_path, monkeypatch, root, message
 ):
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.admission.sys",
+        SimpleNamespace(executable=str(Path(sys.executable).resolve())),
+    )
     client, database, _ = _setup(tmp_path)
     launch = Mock()
     monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)

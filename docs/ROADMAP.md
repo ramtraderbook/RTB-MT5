@@ -32,9 +32,11 @@ changes from this table.
 
 ### Screening fidelity creation rule
 
-New campaigns that opt into pre-Model4 screening must pin the canonical
-`execution_fidelity` `funnel-v1` policy at creation. Opt-out campaigns keep the
-legacy-compatible path and omit this policy.
+Every new campaign pins the canonical `execution_fidelity` `funnel-v1` policy
+at creation, whether or not it opts into screening. Omission resolves to the
+canonical policy; explicit `null`, malformed input, or a conflicting profile is
+refused. Historical unpinned campaigns stop before tester dispatch and are never
+repinned or migrated into a new mode.
 
 | Migration | Operational purpose |
 |---|---|
@@ -235,8 +237,9 @@ Monte Carlo evidence while the candidate is still `OPTIMIZED`. Under
 `funnel-v1`, those robustness checks use Model1 selection-only evidence; only a
 surviving ordered shortlist reaches decisive Model4 revalidation. Any failure
 before the final dispatch leaves the campaign's single write-once look
-untouched. Legacy profiles without `execution_fidelity` retain their historical
-true-walk-forward route.
+untouched. A historical profile/campaign pair without a persisted
+`execution_fidelity` policy is refused before dispatch; it is not silently
+interpreted as the legacy true-walk-forward route.
 
 **The consequence is that the state order is no longer the measurement
 order.** `OUT_OF_SAMPLE_PASSED -> WALK_FORWARD_PASSED -> SENSITIVITY_PASSED ->

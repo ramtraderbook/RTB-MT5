@@ -87,12 +87,15 @@ from rtb.campaign_creation import (
 )
 from rtb.campaign_schema import campaign_creation_schema
 from rtb.campaign_scope import required_evaluation_windows_for_configs
+from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
     CampaignRobustnessConfigRepository,
     Candidate,
     CandidateBacktestRepository,
+    CandidateCausalAuthorityRepository,
     CandidateRepository,
     ExecutionProfileRepository,
     ExecutionProfileSelectionError,
@@ -432,6 +435,15 @@ def get_candidate_monte_carlo_visualization(
     return monte_carlo_visualization(record)
 
 
+def _require_passing_causal_reference(
+    reference: PersistedEvidenceReference | None,
+) -> PersistedEvidenceReference:
+    """Gate schema-3 lineage digest access on authenticated causal PASS evidence."""
+    if reference is None or reference.status != "PASS":
+        raise ValueError("funnel causal evidence is absent or not passing")
+    return reference
+
+
 def _professional_evidence_projection(
     conn: sqlite3.Connection,
     *,
@@ -439,14 +451,15 @@ def _professional_evidence_projection(
     candidate: Candidate,
     oos: object | None,
 ) -> ProfessionalEvidenceProjection:
-    # Keep the read API import-safe: authenticated evidence types depend on the
-    # tester package, so load them only when this dossier is actually requested.
+    # Keep the read API import-safe: receipt snapshots validate the persisted
+    # Model4 reservation binding without loading execution code.
     from rtb.causality.models import AuthenticatedCausalityEnvelope, CausalityPreconditionError
     from rtb.causality.storage import (
         AttemptCausalityEvidenceRepository,
         CausalityEvidenceRepository,
     )
     from rtb.storage.evidence import (
+        FinalOosRepository,
         ProfessionalApprovalEvidenceRepository,
         ProfessionalAttemptRepository,
         ProfessionalAttemptSnapshotRepository,
@@ -460,6 +473,16 @@ def _professional_evidence_projection(
         require_authenticated_true_walk_forward_failure,
         require_authenticated_true_walk_forward_result,
     )
+
+    # A persisted canonical policy denotes the funnel evidence chain. Do not
+    # infer this from current profile contents: historical unpinned campaigns
+    # retain their legacy projection requirements and are never reinterpreted.
+    try:
+        is_funnel = (
+            ExecutionFidelityRepository(conn).require(campaign.id) == ExecutionFidelityPolicy()
+        )
+    except ValueError:
+        is_funnel = False
 
     profiles = ExecutionProfileRepository(conn)
     bound = profiles.project_for_campaign(campaign.id)
@@ -557,6 +580,70 @@ def _professional_evidence_projection(
     )
     attempts = tuple(attempt for ledger in ledgers for attempt in ledger.attempts)
     attempt_by_id = {attempt.attempt_id: attempt for attempt in attempts}
+    funnel_evidence_valid = False
+    if is_funnel:
+        try:
+            calibration = FunnelCalibrationRepository(conn)
+            outcome = calibration.outcome(candidate.id)
+            if outcome is None or outcome.verdict != "PASS":
+                raise ValueError("funnel calibration is not passing")
+            position = outcome.selected_shortlist_position
+            selected = calibration.get_attempt(candidate.id, position)
+            winner = (
+                None if selected is None
+                else attempt_by_id.get(selected.professional_attempt_id)
+            )
+            if (
+                position not in (1, 2)
+                or selected is None
+                or selected.verdict != "PASS"
+                or selected.parameters_json != outcome.selected_parameters_json
+                or winner is None
+                or winner.stage != "winner-revalidation"
+                or winner.shortlist_position != position
+                or not winner.evidence_valid
+            ):
+                raise ValueError("accepted decisive funnel attempt is invalid")
+            if position == 2:
+                first = calibration.get_attempt(candidate.id, 1)
+                first_attempt = (
+                    None if first is None
+                    else attempt_by_id.get(first.professional_attempt_id)
+                )
+                if (
+                    first is None or first.verdict != "FAIL" or first_attempt is None
+                    or first_attempt.stage != "winner-revalidation"
+                    or first_attempt.shortlist_position != 1
+                    or not first_attempt.evidence_valid
+                ):
+                    raise ValueError("second funnel choice lacks an authenticated first failure")
+            final = FinalOosRepository(conn).active_attempt(
+                campaign_id=campaign.id, candidate_id=candidate.id
+            )
+            if (
+                final.attempt_id not in attempt_by_id
+                or final.verdict != "PASS"
+                or not final.evidence_valid
+            ):
+                raise ValueError("final OOS attempt is invalid")
+
+            decisive = ExecutionReceiptSnapshot.from_json(winner.receipt_json or "")
+            final_receipt = ExecutionReceiptSnapshot.from_json(final.receipt_json or "")
+            decisive_identity = json.loads(decisive.reservation_identity_json or "")
+            final_identity = json.loads(final_receipt.reservation_identity_json or "")
+            if (
+                not isinstance(decisive_identity, dict)
+                    or not isinstance(final_identity, dict)
+                    or final_identity.get("campaign_id") != campaign.campaign_id
+                or final_identity.get("requested_parameters_json") != selected.parameters_json
+                or final_identity.get("code_sha256") != decisive_identity.get("code_sha256")
+                or final_identity.get("requested_profile_sha256")
+                != decisive_identity.get("requested_profile_sha256")
+            ):
+                raise ValueError("final OOS lineage differs from accepted decisive attempt")
+            funnel_evidence_valid = True
+        except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+            funnel_evidence_valid = False
     attempt_causality: dict[str, PersistedEvidenceReference] = {}
     attempt_causality_repository = CausalityEvidenceRepository(conn)
     attempt_evidence_repository = AttemptCausalityEvidenceRepository(
@@ -635,10 +722,127 @@ def _professional_evidence_projection(
                 and lineage.get("causal_evidence_sha256") == causal_reference.sha256
                 and true_wfo_reference is not None
                 and true_wfo_reference.status == "PASS"
-                and lineage.get("true_walk_forward_result_sha256") == true_wfo_reference.sha256
+                and lineage.get("true_walk_forward_result_sha256")
+                == true_wfo_reference.sha256
                 and all(attempt.evidence_valid for attempt in attempts)
                 and named_attempts == {attempt.attempt_id for attempt in attempts}
             )
+            # Funnel approvals have a persisted canonical policy and an
+            # authoritative Model4 revalidation/final-OOS chain. Their
+            # summary predates the legacy staged/true-WFO projection shape,
+            # so validate that chain directly without weakening the legacy
+            # branch above.
+            if is_funnel and funnel_evidence_valid:
+                # Schema 3 requires authenticated passing causal evidence. Check
+                # the optional projection before dereferencing its digest: absent,
+                # tampered, and inconclusive evidence is a dossier blocker, not a
+                # projection crash or a passing lineage.
+                causal_reference = _require_passing_causal_reference(causal_reference)
+                # Schema 3 is a distinct, complete funnel dossier contract. Do
+                # not accept a schema-2-shaped subset merely because the live
+                # rows pass: every emitted binding must name this Model4 lineage.
+                authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
+                promotion = conn.execute(
+                    "SELECT promotion_sha256 FROM staged_promotions WHERE candidate_id=?",
+                    (candidate.id,),
+                ).fetchone()
+                selection = conn.execute(
+                    "SELECT result_json,result_sha256 FROM staged_selection_results "
+                    "WHERE candidate_id=?",
+                    (candidate.id,),
+                ).fetchone()
+                if promotion is None or selection is None:
+                    raise ValueError("funnel staged-selection authority is absent")
+                selection_document = json.loads(selection[0])
+                expected_staged_search = {
+                    "integrity": "PASS",
+                    "kind": "MODEL1_SELECTION",
+                    "promotion_sha256": selection_document["promotion_sha256"],
+                    "selection_root_sha256": selection_document["selection_root_sha256"],
+                    "result_sha256": hashlib.sha256(selection[0].encode()).hexdigest(),
+                }
+                if (
+                    selection_document["promotion_sha256"] != promotion[0]
+                    or expected_staged_search["result_sha256"] != selection[1]
+                ):
+                    raise ValueError("funnel staged-selection authority drifted")
+                selected_position = calibration.outcome(candidate.id).selected_shortlist_position
+                assert selected_position in (1, 2)
+                expected_attempt_ids = [
+                    calibration.get_attempt(candidate.id, position).professional_attempt_id
+                    for position in range(1, selected_position + 1)
+                ]
+                expected_attempt_ids.append(final.attempt_id)
+                expected_attempts = []
+                for attempt_id in expected_attempt_ids:
+                    attempt = attempt_by_id.get(attempt_id)
+                    if (
+                        attempt is None
+                        or attempt.outcome_json is None
+                        or attempt.receipt_sha256 is None
+                    ):
+                        raise ValueError("funnel approval attempt is incomplete")
+                    expected_attempts.append({
+                        "attempt_id": attempt.attempt_id,
+                        "identity_sha256": hashlib.sha256(
+                            attempt.identity_json.encode()
+                        ).hexdigest(),
+                        "ordinal": attempt.ordinal,
+                        "outcome_sha256": hashlib.sha256(attempt.outcome_json.encode()).hexdigest(),
+                        "receipt_sha256": attempt.receipt_sha256,
+                        "stage": attempt.stage,
+                    })
+                gate_rows = (
+                    MonteCarloResultRepository(conn).get(candidate.id),
+                    oos,
+                    SensitivityResultRepository(conn).get(candidate.id),
+                    WalkForwardResultRepository(conn).get(candidate.id),
+                )
+                if any(row is None for row in gate_rows):
+                    raise ValueError("funnel gate evidence is incomplete")
+                gate_row_ids = dict(zip(
+                    ("monte_carlo", "oos", "sensitivity", "walk_forward"),
+                    (row.id for row in gate_rows),
+                    strict=True,
+                ))
+                expected_keys = {
+                    "attempts", "campaign_id", "campaign_key", "candidate_id", "candidate_key",
+                    "causal_authority_sha256", "causal_evidence_sha256", "code_sha256", "domain",
+                    "legacy_gate_row_ids", "profile_sha256", "runtime_profile_sha256",
+                    "schema_version", "staged_search", "funnel_calibration",
+                }
+                valid_summary = (
+                    set(lineage) == expected_keys
+                    and canonical == summary.lineage_json
+                    and hashlib.sha256(summary.lineage_json.encode()).hexdigest()
+                    == summary.lineage_sha256
+                    and lineage["schema_version"] == 3
+                    and lineage["domain"] == "rtb.professional-approval-lineage"
+                    and lineage["campaign_id"] == campaign.id
+                    and lineage["campaign_key"] == campaign.campaign_id
+                    and lineage["candidate_id"] == candidate.id
+                    and lineage["candidate_key"] == candidate.candidate_id
+                    and lineage["code_sha256"] == authority.code_sha256
+                    and lineage["profile_sha256"] == authority.campaign_profile_sha256
+                    and lineage["runtime_profile_sha256"] == authority.runtime_profile_sha256
+                    and decisive_identity["candidate_id"] == candidate.candidate_id
+                    and decisive_identity["campaign_id"] == campaign.campaign_id
+                    and decisive_identity["code_sha256"] == authority.code_sha256
+                    and decisive_identity["requested_profile_sha256"]
+                    == authority.runtime_profile_sha256
+                    and final_identity["candidate_id"] == candidate.candidate_id
+                    and final_identity["campaign_id"] == campaign.campaign_id
+                    and final_identity["code_sha256"] == authority.code_sha256
+                    and final_identity["requested_profile_sha256"]
+                    == authority.runtime_profile_sha256
+                    and lineage["causal_authority_sha256"] == authority.authority_sha256
+                    and lineage["causal_evidence_sha256"] == causal_reference.sha256
+                    and lineage["funnel_calibration"] == "PASS"
+                    and lineage["legacy_gate_row_ids"] == gate_row_ids
+                    and lineage["staged_search"] == expected_staged_search
+                    and lineage["attempts"] == expected_attempts
+                    and all(attempt.evidence_valid for attempt in attempts)
+                )
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             valid_summary = False
     integrity = (

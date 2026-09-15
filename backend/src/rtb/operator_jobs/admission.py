@@ -20,7 +20,7 @@ from rtb.orchestrator.preflight import (
     resolve_pipeline_jobs_root,
     verify_robustness_config_usable,
 )
-from rtb.pipeline_config import load_profile, profile_matches
+from rtb.pipeline_config import load_profile_document, profile_matches
 from rtb.process_inventory import ProcessInventoryError, list_terminal_processes, same_executable
 from rtb.real_tick_admission import RealTickAdmissionError, require_real_tick_admission
 from rtb.registry.loader import TerminalRegistry
@@ -36,6 +36,7 @@ from rtb.storage.evidence import (
     ProfessionalEvidenceAuthorityConfigurationError,
     load_professional_evidence_authority,
 )
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
 from rtb.walkforward.errors import FoldWindowError
@@ -138,9 +139,20 @@ def admit_candidate_drive(
         raise AdmissionInvalidRequestError("profile is missing or outside repository")
     try:
         resolve_pipeline_jobs_root(profile_path)
-        loaded = load_profile(profile_path)
+        loaded_document = load_profile_document(profile_path)
     except Exception as error:
         raise AdmissionInvalidRequestError(f"invalid profile: {error}") from error
+    loaded = loaded_document.profile
+    try:
+        persisted_fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
+    except ValueError as error:
+        raise AdmissionInvalidRequestError(
+            "campaign has no persisted execution fidelity policy; refusing unsafe legacy resume"
+        ) from error
+    if persisted_fidelity != loaded.execution_fidelity:
+        raise AdmissionInvalidRequestError(
+            "profile execution fidelity differs from immutable campaign policy"
+        )
     record = CampaignRobustnessConfigRepository(conn).get(campaign.id)
     if record is None or not profile_matches(loaded, record):
         raise AdmissionInvalidRequestError("profile does not match immutable campaign pin")
@@ -181,7 +193,7 @@ def admit_candidate_drive(
     symbol, period = str(spec.get("symbol") or ""), str(spec.get("timeframe") or spec.get("period") or "")  # noqa: E501
     if not symbol or not period:
         raise AdmissionInvalidRequestError("campaign does not declare symbol/timeframe")
-    arguments = (sys.executable, "-m", "rtb.orchestrator", "--candidate-id", candidate.candidate_id, "--db", str(db_path.resolve()), "--registry", str(registry_path.resolve()), "--terminal-id", terminal.id, "--config", str(profile_path), "--symbol", symbol, "--period", period, "--tick-pin-terminal-dir", str(Path(terminal.path).resolve().parent), "--oos-spend-confirmed", "true" if request.oos_spend_confirmed else "false")  # noqa: E501
+    arguments = (str(Path(sys.executable).resolve()), "-m", "rtb.orchestrator", "--candidate-id", candidate.candidate_id, "--db", str(db_path.resolve()), "--registry", str(registry_path.resolve()), "--terminal-id", terminal.id, "--config", str(profile_path), "--profile-sha256", loaded_document.sha256, "--symbol", symbol, "--period", period, "--tick-pin-terminal-dir", str(Path(terminal.path).resolve().parent), "--oos-spend-confirmed", "true" if request.oos_spend_confirmed else "false")  # noqa: E501
     if request.workspace_root is not None:
         arguments += ("--workspace-root", request.workspace_root)
     try:

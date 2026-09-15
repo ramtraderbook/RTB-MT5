@@ -642,7 +642,8 @@ See `docs/PROFESSIONAL_PROOF.md` for the producer/persistence/verifier matrix.
 
 ### Screening fidelity declaration
 
-Creating a campaign with `screening_opt_in=true` requires the canonical
-`execution_fidelity` `funnel-v1` object. The policy is pinned in the same
-transaction as the campaign; legacy opt-out campaigns remain compatible and
-carry no fidelity policy.
+Every new campaign pins the canonical `execution_fidelity` `funnel-v1` object
+in the same creation transaction. Omitting the field resolves to that canonical
+policy; explicit `null`, malformed input, or a conflicting profile is refused
+before dispatch. Historical campaigns without a persisted policy are not
+repinned or migrated: a later drive stops before tester dispatch.

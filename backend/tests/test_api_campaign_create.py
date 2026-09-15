@@ -89,7 +89,8 @@ _ROBUSTNESS_CONFIG = {
         "axes": [
             {"name": "fast_period", "step": 2, "n_steps": 3},
             {"name": "slow_period", "step": 5, "n_steps": 3},
-        ]
+        ],
+        "promotion_shortlist_k": 2,
     },
     "true_walk_forward": {
         "mode": "ROLLING",
@@ -883,9 +884,9 @@ class TestScreeningExecutionFidelityAtCreation:
         self, client: TestClient, db_path: Path
     ) -> None:
         omitted = _body(screening_opt_in=True)
-        assert client.post("/campaigns", json=omitted).status_code == 422
+        assert client.post("/campaigns", json=omitted).status_code == 201
         with db.connect(db_path) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 1
 
         invalid = _body(
             campaign_id="20260804-invalid-fidelity",
@@ -894,7 +895,7 @@ class TestScreeningExecutionFidelityAtCreation:
         )
         assert client.post("/campaigns", json=invalid).status_code == 422
         with db.connect(db_path) as conn:
-            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+            assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 1
 
         policy = ExecutionFidelityPolicy()
         canonical = json.loads(policy.canonical_json())
@@ -958,7 +959,8 @@ class TestDeclaredConfigCanonicalizesLikeTheDriversOwn:
                 axes=(
                     OptimizationAxis(name="fast_period", step=2, n_steps=3),
                     OptimizationAxis(name="slow_period", step=5, n_steps=3),
-                )
+                ),
+                promotion_shortlist_k=2,
             )
         )
 

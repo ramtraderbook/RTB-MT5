@@ -66,7 +66,7 @@ from typing import Any, Literal
 from rtb.broker_clock import BrokerClock, broker_local_to_utc
 from rtb.causal_manifest import require_valid_causal_manifest
 from rtb.evaluation_dataset import EvaluationDatasetError
-from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.fidelity import ExecutionFidelityPolicy, default_execution_fidelity
 from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.serialization import canonical_json_matches
 from rtb.storage.db import transaction
@@ -157,6 +157,8 @@ REQUIRED_LIMIT_KEYS: tuple[str, ...] = (
     "max_parameter_count",
     "max_strategy_complexity_score",
 )
+
+_DEFAULT_EXECUTION_FIDELITY = object()
 
 _INTEGER_LIMIT_KEYS: frozenset[str] = frozenset(
     {"max_candidates", "max_generations", "max_optimization_passes", "max_parameter_count"}
@@ -1190,7 +1192,7 @@ class CampaignRepository:
         execution_profile_period: str | None = None,
         execution_profile_windows: tuple[tuple[str, str], ...] | None = None,
         screening_opt_in: bool = False,
-        execution_fidelity: ExecutionFidelityPolicy | None = None,
+        execution_fidelity: ExecutionFidelityPolicy | None | object = _DEFAULT_EXECUTION_FIDELITY,
         oos_promotion_policy: OOSPromotionPolicy | None = None,
     ) -> Campaign:
         """Create a new campaign row. `limits` MUST contain all of
@@ -1265,8 +1267,14 @@ class CampaignRepository:
         pin_recorded_at_utc = _pin_recorded_at_utc(created_at_utc)
         if not isinstance(screening_opt_in, bool):
             raise ValueError("screening_opt_in must be a bool")
-        if screening_opt_in and execution_fidelity is None:
-            raise ValueError("screening_opt_in requires execution_fidelity")
+        if execution_fidelity is _DEFAULT_EXECUTION_FIDELITY:
+            execution_fidelity = default_execution_fidelity()
+        if execution_fidelity is None:
+            raise ValueError(
+                "execution_fidelity must not be null; omit it to use funnel-v1"
+            )
+        if not isinstance(execution_fidelity, ExecutionFidelityPolicy):
+            raise ValueError("execution_fidelity must be an ExecutionFidelityPolicy")
 
         if execution_profile is not None and selectable_execution_profile_id is not None:
             raise ValueError(
@@ -1351,11 +1359,14 @@ class CampaignRepository:
                             created_at_utc,
                         ),
                     )
-            if execution_fidelity is not None:
+            # Migration 058 is additive. Historical repository fixtures may
+            # intentionally create campaigns before its table exists; those rows
+            # retain their legacy no-policy state and are never reinterpreted.
+            if _table_exists(self._conn, "campaign_execution_fidelity_policies"):
                 ExecutionFidelityRepository(self._conn)._pin_once(
                     campaign_id=campaign_row_id,
                     policy=execution_fidelity,
-                    recorded_at_utc=created_at_utc,
+                    recorded_at_utc=pin_recorded_at_utc,
                 )
             # Migration 064 is additive. Historical repository fixtures may
             # intentionally create campaigns before its table exists; those rows

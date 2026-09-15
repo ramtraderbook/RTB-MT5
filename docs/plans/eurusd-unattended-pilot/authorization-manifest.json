@@ -1,0 +1,155 @@
+{
+  "status": "PROPOSED",
+  "runtime_authorized": false,
+  "coordinator_approval": null,
+  "protocol": {
+    "id": null,
+    "version": 1,
+    "purpose": "One bounded EURUSD H1 desatendido operational pilot."
+  },
+  "identities": {
+    "campaign_id": null,
+    "design_id": null,
+    "candidate_id": null,
+    "required_public_id_template": "YYYYMMDD-eurusd-h1-<idea>-001",
+    "strategy_name": null,
+    "strategy_version": null,
+    "symbol": "EURUSD",
+    "timeframe": "H1"
+  },
+  "proposed_creation_time_decisions": {
+    "mode": "desatendido",
+    "screening_opt_in": false,
+    "oos_spend_authorization": "proposed_fixed_at_campaign_creation",
+    "predeclared_pipeline_execution_fidelity": "funnel-v1",
+    "campaign_execution_fidelity_pin_timing": "atomically_persisted_at_creation_when_omitted_or_declared_and_must_be_verified_before_launch",
+    "oos_promotion_policy": null,
+    "robustness_config": null,
+    "prior_attempt_rerun_disposition": null,
+    "divergence_incident_policy": "STOP",
+    "all_required_decisions_must_be_fixed_before_creation": true,
+    "grant_status": "PROPOSED_NOT_GRANTED"
+  },
+  "resources": {
+    "broker_server": {"proposed": "Darwinex-Demo", "verified": false},
+    "terminal": {
+      "proposed_name": "Research-01",
+      "terminal_id": null,
+      "build": null,
+      "executable_sha256": null,
+      "data_directory": null,
+      "exclusive": true
+    },
+    "database": {
+      "path": null,
+      "sha256": null,
+      "must_be_isolated_empty": true,
+      "creation_requires_separate_authorization": true
+    },
+    "workspace_root": null,
+    "reports_root": null,
+    "diagnostics_root": null,
+    "api": {"host": "127.0.0.1", "port": 8010, "exclusive": true},
+    "machine_identity": null
+  },
+  "pipeline": {
+    "profile_path": null,
+    "profile_sha256": null,
+    "immediate_parent_must_be": "config",
+    "currently_verified_eurusd_profile_found": false,
+    "campaign_execution_fidelity_pin": null,
+    "campaign_execution_fidelity_pin_verified_before_launch": false,
+    "models": {"exploration_and_robustness": 1, "decisive_revalidation_and_final_oos": 4}
+  },
+  "data_and_geometry": {
+    "real_tick_admission_policy": "real-ticks-only",
+    "reference_coverage": {
+      "symbol": "EURUSD",
+      "broker_server": "Darwinex-Demo",
+      "terminal": "Research-01",
+      "build": 6182,
+      "coverage_start": "2018-01-01",
+      "coverage_end": "2026-09-08",
+      "viable_start": "2020-02-06T00:00:00Z",
+      "reference_only_requires_fresh_capture": true
+    },
+    "fresh_capture_attestation": null,
+    "dataset_identity": null,
+    "tick_identity": null,
+    "costs": {"commission": null, "spread": null, "slippage": null, "deposit": null, "currency": null},
+    "train_window": null,
+    "validation_window": null,
+    "walk_forward_windows": null,
+    "oos_window": null,
+    "all_windows_must_be_in_past_at_execution": true,
+    "oos_reserved_before_exploration": false,
+    "prior_attempt_query": {
+      "authorized": false,
+      "evidence_reference": null,
+      "eurusd_oos_exposure_verified": false,
+      "result": null
+    }
+  },
+  "cohort": {"fixed_candidate_slots": 1, "slot_id": "pilot-slot-001", "replacement_candidate_allowed": false, "branch_coverage_claimed": false},
+  "pilot_policy_budgets": {
+    "campaign_max_runtime_seconds": 86400,
+    "campaign_age_clock_starts_at": "persisted_campaign_creation_time",
+    "pilot_observation_horizon_seconds": 86400,
+    "pilot_observation_clock_starts_at": "durable_initial_job_admission",
+    "job_elapsed_clock_starts_at": "durable_job_creation_or_start",
+    "job_elapsed_is_separate_telemetry_not_another_horizon": true,
+    "observation_escalation_after_seconds_without_terminal_result": 43200,
+    "observation_escalation_clock_starts_at": "durable_initial_job_admission",
+    "observation_threshold_is_not_native_cancellation_authority": true,
+    "native_watchdog_mt5_stall_seconds": 1800,
+    "native_watchdog_tick_stall_seconds": 1800,
+    "native_watchdog_sample_seconds": null,
+    "native_watchdog_sample_seconds_reason": "Unresolved until a future authorized watchdog-policy freeze; no watchdog configuration is assumed by this PROPOSED manifest.",
+    "native_watchdog_progress_phases_only": ["MT5_EXECUTION", "INDEPENDENT_TICK_EVIDENCE"],
+    "heartbeat_is_not_watchdog_predicate": true,
+    "concurrent_active_drives": 1,
+    "initial_durable_drive_jobs": 1,
+    "total_durable_drive_jobs": 2,
+    "native_failed_drive_replacement_jobs": 1,
+    "replacement_cap_kind": "PILOT_POLICY_NOT_API_LIMIT",
+    "identity_allocation_max_attempts": 3,
+    "execution_retry_max_attempts": 2,
+    "oos_consumptions": 1,
+    "unbounded_retry_prohibited": true
+  },
+  "required_future_authorizations": {
+    "database_initialization": null,
+    "professional_capture_authorized": null,
+    "campaign_creation_authorized": null,
+    "prior_attempt_read": null,
+    "authoring_and_minting": null,
+    "runtime_drive": null,
+    "notes": [
+      "The proposed creation-time OOS decision does not bypass current per-drive oos_spend_confirmed=true input.",
+      "The coupled --capture-professional command requires both professional_capture_authorized and campaign_creation_authorized before invocation; it is not transactional and has no rollback claim.",
+      "No screening decision is applicable because screening_opt_in is false.",
+      "A divergence incident is not preauthorized; it stops the pilot."
+    ]
+  },
+  "stop_conditions": [
+    "unresolved_required_creation_time_decision",
+    "unavailable_or_ambiguous_resource_or_terminal_ownership",
+    "invalid_or_stale_coverage",
+    "profile_config_data_or_identity_drift",
+    "divergence_incident",
+    "unrecognized_failure",
+    "campaign_age_horizon_or_pilot_policy_budget_exhausted",
+    "stale_progress_outside_native_watchdog_predicate"
+  ],
+  "recovery_and_termination": {
+    "native_only": true,
+    "api_cancel_or_stop_endpoint_exists": false,
+    "pid_signaling_prohibited": true,
+    "oos_replay_prohibited": true,
+    "gate_relaxation_prohibited": true,
+    "strategy_change_after_final_oos_inspection_prohibited": true,
+    "current_api_recovery_invocation_verified": false,
+    "deployed_detail_get_reconciliation_verified": false
+  },
+  "exclusions": ["live_orders", "demo_installation_or_enabling", "deployment", "database_access_during_planning", "mt5_or_terminal_access_during_planning", "service_start_during_planning"]
+}

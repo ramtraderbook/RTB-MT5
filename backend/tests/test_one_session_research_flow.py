@@ -246,7 +246,7 @@ def test_screening_repository_refuses_opt_out_and_cross_campaign_decisions() -> 
             oos_end_utc="2024-04-01T00:00:00Z",
             created_at_utc="2024-01-01T00:00:00Z",
             screening_opt_in=screening_opt_in,
-            execution_fidelity=ExecutionFidelityPolicy() if screening_opt_in else None,
+            execution_fidelity=ExecutionFidelityPolicy(),
         )
 
     opted_out = create_campaign("opted-out", screening_opt_in=False)
@@ -654,7 +654,7 @@ def test_driver_honors_divergence_pause_without_pre_oos_confirmation(monkeypatch
             candidate=candidate,  # type: ignore[arg-type]
             strategy=object(),
             artifacts=object(),
-            configs=object(),
+            configs=SimpleNamespace(execution_fidelity=None),
             usage=object(),
             now_fn=lambda: "2026-08-14T00:00:00Z",
             tick_pin_terminal_dir=Path("C:/tick-pin"),
@@ -847,8 +847,9 @@ def _drive_arguments(confirmation: str) -> tuple[str, ...]:
         str(Path(sys.executable).resolve()), "-m", "rtb.orchestrator",
         "--candidate-id", "candidate-one", "--db", "C:/tmp/research.db",
         "--registry", "C:/tmp/terminals.yaml", "--terminal-id", "research_01",
-        "--config", "C:/tmp/pipeline.json", "--symbol", "EURUSD", "--period", "H4",
-        "--tick-pin-terminal-dir", "C:/tmp/terminal", "--oos-spend-confirmed", confirmation,
+        "--config", "C:/tmp/pipeline.json", "--profile-sha256", "a" * 64,
+        "--symbol", "EURUSD", "--period", "H4", "--tick-pin-terminal-dir", "C:/tmp/terminal",
+        "--oos-spend-confirmed", confirmation,
     )
 
 
@@ -856,8 +857,8 @@ def _cli_arguments() -> list[str]:
     return [
         "--candidate-id", "candidate-one", "--db", "C:/tmp/research.db",
         "--registry", "C:/tmp/terminals.yaml", "--terminal-id", "research_01",
-        "--config", "C:/tmp/pipeline.json", "--symbol", "EURUSD", "--period", "H4",
-        "--tick-pin-terminal-dir", "C:/tmp/terminal",
+        "--config", "C:/tmp/pipeline.json", "--profile-sha256", "a" * 64,
+        "--symbol", "EURUSD", "--period", "H4", "--tick-pin-terminal-dir", "C:/tmp/terminal",
     ]
 
 

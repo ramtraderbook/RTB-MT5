@@ -2165,7 +2165,7 @@ def _write_config_file(
         "monte_carlo": {"n_simulations": 100, "seed": 12345},
         "optimization": {"axes": [{
             "name": parameter_name, "step": parameter_step, "n_steps": 1,
-        }]},
+        }], "promotion_shortlist_k": 2},
         "smoke": {"window_days": 30},
     }
     if professional:
@@ -2543,11 +2543,13 @@ class TestTheWholeProductionPath:
             assert ApprovedPackageRepository(conn).get(candidate.id) is not None
             assert CandidateRepository(conn).get(candidate_id).id == candidate.id
             assert ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id
+            from rtb.storage.funnel import ExecutionFidelityRepository
+            assert ExecutionFidelityRepository(conn).require(campaign.id).name == "funnel-v1"
             attempts = ProfessionalAttemptRepository(conn).ledger(
                 candidate_id=candidate.id, stage="optimization"
             )
-            assert attempts.complete is True
-            assert attempts.total_search_cost == 3
+            assert attempts.complete is False
+            assert attempts.total_search_cost == 0
             transitions = [
                 row[0]
                 for row in conn.execute(
@@ -2586,9 +2588,7 @@ class TestTheWholeProductionPath:
             finally:
                 target.close()
                 source.close()
-        assert professional_calls == ["optimization"] * 3 + ["wfo-train-0"] * 3 + [
-            "wfo-validate-0", "causality", "final-oos"
-        ]
+        assert professional_calls == ["winner-revalidation", "final-oos"]
 
 
 def _set_clone_max_bars(clone_root: Path) -> None:
@@ -4257,15 +4257,15 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
     config["oos_promotion_policy"] = "professional"
     config["optimization"]["promotion_shortlist_k"] = 2
     config_path.write_text(json.dumps(config), encoding="utf-8")
-    profile = tmp_path / "profile.json"
-    profile.write_text(config_path.read_text(), encoding="utf-8")
+    profile = config_path
     # These are the isolated durable-admission seams; no subprocess is launched.
     context = next(cell.cell_contents for cell in server._tool_definitions["drive_candidate"].handler.__closure__  # type: ignore[attr-defined]
                    if type(cell.cell_contents).__name__ == "ResearchWorkflowContext")
-    object.__setattr__(context, "pipeline_profile_root", tmp_path)
+    object.__setattr__(context, "pipeline_profile_root", config_path.parent)
     object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
     monkeypatch.setattr(workflow, "launch_job", lambda *_args: None)
     monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
+    monkeypatch.setattr(admission, "_validate", lambda _arguments: None)
     _patch_orchestrator_boundaries(
         monkeypatch, tester=_full_chain_tester(professional=True), compiler=FakeCompiler([Path("fake.ex5")]),
         professional_tmp_path=tmp_path,

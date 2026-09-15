@@ -26,6 +26,8 @@ from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
+from rtb.campaign_scope import required_evaluation_windows
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.errors import InputBindingError, UnusableRobustnessConfigError
@@ -55,9 +57,18 @@ from rtb.storage.campaigns import (
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.tester.errors import BacktestError, CompileError, CompileLaunchError
 from rtb.tester.guard import approve
+from rtb.tester.professional_profile import symbol_contract_sha256
+from rtb.tester.profile import TesterExecutionProfile as _TesterExecutionProfile
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from rtb.tester.tickdata import (
+    DatasetWindow,
+    EvaluationDatasetManifestV2,
+    canonical_evaluation_manifest_json,
+)
 from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.errors import FoldWindowError
+from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 
 _DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
@@ -79,9 +90,6 @@ _SAFE_USAGE = CampaignUsage(
     complexity_score=1.0,
 )
 
-_OPTIMIZATION_GRID_SIZE = 3
-
-
 @pytest.fixture
 def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
@@ -99,6 +107,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
         oos_start_utc="2021-06-01T00:00:00Z",
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
+        execution_fidelity=ExecutionFidelityPolicy(),
     )
 
 
@@ -198,9 +207,14 @@ def _configs(*, window_days: int = 30, min_smoke_trades: int = 1) -> PipelineCon
         ),
         monte_carlo=MonteCarloConfig(n_simulations=100, seed=12345),
         optimization=OptimizationConfig(
-            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),),
+            promotion_shortlist_k=2,
         ),
         smoke=SmokeConfig(window_days=window_days, min_smoke_trades=min_smoke_trades),
+        execution_fidelity=ExecutionFidelityPolicy(),
+        true_walk_forward=ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
     )
 
 
@@ -237,11 +251,6 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
         max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
     )
     return BacktestReport(metrics=metrics, deals=tuple(deals))
-
-
-def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
-    return _make_report(n_trades=n_trades, max_drawdown=10.0)
-
 
 class FakeCompiler:
     """Fakes `TesterDeps.compile_ea_fn`. `script` is consumed one entry
@@ -295,22 +304,67 @@ class FakeTester:
         return entry
 
 
+def _bind_professional_profile(
+    conn: sqlite3.Connection, campaign: Campaign, *, configs: PipelineConfigs | None = None,
+) -> None:
+    """Bind the smallest valid Model4 profile fixture required by the funnel.
+
+    The front tests stop before professional dispatch; the profile only admits
+    their canonical funnel configuration without changing the tested stage.
+    """
+    try:
+        windows = required_evaluation_windows(campaign, configs)
+    except FoldWindowError:
+        windows = ((campaign.train_start_utc, campaign.train_end_utc),)
+    manifest = EvaluationDatasetManifestV2(
+        2, "research_01", 5370, 4, "eurusd",
+        symbol_contract_sha256(
+            name="EURUSD", digits=5, point=0.00001, trade_contract_size=100_000.0,
+            volume_min=0.01, volume_max=100.0, volume_step=0.01,
+            trade_stops_level=0, trade_freeze_level=0,
+        ),
+        "M15", tuple(DatasetWindow(start, end, 1, "a" * 64) for start, end in windows),
+    )
+    snapshot = canonical_evaluation_manifest_json(manifest)
+    profile = _TesterExecutionProfile(
+        1, 4, 10_000.0, "USD", 100, "research_01", 5370, "local", "Broker", "Demo",
+        "hedging", "EURUSD", "", 5, 0.00001, 100_000.0, 0.01, 100.0, 0.01, 0, 0,
+        10.0, 0.0, 0.0, 0.0, 0.0, ("mon-fri:00:00-23:59",), "UTC", snapshot,
+        hashlib.sha256(snapshot.encode("utf-8")).hexdigest(),
+    )
+    conn.execute(
+        "INSERT INTO tester_execution_profiles "
+        "(schema_version,model,profile_json,profile_sha256,recorded_at_utc) "
+        "VALUES (1,4,?,?,'now')",
+        (profile.canonical_json(), profile.canonical_sha256()),
+    )
+    profile_id = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+    conn.execute(
+        "INSERT INTO campaign_execution_profiles(campaign_id,profile_id,recorded_at_utc) "
+        "VALUES (?,?, 'now')", (campaign.id, profile_id),
+    )
+
+
 def _run(
     conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate, strategy: Strategy,
     compiler: FakeCompiler | None = None, tester: FakeTester | None = None,
     artifacts: CandidateArtifacts | None = None, configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
     approved=None,
+    profile_bound: bool = True,
 ):
     compiler = compiler or FakeCompiler([Path("fake.ex5")])
     tester = tester or FakeTester([_make_report()])
+    selected_configs = configs or _configs()
+    if profile_bound:
+        _bind_professional_profile(conn, campaign, configs=selected_configs)
     deps = _TesterDeps(
         run_backtest_fn=tester.run_backtest_fn, parse_report_fn=tester.parse_report_fn,
         compile_ea_fn=compiler.compile_ea_fn,
     )
     return run_candidate_pipeline(
         conn, approved=approved or _approved_target(), campaign=campaign, candidate=candidate,
-        strategy=strategy, artifacts=artifacts or _artifacts(), configs=configs or _configs(),
+        strategy=strategy, artifacts=artifacts or _artifacts(), configs=selected_configs,
         usage=_SAFE_USAGE, now_fn=_now_fn_factory(),
         tick_pin_terminal_dir=_DECLARED_TICK_SOURCE, deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
@@ -374,33 +428,29 @@ def test_smoke_config_rejects_non_int_min_smoke_trades(bad: object) -> None:
 # --- _step_generated: compile outcomes ----------------------------------
 
 
-def test_compile_success_transitions_to_compiled(conn: sqlite3.Connection) -> None:
+def test_unprofiled_compile_success_is_refused_before_dispatch(conn: sqlite3.Connection) -> None:
     campaign = _make_campaign(conn, campaign_id="camp_compile_ok")
     strategy = _register_strategy(conn, strategy_id="strat_compile_ok", magic=920001)
     candidate = _make_candidate_at_generated(
         conn, campaign=campaign, candidate_id="cand_compile_ok"
     )
     compiler = FakeCompiler([Path("fake.ex5")])
-    # The smoke step immediately hiccups so this test observes ONLY the
-    # `GENERATED -> COMPILED` transition, without needing to script the
-    # rest of the chain.
+    # The canonical funnel refuses unprofiled execution before compilation.
     tester = FakeTester([BacktestError("smoke hiccup")])
 
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
-        tester=tester, retry_policy=RetryPolicy(max_attempts=1),
-    )
+    with pytest.raises(InputBindingError, match="professional campaign profile"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+            tester=tester, retry_policy=RetryPolicy(max_attempts=1), profile_bound=False,
+        )
 
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.COMPILED.value
-    log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
-    compiled_entry = next(e for e in log if e.to_state == CandidateState.COMPILED.value)
-    assert compiled_entry.reason == "compile:ok:fake.ex5"
-    assert len(compiler.calls) == 1
+    assert reloaded.state == CandidateState.GENERATED.value
+    assert compiler.calls == []
+    assert tester.calls == []
 
 
-def test_compile_error_rejects_candidate_via_rejected_by_gate(conn: sqlite3.Connection) -> None:
+def test_unprofiled_compile_error_is_refused_before_dispatch(conn: sqlite3.Connection) -> None:
     campaign = _make_campaign(conn, campaign_id="camp_compile_err")
     strategy = _register_strategy(conn, strategy_id="strat_compile_err", magic=920002)
     candidate = _make_candidate_at_generated(
@@ -408,20 +458,16 @@ def test_compile_error_rejects_candidate_via_rejected_by_gate(conn: sqlite3.Conn
     )
     compiler = FakeCompiler([CompileError("1 errors: undeclared identifier")])
 
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
-    )
+    with pytest.raises(InputBindingError, match="professional campaign profile"):
+        _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+             profile_bound=False)
 
-    assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.CANDIDATE_REJECTED.value
-    log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
-    assert log[-1].to_state == CandidateState.CANDIDATE_REJECTED.value
-    assert log[-1].reason.startswith("compile:rejected:")
-    assert len(compiler.calls) == 1
+    assert reloaded.state == CandidateState.GENERATED.value
+    assert compiler.calls == []
 
 
-def test_compile_launch_error_retries_then_inconclusive_state_unchanged(
+def test_unprofiled_compile_launch_is_refused_before_dispatch(
     conn: sqlite3.Connection,
 ) -> None:
     campaign = _make_campaign(conn, campaign_id="camp_compile_launch")
@@ -431,17 +477,15 @@ def test_compile_launch_error_retries_then_inconclusive_state_unchanged(
     )
     compiler = FakeCompiler([CompileLaunchError("MetaEditor launch timed out")])
 
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
-        retry_policy=RetryPolicy(max_attempts=2),
-    )
+    with pytest.raises(InputBindingError, match="professional campaign profile"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+            retry_policy=RetryPolicy(max_attempts=2), profile_bound=False,
+        )
 
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert outcome.attempts == 2
-    assert outcome.stopped_at == CandidateState.GENERATED.value
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
     assert reloaded.state == CandidateState.GENERATED.value
-    assert len(compiler.calls) == 2
+    assert compiler.calls == []
 
 
 def test_mq5_path_none_raises_input_binding_error(conn: sqlite3.Connection) -> None:
@@ -539,7 +583,7 @@ def test_out_of_tree_mq5_path_raises_input_binding_error_before_any_compile(
     assert reloaded.state == CandidateState.GENERATED.value
 
 
-def test_confinement_check_is_realpath_symmetric_across_a_junction(
+def test_unprofiled_junction_compile_is_refused_before_dispatch(
     conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Judgment Day Phase-9 consolidated audit ROUND 3, item P1 (MUST,
@@ -583,22 +627,16 @@ def test_confinement_check_is_realpath_symmetric_across_a_junction(
     compiler = FakeCompiler([Path("fake.ex5")])
     tester = FakeTester([BacktestError("smoke hiccup -- test scope stops at compile")])
 
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
-        tester=tester, retry_policy=RetryPolicy(max_attempts=1),
-        # Defaults: `_artifacts()`'s own default `mq5_path`/`ex5_path`,
-        # already under `_RESEARCH_TREE` -- unchanged from every other
-        # happy-path test in this file.
-    )
+    with pytest.raises(InputBindingError, match="professional campaign profile"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+            tester=tester, retry_policy=RetryPolicy(max_attempts=1), profile_bound=False,
+        )
 
-    # Reached COMPILED (the confinement check let a genuinely in-tree
-    # artifact through, symmetrically resolved) rather than raising
-    # InputBindingError -- the smoke hiccup afterward is this test's own
-    # deliberate stop point, not the outcome under test.
-    assert outcome.kind is OutcomeKind.INCONCLUSIVE
-    assert len(compiler.calls) == 1
+    assert compiler.calls == []
+    assert tester.calls == []
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.COMPILED.value
+    assert reloaded.state == CandidateState.GENERATED.value
 
 
 # --- _step_compiled: smoke outcomes -------------------------------------
@@ -812,11 +850,10 @@ def test_smoke_step_with_degenerate_single_day_window_is_refused_before_dispatch
 # --- Full chain integration ----------------------------------------------
 
 
-def test_full_generated_to_approved_chain_over_fakes(
+def test_unprofiled_full_chain_is_refused_before_dispatch(
     conn: sqlite3.Connection, tmp_path: Path
 ) -> None:
-    """Task 5.5: a `GENERATED` candidate with a supplied `.mq5` reaches
-    `APPROVED_FOR_DEMO` through `run_candidate_pipeline()` alone."""
+    """An unprofiled fake chain is refused before any tester dispatch."""
     campaign = _make_campaign(conn, campaign_id="camp_full_chain")
     strategy = _register_strategy(conn, strategy_id="strat_full_chain", magic=920020)
     candidate = _make_candidate_at_generated(
@@ -825,32 +862,20 @@ def test_full_generated_to_approved_chain_over_fakes(
     )
     artifacts = _temporary_research_artifacts(tmp_path)
     compiler = FakeCompiler([artifacts.ex5_path])
-    # call 0: smoke; call 1: the real SMOKE_TEST_PASSED -> BACKTESTED
-    # in-sample backtest; calls 2..4: the BACKTESTED -> OPTIMIZED grid;
-    # everything after: the normal zero-drawdown report, repeated
-    # forever (OOS, walk-forward, sensitivity).
-    tester = FakeTester(
-        [_make_report(), _make_report()]
-        + [_optimization_probe_report()] * _OPTIMIZATION_GRID_SIZE
-        + [_make_report()]
-    )
+    tester = FakeTester([_make_report()])
 
-    outcome = _run(
-        conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
-        tester=tester, artifacts=artifacts, approved=_approved_target(artifacts.ex5_path.parent),
-    )
+    with pytest.raises(InputBindingError, match="professional campaign profile"):
+        _run(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, compiler=compiler,
+            tester=tester, artifacts=artifacts,
+            approved=_approved_target(artifacts.ex5_path.parent),
+            profile_bound=False,
+        )
 
-    assert outcome.kind is OutcomeKind.APPROVED
+    assert compiler.calls == []
+    assert tester.calls == []
     reloaded = CandidateRepository(conn).get(candidate.candidate_id)
-    assert reloaded.state == CandidateState.APPROVED_FOR_DEMO.value
-    log = TransitionLogRepository(conn).list_for_campaign(campaign.id)
-    seen_states = [e.to_state for e in log]
-    assert seen_states[:4] == [
-        CandidateState.GENERATED.value,
-        CandidateState.COMPILED.value,
-        CandidateState.SMOKE_TEST_PASSED.value,
-        CandidateState.BACKTESTED.value,
-    ]
+    assert reloaded.state == CandidateState.GENERATED.value
 
 
 _RTB_FRONT_LIVE_MQ5_PATH = os.environ.get("RTB_FRONT_LIVE_MQ5_PATH")

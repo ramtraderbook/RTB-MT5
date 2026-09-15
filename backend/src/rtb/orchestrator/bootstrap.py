@@ -74,7 +74,7 @@ from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.professional_gates import OOSPromotionPolicy
 from rtb.campaign.states import CandidateState
-from rtb.fidelity import parse_execution_fidelity
+from rtb.fidelity import default_execution_fidelity, parse_execution_fidelity
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.errors import (
     ArtifactMissingError,
@@ -364,7 +364,7 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         )
     execution_fidelity = (
         parse_execution_fidelity(data["execution_fidelity"])
-        if "execution_fidelity" in data else None
+        if "execution_fidelity" in data else default_execution_fidelity()
     )
     if (
         execution_fidelity is not None

@@ -32,7 +32,8 @@
         "max_value": 11
       }
     ],
-    "max_grid_points": 3
+    "max_grid_points": 3,
+    "promotion_shortlist_k": 2
   },
   "monte_carlo": {},
   "smoke": {

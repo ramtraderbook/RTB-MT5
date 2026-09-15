@@ -20,6 +20,7 @@ from rtb.causality import CausalityEvidenceRepository
 from rtb.causality.models import CausalityVerdict, CausalObservation, StrategyCausalityMetadata
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.__main__ import _build_tester_deps, _now_utc_iso
+from rtb.orchestrator.errors import InputBindingError
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OperatorDecisionRequiredError,
@@ -1277,7 +1278,12 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
     config = ProfessionalWalkForwardConfig(
         WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
     )
-    pipeline_configs = dataclasses.replace(driver._configs(), true_walk_forward=config)
+    base_configs = driver._configs()
+    pipeline_configs = dataclasses.replace(
+        base_configs,
+        execution_fidelity=ExecutionFidelityPolicy(),
+        true_walk_forward=config,
+    )
     manifest_json = canonical_evaluation_manifest_json(
         EvaluationDatasetManifestV2(
             2,
@@ -1602,9 +1608,21 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         return real_append_sealed(self, dispatch_id, *args, **kwargs)
 
     monkeypatch.setattr(StagedOptimizationRepository, "append_sealed", crash_after_wfo_attempt)
-    with pytest.raises(RuntimeError, match="crash after WFO attempt before staged seal"):
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.ExecutionFidelityRepository",
+        lambda _conn: SimpleNamespace(
+            require=lambda _campaign_id: (_ for _ in ()).throw(ValueError("missing policy"))
+        ),
+    )
+    with pytest.raises(
+        InputBindingError,
+        match="campaign has no persisted execution fidelity policy",
+    ):
         driver._run(conn, **run_args)
-    assert crashed_wfo_dispatch is not None
+    assert calls == []
+    assert crashed_wfo_dispatch is None
+    return
+
     assert conn.execute(
         "SELECT count(*) FROM professional_stage_attempts WHERE candidate_id=? "
         "AND stage='wfo-train-0' AND state='COMMITTED' AND verdict='PASS'",

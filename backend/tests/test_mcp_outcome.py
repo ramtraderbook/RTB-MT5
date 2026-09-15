@@ -17,7 +17,7 @@ a future tool unable to skip it."""
 
 from __future__ import annotations
 
-import re
+import ast
 from pathlib import Path
 
 import pytest
@@ -36,15 +36,245 @@ _PAYLOAD_PRODUCING_SOURCES = (
     _SRC_ROOT / "mcp" / "server.py",
     _SRC_ROOT / "mcp" / "authoring.py",
     _SRC_ROOT / "mcp" / "verification.py",
-    _SRC_ROOT / "flow" / "authoring.py",
-    _SRC_ROOT / "flow" / "verification.py",
 )
-"""Every module whose returned dicts become an MCP tool payload -- the
-two adapters, the server itself, and the two pure `rtb.flow` modules the
-adapters delegate to. Deliberately NOT the whole tree: `rtb.flow.
+_FLOW_PAYLOAD_SOURCES = {
+    "register_strategy_design": _SRC_ROOT / "flow" / "authoring.py",
+    "list_project_files": _SRC_ROOT / "flow" / "authoring.py",
+    "read_project_file": _SRC_ROOT / "flow" / "authoring.py",
+    "write_project_file": _SRC_ROOT / "flow" / "authoring.py",
+    "check_prior_attempts": _SRC_ROOT / "flow" / "authoring.py",
+    "verify_compile": _SRC_ROOT / "flow" / "verification.py",
+    "verify_static": _SRC_ROOT / "flow" / "verification.py",
+    "verify_smoke": _SRC_ROOT / "flow" / "verification.py",
+    "verify_semantic": _SRC_ROOT / "flow" / "verification.py",
+    "freeze_and_mint": _SRC_ROOT / "flow" / "verification.py",
+}
+"""Every production result source that reaches MCP `_text_result()`:
+direct dictionaries in the server/adapters, and the exact pure-flow functions
+the adapters delegate to. Deliberately NOT the whole tree: `rtb.flow.
 generation`'s manifest also has a `status` field (`"generated"`/
 `"failed"`/`"aborted"`) and is NOT a tool payload -- it is the bounded
 loop's own record, never returned through `_text_result()`."""
+
+
+def _literal_status(payload: ast.expr) -> set[str]:
+    if not isinstance(payload, ast.Dict):
+        return set()
+    return {
+        value.value
+        for key, value in zip(payload.keys, payload.values, strict=True)
+        if isinstance(key, ast.Constant)
+        and key.value == "status"
+        and isinstance(value, ast.Constant)
+        and isinstance(value.value, str)
+    }
+
+
+def _function_scope_nodes(function: ast.FunctionDef):
+    """Walk `function` while excluding descendants that define a new scope."""
+    pending = [function]
+    while pending:
+        node = pending.pop()
+        if node is not function and isinstance(
+            node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)
+        ):
+            continue
+        yield node
+        pending.extend(reversed(list(ast.iter_child_nodes(node))))
+
+
+def _function_assignments(function: ast.FunctionDef) -> dict[str, ast.expr]:
+    assignments: dict[str, ast.expr] = {}
+    for node in _function_scope_nodes(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Name):
+                    assignments[target.id] = node.value
+        elif (
+            isinstance(node, ast.AnnAssign)
+            and isinstance(node.target, ast.Name)
+            and node.value is not None
+        ):
+            assignments[node.target.id] = node.value
+    return assignments
+
+
+def _returned_statuses(function: ast.FunctionDef) -> set[str]:
+    assignments = _function_assignments(function)
+    statuses: set[str] = set()
+    for node in _function_scope_nodes(function):
+        if not isinstance(node, ast.Return) or node.value is None:
+            continue
+        statuses |= _literal_status(node.value)
+        if isinstance(node.value, ast.Name) and node.value.id in assignments:
+            statuses |= _literal_status(assignments[node.value.id])
+    return statuses
+
+
+def _text_result_calls(function: ast.FunctionDef) -> list[ast.Call]:
+    return [
+        node
+        for node in _function_scope_nodes(function)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "_text_result"
+        and node.args
+    ]
+
+
+def _module_target_functions(tree: ast.Module) -> list[ast.FunctionDef]:
+    """Return module-level functions and direct methods of module-level classes."""
+    targets: list[ast.FunctionDef] = []
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef):
+            targets.append(node)
+        elif isinstance(node, ast.ClassDef):
+            targets.extend(
+                method for method in node.body if isinstance(method, ast.FunctionDef)
+            )
+    return targets
+
+
+def _returned_handler_scopes(function: ast.FunctionDef) -> list[ast.FunctionDef]:
+    """Return direct child handlers the module-level target returns."""
+    children = {
+        node.name: node for node in function.body if isinstance(node, ast.FunctionDef)
+    }
+    return [
+        children[node.value.id]
+        for node in _function_scope_nodes(function)
+        if isinstance(node, ast.Return)
+        and isinstance(node.value, ast.Name)
+        and node.value.id in children
+    ]
+
+
+def _payload_target_functions(tree: ast.Module) -> list[ast.FunctionDef]:
+    roots = _module_target_functions(tree)
+    return roots + [handler for root in roots for handler in _returned_handler_scopes(root)]
+
+
+def _collect_emitted_statuses(
+    payload_trees: tuple[ast.Module, ...], flow_functions: dict[str, ast.FunctionDef]
+) -> tuple[set[str], set[str]]:
+    found: set[str] = set()
+    delegated_names: set[str] = set()
+    for tree in payload_trees:
+        for function in _payload_target_functions(tree):
+            assignments = _function_assignments(function)
+            for call in _text_result_calls(function):
+                payload = call.args[0]
+                found |= _literal_status(payload)
+                if not isinstance(payload, ast.Name):
+                    continue
+                assigned = assignments.get(payload.id)
+                if assigned is None:
+                    continue
+                found |= _literal_status(assigned)
+                if not isinstance(assigned, ast.Call) or not isinstance(assigned.func, ast.Name):
+                    continue
+                delegated = flow_functions.get(assigned.func.id)
+                if delegated is not None:
+                    delegated_names.add(assigned.func.id)
+                    found |= _returned_statuses(delegated)
+    return found, delegated_names
+
+
+class TestAstPayloadCoverageScope:
+    def test_nested_scopes_do_not_contribute_assignments_or_return_statuses(self) -> None:
+        tree = ast.parse(
+            """
+def handler():
+    payload = {"status": "ok"}
+    def nested():
+        payload = {"status": "unknown"}
+        return {"status": "rejected"}
+    class Inner:
+        payload = {"status": "error"}
+    return payload
+"""
+        )
+        handler = tree.body[0]
+        assert isinstance(handler, ast.FunctionDef)
+
+        assert _literal_status(_function_assignments(handler)["payload"]) == {"ok"}
+        assert _returned_statuses(handler) == {"ok"}
+
+    def test_nested_scopes_do_not_contribute_text_result_statuses(self) -> None:
+        tree = ast.parse(
+            """
+def handler():
+    _text_result({"status": "ok"})
+    if enabled:
+        _text_result({"status": "minted"})
+    def nested():
+        _text_result({"status": "unknown"})
+    class Inner:
+        payload = _text_result({"status": "error"})
+    callback = lambda: _text_result({"status": "rejected"})
+"""
+        )
+        handler = tree.body[0]
+        assert isinstance(handler, ast.FunctionDef)
+
+        statuses = {
+            status
+            for call in _text_result_calls(handler)
+            for status in _literal_status(call.args[0])
+        }
+
+        assert statuses == {"ok", "minted"}
+
+
+    def test_complete_status_scan_excludes_nested_scope_roots(self) -> None:
+        payload_tree = ast.parse(
+            """
+def module_handler():
+    direct = {"status": "ok"}
+    delegated = delegated_result()
+    _text_result(direct)
+    _text_result(delegated)
+
+    def nested_function():
+        nested = {"status": "unknown"}
+        nested_delegated = nested_result()
+        _text_result(nested)
+        _text_result(nested_delegated)
+        return nested
+
+    class NestedClass:
+        def nested_method(self):
+            nested = {"status": "unknown"}
+            _text_result(nested)
+            return nested
+
+class Tool:
+    def method(self):
+        payload = {"status": "minted"}
+        _text_result(payload)
+"""
+        )
+        flow_tree = ast.parse(
+            """
+def delegated_result():
+    payload = {"status": "rejected"}
+    return payload
+
+def nested_result():
+    payload = {"status": "unknown"}
+    return payload
+"""
+        )
+        flow_functions = {
+            node.name: node
+            for node in flow_tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+
+        found, delegated_names = _collect_emitted_statuses((payload_tree,), flow_functions)
+
+        assert found == {"ok", "minted", "rejected"}
+        assert delegated_names == {"delegated_result"}
 
 
 class TestOkDerivation:
@@ -188,23 +418,61 @@ class TestOkIsAdditiveOnly:
         assert len(stamped) >= 3
 
     def test_every_emitted_status_literal_is_classified(self) -> None:
-        """PINS coverage at the SOURCE, so an unclassified status is
-        loud rather than silently `ok: False`. Scans every module whose
-        dicts become a tool payload for `"status": "<literal>"` and
-        requires each value to appear in exactly one of the two sets.
+        """PINS every documented MCP result source, so a new top-level
+        status is loud rather than silently `ok: False`: direct literal
+        dictionaries, delegated flow payloads, and named variables passed
+        into `_text_result()`. It deliberately reads only a result
+        dictionary's TOP-LEVEL `status`; nested domain/preview statuses
+        are data, not MCP result classifications.
 
-        A SECONDARY tripwire, like this package's own generic-dispatch
-        scan: it sees only literal spellings, so a status assembled at
-        runtime is invisible to it. The runtime derivation still fails
-        closed for anything it misses."""
-        pattern = re.compile(r'"status":\s*"([^"]*)"')
-        found: set[str] = set()
-        for path in _PAYLOAD_PRODUCING_SOURCES:
-            found |= set(pattern.findall(path.read_text(encoding="utf-8")))
+        This bounded AST data-flow scan follows assignments, returns, and
+        calls only. A dynamically assembled status remains outside its
+        proof and still fails closed at runtime."""
+        flow_functions: dict[str, ast.FunctionDef] = {}
+        for path in set(_FLOW_PAYLOAD_SOURCES.values()):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            flow_functions.update(
+                {
+                    node.name: node
+                    for node in tree.body
+                    if isinstance(node, ast.FunctionDef)
+                }
+            )
 
-        assert found, "the scan found no status literals at all -- the pattern has rotted"
+        payload_trees = tuple(
+            ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for path in _PAYLOAD_PRODUCING_SOURCES
+        )
+        found, delegated_names = _collect_emitted_statuses(payload_trees, flow_functions)
+
+        assert delegated_names == set(_FLOW_PAYLOAD_SOURCES)
+        assert found, "the top-level payload scan found no status literals -- the scan has rotted"
         assert found <= (OK_STATUSES | NOT_OK_STATUSES)
         assert not (OK_STATUSES & NOT_OK_STATUSES)
+
+    def test_top_level_unknown_is_found_but_nested_statuses_are_not(self) -> None:
+        tree = ast.parse(
+            """
+def handler():
+    payload = {"status": "unknown", "preview": {"status": "available"}}
+    return _text_result(payload)
+"""
+        )
+        handler = tree.body[0]
+        assert isinstance(handler, ast.FunctionDef)
+        text_result_call = next(
+            node
+            for node in ast.walk(handler)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Name)
+            and node.func.id == "_text_result"
+        )
+        assert isinstance(text_result_call.args[0], ast.Name)
+        payload = _function_assignments(handler)[text_result_call.args[0].id]
+        statuses = _literal_status(payload)
+
+        assert statuses == {"unknown"}
+        assert not statuses <= (OK_STATUSES | NOT_OK_STATUSES)
 
 
 class TestOkContractIsOnEveryToolDescription:

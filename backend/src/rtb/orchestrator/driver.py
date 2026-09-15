@@ -1529,7 +1529,7 @@ def _step_backtested(
                 parse_report_fn=deps.parse_report_fn,
                 on_point_report=on_point_report,
                 cwd=cwd,
-                **artifacts.backtest_kwargs,
+                **_model_kwargs(artifacts, configs, robustness=True),
             )
     except AllPointsUnprofitableError as exc:
         if profile_bound:
@@ -3550,18 +3550,6 @@ def run_candidate_pipeline(
             "out of scope for rtb.orchestrator"
         )
 
-    if campaign.screening_opt_in:
-        if configs.execution_fidelity is None:
-            raise InputBindingError(
-                "screening_opt_in requires a pinned execution fidelity policy"
-            )
-        try:
-            ExecutionFidelityRepository(conn).require(campaign.id)
-        except ValueError as exc:
-            raise InputBindingError(
-                "screening_opt_in requires a pinned execution fidelity policy"
-            ) from exc
-
     divergence_decisions = DivergenceDecisionRepository(conn)
     pending_divergence = divergence_decisions.pending_for_candidate(candidate.id)
     if pending_divergence is not None:
@@ -3571,6 +3559,32 @@ def run_candidate_pipeline(
             stopped_at=candidate.state,
             divergence_incident_id=pending_divergence.id,
         )
+
+    # A persisted policy is campaign authority, never a launcher fallback.
+    # Historical campaigns without it cannot be safely resumed or reinterpreted,
+    # including through the legacy configuration path.
+    try:
+        persisted_fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
+    except ValueError as exc:
+        raise InputBindingError(
+            "campaign has no persisted execution fidelity policy; refusing unsafe "
+            "legacy resume before tester dispatch"
+        ) from exc
+    if configs.execution_fidelity is None:
+        if campaign.screening_opt_in:
+            raise InputBindingError(
+                "screening_opt_in requires a pinned execution fidelity policy"
+            )
+    else:
+        if ExecutionProfileRepository(conn).project_for_campaign(campaign.id).profile_id is None:
+            raise InputBindingError(
+                "funnel execution requires a professional campaign profile before tester dispatch"
+            )
+        if persisted_fidelity != configs.execution_fidelity:
+            raise InputBindingError(
+                "pipeline execution fidelity differs from the immutable campaign policy"
+            )
+
     try:
         OOSPromotionPolicyRepository(conn).require_match(
             campaign.id, configs.oos_promotion_policy
@@ -3658,12 +3672,9 @@ def run_candidate_pipeline(
         optimization_json=canonical_config_json(configs.optimization),
         recorded_at_utc=now_fn(),
     )
-    if configs.execution_fidelity is not None:
-        ExecutionFidelityRepository(conn).pin(
-            campaign_id=campaign.id,
-            policy=configs.execution_fidelity,
-            recorded_at_utc=now_fn(),
-        )
+    # The execution-fidelity authority was required above.  It is never
+    # created or rewritten by a drive, so historical evidence cannot be
+    # silently repinned under the funnel.
 
     # SDD change `campaign-tick-data-pinning`: pin THIS candidate's own
     # symbol (`binding.symbol`) write-once for the campaign,

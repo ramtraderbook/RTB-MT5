@@ -12,6 +12,14 @@ from rtb.fidelity import ExecutionFidelityPolicy
 from tests.test_api_operator_workflow import _setup
 
 
+def _configure_funnel_profile(settings: object) -> None:
+    profile_path = Path(settings.pipeline_profile_root) / "config" / "pipeline.json"
+    document = json.loads(profile_path.read_text(encoding="utf-8"))
+    document["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    document["optimization"]["promotion_shortlist_k"] = 2
+    profile_path.write_text(json.dumps(document), encoding="utf-8")
+
+
 @pytest.mark.parametrize(
     ("coverage", "expected_status"),
     [("complete", "covered"), ("incomplete", "missing"), ("legacy", "unknown")],
@@ -19,7 +27,8 @@ from tests.test_api_operator_workflow import _setup
 def test_readiness_previews_tick_coverage_without_dispatch_or_writes(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coverage: str, expected_status: str,
 ) -> None:
-    client, database, _settings = _setup(tmp_path, coverage=coverage)
+    client, database, settings = _setup(tmp_path, coverage=coverage)
+    _configure_funnel_profile(settings)
     monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
     launch = Mock()
     dispatch = Mock()
@@ -64,7 +73,8 @@ def test_readiness_previews_tick_coverage_without_dispatch_or_writes(
 def test_readiness_exposes_unattended_unknowns_without_inventing_authorization(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    client, _database, _settings = _setup(tmp_path)
+    client, _database, settings = _setup(tmp_path)
+    _configure_funnel_profile(settings)
     monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
 
     response = client.get(
@@ -90,10 +100,10 @@ def test_readiness_exposes_unattended_unknowns_without_inventing_authorization(
         ),
     }
     assert unattended["execution_fidelity"] == {
-        "status": "missing",
-        "campaign_policy": {"status": "missing", "name": None},
-        "selected_profile": {"status": "missing", "name": None},
-        "reason": "selected pipeline profile does not declare the required funnel-v1 policy",
+        "status": "ready",
+        "campaign_policy": {"status": "ready", "name": "funnel-v1"},
+        "selected_profile": {"status": "ready", "name": "funnel-v1"},
+        "reason": None,
     }
 
 
@@ -127,7 +137,40 @@ def test_readiness_projects_persisted_and_selected_funnel_fidelity(
     }
 
 
-def test_unattended_fidelity_can_be_ready_for_first_drive_before_campaign_pin() -> None:
+def test_durable_drive_refuses_profile_fidelity_drift_without_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, settings = _setup(tmp_path, screening_opt_in=True)
+    profile_path = Path(settings.pipeline_profile_root) / "config" / "pipeline.json"
+    profile_document = json.loads(profile_path.read_text(encoding="utf-8"))
+    profile_document["optimization"]["promotion_shortlist_k"] = 2
+    profile_path.write_text(json.dumps(profile_document), encoding="utf-8")
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    monkeypatch.setattr("rtb.operator_jobs.admission.profile_matches", lambda *_args: True)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.admission.ExecutionFidelityRepository",
+        lambda _conn: type("Fidelity", (), {"require": lambda _self, _campaign_id: object()})(),
+    )
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+            "idempotency_key": "fidelity-drift",
+        },
+    )
+
+    assert response.status_code == 422
+    assert "execution fidelity differs" in response.json()["detail"]
+    assert launch.call_count == 0
+    with sqlite3.connect(database) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone() == (0,)
+
+
+def test_unattended_fidelity_marks_missing_campaign_pin_incompatible() -> None:
     from rtb.operator_jobs.readiness import unattended_prerequisites_preview
 
     preview = unattended_prerequisites_preview(
@@ -137,10 +180,10 @@ def test_unattended_fidelity_can_be_ready_for_first_drive_before_campaign_pin() 
     )
 
     assert preview["execution_fidelity"] == {
-        "status": "ready",
+        "status": "missing",
         "campaign_policy": {"status": "missing", "name": None},
         "selected_profile": {"status": "ready", "name": "funnel-v1"},
-        "reason": None,
+        "reason": "campaign has no persisted execution fidelity policy; create a new campaign",
     }
 
 
@@ -148,10 +191,13 @@ def test_drive_rechecks_coverage_after_a_covered_preview(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Preview evidence is observational; dispatch re-evaluates authority."""
-    client, database, _settings = _setup(tmp_path, coverage="complete")
+    client, database, settings = _setup(tmp_path, coverage="complete")
+    _configure_funnel_profile(settings)
     monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
     launch = Mock()
     monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    monkeypatch.setattr("rtb.operator_jobs.admission.profile_matches", lambda *_args: True)
+    monkeypatch.setattr("rtb.operator_jobs.admission._validate", lambda _arguments: None)
 
     preview = client.get(
         "/candidates/cand-one/readiness",

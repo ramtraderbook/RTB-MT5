@@ -10,10 +10,11 @@ permite observar el estado.
 > decisiones. El LLM prepara y secuencia el trabajo. React y FastAPI muestran y
 > coordinan acciones cerradas, pero no son el autor de la estrategia.
 
-> **Fidelidad de screening:** al activar `screening_opt_in` al crear una campaña,
-> React envía y el servidor fija atómicamente la política canónica
-> `execution_fidelity` `funnel-v1`. Las campañas existentes o nuevas con la opción
-> desactivada siguen siendo compatibles con el flujo legado y no incluyen esa política.
+> **Fidelidad de ejecución:** toda campaña nueva fija atómicamente la política
+> canónica `execution_fidelity` `funnel-v1`, incluso sin `screening_opt_in`.
+> Omitir el campo usa esa política; `null`, una forma inválida o un perfil en
+> conflicto se rechazan. Una campaña histórica sin pin no se migra ni se repinea:
+> una unidad posterior se detiene antes de lanzar el tester.
 
 ## Ruta rápida: de una idea a una conclusión
 
@@ -495,7 +496,7 @@ las dos a propósito:
 | Revalidación decisiva — lista corta ordenada de dos | **ticks reales** |
 | Sensibilidad | M1 OHLC |
 | Walk-forward clásico | M1 OHLC |
-| Walk-forward verdadero del recorrido legado sin `execution_fidelity` | **ticks reales** |
+| Campaña histórica sin `execution_fidelity` persistida | no se despacha; requiere una campaña nueva |
 | Causalidad del embudo | **la misma corrida de revalidación decisiva** |
 | **OOS final** | **ticks reales** |
 | Monte Carlo | ninguno: remuestrea las operaciones ya medidas |

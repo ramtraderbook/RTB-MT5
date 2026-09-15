@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -28,7 +29,10 @@ _CONFIG = {
         "ruin_threshold_pct": 50.0,
         "starting_balance": 10000.0,
     },
-    "optimization": {"axes": [{"name": "period", "step": 1}]},
+    "optimization": {
+        "axes": [{"name": "period", "step": 1}],
+        "promotion_shortlist_k": 2,
+    },
     "smoke": {"window_days": 5},
 }
 
@@ -72,6 +76,66 @@ def _preflight_with_record(
     orchestrator_main._verify_campaign_config(
         object(), SimpleNamespace(id=1, campaign_id="camp_001"), configs
     )
+
+
+def test_cli_profile_document_is_read_once_and_second_bytes_cannot_change_execution_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "config" / "pipeline.json"
+    path.parent.mkdir()
+    path.write_text(json.dumps(_CONFIG), encoding="utf-8")
+    original = orchestrator_main.load_profile_document
+    reads: list[Path] = []
+    monkeypatch.setattr(
+        orchestrator_main,
+        "load_profile_document",
+        lambda supplied: reads.append(supplied) or original(supplied),
+    )
+
+    loaded = orchestrator_main._load_configs(str(path))
+    path.write_text("{}", encoding="utf-8")
+    configs = loaded.profile.to_pipeline_configs()
+
+    assert reads == [path]
+    assert configs.optimization.axes[0].name == "period"
+
+
+def test_durable_profile_sha_refuses_drift_before_pipeline_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    candidate = SimpleNamespace(candidate_id="candidate", state="GENERATED")
+    campaign = SimpleNamespace(id=1, campaign_id="campaign", state="ACTIVE")
+    monkeypatch.setattr(orchestrator_main, "_preflight_db_path", lambda _path: None)
+    monkeypatch.setattr(orchestrator_main, "_load_registry", lambda _path: object())
+    monkeypatch.setattr(orchestrator_main, "_approve", lambda *_args: object())
+    monkeypatch.setattr(
+        orchestrator_main, "_preflight_professional_evidence_authority", lambda *_args: None
+    )
+    monkeypatch.setattr(orchestrator_main, "_connect_db", lambda _path: object())
+    monkeypatch.setattr(orchestrator_main, "_close_quietly", lambda _conn: None)
+    monkeypatch.setattr(orchestrator_main, "_resolve_candidate", lambda *_args: candidate)
+    monkeypatch.setattr(orchestrator_main, "_resolve_campaign", lambda *_args: campaign)
+    monkeypatch.setattr(orchestrator_main, "_resolve_design", lambda *_args: object())
+    monkeypatch.setattr(orchestrator_main, "_check_campaign_is_active", lambda _campaign: None)
+    monkeypatch.setattr(orchestrator_main, "_check_entry_state", lambda _candidate: None)
+    loads: list[str] = []
+    monkeypatch.setattr(
+        orchestrator_main,
+        "_load_configs",
+        lambda path: loads.append(path) or SimpleNamespace(sha256="b" * 64),
+    )
+
+    document, status = orchestrator_main._drive([
+        "--candidate-id", "candidate", "--db", "test.db", "--registry", "terminals.yaml",
+        "--terminal-id", "research_01", "--config", "pipeline.json", "--profile-sha256",
+        "a" * 64, "--symbol", "EURUSD", "--period", "H1", "--tick-pin-terminal-dir", "ticks",
+        "--oos-spend-confirmed", "true",
+    ])
+
+    assert status == 5
+    assert document["kind"] == "REFUSED"
+    assert document["failure"] == "pipeline profile changed after durable admission"
+    assert loads == ["pipeline.json"]
 
 
 def test_campaign_preflight_accepts_api_integer_spelled_pin_and_refuses_invalid_records(

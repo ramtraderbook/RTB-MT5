@@ -12,6 +12,7 @@ INERT: nothing under `rtb/src/rtb` calls any of these functions yet.
 from __future__ import annotations
 
 import copy
+import dataclasses
 import os
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ import pytest
 import rtb.orchestrator.bootstrap as bootstrap_module
 from rtb.campaign.errors import CampaignRuntimeOrderingError
 from rtb.campaign.states import CandidateState
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.bootstrap import (
     OOS_CRITERION_REGISTRY,
     ConfigLoadError,
@@ -120,7 +122,10 @@ _VALID_CONFIG: dict[str, Any] = {
     "walk_forward": {},
     "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
     "monte_carlo": {},
-    "optimization": {"axes": [{"name": "period", "step": 1.0}]},
+    "optimization": {
+        "axes": [{"name": "period", "step": 1.0}],
+        "promotion_shortlist_k": 2,
+    },
     "smoke": {"window_days": 5},
 }
 
@@ -144,6 +149,18 @@ class TestLoadPipelineConfigsHappyPath:
         assert result.smoke.window_days == 5
         assert result.sensitivity.perturbations[0].name == "period"
         assert result.optimization.axes[0].name == "period"
+
+    def test_direct_constructor_refuses_fidelity_shortlist_conflict(self) -> None:
+        result = load_pipeline_configs(_valid_config())
+        mismatched_optimization = dataclasses.replace(
+            result.optimization, promotion_shortlist_k=3
+        )
+        with pytest.raises(ValueError, match="promotion_shortlist_k"):
+            dataclasses.replace(
+                result,
+                optimization=mismatched_optimization,
+                execution_fidelity=ExecutionFidelityPolicy(),
+            )
 
     def test_list_fields_become_tuples(self) -> None:
         data = _valid_config()

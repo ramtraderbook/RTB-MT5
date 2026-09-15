@@ -21,12 +21,11 @@ current status: `docs/ROADMAP.md`. Operator setup and execution:
 
 ## Screening fidelity at campaign creation
 
-A campaign with `screening_opt_in=true` must declare the canonical
-`execution_fidelity` `funnel-v1` policy when it is created; the policy is
-pinned atomically with the campaign. Opt-out campaigns omit that policy at
-creation. The unattended protocol may pin `funnel-v1` on its first drive from
-the predeclared pipeline configuration; see "Choose the operating mode at
-campaign creation".
+Every new campaign pins the canonical `execution_fidelity` `funnel-v1` policy
+atomically at creation. Omitting the field resolves to the canonical policy;
+explicit `null`, malformed input, or a conflicting profile is refused before
+launch. Historical campaigns with no persisted policy stop before tester
+dispatch and are never repinned or migrated into a new mode.
 
 ## The safety invariant (read this before touching `backend/src/rtb/`)
 
@@ -74,7 +73,7 @@ non-goal with a guard test, and do not treat one as permanent.
 
 A campaign may opt into screening at creation only; the default is `false` and existing campaigns retain their behavior. For an opted-in candidate, checkpoint ordering is: full in-sample M1 → selected optimization point → M1 sensitivity, classic walk-forward, and Monte Carlo → persisted operator `continue`/`reject` → Model4 shortlist revalidation → Model4 OOS. Robustness replay is idempotent and persisted: a later authorized drive reuses the committed M1 evidence rather than rerunning it.
 
-For profile-bound operation, screening opt-in requires the `execution_fidelity` funnel. Legacy profile-bound configurations without it are intentionally unsupported for screening: their first staged optimization is Model4, before the only valid post-Model1 checkpoint. Configure `execution_fidelity` to use the funnel; existing legacy campaigns remain opted out by default and retain their unchanged route.
+For profile-bound operation, every new campaign uses the pinned `execution_fidelity` funnel. A historical profile-bound campaign without its persisted policy is intentionally unsupported: it stops before any tester dispatch and is never repinned. Create a new campaign rather than treating omission as a legacy route.
 
 HTTP `continue` and `reject` decisions are authenticated bearer-principal records; CLI decisions require an explicit `--actor` for the same immutable audit record. Neither path dispatches work. The persisted screening pause holds the candidate before Model4 shortlist revalidation and OOS until a `continue` decision; the next authorized drive resumes from that pause, while `reject` dispatches no Model4 work and creates no calibration row. Model4 compares with M1 under potentially current-swap-drifted conditions, so M1 evidence supports selection/discard only and never approval. Calibration is global for campaigns sharing `policy_sha256`; expose rates only when the backend projects them, and show CALIBRATING as raw counts with insufficient evidence.
 
@@ -1678,13 +1677,14 @@ creation-time robustness and OOS-promotion pins).
   four stop-and-ask decisions below. This default is deliberate: silently
   spending the write-once OOS look is expensive to undo.
 - **`desatendido` must be fully decided at creation.** Create it with
-  `screening_opt_in=false` and without `execution_fidelity`; record OOS-spend
+  `screening_opt_in=false`; omitted `execution_fidelity` resolves to the canonical
+  funnel and is pinned at creation. Record OOS-spend
   authorization in advance; fix every other write-once pin; and record the
   operator's answers to every applicable decision below. Its predeclared
   pipeline configuration must declare `funnel-v1`. Do not edit that pipeline
-  between campaign creation and its first drive. Immediately after that drive,
-  verify that the campaign has persisted the `funnel-v1` pin; if it is absent,
-  STOP there before any expensive legacy Model4 work. If something required is
+  between campaign creation and its first drive. Immediately after creation, verify that the campaign has persisted the
+  `funnel-v1` pin; a historical absent pin stops before tester dispatch and is
+  never repaired by a drive. If something required is
   missing, do not create the campaign. Once valid, run it to a terminal state
   and report without asking midway.
 
@@ -1802,9 +1802,9 @@ final Model4 OOS dispatch.
 The shortlist is part of the search definition, not an after-the-fact
 escape hatch. Every attempted member is charged to search cost, and the
 second attempt cannot be added or reordered after seeing Model4 results.
-Legacy profile-bound campaigns without `execution_fidelity` retain their
-separate Model4 true-walk-forward and causal route; do not use that route
-to explain the current funnel.
+Historical profile-bound campaigns without persisted `execution_fidelity`
+stop before dispatch; do not describe an omitted policy as a Model4 legacy
+true-walk-forward route.
 
 **THE CONSEQUENCE FOR THE THREE POST-OOS STATES: THEY MEASURE NOTHING.**
 `_step_out_of_sample_passed()`, `_step_walk_forward_passed()` and

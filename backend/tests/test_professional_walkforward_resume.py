@@ -659,7 +659,7 @@ def test_pipeline_config_loads_explicit_rolling_or_anchored_plan() -> None:
         "walk_forward": {},
         "sensitivity": {"perturbations": [{"name": "period", "step": 1.0}]},
         "monte_carlo": {},
-        "optimization": {"axes": [{"name": "period", "step": 1.0}]},
+        "optimization": {"axes": [{"name": "period", "step": 1.0}], "promotion_shortlist_k": 2},
         "smoke": {"window_days": 5},
         "true_walk_forward": {
             "mode": "ROLLING",

@@ -18,6 +18,8 @@ from rtb.operator_jobs.progress import OperatorJobProgressRecorder
 from rtb.operator_jobs.staged import (
     StagedExecutionRefusal,
     enqueue_staged_execution,
+    require_campaign_execution_fidelity,
+    require_profile_sha256,
     require_supervised_binding,
     validate_wall_clock,
     worker_arguments,
@@ -32,6 +34,7 @@ from rtb.orchestrator.producers import (
 )
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.orchestrator.staged_recovery import _oos_counts, _require_zero_target_oos
+from rtb.pipeline_config import load_profile_document
 from rtb.process_inventory import list_terminal_processes, same_executable
 from rtb.storage.attestation import verify_migration_attestation
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
@@ -52,6 +55,7 @@ def _parser() -> argparse.ArgumentParser:
     for flag in ("candidate-id", "dispatch-id", "db", "registry", "terminal-id",
                  "config", "symbol", "period", "tick-pin-terminal-dir"):
         parser.add_argument(f"--{flag}", required=True)
+    parser.add_argument("--profile-sha256", required=True, help=argparse.SUPPRESS)
     parser.add_argument("--workspace-root", default=None)
     parser.add_argument("--strategy-version", type=int, default=1)
     parser.add_argument("--wall-clock-seconds", type=float, required=True)
@@ -77,9 +81,14 @@ def _require_supervised_binding(conn: sqlite3.Connection, args: argparse.Namespa
 def _enqueue(
     conn: sqlite3.Connection, args: argparse.Namespace, *, database: Path,
 ) -> object:
+    admitted = require_profile_sha256(args.profile_sha256)
+    loaded = load_profile_document(Path(args.config))
+    if admitted != loaded.sha256:
+        raise StagedExecutionRefusal("pipeline profile changed before durable admission")
     return enqueue_staged_execution(
         conn, args, database=database,
-        workspace_root=composition.DEFAULT_WORKSPACE_ROOT, launch=launch_job,
+        workspace_root=composition.DEFAULT_WORKSPACE_ROOT,
+        execution_fidelity=loaded.profile.execution_fidelity, launch=launch_job,
     )
 
 
@@ -124,6 +133,15 @@ def execute_exact_dispatch(
 ) -> dict[str, object]:
     if current_version(conn) != latest_version() or candidate.state != "BACKTESTED":
         raise StagedExecutionRefusal("schema or candidate state is not eligible")
+    if getattr(args, "loaded_profile", None) is None:
+        raise StagedExecutionRefusal("loaded pipeline profile is missing")
+    if args.loaded_profile.sha256 != require_profile_sha256(
+        getattr(args, "profile_sha256", None)
+    ):
+        raise StagedExecutionRefusal("pipeline profile changed after durable admission")
+    require_campaign_execution_fidelity(
+        conn, campaign_id=campaign.id, effective=args.loaded_profile.profile.execution_fidelity,
+    )
     verify_migration_attestation(conn)
     jobs = OperatorJobRepository(conn)
     active = jobs.active_drive(
@@ -172,6 +190,14 @@ def execute_exact_dispatch(
     }
 
 
+def _load_admitted_profile(args: argparse.Namespace):
+    """Read the worker profile once and bind the parsed document to its admission SHA."""
+    loaded = load_profile_document(Path(args.config))
+    if loaded.sha256 != require_profile_sha256(args.profile_sha256):
+        raise StagedExecutionRefusal("pipeline profile changed after durable admission")
+    return loaded
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
@@ -212,12 +238,15 @@ def main(argv: list[str] | None = None) -> int:
         binding = sqlite3.connect(database, isolation_level=None)
         try:
             args.supervised_job_id = _require_supervised_binding(binding, args)
+            args.loaded_profile = _load_admitted_profile(args)
+            if args.loaded_profile.sha256 != args.profile_sha256:
+                raise StagedExecutionRefusal("pipeline profile changed after durable admission")
         finally:
             binding.close()
         with nullcontext():
             dry, code = composition._dry_compose(
                 _drive_args(args), workspace_root=workspace,
-                expected_dispatch_id=args.dispatch_id,
+                expected_dispatch_id=args.dispatch_id, loaded_profile=args.loaded_profile,
             )
             if code or dry.get("result") != "PASS":
                 raise StagedExecutionRefusal(json.dumps(dry, sort_keys=True))
@@ -233,7 +262,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise StagedExecutionRefusal("selected terminal is already running")
                 candidate = CandidateRepository(conn).get(args.candidate_id)
                 campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
-                configs = composition._load_configs(args.config)
+                configs = args.loaded_profile.profile.to_pipeline_configs()
                 validate_m1_capacity(
                     profile_bound=True, candidate_state=candidate.state,
                     terminal_path=approved.path, train_start_utc=campaign.train_start_utc,

@@ -5,7 +5,12 @@ import sqlite3
 
 import pytest
 
-from rtb.fidelity import ExecutionFidelityPolicy, parse_execution_fidelity
+from rtb.fidelity import (
+    ExecutionFidelityPolicy,
+    canonical_execution_fidelity_document,
+    default_execution_fidelity,
+    parse_execution_fidelity,
+)
 from rtb.optimization.models import FunnelSelectionResult
 from rtb.storage import db, schema
 from rtb.storage.funnel import FunnelCalibrationRepository
@@ -16,7 +21,14 @@ def _document() -> dict[str, object]:
 
 
 def test_closed_policy_accepts_only_the_preregistered_funnel() -> None:
+    assert default_execution_fidelity() == ExecutionFidelityPolicy()
+    assert canonical_execution_fidelity_document() == _document()
     assert parse_execution_fidelity(_document()) == ExecutionFidelityPolicy()
+
+    with pytest.raises(ValueError, match="must not be null"):
+        parse_execution_fidelity(None)
+    with pytest.raises(ValueError, match="JSON object"):
+        parse_execution_fidelity("funnel-v1")
 
     changed = _document()
     changed["decisive"]["model"] = 1  # type: ignore[index]

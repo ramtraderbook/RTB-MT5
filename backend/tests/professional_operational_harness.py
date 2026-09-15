@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 from rtb.api.models import CampaignCreateRequest, RobustnessConfigRequest
 from rtb.campaign_scope import required_evaluation_windows
+from rtb.fidelity import ExecutionFidelityPolicy, pipeline_profile_sha256
 from rtb.identifiers import mint_identifier, validate_identifier
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.orchestrator.models import PipelineConfigs
@@ -54,13 +55,14 @@ def campaign_plan(root: Path) -> CampaignPlan:
                               "train_days": 20, "validation_days": 20, "step_days": 20},
         "sensitivity": {"perturbations": [{**axis, "min_value": 8, "max_value": 12}],
                         "max_grid_points": 3},
-        "optimization": {"axes": [axis], "max_grid_points": 3},
+        "optimization": {"axes": [axis], "max_grid_points": 3, "promotion_shortlist_k": 2},
         "monte_carlo": {},
     }
     robustness = RobustnessConfigRequest.model_validate(body)
     body["smoke"] = {"window_days": 7, "min_smoke_trades": 1}
     body["oos_criterion"] = "default"
     body["oos_promotion_policy"] = "professional"
+    body["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
     path = root / "config" / "pipeline.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(body, indent=2), encoding="utf-8")
@@ -172,6 +174,7 @@ def run_once(root: Path) -> None:
             argv = [sys.executable, "-m", "rtb.orchestrator", "--candidate-id", plan.candidate_key,
                     "--db", str(database), "--registry", str(registry_path),
                     "--terminal-id", "research_01", "--config", str(plan.config_path),
+                    "--profile-sha256", pipeline_profile_sha256(plan.config_path),
                     "--symbol", "EURUSD", "--period", "M15", "--workspace-root", str(workspace),
                     "--tick-pin-terminal-dir", str(terminal_root), "--oos-spend-confirmed", "true"]
             record("dry_compose_not_applicable", reason="requires recovered staged predecessor")
@@ -306,7 +309,6 @@ def campaign_request(plan: CampaignPlan, profile_id: int) -> CampaignCreateReque
         screening_opt_in=False,
         real_tick_admission_policy="real-ticks-only",
         oos_promotion_policy="professional",
-        execution_fidelity=None,
     )
 
 

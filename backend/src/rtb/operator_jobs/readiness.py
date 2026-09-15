@@ -15,7 +15,6 @@ CoverageStatus = Literal["covered", "missing", "unknown"]
 ComplexityStatus = Literal["below", "equal", "above", "unknown"]
 PrerequisiteStatus = Literal["ready", "missing", "unknown"]
 
-
 _UNPERSISTED_OOS_REASON = (
     "campaign-scoped unattended OOS authorization is not persisted; "
     "oos_spend_confirmed is supplied to each drive"
@@ -47,16 +46,27 @@ def unattended_prerequisites_preview(
 ) -> dict[str, object]:
     """Project persisted/configured unattended facts without inventing consent."""
     campaign_status: PrerequisiteStatus = (
-        "unknown" if campaign_execution_fidelity_error else
-        "ready" if campaign_execution_fidelity == "funnel-v1" else "missing"
+        "unknown"
+        if campaign_execution_fidelity_error
+        else "ready"
+        if campaign_execution_fidelity == "funnel-v1"
+        else "missing"
     )
     profile_status: PrerequisiteStatus = (
-        "ready" if selected_profile_execution_fidelity == "funnel-v1" else
-        "missing" if selected_profile_evaluated else "unknown"
+        "ready"
+        if selected_profile_execution_fidelity == "funnel-v1"
+        else "missing"
+        if selected_profile_evaluated
+        else "unknown"
     )
     if campaign_execution_fidelity_error:
         fidelity_status: PrerequisiteStatus = "unknown"
         fidelity_reason = campaign_execution_fidelity_error
+    elif campaign_status == "missing":
+        fidelity_status = "missing"
+        fidelity_reason = (
+            "campaign has no persisted execution fidelity policy; create a new campaign"
+        )
     elif not selected_profile_evaluated:
         fidelity_status = "unknown"
         fidelity_reason = "a valid selected pipeline profile is required"
@@ -64,8 +74,6 @@ def unattended_prerequisites_preview(
         fidelity_status = "missing"
         fidelity_reason = "selected pipeline profile does not declare the required funnel-v1 policy"
     else:
-        # A selected funnel profile is sufficient before the first drive: the
-        # unattended protocol may atomically pin that closed policy on dispatch.
         fidelity_status = "ready"
         fidelity_reason = None
     return {

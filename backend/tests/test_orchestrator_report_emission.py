@@ -34,6 +34,7 @@ and the files on disk turns that back into a failure.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,7 +45,7 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
-from rtb.orchestrator.driver import run_candidate_pipeline
+from rtb.orchestrator.driver import required_evaluation_windows, run_candidate_pipeline
 from rtb.orchestrator.models import (
     CandidateArtifacts,
     OutcomeKind,
@@ -66,9 +67,26 @@ from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate
 from rtb.storage.repositories import Strategy, StrategyRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.guard import approve
+from rtb.tester.professional_profile import symbol_contract_sha256
+from rtb.tester.profile import TesterExecutionProfile
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from rtb.tester.tickdata import (
+    CoverageChunk,
+    CoverageWindow,
+    DatasetWindow,
+    EvaluationDatasetManifestV3,
+    RealTickCoverage,
+    canonical_evaluation_manifest_json,
+)
 from rtb.walkforward.config import WalkForwardConfig
+from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
+from tests.funnel_test_support import (
+    SyntheticFunnel,
+    bind_profile,
+    seed_causal_authority,
+    synthetic_design_json,
+)
 
 _DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
@@ -90,7 +108,7 @@ _SAFE_USAGE = CampaignUsage(
     complexity_score=1.0,
 )
 
-_CODE_SHA256 = "b" * 64
+_CODE_SHA256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 _OPTIMIZATION_GRID_SIZE = 3
 """The number of grid points `_configs()`'s own `optimization` axis
@@ -138,7 +156,7 @@ exists to pin."""
 
 
 def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
-    return CampaignRepository(conn).create(
+    campaign = CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
         limits=_GENEROUS_LIMITS,
@@ -150,6 +168,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
     )
+    return campaign
 
 
 def _register_strategy(conn: sqlite3.Connection, *, strategy_id: str, magic: int) -> Strategy:
@@ -161,6 +180,112 @@ def _register_strategy(conn: sqlite3.Connection, *, strategy_id: str, magic: int
         timeframe="M15",
         created_at_utc="2020-01-01T00:00:00Z",
     )
+
+
+def _bind_professional_profile(
+    conn: sqlite3.Connection, campaign: Campaign, configs: PipelineConfigs
+) -> TesterExecutionProfile:
+    windows = required_evaluation_windows(campaign, configs)
+    contract_sha256 = symbol_contract_sha256(
+        name="EURUSD",
+        digits=5,
+        point=0.00001,
+        trade_contract_size=100_000.0,
+        volume_min=0.01,
+        volume_max=100.0,
+        volume_step=0.01,
+        trade_stops_level=0,
+        trade_freeze_level=0,
+    )
+    manifest = EvaluationDatasetManifestV3(
+        3,
+        "research_01",
+        5370,
+        4,
+        "eurusd",
+        contract_sha256,
+        "M15",
+        tuple(DatasetWindow(start, end, 1, "a" * 64) for start, end in windows),
+        RealTickCoverage(
+            1,
+            tuple(
+                CoverageWindow(
+                    start,
+                    end,
+                    1,
+                    1,
+                    (),
+                    (CoverageChunk(start, end, 1, 1, 1, "a" * 64),),
+                )
+                for start, end in windows
+            ),
+        ),
+    )
+    snapshot = canonical_evaluation_manifest_json(manifest)
+    profile = TesterExecutionProfile(
+        1, 4, 10_000.0, "USD", 100, "research_01", 5370, "local", "Broker", "Demo",
+        "hedging", "EURUSD", "", 5, 0.00001, 100_000.0, 0.01, 100.0, 0.01, 0, 0,
+        10.0, 0.0, 0.0, 0.0, 0.0, ("mon-fri:00:00-23:59",), "UTC", snapshot,
+        hashlib.sha256(snapshot.encode("utf-8")).hexdigest(),
+    )
+    bind_profile(conn, campaign_id=campaign.id, profile=profile)
+    return profile
+
+
+def _authenticated_deps(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    configs: PipelineConfigs,
+    base: _TesterDeps,
+) -> tuple[_TesterDeps, SyntheticFunnel]:
+    profile = _bind_professional_profile(conn, campaign, configs)
+    assert configs.execution_fidelity is not None
+    from rtb.storage.funnel import ExecutionFidelityRepository
+
+    ExecutionFidelityRepository(conn).pin(
+        campaign_id=campaign.id,
+        policy=configs.execution_fidelity,
+        recorded_at_utc="2020-01-04T00:00:00Z",
+    )
+    seed_causal_authority(
+        conn, campaign_id=campaign.id, candidate=candidate, artifacts=artifacts, profile=profile
+    )
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+
+    generations = GenerationAttemptRepository(conn)
+    attempt = generations.allocate(
+        design_id=f"funnel-{candidate.id}",
+        candidate_key=candidate.candidate_id,
+        generation_input_sha256="d" * 64,
+        recorded_at_utc="2020-01-04T00:00:00Z",
+    )
+    seed = generations.append_seed(
+        attempt_id=attempt.attempt_id,
+        source_text="synthetic source",
+        plan_json="{}",
+        recorded_at_utc="2020-01-04T00:00:00Z",
+    )
+    generations.append_code_authority(
+        attempt_id=attempt.attempt_id,
+        seed_sha256=seed.seed_sha256,
+        ex5_sha256=artifacts.code_sha256,
+        recorded_at_utc="2020-01-04T00:00:00Z",
+    )
+    generations.finish_success(
+        attempt_id=attempt.attempt_id,
+        ex5_path=artifacts.ex5_path,
+        recorded_at_utc="2020-01-04T00:00:00Z",
+    )
+    generations.select_success(
+        candidate_key=candidate.candidate_id,
+        attempt_id=attempt.attempt_id,
+        recorded_at_utc="2020-01-04T00:00:00Z",
+    )
+    funnel = SyntheticFunnel(profile, _optimization_probe_report())
+    return funnel.deps(base), funnel
 
 
 def _make_candidate_at_compiled(
@@ -181,16 +306,36 @@ def _make_candidate_at_compiled(
         created_at_utc="2020-01-02T00:00:00Z",
         lineage_strategy_id=strategy.strategy_id,
     )
-    for target_state in (CandidateState.GENERATED, CandidateState.COMPILED):
-        candidate = machine.transition(
-            conn,
-            campaign=campaign,
-            candidate=candidate,
-            target_state=target_state,
-            now_utc="2020-01-03T00:00:00Z",
-            usage=_SAFE_USAGE,
-        )
-    return candidate
+    candidate = machine.transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.GENERATED,
+        now_utc="2020-01-03T00:00:00Z",
+        usage=_SAFE_USAGE,
+    )
+    design_id = f"funnel-{candidate.id}"
+    designs = StrategyDesignRepository(conn)
+    designs.draft(
+        campaign_id=campaign.id,
+        design_id=design_id,
+        design_json=synthetic_design_json(strategy_id=strategy.strategy_id),
+        created_at_utc="2020-01-03T00:00:00Z",
+    )
+    designs.finalize_generated(
+        design_id=design_id,
+        candidate_id=candidate.id,
+        code_sha256=_CODE_SHA256,
+        finalized_at_utc="2020-01-03T00:00:00Z",
+    )
+    return machine.transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.COMPILED,
+        now_utc="2020-01-03T00:00:00Z",
+        usage=_SAFE_USAGE,
+    )
 
 
 def _now_fn_factory(start: str = "2020-03-01T00:00:00Z"):
@@ -256,9 +401,13 @@ def _configs(**overrides: object) -> PipelineConfigs:
         ),
         "monte_carlo": MonteCarloConfig(n_simulations=100, seed=None),
         "optimization": OptimizationConfig(
-            axes=(OptimizationAxis(name="period", step=1, n_steps=1),)
+            axes=(OptimizationAxis(name="period", step=1, n_steps=1),),
+            promotion_shortlist_k=2,
         ),
         "smoke": SmokeConfig(window_days=30),
+        "true_walk_forward": ProfessionalWalkForwardConfig(
+            WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
+        ),
     }
     kwargs.update(overrides)
     return PipelineConfigs(**kwargs)  # type: ignore[arg-type]
@@ -270,6 +419,11 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
     deals: list[_TesterDeal] = []
     ticket = 1
     base_time = datetime(2020, 1, 1)
+    profits = [25.0] * n_trades
+    if max_drawdown:
+        profits[1] = -max_drawdown
+        profits[2] += 25.0 + max_drawdown
+    balance = 10000.0
     for i in range(n_trades):
         deals.append(
             _TesterDeal(
@@ -283,14 +437,16 @@ def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> Ba
             _TesterDeal(
                 time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol="EURUSD",
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
-                commission=0.0, swap=0.0, profit=25.0, balance=10000.0 + 25.0 * (i + 1),
+                commission=0.0, swap=0.0, profit=profits[i], balance=balance + profits[i],
                 comment="",
             )
         )
+        balance += profits[i]
         ticket += 1
     metrics = BacktestMetrics(
-        total_net_profit=25.0 * n_trades, gross_profit=25.0 * n_trades, gross_loss=0.0,
-        profit_factor=999.0, expected_payoff=25.0, total_trades=n_trades,
+        total_net_profit=sum(profits), gross_profit=sum(value for value in profits if value > 0),
+        gross_loss=sum(value for value in profits if value < 0),
+        profit_factor=999.0, expected_payoff=sum(profits) / n_trades, total_trades=n_trades,
         max_drawdown=max_drawdown, max_drawdown_percent=0.1 if max_drawdown else 0.0,
     )
     return BacktestReport(metrics=metrics, deals=tuple(deals))
@@ -492,28 +648,43 @@ class TestEveryReportingStageWritesItsReport:
             )
         sink = TappedReportWriter(tmp_path / "reports")
 
+        configs = _configs()
+        artifacts = _artifacts()
+        deps, funnel = _authenticated_deps(
+            conn, campaign=campaign, candidate=candidate, artifacts=artifacts, configs=configs,
+            base=_TesterDeps(
+                run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn, report_sink=sink,
+            ),
+        )
+
         outcome = run_candidate_pipeline(
             conn,
             approved=_approved_target(),
             campaign=campaign,
             candidate=candidate,
             strategy=strategy,
-            artifacts=_artifacts(),
-            configs=_configs(),
+            artifacts=artifacts,
+            configs=configs,
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
             tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
-            deps=_TesterDeps(
-                run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
-                parse_report_fn=fake.parse_report_fn,
-                report_sink=sink,
-            ),
+            deps=deps,
             retry_policy=RetryPolicy(),
             oos_spend_confirmed=True,
         )
 
         # Precondition, never the assertion.
         assert outcome.kind is OutcomeKind.APPROVED
+        assert any(call.stage == "SCREENING_MODEL1_M1_OHLC" for call in funnel.calls)
+        assert all(
+            call.model == 1
+            for call in funnel.calls
+            if call.stage == "SCREENING_MODEL1_M1_OHLC"
+        )
+        assert {
+            call.stage for call in funnel.calls if call.model == 4
+        } == {"winner-revalidation", "final-oos"}
         assert sink.backtest_trial_counts, "no backtest reached the sink at all"
 
         # EVERY emission carries the count -- not merely the first. The
@@ -559,22 +730,28 @@ class TestEveryReportingStageWritesItsReport:
         )
         sink = TappedReportWriter(tmp_path / "reports")
 
+        configs = _configs()
+        artifacts = _artifacts()
+        deps, funnel = _authenticated_deps(
+            conn, campaign=campaign, candidate=candidate, artifacts=artifacts, configs=configs,
+            base=_TesterDeps(
+                run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn, report_sink=sink,
+            ),
+        )
+
         outcome = run_candidate_pipeline(
             conn,
             approved=_approved_target(),
             campaign=campaign,
             candidate=candidate,
             strategy=strategy,
-            artifacts=_artifacts(),
-            configs=_configs(),
+            artifacts=artifacts,
+            configs=configs,
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
             tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
-            deps=_TesterDeps(
-                run_backtest_fn=(fake := _happy_fake()).run_backtest_fn,
-                parse_report_fn=fake.parse_report_fn,
-                report_sink=sink,
-            ),
+            deps=deps,
             retry_policy=RetryPolicy(),
             oos_spend_confirmed=True,
         )
@@ -602,22 +779,33 @@ class TestEveryReportingStageWritesItsReport:
         sink = TappedReportWriter(reports_root)
         fake = _happy_fake()
 
+        configs = _configs()
+        artifacts = _artifacts()
+        deps, _ = _authenticated_deps(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            configs=configs,
+            base=_TesterDeps(
+                run_backtest_fn=fake.run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+                report_sink=sink,
+            ),
+        )
+
         outcome = run_candidate_pipeline(
             conn,
             approved=_approved_target(),
             campaign=campaign,
             candidate=candidate,
             strategy=strategy,
-            artifacts=_artifacts(),
-            configs=_configs(),
+            artifacts=artifacts,
+            configs=configs,
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
             tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
-            deps=_TesterDeps(
-                run_backtest_fn=fake.run_backtest_fn,
-                parse_report_fn=fake.parse_report_fn,
-                report_sink=sink,
-            ),
+            deps=deps,
             retry_policy=RetryPolicy(),
             oos_spend_confirmed=True,
         )
@@ -709,20 +897,32 @@ class TestEveryReportingStageWritesItsReport:
         )
         fake = _happy_fake()
 
+        configs = _configs()
+        artifacts = _artifacts()
+        deps, _ = _authenticated_deps(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            configs=configs,
+            base=_TesterDeps(
+                run_backtest_fn=fake.run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+            ),
+        )
+
         outcome = run_candidate_pipeline(
             conn,
             approved=_approved_target(),
             campaign=campaign,
             candidate=candidate,
             strategy=strategy,
-            artifacts=_artifacts(),
-            configs=_configs(),
+            artifacts=artifacts,
+            configs=configs,
             usage=_SAFE_USAGE,
             now_fn=_now_fn_factory(),
             tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
-            deps=_TesterDeps(
-                run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn
-            ),
+            deps=deps,
             retry_policy=RetryPolicy(),
             oos_spend_confirmed=True,
         )

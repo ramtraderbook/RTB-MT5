@@ -14,8 +14,9 @@ from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
-from rtb.api.models import ThresholdProjection
+from rtb.api.models import PersistedEvidenceReference, ThresholdProjection
 from rtb.api.projections import candidate_dossier, design_dossier
+from rtb.api.routes.campaigns import _require_passing_causal_reference
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.machine import transition
 from rtb.causality.models import (
@@ -168,6 +169,27 @@ def test_dossier_routes_are_read_only_and_link_exact_slugs(tmp_path: Path) -> No
         "design-failed",
     ]
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "reference",
+    (
+        None,
+        PersistedEvidenceReference(
+            record_id=1, status="INCONCLUSIVE", sha256="a" * 64,
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        ),
+        # This simulates a matching lineage digest whose evidence authentication
+        # failed: its reference must remain non-passing and cannot be dereferenced.
+        PersistedEvidenceReference(
+            record_id=1, status="INCONCLUSIVE", sha256="b" * 64,
+            recorded_at_utc="2020-01-01T00:00:00Z",
+        ),
+    ),
+)
+def test_schema3_causal_reference_requires_authenticated_pass_before_digest_use(reference) -> None:
+    with pytest.raises(ValueError, match="causal evidence"):
+        _require_passing_causal_reference(reference)
 
 
 def test_professional_dossier_is_select_only_and_never_infers_pass_from_incomplete_lineage(
