@@ -73,6 +73,8 @@ class DiagnosticExecution:
     total_trades: int | None = None
     max_drawdown: float | None = None
     divergence: dict[str, object] | None = None
+    # Serialized by the producer before this authority signs the outcome.
+    report_payload: dict[str, object] | None = None
 
 
 def _materialize_divergence(
@@ -373,6 +375,8 @@ def run_attested_diagnostic(
             outcome["total_trades"] = execution.total_trades
         if execution.max_drawdown is not None:
             outcome["max_drawdown"] = execution.max_drawdown
+        if execution.report_payload is not None:
+            outcome["report"] = execution.report_payload
         outcome["market_divergence"] = (
             canonical_divergence_material(execution.divergence)
             if execution.divergence is not None else False

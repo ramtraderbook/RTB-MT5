@@ -41,6 +41,7 @@ from rtb.orchestrator.producers import (
     build_final_oos_producer,
     build_revalidation_producer,
 )
+from rtb.orchestrator.professional import DiagnosticExecution
 from rtb.orchestrator.staged_optimization import run_funnel_selection
 from rtb.owned_process import (
     OwnedProcessMetadata,
@@ -92,6 +93,17 @@ from tests.test_professional_receipts import (
     _run_diagnostic,
 )
 from tests.test_staged_optimization_resume import _policy
+
+
+def test_diagnostic_execution_preserves_immutable_report_payload() -> None:
+    """Accepted Model4 evidence must retain the parsed report for later ingestion."""
+    payload = {"metrics": {"total_net_profit": 1.0}, "deals": []}
+
+    execution = DiagnosticExecution(
+        receipt=object(), diagnostic_log=b"", report_payload=payload
+    )
+
+    assert execution.report_payload == payload
 
 
 @pytest.mark.parametrize("confirmation", [{}, {"oos_spend_confirmed": False}, {"oos_spend_confirmed": None}, {"oos_spend_confirmed": 1}])

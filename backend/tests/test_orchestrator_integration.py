@@ -35,6 +35,7 @@ end-to-end execution belongs to `test_production_path_integration.py`.
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 import logging
@@ -105,6 +106,7 @@ from rtb.storage.campaigns import (
     WalkForwardResultRepository,
 )
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report, run_hash
+from rtb.storage.oos_promotion import OOSPromotionPolicy
 from rtb.storage.repositories import (
     BacktestRepository,
     DealRepository,
@@ -165,7 +167,12 @@ def conn() -> sqlite3.Connection:
     return db.connect(":memory:")
 
 
-def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
+def _make_campaign(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: str,
+    oos_promotion_policy: OOSPromotionPolicy | None = None,
+) -> Campaign:
     return CampaignRepository(conn).create(
         campaign_id=campaign_id,
         spec_json="{}",
@@ -178,6 +185,7 @@ def _make_campaign(conn: sqlite3.Connection, *, campaign_id: str) -> Campaign:
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
         execution_fidelity=ExecutionFidelityPolicy(),
+        oos_promotion_policy=oos_promotion_policy,
     )
 
 
@@ -218,7 +226,7 @@ def _make_candidate_at_smoke_test_passed(
     designs.draft(
         campaign_id=campaign.id, design_id=design_id,
         design_json=synthetic_design_json(strategy_id=strategy.strategy_id),
-        created_at_utc="2020-01-02T00:00:00Z",
+        created_at_utc="2020-01-02T00:00:00Z", fingerprint=f"funnel-{candidate.id}",
     )
     designs.finalize_generated(
         design_id=design_id, candidate_id=candidate.id, code_sha256=_CODE_SHA256,
@@ -293,6 +301,53 @@ def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
     so the simulated `dd_p90` is always 0) -- kept SEPARATE from
     `_make_profitable_report()` for exactly that reason."""
     return _make_profitable_report(n_trades=n_trades, max_drawdown=10.0)
+
+
+def _make_economic_report(
+    trade_nets: tuple[float, ...],
+    *,
+    max_drawdown: float = 10.0,
+    headline_net_profit: float | None = None,
+) -> BacktestReport:
+    """Build controlled paired-deal evidence with an optional headline override.
+
+    The override exists only for the defensive classification regression: it
+    proves that a signed, selectable Model4 headline cannot bypass the stricter
+    paired-trade expectancy check when those two evidence views disagree.
+    """
+    deals: list[_TesterDeal] = []
+    balance = 10_000.0
+    base_time = datetime(2020, 1, 1)
+    for index, net in enumerate(trade_nets):
+        entry_ticket = 2 * index + 1
+        exit_ticket = entry_ticket + 1
+        deals.append(_TesterDeal(
+            time=base_time + timedelta(hours=2 * index), deal=entry_ticket, symbol="EURUSD",
+            type="buy", direction="in", volume=1.0, price=1.1000, order=entry_ticket,
+            commission=0.0, swap=0.0, profit=0.0, balance=balance, comment="",
+        ))
+        balance += net
+        deals.append(_TesterDeal(
+            time=base_time + timedelta(hours=2 * index + 1), deal=exit_ticket, symbol="EURUSD",
+            type="sell", direction="out", volume=1.0, price=1.1025, order=exit_ticket,
+            commission=0.0, swap=0.0, profit=net, balance=balance, comment="",
+        ))
+    paired_net_profit = sum(trade_nets)
+    net_profit = paired_net_profit if headline_net_profit is None else headline_net_profit
+    gross_profit = sum(net for net in trade_nets if net > 0)
+    gross_loss = sum(net for net in trade_nets if net < 0)
+    if headline_net_profit is not None:
+        gross_profit = max(headline_net_profit, 1.0)
+        gross_loss = 0.0
+    return BacktestReport(
+        metrics=BacktestMetrics(
+            total_net_profit=net_profit, gross_profit=gross_profit, gross_loss=gross_loss,
+            profit_factor=gross_profit / abs(gross_loss) if gross_loss else 999.0,
+            expected_payoff=net_profit / len(trade_nets), total_trades=len(trade_nets),
+            max_drawdown=max_drawdown, max_drawdown_percent=0.1,
+        ),
+        deals=tuple(deals),
+    )
 
 
 def _make_profitable_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
@@ -376,9 +431,11 @@ def _run(
     candidate: Candidate,
     strategy: Strategy,
     deps: _TesterDeps,
+    artifacts: CandidateArtifacts | None = None,
     configs: PipelineConfigs | None = None,
     retry_policy: RetryPolicy | None = None,
     tracking: TrackingConfig | None = None,
+    oos_spend_confirmed: bool = True,
 ):
     return run_candidate_pipeline(
         conn,
@@ -386,7 +443,7 @@ def _run(
         campaign=campaign,
         candidate=candidate,
         strategy=strategy,
-        artifacts=_artifacts(),
+        artifacts=artifacts or _artifacts(),
         configs=configs or _configs(),
         usage=_SAFE_USAGE,
         now_fn=_now_fn_factory(),
@@ -394,7 +451,7 @@ def _run(
         deps=deps,
         retry_policy=retry_policy or RetryPolicy(),
         tracking=tracking,
-        oos_spend_confirmed=True,
+        oos_spend_confirmed=oos_spend_confirmed,
     )
 
 
@@ -487,16 +544,20 @@ def _authenticated_run(
     report: BacktestReport | None = None,
     retry_policy: RetryPolicy | None = None,
     tracking: TrackingConfig | None = None,
+    oos_spend_confirmed: bool = True,
+    configs: PipelineConfigs | None = None,
 ) -> tuple[object, SyntheticFunnel]:
-    configs = _configs()
+    configs = configs or _configs()
+    artifacts = dataclasses.replace(_artifacts(), design_id=f"funnel-{candidate.id}")
     deps, funnel = _authenticated_deps(
-        conn, campaign=campaign, candidate=candidate, artifacts=_artifacts(), configs=configs,
+        conn, campaign=campaign, candidate=candidate, artifacts=artifacts, configs=configs,
         base=fake.deps(), report=report or _optimization_probe_report(),
     )
     return (
         _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps,
-            configs=configs, retry_policy=retry_policy, tracking=tracking,
+            artifacts=artifacts, configs=configs, retry_policy=retry_policy, tracking=tracking,
+            oos_spend_confirmed=oos_spend_confirmed,
         ),
         funnel,
     )
@@ -621,6 +682,53 @@ class TestAuthenticatedSuccessfulFlows:
             "MONTE_CARLO_PASSED", "APPROVED_FOR_DEMO",
         ]
 
+    def test_non_positive_selected_model4_report_is_economic_rejection(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        policy = OOSPromotionPolicy.calibrated_defaults()
+        campaign = _make_campaign(
+            conn,
+            campaign_id="camp_authenticated_selected_negative",
+            oos_promotion_policy=policy,
+        )
+        strategy = _register_strategy(
+            conn, strategy_id="strat_authenticated_selected_negative", magic=930109
+        )
+        candidate = _make_candidate_at_smoke_test_passed(
+            conn,
+            campaign=campaign,
+            candidate_id="cand_authenticated_selected_negative",
+            strategy=strategy,
+        )
+        outcome, funnel = _authenticated_run(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            fake=FakeTester([_make_profitable_report()]),
+            report=_make_economic_report(
+                (-1.0,) * 40, headline_net_profit=20.0
+            ),
+            configs=dataclasses.replace(
+                _configs(), oos_promotion_policy=policy
+            ),
+        )
+
+        assert outcome.kind is OutcomeKind.REJECTED_BY_GATE
+        assert outcome.final_state == CandidateState.CANDIDATE_REJECTED.value
+        assert [call.model for call in funnel.calls] == [1, 1, 1, 4]
+        assert {call.stage for call in funnel.calls if call.model == 4} == {
+            "winner-revalidation"
+        }
+        assert OOSResultRepository(conn).get(campaign.id) is None
+        assert conn.execute("SELECT COUNT(*) FROM final_oos_owners").fetchone()[0] == 0
+        selected_backtest_id = CandidateBacktestRepository(conn).get(
+            candidate.id, "winner-revalidation"
+        )
+        assert selected_backtest_id is not None
+        paired = DealRepository(conn).list_for_backtest(selected_backtest_id)
+        assert sum(deal.profit + deal.commission + deal.swap for deal in paired) == -40.0
+
     def test_tracking_is_persisted_and_fail_open(
         self, conn: sqlite3.Connection, tmp_path: Path, caplog: pytest.LogCaptureFixture
     ) -> None:
@@ -712,8 +820,9 @@ class TestAuthenticatedSuccessfulFlows:
             conn, campaign=campaign, candidate_id="cand_authenticated_resume", strategy=strategy
         )
         configs = _configs()
+        artifacts = dataclasses.replace(_artifacts(), design_id=f"funnel-{candidate.id}")
         deps, funnel = _authenticated_deps(
-            conn, campaign=campaign, candidate=candidate, artifacts=_artifacts(), configs=configs,
+            conn, campaign=campaign, candidate=candidate, artifacts=artifacts, configs=configs,
             base=FakeTester([_make_profitable_report()]).deps(),
             report=_optimization_probe_report(),
         )
@@ -729,7 +838,7 @@ class TestAuthenticatedSuccessfulFlows:
         monkeypatch.setattr(driver, "_step_out_of_sample_passed", stop_after_committed_oos)
         stopped = _run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy, deps=deps,
-            configs=configs, retry_policy=RetryPolicy(max_attempts=1),
+            artifacts=artifacts, configs=configs, retry_policy=RetryPolicy(max_attempts=1),
         )
         assert stopped.kind is OutcomeKind.INCONCLUSIVE
         assert stopped.attempts == 1
@@ -744,7 +853,7 @@ class TestAuthenticatedSuccessfulFlows:
         resumed = _run(
             conn, campaign=campaign,
             candidate=CandidateRepository(conn).get(candidate.candidate_id), strategy=strategy,
-            deps=deps, configs=configs,
+            deps=deps, artifacts=artifacts, configs=configs,
         )
         assert resumed.kind is OutcomeKind.APPROVED
         assert OOSResultRepository(conn).get(campaign.id).backtest_id == first_oos_id

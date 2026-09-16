@@ -69,6 +69,7 @@ from rtb.orchestrator.driver import (
     _oos_promotion_passes,
     _oos_significance_evidence,
     _OOSPromotionPreflight,
+    _preflight_oos_promotion,
     _professional_oos_result,
     _reserve_legacy_oos_dispatch,
     _resolve_effective_params,
@@ -907,6 +908,7 @@ def _setup_persisted_m1_robustness_for_screening(
     screening_opt_in: bool,
     legacy_execution_fidelity: bool = False,
     profile_bound: bool = True,
+    oos_promotion_policy: OOSPromotionPolicy | None = None,
 ) -> tuple[Candidate, Campaign, Strategy, PipelineConfigs]:
     """Park a profile-bound candidate after its persisted Model1 evidence."""
 
@@ -920,7 +922,12 @@ def _setup_persisted_m1_robustness_for_screening(
             WalkForwardMode.ANCHORED, 1, 20, 5, 5, max_fold_profit_share=1.0
         ),
     )
-    campaign = _make_campaign(conn, campaign_id=f"camp_{name}", screening_opt_in=screening_opt_in)
+    campaign = _make_campaign(
+        conn,
+        campaign_id=f"camp_{name}",
+        screening_opt_in=screening_opt_in,
+        oos_promotion_policy=oos_promotion_policy,
+    )
     strategy = _register_strategy(conn, strategy_id=f"strat_{name}", magic=_stable_magic(name))
     candidate = _make_candidate(
         conn, campaign=campaign, candidate_id=f"cand_{name}", strategy=strategy
@@ -3178,15 +3185,63 @@ def test_screening_checkpoint_is_reachable_without_oos_consent(conn, monkeypatch
     assert ScreeningRepository(conn).get(candidate.id) is None
 
 
-def test_model4_finishes_then_pauses_before_oos_without_consent(conn, monkeypatch):
+def test_funnel_search_cost_preflight_still_refuses_before_model4(conn, monkeypatch):
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    policy = OOSPromotionPolicy.calibrated_defaults()
     candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
-        conn, monkeypatch, name="model4_no_oos_consent", screening_opt_in=True
+        conn,
+        monkeypatch,
+        name="search_cost_before_model4",
+        screening_opt_in=False,
+        oos_promotion_policy=policy,
     )
+    configs = dataclasses.replace(configs, oos_promotion_policy=policy)
+    model4_calls: list[str] = []
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._strict_search_trial_count",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            DegradedInputError("search cost unavailable")
+        ),
+    )
+
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        configs=configs,
+        deps=dataclasses.replace(
+            FakeTester([]).deps(),
+            revalidation_producer_fn=lambda **_kwargs: model4_calls.append("model4"),
+            final_oos_fn=lambda **_: pytest.fail("OOS after failed cheap preflight"),
+        ),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert model4_calls == []
+    assert OOSResultRepository(conn).get(campaign.id) is None
+
+
+def test_model4_missing_signed_payload_is_inconclusive_before_oos(conn, monkeypatch):
+    policy = OOSPromotionPolicy.calibrated_defaults()
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn,
+        monkeypatch,
+        name="model4_no_oos_consent",
+        screening_opt_in=True,
+        oos_promotion_policy=policy,
+    )
+    configs = dataclasses.replace(configs, oos_promotion_policy=policy)
     ScreeningRepository(conn).record(
         candidate_id=candidate.id, campaign_id=campaign.id, decision="continue",
         actor="test-operator", recorded_at_utc="2020-01-03T00:00:00Z",
     )
     calls = []
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._strict_search_trial_count",
+        lambda *_args, **_kwargs: 1,
+    )
 
     def revalidate(**_):
         calls.append("model4")
@@ -3204,10 +3259,67 @@ def test_model4_finishes_then_pauses_before_oos_without_consent(conn, monkeypatc
         conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs,
         deps=deps, oos_spend_confirmed=False,
     )
-    assert calls == ["model4", "causality"]
-    assert outcome.kind is OutcomeKind.OPERATOR_DECISION_REQUIRED
-    assert outcome.retry_hint == "confirm-oos-spend"
+    assert calls == ["model4"]
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
     assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert OOSResultRepository(conn).get(campaign.id) is None
+    assert conn.execute("SELECT COUNT(*) FROM final_oos_owners").fetchone()[0] == 0
+
+
+def test_profile_bound_legacy_fidelity_with_promotion_policy_refuses_before_oos(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A legacy profile-bound campaign cannot substitute Model1 base evidence."""
+    policy = OOSPromotionPolicy.calibrated_defaults()
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver._strict_search_trial_count", lambda *_args, **_kwargs: 1
+    )
+    candidate, campaign, strategy, configs = _setup_persisted_m1_robustness_for_screening(
+        conn,
+        monkeypatch,
+        name="legacy_promotion_without_fidelity",
+        screening_opt_in=False,
+        legacy_execution_fidelity=True,
+        oos_promotion_policy=policy,
+    )
+    configs = dataclasses.replace(configs, oos_promotion_policy=policy)
+    base_reads: list[tuple[int, str]] = []
+    original_repository = CandidateBacktestRepository
+
+    class NoBaseEvidenceRepository:
+        def __init__(self, connection: sqlite3.Connection) -> None:
+            self._delegate = original_repository(connection)
+
+        def get(self, candidate_id: int, stage: str) -> int | None:
+            if stage == "in-sample":
+                base_reads.append((candidate_id, stage))
+                pytest.fail("legacy promotion must not read base in-sample evidence")
+            return self._delegate.get(candidate_id, stage)
+
+    monkeypatch.setattr(
+        "rtb.orchestrator.driver.CandidateBacktestRepository", NoBaseEvidenceRepository
+    )
+    oos_calls: list[str] = []
+    outcome = _run(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        strategy=strategy,
+        configs=configs,
+        deps=dataclasses.replace(
+            FakeTester([]).deps(),
+            final_oos_fn=lambda **_kwargs: oos_calls.append("oos"),
+        ),
+    )
+
+    assert outcome.kind is OutcomeKind.INCONCLUSIVE
+    assert outcome.final_state == CandidateState.OPTIMIZED.value
+    assert outcome.failure == (
+        "DegradedInputError('OOS promotion requires accepted decisive revalidation evidence')"
+    )
+    assert base_reads == []
+    assert oos_calls == []
     assert OOSResultRepository(conn).get(campaign.id) is None
     assert conn.execute("SELECT COUNT(*) FROM final_oos_owners").fetchone()[0] == 0
 
@@ -4045,53 +4157,42 @@ def test_oos_promotion_preflight_refuses_before_backtest_dispatch(
 
 
 @pytest.mark.parametrize(
-    ("oos_report", "expected_kind", "expected_passed"),
+    ("oos_report", "expected_passed"),
     (
-        pytest.param(
-            _make_significance_oos_report(n_trades=75, wins=60),
-            OutcomeKind.APPROVED,
-            True,
-            id="strong-75-trade-pass",
-        ),
+        pytest.param(_make_significance_oos_report(n_trades=75, wins=60), True, id="strong-75-trade-pass"),
         pytest.param(
             _make_significance_oos_report(n_trades=41, wins=36),
-            OutcomeKind.APPROVED,
             True,
             id="exact-five-non-wins-boundary-pass",
         ),
         pytest.param(
             _make_significance_oos_report(n_trades=20, wins=12),
-            OutcomeKind.REJECTED_BY_GATE,
             False,
             id="healthy-20-trades-fails-when-ci-crosses-breakeven",
         ),
         pytest.param(
             _make_profitable_report(n_trades=1),
-            OutcomeKind.REJECTED_BY_GATE,
             False,
             id="one-economic-operation-degenerate-traded-window",
+        ),
+        pytest.param(
+            dataclasses.replace(_make_profitable_report(), deals=()),
+            False,
+            id="positive-headline-without-oos-deals",
+        ),
+        pytest.param(
+            dataclasses.replace(
+                _make_profitable_report(),
+                deals=_make_profitable_report().deals[:1],
             ),
-            pytest.param(
-                dataclasses.replace(_make_profitable_report(), deals=()),
-                OutcomeKind.REJECTED_BY_GATE,
-                False,
-                id="positive-headline-without-oos-deals",
-            ),
-            pytest.param(
-                dataclasses.replace(
-                    _make_profitable_report(),
-                    deals=_make_profitable_report().deals[:1],
-                ),
-                OutcomeKind.REJECTED_BY_GATE,
-                False,
-                id="positive-headline-with-inconsistent-oos-deals",
+            False,
+            id="positive-headline-with-inconsistent-oos-deals",
         ),
     ),
 )
-def test_oos_promotion_policy_drives_a_binary_legacy_oos_verdict(
+def test_oos_promotion_policy_drives_a_binary_selected_evidence_oos_verdict(
     conn: sqlite3.Connection,
     oos_report: BacktestReport,
-    expected_kind: OutcomeKind,
     expected_passed: bool,
 ) -> None:
     campaign = _make_campaign(
@@ -4188,68 +4289,43 @@ def test_oos_promotion_policy_drives_a_binary_legacy_oos_verdict(
             "2020-01-03T00:00:00Z",
         ),
     )
-    fake = FakeTester([_make_profitable_report()] * 10 + [oos_report])
-    configs = dataclasses.replace(
-        _configs(), oos_promotion_policy=OOSPromotionPolicy.calibrated_defaults()
-    )
-
-    outcome = _run(
+    selected = ingest_report(
         conn,
-        campaign=campaign,
-        candidate=candidate,
-        strategy=strategy,
-        configs=configs,
-        artifacts=dataclasses.replace(_artifacts(), design_id=design_id),
-        deps=fake.deps(),
+        _make_profitable_report(),
+        binding,
+        ingested_at_utc="2020-01-04T00:00:00Z",
+        candidate_stage=CandidateStageBinding(
+            candidate.id,
+            "winner-revalidation",
+            "2020-01-04T00:00:00Z",
+        ),
+    )
+    oos = ingest_report(
+        conn,
+        oos_report,
+        binding,
+        ingested_at_utc="2020-01-05T00:00:00Z",
+        candidate_stage=CandidateStageBinding(
+            candidate.id,
+            "out-of-sample",
+            "2020-01-05T00:00:00Z",
+        ),
+    )
+    preflight = _preflight_oos_promotion(
+        conn,
+        revalidation_backtest_id=selected.backtest_id,
+        search_cost=1,
     )
 
-    assert outcome.kind is expected_kind
-    assert len(fake.calls) == 11
-    oos = OOSResultRepository(conn).get(campaign.id)
-    assert oos is not None
-    assert oos.passed is expected_passed
-    evidence = json.loads(oos.metrics_json)
-    assert evidence["envelope_version"] == 1
-    assert evidence["oos_promotion"]["verdict"] == ("PASS" if expected_passed else "FAIL")
-    assert evidence["oos_promotion"]["search_cost"]["present"] is True
-    assert evidence["oos_promotion"]["policy"] == {
-        "name": "professional-oos-promotion",
-        "version": 3,
-        "thresholds": {
-            "minimum_normal_approximation_count": 5,
-            "minimum_stressed_net_expectancy": 0.0,
-            "maximum_drawdown_pct": 20.0,
-            "maximum_profit_concentration": 0.5,
-            "minimum_profitable_subperiod_fraction": 0.6,
-            "maximum_is_degradation": 0.5,
-        },
-    }
-    assert outcome.oos_backtest_id == oos.backtest_id
-    stage = CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample")
-    assert stage == oos.backtest_id
-    if not expected_passed:
-        assert outcome.stopped_at == CandidateState.OPTIMIZED.value
-        rejected = CandidateRepository(conn).get(candidate.candidate_id)
-        assert rejected.state == CandidateState.CANDIDATE_REJECTED.value
-        assert CampaignRepository(conn).get(campaign.campaign_id).state == "CAMPAIGN_REJECTED"
+    result = _professional_oos_result(
+        conn,
+        backtest_id=oos.backtest_id,
+        metrics=oos_report.metrics,
+        policy=OOSPromotionPolicy.calibrated_defaults(),
+        preflight=preflight,
+    )
 
-        # Observation #7760: a professional-policy OOS rejection records
-        # passed=false and atomically terminalizes the candidate/campaign.
-        # A later legacy/default drive must refuse before reevaluation, not
-        # reinterpret the locked look under its weaker criterion.
-        retry = FakeTester([_make_profitable_report(n_trades=75)])
-        with pytest.raises(UnsupportedEntryStateError):
-            _run(
-                conn,
-                campaign=campaign,
-                candidate=rejected,
-                strategy=strategy,
-                configs=_configs(),
-                artifacts=dataclasses.replace(_artifacts(), design_id=design_id),
-                deps=retry.deps(),
-            )
-        assert retry.calls == []
-        assert OOSResultRepository(conn).get(campaign.id).passed is False
+    assert (result.verdict is EvidenceVerdict.PASS) is expected_passed
 
 
 def test_professional_oos_policy_rejects_negative_net_profit() -> None:
@@ -6082,3 +6158,335 @@ def test_screening_decision_concurrent_identical_requests_replay_one_row(
             )
     finally:
         verify_conn.close()
+
+
+def test_selected_revalidation_ingests_only_accepted_second_position(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The selected Model4 attempt, not Model1/base evidence, owns OOS preflight."""
+    import rtb.orchestrator.driver as driver
+
+    selected = '{"fast":2}'
+    attempt = SimpleNamespace(
+        attempt_id="attempt-2",
+        shortlist_position=2,
+        receipt_json="receipt",
+        outcome_json=json.dumps({
+            "report": {},
+            "report_sha256": "report-sha",
+            "status": "completed",
+            "accepted": True,
+            "causal_verdict": "PASS",
+            "net_profit": 2.0,
+            "total_trades": 2,
+        }),
+    )
+    receipt = SimpleNamespace(
+        canonical_sha256=lambda: "receipt-sha",
+        report_sha256="report-sha",
+        reservation_identity=SimpleNamespace(
+            requested_parameters_json=selected,
+            requested_window_from_utc="2020-01-01T00:00:00Z",
+            requested_window_to_utc="2020-02-01T00:00:00Z",
+        ),
+        post_run_evidence=SimpleNamespace(
+            effective_parameters_json=selected,
+            actual_window_from_utc="2020-01-01T00:00:00Z",
+            actual_window_to_utc="2020-02-01T00:00:00Z",
+        ),
+    )
+    captured: dict[str, object] = {}
+    monkeypatch.setattr(
+        driver, "FunnelCalibrationRepository",
+        lambda _conn: SimpleNamespace(
+            outcome=lambda _candidate_id: RevalidationOutcome("PASS", selected, 2),
+            get_attempt=lambda _candidate_id, position: SimpleNamespace(
+                professional_attempt_id="attempt-2", parameters_json=selected, receipt_sha256="receipt-sha"
+            ) if position == 2 else pytest.fail("first position was selected"),
+        ),
+    )
+    monkeypatch.setattr(
+        driver, "ProfessionalAttemptRepository",
+        lambda _conn: SimpleNamespace(require_passing_attempt=lambda **_kwargs: attempt),
+    )
+    monkeypatch.setattr(driver.TesterExecutionReceipt, "from_json", lambda _value: receipt)
+    monkeypatch.setattr(
+        driver, "_report_from_payload",
+        lambda _payload: SimpleNamespace(metrics=SimpleNamespace(total_net_profit=2.0, total_trades=2)),
+    )
+    monkeypatch.setattr(
+        driver, "ingest_report",
+        lambda _conn, _report, _binding, **kwargs: captured.update(kwargs) or SimpleNamespace(backtest_id=73),
+    )
+
+    timestamps: list[str] = []
+    backtest_id, attempt_id = driver._selected_revalidation_backtest_id(
+        object(), candidate=SimpleNamespace(id=11), binding=object(),
+        selected_parameters_json=selected,
+        now_fn=lambda: timestamps.append("2020-03-01T00:00:00Z") or timestamps[-1],
+    )
+
+    assert (backtest_id, attempt_id) == (73, "attempt-2")
+    assert timestamps == ["2020-03-01T00:00:00Z"]
+    stage = captured["candidate_stage"]
+    assert stage.stage == "winner-revalidation"
+    assert json.loads(stage.inputs_json)["attempt_id"] == "attempt-2"
+    assert json.loads(stage.inputs_json)["parameters_json"] == selected
+    assert stage.evaluation_from_utc == "2020-01-01T00:00:00Z"
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("parameter-mismatch", "attempt is unavailable"),
+        ("foreign-attempt", "report is unverifiable"),
+        ("missing-payload", "report is unverifiable"),
+        ("receipt-report-mismatch", "does not match its authority"),
+    ],
+)
+def test_selected_revalidation_evidence_fails_closed_before_ingest(
+    monkeypatch: pytest.MonkeyPatch,
+    case: str,
+    message: str,
+) -> None:
+    import rtb.orchestrator.driver as driver
+
+    selected = '{"fast":2}'
+    decisive_parameters = '{"fast":1}' if case == "parameter-mismatch" else selected
+    monkeypatch.setattr(
+        driver,
+        "FunnelCalibrationRepository",
+        lambda _conn: SimpleNamespace(
+            outcome=lambda _candidate_id: RevalidationOutcome("PASS", selected, 2),
+            get_attempt=lambda *_args: SimpleNamespace(
+                professional_attempt_id="attempt-2",
+                parameters_json=decisive_parameters,
+                receipt_sha256="receipt-sha",
+            ),
+        ),
+    )
+    attempt = SimpleNamespace(
+        attempt_id="attempt-2",
+        shortlist_position=2,
+        receipt_json="receipt",
+        outcome_json=json.dumps(
+            {}
+            if case == "missing-payload"
+            else {
+                "report": {},
+                "report_sha256": (
+                    "different-report-sha"
+                    if case == "receipt-report-mismatch"
+                    else "report-sha"
+                ),
+                "status": "completed",
+                "accepted": True,
+                "causal_verdict": "PASS",
+                "net_profit": 2.0,
+                "total_trades": 2,
+            }
+        ),
+    )
+
+    def require_passing_attempt(**_kwargs: object) -> object:
+        if case == "foreign-attempt":
+            raise ValueError("professional attempt is not an authenticated committed PASS")
+        return attempt
+
+    monkeypatch.setattr(
+        driver,
+        "ProfessionalAttemptRepository",
+        lambda _conn: SimpleNamespace(require_passing_attempt=require_passing_attempt),
+    )
+    receipt = SimpleNamespace(
+        canonical_sha256=lambda: "receipt-sha",
+        report_sha256="report-sha",
+        reservation_identity=SimpleNamespace(
+            requested_parameters_json=selected,
+            requested_window_from_utc="2020-01-01T00:00:00Z",
+            requested_window_to_utc="2020-02-01T00:00:00Z",
+        ),
+        post_run_evidence=SimpleNamespace(
+            effective_parameters_json=selected,
+            actual_window_from_utc="2020-01-01T00:00:00Z",
+            actual_window_to_utc="2020-02-01T00:00:00Z",
+        ),
+    )
+    monkeypatch.setattr(driver.TesterExecutionReceipt, "from_json", lambda _value: receipt)
+    monkeypatch.setattr(
+        driver,
+        "_report_from_payload",
+        lambda _payload: SimpleNamespace(
+            metrics=SimpleNamespace(total_net_profit=2.0, total_trades=2)
+        ),
+    )
+    ingest_calls: list[object] = []
+    monkeypatch.setattr(
+        driver,
+        "ingest_report",
+        lambda *_args, **_kwargs: ingest_calls.append(object()),
+    )
+
+    with pytest.raises(DegradedInputError, match=message):
+        driver._selected_revalidation_backtest_id(
+            object(),
+            candidate=SimpleNamespace(id=11),
+            binding=object(),
+            selected_parameters_json=selected,
+            now_fn=lambda: "2020-03-01T00:00:00Z",
+        )
+
+    assert ingest_calls == []
+
+
+def test_selected_preflight_ignores_negative_base_expectancy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The accepted Model4 backtest id replaces the original base evidence."""
+    import rtb.orchestrator.driver as driver
+
+    base_lookups: list[tuple[int, str]] = []
+    selected_id = 73
+    monkeypatch.setattr(driver, "_strict_search_trial_count", lambda *_args, **_kwargs: 9)
+    monkeypatch.setattr(
+        driver,
+        "CandidateBacktestRepository",
+        lambda _conn: SimpleNamespace(
+            get=lambda candidate_id, stage: base_lookups.append((candidate_id, stage)) or 41
+        ),
+    )
+    monkeypatch.setattr(
+        driver, "BacktestRepository", lambda _conn: SimpleNamespace(get=lambda backtest_id: backtest_id)
+    )
+    monkeypatch.setattr(
+        driver,
+        "_paired_trade_nets",
+        lambda _conn, *, backtest_id: (
+            ((25.0, datetime(2020, 1, 1)),) if backtest_id == selected_id
+            else ((-25.0, datetime(2020, 1, 1)),)
+        ),
+    )
+
+    result = _preflight_oos_promotion(
+        object(),
+        revalidation_backtest_id=selected_id,
+        search_cost=9,
+    )
+
+    assert result.search_cost == 9
+    assert result.in_sample_expectancy == 25.0
+    assert base_lookups == []
+
+
+def test_selected_preflight_propagates_incomplete_selected_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import rtb.orchestrator.driver as driver
+
+    monkeypatch.setattr(driver, "_strict_search_trial_count", lambda *_args, **_kwargs: 9)
+    monkeypatch.setattr(
+        driver, "BacktestRepository", lambda _conn: SimpleNamespace(get=lambda backtest_id: backtest_id)
+    )
+    monkeypatch.setattr(
+        driver,
+        "_paired_trade_nets",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            DegradedInputError("paired-trade evidence is incomplete")
+        ),
+    )
+
+    with pytest.raises(DegradedInputError, match="incomplete"):
+        _preflight_oos_promotion(
+            object(),
+            revalidation_backtest_id=73,
+            search_cost=9,
+        )
+
+
+def test_selected_preflight_rejects_non_finite_selected_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import rtb.orchestrator.driver as driver
+
+    monkeypatch.setattr(driver, "_strict_search_trial_count", lambda *_args, **_kwargs: 9)
+    monkeypatch.setattr(
+        driver, "BacktestRepository", lambda _conn: SimpleNamespace(get=lambda backtest_id: backtest_id)
+    )
+    monkeypatch.setattr(
+        driver,
+        "_paired_trade_nets",
+        lambda _conn, *, backtest_id: ((float("nan"), datetime(2020, 1, 1)),),
+    )
+
+    with pytest.raises(DegradedInputError, match="non-finite"):
+        _preflight_oos_promotion(
+            object(),
+            revalidation_backtest_id=73,
+            search_cost=9,
+        )
+
+
+def test_selected_expectancy_rejection_refuses_positive_or_unbound_evidence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The terminal writer independently derives the economic rejection fact."""
+    import rtb.campaign.pipeline as pipeline
+
+    selected = '{"fast":2}'
+    monkeypatch.setattr(
+        pipeline, "FunnelCalibrationRepository",
+        lambda _conn: SimpleNamespace(
+            outcome=lambda _candidate_id: RevalidationOutcome("PASS", selected, 2),
+            get_attempt=lambda *_args: SimpleNamespace(
+                professional_attempt_id="attempt-2", parameters_json=selected
+            ),
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline, "CandidateBacktestRepository",
+        lambda _conn: SimpleNamespace(get_evidence=lambda *_args: SimpleNamespace(
+            backtest_id=73, inputs_json=json.dumps({"attempt_id": "attempt-2", "parameters_json": selected})
+        )),
+    )
+    monkeypatch.setattr(
+        pipeline, "ProfessionalAttemptRepository",
+        lambda _conn: SimpleNamespace(require_passing_attempt=lambda **_kwargs: SimpleNamespace(shortlist_position=2)),
+    )
+    monkeypatch.setattr(pipeline, "DealRepository", lambda _conn: SimpleNamespace(list_for_backtest=lambda _id: ()))
+    monkeypatch.setattr(
+        pipeline, "pair_deals",
+        lambda _deals: SimpleNamespace(pairing_ok=True, trades=(SimpleNamespace(profit=1.0, commission=0.0, swap=0.0),)),
+    )
+
+    with pytest.raises(TypeError, match="non-positive paired expectancy"):
+        pipeline.record_selected_revalidation_expectancy_rejection(
+            object(), campaign=SimpleNamespace(), candidate=SimpleNamespace(id=11), usage=SimpleNamespace(),
+            selected_parameters_json=selected, attempt_id="attempt-2", backtest_id=73, now_utc="now",
+        )
+
+    rejected = SimpleNamespace(state=CandidateState.CANDIDATE_REJECTED.value)
+    transition_calls: list[dict[str, object]] = []
+    monkeypatch.setattr(
+        pipeline,
+        "pair_deals",
+        lambda _deals: SimpleNamespace(
+            pairing_ok=True,
+            trades=(SimpleNamespace(profit=-1.0, commission=0.0, swap=0.0),),
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "transition",
+        lambda *_args, **kwargs: transition_calls.append(kwargs) or rejected,
+    )
+
+    result = pipeline.record_selected_revalidation_expectancy_rejection(
+        object(), campaign=SimpleNamespace(), candidate=SimpleNamespace(id=11), usage=SimpleNamespace(),
+        selected_parameters_json=selected, attempt_id="attempt-2", backtest_id=73, now_utc="now",
+    )
+
+    assert result is rejected
+    assert transition_calls[0]["target_state"] is CandidateState.CANDIDATE_REJECTED
+    assert transition_calls[0]["reason"] == (
+        "winner-revalidation:rejected:selected-expectancy-non-positive"
+    )

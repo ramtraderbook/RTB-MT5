@@ -1261,6 +1261,10 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     execution.total_trades,
                     execution.report.metrics.max_drawdown if execution.report is not None else None,
                     _diagnostic_divergence(execution),
+                    report_payload=(
+                        _report_payload(execution.report)
+                        if isinstance(execution.report, BacktestReport) else None
+                    ),
                 )
 
             def run_revalidation_attempt(

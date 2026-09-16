@@ -115,6 +115,7 @@ from rtb.campaign.pipeline import (
     record_compile_result,
     record_optimization_rejection,
     record_revalidation_rejection,
+        record_selected_revalidation_expectancy_rejection,
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
@@ -197,6 +198,7 @@ from rtb.orchestrator.preflight import (
     _resolve_effective_params,
     verify_robustness_config_usable,
 )
+from rtb.orchestrator.producers import _report_from_payload
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.reporting.significance import NORMAL_APPROXIMATION_MINIMUM_COUNT, assess_net_results
 from rtb.robustness.engine import pnl_series_sha256, run_monte_carlo_with_visualization
@@ -246,7 +248,7 @@ from rtb.storage.evidence import (
     ProfessionalAttemptRepository,
     StagedOptimizationRepository,
 )
-from rtb.storage.funnel import ExecutionFidelityRepository
+from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
@@ -994,6 +996,93 @@ def _paired_trade_nets(
     return evidence
 
 
+def _selected_revalidation_backtest_id(
+    conn: sqlite3.Connection, *, candidate: Candidate, binding: StrategyBinding,
+    selected_parameters_json: str, now_fn: Callable[[], str],
+) -> tuple[int, str]:
+    """Ingest only the signed parsed report of the accepted Model4 winner."""
+    calibration = FunnelCalibrationRepository(conn).outcome(candidate.id)
+    if (
+        calibration is None
+        or calibration.verdict != "PASS"
+        or calibration.selected_shortlist_position not in (1, 2)
+        or calibration.selected_parameters_json != selected_parameters_json
+    ):
+        raise DegradedInputError("accepted decisive revalidation evidence is unavailable")
+    decisive = FunnelCalibrationRepository(conn).get_attempt(
+        candidate.id, calibration.selected_shortlist_position
+    )
+    if decisive is None or decisive.parameters_json != selected_parameters_json:
+        raise DegradedInputError("accepted decisive revalidation attempt is unavailable")
+    try:
+        attempt = ProfessionalAttemptRepository(conn).require_passing_attempt(
+            attempt_id=decisive.professional_attempt_id,
+            candidate_id=candidate.id,
+            stage="winner-revalidation",
+        )
+        if attempt is None:
+            raise DegradedInputError(
+                "accepted decisive revalidation attempt is unavailable"
+            )
+        receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
+        outcome = json.loads(attempt.outcome_json or "")
+        report = _report_from_payload(outcome["report"])
+        reservation = receipt.reservation_identity
+        observed = receipt.post_run_evidence
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise DegradedInputError("accepted decisive revalidation report is unverifiable") from exc
+    if reservation is None or observed is None:
+        raise DegradedInputError(
+            "accepted decisive revalidation report does not match its authority"
+        )
+    if (
+        attempt.shortlist_position != calibration.selected_shortlist_position
+        or receipt.canonical_sha256() != decisive.receipt_sha256
+        or reservation.requested_parameters_json != selected_parameters_json
+        or observed.effective_parameters_json != selected_parameters_json
+        or receipt.report_sha256 != outcome.get("report_sha256")
+        or outcome.get("status") != "completed"
+        or outcome.get("accepted") is not True
+        or outcome.get("causal_verdict") != "PASS"
+        or report.metrics.total_net_profit != outcome.get("net_profit")
+        or report.metrics.total_trades != outcome.get("total_trades")
+    ):
+        raise DegradedInputError(
+            "accepted decisive revalidation report does not match its authority"
+        )
+    context = json.dumps(
+        {
+            "attempt_id": attempt.attempt_id,
+            "parameters_json": selected_parameters_json,
+            "receipt_sha256": receipt.canonical_sha256(),
+            "report_sha256": receipt.report_sha256,
+            "requested_window_from_utc": reservation.requested_window_from_utc,
+            "requested_window_to_utc": reservation.requested_window_to_utc,
+            "observed_window_from_utc": observed.actual_window_from_utc,
+            "observed_window_to_utc": observed.actual_window_to_utc,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+    )
+    recorded_at_utc = now_fn()
+    ingested = ingest_report(
+        conn,
+        report,
+        binding,
+        ingested_at_utc=recorded_at_utc,
+        candidate_stage=CandidateStageBinding(
+            candidate_id=candidate.id,
+            stage="winner-revalidation",
+            recorded_at_utc=recorded_at_utc,
+            inputs_json=context,
+            evaluation_from_utc=observed.actual_window_from_utc,
+            evaluation_to_utc=observed.actual_window_to_utc,
+        ),
+    )
+    return ingested.backtest_id, attempt.attempt_id
+
+
 def _strict_search_trial_count(
     conn: sqlite3.Connection,
     *,
@@ -1020,25 +1109,19 @@ def _strict_search_trial_count(
 def _preflight_oos_promotion(
     conn: sqlite3.Connection,
     *,
-    candidate: Candidate,
-    artifacts: CandidateArtifacts,
+    revalidation_backtest_id: int,
+    search_cost: int,
 ) -> _OOSPromotionPreflight:
-    search_cost = _strict_search_trial_count(
-        conn,
-        candidate=candidate,
-        artifacts=artifacts,
-    )
-    in_sample_id = CandidateBacktestRepository(conn).get(candidate.id, "in-sample")
-    if in_sample_id is None:
-        raise DegradedInputError("OOS promotion requires in-sample backtest provenance")
     try:
-        BacktestRepository(conn).get(in_sample_id)
+        BacktestRepository(conn).get(revalidation_backtest_id)
     except KeyError as exc:
-        raise DegradedInputError("OOS promotion in-sample backtest is not retrievable") from exc
-    evidence = _paired_trade_nets(conn, backtest_id=in_sample_id)
+        raise DegradedInputError(
+            "OOS promotion selected revalidation backtest is not retrievable"
+        ) from exc
+    evidence = _paired_trade_nets(conn, backtest_id=revalidation_backtest_id)
     expectancy = sum(net for net, _ in evidence) / len(evidence)
-    if not math.isfinite(expectancy) or expectancy <= 0:
-        raise DegradedInputError("OOS promotion in-sample expectancy is degenerate")
+    if not math.isfinite(expectancy):
+        raise DegradedInputError("OOS promotion selected revalidation expectancy is non-finite")
     return _OOSPromotionPreflight(search_cost, expectancy)
 
 
@@ -2443,11 +2526,14 @@ def _step_optimized(
         is not None
     )
     promotion_preflight: _OOSPromotionPreflight | None = None
+    promotion_search_cost: int | None = None
     if configs.oos_promotion_policy is not None:
-        promotion_preflight = _preflight_oos_promotion(
-            conn,
-            candidate=candidate,
-            artifacts=artifacts,
+        if not profile_bound or configs.execution_fidelity is None:
+            raise DegradedInputError(
+                "OOS promotion requires accepted decisive revalidation evidence"
+            )
+        promotion_search_cost = _strict_search_trial_count(
+            conn, candidate=candidate, artifacts=artifacts
         )
     try:
         persisted_sensitivity_evidence = SensitivityResultRepository(conn).get(candidate.id)
@@ -2695,6 +2781,34 @@ def _step_optimized(
                     return 0
                 assert revalidation.selected_parameters_json is not None
                 params = json.loads(revalidation.selected_parameters_json)
+                if configs.oos_promotion_policy is not None:
+                    assert promotion_search_cost is not None
+                    selected_backtest_id, selected_attempt_id = (
+                        _selected_revalidation_backtest_id(
+                            conn,
+                            candidate=candidate,
+                            binding=binding,
+                            selected_parameters_json=revalidation.selected_parameters_json,
+                            now_fn=now_fn,
+                        )
+                    )
+                    promotion_preflight = _preflight_oos_promotion(
+                        conn,
+                        revalidation_backtest_id=selected_backtest_id,
+                        search_cost=promotion_search_cost,
+                    )
+                    if promotion_preflight.in_sample_expectancy <= 0:
+                        record_selected_revalidation_expectancy_rejection(
+                            conn,
+                            campaign=campaign,
+                            candidate=candidate,
+                            usage=usage,
+                            selected_parameters_json=revalidation.selected_parameters_json,
+                            attempt_id=selected_attempt_id,
+                            backtest_id=selected_backtest_id,
+                            now_utc=now_fn(),
+                        )
+                        return 0
             else:
                 if deps.causal_producer_fn is None:
                     raise CausalityPreconditionError(

@@ -64,10 +64,12 @@ whole_grid_unprofitable()`, never accepted as a caller-supplied flag.
 from __future__ import annotations
 
 import json
+import math
 import sqlite3
 from collections.abc import Callable
 from pathlib import Path
 
+from rtb.analytics.pairing import pair_deals
 from rtb.campaign.limits import CampaignUsage, enforce_campaign_limits
 from rtb.campaign.machine import transition
 from rtb.campaign.sensitivity_gate import require_persisted_sensitivity_failure
@@ -76,9 +78,15 @@ from rtb.campaign.states import CandidateState
 from rtb.optimization.models import OptimizationPointResult, whole_grid_unprofitable
 from rtb.sensitivity.config import SensitivityConfig
 from rtb.sensitivity.models import SensitivityResult
-from rtb.storage.campaigns import Campaign, Candidate, CandidateRepository
+from rtb.storage.campaigns import (
+    Campaign,
+    Candidate,
+    CandidateBacktestRepository,
+    CandidateRepository,
+)
 from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.funnel import FunnelCalibrationRepository
+from rtb.storage.repositories import DealRepository
 from rtb.tester.report import BacktestReport
 from rtb.walkforward.config import ProfessionalWalkForwardConfig
 from rtb.walkforward.professional import (
@@ -183,6 +191,70 @@ def record_revalidation_rejection(
         reason="winner-revalidation:rejected:shortlist-two-none-pass",
     )
 
+
+def record_selected_revalidation_expectancy_rejection(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    usage: CampaignUsage,
+    selected_parameters_json: str,
+    attempt_id: str,
+    backtest_id: int,
+    now_utc: str,
+) -> Candidate:
+    """Reject only a selected authenticated winner with non-positive paired expectancy."""
+    funnel = FunnelCalibrationRepository(conn)
+    outcome = funnel.outcome(candidate.id)
+    evidence = CandidateBacktestRepository(conn).get_evidence(
+        candidate.id, "winner-revalidation"
+    )
+    if (
+        outcome is None
+        or outcome.verdict != "PASS"
+        or outcome.selected_shortlist_position not in (1, 2)
+        or outcome.selected_parameters_json != selected_parameters_json
+        or evidence is None
+        or evidence.backtest_id != backtest_id
+    ):
+        raise TypeError("selected expectancy rejection requires accepted decisive evidence")
+    decisive = funnel.get_attempt(candidate.id, outcome.selected_shortlist_position)
+    if (
+        decisive is None
+        or decisive.professional_attempt_id != attempt_id
+        or decisive.parameters_json != selected_parameters_json
+    ):
+        raise TypeError("selected expectancy rejection requires selected attempt identity")
+    attempt = ProfessionalAttemptRepository(conn).require_passing_attempt(
+        attempt_id=attempt_id, candidate_id=candidate.id, stage="winner-revalidation"
+    )
+    try:
+        context = json.loads(evidence.inputs_json or "")
+        paired = pair_deals(DealRepository(conn).list_for_backtest(backtest_id))
+        nets = tuple(
+            float(trade.profit + trade.commission + trade.swap) for trade in paired.trades
+        )
+    except (TypeError, ValueError, json.JSONDecodeError) as exc:
+        raise TypeError("selected expectancy rejection requires complete paired evidence") from exc
+    if (
+        attempt.shortlist_position != outcome.selected_shortlist_position
+        or context.get("attempt_id") != attempt_id
+        or context.get("parameters_json") != selected_parameters_json
+        or not paired.pairing_ok
+        or not nets
+        or not all(math.isfinite(net) for net in nets)
+        or math.fsum(nets) / len(nets) > 0
+    ):
+        raise TypeError("selected expectancy rejection requires non-positive paired expectancy")
+    return transition(
+        conn,
+        campaign=campaign,
+        candidate=candidate,
+        target_state=CandidateState.CANDIDATE_REJECTED,
+        now_utc=now_utc,
+        usage=usage,
+        reason="winner-revalidation:rejected:selected-expectancy-non-positive",
+    )
 
 def record_backtest_result(
     conn: sqlite3.Connection,
