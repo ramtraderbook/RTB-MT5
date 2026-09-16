@@ -206,18 +206,34 @@ def _timeout_diagnostic(
     conn: sqlite3.Connection, operation_id: str, *, worker_output: str = ""
 ) -> str:
     status = profile_capture_status(conn, operation_id)
+    latest_progress = conn.execute(
+        "SELECT ordinal,window_start_utc,window_end_utc,chunk_index,observed_count,recorded_at_utc "
+        "FROM terminal_profile_capture_progress WHERE operation_id=? "
+        "ORDER BY ordinal DESC LIMIT 1",
+        (operation_id,),
+    ).fetchone()
+    progress_diagnostic = (
+        ""
+        if latest_progress is None
+        else (
+            ", latest_progress=("
+            f"ordinal={latest_progress[0]}, window_start_utc={latest_progress[1]}, "
+            f"window_end_utc={latest_progress[2]}, chunk_index={latest_progress[3]}, "
+            f"observed_count={latest_progress[4]}, recorded_at_utc={latest_progress[5]})"
+        )
+    )
     last = _last_manifest_worker_diagnostic(worker_output)
     diagnostic = (
         ""
         if last is None
-        else f", phase={last['phase']}, observed_count={last['observed_count']}"
+        else f", phase={last['phase']}, phase_observed_count={last['observed_count']}"
     )
     return (
         "owned profile probe timed out "
         f"(budget_seconds={status['budget_seconds']}, started_at_utc={status['started_at_utc']}, "
         f"deadline_at_utc={status['deadline_at_utc']}, "
         f"elapsed_seconds={status['elapsed_seconds']:.3f}, "
-        f"progress_records={status['progress_records']}{diagnostic})"
+        f"progress_records={status['progress_records']}{progress_diagnostic}{diagnostic})"
     )
 def _symbol_suffix(exact: str, base: str) -> str:
     if not exact.startswith(base):

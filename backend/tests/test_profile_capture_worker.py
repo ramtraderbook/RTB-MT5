@@ -371,6 +371,48 @@ def test_parser_refuses_malformed_or_unknown_diagnostic(diagnostic: str) -> None
         _parse_manifest_worker_output("\n".join((diagnostic, _output())))
 
 
+def test_timeout_reports_latest_persisted_progress_separately_from_stale_phase_diagnostic() -> None:
+    conn = db.connect(":memory:")
+    operation_id = _operation(conn, _deadline(1.0))
+    conn.executemany(
+        "INSERT INTO terminal_profile_capture_progress VALUES (?,?,?,?,?,?,?)",
+        (
+            (
+                operation_id,
+                4,
+                "2024-01-05T00:00:00Z",
+                "2024-01-06T00:00:00Z",
+                2,
+                400,
+                "2024-01-05T01:00:00Z",
+            ),
+            (
+                operation_id,
+                5,
+                "2024-01-06T00:00:00Z",
+                "2024-01-07T00:00:00Z",
+                6,
+                5_922_999,
+                "2024-01-06T01:00:00Z",
+            ),
+        ),
+    )
+    stale = json.dumps(
+        {"kind": "diagnostic", "phase": "coverage", "observed_count": 0},
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+    diagnostic = profile_probe._timeout_diagnostic(conn, operation_id, worker_output=stale)
+
+    assert "phase=coverage, phase_observed_count=0" in diagnostic
+    assert (
+        "latest_progress=(ordinal=5, window_start_utc=2024-01-06T00:00:00Z, "
+        "window_end_utc=2024-01-07T00:00:00Z, chunk_index=6, "
+        "observed_count=5922999, recorded_at_utc=2024-01-06T01:00:00Z)"
+    ) in diagnostic
+
+
 def test_timeout_reports_last_valid_diagnostic_and_persists_late_coverage() -> None:
     diagnostic = json.dumps(
         {"kind": "diagnostic", "observed_count": 500_000, "phase": "identity"},
@@ -382,7 +424,7 @@ def test_timeout_reports_last_valid_diagnostic_and_persists_late_coverage() -> N
     operation_id = _operation(conn, deadline, 10_000)
     worker = Worker("\n".join((diagnostic, _output())), delay=0.05)
 
-    with pytest.raises(CaptureBlocked, match=r"phase=identity, observed_count=500000"):
+    with pytest.raises(CaptureBlocked, match=r"phase=identity, phase_observed_count=500000"):
         capture_evaluation_manifest_owned(
             conn,
             operation_id,

@@ -197,6 +197,9 @@ _MAX_SNAPSHOT_SIZE_BYTES = 16 * 1024 * 1024 * 1024
 (`TickDataTooLargeError`), never a truncation, for the same reason as
 `_MAX_FILE_SIZE_BYTES` above."""
 
+_OBSERVED_TICK_MINUTE_BLOCK_SIZE = 500_000
+"""Bound the temporary minute-ID vector and its per-block unique result."""
+
 _REPARSE_TAG_NAME_SURROGATE_MASK = 0x20000000
 """Bit 0x20000000 of `st_reparse_tag` is Microsoft's own
 `IsReparseTagNameSurrogate` predicate: it is set exactly for a reparse
@@ -852,6 +855,27 @@ def _observed_tick_minutes(rows: object | None, start: datetime, end: datetime) 
     if rows is None or type(rows).__name__ == "TickStreamEvidence":
         raise TickDataError("real-tick coverage requires raw CopyTicksRange rows")
     names = getattr(getattr(rows, "dtype", None), "names", None)
+    if names is not None:
+        import numpy
+
+        if isinstance(rows, numpy.ndarray) and rows.ndim == 1:
+            try:
+                field_dtype = rows.dtype.fields["time_msc"][0]
+                if not numpy.issubdtype(field_dtype, numpy.integer):
+                    raise TickDataError("CopyTicksRange row is incomplete")
+                minute_ids: set[int] = set()
+                values = rows["time_msc"]
+                for offset in range(0, len(values), _OBSERVED_TICK_MINUTE_BLOCK_SIZE):
+                    block = values[offset : offset + _OBSERVED_TICK_MINUTE_BLOCK_SIZE] // 60_000
+                    minute_ids.update(int(value) for value in numpy.unique(block))
+                result = {
+                    datetime.fromtimestamp(minute * 60, UTC) for minute in minute_ids
+                }
+            except (KeyError, TypeError, ValueError, OSError) as exc:
+                raise TickDataError("CopyTicksRange row is incomplete") from exc
+            if not all(start <= item < end for item in result):
+                raise TickDataError("CopyTicksRange returned a row outside coverage chunk")
+            return result
     try:
         values = rows["time_msc"] if names is not None else (row["time_msc"] for row in rows)  # type: ignore[index,union-attr]
         result: set[datetime] = set()

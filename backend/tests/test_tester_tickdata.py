@@ -324,6 +324,75 @@ class TestRealTickCoverageEngine:
         assert first.windows[0].chunks[0].tick_sha256 != second.windows[0].chunks[0].tick_sha256
 
 
+class TestObservedTickMinutes:
+    def test_structured_numpy_rows_use_bounded_vectorized_unique_calls(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        numpy = pytest.importorskip("numpy")
+        block_size = 500_000
+        rows = numpy.zeros(block_size * 2 + 1, dtype=[("time_msc", "<i8")])
+        rows["time_msc"] = 1_704_067_200_000
+        unique_sizes: list[int] = []
+        original_unique = numpy.unique
+
+        def record_unique(values):
+            unique_sizes.append(len(values))
+            return original_unique(values)
+
+        monkeypatch.setattr(numpy, "unique", record_unique)
+
+        result = tickdata._observed_tick_minutes(
+            rows,
+            datetime(2024, 1, 1, tzinfo=UTC),
+            datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
+        )
+
+        assert result == {datetime(2024, 1, 1, tzinfo=UTC)}
+        assert unique_sizes == [block_size, block_size, 1]
+
+    def test_structured_numpy_rows_preserve_minute_and_range_semantics(self) -> None:
+        numpy = pytest.importorskip("numpy")
+        rows = numpy.array(
+            [(1_704_067_200_001,), (1_704_067_259_999,), (1_704_067_260_000,)],
+            dtype=[("time_msc", "<i8")],
+        )
+
+        assert tickdata._observed_tick_minutes(
+            rows,
+            datetime(2024, 1, 1, tzinfo=UTC),
+            datetime(2024, 1, 1, 0, 2, tzinfo=UTC),
+        ) == {
+            datetime(2024, 1, 1, tzinfo=UTC),
+            datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
+        }
+        with pytest.raises(TickDataError, match="outside coverage chunk"):
+            tickdata._observed_tick_minutes(
+                rows,
+                datetime(2024, 1, 1, tzinfo=UTC),
+                datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
+            )
+
+    def test_structured_numpy_rows_with_noninteger_time_msc_fail_closed(self) -> None:
+        numpy = pytest.importorskip("numpy")
+        rows = numpy.array([(1.0,)], dtype=[("time_msc", "<f8")])
+
+        with pytest.raises(TickDataError, match="row is incomplete"):
+            tickdata._observed_tick_minutes(
+                rows,
+                datetime(2024, 1, 1, tzinfo=UTC),
+                datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
+            )
+
+    def test_generic_rows_keep_existing_behavior(self) -> None:
+        rows = [{"time_msc": 1_704_067_200_001}, {"time_msc": 1_704_067_259_999}]
+
+        assert tickdata._observed_tick_minutes(
+            rows,
+            datetime(2024, 1, 1, tzinfo=UTC),
+            datetime(2024, 1, 1, 0, 1, tzinfo=UTC),
+        ) == {datetime(2024, 1, 1, tzinfo=UTC)}
+
+
 class TestDeterminism:
     def test_same_tree_hashes_identically_twice(self, tmp_path: Path) -> None:
         terminal_dir = _make_terminal_dir(tmp_path, _STANDARD_TREE)
