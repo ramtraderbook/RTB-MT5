@@ -1,4 +1,4 @@
-"""Phase-aware stall decisions with evidence captured before termination."""
+"""Phase-aware persisted progress decisions; MT5 has no trustworthy intermediate source."""
 
 from __future__ import annotations
 
@@ -25,9 +25,13 @@ SAMPLE_ENV = "RTB_OPERATOR_WATCHDOG_SAMPLE_SECONDS"
 def ensure_environment_policy(
     repository: OperatorWatchdogRepository, job_id: str,
 ) -> OperatorWatchdogPolicy | None:
+    """Compatibility fallback for old direct paths which lack admission policy."""
+    persisted = repository.policy(job_id)
+    if persisted is not None:
+        return persisted
     raw = tuple(os.environ.get(name) for name in (MT5_STALL_ENV, TICK_STALL_ENV, SAMPLE_ENV))
     if raw == (None, None, None):
-        return repository.policy(job_id)
+        return None
     if any(value is None for value in raw):
         raise RuntimeError("operator watchdog environment policy is incomplete")
     try:
@@ -38,24 +42,19 @@ def ensure_environment_policy(
         raise RuntimeError("operator watchdog environment policy is invalid")
     return repository.ensure_policy(
         job_id, mt5_stall_seconds=values[0], tick_stall_seconds=values[1],
-        sample_seconds=values[2],
+        sample_seconds=values[2], source="legacy_environment",
     )
 
 
 def is_stalled(
-    progress: OperatorJobProgress | None,
-    policy: OperatorWatchdogPolicy | None,
-    *,
-    now: datetime,
+    progress: OperatorJobProgress | None, policy: OperatorWatchdogPolicy | None, *, now: datetime,
 ) -> bool:
     if progress is None or policy is None:
         return False
     if progress.total_units is not None and progress.completed_units == progress.total_units:
         return False
-    timeout = {
-        "MT5_EXECUTION": policy.mt5_stall_seconds,
-        "INDEPENDENT_TICK_EVIDENCE": policy.tick_stall_seconds,
-    }.get(progress.phase)
+    timeout = {"MT5_EXECUTION": policy.mt5_stall_seconds,
+               "INDEPENDENT_TICK_EVIDENCE": policy.tick_stall_seconds}.get(progress.phase)
     if timeout is None:
         return False
     try:
@@ -77,57 +76,55 @@ def _log_tails(job: OperatorJob, *, limit: int = 32_768) -> tuple[dict[str, str]
     root = _terminal_root(job)
     if root is None:
         return ()
-    groups = (
-        root / "logs",
-        root / "Tester" / "logs",
-        root / "Tester",
-    )
-    files: list[Path] = []
-    for index, directory in enumerate(groups):
+    tails: list[dict[str, str]] = []
+    for index, directory in enumerate((root / "logs", root / "Tester" / "logs", root / "Tester")):
         pattern = "Agent-*/logs/*.log" if index == 2 else "*.log"
         matches = tuple(directory.glob(pattern))
         if matches:
-            files.append(max(matches, key=lambda item: item.stat().st_mtime_ns))
-    tails = []
-    for path in files:
-        raw = path.read_bytes()[-limit:]
-        encoding = "utf-16-le" if b"\x00" in raw[:256] else "utf-8"
-        tails.append({
-            "path": path.relative_to(root).as_posix(),
-            "tail": raw.decode(encoding, errors="replace"),
-        })
+            path = max(matches, key=lambda item: item.stat().st_mtime_ns)
+            raw = path.read_bytes()[-limit:]
+            encoding = "utf-16-le" if b"\x00" in raw[:256] else "utf-8"
+            tails.append({
+                "path": path.relative_to(root).as_posix(),
+                "tail": raw.decode(encoding, errors="replace"),
+            })
     return tuple(tails)
 
 
+def _progress_advanced(before: OperatorJobProgress, latest: OperatorJobProgress | None) -> bool:
+    if latest is None:
+        return False
+    if latest.activity_id != before.activity_id or latest.phase != before.phase:
+        return True
+    return latest.completed_units > before.completed_units
+
+
 def capture_stall_decision(
-    *,
-    job: OperatorJob,
-    owned,
-    progress: OperatorJobProgress,
-    policy: OperatorWatchdogPolicy,
+    *, job: OperatorJob, owned, progress: OperatorJobProgress, policy: OperatorWatchdogPolicy,
     progress_repository: OperatorJobProgressRepository,
-    watchdog_repository: OperatorWatchdogRepository,
-    wait,
+    watchdog_repository: OperatorWatchdogRepository, wait,
 ) -> bool:
-    """Persist and read back a decision; return True only after safe kill authority."""
+    """Persist a decision based only on authenticated, advancing segmented progress."""
     first = owned.accounting()
     if wait(policy.sample_seconds):
         return False
     second = owned.accounting()
     latest = progress_repository.latest(job.id)
-    resumed = latest is None or latest.sequence != progress.sequence
     tree = process_tree_info(job.pid) if job.pid is not None else ()
+    resumed = _progress_advanced(progress, latest)
     evidence = {
         "phase": progress.phase,
         "activity_id": progress.activity_id,
         "completed_units": progress.completed_units,
         "total_units": progress.total_units,
         "progress_sequence": progress.sequence,
+        "policy_source": policy.source,
+        "capability": policy.capability,
+        "applicable_deadline_at_utc": policy.deadline_at_utc,
         "cpu_samples": [dataclasses.asdict(first), dataclasses.asdict(second)],
         "process_tree": [
             {"pid": item.pid, "parent_pid": item.parent_pid,
-             "executable": Path(item.executable_path).name,
-             "started_at_utc": item.started_at_utc}
+             "executable": Path(item.executable_path).name, "started_at_utc": item.started_at_utc}
             for item in tree
         ],
         "log_tails": _log_tails(job),

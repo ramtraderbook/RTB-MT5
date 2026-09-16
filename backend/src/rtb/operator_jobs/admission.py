@@ -32,6 +32,7 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileRepository,
 )
+from rtb.storage.db import transaction
 from rtb.storage.evidence import (
     ProfessionalEvidenceAuthorityConfigurationError,
     load_professional_evidence_authority,
@@ -39,6 +40,7 @@ from rtb.storage.evidence import (
 from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.operator_jobs import OperatorJob, OperatorJobRepository
+from rtb.storage.operator_watchdog import OperatorWatchdogRepository
 from rtb.walkforward.errors import FoldWindowError
 
 
@@ -225,7 +227,11 @@ def admit_candidate_drive(
     deadline = _deadline(campaign)
     _require_detached_terminal(terminal.path)
     try:
-        job = repository.create(kind="drive", candidate_public_id=candidate.candidate_id, campaign_public_id=campaign.campaign_id, terminal_id=terminal.id, arguments=arguments, action="drive", intent_sha256=intent, idempotency_key=request.idempotency_key, deadline_at_utc=deadline)  # noqa: E501
+            with transaction(conn):
+                job = repository.create(kind="drive", candidate_public_id=candidate.candidate_id, campaign_public_id=campaign.campaign_id, terminal_id=terminal.id, arguments=arguments, action="drive", intent_sha256=intent, idempotency_key=request.idempotency_key, deadline_at_utc=deadline, _commit=False)  # noqa: E501
+                OperatorWatchdogRepository(conn).ensure_admission_policy(
+                    job.id, deadline_at_utc=deadline
+                )
     except sqlite3.IntegrityError:
         conn.rollback()
         duplicate = repository.by_idempotency_key(request.idempotency_key) if request.idempotency_key else repository.active_drive(terminal_id=terminal.id, campaign_public_id=campaign.campaign_id, candidate_public_id=candidate.candidate_id)  # noqa: E501

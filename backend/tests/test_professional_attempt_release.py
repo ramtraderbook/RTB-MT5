@@ -501,7 +501,7 @@ def _post_migration_claimed_job(
 ):
     job = jobs.create(
         kind="drive", candidate_public_id="cand-1", campaign_public_id="camp-1",
-        terminal_id="research_01", arguments=_drive_arguments(path),
+        terminal_id="research_01", arguments=_drive_arguments(path), intent_sha256="a" * 64,
         deadline_at_utc="2099-01-01T00:00:00Z",
     )
     jobs.mark_running(
@@ -547,6 +547,90 @@ def test_operator_bound_post_061_claim_releases(tmp_path: Path) -> None:
     released = _release(conn, **_release_arguments(attempt_id, job.id))
 
     assert released.proof_kind == "bound_windows_job_owner_absent_kill_on_close"
+
+
+def test_conclusive_controlled_deadline_lost_releases_bound_claim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    conn, attempts, jobs = _repositories(tmp_path)
+    attempt_id, job = _post_migration_claimed_job(
+        conn, attempts, jobs, tmp_path, claimed_at="2099-09-02T14:31:33Z", operator_bound=True,
+    )
+    conn.execute("DROP TRIGGER operator_jobs_deadline_immutable")
+    conn.execute(
+        "UPDATE operator_jobs SET deadline_at_utc='2099-09-02T14:59:00Z' WHERE id=?", (job.id,)
+    )
+    conn.commit()
+    from rtb.storage.operator_watchdog import OperatorWatchdogRepository
+
+    with patch("rtb.storage.operator_watchdog._now", return_value="2099-09-02T15:00:01Z"):
+        OperatorWatchdogRepository(conn).append_termination(
+            job_id=job.id, cause="absolute_deadline", owner_name=str(job.owner_name), root_pid=42,
+            termination_evidence="invoked_affected", total_processes=1, active_processes=0,
+            observation_diagnostic=None, initiated_at_utc="2099-09-02T15:00:00Z",
+            activity_id=f"{attempt_id}:mt5",
+        )
+    monkeypatch.setattr("rtb.storage.operator_jobs._now", lambda: "2099-09-02T15:01:00Z")
+    jobs.finish(
+        job.id, state="lost", exit_code=1, stdout="", stderr="",
+        error="absolute-deadline controlled termination affected the owned tree",
+    )
+
+    released = _release(
+        conn,
+        **{
+            **_release_arguments(attempt_id, job.id, key="controlled-deadline"),
+            "now_fn": lambda: "2099-09-02T15:02:00Z",
+        },
+    )
+
+    assert released.proof_kind == "bound_windows_job_owner_absent_kill_on_close"
+    assert attempts.get(attempt_id).execution_claim_token is None
+    assert conn.execute(
+        "SELECT COUNT(*) FROM operator_job_tree_end_authorities WHERE operator_job_id=?", (job.id,)
+    ).fetchone() == (1,)
+    monkeypatch.setattr(
+        "rtb.storage.operator_jobs._now",
+        lambda: datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+    )
+    successor, recovery, created = jobs.recover_failed_drive(job.id, owner_absent=True)
+    assert created is True
+    assert recovery["predecessor_job_id"] == job.id
+    assert successor.action == "drive_recovery"
+    assert jobs.get(job.id).state == "lost"
+    from rtb.storage.operator_jobs import is_canonical_drive_recovery_lineage_member
+    assert is_canonical_drive_recovery_lineage_member(conn, successor.id)
+
+
+def test_controlled_release_refuses_non_mt5_activity_even_with_preexisting_authority(
+    tmp_path: Path,
+) -> None:
+    conn, attempts, jobs = _repositories(tmp_path)
+    attempt_id, job = _post_migration_claimed_job(
+        conn, attempts, jobs, tmp_path, claimed_at="2026-09-02T14:31:33Z", operator_bound=True,
+    )
+    conn.execute("DROP TRIGGER operator_jobs_deadline_immutable")
+    conn.execute(
+        "UPDATE operator_jobs SET deadline_at_utc='2099-09-02T14:59:00Z' WHERE id=?", (job.id,)
+    )
+    conn.commit()
+    from rtb.storage.operator_watchdog import OperatorWatchdogRepository
+
+    with patch("rtb.storage.operator_watchdog._now", return_value="2099-09-02T15:00:01Z"):
+        OperatorWatchdogRepository(conn).append_termination(
+            job_id=job.id, cause="absolute_deadline", owner_name=str(job.owner_name), root_pid=42,
+            termination_evidence="invoked_affected", total_processes=1, active_processes=0,
+            observation_diagnostic=None, initiated_at_utc="2099-09-02T15:00:00Z",
+            activity_id=f"{attempt_id}:other",
+        )
+    with patch("rtb.storage.operator_jobs._now", return_value=_FINISHED_AT):
+        jobs.finish(job.id, state="lost", exit_code=1, stdout="", stderr="", error="lost")
+    jobs.record_controlled_termination_tree_end_authority(job.id)
+
+    with pytest.raises(ValueError, match="exact termination activity"):
+        _release(conn, **_release_arguments(attempt_id, job.id, key="wrong-controlled-activity"))
+
+    assert attempts.get(attempt_id).execution_claim_token == "d" * 64
 
 
 def test_second_resolution_claim_release_normalizes_subsecond_job_start(

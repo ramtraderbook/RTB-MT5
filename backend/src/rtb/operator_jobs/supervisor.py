@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -22,7 +23,7 @@ from rtb.operator_jobs.watchdog import (
     ensure_environment_policy,
     is_stalled,
 )
-from rtb.owned_process import OwnedProcess, OwnedProcessLauncher
+from rtb.owned_process import JobAccounting, OwnedProcess, OwnedProcessLauncher, TerminationEvidence
 from rtb.storage.db import connect
 from rtb.storage.evidence import (
     PROFESSIONAL_EVIDENCE_KEY_ENV,
@@ -329,7 +330,7 @@ def _finish_communicated(
     original_error: Exception | None = None,
     lost_default: str = "owned Windows Job termination affected the process tree",
 ) -> None:
-    if owned.termination_forces_lost:
+    if getattr(owned, "termination_forces_lost", False):
         termination_error = owned.termination_diagnostic or lost_default
         error = f"{original_error}; {termination_error}" if original_error else termination_error
         repository.finish(
@@ -363,13 +364,56 @@ def _finish_communicated(
     )
 
 
+def _persist_controlled_termination(
+    repository: OperatorJobRepository, watchdog_repository: OperatorWatchdogRepository,
+    progress_repository: OperatorJobProgressRepository, job: OperatorJob, owned: OwnedProcess,
+    *, cause: str, initiated_at_utc: str,
+) -> None:
+    """Write immutable causality evidence before the terminal job transition."""
+    accounting = getattr(owned, "final_accounting", None)
+    if accounting is None:
+        accounting = owned.accounting() if hasattr(owned, "accounting") else JobAccounting(0, 0)
+    evidence = getattr(owned, "termination_evidence", None) or TerminationEvidence.INDETERMINATE
+    progress = progress_repository.latest(job.id)
+    event = watchdog_repository.latest_event(job.id) if cause == "watchdog" else None
+    watchdog_repository.append_termination(
+        job_id=job.id, cause=cause, owner_name=getattr(owned, "owner_name", job.owner_name),
+        root_pid=owned.metadata.pid,
+        termination_evidence=evidence.value, total_processes=accounting.total_processes,
+        active_processes=accounting.active_processes,
+        observation_diagnostic=getattr(owned, "ownership_diagnostic", None),
+        initiated_at_utc=initiated_at_utc,
+        progress_sequence=progress.sequence if progress else None,
+        activity_id=progress.activity_id if progress else None,
+        phase=progress.phase if progress else None,
+        watchdog_event=event,
+    )
+
+
 def _key(db_path: Path, job_id: str) -> tuple[str, str]:
     return database_identity(db_path), job_id
 
 
+@dataclass(slots=True)
+class _TerminationRequest:
+    cause: str | None = None
+    initiated_at_utc: str | None = None
+    _lock: threading.Lock = field(default_factory=threading.Lock)
+
+    def record(self, cause: str, initiated_at_utc: str) -> None:
+        with self._lock:
+            if self.cause is None:
+                self.cause, self.initiated_at_utc = cause, initiated_at_utc
+
+    def snapshot(self) -> tuple[str | None, str | None]:
+        with self._lock:
+            return self.cause, self.initiated_at_utc
+
+
 def _deadline_watch(
     db_path: Path, job_id: str, owned: OwnedProcess, stop: threading.Event,
-    expired: threading.Event, stalled: threading.Event | None = None, *, interval: float = 1.0,
+    expired: threading.Event, stalled: threading.Event | None = None,
+    termination: _TerminationRequest | None = None, *, interval: float = 1.0,
 ) -> None:
     conn = connect(db_path)
     try:
@@ -386,6 +430,10 @@ def _deadline_watch(
                 job.deadline_at_utc[:-1] + "+00:00"
             ):
                 expired.set()
+                if termination is not None:
+                    termination.record(
+                        "absolute_deadline", now.isoformat().replace("+00:00", "Z")
+                    )
                 owned.request_termination()
                 return
             progress = progress_repository.latest(job_id)
@@ -404,6 +452,10 @@ def _deadline_watch(
                     policy = None
                 else:
                     if terminate:
+                        if termination is not None:
+                            termination.record(
+                                "watchdog", datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                            )
                         if stalled is not None:
                             stalled.set()
                         owned.request_termination()
@@ -492,13 +544,14 @@ def run_owned_job(
         stop_watch = threading.Event()
         expired = threading.Event()
         stalled = threading.Event()
+        termination = _TerminationRequest()
         watch = None
         if job.deadline_at_utc is not None or (
             watchdog_policy is not None and arguments[2] != "rtb.approved"
         ):
             watch = threading.Thread(
                 target=lambda: _deadline_watch(
-                    db_path, job_id, owned, stop_watch, expired, stalled,
+                    db_path, job_id, owned, stop_watch, expired, stalled, termination,
                 ),
                 name=f"operator-job-deadline-{job_id}",
             )
@@ -515,23 +568,41 @@ def run_owned_job(
             stop_watch.set()
             if watch is not None and watch.ident is not None:
                 watch.join()
-        if (
-            (expired.is_set() or stalled.is_set())
-            and not getattr(owned, "termination_forces_lost", False)
-        ):
+        if (expired.is_set() or stalled.is_set()) and not getattr(
+                owned, "termination_forces_lost", False,
+            ):
             repository.finish(
-                job_id, state="failed", exit_code=exit_code, stdout=stdout,
-                stderr=stderr, error=(
+                job_id, state="failed", exit_code=exit_code, stdout=stdout, stderr=stderr,
+                error=(
                     "durable operator-job wall-clock deadline expired"
                     if expired.is_set()
                     else "operator-job completed-work watchdog terminated a stalled tree"
+                ),
+            )
+        elif expired.is_set() or stalled.is_set():
+            cause, initiated_at_utc = termination.snapshot()
+            cause = cause or ("absolute_deadline" if expired.is_set() else "watchdog")
+            initiated_at_utc = initiated_at_utc or (
+                datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            )
+            _persist_controlled_termination(
+                repository, OperatorWatchdogRepository(conn), OperatorJobProgressRepository(conn),
+                job, owned, cause=cause, initiated_at_utc=initiated_at_utc,
+            )
+            _finish_communicated(
+                repository, job_id, arguments, owned, exit_code=exit_code,
+                stdout=stdout, stderr=stderr,
+                lost_default=(
+                    "absolute-deadline controlled termination affected the owned tree"
+                    if cause == "absolute_deadline" else
+                    "watchdog controlled termination affected the owned tree"
                 ),
             )
         else:
             _finish_communicated(
                 repository, job_id, arguments, owned, exit_code=exit_code,
                 stdout=stdout, stderr=stderr,
-                lost_default="API shutdown closed the owned Windows Job",
+                lost_default="owned process termination affected the tree",
             )
     except Exception as error:
         record_exception(db_path, job_id, "owner_exception", error)
@@ -550,6 +621,7 @@ def run_owned_job(
                 )
         else:
             try:
+                owner_failure_initiated_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
                 owned.terminate_tree()
                 exit_code, stdout, stderr = owned.communicate_tree()
             except Exception as termination_error:
@@ -558,6 +630,11 @@ def run_owned_job(
                     error=f"{error}; owned tree remains locked: {termination_error}",
                 )
             else:
+                _persist_controlled_termination(
+                    repository, OperatorWatchdogRepository(conn),
+                    OperatorJobProgressRepository(conn), job, owned,
+                        cause="owner_failure", initiated_at_utc=owner_failure_initiated_at,
+                )
                 _finish_communicated(
                     repository,
                     job_id,

@@ -640,6 +640,20 @@ __all__ = [
 ]
 
 
+def _utc_to_microseconds(value: object) -> int | None:
+    """Return canonical UTC as integer microseconds, or ``None`` on invalid input."""
+    if not isinstance(value, str) or not value.endswith("Z"):
+        return None
+    try:
+        parsed = datetime.fromisoformat(value[:-1] + "+00:00")
+    except ValueError:
+        return None
+    if parsed.tzinfo != UTC or parsed.isoformat().replace("+00:00", "Z") != value:
+        return None
+    delta = parsed - datetime(1970, 1, 1, tzinfo=UTC)
+    return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
 def register_sqlite_functions(conn: sqlite3.Connection) -> None:
     """Register deterministic functions required by schema constraints.
 
@@ -657,6 +671,9 @@ def register_sqlite_functions(conn: sqlite3.Connection) -> None:
             value.encode() if isinstance(value, str) else bytes(value)
         ).hexdigest(),
         deterministic=True,
+    )
+    conn.create_function(
+        "rtb_utc_to_microseconds", 1, _utc_to_microseconds, deterministic=True,
     )
 
 
@@ -4471,6 +4488,115 @@ BEGIN SELECT RAISE(ABORT,'operator job OOS binding subjects are invalid'); END;
 """
 
 
+_MIGRATION_068_OPERATOR_TERMINATION_RECORDS = """
+DROP TRIGGER operator_job_watchdog_policies_no_reinsert;
+DROP TRIGGER operator_job_watchdog_policies_no_update;
+DROP TRIGGER operator_job_watchdog_policies_no_delete;
+ALTER TABLE operator_job_watchdog_policies RENAME TO operator_job_watchdog_policies_067;
+CREATE TABLE operator_job_watchdog_policies (
+    job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+    mt5_stall_seconds REAL NOT NULL CHECK(mt5_stall_seconds > 0),
+    tick_stall_seconds REAL NOT NULL CHECK(tick_stall_seconds > 0),
+    sample_seconds REAL NOT NULL CHECK(sample_seconds > 0),
+    source TEXT NOT NULL CHECK(source IN ('admission','legacy_environment')),
+    capability TEXT NOT NULL CHECK(capability IN ('coarse_only','segmented_independent_ticks')),
+    applicable_deadline_at_utc TEXT CHECK(applicable_deadline_at_utc GLOB '*Z'),
+    configured_at_utc TEXT NOT NULL CHECK(configured_at_utc GLOB '*Z')
+) STRICT;
+INSERT INTO operator_job_watchdog_policies
+SELECT job_id, mt5_stall_seconds, tick_stall_seconds, sample_seconds,
+       'legacy_environment', 'segmented_independent_ticks', NULL, configured_at_utc
+FROM operator_job_watchdog_policies_067;
+DROP TABLE operator_job_watchdog_policies_067;
+CREATE TRIGGER operator_job_watchdog_policies_no_update
+BEFORE UPDATE ON operator_job_watchdog_policies
+BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
+CREATE TRIGGER operator_job_watchdog_policies_no_delete
+BEFORE DELETE ON operator_job_watchdog_policies
+BEGIN SELECT RAISE(ABORT,'watchdog policy is write-once'); END;
+CREATE TRIGGER operator_job_watchdog_policies_no_reinsert
+BEFORE INSERT ON operator_job_watchdog_policies
+WHEN EXISTS(SELECT 1 FROM operator_job_watchdog_policies WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid) OR job_id=NEW.job_id)
+BEGIN SELECT RAISE(ABORT,'watchdog policy identity is write-once'); END;
+
+CREATE TABLE operator_job_termination_records (
+    job_id TEXT PRIMARY KEY REFERENCES operator_jobs(id),
+    cause TEXT NOT NULL CHECK(cause IN ('watchdog','absolute_deadline','owner_failure')),
+    watchdog_event_sequence INTEGER,
+    watchdog_event_sha256 TEXT CHECK(length(watchdog_event_sha256)=64
+        AND watchdog_event_sha256 NOT GLOB '*[^0-9a-f]*'),
+    owner_name TEXT NOT NULL,
+    root_pid INTEGER NOT NULL CHECK(root_pid > 0),
+    progress_sequence INTEGER,
+    activity_id TEXT,
+    phase TEXT,
+    termination_evidence TEXT NOT NULL CHECK(termination_evidence IN (
+        'invoked_affected','invoked_no_effect','indeterminate'
+    )),
+    total_processes INTEGER NOT NULL CHECK(total_processes >= 0),
+    active_processes INTEGER NOT NULL CHECK(active_processes >= 0),
+    observation_diagnostic TEXT,
+    initiated_at_utc TEXT NOT NULL CHECK(initiated_at_utc GLOB '*Z'),
+    completed_at_utc TEXT NOT NULL CHECK(completed_at_utc GLOB '*Z'),
+    uncertainty TEXT NOT NULL,
+    CHECK((watchdog_event_sequence IS NULL) = (watchdog_event_sha256 IS NULL))
+) STRICT;
+CREATE TRIGGER operator_job_termination_records_valid_append
+BEFORE INSERT ON operator_job_termination_records
+BEGIN
+    SELECT CASE WHEN NOT EXISTS(SELECT 1 FROM operator_jobs WHERE id=NEW.job_id
+        AND state='running' AND owner_name=NEW.owner_name AND pid=NEW.root_pid
+    ) THEN RAISE(ABORT,'termination record identity differs from the running job') END;
+    SELECT CASE WHEN NEW.cause='absolute_deadline' AND NOT EXISTS(
+        SELECT 1 FROM operator_jobs j WHERE j.id=NEW.job_id
+        AND rtb_utc_to_microseconds(j.deadline_at_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(NEW.initiated_at_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(j.deadline_at_utc)<=rtb_utc_to_microseconds(NEW.initiated_at_utc)
+    ) THEN RAISE(ABORT,'absolute deadline termination lacks a reached persisted deadline') END;
+    SELECT CASE WHEN NEW.cause='absolute_deadline' AND (
+        rtb_utc_to_microseconds(NEW.initiated_at_utc) IS NULL
+        OR rtb_utc_to_microseconds(NEW.completed_at_utc) IS NULL
+        OR rtb_utc_to_microseconds(NEW.initiated_at_utc)>rtb_utc_to_microseconds(NEW.completed_at_utc)
+    ) THEN RAISE(ABORT,'absolute deadline termination completion precedes initiation') END;
+    SELECT CASE WHEN NEW.cause='watchdog' AND NOT EXISTS(
+        SELECT 1 FROM operator_job_watchdog_events e WHERE e.job_id=NEW.job_id
+        AND e.sequence=NEW.watchdog_event_sequence AND e.evidence_sha256=NEW.watchdog_event_sha256
+        AND e.decision='TERMINATE_REQUESTED' AND e.progress_sequence IS NEW.progress_sequence
+        AND rtb_utc_to_microseconds(e.recorded_at_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(NEW.initiated_at_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(e.recorded_at_utc)<=rtb_utc_to_microseconds(NEW.initiated_at_utc)
+    ) THEN RAISE(ABORT,'watchdog termination record lacks exact event authority') END;
+END;
+CREATE TRIGGER operator_job_termination_records_no_update
+BEFORE UPDATE ON operator_job_termination_records
+BEGIN SELECT RAISE(ABORT,'termination record is immutable'); END;
+CREATE TRIGGER operator_job_termination_records_no_delete
+BEFORE DELETE ON operator_job_termination_records
+BEGIN SELECT RAISE(ABORT,'termination record is immutable'); END;
+
+DROP TRIGGER drive_recoveries_valid_predecessor;
+CREATE TRIGGER drive_recoveries_valid_predecessor BEFORE INSERT ON drive_recoveries
+WHEN NOT EXISTS(
+    SELECT 1 FROM operator_jobs p WHERE p.id=NEW.predecessor_job_id
+    AND p.kind='drive' AND p.owner_kind='windows-job' AND p.owner_name IS NOT NULL
+    AND (
+        p.state='failed' OR (
+            p.state='lost' AND EXISTS(
+                SELECT 1 FROM operator_job_termination_records t
+                JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id
+                JOIN professional_claim_releases r ON r.operator_job_id=t.job_id
+                    AND t.activity_id=r.attempt_id || ':mt5'
+                WHERE t.job_id=p.id AND t.cause IN ('watchdog','absolute_deadline')
+                AND t.termination_evidence='invoked_affected' AND t.uncertainty='none'
+                AND t.active_processes=0
+            )
+        )
+    )
+)
+BEGIN SELECT RAISE(ABORT,'drive recovery requires a failed or conclusively released controlled predecessor'); END;
+"""
+
 _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER = """
 DROP TRIGGER funnel_calibration_requires_complete_attempts;
 CREATE TRIGGER funnel_calibration_requires_complete_attempts BEFORE INSERT
@@ -4637,6 +4763,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
             (65, _MIGRATION_065_PROFESSIONAL_ATTEMPT_CAUSAL_EVIDENCE),
                 (66, _MIGRATION_066_OPERATOR_JOB_OOS_BINDINGS),
                 (67, _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER),
+                (68, _MIGRATION_068_OPERATOR_TERMINATION_RECORDS),
 )
 
 

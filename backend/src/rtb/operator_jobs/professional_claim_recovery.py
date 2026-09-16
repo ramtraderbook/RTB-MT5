@@ -204,13 +204,42 @@ def release_execution_claim_for_proven_dead_operator_job(
                 raise ValueError("legacy claim has an unexpected immutable binding")
             proof_kind = _LEGACY_PROOF_KIND
 
+        controlled_record = conn.execute(
+            "SELECT 1 FROM operator_job_termination_records WHERE job_id=? "
+            "AND cause IN ('watchdog','absolute_deadline') "
+            "AND termination_evidence='invoked_affected' AND uncertainty='none' "
+            "AND active_processes=0 AND owner_name=?",
+            (operator_job_id, owner_name),
+        ).fetchone() is not None
+        controlled = conn.execute(
+            "SELECT 1 FROM operator_job_termination_records WHERE job_id=? "
+            "AND cause IN ('watchdog','absolute_deadline') "
+            "AND termination_evidence='invoked_affected' AND uncertainty='none' "
+            "AND active_processes=0 AND owner_name=? AND activity_id=?",
+            (operator_job_id, owner_name, f"{attempt_id}:mt5"),
+        ).fetchone() is not None
+        if controlled_record and not controlled:
+            raise ValueError("controlled release requires the exact termination activity")
+        if controlled and (
+            epoch is None
+            or binding is None
+            or tuple(binding) != (operator_job_id, owner_name, claim_sha256, claimed_at)
+        ):
+            raise ValueError("controlled release requires exact immutable claim/job/owner binding")
         authority = _authority(conn, operator_job_id)
         if authority is None:
-            # A caller proves fresh absence before this narrow compatibility
-            # operation accepts already-persisted canonical evidence.
-            if error not in _CANONICAL_OWNER_ABSENT_DIAGNOSTICS or owner_exists(owner_name):
+            if owner_exists(owner_name):
+                raise ValueError("operator Job owner is still active")
+            if controlled:
+                if epoch is None:
+                    raise ValueError("controlled release requires exact immutable claim binding")
+                OperatorJobRepository(conn).record_controlled_termination_tree_end_authority(
+                    operator_job_id
+                )
+            elif error in _CANONICAL_OWNER_ABSENT_DIAGNOSTICS:
+                OperatorJobRepository(conn).record_legacy_tree_end_authority(operator_job_id)
+            else:
                 raise ValueError("lost job lacks fresh canonical owner-absence tree-end proof")
-            OperatorJobRepository(conn).record_legacy_tree_end_authority(operator_job_id)
             authority = _authority(conn, operator_job_id)
         if authority is None:
             raise ValueError("tree-end authority was not recorded")

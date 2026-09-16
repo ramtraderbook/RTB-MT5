@@ -526,6 +526,7 @@ class OwnedProcess:
         self._resumed = False
         self._termination_invoked = False
         self._termination_evidence: TerminationEvidence | None = None
+        self._final_accounting: JobAccounting | None = None
         self._closed = False
         self._completed = False
         self._termination_requested = threading.Event()
@@ -621,6 +622,12 @@ class OwnedProcess:
     def ownership_diagnostic(self) -> str | None:
         with self._state_lock:
             return "; ".join(self._observation_gaps) or None
+
+    @property
+    def final_accounting(self) -> JobAccounting | None:
+        """Read-only final Job accounting, available only after tree completion."""
+        with self._state_lock:
+            return self._final_accounting
 
     def resume(self) -> None:
         with self._operation_lock:
@@ -764,6 +771,7 @@ class OwnedProcess:
             evidence = TerminationEvidence.INVOKED_NO_EFFECT
         with self._state_lock:
             self._termination_evidence = evidence
+            self._final_accounting = accounting
             self._completed = True
         return root_exit
 

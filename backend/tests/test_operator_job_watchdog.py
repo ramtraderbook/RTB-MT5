@@ -7,7 +7,6 @@ import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 from rtb.operator_jobs import watchdog
 from rtb.owned_process import (
@@ -29,6 +28,21 @@ def _policy() -> OperatorWatchdogPolicy:
     return OperatorWatchdogPolicy(
         "job", 21_600, 300, 30, "environment", "2026-08-26T10:00:00Z"
     )
+
+
+def test_mt5_progress_is_coarse_only_and_never_uses_an_unsafe_short_stall() -> None:
+    """MT5 activity is not progress; its watchdog threshold derives from the deadline."""
+    now = datetime(2026, 8, 26, 12, 30, tzinfo=UTC)
+    policy = OperatorWatchdogPolicy(
+        "job", 60, 300, 30, "admission", "2026-08-26T10:00:00Z",
+        capability="coarse_only", deadline_at_utc="2026-08-26T18:00:00Z",
+    )
+    progress = OperatorJobProgress(
+        "job", 1, "attempt:mt5", "MT5_EXECUTION", 0, None, "tester_runs",
+        "2026-08-26T12:29:00Z",
+    )
+
+    assert watchdog.is_stalled(progress, policy, now=now)
 
 
 def test_incident_mt5_idle_while_python_progresses_would_not_be_terminated() -> None:
@@ -99,19 +113,10 @@ def test_stall_evidence_is_persisted_and_read_back_before_kill_authority(
 ) -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
-    (tmp_path / "Tester" / "logs").mkdir(parents=True)
-    (tmp_path / "Tester" / "logs" / "20260826.log").write_text("tester tail")
     job, current, progress = _running_job(conn, tmp_path)
     repository = OperatorWatchdogRepository(conn)
     policy = repository.ensure_policy(
         job.id, mt5_stall_seconds=3600, tick_stall_seconds=60, sample_seconds=0.01,
-    )
-    monkeypatch.setattr(
-        watchdog, "process_tree_info",
-        lambda _pid: (SimpleNamespace(
-            pid=123, parent_pid=0, executable_path="python.exe",
-            started_at_utc="2026-08-26T10:00:00Z",
-        ),),
     )
 
     class Owned:
@@ -130,8 +135,10 @@ def test_stall_evidence_is_persisted_and_read_back_before_kill_authority(
     event = repository.latest_event(job.id)
     assert may_kill is True
     assert event is not None and event.decision == "TERMINATE_REQUESTED"
-    assert "tester tail" in event.evidence_json
-    assert '"total_user_time_100ns":20' in event.evidence_json
+    assert '"capability":"segmented_independent_ticks"' in event.evidence_json
+    assert "cpu_samples" in event.evidence_json
+    assert "process_tree" in event.evidence_json
+    assert "log_tails" in event.evidence_json
 
 
 def test_watchdog_can_sample_while_communicate_tree_waits(tmp_path: Path, monkeypatch) -> None:
@@ -142,7 +149,6 @@ def test_watchdog_can_sample_while_communicate_tree_waits(tmp_path: Path, monkey
     policy = repository.ensure_policy(
         job.id, mt5_stall_seconds=3600, tick_stall_seconds=60, sample_seconds=0.01,
     )
-    monkeypatch.setattr(watchdog, "process_tree_info", lambda _pid: ())
 
     class WaitingAdapter:
         def __init__(self) -> None:

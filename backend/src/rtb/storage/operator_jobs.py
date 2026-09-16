@@ -181,8 +181,15 @@ def is_canonical_drive_recovery_lineage_member(
     return all(conn.execute(
         "SELECT 1 FROM operator_jobs AS predecessor JOIN operator_jobs AS successor "
         "ON successor.id=? WHERE predecessor.id=? AND predecessor.kind='drive' "
-        "AND predecessor.state='failed' AND predecessor.owner_kind='windows-job' "
-        "AND predecessor.owner_name IS NOT NULL AND successor.kind='drive' "
+            "AND predecessor.owner_kind='windows-job' AND predecessor.owner_name IS NOT NULL "
+            "AND (predecessor.state='failed' OR (predecessor.state='lost' AND EXISTS("
+            "SELECT 1 FROM operator_job_termination_records t "
+            "JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id "
+            "JOIN professional_claim_releases r ON r.operator_job_id=t.job_id "
+            "AND t.activity_id=r.attempt_id || ':mt5' "
+            "WHERE t.job_id=predecessor.id AND t.cause IN ('watchdog','absolute_deadline') "
+            "AND t.termination_evidence='invoked_affected' AND t.uncertainty='none' "
+            "AND t.active_processes=0))) AND successor.kind='drive' "
         "AND successor.action='drive_recovery' "
         "AND successor.candidate_public_id=predecessor.candidate_public_id "
         "AND successor.campaign_public_id IS predecessor.campaign_public_id "
@@ -277,14 +284,26 @@ class OperatorJobRepository:
         """Append one deterministic replacement for a proven-dead failed drive."""
         with transaction(self.conn):
             predecessor = self.get(job_id)
+            controlled_lost = self.conn.execute(
+                "SELECT 1 FROM operator_job_termination_records t "
+                "JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id "
+                "JOIN professional_claim_releases r ON r.operator_job_id=t.job_id "
+                "AND t.activity_id=r.attempt_id || ':mt5' "
+                "WHERE t.job_id=? AND t.cause IN ('watchdog','absolute_deadline') "
+                "AND t.termination_evidence='invoked_affected' AND t.uncertainty='none' "
+                "AND t.active_processes=0",
+                (job_id,),
+            ).fetchone() is not None
+            recoverable_states = {"failed", "lost"} if controlled_lost else {"failed"}
             if (
-                predecessor.kind != "drive" or predecessor.state != "failed"
+                predecessor.kind != "drive"
+                or predecessor.state not in recoverable_states
                 or predecessor.owner_kind != "windows-job" or not predecessor.owner_name
                 or predecessor.deadline_at_utc is None
                 or predecessor.campaign_public_id is None or predecessor.terminal_id is None
                 or predecessor.intent_sha256 is None
             ):
-                raise ValueError("failed drive has no recoverable durable authority")
+                raise ValueError("drive has no recoverable durable authority")
             if not owner_absent:
                 raise ValueError("failed drive owner is still active or cannot be authenticated")
             existing = self.conn.execute(
@@ -530,6 +549,31 @@ class OperatorJobRepository:
             "(?,?,?,'windows_job_owner_absent_kill_on_close',?,?,?,?)",
             (authority_id, job.id, job.owner_name, source, proof, digest, observed_at),
         )
+
+    def record_controlled_termination_tree_end_authority(self, job_id: str) -> None:
+        """Append owner-absence authority for a sealed, conclusive controlled termination only."""
+        with transaction(self.conn):
+            job = self.get(job_id)
+            record = self.conn.execute(
+                "SELECT 1 FROM operator_job_termination_records WHERE job_id=? "
+                "AND cause IN ('watchdog','absolute_deadline') "
+                "AND termination_evidence='invoked_affected' AND uncertainty='none' "
+                "AND active_processes=0 AND owner_name=?",
+                (job_id, job.owner_name),
+            ).fetchone()
+            if (
+                job.state != "lost" or job.kind != "drive" or job.owner_kind != "windows-job"
+                or not job.owner_name or record is None
+            ):
+                raise RuntimeError(
+                    "controlled tree-end authority requires conclusive lost drive evidence"
+                )
+            self._insert_tree_end_authority(
+                job,
+                source="legacy_release",
+                diagnostic="controlled termination owner absent; kill-on-close ended its tree",
+                observed_at=_now(),
+            )
 
     def record_legacy_tree_end_authority(self, job_id: str) -> None:
         """Append legacy proof only for an already-persisted canonical diagnostic."""
