@@ -4597,6 +4597,15 @@ WHEN NOT EXISTS(
 BEGIN SELECT RAISE(ABORT,'drive recovery requires a failed or conclusively released controlled predecessor'); END;
 """
 
+_MIGRATION_069_TERMINATION_RECORD_REINSERT_GUARD = """
+CREATE TRIGGER operator_job_termination_records_no_reinsert
+BEFORE INSERT ON operator_job_termination_records
+WHEN EXISTS(SELECT 1 FROM operator_job_termination_records WHERE
+    (NEW.rowid > 0 AND rowid=NEW.rowid) OR job_id=NEW.job_id)
+BEGIN SELECT RAISE(ABORT,'termination record identity is immutable'); END;
+"""
+
+
 _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER = """
 DROP TRIGGER funnel_calibration_requires_complete_attempts;
 CREATE TRIGGER funnel_calibration_requires_complete_attempts BEFORE INSERT
@@ -4764,6 +4773,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                 (66, _MIGRATION_066_OPERATOR_JOB_OOS_BINDINGS),
                 (67, _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER),
                 (68, _MIGRATION_068_OPERATOR_TERMINATION_RECORDS),
+                    (69, _MIGRATION_069_TERMINATION_RECORD_REINSERT_GUARD),
 )
 
 

@@ -554,7 +554,7 @@ def test_supervisor_preserves_natural_outcome_when_shutdown_was_only_requested(
 @pytest.mark.parametrize(
     ("diagnostic", "expected_error"),
     [
-        (None, "API shutdown closed the owned Windows Job"),
+        (None, "owned process termination affected the tree"),
         (
             "owned tree termination was indeterminate: observation/accounting mismatch",
             "owned tree termination was indeterminate: observation/accounting mismatch",

@@ -7,7 +7,7 @@ import pytest
 
 from rtb.storage.operator_jobs import OperatorJobProgressRepository, OperatorJobRepository
 from rtb.storage.operator_watchdog import OperatorWatchdogRepository
-from rtb.storage.schema import apply_migrations, current_version
+from rtb.storage.schema import apply_migrations, current_version, latest_version
 
 
 def _running_job(conn: sqlite3.Connection):
@@ -34,7 +34,7 @@ def test_068_rebuilds_policy_without_backfilling_termination_evidence() -> None:
 
     apply_migrations(conn)
 
-    assert current_version(conn) == 68
+    assert current_version(conn) == latest_version() == 69
     assert conn.execute("SELECT COUNT(*) FROM operator_job_termination_records").fetchone() == (0,)
     policy = OperatorWatchdogRepository(conn).policy(job.id)
     assert policy is not None

@@ -56,14 +56,14 @@ def test_historical_lineage_verifies_then_migrates_without_rewriting_row_63() ->
         ).fetchone()
         assert verify_migration_attestation(conn).migration_063_provenance == "historical-exact"
 
-        assert schema.apply_migrations(conn) == 67
+        assert schema.apply_migrations(conn) == schema.latest_version()
         report = verify_migration_attestation(conn)
 
         assert report.migration_063_provenance == "historical-exact"
         assert conn.execute(
             "SELECT script_sha256,schema_sha256,source FROM schema_migrations WHERE version=63"
         ).fetchone() == before
-        assert schema.apply_migrations(conn) == 67
+        assert schema.apply_migrations(conn) == schema.latest_version()
     finally:
         conn.close()
 
@@ -75,7 +75,7 @@ def test_blessed_v66_upgrades_and_reopens_as_blessed(tmp_path) -> None:
         schema.apply_migrations(conn, target_version=18)
         conn.execute("CREATE INDEX migration_067_blessed_probe ON strategies(strategy_id)")
         schema.apply_migrations(conn, adopt_mismatched_schema=True, target_version=66)
-        assert schema.apply_migrations(conn) == 67
+        assert schema.apply_migrations(conn) == schema.latest_version()
     finally:
         conn.close()
     reopened = sqlite3.connect(path)
@@ -104,7 +104,7 @@ def test_migration_067_holds_lock_before_preflight(
             return validate(locked)
 
         monkeypatch.setattr(schema, "_validate_migration_067_preflight", assert_locked)
-        assert schema.apply_migrations(conn) == 67
+        assert schema.apply_migrations(conn, target_version=67) == 67
     finally:
         conn.close()
 
