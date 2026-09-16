@@ -145,8 +145,11 @@ def validate_professional_causality(
     identity: CausalRunIdentity | None,
     manifest: tuple[CausalDependency, ...],
     expected_identity: CausalRunIdentity | None = None,
+    semantics_version: int = 3,
 ) -> CausalityResult:
     """Validate exact professional identity, coverage, order, and run window."""
+    if semantics_version not in {2, 3}:
+        raise ValueError("unsupported causal validation semantics")
 
     base = _validate_causality(metadata, observations_required=bool(manifest))
     issues = list(base.issues)
@@ -233,26 +236,42 @@ def validate_professional_causality(
                 observation.decision_at_utc, str(exc), False,
             ))
             continue
-        if not (closed <= available <= decision):
-            issues.append(CausalityIssue(
-                "OBSERVATION_TIME_ORDER_INVALID", observation.rule_id,
-                observation.decision_at_utc,
-                "source close, availability, and decision must be ordered", True,
-            ))
-        if previous_decision is not None and decision < previous_decision:
-            issues.append(CausalityIssue(
-                "DECISION_ORDER_INVALID", observation.rule_id,
-                observation.decision_at_utc, "decision timestamps must be monotonic", False,
-            ))
-        previous_decision = decision
-        if window_from is not None and window_to is not None and not (
-            window_from <= opened <= closed <= available <= decision <= window_to
-        ):
-            issues.append(CausalityIssue(
-                "ATTESTED_WINDOW_VIOLATION", observation.rule_id,
-                observation.decision_at_utc,
-                "observation is outside the attested professional run window", True,
-            ))
+        if semantics_version == 2:
+            if not (closed <= available <= decision):
+                issues.append(CausalityIssue(
+                    "OBSERVATION_TIME_ORDER_INVALID", observation.rule_id,
+                    observation.decision_at_utc,
+                    "source close, availability, and decision must be ordered", True,
+                ))
+            if previous_decision is not None and decision < previous_decision:
+                issues.append(CausalityIssue(
+                    "DECISION_ORDER_INVALID", observation.rule_id,
+                    observation.decision_at_utc, "decision timestamps must be monotonic", False,
+                ))
+            previous_decision = decision
+            if window_from is not None and window_to is not None and not (
+                window_from <= opened <= closed <= available <= decision <= window_to
+            ):
+                issues.append(CausalityIssue(
+                    "ATTESTED_WINDOW_VIOLATION", observation.rule_id,
+                    observation.decision_at_utc,
+                    "observation is outside the attested professional run window", True,
+                ))
+        else:
+            if not (opened <= closed <= available <= decision):
+                issues.append(CausalityIssue(
+                    "OBSERVATION_TIME_ORDER_INVALID", observation.rule_id,
+                    observation.decision_at_utc,
+                    "source open, close, availability, and decision must be ordered", True,
+                ))
+            if window_from is not None and window_to is not None and not (
+                window_from <= decision <= window_to
+            ):
+                issues.append(CausalityIssue(
+                    "ATTESTED_WINDOW_VIOLATION", observation.rule_id,
+                    observation.decision_at_utc,
+                    "decision is outside the attested professional run window", True,
+                ))
 
     if any(issue.conclusive_violation for issue in issues):
         verdict = CausalityVerdict.REJECT

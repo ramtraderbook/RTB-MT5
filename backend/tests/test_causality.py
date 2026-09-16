@@ -1,13 +1,17 @@
+# ruff: noqa: E501
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import sqlite3
+from pathlib import Path
 
 import pytest
 
 from rtb.campaign.approval_gate import _professional_evidence_if_required
 from rtb.campaign.errors import IncompleteApprovalEvidenceError
 from rtb.causality import (
+    AuthenticatedCausalityEnvelope,
     CausalDependency,
     CausalityEvidenceRepository,
     CausalityPreconditionError,
@@ -169,12 +173,104 @@ def test_professional_window_refuses_synthetic_2099_and_noncanonical_time() -> N
     assert "ATTESTED_WINDOW_VIOLATION" in {issue.rule for issue in result.issues}
 
 
+def test_professional_8362_weekend_sources_are_valid_in_manifest_order() -> None:
+    """#8362: Friday EMA bars inform Monday decisions in a Sunday-started run."""
+    manifest = (
+        CausalDependency("ATR", "H1", 7213),
+        CausalDependency("EMA_FAST", "H1", 7212),
+        CausalDependency("EMA_SLOW", "H1", 7212),
+    )
+    metadata = StrategyCausalityMetadata(
+        7213,
+        7213,
+        (
+            CausalObservation(
+                "ATR", "H1", "2020-03-01T22:00:00Z", "2020-03-01T23:00:00Z",
+                "2020-03-01T23:00:00Z", "2020-03-01T23:00:00Z", 7213,
+            ),
+            CausalObservation(
+                "EMA_FAST", "H1", "2020-02-28T20:00:00Z", "2020-02-28T21:00:00Z",
+                "2020-02-28T21:00:00Z", "2020-03-01T22:05:16Z", 7212,
+            ),
+            CausalObservation(
+                "EMA_SLOW", "H1", "2020-02-28T20:00:00Z", "2020-02-28T21:00:00Z",
+                "2020-02-28T21:00:00Z", "2020-03-01T22:05:16Z", 7212,
+            ),
+        ),
+    )
+    identity = _identity(
+        window_from_utc="2020-03-01T00:00:00Z", window_to_utc="2025-03-01T00:00:00Z",
+    )
+
+    result = validate_professional_causality(
+        metadata, identity=identity, manifest=manifest, expected_identity=identity,
+    )
+
+    assert result.verdict is CausalityVerdict.PASS
+
+
+def test_professional_non_ema_pre_window_source_passes_v3() -> None:
+    manifest = (CausalDependency("RSI", "M15", 15),)
+    metadata = StrategyCausalityMetadata(15, 60, (
+        CausalObservation("RSI", "M15", "2025-12-31T23:45:00Z", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", "2026-01-01T00:05:00Z", 60),
+    ))
+    result = validate_professional_causality(
+        metadata, identity=_identity(), manifest=manifest, expected_identity=_identity(),
+    )
+
+    assert result.verdict is CausalityVerdict.PASS
+
+
+@pytest.mark.parametrize("decision", ["2026-01-01T00:00:00Z", "2026-01-02T00:00:00Z"])
+def test_professional_decision_window_boundaries_are_inclusive(decision: str) -> None:
+    if decision.startswith("2026-01-01"):
+        observations = (
+            CausalObservation("h4-trend", "H4", "2025-12-31T20:00:00Z", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", decision, 100),
+            CausalObservation("m15-entry", "M15", "2025-12-31T23:45:00Z", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z", decision, 100),
+        )
+    else:
+        observations = (
+            CausalObservation("h4-trend", "H4", "2026-01-01T20:00:00Z", "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", decision, 100),
+            CausalObservation("m15-entry", "M15", "2026-01-01T23:45:00Z", "2026-01-02T00:00:00Z", "2026-01-02T00:00:00Z", decision, 100),
+        )
+    metadata = _metadata(observations=observations)
+    result = validate_professional_causality(
+        metadata, identity=_identity(), manifest=_manifest(), expected_identity=_identity(),
+    )
+
+    assert result.verdict is CausalityVerdict.PASS
+
+
 def test_professional_complete_evidence_passes() -> None:
     result = validate_professional_causality(
         _professional_metadata(), identity=_identity(), manifest=_manifest(),
         expected_identity=_identity(),
     )
     assert result.verdict is CausalityVerdict.PASS
+
+
+def test_v2_envelope_replays_the_original_8362_rejection_bytes() -> None:
+    fixture = Path("backend/tests/fixtures/causality/legacy_8362_v2_envelope.json")
+    literal = fixture.read_bytes()
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    conn = sqlite3.connect(":memory:")
+
+    assert hashlib.sha256(literal).hexdigest() == (
+        "ac0d679cfa2c57f7a8a8037e622b8688e78e800aeaa45f15b91d21f118076345"
+    )
+    parsed = AuthenticatedCausalityEnvelope.from_json(literal.decode())
+    assert parsed.schema_version == 2
+    assert authority.verify(parsed.payload_json().encode(), parsed.signature)
+    before = conn.total_changes
+    CausalityEvidenceRepository(conn, authority)._validate(parsed)
+
+    assert conn.total_changes == before
+    assert [(issue.rule, issue.detail) for issue in parsed.result.issues] == [
+        ("DECISION_ORDER_INVALID", "decision timestamps must be monotonic"),
+        ("ATTESTED_WINDOW_VIOLATION", "observation is outside the attested professional run window"),
+        ("ATTESTED_WINDOW_VIOLATION", "observation is outside the attested professional run window"),
+    ]
+    assert parsed.canonical_json().encode() == literal
 
 
 def test_professional_empty_manifest_with_exact_zero_metadata_passes() -> None:

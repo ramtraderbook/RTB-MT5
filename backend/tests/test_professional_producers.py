@@ -13,11 +13,17 @@ import pytest
 
 import rtb.orchestrator.driver as production_driver
 from rtb.api.routes.campaigns import _professional_evidence_projection
+from rtb.broker_clock import BrokerClock
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.staged_optimization_gate import evaluate_funnel_selection_gate
 from rtb.campaign.states import CandidateState
-from rtb.causality import CausalityEvidenceRepository
-from rtb.causality.models import CausalityVerdict, CausalObservation, StrategyCausalityMetadata
+from rtb.causality import AuthenticatedCausalityEnvelope, CausalityEvidenceRepository
+from rtb.causality.models import (
+    CausalDependency,
+    CausalityVerdict,
+    CausalObservation,
+    StrategyCausalityMetadata,
+)
 from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.orchestrator.__main__ import _build_tester_deps, _now_utc_iso
 from rtb.orchestrator.errors import InputBindingError
@@ -41,7 +47,7 @@ from rtb.orchestrator.producers import (
     build_final_oos_producer,
     build_revalidation_producer,
 )
-from rtb.orchestrator.professional import DiagnosticExecution
+from rtb.orchestrator.professional import DiagnosticExecution, _metadata_from_log
 from rtb.orchestrator.staged_optimization import run_funnel_selection
 from rtb.owned_process import (
     OwnedProcessMetadata,
@@ -71,7 +77,11 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
-from rtb.tester.attestation import MarketDivergenceEvidence, TickStreamEvidence
+from rtb.tester.attestation import (
+    DependencyObservation,
+    MarketDivergenceEvidence,
+    TickStreamEvidence,
+)
 from rtb.tester.exploratory import ExploratoryExecutionReceipt, ExploratoryReservation
 from rtb.tester.professional_profile import canonical_symbol_contract_sha256
 from rtb.tester.receipt import DatasetAttestation, EffectiveTesterConfiguration, PostRunEvidence
@@ -85,7 +95,12 @@ from rtb.tester.tickdata import (
 )
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
 from tests import test_orchestrator_driver as driver
-from tests.test_professional_evidence import _DEFAULT_RESERVATION, _profile
+from tests.test_professional_evidence import (
+    _DEFAULT_POST_RUN_EVIDENCE,
+    _DEFAULT_RESERVATION,
+    _profile,
+    _receipt,
+)
 from tests.test_professional_receipts import (
     _causal_authority,
     _database,
@@ -582,6 +597,10 @@ def test_revalidation_reject_then_pass_persists_only_second_position_causality(
     assert causal_payload["identity"]["attempt_id"] == attempts[1]
     assert causal_payload["identity"]["parameters_json"] == "{\"period\":2}"
     assert causal_payload["result"]["verdict"] == "PASS"
+    assert causal_payload["schema"] == "rtb.causality-evidence/v3"
+    assert [item["indicator"] for item in causal_payload["manifest"]] == [
+        item[0] for item in authority.manifest
+    ]
     assert [(item["shortlist_position"], item["verdict"]) for item in calibrations] == [
         (1, "FAIL"),
         (2, "PASS"),
@@ -922,6 +941,273 @@ def test_production_orchestrator_clock_emits_canonical_evidence_time() -> None:
 
     assert value.endswith("Z")
     assert "." not in value
+
+
+def test_diagnostic_bundle_uses_the_frozen_broker_clock_for_weekend_causality() -> None:
+    """#8362: producer -> attributed metadata -> validator keeps Friday sources."""
+    from rtb.causality.models import CausalDependency
+    from rtb.causality.validator import validate_professional_causality
+    from tests.test_causality import _identity
+
+    class Receipt:
+        def __init__(self) -> None:
+            profile = dataclasses.replace(
+                _profile(), timezone=None,
+                broker_clock=BrokerClock(
+                    "dst_schedule", standard_utc_offset_minutes=120,
+                    daylight_utc_offset_minutes=180,
+                    daylight_schedule_timezone="America/New_York",
+                ),
+            )
+            self.requested_profile_json = profile.canonical_json()
+            self.requested_profile_sha256 = profile.canonical_sha256()
+            self.effective = SimpleNamespace(timezone=profile.clock.reference())
+
+        def require_decisive(self) -> None:
+            return None
+
+        @staticmethod
+        def canonical_sha256() -> str:
+            return "b" * 64
+
+    class Reservation:
+        @staticmethod
+        def canonical_sha256() -> str:
+            return "a" * 64
+
+    manifest = (("ATR", "H1", 20), ("EMA_FAST", "H1", 20), ("EMA_SLOW", "H1", 20))
+    payload = _causal_diagnostic_bundle(
+        attempt_id="c" * 64,
+        reservation=Reservation(),  # type: ignore[arg-type]
+        receipt=Receipt(),  # type: ignore[arg-type]
+        manifest=manifest,
+        observations=(
+            DependencyObservation("ATR", "H1", "2020-03-02T00:00:00", "2020-03-02T01:00:00", True, "2020-03-02T01:00:00", 7213),
+            DependencyObservation("EMA_FAST", "H1", "2020-02-28T22:00:00", "2020-02-28T23:00:00", True, "2020-03-02T00:05:16", 7212),
+            DependencyObservation("EMA_SLOW", "H1", "2020-02-28T22:00:00", "2020-02-28T23:00:00", True, "2020-03-02T00:05:16", 7212),
+        ),
+    )
+    metadata = _metadata_from_log(
+        payload, attempt_id="c" * 64, reservation=Reservation(), receipt=Receipt(),  # type: ignore[arg-type]
+    )
+    identity = _identity(
+        window_from_utc="2020-03-01T00:00:00Z", window_to_utc="2025-03-01T00:00:00Z",
+    )
+    result = validate_professional_causality(
+        metadata, identity=identity,
+        manifest=tuple(CausalDependency(*item) for item in manifest), expected_identity=identity,
+    )
+
+    assert json.loads(payload)["schema"] == "rtb.attested-diagnostic/v2"
+    assert metadata.observations[0].source_close_utc == "2020-03-01T23:00:00Z"
+    assert metadata.observations[0].decision_at_utc == "2020-03-01T23:00:00Z"
+    assert result.verdict is CausalityVerdict.PASS
+
+    aware_payload = _causal_diagnostic_bundle(
+        attempt_id="c" * 64, reservation=Reservation(), receipt=Receipt(),  # type: ignore[arg-type]
+        manifest=(("RSI", "M15", 15),),
+        observations=(DependencyObservation(
+            "RSI", "M15", "2020-03-01T02:00:00+02:00", "2020-03-01T00:15:00Z",
+            True, "2020-03-01T02:15:00+02:00", 60,
+        ),),
+    )
+    aware = _metadata_from_log(
+        aware_payload, attempt_id="c" * 64, reservation=Reservation(), receipt=Receipt(),  # type: ignore[arg-type]
+    )
+
+    assert aware.observations[0].source_open_utc == "2020-03-01T00:00:00Z"
+    assert aware.observations[0].source_close_utc == "2020-03-01T00:15:00Z"
+    assert aware.observations[0].decision_at_utc == "2020-03-01T00:15:00Z"
+
+
+@pytest.mark.parametrize("local", ["2020-03-08T02:00:00", "2020-11-01T01:00:00"])
+def test_diagnostic_bundle_rejects_nonunique_frozen_broker_local_time(local: str) -> None:
+    profile = dataclasses.replace(
+        _profile(), timezone=None, broker_clock=BrokerClock("iana", timezone="America/New_York"),
+    )
+
+    class Receipt:
+        requested_profile_json = profile.canonical_json()
+        requested_profile_sha256 = profile.canonical_sha256()
+        effective = SimpleNamespace(timezone=profile.clock.reference())
+
+        @staticmethod
+        def require_decisive() -> None:
+            return None
+
+        @staticmethod
+        def canonical_sha256() -> str:
+            return "b" * 64
+
+    with pytest.raises(ValueError, match="frozen broker clock"):
+        _causal_diagnostic_bundle(
+            attempt_id="c" * 64, reservation=SimpleNamespace(canonical_sha256=lambda: "a" * 64),
+            receipt=Receipt(), manifest=(("ATR", "H1", 1),),  # type: ignore[arg-type]
+            observations=(DependencyObservation("ATR", "H1", local, "2020-11-01T02:00:00", True, "2020-11-01T03:00:00", 1),),
+        )
+
+
+def test_diagnostic_bundle_rejects_missing_or_mismatched_frozen_profile() -> None:
+    class Receipt:
+        requested_profile_json = "{}"
+        requested_profile_sha256 = "0" * 64
+        effective = SimpleNamespace(timezone="UTC")
+
+        @staticmethod
+        def require_decisive() -> None:
+            return None
+
+    with pytest.raises(ValueError, match="receipt/profile broker clock"):
+        _causal_diagnostic_bundle(
+            attempt_id="c" * 64, reservation=SimpleNamespace(canonical_sha256=lambda: "a" * 64),
+            receipt=Receipt(), manifest=(("ATR", "H1", 1),),  # type: ignore[arg-type]
+            observations=(DependencyObservation("ATR", "H1", "2020-03-02T00:00:00", "2020-03-02T01:00:00", True, "2020-03-02T01:00:00", 1),),
+        )
+
+
+def test_diagnostic_bundle_refuses_unavailable_dependency_and_effective_clock_mismatch() -> None:
+    profile = dataclasses.replace(
+        _profile(), timezone=None,
+        broker_clock=BrokerClock(
+            "dst_schedule", standard_utc_offset_minutes=120,
+            daylight_utc_offset_minutes=180,
+            daylight_schedule_timezone="America/New_York",
+        ),
+    )
+
+    class Receipt:
+        requested_profile_json = profile.canonical_json()
+        requested_profile_sha256 = profile.canonical_sha256()
+        effective = SimpleNamespace(timezone=profile.clock.reference())
+
+        @staticmethod
+        def require_decisive() -> None:
+            return None
+
+        @staticmethod
+        def canonical_sha256() -> str:
+            return "b" * 64
+
+    reservation = SimpleNamespace(canonical_sha256=lambda: "a" * 64)
+    observation = DependencyObservation(
+        "ATR", "H1", "2020-03-02T00:00:00", "2020-03-02T01:00:00",
+        False, "2020-03-02T01:00:00", 1,
+    )
+    with pytest.raises(ValueError, match="source is unavailable"):
+        _causal_diagnostic_bundle(
+            attempt_id="c" * 64, reservation=reservation, receipt=Receipt(),
+            manifest=(("ATR", "H1", 1),), observations=(observation,),
+        )
+
+    Receipt.effective = SimpleNamespace(timezone="UTC")
+    with pytest.raises(ValueError, match="receipt/profile broker clock"):
+        _causal_diagnostic_bundle(
+            attempt_id="c" * 64, reservation=reservation, receipt=Receipt(),
+            manifest=(("ATR", "H1", 1),),
+            observations=(dataclasses.replace(observation, available=True),),
+        )
+
+
+def test_diagnostic_bundle_refuses_incomplete_or_foreign_manifest() -> None:
+    common = {
+        "attempt_id": "c" * 64,
+        "reservation": SimpleNamespace(canonical_sha256=lambda: "a" * 64),
+        "receipt": SimpleNamespace(canonical_sha256=lambda: "b" * 64),
+        "manifest": (("ATR", "H1", 1),),
+    }
+    with pytest.raises(ValueError, match="causal dependency observations are incomplete"):
+        _causal_diagnostic_bundle(**common, observations=())
+    with pytest.raises(ValueError, match="do not match manifest"):
+        _causal_diagnostic_bundle(
+            **common,
+            observations=(DependencyObservation(
+                "foreign", "H1", "2020-03-02T00:00:00", "2020-03-02T01:00:00",
+                True, "2020-03-02T01:00:00", 1,
+            ),),
+        )
+
+
+def test_receipt_parameter_bindings_remain_distinct_and_refuse_substitution() -> None:
+    reservations = tuple(
+        dataclasses.replace(
+            _DEFAULT_RESERVATION,
+            requested_parameters_json=json.dumps(values, sort_keys=True, separators=(",", ":")),
+        )
+        for values in ({"fast": 20, "slow": 40}, {"fast": 15, "slow": 60})
+    )
+    receipts = tuple(
+        _receipt(
+            reservation_identity=reservation,
+            post_run_evidence=dataclasses.replace(
+                _DEFAULT_POST_RUN_EVIDENCE,
+                reservation_sha256=reservation.canonical_sha256(),
+                effective_parameters_json=reservation.requested_parameters_json,
+            ),
+        )
+        for reservation in reservations
+    )
+
+    for receipt in receipts:
+        receipt.require_decisive()
+    substituted = dataclasses.replace(receipts[0], reservation_identity=reservations[1])
+
+    assert receipts[0].canonical_sha256() != receipts[1].canonical_sha256()
+    with pytest.raises(Exception, match="reservation|parameters"):
+        substituted.require_decisive()
+
+
+def test_exact_8362_metadata_is_signed_persisted_and_replayed_as_v3() -> None:
+    """The typed diagnostic authority preserves the corrected #8362 observations."""
+    conn = _database()
+    manifest = (
+        ("ATR", "H1", 7213),
+        ("EMA_FAST", "H1", 7212),
+        ("EMA_SLOW", "H1", 7212),
+    )
+    authority = dataclasses.replace(_causal_authority(), manifest=manifest)
+    metadata = StrategyCausalityMetadata(7213, 7213, (
+        CausalObservation("ATR", "H1", "2020-03-01T22:00:00Z", "2020-03-01T23:00:00Z", "2020-03-01T23:00:00Z", "2020-03-01T23:00:00Z", 7213),
+        CausalObservation("EMA_FAST", "H1", "2020-02-28T20:00:00Z", "2020-02-28T21:00:00Z", "2020-02-28T21:00:00Z", "2020-03-01T22:05:16Z", 7212),
+        CausalObservation("EMA_SLOW", "H1", "2020-02-28T20:00:00Z", "2020-02-28T21:00:00Z", "2020-02-28T21:00:00Z", "2020-03-01T22:05:16Z", 7212),
+    ))
+
+    def spawn(attempt_id, reservation):
+        execution = _execution(attempt_id, reservation)
+        receipt = dataclasses.replace(
+            execution.receipt,
+            post_run_evidence=dataclasses.replace(
+                execution.receipt.post_run_evidence,
+                actual_window_from_utc=reservation.requested_window_from_utc,
+                actual_window_to_utc=reservation.requested_window_to_utc,
+                effective_parameters_json=reservation.requested_parameters_json,
+            ),
+        )
+        bundle = json.dumps({
+            "attempt_id": attempt_id,
+            "metadata": json.loads(metadata.canonical_json()),
+            "receipt_sha256": receipt.canonical_sha256(),
+            "reservation_sha256": reservation.canonical_sha256(),
+            "schema": "rtb.attested-diagnostic/v2",
+        }, sort_keys=True, separators=(",", ":")).encode()
+        return dataclasses.replace(execution, receipt=receipt, diagnostic_log=bundle)
+
+    saved = _run_diagnostic(
+        conn,
+        spawn,
+        authority=authority,
+        reservation_changes={
+            "requested_window_from_utc": "2020-03-01T00:00:00Z",
+            "requested_window_to_utc": "2025-03-01T00:00:00Z",
+        },
+    )
+    assert saved is not None
+    envelope = AuthenticatedCausalityEnvelope.from_json(saved.evidence_json)
+
+    assert envelope.schema_version == 3
+    assert envelope.result.verdict is CausalityVerdict.PASS
+    assert envelope.manifest == tuple(CausalDependency(*item) for item in manifest)
+    assert [item.rule_id for item in envelope.metadata.observations] == [item[0] for item in manifest]
+    assert CausalityEvidenceRepository(conn).get(1) == saved
 
 
 def test_empty_manifest_diagnostic_bundle_is_canonical() -> None:

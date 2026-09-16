@@ -140,11 +140,14 @@ class AuthenticatedCausalityEnvelope:
     metadata: StrategyCausalityMetadata
     result: CausalityResult
     signature: str = ""
+    schema_version: int = 3
 
     def payload_json(self) -> str:
+        if self.schema_version not in {2, 3}:
+            raise ValueError("unsupported causal evidence schema")
         return json.dumps(
             {
-                "schema": "rtb.causality-evidence/v2",
+                "schema": f"rtb.causality-evidence/v{self.schema_version}",
                 "identity": dataclasses.asdict(self.identity),
                 "manifest": [dataclasses.asdict(item) for item in self.manifest],
                 "metadata": dataclasses.asdict(self.metadata),
@@ -165,8 +168,10 @@ class AuthenticatedCausalityEnvelope:
     def from_json(cls, value: str) -> AuthenticatedCausalityEnvelope:
         outer = json.loads(value)
         payload = outer["payload"]
-        if payload.pop("schema") != "rtb.causality-evidence/v2":
+        schema = payload.pop("schema")
+        if schema not in {"rtb.causality-evidence/v2", "rtb.causality-evidence/v3"}:
             raise ValueError("unsupported causal evidence schema")
+        schema_version = int(schema.rsplit("v", 1)[1])
         identity = CausalRunIdentity(**payload["identity"])
         manifest = tuple(CausalDependency(**item) for item in payload["manifest"])
         metadata_payload = payload["metadata"]
@@ -182,7 +187,7 @@ class AuthenticatedCausalityEnvelope:
             CausalityVerdict(result_payload["verdict"]),
             tuple(CausalityIssue(**item) for item in result_payload["issues"]),
         )
-        envelope = cls(identity, manifest, metadata, result, outer["signature"])
+        envelope = cls(identity, manifest, metadata, result, outer["signature"], schema_version)
         if envelope.canonical_json() != value:
             raise ValueError("causal evidence is not canonical JSON")
         return envelope

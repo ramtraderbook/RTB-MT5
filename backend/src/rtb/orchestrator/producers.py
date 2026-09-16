@@ -169,12 +169,45 @@ def _causal_diagnostic_bundle(
         raise ValueError("causal dependency manifest is invalid") from exc
     if len(typed) != len(observations) or len(typed) != len(manifest):
         raise ValueError("causal dependency observations are incomplete")
+    if any(
+        (item.indicator, item.timeframe) != (indicator, timeframe)
+        for item, (indicator, timeframe, _required_warmup_bars) in zip(
+            typed, manifest, strict=True
+        )
+    ):
+        raise ValueError("causal dependency observations do not match manifest")
+
+    if typed:
+        from rtb.broker_clock import BrokerClock, broker_local_to_utc
+        from rtb.tester.profile import TesterExecutionProfile
+
+        try:
+            receipt.require_decisive()
+            profile = TesterExecutionProfile.from_json(receipt.requested_profile_json)
+            if profile.canonical_sha256() != receipt.requested_profile_sha256:
+                raise ValueError("receipt profile digest differs")
+            if receipt.effective.timezone != profile.clock.reference():
+                raise ValueError("receipt effective clock differs from frozen profile")
+            clock = BrokerClock.from_reference(profile.clock.reference())
+        except (AttributeError, TypeError, ValueError) as exc:
+            raise ValueError("authenticated receipt/profile broker clock is unavailable") from exc
 
     def canonical_utc(value: str) -> str:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=UTC)
-        return parsed.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+            utc = (
+                broker_local_to_utc(parsed, clock)
+                if parsed.tzinfo is None
+                else parsed.astimezone(UTC)
+            )
+        except (TypeError, ValueError) as exc:
+            raise ValueError(
+                "dependency timestamp is invalid under the frozen broker clock"
+            ) from exc
+        return utc.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    if any(not item.available for item in typed):
+        raise ValueError("causal dependency source is unavailable")
 
     metadata = StrategyCausalityMetadata(
         max((item[2] for item in manifest), default=0),
@@ -198,7 +231,7 @@ def _causal_diagnostic_bundle(
             "metadata": json.loads(metadata.canonical_json()),
             "receipt_sha256": receipt.canonical_sha256(),
             "reservation_sha256": reservation.canonical_sha256(),
-            "schema": "rtb.attested-diagnostic/v1",
+            "schema": "rtb.attested-diagnostic/v2",
         },
         sort_keys=True,
         separators=(",", ":"),

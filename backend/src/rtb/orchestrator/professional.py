@@ -127,7 +127,9 @@ def _metadata_from_log(
         )
     except (AttributeError, KeyError, TypeError, UnicodeError, ValueError) as exc:
         raise ValueError("diagnostic log is not a canonical attributed bundle") from exc
-    if (canonical != text or payload.get("schema") != "rtb.attested-diagnostic/v1"
+    if (canonical != text or payload.get("schema") not in {
+                "rtb.attested-diagnostic/v1", "rtb.attested-diagnostic/v2"
+            }
             or actual != expected or metadata.canonical_json() != json.dumps(
                 metadata_payload, sort_keys=True, separators=(",", ":"), allow_nan=False)):
         raise ValueError("diagnostic log attribution does not match claimed execution")

@@ -301,6 +301,7 @@ class CausalityEvidenceRepository:
             identity=envelope.identity,
             manifest=envelope.manifest,
             expected_identity=envelope.identity,
+                semantics_version=envelope.schema_version,
         )
         if recalculated != envelope.result:
             raise ValueError("causal result does not match deterministic validation")
