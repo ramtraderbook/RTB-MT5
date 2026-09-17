@@ -417,21 +417,20 @@ class TestA3HistoryAndOrderSurfaceIsCovered:
         source = source.replace(_GATE_BLOCK, _GATE_BLOCK + "   H(0, TimeCurrent());\n", 1)
         assert StaticCheckCode.POSITION_BYPASS in _codes(source)
 
-    def test_kernel_source_never_uses_any_history_bypass_name(self) -> None:
+    def test_kernel_source_uses_only_the_audited_deal_history_chain(self) -> None:
         """The static validator never scans kernel source at all (module
-        docstring, "Defense-in-depth, not a sandbox") -- this asserts the
-        weaker, ALWAYS-checkable fact that the audited kernel does not
-        itself need any of these names today, so the check does not
-        start contradicting the kernel it exists to protect."""
+        docstring, "Defense-in-depth, not a sandbox") -- generated code
+        remains denied every history selector. The audited kernel alone may
+        explicitly select CTrade's ResultDeal and read DEAL_POSITION_ID to
+        resolve its resulting position; no broader history surface is
+        permitted."""
         history_names = (
             "HistorySelect",
             "HistorySelectByPosition",
-            "HistoryDealSelect",
             "HistoryOrderSelect",
             "HistoryDealsTotal",
             "HistoryOrdersTotal",
             "HistoryDealGetTicket",
-            "HistoryDealGetInteger",
             "HistoryDealGetDouble",
             "HistoryDealGetString",
             "HistoryOrderGetTicket",
@@ -449,6 +448,10 @@ class TestA3HistoryAndOrderSurfaceIsCovered:
             text = mqh_path.read_text(encoding="utf-8")
             for name in history_names:
                 assert name not in text, f"{mqh_path.name} unexpectedly uses {name!r}"
+
+        trade_kernel = (_KERNEL_DIR / "TradeManagement.mqh").read_text(encoding="utf-8")
+        assert "HistoryDealSelect(deal)" in trade_kernel
+        assert "HistoryDealGetInteger(deal, DEAL_POSITION_ID, position_identifier)" in trade_kernel
 
 
 class TestA4FolderCapabilitiesAreCovered:

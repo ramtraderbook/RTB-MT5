@@ -81,6 +81,25 @@ def _kernel_signal_log_line(*, event: str, payload: str, version: str = _KERNEL_
     return f"RTB|{version}|{safe_event}|{sentinel_payload}"
 
 
+def _kernel_bracket_success_payload(event: str) -> str:
+    """Mirror the successful bracket payloads emitted by TradeManagement.mqh."""
+    payloads = {
+        "trade_bracket_provisional": (
+            "ask=100.0000000000;raw_tp=115.0000000000;provisional_tp=115.0000000000;"
+            "provisional_rounding=0.0000000000"
+        ),
+        "trade_bracket_fill": (
+            "ticket=42;requested_volume=0.10000000;executed_volume=0.10000000;partial=false"
+        ),
+        "trade_bracket_final": (
+            "ticket=42;fill=100.0000000000;raw_tp=115.0000000000;final_tp=115.0000000000;"
+            "final_rounding=0.0000000000"
+        ),
+        "trade_bracket_finalized": "ticket=42;modified=true;retcode=10009",
+    }
+    return payloads[event]
+
+
 class TestLineRecognition:
     def test_rtb_marker_lines_tolerant_of_mt5_style_prefix(self) -> None:
         text = _read_fixture("good.log")
@@ -130,6 +149,75 @@ class TestPayloadGrammar:
         )
         records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
         assert records[0].fields["formula"] == "a=b"
+
+    @pytest.mark.parametrize(
+        ("event", "payload"),
+        (
+            ("trade_bracket_blocked", "reason=position_ambiguous;deal=7002"),
+            ("trade_bracket_closed", "reason=final_tp_invalid;ticket=11"),
+            ("trade_bracket_escalated", "reason=modify_unconfirmed;ticket=11"),
+            ("trade_error", "operation=bracket_close;retcode=10021"),
+        ),
+    )
+    def test_post_fill_bracket_events_use_named_payload_fields(
+        self, event: str, payload: str
+    ) -> None:
+        line = f"RTB|{_KERNEL_VERSION}|{event}|{payload};end=1"
+        records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+        assert records[0].event == event
+        assert records[0].fields
+
+    @pytest.mark.parametrize("payload", ("bracket_result_position_ambiguous", "reason=ok;bare"))
+    def test_post_fill_bracket_bare_payload_segment_is_rejected(self, payload: str) -> None:
+        line = f"RTB|{_KERNEL_VERSION}|trade_bracket_blocked|{payload};end=1"
+        with pytest.raises(DiagnosticParseError):
+            parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+
+
+class TestSuccessfulPostFillBracketPayloadParsing:
+    @pytest.mark.parametrize(
+        ("event", "expected_fields"),
+        (
+            (
+                "trade_bracket_provisional",
+                {
+                    "ask": "100.0000000000",
+                    "raw_tp": "115.0000000000",
+                    "provisional_tp": "115.0000000000",
+                    "provisional_rounding": "0.0000000000",
+                },
+            ),
+            (
+                "trade_bracket_fill",
+                {
+                    "ticket": "42",
+                    "requested_volume": "0.10000000",
+                    "executed_volume": "0.10000000",
+                    "partial": "false",
+                },
+            ),
+            (
+                "trade_bracket_final",
+                {
+                    "ticket": "42",
+                    "fill": "100.0000000000",
+                    "raw_tp": "115.0000000000",
+                    "final_tp": "115.0000000000",
+                    "final_rounding": "0.0000000000",
+                },
+            ),
+            (
+                "trade_bracket_finalized",
+                {"ticket": "42", "modified": "true", "retcode": "10009"},
+            ),
+        ),
+    )
+    def test_successful_bracket_event_fields_are_extracted_exactly(
+        self, event: str, expected_fields: dict[str, str]
+    ) -> None:
+        line = f"RTB|{_KERNEL_VERSION}|{event}|{_kernel_bracket_success_payload(event)};end=1"
+        records = parse_diagnostic_log(line, expected_kernel_version=_KERNEL_VERSION)
+        assert records[0].fields == expected_fields
 
 
 class TestSignalEvalExtraction:

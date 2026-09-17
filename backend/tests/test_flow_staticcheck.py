@@ -2630,7 +2630,7 @@ class TestJD2SystematicSweeps:
 
 
 class TestTradeResultUncheckedIsDetected:
-    """`TRADE_RESULT_UNCHECKED`: the four position-mutating kernel
+    """`TRADE_RESULT_UNCHECKED`: the five position-mutating kernel
     wrappers carry the same "the return value IS the outcome" contract
     `COPYBUFFER_UNCHECKED` already enforced for `CopyBuffer`, and until
     this check landed nothing enforced it -- every fixture in this
@@ -2647,6 +2647,7 @@ class TestTradeResultUncheckedIsDetected:
     _MUTATING_CALLS = (
         "Trade_OpenLong(g_ctx, lot, 0.0, 0.0)",
         "Trade_OpenShort(g_ctx, lot, 0.0, 0.0)",
+        "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0)",
         "Trade_CloseOwn(g_ctx, ticket)",
         "Trade_CloseAllOwn(g_ctx)",
     )
@@ -2699,11 +2700,16 @@ class TestTradeResultUncheckedIsDetected:
             "if(!Trade_OpenLong(g_ctx, lot, 0.0, 0.0)) return;",
             "if(Trade_OpenLong(g_ctx, lot, 0.0, 0.0)) g_dir = 1;",
             "const bool ok = Trade_OpenShort(g_ctx, lot, 0.0, 0.0);",
+            "const ENUM_TRADE_BRACKET_RESULT bracket = "
+            "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0);",
             "if(Trade_CloseAllOwn(g_ctx) < 1) return;",
             "const int closed = Trade_CloseAllOwn(g_ctx);",
         )
         for shape in shapes:
-            source = f"void f(){{ double lot = 0.1; int g_dir = 0; {shape} }}"
+            function_name = "OnTick" if "Trade_OpenLongPostFillBracket" in shape else "f"
+            source = (
+                f"void {function_name}(){{ double lot = 0.1; int g_dir = 0; {shape} }}"
+            )
             assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source), shape
 
     # -- the two shapes that defeated the superseded line anchor ----------
@@ -2753,16 +2759,32 @@ class TestTradeResultUncheckedDisclosedResiduals:
 
         assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
 
-    def test_an_object_like_macro_alias_hides_the_call_site(self) -> None:
-        """Parity with `COPYBUFFER_UNCHECKED`, which has the identical
-        alias hole. `_check_define_alias` screens replacements against
-        the FORBIDDEN name sets, and these four wrappers are sanctioned,
-        so they are in none of them. The alias cannot smuggle anything
-        forbidden past the deny set -- it can only hide a sanctioned call
-        from THIS check."""
-        source = "#define RTB_DO Trade_CloseAllOwn\nvoid f(){ RTB_DO(g_ctx); }"
+    def test_an_object_like_macro_alias_is_rejected_before_it_hides_a_call_site(self) -> None:
+        source = (
+            "#define RTB_DO Trade_OpenLongPostFillBracket\n"
+            "void f(){ RTB_DO(g_ctx, 0.1, 95.0, 3.0); }"
+        )
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
 
-        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(source)
+    def test_a_parenthesized_macro_alias_is_rejected_before_it_hides_a_call_site(self) -> None:
+        source = (
+            "#define OPEN (Trade_OpenLongPostFillBracket)\n"
+            "void f(){ OPEN(g_ctx, 0.1, 95.0, 3.0); }"
+        )
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
+
+    def test_forwarding_helper_is_refused_but_direct_ontick_consumption_passes(self) -> None:
+        forwarding = (
+            "ENUM_TRADE_BRACKET_RESULT Open(){ return "
+            "Trade_OpenLongPostFillBracket(g_ctx, 0.1, 95.0, 3.0); }\n"
+            "void OnTick(){ Open(); }"
+        )
+        direct = (
+            "void OnTick(){ const ENUM_TRADE_BRACKET_RESULT result = "
+            "Trade_OpenLongPostFillBracket(g_ctx, 0.1, 95.0, 3.0); }"
+        )
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(forwarding)
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in self._codes(direct)
 
     def test_a_wrapper_name_split_across_a_newline_is_reported_cleanly(self) -> None:
         r"""The call-shape pattern's `\s*` admits a newline between the

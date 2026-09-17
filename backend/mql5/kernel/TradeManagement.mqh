@@ -6,9 +6,9 @@
 //|                                                                    |
 //|  THE ONLY functions in the entire generated project that touch    |
 //|  CTrade / place, modify, or close a position. Generated logic      |
-//|  (Slice 2) never calls CTrade directly -- it calls these four      |
-//|  wrappers (Trade_OpenLong, Trade_OpenShort, Trade_CloseOwn,        |
-//|  Trade_CloseAllOwn), which unconditionally set the magic number    |
+//|  (Slice 2) never calls CTrade directly -- it calls these five      |
+//|  wrappers (Trade_OpenLong, Trade_OpenShort, Trade_OpenLongPostFillBracket,|
+//|  Trade_CloseOwn, Trade_CloseAllOwn), which unconditionally set the magic number |
 //|  from `ctx` (a generated project cannot open a position under      |
 //|  any OTHER magic, even by mistake) and refuse to open a new        |
 //|  position once Ownership_CountOwn() has already reached             |
@@ -38,6 +38,245 @@ bool Trade_ResultIsSuccess(const uint retcode)
   }
 
 //+------------------------------------------------------------------+
+//| Post-fill bracket state is kernel-owned: generated code can read  |
+//| it, but cannot clear it, mutate CTrade, or select a ticket.       |
+//+------------------------------------------------------------------+
+enum ENUM_TRADE_BRACKET_RESULT
+  {
+   TRADE_BRACKET_FINALIZED,
+   TRADE_BRACKET_CLOSED_VERIFIED,
+   TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED,
+   TRADE_BRACKET_REFUSED_BLOCKED,
+   TRADE_BRACKET_REFUSED_INPUT
+  };
+
+bool g_trade_blocked = false;
+ENUM_TRADE_BRACKET_RESULT g_trade_last_bracket_result = TRADE_BRACKET_REFUSED_INPUT;
+
+bool Trade_IsBlocked()
+  {
+   return g_trade_blocked;
+  }
+
+ENUM_TRADE_BRACKET_RESULT Trade_LastBracketResult()
+  {
+   return g_trade_last_bracket_result;
+  }
+
+ENUM_TRADE_BRACKET_RESULT Trade_SetBracketResult(const ENUM_TRADE_BRACKET_RESULT result)
+  {
+   g_trade_last_bracket_result = result;
+   return result;
+  }
+
+void Trade_Block(const SStrategyContext &ctx, const string reason)
+  {
+   g_trade_blocked = true;
+   Signal_Log(ctx, "trade_bracket_blocked", reason);
+  }
+
+bool Trade_NormalizeLongTpDown(const double raw_tp, const double tick_size, double &tp)
+  {
+   if(!MathIsValidNumber(raw_tp) || !MathIsValidNumber(tick_size) || tick_size <= 0.0)
+      return false;
+   tp = MathFloor(raw_tp / tick_size + 1e-8) * tick_size;
+   return MathIsValidNumber(tp) && tp > 0.0 && tp <= raw_tp;
+  }
+
+// A broker can retain a tick-valid bracket with only binary representation
+// noise. The tolerance is deliberately tick-relative and far below one tick:
+// it recognizes the same submitted price, never a materially different one.
+bool Trade_BracketMatchesLive(const SStrategyContext &ctx, const ulong ticket,
+                              const double sl, const double tp, const double tick_size)
+  {
+   if(!MathIsValidNumber(sl) || !MathIsValidNumber(tp)
+      || !MathIsValidNumber(tick_size) || tick_size <= 0.0)
+      return false;
+   if(!Ownership_IsOwn(ctx, ticket))
+      return false;
+   const double live_sl = PositionGetDouble(POSITION_SL);
+   const double live_tp = PositionGetDouble(POSITION_TP);
+   const double tolerance = tick_size * 1e-7;
+   return MathIsValidNumber(live_sl) && MathIsValidNumber(live_tp)
+       && MathAbs(live_sl - sl) <= tolerance
+       && MathAbs(live_tp - tp) <= tolerance;
+  }
+
+// A successful modify may report that the request made no change because the
+// server already has the requested bracket. Readback remains mandatory.
+bool Trade_ModifyRetcodeCompleted(const uint retcode)
+  {
+   return retcode == TRADE_RETCODE_DONE || retcode == TRADE_RETCODE_NO_CHANGES;
+  }
+
+// The deal is the causal record for this request. Its position identifier
+// remains stable when netting updates an existing ticket and when hedging
+// creates a new one, unlike a before/after ticket snapshot.
+bool Trade_FindExactResultPosition(const SStrategyContext &ctx,
+                                   const long position_identifier, ulong &ticket)
+  {
+   if(position_identifier <= 0)
+      return false;
+   int found = 0;
+   const int total = PositionsTotal();
+   for(int i = 0; i < total; i++)
+     {
+      const ulong candidate = PositionGetTicket(i);
+      if(candidate == 0)
+         continue;
+      long observed_identifier = 0;
+      if(!PositionGetInteger(POSITION_IDENTIFIER, observed_identifier))
+         return false;
+      if(observed_identifier != position_identifier)
+         continue;
+      if(!Ownership_IsOwn(ctx, candidate))
+         return false;
+      found++;
+      ticket = candidate;
+     }
+   return found == 1 && ticket != 0;
+  }
+
+bool Trade_VerifyClosedOwnTicket(const SStrategyContext &ctx, const ulong ticket,
+                                 const int own_before_close)
+  {
+   if(PositionSelectByTicket(ticket))
+      return false;
+   return Ownership_CountOwn(ctx) == own_before_close - 1;
+  }
+
+ENUM_TRADE_BRACKET_RESULT Trade_CloseProvenBracketPosition(const SStrategyContext &ctx,
+                                                            const ulong ticket,
+                                                            const string reason)
+  {
+   const int own_before_close = Ownership_CountOwn(ctx);
+   if(Ownership_IsOwn(ctx, ticket))
+     {
+      CTrade trade;
+      trade.SetExpertMagicNumber(ctx.magic);
+      trade.PositionClose(ticket);
+      const uint retcode = trade.ResultRetcode();
+      if(!Trade_ResultIsSuccess(retcode))
+         Signal_Log(ctx, "trade_error", StringFormat("operation=bracket_close;retcode=%u", retcode));
+     }
+   if(Trade_VerifyClosedOwnTicket(ctx, ticket, own_before_close))
+     {
+      g_trade_last_bracket_result = TRADE_BRACKET_CLOSED_VERIFIED;
+      Signal_Log(ctx, "trade_bracket_closed", reason);
+      return g_trade_last_bracket_result;
+     }
+   g_trade_last_bracket_result = TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED;
+   Signal_Log(ctx, "trade_bracket_escalated", reason);
+   return g_trade_last_bracket_result;
+  }
+
+// Opens with original SL plus a conservative provisional TP, then finalizes
+// once from a positively identified fill, modifying at most once when needed.
+ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket(const SStrategyContext &ctx,
+                                                         const double lot, const double sl,
+                                                         const double reward_multiple)
+  {
+   if(g_trade_blocked)
+      return Trade_SetBracketResult(TRADE_BRACKET_REFUSED_BLOCKED);
+   double provisional_tp = 0.0;
+   MqlTick quote;
+   const double tick_size = SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE);
+   if(!MathIsValidNumber(lot) || !MathIsValidNumber(sl) || !MathIsValidNumber(reward_multiple)
+      || lot <= 0.0 || sl <= 0.0 || reward_multiple <= 0.0
+      || !SymbolInfoTick(ctx.symbol, quote)
+      || !Trade_NormalizeLongTpDown(quote.ask + reward_multiple * (quote.ask - sl),
+                                    tick_size, provisional_tp))
+      return Trade_SetBracketResult(TRADE_BRACKET_REFUSED_INPUT);
+   if(Ownership_CountOwn(ctx) >= ctx.max_positions)
+      return Trade_SetBracketResult(TRADE_BRACKET_REFUSED_INPUT);
+
+   Signal_Log(ctx, "trade_bracket_provisional",
+              StringFormat("ask=%.10f;raw_tp=%.10f;provisional_tp=%.10f;provisional_rounding=%.10f",
+                           quote.ask, quote.ask + reward_multiple * (quote.ask - sl), provisional_tp,
+                           provisional_tp - (quote.ask + reward_multiple * (quote.ask - sl))));
+
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.Buy(lot, ctx.symbol, 0.0, sl, provisional_tp);
+   const uint retcode = trade.ResultRetcode();
+   if(retcode != TRADE_RETCODE_DONE && retcode != TRADE_RETCODE_DONE_PARTIAL)
+     {
+      Trade_Block(ctx, StringFormat("reason=fill_unconfirmed;retcode=%u", retcode));
+      return Trade_SetBracketResult(TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED);
+     }
+
+   const ulong deal = trade.ResultDeal();
+   const double fill = trade.ResultPrice();
+   const double executed_volume = trade.ResultVolume();
+   if(deal == 0 || !MathIsValidNumber(fill) || fill <= 0.0
+      || !MathIsValidNumber(executed_volume) || executed_volume <= 0.0)
+     {
+      Trade_Block(ctx, StringFormat("reason=result_missing;deal=%I64u", deal));
+      return Trade_SetBracketResult(TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED);
+     }
+   if(!HistoryDealSelect(deal))
+     {
+      Trade_Block(ctx, StringFormat("reason=history_deal_select_failed;deal=%I64u", deal));
+      return Trade_SetBracketResult(TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED);
+     }
+   long position_identifier = 0;
+   if(!HistoryDealGetInteger(deal, DEAL_POSITION_ID, position_identifier))
+     {
+      Trade_Block(ctx, StringFormat("reason=position_identifier_get_failed;deal=%I64u", deal));
+      return Trade_SetBracketResult(TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED);
+     }
+   if(position_identifier <= 0)
+     {
+      Trade_Block(ctx, StringFormat("reason=position_identifier_invalid;deal=%I64u", deal));
+      return Trade_SetBracketResult(TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED);
+     }
+   ulong ticket = 0;
+   if(!Trade_FindExactResultPosition(ctx, position_identifier, ticket))
+     {
+      Trade_Block(ctx, StringFormat("reason=position_ambiguous;deal=%I64u;position_identifier=%I64d",
+                                    deal, position_identifier));
+      return Trade_SetBracketResult(TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED);
+     }
+   Signal_Log(ctx, "trade_bracket_fill",
+              StringFormat("ticket=%I64u;requested_volume=%.8f;executed_volume=%.8f;partial=%s",
+                           ticket, lot, executed_volume,
+                           retcode == TRADE_RETCODE_DONE_PARTIAL ? "true" : "false"));
+
+   double final_tp = 0.0;
+   const double raw_final_tp = fill + reward_multiple * (fill - sl);
+   if(!Trade_NormalizeLongTpDown(raw_final_tp, tick_size, final_tp))
+     {
+      Trade_Block(ctx, StringFormat("reason=final_tp_invalid;ticket=%I64u", ticket));
+      return Trade_CloseProvenBracketPosition(ctx, ticket, StringFormat("reason=final_tp_invalid;ticket=%I64u", ticket));
+     }
+   Signal_Log(ctx, "trade_bracket_final",
+              StringFormat("ticket=%I64u;fill=%.10f;raw_tp=%.10f;final_tp=%.10f;final_rounding=%.10f",
+                           ticket, fill, raw_final_tp, final_tp, final_tp - raw_final_tp));
+
+   if(Trade_BracketMatchesLive(ctx, ticket, sl, final_tp, tick_size))
+     {
+      Signal_Log(ctx, "trade_bracket_finalized",
+                 StringFormat("ticket=%I64u;modified=%s;retcode=%u", ticket, "false", 0));
+      return Trade_SetBracketResult(TRADE_BRACKET_FINALIZED);
+     }
+
+   trade.PositionModify(ticket, sl, final_tp);
+   const uint modify_retcode = trade.ResultRetcode();
+   if(Trade_ModifyRetcodeCompleted(modify_retcode)
+      && Trade_BracketMatchesLive(ctx, ticket, sl, final_tp, tick_size))
+     {
+      Signal_Log(ctx, "trade_bracket_finalized",
+                 StringFormat("ticket=%I64u;modified=%s;retcode=%u", ticket, "true", modify_retcode));
+      return Trade_SetBracketResult(TRADE_BRACKET_FINALIZED);
+     }
+
+   Trade_Block(ctx, StringFormat("reason=modify_unconfirmed;retcode=%u;ticket=%I64u",
+                                 modify_retcode, ticket));
+   return Trade_CloseProvenBracketPosition(ctx, ticket,
+                                           StringFormat("reason=modify_unconfirmed;ticket=%I64u", ticket));
+  }
+
+//+------------------------------------------------------------------+
 //| Trade_OpenLong -- opens a long position of `lot` volume with the  |
 //| given `sl`/`tp` (0.0 disables either), magic forced from `ctx`.   |
 //| Refuses (returns false, no order sent) if `lot <= 0` or if         |
@@ -49,6 +288,8 @@ bool Trade_ResultIsSuccess(const uint retcode)
 bool Trade_OpenLong(const SStrategyContext &ctx, const double lot, const double sl,
                     const double tp)
   {
+   if(g_trade_blocked)
+      return false;
    // Non-finite guard BEFORE the `<= 0.0` test: every comparison
    // against NaN is false under IEEE-754, so a NaN lot would sail past
    // `lot <= 0.0` and be handed straight to the trade object as a
@@ -80,6 +321,8 @@ bool Trade_OpenLong(const SStrategyContext &ctx, const double lot, const double 
 bool Trade_OpenShort(const SStrategyContext &ctx, const double lot, const double sl,
                      const double tp)
   {
+   if(g_trade_blocked)
+      return false;
    // See Trade_OpenLong() above for why the non-finite guard precedes
    // the `<= 0.0` test.
    if(!MathIsValidNumber(lot) || !MathIsValidNumber(sl) || !MathIsValidNumber(tp))

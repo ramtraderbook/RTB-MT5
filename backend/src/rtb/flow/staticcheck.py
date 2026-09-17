@@ -1438,10 +1438,10 @@ _INDICATOR_RELEASE_PATTERN = re.compile(r"\bIndicatorRelease\s*\(")
 _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 
 # TRADE_RESULT_UNCHECKED -- the same "the return value IS the outcome"
-# contract `COPYBUFFER_UNCHECKED` enforces, applied to the four kernel
+# contract `COPYBUFFER_UNCHECKED` enforces, applied to the five kernel
 # wrappers that actually mutate position state. This module already
 # owned the CONCEPT and applied it to exactly one function: the one
-# reporting how many bars were copied. The four below report whether an
+# reporting how many bars were copied. The five below report whether an
 # order reached the server at all, and until this check existed nothing
 # stopped generated logic from discarding that answer.
 #
@@ -1470,8 +1470,18 @@ _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 # avoid -- the allowlist messages in `_check_trade_bypass` already
 # spell all five.
 _TRADE_RESULT_CALL_PATTERN = re.compile(
-    r"\bTrade_(?:OpenLong|OpenShort|CloseOwn|CloseAllOwn)\s*\("
+    r"\bTrade_(?:OpenLong|OpenShort|OpenLongPostFillBracket|CloseOwn|CloseAllOwn)\s*\("
 )
+# A macro alias hides the wrapper name from the statement-position parser.
+# Reject object-like aliases, including parenthesized replacement forms,
+# rather than approximating macro expansion.
+_TRADE_RESULT_ALIAS_PATTERN = re.compile(
+    r"^[ \t]*#[ \t]*define[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+"
+    r"(?:\([ \t\n]*)*Trade_"
+    r"(?:OpenLong|OpenShort|OpenLongPostFillBracket|CloseOwn|CloseAllOwn)\b",
+    re.MULTILINE,
+)
+_POST_FILL_BRACKET_ONTICK_PATTERN = re.compile(r"\bvoid\s+OnTick\s*\([^)]*\)\s*\{")
 _ATTESTATION_RESULT_CALL_PATTERN = re.compile(
     r"\bRTB(?:AttestationEnd|AttestationInit|SegmentFinish)\s*\("
 )
@@ -2770,49 +2780,42 @@ def _called_wrapper_name(call_text: str) -> str:
     return call_text.rstrip("(").strip()
 
 
+def _is_inside_ontick_function(code_view: str, offset: int) -> bool:
+    """The bracket wrapper is a generated OnTick operation, never a forwarding helper.
+
+    This intentionally recognizes only the canonical MQL5 entry-point shape. The
+    ordinary wrappers retain their existing general consumption rule; narrowing
+    them would weaken the established direct-trade deny contract.
+    """
+    for match in _POST_FILL_BRACKET_ONTICK_PATTERN.finditer(code_view):
+        if match.end() > offset:
+            break
+        depth = 1
+        for index in range(match.end(), len(code_view)):
+            if code_view[index] == "{":
+                depth += 1
+            elif code_view[index] == "}":
+                depth -= 1
+                if depth == 0:
+                    if offset < index:
+                        return True
+                    break
+    return False
+
+
 def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
-    """Every position-mutating kernel wrapper call site is classified by
-    `_call_is_in_statement_position` -- the SAME shared predicate
-    `_check_copybuffer` and `_check_newbar_gate` use. A call in
-    statement position discards its return value, which for these four
-    is the only evidence the caller ever gets that the order actually
-    reached the server; see `_TRADE_RESULT_CALL_PATTERN`'s own comment
-    for why that discard is a state-desynchronisation defect rather than
-    a style one.
+    """Require consumed results for position-mutating wrappers.
 
-    No overlap guard is needed against `_check_trade_bypass`: that check
-    fires on the FORBIDDEN CTrade-family call shapes, and these four
-    names are its sanctioned ALTERNATIVE -- the two sets are disjoint by
-    construction, so a single source construct can never trip both (the
-    `HANDLE_NOT_RELEASED`/`HANDLE_RELEASE_UNMATCHED` guard precedent
-    applies only where two codes can genuinely name one defect).
+    `Trade_OpenLongPostFillBracket` is additionally restricted to a direct,
+    consumed call in the generated `void OnTick()` entry point. A forwarding
+    helper could consume that result and later be discarded, hiding the bracket
+    failure from the generated execution path. The ordinary wrappers retain the
+    established general consumption rule.
 
-    TWO RESIDUALS, disclosed rather than left to be rediscovered. The
-    register was two, then three when round 2 caught it under-reporting
-    itself, and is two again now that the parenthesised-discard entry was
-    CLOSED rather than merely disclosed -- see
-    `_is_keyword_condition_open_paren()` and the superseding tests. Both
-    remaining entries are pinned by tests that state why they are
-    accepted, per this module's convention for a deliberate gap:
-
-    1. This enforces that the return is READ, never that it is ACTED ON.
-       `const int closed = Trade_CloseAllOwn(ctx); g_dir = 0;` is clean
-       here and still desynchronises exactly as the bare call did. A
-       generation-repair loop told "return value is unused" can therefore
-       silence the finding with a dead store. Closing it needs dataflow,
-       which this module deliberately does not do -- every other check
-       here is a shape check too. The finding message says "unused", not
-       "unchecked", so it does not promise more than it delivers.
-    2. An object-like macro alias (`#define DO Trade_CloseAllOwn`, then
-       `DO(ctx);`) is invisible: the call site never spells the wrapper
-       name. `_check_define_alias` screens replacements against the
-       FORBIDDEN name sets, and these four are sanctioned, so they are in
-       none of them. This is parity with `COPYBUFFER_UNCHECKED`, which
-       has the identical alias hole; closing it for one code and not the
-       other would be the worse outcome. Note the alias cannot smuggle in
-       anything forbidden -- it can only hide a sanctioned call from THIS
-       check."""
-    return [
+    The remaining deliberate residual is that consuming an ordinary wrapper's
+    return does not prove the generated code acts on it; closing that requires
+    dataflow analysis rather than this source-shape checker."""
+    findings = [
         StaticFinding(
             code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
             severity=StaticSeverity.FAIL,
@@ -2826,6 +2829,29 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
         for match in _TRADE_RESULT_CALL_PATTERN.finditer(code_view)
         if _call_is_in_statement_position(code_view, match.start())
     ]
+    findings.extend(
+        StaticFinding(
+            code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
+            severity=StaticSeverity.FAIL,
+            message="position-mutating kernel wrapper aliases are forbidden",
+            line=_line_of(code_view, match.start()),
+        )
+        for match in _TRADE_RESULT_ALIAS_PATTERN.finditer(code_view)
+    )
+    findings.extend(
+        StaticFinding(
+            code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
+            severity=StaticSeverity.FAIL,
+            message=(
+                "Trade_OpenLongPostFillBracket() must be called directly and "
+                "consumed in void OnTick()"
+            ),
+            line=_line_of(code_view, match.start()),
+        )
+        for match in re.finditer(r"\bTrade_OpenLongPostFillBracket\s*\(", code_view)
+        if not _is_inside_ontick_function(code_view, match.start())
+    )
+    return findings
 
 
 def _check_attestation_result_unchecked(code_view: str) -> list[StaticFinding]:

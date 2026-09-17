@@ -61,7 +61,39 @@
 // unlike 1.1.0/1.2.0/1.3.0 this bump does not move that parser's own
 // acceptance logic, only the kernel-copy version pin generated code and
 // `_copy_or_verify_kernel()` check against.
-#define RTB_KERNEL_VERSION "1.4.0"
+// 1.5.0 -- TradeManagement.mqh gained audited post-fill bracket support:
+// a long opens with the caller's unchanged tick-valid SL and a conservative
+// provisional TP, then finalizes exactly once from positively confirmed fill
+// evidence or blocks/escalates after an attempted verified close. This changes
+// the kernel behaviour surface, so existing workspace pins remain stale.
+// 1.6.0 -- Post-fill bracket position resolution now explicitly selects the
+// CTrade ResultDeal history record and reads DEAL_POSITION_ID through the
+// checked three-argument getter before matching one checked live
+// POSITION_IDENTIFIER. History visibility/getter failures, a non-positive
+// identifier, ambiguous/absent matches, and foreign matches block new entries
+// without a fallback. Bracket diagnostics now use named payload fields
+// (`reason=...`, `deal=...`, `ticket=...`, `retcode=...`) so strict parsing
+// never fails on a bare segment. This changes both kernel behaviour and the
+// diagnostic payload contract, so existing workspace pins remain stale.
+// 1.7.0 -- Post-fill bracket finalization now reads the exact owned position's
+// live SL/TP after deriving the actual-fill TP. When that bracket already
+// matches the requested SL and rounded final TP within a tiny tick-relative
+// tolerance, it records a completed no-modify finalization instead of sending
+// a redundant PositionModify that some servers reject as INVALID_STOPS. A
+// different bracket still receives exactly one modify and requires a completed
+// or no-change server retcode plus verified readback; every other outcome keeps
+// the existing block-and-close path. The finalization diagnostic now records
+// ticket, modified, and retcode, so workspace copies pinned before this
+// behaviour and payload change remain stale.
+// 1.8.0 -- Runtime-proven post-fill bracket behavior was correct, but the
+// successful multi-field diagnostic payloads used spaces between `key=value`
+// segments. The strict parser correctly treats semicolons as the segment
+// delimiter, so it stored each successful payload tail under its first key
+// (notably `ticket`) and durable actual-fill evidence could not be asserted.
+// Provisional, fill, final, and finalized events now emit semicolon-delimited
+// fields. This is a diagnostic wire-format correction only: event names and
+// trading behavior are unchanged.
+#define RTB_KERNEL_VERSION "1.8.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |
