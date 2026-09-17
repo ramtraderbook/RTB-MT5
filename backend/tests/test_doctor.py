@@ -7,7 +7,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from rtb.doctor import __main__ as doctor_main
-from rtb.doctor.professional_capture import ProfessionalCaptureResult
+from rtb.doctor.professional_capture import (
+    ProfessionalCaptureResult,
+    ProfessionalProfilePreparationResult,
+)
 from rtb.doctor.service import _has_complete_profile, _has_driver_ready_campaign, diagnose
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.storage import db
@@ -316,6 +319,133 @@ def test_doctor_rejects_partial_or_malformed_profile() -> None:
         "'terminal','now','verified')"
     )
     assert not _has_complete_profile(conn)
+
+
+def test_profile_only_professional_preparation_leaves_campaign_creation_to_mission_authorization(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression: the supported Doctor boundary must not pre-create a campaign.
+
+    The owned terminal/data capture is faked, but the real capture service and
+    selectable-profile validation boundary are used.  Mission authorization is
+    intentionally the first campaign writer.
+    """
+    from rtb.doctor import professional_capture as capture_service
+    from rtb.registry import Mode, TerminalConfig
+    from rtb.storage.campaigns import ExecutionProfileRepository
+    from tests.test_professional_capture_service import _seed_product_profile
+
+    database = tmp_path / "profile-only.sqlite3"
+    conn = db.connect(database)
+    profile_id = _seed_product_profile(conn)
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    monkeypatch.setattr(
+        capture_service, "require_profile_capture_available", lambda *_args, **_kwargs: None
+    )
+    monkeypatch.setattr(
+        capture_service, "load_professional_evidence_authority", lambda **_kwargs: object()
+    )
+    monkeypatch.setattr(capture_service, "capture_profile", lambda *_args, **_kwargs: profile_id)
+    terminal = TerminalConfig(
+        id="research_01", path="C:/MT5/Research-01/terminal64.exe",
+        mode=Mode.RESEARCH, installed=True,
+    )
+    request = capture_service.ProfessionalCampaignRequest(
+        campaign_id="20260822-eurusd-h1-profile-only-001",
+        spec={}, limits=_LIMITS,
+        train_start_utc="2020-01-01T00:00:00Z", train_end_utc="2021-01-01T00:00:00Z",
+        validation_start_utc="2021-01-01T00:00:00Z", validation_end_utc="2021-06-01T00:00:00Z",
+        oos_start_utc="2021-06-01T00:00:00Z", oos_end_utc="2022-01-01T00:00:00Z",
+        symbol="EURUSD", period="H1", real_tick_admission_policy="real-ticks-only",
+    )
+
+    prepared = capture_service.prepare_professional_profile(
+        conn, terminal, request, {"model": 4, "symbol": "EURUSD"},
+        _professional_configs(), launcher=SimpleNamespace(),
+    )
+
+    assert prepared.profile_id == profile_id
+    assert prepared.real_tick_admission_policy == "real-ticks-only"
+    assert prepared.real_tick_coverage
+    assert ExecutionProfileRepository(conn).get_selectable(profile_id).id == profile_id
+    assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone()[0] == 0
+
+
+def test_doctor_profile_only_cli_uses_explicit_preparation_option(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    declarations = tmp_path / "profile.json"
+    declarations.write_text('{"model": 4}', encoding="utf-8")
+    preparation = tmp_path / "preparation.json"
+    preparation.write_text(
+        json.dumps(
+            {
+                "campaign_id": "20260822-eurusd-h1-profile-only-001",
+                "spec": {},
+                "limits": _LIMITS,
+                "train_start_utc": "2020-01-01T00:00:00Z",
+                "train_end_utc": "2021-01-01T00:00:00Z",
+                "validation_start_utc": "2021-01-01T00:00:00Z",
+                "validation_end_utc": "2021-06-01T00:00:00Z",
+                "oos_start_utc": "2021-06-01T00:00:00Z",
+                "oos_end_utc": "2022-01-01T00:00:00Z",
+                "symbol": "EURUSD",
+                "period": "H1",
+            }
+        ),
+        encoding="utf-8",
+    )
+    connection = SimpleNamespace(close=lambda: None)
+    monkeypatch.setattr(doctor_main.db, "connect", lambda _path: connection)
+    monkeypatch.setattr(
+        doctor_main, "load_registry", lambda _path: SimpleNamespace(get=lambda _id: object())
+    )
+    monkeypatch.setattr(doctor_main, "resolve_pipeline_jobs_root", lambda _path: tmp_path)
+    monkeypatch.setattr(doctor_main, "load_pipeline_config_file", lambda _path: object())
+    captured_requests: list[object] = []
+
+    def prepare(*args, **_kwargs):
+        captured_requests.append(args[2])
+        return ProfessionalProfilePreparationResult(
+            profile_id=7,
+            real_tick_admission_policy="legacy-unspecified",
+            real_tick_coverage=(),
+            capture_operation_id="capture-1",
+        )
+
+    monkeypatch.setattr(doctor_main, "prepare_professional_profile", prepare)
+    # No campaign is intentional at this boundary, so the general readiness
+    # diagnosis remains blocked even though profile preparation succeeds.
+    monkeypatch.setattr(
+        doctor_main,
+        "diagnose",
+        lambda **_kwargs: {"ready": False, "blockers": ["no driver-ready campaign"]},
+    )
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "rtb.doctor",
+            "--capture",
+            str(declarations),
+            "--prepare-professional-profile",
+            str(preparation),
+            "--terminal-id",
+            "research_01",
+            "--json",
+        ],
+    )
+
+    assert doctor_main.main() == 0
+    assert captured_requests[0].campaign_id == "20260822-eurusd-h1-profile-only-001"
+    assert json.loads(capsys.readouterr().out) == {
+        "blockers": ["no driver-ready campaign"],
+        "profile_id": 7,
+        "profile_preparation": "completed",
+        "real_tick_admission_policy": "legacy-unspecified",
+        "real_tick_coverage": [],
+        "ready": False,
+    }
 
 
 def test_doctor_accepts_pipeline_content_accepted_by_production_loader(tmp_path: Path) -> None:

@@ -372,21 +372,13 @@ def test_worker_timeout_cannot_leave_a_profile_or_campaign(monkeypatch) -> None:
     assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
 
 
-def test_incomplete_capture_stops_before_campaign_create_but_retains_profile(
+def test_incomplete_profile_preparation_refuses_but_retains_profile(
     monkeypatch,
 ) -> None:
     conn = db.connect(":memory:")
     profile_id = _seed_product_profile(conn, complete=False)
     monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
     monkeypatch.setattr(service, "capture_profile", lambda *_args, **_kwargs: profile_id)
-    created = False
-
-    def create_spy(*_args, **_kwargs):
-        nonlocal created
-        created = True
-        raise AssertionError("campaign create must not run")
-
-    monkeypatch.setattr(CampaignRepository, "create", create_spy)
     configs = load_pipeline_configs(
         {**_ROBUSTNESS_CONFIG, "smoke": {"window_days": 30, "min_smoke_trades": 1}}
     )
@@ -398,7 +390,7 @@ def test_incomplete_capture_stops_before_campaign_create_but_retains_profile(
     )
 
     with pytest.raises(RealTickAdmissionError) as captured:
-        service.capture_professional_campaign(
+        service.prepare_professional_profile(
             conn,
             terminal,
             _request("20260821-incomplete"),
@@ -423,7 +415,6 @@ def test_incomplete_capture_stops_before_campaign_create_but_retains_profile(
         ],
     }
     assert "price" not in diagnostic and "account" not in diagnostic and "MT5" not in diagnostic
-    assert not created
     assert conn.execute("SELECT COUNT(*) FROM tester_execution_profiles").fetchone() == (1,)
     assert conn.execute("SELECT COUNT(*) FROM campaigns").fetchone() == (0,)
 
@@ -438,7 +429,7 @@ def test_legacy_v2_failure_remains_distinct_from_incomplete_coverage(monkeypatch
     )
 
     with pytest.raises(TickDataError, match="lacks real-tick coverage") as captured:
-        service.capture_professional_campaign(
+        service.prepare_professional_profile(
             conn,
             TerminalConfig(
                 id="research_01",
@@ -471,7 +462,7 @@ def test_mismatched_v3_scope_is_not_reclassified_as_incomplete(monkeypatch) -> N
     )
 
     with pytest.raises(ValueError, match="windows differ from required campaign scope") as captured:
-        service.capture_professional_campaign(
+        service.prepare_professional_profile(
             conn,
             TerminalConfig(
                 id="research_01",

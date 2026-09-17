@@ -1,4 +1,4 @@
-"""Sanctioned campaign-to-professional-profile bootstrap composition."""
+"""Sanctioned professional profile preparation and campaign bootstrap composition."""
 
 from __future__ import annotations
 
@@ -65,6 +65,16 @@ class ProfessionalCampaignRequest:
 
 
 @dataclass(frozen=True, slots=True)
+class ProfessionalProfilePreparationResult:
+    """A selectable, profile-only preparation; it has no campaign side effect."""
+
+    profile_id: int
+    real_tick_admission_policy: str
+    real_tick_coverage: CoverageAvailabilityTable
+    capture_operation_id: str
+
+
+@dataclass(frozen=True, slots=True)
 class ProfessionalCaptureResult:
     profile_id: int
     campaign_id: int
@@ -74,16 +84,9 @@ class ProfessionalCaptureResult:
     capture_operation_id: str = ""
 
 
-def capture_professional_campaign(
-    conn: sqlite3.Connection,
-    terminal: TerminalConfig,
-    request: ProfessionalCampaignRequest,
-    profile_declarations: Mapping[str, object],
-    configs: PipelineConfigs,
-    *,
-    launcher: OwnedProcessLauncher,
-) -> ProfessionalCaptureResult:
-    """Capture real scoped ticks, persist a READY profile, then bind a campaign."""
+def _evaluation_windows(
+    request: ProfessionalCampaignRequest, configs: PipelineConfigs
+) -> tuple[tuple[str, str], ...]:
     if configs.true_walk_forward is None:
         raise ValueError("professional capture requires true_walk_forward configuration")
     validate_campaign_declaration(
@@ -95,12 +98,7 @@ def capture_professional_campaign(
         oos_start_utc=request.oos_start_utc,
         oos_end_utc=request.oos_end_utc,
     )
-    if profile_declarations.get("model") != 4:
-        raise ValueError("professional capture requires MT5 Model 4")
-    if profile_declarations.get("symbol") != request.symbol:
-        raise ValueError("profile symbol differs from campaign symbol")
-
-    transient = Campaign(
+    scope = Campaign(
         0,
         request.campaign_id,
         json.dumps(dict(request.spec), sort_keys=True),
@@ -114,7 +112,25 @@ def capture_professional_campaign(
         "ACTIVE",
         "",
     )
-    windows = required_evaluation_windows(transient, configs)
+    return required_evaluation_windows(scope, configs)
+
+
+def prepare_professional_profile(
+    conn: sqlite3.Connection,
+    terminal: TerminalConfig,
+    request: ProfessionalCampaignRequest,
+    profile_declarations: Mapping[str, object],
+    configs: PipelineConfigs,
+    *,
+    launcher: OwnedProcessLauncher,
+) -> ProfessionalProfilePreparationResult:
+    """Capture and validate a selectable Model-4 profile without creating a campaign."""
+    windows = _evaluation_windows(request, configs)
+    if profile_declarations.get("model") != 4:
+        raise ValueError("professional capture requires MT5 Model 4")
+    if profile_declarations.get("symbol") != request.symbol:
+        raise ValueError("profile symbol differs from campaign symbol")
+
     timeout = request.capture_wall_clock_seconds
     require_profile_capture_available(conn, terminal, launcher=launcher, timeout=timeout)
     # The same authority required by professional execution must exist before
@@ -173,7 +189,28 @@ def capture_professional_campaign(
     coverage_table = require_complete_real_tick_coverage(
         require_real_tick_coverage(manifest)
     )
+    return ProfessionalProfilePreparationResult(
+        profile_id,
+        request.real_tick_admission_policy,
+        coverage_table,
+        capture_operation_id,
+    )
 
+
+def capture_professional_campaign(
+    conn: sqlite3.Connection,
+    terminal: TerminalConfig,
+    request: ProfessionalCampaignRequest,
+    profile_declarations: Mapping[str, object],
+    configs: PipelineConfigs,
+    *,
+    launcher: OwnedProcessLauncher,
+) -> ProfessionalCaptureResult:
+    """Preserve combined capture by composing profile preparation and campaign binding."""
+    preparation = prepare_professional_profile(
+        conn, terminal, request, profile_declarations, configs, launcher=launcher
+    )
+    windows = _evaluation_windows(request, configs)
     config = CampaignRobustnessConfigInput(
         walk_forward_json=canonical_config_json(configs.walk_forward),
         sensitivity_json=canonical_config_json(configs.sensitivity),
@@ -195,7 +232,7 @@ def capture_professional_campaign(
         oos_end_utc=request.oos_end_utc,
         created_at_utc=datetime.now(UTC).isoformat(timespec="seconds").replace("+00:00", "Z"),
         robustness_config=config,
-        selectable_execution_profile_id=profile_id,
+        selectable_execution_profile_id=preparation.profile_id,
         execution_profile_symbol=request.symbol,
         execution_profile_period=request.period,
         execution_profile_windows=windows,
@@ -204,17 +241,19 @@ def capture_professional_campaign(
         oos_promotion_policy=configs.oos_promotion_policy,
     )
     return ProfessionalCaptureResult(
-        profile_id,
+        preparation.profile_id,
         campaign.id,
         campaign.campaign_id,
-        request.real_tick_admission_policy,
-        coverage_table,
-        capture_operation_id,
+        preparation.real_tick_admission_policy,
+        preparation.real_tick_coverage,
+        preparation.capture_operation_id,
     )
 
 
 __all__ = [
     "ProfessionalCampaignRequest",
     "ProfessionalCaptureResult",
+    "ProfessionalProfilePreparationResult",
     "capture_professional_campaign",
+    "prepare_professional_profile",
 ]
