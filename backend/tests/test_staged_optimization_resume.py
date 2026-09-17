@@ -1308,6 +1308,48 @@ def _funnel_grid(conn, calls, selectable=(1,), *, minimum_k=1, loss_validator=No
     )
 
 
+def test_funnel_fixed_plan_measures_and_freezes_exactly_one_member() -> None:
+    conn = _db()
+    calls = []
+    point = {"fixed_stop": 6, "target_r": 3}
+
+    def execute(stage, parameters, dispatch):
+        assert stage == "SCREENING_MODEL1_M1_OHLC"
+        calls.append(parameters)
+        reservation = ExploratoryReservation(
+            "cand-1", dispatch.dispatch_id, dispatch.plan_sha256, "generation-1",
+            "a" * 64, "b" * 64,
+            json.dumps(parameters, sort_keys=True, separators=(",", ":")),
+            "EURUSD", "M1", "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z",
+            "c" * 64,
+        )
+        receipt = ExploratoryExecutionReceipt(
+            1, reservation, 1, "M1_OHLC", "c" * 64, "c" * 64, "c" * 64,
+            "d" * 64, "e" * 64, "f" * 64, "2026-08-27T00:00:00Z",
+        )
+        return (
+            {"objective": 9, "selectable": True},
+            json.loads(receipt.canonical_json()),
+        )
+
+    policy = PromotionPolicyV1(
+        quantum="0.01", normalization_bounds={}, plateau_radius="1",
+        plateau_epsilon="100", minimum_neighbours=0, shortlist_k=2, minimum_k=1,
+        objective_name="mar-v1",
+    )
+    result = run_funnel_selection(
+        StagedOptimizationRepository(conn), candidate_id=1, points=(point,), policy=policy,
+        execute=execute, now_fn=lambda: "2026-08-27T00:00:00Z",
+    )
+
+    assert calls == [point]
+    assert result.winner_ordinal == 0
+    promotion = json.loads(conn.execute(
+        "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=1"
+    ).fetchone()[0])
+    assert [member["ordinal"] for member in promotion["shortlist"]] == [0]
+
+
 @pytest.mark.parametrize("selectable", [(1,), (0, 2)])
 def test_funnel_shortlist_within_declared_bounds_advances_and_reuses(selectable) -> None:
     conn = _db()

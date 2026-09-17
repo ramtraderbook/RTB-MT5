@@ -686,3 +686,21 @@ protege el experimento y la evidencia. MetaTrader 5 ejecuta las pruebas. React
 permite observar y autorizar acciones cerradas. Ninguna pieza garantiza edge:
 la calidad nace de hipótesis claras, límites previos y una lectura honesta de la
 evidencia.
+
+## Estrategias fijas y parametrizadas
+
+La optimización representa una estrategia fija con `optimization.axes: []`.
+Esa declaración mide un único punto Model1 con los parámetros base intactos; no
+inventa un eje para satisfacer el embudo. Una estrategia parametrizada usa la
+misma ruta con el producto cartesiano de sus ejes y los límites declarados.
+Ambas atraviesan los mismos gates económicos, de promoción y fidelidad. Cuando
+el plan fijo produce un único finalista, como máximo ese miembro puede llegar a
+la revalidación Model4.
+
+Las pruebas de humo, semántica y congelación de autoría escriben explícitamente
+los valores persistidos del `StrategyDesign` en los inputs del tester. Así, un
+valor cacheado por MT5 no puede sustituir silenciosamente la declaración
+registrada. Las incompatibilidades de ejes, parámetros, robustez, perfil,
+capacidad o cobertura se rechazan en construcción, readiness o admisión cuando
+esas superficies pueden conocerlas, antes del drive costoso. En cambio, si una
+etapa ya medida no alcanza su piso de evidencia, el resultado honesto es

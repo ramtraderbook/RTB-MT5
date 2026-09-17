@@ -107,9 +107,10 @@ class TestOptimizationAxisValidation:
 
 
 class TestOptimizationConfigValidation:
-    def test_empty_axes_rejected(self) -> None:
-        with pytest.raises(OptimizationError, match="axes"):
-            OptimizationConfig(axes=())
+    def test_empty_axes_define_a_fixed_native_selection_plan(self) -> None:
+        config = OptimizationConfig(axes=())
+
+        assert config.axes == ()
 
     def test_duplicate_axis_names_rejected(self) -> None:
         with pytest.raises(OptimizationError, match="unique"):

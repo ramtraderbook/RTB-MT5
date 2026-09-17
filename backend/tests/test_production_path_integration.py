@@ -102,10 +102,12 @@ import pytest
 import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.orchestrator.autonomous as autonomous
+from rtb.api.routes.workflow import candidate_readiness
 from rtb.campaign.montecarlo_gate import default_monte_carlo_criterion
 from rtb.campaign.states import CandidateState
 from rtb.campaign_scope import required_evaluation_windows
 from rtb.doctor import professional_capture
+from rtb.fidelity import ExecutionFidelityPolicy
 from rtb.flow.deps import SmokeReport
 from rtb.flow.models import (
     AcceptanceExample,
@@ -150,6 +152,7 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizationRepository
+from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.attestation import (
@@ -1483,12 +1486,12 @@ def _bootstrap_research_server(
     monkeypatch.setattr(
         mcp_main,
         "make_real_smoke_fn",
-        lambda *a, **k: (lambda ex5_path: SmokeReport(passed=True, trades=5)),
+        lambda *a, **k: (lambda ex5_path, inputs: SmokeReport(passed=True, trades=5)),
     )
     monkeypatch.setattr(
         mcp_main,
         "make_real_diagnostic_fn",
-        lambda *a, **k: (lambda ex5_path: _verifying_diagnostic_log()),
+        lambda *a, **k: (lambda ex5_path, inputs: _verifying_diagnostic_log()),
     )
     return mcp_main._bootstrap(
         _mcp_argv(db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id),
@@ -4528,3 +4531,163 @@ class TestMintSatisfiesTheApprovalGatePreconditionAtMintTime:
             assert persisted == launcher_strategy_id
         finally:
             conn.close()
+
+
+def test_profile_bound_fixed_plan_authoring_reaches_readiness_without_dispatch(
+    fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A disposable, fully bound fixed-plan candidate is ready without spending a drive."""
+    config_path = _write_config_file(tmp_path, professional=True)
+    profile_document = json.loads(config_path.read_text(encoding="utf-8"))
+    profile_document["optimization"] = {
+        "axes": [],
+        "promotion_shortlist_k": 2,
+        "promotion_minimum_k": 1,
+    }
+    profile_document["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    profile_document["oos_promotion_policy"] = "professional"
+    config_path.write_text(json.dumps(profile_document), encoding="utf-8")
+
+    seed = _capture_professional_campaign(
+        rtb_db_path,
+        campaign_id="20200101-readiness-profile-seed-001",
+        config_path=config_path,
+        monkeypatch=monkeypatch,
+        scope_year=2017,
+    )
+    limits = {**_LIMITS, "max_generations": 2, "max_candidates": 1}
+    import rtb.campaign_creation as campaign_creation
+
+    class _CampaignClock(datetime):
+        @classmethod
+        def now(cls, _tz=None):
+            return cls.fromisoformat(_CAMPAIGN_CREATED_AT.replace("Z", "+00:00"))
+
+    monkeypatch.setattr(campaign_creation, "datetime", _CampaignClock)
+    server, connection = _bootstrap_research_server(
+        monkeypatch,
+        db_path=rtb_db_path,
+        workspace_root=tmp_path / "generation",
+        fake_mt5=fake_mt5,
+        campaign_id=seed.campaign_id,
+    )
+    try:
+        context = next(
+            cell.cell_contents
+            for cell in server._tool_definitions["bind_campaign"].handler.__closure__  # type: ignore[attr-defined]
+            if type(cell.cell_contents).__name__ == "ResearchWorkflowContext"
+        )
+        object.__setattr__(context, "binding_path", tmp_path / "active-research.json")
+        object.__setattr__(context, "pipeline_profile_root", tmp_path)
+        with db.connect(rtb_db_path) as conn:
+            profile_id = ExecutionProfileRepository(conn).project_for_campaign(seed.id).profile_id
+        assert profile_id is not None
+        body = {
+            "campaign_id": "20200101-xau-successor-readiness-001",
+            "spec": {"symbol": _SYMBOL, "timeframe": _PERIOD},
+            "symbol": _SYMBOL,
+            "timeframe": _PERIOD,
+            "limits": limits,
+            "train_start_utc": "2017-01-01T00:00:00Z",
+            "train_end_utc": "2018-01-01T00:00:00Z",
+            "validation_start_utc": "2018-01-01T00:00:00Z",
+            "validation_end_utc": "2018-06-01T00:00:00Z",
+            "oos_start_utc": "2018-06-01T00:00:00Z",
+            "oos_end_utc": "2019-01-01T00:00:00Z",
+            "robustness_config": {
+                key: profile_document[key]
+                for key in ("walk_forward", "sensitivity", "monte_carlo", "optimization", "true_walk_forward")
+            },
+            "execution_profile_id": profile_id,
+            "screening_opt_in": False,
+            "real_tick_admission_policy": "real-ticks-only",
+            "oos_promotion_policy": "professional",
+            "execution_fidelity": json.loads(ExecutionFidelityPolicy().canonical_json()),
+        }
+        created = _payload(server.dispatch("create_campaign", body))
+        _assert_no_error("create_campaign", created)
+        campaign_id = str(created["campaign_id"])
+        bound = _payload(server.dispatch("bind_campaign", {"campaign_id": campaign_id}))
+        _assert_no_error("bind_campaign", bound)
+        with db.connect(rtb_db_path) as conn:
+            campaign = CampaignRepository(conn).get(campaign_id)
+        typed_design = _design(strategy_id="fixed-plan-readiness-strategy")
+        mint = _walk_authoring_to_mint(
+            server,
+            design=typed_design,
+            design_id="20200101-design-fixed-plan-readiness-001",
+            campaign=campaign,
+            candidate_id="20200101-candidate-fixed-plan-readiness-001",
+            source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
+        )
+    finally:
+        connection.disconnect()
+
+    assert mint["freeze_and_mint"]["status"] == "minted", mint["freeze_and_mint"]
+    candidate_id = str(mint["freeze_and_mint"]["candidate_id"])
+    with db.connect(rtb_db_path) as conn:
+        candidate = CandidateRepository(conn).get(candidate_id)
+        design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+        selected = GenerationAttemptRepository(conn).selected(candidate_id)
+        campaign = CampaignRepository(conn).get(campaign_id)
+        robustness = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        profile = ExecutionProfileRepository(conn).project_for_campaign(campaign.id)
+        fidelity = ExecutionFidelityRepository(conn).require(campaign.id)
+        assert candidate.state == CandidateState.GENERATED.value
+        assert campaign.state == "ACTIVE"
+        assert design_record is not None and selected.attempt is not None
+        assert selected.attempt.design_id == design_record.design_id
+        generation_ordinal = StrategyDesignRepository(conn).generation_ordinal(
+            campaign_id=campaign.id,
+            design_json=typed_design.model_dump_json(),
+            design_row_id=design_record.id,
+        )
+        assert generation_ordinal == 1
+        assert campaign.limits["max_generations"] == 2
+        assert campaign.limits["max_generations"] - generation_ordinal == 1
+        assert campaign.limits["max_candidates"] == 1
+        assert CandidateRepository(conn).count_candidates_for_campaign(campaign.id) == 1
+        assert conn.execute(
+            "SELECT COUNT(*) FROM strategy_designs WHERE campaign_id=?", (campaign.id,)
+        ).fetchone()[0] == 1
+        assert robustness is not None and json.loads(robustness.optimization_json)["axes"] == []
+        assert profile.profile_id == profile_id
+        assert fidelity.name == "funnel-v1"
+        assert all(
+            conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] == 0
+            for table in ("backtests", "oos_results", "operator_jobs")
+        )
+
+        settings = SimpleNamespace(
+            db_path=rtb_db_path,
+            registry_path=tmp_path / "terminals.yaml",
+            research_binding_path=tmp_path / "active-research.json",
+            pipeline_profile_root=tmp_path,
+        )
+        monkeypatch.setattr("rtb.api.routes.workflow.list_terminal_processes", lambda: ())
+        monkeypatch.setattr("rtb.api.routes.workflow.validate_m1_capacity", lambda **_kwargs: None)
+        readiness = candidate_readiness(
+            candidate_id,
+            terminal_id="research_01",
+            profile="config/pipeline.json",
+            conn=conn,
+            registry=_registry(_terminal_config()),
+            settings=settings,
+        )
+
+    assert readiness["ready"] is True
+    assert readiness["binding_campaign_id"] == campaign_id
+    assert readiness["binding_matches"] is True
+    assert readiness["blockers"] == []
+    assert readiness["preview"]["predeclared"]["immutable_robustness_config_pin"] is True
+    assert readiness["preview"]["predeclared"]["unattended"]["execution_fidelity"] == {
+        "status": "ready",
+        "campaign_policy": {"status": "ready", "name": "funnel-v1"},
+        "selected_profile": {"status": "ready", "name": "funnel-v1"},
+        "reason": None,
+    }
+    assert readiness["arguments"] is not None
+    assert "--candidate-id" in readiness["arguments"]
+    assert candidate_id in readiness["arguments"]
+    with db.connect(rtb_db_path) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0

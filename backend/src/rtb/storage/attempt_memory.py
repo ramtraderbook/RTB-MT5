@@ -607,9 +607,10 @@ class PriorAttempt:
         `rtb.optimization.grid.generate_optimization_grid()`'s own
         cross-product arithmetic.
 
-        `None` when the campaign declared no axes, and `None` -- not the
-        product -- when the attempt never reached optimization, because
-        a grid that did not run visited nothing.
+        A known fixed plan -- no declared axes and a reached optimization
+        stage -- reports one point per pass, with the same one-pass floor
+        as an all-points-unprofitable grid. `None` when optimization is
+        unreached or unknown, because the memory cannot claim a grid ran.
 
         WHY THIS IS HERE. `prior_trial_count` counts registered DESIGNS,
         and one pass over a grid arrives as `1` under that reading --
@@ -630,7 +631,7 @@ class PriorAttempt:
         The property stays public because a per-attempt breadth is worth
         reading on its own; it is no longer an alternative awaiting a
         decision."""
-        if not self.declared_axes or not self.reached_optimization:
+        if not self.reached_optimization:
             return None
         per_pass = 1
         for axis in self.declared_axes:

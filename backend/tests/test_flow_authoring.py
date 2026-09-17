@@ -702,6 +702,18 @@ class TestCheckPriorAttempts:
         assert result["prior_attempts"] == []
 
 
+class TestCheckPriorAttemptsDescription:
+    def test_the_description_distinguishes_fixed_plan_breadth_from_unknown_optimization(
+        self,
+    ) -> None:
+        """Known zero-axis optimization is one point; unreached work stays unknown."""
+        from rtb.mcp.authoring import _CHECK_TOOL
+
+        description = _CHECK_TOOL.description
+        assert "known one-point fixed plan" in description
+        assert "unknown or unreached" in description
+
+
 class TestListAndReadHappyPath:
     def test_list_and_read_observe_scaffolded_files(
         self, conn: sqlite3.Connection, tmp_path: Path

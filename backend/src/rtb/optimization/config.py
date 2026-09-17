@@ -196,8 +196,9 @@ class OptimizationAxis:
 
 
 def _validate_config(config: OptimizationConfig) -> None:
-    if not config.axes:
-        raise OptimizationError("OptimizationConfig.axes must be non-empty")
+    # An empty tuple is the native fixed-plan form: grid generation yields
+    # exactly one point at the candidate's frozen base parameters. It is not
+    # an omitted optimization declaration or a request to invent an axis.
     names = [axis.name for axis in config.axes]
     if len(names) != len(set(names)):
         raise OptimizationError(f"OptimizationConfig.axes must have unique names, got {names!r}")
@@ -361,8 +362,9 @@ class PromotionPolicyV1:
         _policy_decimal(self.quantum, "quantum", positive=True)
         _policy_decimal(self.plateau_radius, "plateau_radius", positive=True)
         _policy_decimal(self.plateau_epsilon, "plateau_epsilon", positive=False)
-        if not self.normalization_bounds:
-            raise ValueError("normalization_bounds must be non-empty")
+        # A fixed plan has no varying coordinates. Its one Model1 point can
+        # still be promoted under the ordinary policy, with an empty bounds
+        # map and the same canonical integrity material as an axis-backed plan.
         for name, bounds in self.normalization_bounds.items():
             if not name or len(bounds) != 2:
                 raise ValueError("normalization bounds are malformed")

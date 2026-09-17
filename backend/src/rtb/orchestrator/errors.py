@@ -63,11 +63,12 @@ class UnusableRobustnessConfigError(OrchestratorError):
     only a new campaign resolves it. The message says which case it is
     rather than assuming; see `driver._fold_refusal_remedy()`. Note this
     is a difference of DEGREE, not an absolute: a grid refusal can also
-    be unfixable by config alone (a candidate whose effective params
-    contain no numeric parameter can never build an optimization grid,
-    since `OptimizationConfig.axes` must be non-empty and every axis
-    must name a numeric base param). What is specific to `walk_forward`
-    is that the blocking input is the CAMPAIGN's, not the candidate's.
+    be unfixable by config alone (an optimization config that declares
+    axes which do not name numeric effective parameters cannot build its
+    grid). A fixed plan declares no axes and instead builds its one-point
+    grid, so no numeric parameter is required for that case. What is
+    specific to `walk_forward` is that the blocking input is the
+    CAMPAIGN's, not the candidate's.
 
     For `optimization` the refusal is EXACT: the dispatch loop re-resolves
     the same effective params before `_step_backtested()`, with nothing

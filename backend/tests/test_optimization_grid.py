@@ -21,6 +21,15 @@ from rtb.optimization.grid import generate_optimization_grid
 
 
 class TestCrossProductShape:
+    def test_zero_axes_yield_one_base_parameter_point(self) -> None:
+        base_params = {"fixed_stop": 6, "target_r": 3}
+        grid = generate_optimization_grid(base_params, OptimizationConfig(axes=()))
+
+        assert len(grid) == 1
+        assert grid[0].index == 0
+        assert grid[0].offsets == {}
+        assert grid[0].params == base_params
+
     def test_two_axes_cross_product(self) -> None:
         config = OptimizationConfig(
             axes=(

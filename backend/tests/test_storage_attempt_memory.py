@@ -1005,6 +1005,36 @@ class TestMultiPassOptimization:
         assert attempt.declared_grid_points == 5
 
 
+class TestFixedPlanBreadth:
+    def test_a_known_zero_axis_plan_reports_one_point_per_pass(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """A fixed plan has one measured point, not an absent breadth."""
+        campaign = _campaign(conn, "20260805-eurusd-d1-fixed-plan-001")
+        candidate = _candidate(conn, campaign, "cand-fixed-001", {})
+        _robustness_config(conn, campaign, [])
+        _design(conn, campaign, "design-fixed", FINGERPRINT)
+        _mint(conn, "design-fixed", candidate)
+        for state in ("COMPILED", "SMOKE_TEST_PASSED", "BACKTESTED"):
+            conn.execute("UPDATE candidates SET state=? WHERE id=?", (state, candidate))
+        _reject(conn, campaign, candidate, "BACKTESTED", "optimization:rejected")
+        conn.commit()
+
+        attempt = AttemptMemoryRepository(conn).family_memory(FINGERPRINT).attempts[0]
+        assert attempt.reached_optimization is True
+        assert attempt.declared_grid_points == 1
+        assert attempt.search_breadth == 1
+
+    def test_unreached_or_unknown_fixed_plan_keeps_no_declared_breadth(self) -> None:
+        unreached = _attempt("fixed-unreached", state="COMPILED")
+        unknown = _attempt("fixed-unknown", state="BACKTESTED")
+
+        assert unreached.reached_optimization is False
+        assert unknown.reached_optimization is None
+        assert unreached.declared_grid_points is None
+        assert unknown.declared_grid_points is None
+
+
 class TestDeclaredCoverage:
     def test_the_axis_shape_is_reported_relative(self, conn: sqlite3.Connection) -> None:
         campaign = _campaign(conn, "20260805-eurusd-d1-macd-001")

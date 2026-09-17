@@ -33,6 +33,18 @@ def _point(ordinal: int, a: object, b: object, score: object) -> ScreeningPointV
     )
 
 
+def test_fixed_plan_promotion_freezes_the_single_selectable_member() -> None:
+    policy = _policy(
+        normalization_bounds={}, minimum_neighbours=0, shortlist_k=2, minimum_k=1
+    )
+    point = ScreeningPointV1(0, '{"fixed_stop":6,"target_r":3}', "10", True)
+
+    result = promote_stable_diverse((point,), policy)
+
+    assert [member.ordinal for member in result.shortlist] == [0]
+    assert result.shortlist[0].parameters_json == point.parameters_json
+
+
 def test_promotion_selects_stable_then_diverse_points_and_replays_bytes() -> None:
     points = (
         _point(0, 0, 0, "10"),
