@@ -296,7 +296,7 @@ def test_real_smoke_composition_writes_job_inside_scoped_root(tmp_path, monkeypa
                               from_date=date(2020, 1, 2), to_date=date(2020, 1, 9), min_trades=1)
     with authoring_working_directory(tmp_path), pytest.raises(RuntimeError,
                                                               match="Offline launch boundary"):
-        smoke(artifact)
+        smoke(artifact, {})
     assert len(observed) == 1 and observed[0].is_relative_to(tmp_path / "backend/var/tester_jobs")
     assert (observed[0] / "tester.ini").is_file()
 

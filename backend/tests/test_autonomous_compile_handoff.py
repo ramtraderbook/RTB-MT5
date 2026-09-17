@@ -78,7 +78,7 @@ def test_native_generation_mints_exact_certified_binary_without_recompile(
             source.write_bytes(source.read_bytes() + b"\n// changed during compile")
         return binary
 
-    def diagnostics(binary: Path) -> str:
+    def diagnostics(binary: Path, _inputs: dict[str, str] | None = None) -> str:
         observed.append(binary.read_bytes())
         return _make_two_bar_verifying_log(conditions={"fast_ma": 1.2345})
 
