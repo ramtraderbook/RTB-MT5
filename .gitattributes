@@ -1,1 +1,4 @@
 *.mq5 text eol=lf
+backend/src/rtb/storage/__init__.py text eol=lf
+backend/src/rtb/storage/schema.py text eol=lf
+backend/tests/test_storage_db_resilience.py text eol=lf

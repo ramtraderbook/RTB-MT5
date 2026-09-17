@@ -228,6 +228,9 @@ class TestTransactionLockTranslatedToTypedError:
                     raise sqlite3.OperationalError('near "IMMEDIATE": syntax error')
                 return super().execute(sql, *args)
 
+        db_path = tmp_path / "non_lock_operational_error_check.sqlite3"
+        seeded = db.connect(db_path)
+        seeded.close()
         original_connect = db.sqlite3.connect
 
         def factory_connect(path: str, **kwargs: object) -> sqlite3.Connection:
@@ -235,7 +238,7 @@ class TestTransactionLockTranslatedToTypedError:
 
         monkeypatch.setattr(db.sqlite3, "connect", factory_connect)
 
-        conn = db.connect(tmp_path / "non_lock_operational_error_check.sqlite3")
+        conn = db.connect(db_path)
 
         with pytest.raises(sqlite3.OperationalError, match="syntax error"):
             with db.transaction(conn):
@@ -258,6 +261,9 @@ class TestTransactionLockTranslatedToTypedError:
                     raise exc
                 return super().execute(sql, *args)
 
+        db_path = tmp_path / "non_lock_errorcode_check.sqlite3"
+        seeded = db.connect(db_path)
+        seeded.close()
         original_connect = db.sqlite3.connect
 
         def factory_connect(path: str, **kwargs: object) -> sqlite3.Connection:
@@ -267,7 +273,7 @@ class TestTransactionLockTranslatedToTypedError:
 
         monkeypatch.setattr(db.sqlite3, "connect", factory_connect)
 
-        conn = db.connect(tmp_path / "non_lock_errorcode_check.sqlite3")
+        conn = db.connect(db_path)
 
         # Even though the message contains 'busy'/'locked', the real
         # non-lock error code wins and the substring fallback is skipped.

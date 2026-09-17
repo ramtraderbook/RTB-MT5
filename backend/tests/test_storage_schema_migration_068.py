@@ -7,7 +7,7 @@ import pytest
 
 from rtb.storage.operator_jobs import OperatorJobProgressRepository, OperatorJobRepository
 from rtb.storage.operator_watchdog import OperatorWatchdogRepository
-from rtb.storage.schema import apply_migrations, current_version, latest_version
+from rtb.storage.schema import apply_migrations, current_version
 
 
 def _running_job(conn: sqlite3.Connection):
@@ -32,9 +32,9 @@ def test_068_rebuilds_policy_without_backfilling_termination_evidence() -> None:
     )
     conn.commit()
 
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
 
-    assert current_version(conn) == latest_version() == 69
+    assert current_version(conn) == 68
     assert conn.execute("SELECT COUNT(*) FROM operator_job_termination_records").fetchone() == (0,)
     policy = OperatorWatchdogRepository(conn).policy(job.id)
     assert policy is not None
@@ -45,7 +45,7 @@ def test_068_rebuilds_policy_without_backfilling_termination_evidence() -> None:
 
 def test_admission_policy_is_coarse_and_immutable() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     repository = OperatorWatchdogRepository(conn)
 
@@ -63,7 +63,7 @@ def test_admission_policy_is_coarse_and_immutable() -> None:
 
 def test_policy_replay_refuses_any_changed_immutable_field() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     repository = OperatorWatchdogRepository(conn)
     repository.ensure_policy(
@@ -80,7 +80,7 @@ def test_policy_replay_refuses_any_changed_immutable_field() -> None:
 
 def test_termination_record_preserves_deadline_cause_and_incomplete_evidence() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     conn.execute("DROP TRIGGER operator_jobs_deadline_immutable")
     conn.execute(
@@ -103,7 +103,7 @@ def test_termination_record_preserves_deadline_cause_and_incomplete_evidence() -
 
 def test_termination_append_authenticates_job_identity_and_deadline() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     repository = OperatorWatchdogRepository(conn)
 
@@ -124,7 +124,7 @@ def test_termination_append_authenticates_job_identity_and_deadline() -> None:
 
 def test_trigger_refuses_variable_precision_deadline_after_initiation() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     conn.execute("DROP TRIGGER operator_jobs_deadline_immutable")
     conn.execute(
@@ -150,7 +150,7 @@ def test_absolute_deadline_termination_refuses_completion_before_initiation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     conn.execute("DROP TRIGGER operator_jobs_deadline_immutable")
     conn.execute(
@@ -171,7 +171,7 @@ def test_trigger_refuses_variable_precision_watchdog_event_after_initiation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     progress = OperatorJobProgressRepository(conn).append(
         job.id, activity_id="attempt:mt5", phase="MT5_EXECUTION", completed_units=0,
@@ -198,7 +198,7 @@ def test_trigger_refuses_variable_precision_watchdog_event_after_initiation(
 
 def test_watchdog_termination_requires_exact_event_and_causal_timestamp_order() -> None:
     conn = sqlite3.connect(":memory:")
-    apply_migrations(conn)
+    apply_migrations(conn, target_version=68)
     job = _running_job(conn)
     repository = OperatorWatchdogRepository(conn)
     progress = OperatorJobProgressRepository(conn).append(

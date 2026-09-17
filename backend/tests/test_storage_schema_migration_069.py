@@ -14,7 +14,6 @@ from rtb.storage.schema import (
     _canonical_schema_sha256,
     apply_migrations,
     current_version,
-    latest_version,
 )
 
 
@@ -98,7 +97,7 @@ def test_069_refuses_positive_rowid_conflicts_through_every_sqlite_alias(
 ) -> None:
     conn = sqlite3.connect(tmp_path / f"v69-{rowid_alias}-{statement.replace(' ', '-')}.db")
     try:
-        apply_migrations(conn)
+        apply_migrations(conn, target_version=69)
         first = _running_job(conn, suffix="first")
         second = _running_job(conn, suffix="second")
         _insert_owner_failure(conn, first)
@@ -124,7 +123,7 @@ def test_069_refuses_positive_rowid_conflicts_through_every_sqlite_alias(
 def test_069_refuses_domain_identity_conflict_independently_of_rowid(tmp_path: Path) -> None:
     conn = sqlite3.connect(tmp_path / "v69-domain.db")
     try:
-        apply_migrations(conn)
+        apply_migrations(conn, target_version=69)
         job = _running_job(conn, suffix="only")
         _insert_owner_failure(conn, job)
         conn.commit()
@@ -146,8 +145,8 @@ def test_069_keeps_termination_records_immutable_and_policy_replay_idempotent(
 ) -> None:
     conn = sqlite3.connect(tmp_path / "v69-replay.db")
     try:
-        apply_migrations(conn)
-        assert current_version(conn) == latest_version() == 69
+        apply_migrations(conn, target_version=69)
+        assert current_version(conn) == 69
         job = _running_job(conn, suffix="only")
         _insert_owner_failure(conn, job)
         conn.commit()
@@ -174,10 +173,10 @@ def test_069_fresh_and_exact_68_upgrade_install_the_same_guard(tmp_path: Path) -
     fresh = sqlite3.connect(tmp_path / "fresh.db")
     upgraded = sqlite3.connect(tmp_path / "upgraded.db")
     try:
-        apply_migrations(fresh)
+        apply_migrations(fresh, target_version=69)
         apply_migrations(upgraded, target_version=68)
-        apply_migrations(upgraded)
-        assert current_version(fresh) == current_version(upgraded) == latest_version() == 69
+        apply_migrations(upgraded, target_version=69)
+        assert current_version(fresh) == current_version(upgraded) == 69
         assert verify_migration_attestation(fresh).verdict == "verified"
         assert verify_migration_attestation(upgraded).verdict == "verified"
         assert _canonical_schema_sha256(fresh) == _canonical_schema_sha256(upgraded)

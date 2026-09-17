@@ -619,8 +619,11 @@ detectable against a stored hash, and it is not.
 # ruff: noqa: E501
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import sqlite3
+import threading
+from collections.abc import Iterator
 from datetime import UTC, datetime
 
 from rtb.storage.errors import (
@@ -636,6 +639,7 @@ __all__ = [
     "apply_migrations",
     "current_version",
     "latest_version",
+    "mission_write_authority",
     "register_sqlite_functions",
 ]
 
@@ -652,6 +656,47 @@ def _utc_to_microseconds(value: object) -> int | None:
         return None
     delta = parsed - datetime(1970, 1, 1, tzinfo=UTC)
     return (delta.days * 86_400 + delta.seconds) * 1_000_000 + delta.microseconds
+
+
+class _MissionWriteAuthority:
+    """Connection-local state consulted by mission write-origin triggers."""
+
+    def __init__(self) -> None:
+        self.lock = threading.RLock()
+        self.depth = 0
+        self.owner_thread: int | None = None
+
+    def authorized(self) -> int:
+        return int(self.depth > 0 and self.owner_thread == threading.get_ident())
+
+
+_mission_write_authorities: dict[int, tuple[sqlite3.Connection, _MissionWriteAuthority]] = {}
+
+
+def _mission_write_authority_for(conn: sqlite3.Connection) -> _MissionWriteAuthority:
+    key = id(conn)
+    registered = _mission_write_authorities.get(key)
+    if registered is None or registered[0] is not conn:
+        authority = _MissionWriteAuthority()
+        _mission_write_authorities[key] = (conn, authority)
+        return authority
+    return registered[1]
+
+
+@contextlib.contextmanager
+def mission_write_authority(conn: sqlite3.Connection) -> Iterator[None]:
+    """Temporarily authorize sanctioned mission writes on this connection."""
+    authority = _mission_write_authority_for(conn)
+    with authority.lock:
+        if authority.depth == 0:
+            authority.owner_thread = threading.get_ident()
+        authority.depth += 1
+        try:
+            yield
+        finally:
+            authority.depth -= 1
+            if authority.depth == 0:
+                authority.owner_thread = None
 
 
 def register_sqlite_functions(conn: sqlite3.Connection) -> None:
@@ -674,6 +719,13 @@ def register_sqlite_functions(conn: sqlite3.Connection) -> None:
     )
     conn.create_function(
         "rtb_utc_to_microseconds", 1, _utc_to_microseconds, deterministic=True,
+    )
+    authority = _mission_write_authority_for(conn)
+    with authority.lock:
+        authority.depth = 0
+        authority.owner_thread = None
+    conn.create_function(
+        "rtb_mission_write_authorized", 0, authority.authorized, deterministic=False,
     )
 
 
@@ -4605,6 +4657,154 @@ WHEN EXISTS(SELECT 1 FROM operator_job_termination_records WHERE
 BEGIN SELECT RAISE(ABORT,'termination record identity is immutable'); END;
 """
 
+_MIGRATION_070_UNATTENDED_MISSIONS = """
+CREATE TABLE unattended_missions(
+    mission_id TEXT PRIMARY KEY,
+    digest TEXT NOT NULL UNIQUE,
+    state TEXT NOT NULL CHECK(state IN ('AUTHORIZED','ACTIVE','NEEDS_DECISION','REJECTED','INSUFFICIENT_EVIDENCE','APPROVED','EXPIRED','REVOKED')),
+    readiness TEXT NOT NULL CHECK(readiness IN ('ready_to_author','authoring_verified','ready_for_pipeline_admission')),
+    measured_outcome TEXT,
+    pending_action TEXT,
+    authorization_json TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL
+) STRICT;
+CREATE TABLE unattended_mission_effects(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    effect_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL,
+    PRIMARY KEY(mission_id, effect_id)
+) STRICT;
+CREATE TRIGGER unattended_missions_no_delete BEFORE DELETE ON unattended_missions
+BEGIN SELECT RAISE(ABORT,'unattended mission is immutable'); END;
+"""
+
+
+_MIGRATION_071_UNATTENDED_MISSION_INTEGRITY = """
+/* Migration 070 is retained byte-for-byte.  This follow-up makes the
+   authority/content identity immutable while retaining the mission's explicit
+   state projection as the only mutable surface. */
+CREATE TRIGGER unattended_missions_identity_no_update BEFORE UPDATE OF
+    mission_id, digest, authorization_json, expires_at_utc ON unattended_missions
+BEGIN SELECT RAISE(ABORT,'unattended mission is immutable'); END;
+CREATE TRIGGER unattended_missions_no_reinsert BEFORE INSERT ON unattended_missions
+WHEN EXISTS(SELECT 1 FROM unattended_missions WHERE mission_id=NEW.mission_id
+    OR digest=NEW.digest OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission identity is immutable'); END;
+CREATE TABLE unattended_mission_transitions(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    ordinal INTEGER NOT NULL CHECK(ordinal > 0),
+    from_state TEXT NOT NULL,
+    to_state TEXT NOT NULL,
+    readiness TEXT NOT NULL,
+    measured_outcome TEXT,
+    effect_id TEXT,
+    recorded_at_utc TEXT NOT NULL,
+    PRIMARY KEY(mission_id, ordinal)
+) STRICT;
+CREATE TRIGGER unattended_mission_transitions_no_update BEFORE UPDATE ON unattended_mission_transitions
+BEGIN SELECT RAISE(ABORT,'unattended mission transition is append-only'); END;
+CREATE TRIGGER unattended_mission_transitions_no_delete BEFORE DELETE ON unattended_mission_transitions
+BEGIN SELECT RAISE(ABORT,'unattended mission transition is append-only'); END;
+CREATE TRIGGER unattended_mission_transitions_no_reinsert BEFORE INSERT ON unattended_mission_transitions
+WHEN EXISTS(SELECT 1 FROM unattended_mission_transitions WHERE
+    mission_id=NEW.mission_id AND (ordinal=NEW.ordinal OR (NEW.rowid > 0 AND rowid=NEW.rowid)))
+BEGIN SELECT RAISE(ABORT,'unattended mission transition is append-only'); END;
+ALTER TABLE unattended_mission_effects ADD COLUMN intent_sha256 TEXT;
+ALTER TABLE unattended_mission_effects ADD COLUMN result_sha256 TEXT;
+ALTER TABLE unattended_mission_effects ADD COLUMN state TEXT NOT NULL DEFAULT 'PENDING'
+    CHECK(state IN ('PENDING','DISPATCHED','ACKNOWLEDGED','UNCERTAIN','COMMITTED'));
+CREATE UNIQUE INDEX unattended_mission_effects_one_oos_per_mission
+    ON unattended_mission_effects(mission_id, kind) WHERE kind='final_oos';
+CREATE TRIGGER unattended_mission_effects_no_delete BEFORE DELETE ON unattended_mission_effects
+BEGIN SELECT RAISE(ABORT,'unattended mission effect is immutable'); END;
+CREATE TRIGGER unattended_mission_effects_final_oos_no_reinsert BEFORE INSERT ON unattended_mission_effects
+WHEN NEW.kind='final_oos' AND EXISTS(SELECT 1 FROM unattended_mission_effects
+    WHERE mission_id=NEW.mission_id AND kind=NEW.kind)
+BEGIN SELECT RAISE(ABORT,'final OOS was already consumed'); END;
+CREATE TRIGGER unattended_mission_effects_no_reinsert BEFORE INSERT ON unattended_mission_effects
+WHEN EXISTS(SELECT 1 FROM unattended_mission_effects WHERE effect_id=NEW.effect_id
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission effect identity is immutable'); END;
+"""
+
+_MIGRATION_072_UNATTENDED_MISSION_AUTOMATIC_CONTINUATION = """
+/* The adapter result class is immutable evidence.  It lets restart logic
+   distinguish a completed rejection from retryable infrastructure failure
+   without ever redispatching an ambiguous effect. */
+ALTER TABLE unattended_mission_effects ADD COLUMN result_kind TEXT;
+"""
+
+
+_MIGRATION_073_UNATTENDED_MISSION_EFFECT_TRANSITIONS = """
+/* Preserve 070--072 verbatim. Effects are immutable identities: only their
+   one-way dispatch result may be recorded. Mission projection updates are
+   restricted to the state-machine edges the repository uses. */
+CREATE TRIGGER unattended_mission_effects_identity_no_update BEFORE UPDATE OF
+    mission_id,effect_id,kind,intent_sha256 ON unattended_mission_effects
+BEGIN SELECT RAISE(ABORT,'unattended mission effect identity is immutable'); END;
+CREATE TRIGGER unattended_mission_effects_transition_guard BEFORE UPDATE ON unattended_mission_effects
+WHEN NOT (
+    (OLD.state='DISPATCHED' AND NEW.state='ACKNOWLEDGED'
+     AND NEW.result_sha256 IS NOT NULL AND NEW.result_kind IS NOT NULL
+     AND NEW.mission_id=OLD.mission_id AND NEW.effect_id=OLD.effect_id
+     AND NEW.kind=OLD.kind AND NEW.intent_sha256=OLD.intent_sha256)
+    OR (OLD.state='DISPATCHED' AND NEW.state='UNCERTAIN'
+     AND NEW.result_sha256 IS NULL AND NEW.result_kind IS NULL
+     AND NEW.mission_id=OLD.mission_id AND NEW.effect_id=OLD.effect_id
+     AND NEW.kind=OLD.kind AND NEW.intent_sha256=OLD.intent_sha256)
+    OR (OLD.state='ACKNOWLEDGED' AND NEW.state='ACKNOWLEDGED'
+        AND NEW.result_sha256=OLD.result_sha256 AND NEW.result_kind=OLD.result_kind
+        AND NEW.mission_id=OLD.mission_id AND NEW.effect_id=OLD.effect_id
+        AND NEW.kind=OLD.kind AND NEW.intent_sha256=OLD.intent_sha256)
+)
+BEGIN SELECT RAISE(ABORT,'unattended mission effect transition is immutable'); END;
+CREATE TRIGGER unattended_missions_projection_transition_guard BEFORE UPDATE ON unattended_missions
+WHEN NOT (
+    (OLD.state='AUTHORIZED' AND NEW.state IN ('ACTIVE','EXPIRED','REVOKED'))
+    OR (OLD.state='ACTIVE' AND NEW.state IN ('ACTIVE','NEEDS_DECISION','REJECTED','INSUFFICIENT_EVIDENCE','APPROVED','EXPIRED','REVOKED'))
+    OR (OLD.state='NEEDS_DECISION' AND NEW.state IN ('ACTIVE','NEEDS_DECISION','EXPIRED','REVOKED'))
+)
+BEGIN SELECT RAISE(ABORT,'unattended mission transition is invalid'); END;
+"""
+
+
+_MIGRATION_075_UNATTENDED_MISSION_WRITE_AUTHORITY = """
+/* Mission receipt writes must originate from MissionRepository on this exact
+   connection.  An absent function on an external raw connection fails closed. */
+CREATE TRIGGER unattended_missions_insert_requires_write_authority BEFORE INSERT ON unattended_missions
+WHEN rtb_mission_write_authorized() != 1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_transitions_insert_requires_write_authority BEFORE INSERT ON unattended_mission_transitions
+WHEN rtb_mission_write_authorized() != 1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_effects_insert_requires_write_authority BEFORE INSERT ON unattended_mission_effects
+WHEN rtb_mission_write_authorized() != 1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_effects_update_requires_write_authority BEFORE UPDATE ON unattended_mission_effects
+WHEN rtb_mission_write_authorized() != 1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+"""
+
+
+_MIGRATION_074_UNATTENDED_MISSION_APPEND_ONLY_PROJECTION = """
+/* Preserve migrations 070--073 verbatim. Mission state is derived from the
+   append-only receipt log; the original row is immutable identity only. */
+CREATE TRIGGER unattended_missions_projection_no_update BEFORE UPDATE ON unattended_missions
+BEGIN SELECT RAISE(ABORT,'unattended mission is immutable'); END;
+CREATE TRIGGER unattended_mission_transitions_insert_guard BEFORE INSERT ON unattended_mission_transitions
+WHEN NEW.ordinal != COALESCE((SELECT MAX(ordinal)+1 FROM unattended_mission_transitions
+    WHERE mission_id=NEW.mission_id), 1)
+ OR NEW.from_state != COALESCE((SELECT to_state FROM unattended_mission_transitions
+    WHERE mission_id=NEW.mission_id ORDER BY ordinal DESC LIMIT 1), 'AUTHORIZED')
+BEGIN SELECT RAISE(ABORT,'unattended mission transition is invalid'); END;
+CREATE TRIGGER unattended_mission_effects_acknowledged_result_guard BEFORE UPDATE ON unattended_mission_effects
+WHEN NEW.state='ACKNOWLEDGED' AND (
+    length(NEW.result_sha256) != 64 OR NEW.result_sha256 GLOB '*[^0-9a-f]*'
+    OR NEW.result_kind NOT IN ('accepted','retryable_infrastructure_failure','needs_decision','uncertain')
+)
+BEGIN SELECT RAISE(ABORT,'unattended mission effect transition is invalid'); END;
+"""
+
 
 _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER = """
 DROP TRIGGER funnel_calibration_requires_complete_attempts;
@@ -4774,6 +4974,12 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                 (67, _MIGRATION_067_CANONICALIZE_FUNNEL_CALIBRATION_TRIGGER),
                 (68, _MIGRATION_068_OPERATOR_TERMINATION_RECORDS),
                     (69, _MIGRATION_069_TERMINATION_RECORD_REINSERT_GUARD),
+                    (70, _MIGRATION_070_UNATTENDED_MISSIONS),
+                    (71, _MIGRATION_071_UNATTENDED_MISSION_INTEGRITY),
+                    (72, _MIGRATION_072_UNATTENDED_MISSION_AUTOMATIC_CONTINUATION),
+                    (73, _MIGRATION_073_UNATTENDED_MISSION_EFFECT_TRANSITIONS),
+                    (74, _MIGRATION_074_UNATTENDED_MISSION_APPEND_ONLY_PROJECTION),
+                    (75, _MIGRATION_075_UNATTENDED_MISSION_WRITE_AUTHORITY),
 )
 
 

@@ -79,6 +79,7 @@ from rtb.storage.errors import (
     TransactionLockError,
     UnknownSchemaVersionError,
 )
+from rtb.storage.missions import MissionRepository
 from rtb.storage.repositories import (
     Backtest,
     BacktestOpening,
@@ -129,6 +130,7 @@ __all__ = [
     "InvalidCandidateStateError",
     "MissingLimitsError",
     "MonteCarloResultRecord",
+    "MissionRepository",
     "MonteCarloResultRepository",
     "OOSResult",
     # NOTE: "OOSResultRepository" is deliberately NOT re-exported here
