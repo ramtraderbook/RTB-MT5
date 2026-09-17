@@ -238,8 +238,8 @@ def _verification_context(
 
     deps = VerificationDeps(
         compile_fn=compile_fn or _default_compile_fn,
-        smoke_fn=smoke_fn or (lambda ex5_path: SmokeReport(passed=True, trades=5)),
-        diagnostic_backtest_fn=diagnostic_fn or (lambda ex5_path: _DEFAULT_DIAGNOSTIC_LOG),
+        smoke_fn=smoke_fn or (lambda ex5_path, inputs: SmokeReport(passed=True, trades=5)),
+        diagnostic_backtest_fn=diagnostic_fn or (lambda ex5_path, inputs: _DEFAULT_DIAGNOSTIC_LOG),
     )
     return VerificationContext(
         workspace=workspace,
@@ -528,7 +528,7 @@ class TestDispatchRoutesToFlowVerification:
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_06")
         actx = _authoring_context(conn, tmp_path)
         vctx = _verification_context(
-            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+            conn, tmp_path, diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log()
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
@@ -617,7 +617,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
         cfg = _terminal_config(Mode.RESEARCH, "research_verify_09")
         actx = _authoring_context(conn, tmp_path)
         vctx = _verification_context(
-            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+            conn, tmp_path, diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log()
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
@@ -687,7 +687,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             conn,
             tmp_path,
             usage_fn=_over_limit_usage_fn,
-            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
@@ -761,7 +761,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             conn,
             tmp_path,
             usage_fn=make_usage_fn(conn),
-            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
             # This test overrides `_make_campaign(campaign_id=...)`, so
             # `_BOUND_CAMPAIGN`'s default public id would not match.
             campaign=_bind(campaign),
@@ -817,7 +817,7 @@ class TestDispatchFreezeAndMintMapsCampaignAndStorageErrors:
             conn,
             tmp_path,
             usage_fn=make_usage_fn(conn),
-            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
             # This test overrides `_make_campaign(campaign_id=...)`, so
             # `_BOUND_CAMPAIGN`'s default public id would not match.
             campaign=_bind(campaign),
@@ -1101,7 +1101,7 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
         _register_and_author(conn, tmp_path, design=design,
             design_id="20260804-design-mcp-launch-fault-01")
 
-        def _smoke_fn_hits_an_environment_fault(ex5_path):
+        def _smoke_fn_hits_an_environment_fault(ex5_path, inputs):
             del ex5_path
             raise BacktestLaunchError("terminal64.exe launch timed out")
 
@@ -1137,7 +1137,7 @@ class TestBacktestEnvironmentFaultsReachTheOperatorAsTheirOwnType:
             conn, tmp_path, design=design, design_id="20260804-design-mcp-genuine-failure-01"
         )
 
-        def _smoke_fn_fails_genuinely(ex5_path):
+        def _smoke_fn_fails_genuinely(ex5_path, inputs):
             del ex5_path
             raise BacktestError("completed but produced no report")
 
@@ -1636,8 +1636,8 @@ class TestTheCandidateIdMustSortChronologically:
         )
         calls: list[object] = []
 
-        def _counting_diagnostic(ex5_path):
-            calls.append(ex5_path)
+        def _counting_diagnostic(ex5_path, inputs):
+            calls.append((ex5_path, inputs))
             return ""
 
         cfg = _terminal_config(Mode.RESEARCH, "research_cand_id_02")

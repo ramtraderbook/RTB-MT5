@@ -66,7 +66,13 @@ from dataclasses import replace
 from datetime import date
 from pathlib import Path
 
-from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn, SmokeReport
+from rtb.flow.deps import (
+    AuthoringInputMap,
+    CompileProjectFn,
+    SmokeReport,
+    VerificationDiagnosticBacktestFn,
+    VerificationSmokeBacktestFn,
+)
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.workspace_paths import reject_reserved_windows_device_name
 from rtb.tester.backtest import run_backtest
@@ -338,7 +344,7 @@ def make_real_smoke_fn(
     min_trades: int,
     report_sink: object | None = None,
     report_identity: object | None = None,
-) -> SmokeBacktestFn:
+) -> VerificationSmokeBacktestFn:
     """Returns a `SmokeBacktestFn` wrapping `rtb.tester.backtest.
     run_backtest` + `rtb.tester.report.parse_report`.
 
@@ -360,7 +366,7 @@ def make_real_smoke_fn(
             f"make_real_smoke_fn() requires min_trades as a real int >= 1, got {min_trades!r}"
         )
 
-    def _smoke(ex5_path: Path) -> SmokeReport:
+    def _smoke(ex5_path: Path, inputs: AuthoringInputMap) -> SmokeReport:
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
         try:
@@ -371,6 +377,7 @@ def make_real_smoke_fn(
                 period=period,
                 from_date=from_date,
                 to_date=to_date,
+                inputs=inputs,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
@@ -661,7 +668,7 @@ def make_real_diagnostic_fn(
     to_date: date,
     report_sink: object | None = None,
     report_identity: object | None = None,
-) -> DiagnosticBacktestFn:
+) -> VerificationDiagnosticBacktestFn:
     """Returns a `DiagnosticBacktestFn` (change `rtb-flow-generation-
     front`, Slice 3, design-slice3.md § "Real adapter seam") that runs a
     backtest with `InpDiagnosticMode` forced `True` via `rtb.tester.
@@ -710,7 +717,7 @@ def make_real_diagnostic_fn(
     than either silently accepting a stale log OR silently discarding a
     fresh one."""
 
-    def _diagnostic(ex5_path: Path) -> str:
+    def _diagnostic(ex5_path: Path, inputs: AuthoringInputMap) -> str:
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
         terminal_dir = Path(approved.path).parent
@@ -738,7 +745,7 @@ def make_real_diagnostic_fn(
                 period=period,
                 from_date=from_date,
                 to_date=to_date,
-                inputs={"InpDiagnosticMode": True},
+                inputs={**inputs, "InpDiagnosticMode": True},
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)

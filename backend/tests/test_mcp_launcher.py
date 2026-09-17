@@ -1123,12 +1123,12 @@ class TestBootstrapResearch:
         monkeypatch.setattr(
             mcp_main,
             "make_real_smoke_fn",
-            lambda *a, **k: (lambda ex5_path: SmokeReport(passed=True, trades=5)),
+            lambda *a, **k: (lambda ex5_path, inputs: SmokeReport(passed=True, trades=5)),
         )
         monkeypatch.setattr(
             mcp_main,
             "make_real_diagnostic_fn",
-            lambda *a, **k: (lambda ex5_path: _verifying_diagnostic_log()),
+            lambda *a, **k: (lambda ex5_path, inputs: _verifying_diagnostic_log()),
         )
         cfg = _terminal_config(
             Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
@@ -1957,8 +1957,9 @@ def _launcher_verification_context(
     )
     deps = VerificationDeps(
         compile_fn=_default_compile_fn,
-        smoke_fn=lambda ex5_path: SmokeReport(passed=True, trades=5),
-        diagnostic_backtest_fn=diagnostic_fn or (lambda ex5_path: _default_diagnostic_log()),
+        smoke_fn=lambda ex5_path, inputs: SmokeReport(passed=True, trades=5),
+        diagnostic_backtest_fn=diagnostic_fn
+        or (lambda ex5_path, inputs: _default_diagnostic_log()),
     )
     return VerificationContext(
         workspace=workspace,
@@ -2093,7 +2094,7 @@ class TestFreezeAndMintRealUsage:
         cfg = _terminal_config(Mode.RESEARCH, "research_freeze_01")
         actx = _authoring_context(conn, tmp_path)
         vctx = _launcher_verification_context(
-            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+            conn, tmp_path, diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log()
         )
         server = RtbMcpServer(
             cfg, _connected(fake_mt5), authoring_context=actx, verification_context=vctx
@@ -2148,7 +2149,7 @@ class TestFreezeAndMintRealUsage:
         cfg = _terminal_config(Mode.RESEARCH, "research_freeze_mismatch_01")
         actx = _authoring_context(conn, tmp_path)
         vctx = _launcher_verification_context(
-            conn, tmp_path, diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log()
+            conn, tmp_path, diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log()
         )
         # A non-echoing fake: ignores `inputs.generation`/`inputs.complexity_score`
         # entirely, unlike the real `compute_campaign_usage()`.
@@ -2204,7 +2205,7 @@ class TestFreezeAndMintRealUsage:
         vctx = _launcher_verification_context(
             conn,
             tmp_path,
-            diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log(),
+            diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
             campaign=_bind(campaign),
         )
         server = RtbMcpServer(

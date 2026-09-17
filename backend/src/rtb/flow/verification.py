@@ -69,7 +69,12 @@ from pathlib import Path
 
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
-from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
+from rtb.flow.deps import (
+    AuthoringInputMap,
+    CompileProjectFn,
+    VerificationDiagnosticBacktestFn,
+    VerificationSmokeBacktestFn,
+)
 from rtb.flow.diagnostics import extract_signal_evals, parse_diagnostic_log
 from rtb.flow.errors import (
     CampaignNotFoundError,
@@ -88,7 +93,7 @@ from rtb.flow.generation import (
     _verify_kernel_integrity,
 )
 from rtb.flow.minting import mint_generated_candidate
-from rtb.flow.models import StrategyDesign
+from rtb.flow.models import PositionSizingMode, StrategyDesign
 from rtb.flow.semantics import (
     MINIMUM_VERIFIED_MATCHING_BARS,
     SemanticOutcome,
@@ -114,6 +119,7 @@ from rtb.tester.errors import CompileError, CompileLaunchError
 __all__ = [
     "VerificationDeps",
     "VerificationWorkspace",
+    "build_authoring_input_map",
     "freeze_and_mint",
     "verify_compile",
     "verify_semantic",
@@ -159,8 +165,30 @@ class VerificationDeps:
     defaults -- a caller must always supply all three explicitly."""
 
     compile_fn: CompileProjectFn
-    smoke_fn: SmokeBacktestFn
-    diagnostic_backtest_fn: DiagnosticBacktestFn
+    smoke_fn: VerificationSmokeBacktestFn
+    diagnostic_backtest_fn: VerificationDiagnosticBacktestFn
+
+
+def build_authoring_input_map(
+    design: StrategyDesign, *, diagnostic: bool
+) -> AuthoringInputMap:
+    """Build the complete MT5 input map owned by a registered design.
+
+    The map deliberately excludes terminal and account settings. Passing it on
+    every authoring backtest prevents MT5 from reusing cached tester inputs.
+    """
+    inputs: AuthoringInputMap = {
+        parameter.name: parameter.default for parameter in design.parameters
+    }
+    inputs["InpMaxPositions"] = design.execution.max_positions
+    if design.risk.mode is PositionSizingMode.FIXED_CASH_RISK:
+        inputs["InpRiskPerTrade"] = design.risk.risk_per_trade
+        inputs["InpFixedLot"] = 0.0
+    else:
+        inputs["InpFixedLot"] = design.risk.fixed_lot
+        inputs["InpRiskPerTrade"] = 0.0
+    inputs["InpDiagnosticMode"] = diagnostic
+    return inputs
 
 
 def _ensure_mcp_generation_authority(
@@ -879,7 +907,7 @@ def verify_smoke(
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
-    report = deps.smoke_fn(ex5_path)
+    report = deps.smoke_fn(ex5_path, build_authoring_input_map(design, diagnostic=False))
     return {
         "status": "ok",
         "passed": report.passed,
@@ -936,7 +964,9 @@ def verify_semantic(
 
     expected_kernel_version = _read_kernel_version_from_workspace(design_root)
 
-    raw_log = deps.diagnostic_backtest_fn(ex5_path)
+    raw_log = deps.diagnostic_backtest_fn(
+        ex5_path, build_authoring_input_map(design, diagnostic=True)
+    )
     records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
     signal_evals = extract_signal_evals(records)
     evaluation = evaluate_semantics(design, signal_evals)
@@ -1177,7 +1207,9 @@ def freeze_and_mint(
     # Authoritative SEMANTIC re-run -- a FRESH diagnostic-mode backtest,
     # never trusts a prior `verify_semantic` tool call.
     expected_kernel_version = _read_kernel_version_from_workspace(design_root)
-    raw_log = deps.diagnostic_backtest_fn(ex5_path)
+    raw_log = deps.diagnostic_backtest_fn(
+        ex5_path, build_authoring_input_map(design, diagnostic=True)
+    )
     records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
     signal_evals = extract_signal_evals(records)
     evaluation = evaluate_semantics(design, signal_evals)

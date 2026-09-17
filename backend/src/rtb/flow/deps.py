@@ -44,6 +44,7 @@ if TYPE_CHECKING:
 from rtb.flow.errors import GenerationConfigError
 
 __all__ = [
+    "AuthoringInputMap",
     "CompileProjectFn",
     "DiagnosticBacktestFn",
     "GenerateMq5Fn",
@@ -51,6 +52,8 @@ __all__ = [
     "GenerationLimits",
     "SmokeBacktestFn",
     "SmokeReport",
+    "VerificationDiagnosticBacktestFn",
+    "VerificationSmokeBacktestFn",
 ]
 
 # `(design: StrategyDesign, feedback: tuple[StageFeedback, ...]) -> str`
@@ -83,6 +86,16 @@ SmokeBacktestFn = Callable[[Path], SmokeReport]
 # from `smoke_fn`'s own run -- see design-slice3.md's own "Architecture
 # Decisions" for why `SmokeReport`'s existing contract stays untouched.
 DiagnosticBacktestFn = Callable[[Path], str]
+
+# Every authoring verification run must explicitly write a tester `.set`
+# map. Restrict this to registered design-controlled numeric inputs plus
+# the diagnostic boolean; account and terminal settings never belong here.
+AuthoringInputMap = dict[str, int | float | bool]
+
+# The verification surface has a stronger contract than the legacy generation
+# loop: callers provide the complete registered-design input map explicitly.
+VerificationSmokeBacktestFn = Callable[[Path, AuthoringInputMap], SmokeReport]
+VerificationDiagnosticBacktestFn = Callable[[Path, AuthoringInputMap], str]
 
 
 def _require_real_int(value: object, *, field_name: str, minimum: int) -> None:

@@ -53,6 +53,7 @@ from rtb.flow.models import (
 from rtb.flow.verification import (
     VerificationDeps,
     VerificationWorkspace,
+    build_authoring_input_map,
     freeze_and_mint,
     verify_compile,
     verify_semantic,
@@ -371,11 +372,11 @@ def _default_compile_fn(mq5_path: Path) -> Path:
     return ex5_path
 
 
-def _default_smoke_fn(ex5_path: Path) -> SmokeReport:
+def _default_smoke_fn(ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
     return SmokeReport(passed=True, trades=5)
 
 
-def _default_diagnostic_fn(ex5_path: Path) -> str:
+def _default_diagnostic_fn(ex5_path: Path, inputs: dict[str, int | float | bool]) -> str:
     return _DEFAULT_DIAGNOSTIC_LOG
 
 
@@ -412,6 +413,36 @@ def _finalize_generated(conn: sqlite3.Connection, *, campaign: Campaign, design_
         code_sha256="a" * 64,
         finalized_at_utc="2020-02-02T00:00:00Z",
     )
+
+
+class TestAuthoringInputMap:
+    def test_maps_registered_defaults_execution_and_sizing_without_unowned_inputs(self) -> None:
+        fixed_lot = _design(strategy_id="input-map-lot-01")
+        fixed_cash_risk = fixed_lot.model_copy(
+            update={
+                "risk": PositionSizing(
+                    mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=50.0
+                ),
+                "execution": ExecutionSettings(
+                    evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=3
+                ),
+            }
+        )
+
+        assert build_authoring_input_map(fixed_lot, diagnostic=False) == {
+            "FastPeriod": 10,
+            "InpMaxPositions": 1,
+            "InpFixedLot": 0.1,
+            "InpRiskPerTrade": 0.0,
+            "InpDiagnosticMode": False,
+        }
+        assert build_authoring_input_map(fixed_cash_risk, diagnostic=True) == {
+            "FastPeriod": 10,
+            "InpMaxPositions": 3,
+            "InpFixedLot": 0.0,
+            "InpRiskPerTrade": 50.0,
+            "InpDiagnosticMode": True,
+        }
 
 
 class TestVerifyCompile:
@@ -539,13 +570,28 @@ class TestVerifySmoke:
         _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-happy-01")
         _write_fake_ex5(tmp_path, "design-vsm-happy-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(smoke_fn=lambda ex5_path: SmokeReport(passed=True, trades=7))
+        captured: list[dict[str, int | float | bool]] = []
 
-        result = verify_smoke(workspace, deps, design_id="design-vsm-happy-01")
+        def _smoke(_ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
+            captured.append(inputs)
+            return SmokeReport(passed=True, trades=7)
+
+        result = verify_smoke(
+            workspace, _make_deps(smoke_fn=_smoke), design_id="design-vsm-happy-01"
+        )
 
         assert result["passed"] is True
         assert result["trades"] == 7
         assert result["messages"] == []
+        assert captured == [
+            {
+                "FastPeriod": 10,
+                "InpMaxPositions": 1,
+                "InpFixedLot": 0.1,
+                "InpRiskPerTrade": 0.0,
+                "InpDiagnosticMode": False,
+            }
+        ]
 
     def test_missing_ex5_raises_compiled_artifact_missing_error(
         self, conn: sqlite3.Connection, tmp_path: Path
@@ -576,9 +622,15 @@ class TestVerifySemantic:
         _register_and_author(conn, tmp_path, design=design, design_id="design-vsem-happy-01")
         _write_fake_ex5(tmp_path, "design-vsem-happy-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        captured: list[dict[str, int | float | bool]] = []
 
-        result = verify_semantic(workspace, deps, design_id="design-vsem-happy-01")
+        def _diagnostic(_ex5_path: Path, inputs: dict[str, int | float | bool]) -> str:
+            captured.append(inputs)
+            return _verifying_diagnostic_log()
+
+        result = verify_semantic(
+            workspace, _make_deps(diagnostic_fn=_diagnostic), design_id="design-vsem-happy-01"
+        )
 
         assert result["outcome"] == "VERIFIED"
         assert result["example_verdicts"] == {"ex-structured": "VERIFIED"}
@@ -590,6 +642,15 @@ class TestVerifySemantic:
         # minting evidence floor).
         assert result["records_observed"] == 2
         assert result["example_match_counts"] == {"ex-structured": 2}
+        assert captured == [
+            {
+                "FastPeriod": 10,
+                "InpMaxPositions": 1,
+                "InpFixedLot": 0.1,
+                "InpRiskPerTrade": 0.0,
+                "InpDiagnosticMode": True,
+            }
+        ]
 
     def test_malformed_log_raises_diagnostic_parse_error(
         self, conn: sqlite3.Connection, tmp_path: Path
@@ -599,7 +660,9 @@ class TestVerifySemantic:
         _write_fake_ex5(tmp_path, "design-vsem-malformed-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|not_a_valid_payload"
+            diagnostic_fn=lambda ex5_path, inputs: (
+                f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|not_a_valid_payload"
+            )
         )
 
         with pytest.raises(DiagnosticParseError):
@@ -756,11 +819,15 @@ class TestFreezeAndMintSuccess:
         )
         _write_fake_ex5(tmp_path, "design-freeze-success-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        captured: list[dict[str, int | float | bool]] = []
+
+        def _diagnostic(_ex5_path: Path, inputs: dict[str, int | float | bool]) -> str:
+            captured.append(inputs)
+            return _verifying_diagnostic_log()
 
         result = freeze_and_mint(
             workspace,
-            deps,
+            _make_deps(diagnostic_fn=_diagnostic),
             design_id="design-freeze-success-01",
             campaign_id=campaign.campaign_id,
             candidate_id="cand-freeze-success-01",
@@ -777,6 +844,15 @@ class TestFreezeAndMintSuccess:
         # Change `rtb-flow-earned-ceiling-and-evidence-floor`, design.md §
         # "2.4 Payload": ADDITIVE, present even on the success payload.
         assert result["example_match_counts"] == {"ex-structured": 2}
+        assert captured == [
+            {
+                "FastPeriod": 10,
+                "InpMaxPositions": 1,
+                "InpFixedLot": 0.1,
+                "InpRiskPerTrade": 0.0,
+                "InpDiagnosticMode": True,
+            }
+        ]
 
         record = StrategyDesignRepository(conn).get("design-freeze-success-01")
         assert record.status == "GENERATED"
@@ -835,7 +911,7 @@ class TestFreezeAndMintFailPathsMintNothing:
         )
         _write_fake_ex5(tmp_path, "design-freeze-semantic-refuted-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _refuting_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _refuting_diagnostic_log())
         before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
 
         result = freeze_and_mint(
@@ -867,7 +943,7 @@ class TestFreezeAndMintFailPathsMintNothing:
         )
         _write_fake_ex5(tmp_path, "design-freeze-semantic-inconclusive-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _inconclusive_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _inconclusive_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -897,7 +973,9 @@ class TestFreezeAndMintFailPathsMintNothing:
         _write_fake_ex5(tmp_path, "design-freeze-parse-error-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|not_a_valid_payload"
+            diagnostic_fn=lambda ex5_path, inputs: (
+                f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|not_a_valid_payload"
+            )
         )
 
         with pytest.raises(DiagnosticParseError):
@@ -1059,7 +1137,7 @@ class TestFreezeAndMintFailPathsMintNothing:
         )
         conn.commit()
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         with pytest.raises(CampaignClosedError):
             freeze_and_mint(
@@ -1090,7 +1168,7 @@ class TestFreezeAndMintFailPathsMintNothing:
         )
         _write_fake_ex5(tmp_path, "design-freeze-limit-exceeded-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         def _over_limit_usage_fn(
             campaign: Campaign, design: StrategyDesign, inputs: CampaignUsageInputs
@@ -1194,7 +1272,7 @@ class TestFreezeAuthoritativeRevalidation:
         _write_fake_ex5(tmp_path, "design-freeze-semantic-revalidate-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
 
-        verify_deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        verify_deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
         verify_result = verify_semantic(
             workspace, verify_deps, design_id="design-freeze-semantic-revalidate-01"
         )
@@ -1204,7 +1282,7 @@ class TestFreezeAuthoritativeRevalidation:
         # diagnostic log now REFUTES the design -- proving freeze
         # re-derives the verdict itself rather than trusting the
         # `verify_semantic` call above.
-        freeze_deps = _make_deps(diagnostic_fn=lambda ex5_path: _refuting_diagnostic_log())
+        freeze_deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _refuting_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -1250,7 +1328,7 @@ class TestFreezeAndMintDeterminism:
         )
 
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         result_a = freeze_and_mint(
             workspace,
@@ -1399,7 +1477,7 @@ class TestFreezeAndMintUnknownCampaign:
         )
         _write_fake_ex5(tmp_path, "design-freeze-unknown-campaign-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
         before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
 
         with pytest.raises(CampaignNotFoundError):
@@ -1435,7 +1513,7 @@ class TestFreezeAndMintStaleCompiledArtifact:
             conn, tmp_path, design=design, design_id="design-freeze-stale-happy-01"
         )
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         compile_result = verify_compile(workspace, deps, design_id="design-freeze-stale-happy-01")
         assert compile_result["ok"] is True
@@ -1732,7 +1810,9 @@ class TestArtifactsAreRehashedAtEveryBoundary:
 
         assert verify_compile(workspace, _make_deps(), design_id="design-mint-race-01")["ok"]
 
-        def _backtest_that_swaps_the_binary(path: Path) -> str:
+        def _backtest_that_swaps_the_binary(
+            path: Path, inputs: dict[str, int | float | bool]
+        ) -> str:
             path.write_bytes(b"different-bytes-entirely")
             return _verifying_diagnostic_log()
 
@@ -1842,7 +1922,7 @@ class TestFreezeAndMintRejectsNotApplicable:
             tmp_path, "design-freeze-not-applicable-control-01", design.strategy_id
         )
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -1939,7 +2019,9 @@ class TestFreezeAndMintRequiresNonSingletonEvidence:
         )
         _write_fake_ex5(tmp_path, "design-freeze-singleton-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _singleton_verifying_diagnostic_log())
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path, inputs: _singleton_verifying_diagnostic_log()
+        )
         before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
 
         result = freeze_and_mint(
@@ -1981,7 +2063,7 @@ class TestFreezeAndMintRequiresNonSingletonEvidence:
         )
         _write_fake_ex5(tmp_path, "design-freeze-two-bars-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -2013,7 +2095,7 @@ class TestFreezeAndMintRequiresNonSingletonEvidence:
         _write_fake_ex5(tmp_path, "design-freeze-mixed-evidence-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: _one_singleton_one_repeated_diagnostic_log()
+            diagnostic_fn=lambda ex5_path, inputs: _one_singleton_one_repeated_diagnostic_log()
         )
 
         result = freeze_and_mint(
@@ -2045,7 +2127,7 @@ class TestFreezeAndMintRequiresNonSingletonEvidence:
         )
         _write_fake_ex5(tmp_path, "design-freeze-refuted-singleton-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _refuting_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _refuting_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -2150,7 +2232,7 @@ class TestEvidenceFloorCountsDistinctBarsNotRecords:
         _write_fake_ex5(tmp_path, "design-freeze-tick-same-bar-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: _two_tick_records_same_bar_diagnostic_log()
+            diagnostic_fn=lambda ex5_path, inputs: _two_tick_records_same_bar_diagnostic_log()
         )
 
         result = freeze_and_mint(
@@ -2184,7 +2266,7 @@ class TestEvidenceFloorCountsDistinctBarsNotRecords:
         _write_fake_ex5(tmp_path, "design-freeze-tick-different-bars-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: _two_tick_records_different_bars_diagnostic_log()
+            diagnostic_fn=lambda ex5_path, inputs: _two_tick_records_different_bars_diagnostic_log()
         )
 
         result = freeze_and_mint(
@@ -2305,7 +2387,9 @@ class TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite:
         )
         _write_fake_ex5(tmp_path, "design-exit-verify-semantic-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _exit_mixed_evidence_diagnostic_log())
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path, inputs: _exit_mixed_evidence_diagnostic_log()
+        )
 
         result = verify_semantic(workspace, deps, design_id="design-exit-verify-semantic-01")
 
@@ -2328,7 +2412,7 @@ class TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite:
         )
         _write_fake_ex5(tmp_path, "design-exit-outcome-reject-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _exit_refuted_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _exit_refuted_diagnostic_log())
 
         result = freeze_and_mint(
             workspace,
@@ -2360,7 +2444,7 @@ class TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite:
         _write_fake_ex5(tmp_path, "design-exit-floor-reject-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: _exit_singleton_verifying_diagnostic_log()
+            diagnostic_fn=lambda ex5_path, inputs: _exit_singleton_verifying_diagnostic_log()
         )
 
         result = freeze_and_mint(
@@ -2393,7 +2477,9 @@ class TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite:
         )
         _write_fake_ex5(tmp_path, "design-exit-minted-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _exit_two_bar_verifying_diagnostic_log())
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path, inputs: _exit_two_bar_verifying_diagnostic_log()
+        )
 
         result = freeze_and_mint(
             workspace,
@@ -2489,7 +2575,7 @@ class TestMintBlocksAnUnobservedExitExpectation:
         )
         workspace = _verification_workspace(conn, tmp_path)
         deps = _make_deps(
-            diagnostic_fn=lambda ex5_path: (
+            diagnostic_fn=lambda ex5_path, inputs: (
                 _exit_unobserved_alongside_verified_entry_diagnostic_log()
             )
         )
@@ -2579,7 +2665,7 @@ class TestKernelIntegrityReVerifiedByEveryVerifyFunction:
         )
         _write_fake_ex5(tmp_path, "design-kernel-untampered-01", design.strategy_id)
         workspace = _verification_workspace(conn, tmp_path)
-        deps = _make_deps(diagnostic_fn=lambda ex5_path: _verifying_diagnostic_log())
+        deps = _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log())
 
         static_result = verify_static(workspace, design_id="design-kernel-untampered-01")
         smoke_result = verify_smoke(workspace, deps, design_id="design-kernel-untampered-01")

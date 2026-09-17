@@ -105,7 +105,7 @@ class TestRealAdapterStagingResolvesUnderExperts:
             min_trades=1,
         )
 
-        report = smoke_fn(workspace_ex5)
+        report = smoke_fn(workspace_ex5, {})
 
         assert report.passed is True
         # Staged under `rtb-generation/<candidate_id>/` (round 3, #6:
@@ -147,7 +147,7 @@ class TestRealAdapterStagingResolvesUnderExperts:
             to_date=date.today(),
         )
 
-        text = diagnostic_fn(workspace_ex5)
+        text = diagnostic_fn(workspace_ex5, {})
 
         assert text == "RTB|diagnostic evidence\n"
         assert captured["relative"] == "rtb-generation\\cand-c1-diag\\strat-c1-diag.ex5"
@@ -337,7 +337,7 @@ class TestDiagnosticLogRunCorrelation:
         with pytest.raises(
             GenerationConfigError, match="THAT WAS WRITTEN BY THIS RUN|no diagnostic"
         ):
-            diagnostic_fn(workspace_ex5)
+            diagnostic_fn(workspace_ex5, {})
 
     def test_a_freshly_written_log_is_returned(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -369,7 +369,7 @@ class TestDiagnosticLogRunCorrelation:
             to_date=date.today(),
         )
 
-        text = diagnostic_fn(workspace_ex5)
+        text = diagnostic_fn(workspace_ex5, {})
 
         assert text == "RTB|fresh evidence from THIS run\n"
 
@@ -549,7 +549,7 @@ class TestDiagnosticLogFreshnessPredicateIsSound:
             to_date=date.today(),
         )
 
-        text = diagnostic_fn(workspace_ex5)
+        text = diagnostic_fn(workspace_ex5, {})
 
         assert text == "RTB|fresh evidence from THIS run, strictly longer than before\n"
 
@@ -587,7 +587,7 @@ class TestDiagnosticLogFreshnessPredicateIsSound:
         )
 
         with pytest.raises(GenerationConfigError, match="could not be correlated|no diagnostic"):
-            diagnostic_fn(workspace_ex5)
+            diagnostic_fn(workspace_ex5, {})
 
 
 class TestDiagnosticLogAttributesOnlyThisRunsRecords:
@@ -765,3 +765,75 @@ class TestDiagnosticLogAttributesOnlyThisRunsRecords:
         assert log_path.stat().st_mtime_ns == before[1]
 
         assert diagnostic_log_text_for_this_run(log_path, before) == rewritten.decode("utf-8")
+
+
+class TestExplicitAuthoringInputs:
+    def test_smoke_forwards_the_explicit_design_input_map_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved = _research_terminal_under(tmp_path)
+        ex5_path = tmp_path / "workspace" / "candidate-inputs" / "Experts" / "strategy.ex5"
+        ex5_path.parent.mkdir(parents=True)
+        ex5_path.write_bytes(b"fake-ex5")
+        explicit_inputs = {"InpRiskPerTrade": 50.0, "InpDiagnosticMode": False}
+        captured: dict[str, object] = {}
+
+        def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            captured["inputs"] = kwargs["inputs"]
+            report_path = tmp_path / "report.htm"
+            report_path.write_bytes(b"<html></html>")
+            return report_path
+
+        class _Metrics:
+            total_trades = 1
+
+        monkeypatch.setattr(adapters_module, "run_backtest", _fake_run_backtest)
+        monkeypatch.setattr(
+            adapters_module,
+            "parse_report",
+            lambda _path: type("Report", (), {"metrics": _Metrics()})(),
+        )
+
+        smoke = make_real_smoke_fn(
+            approved,
+            symbol="XAUUSD",
+            period="H1",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 1, 2),
+            min_trades=1,
+        )
+
+        assert smoke(ex5_path, explicit_inputs).passed is True
+        assert captured["inputs"] is explicit_inputs
+
+    def test_diagnostic_forces_its_flag_while_preserving_explicit_design_inputs(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        ex5_path = (
+            tmp_path / "workspace" / "candidate-diagnostic-inputs" / "Experts" / "strategy.ex5"
+        )
+        ex5_path.parent.mkdir(parents=True)
+        ex5_path.write_bytes(b"fake-ex5")
+        explicit_inputs = {"InpRiskPerTrade": 50.0, "InpDiagnosticMode": False}
+        captured: dict[str, object] = {}
+
+        def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            captured["inputs"] = kwargs["inputs"]
+            log_dir = terminal_dir / "Tester" / "logs"
+            log_dir.mkdir(parents=True, exist_ok=True)
+            (log_dir / "20240102.log").write_text("diagnostic evidence", encoding="utf-8")
+            return tmp_path / "report.htm"
+
+        monkeypatch.setattr(adapters_module, "run_backtest", _fake_run_backtest)
+        diagnostic = make_real_diagnostic_fn(
+            approved,
+            symbol="XAUUSD",
+            period="H1",
+            from_date=date(2024, 1, 1),
+            to_date=date(2024, 1, 2),
+        )
+
+        assert diagnostic(ex5_path, explicit_inputs) == "diagnostic evidence"
+        assert captured["inputs"] == {"InpRiskPerTrade": 50.0, "InpDiagnosticMode": True}
