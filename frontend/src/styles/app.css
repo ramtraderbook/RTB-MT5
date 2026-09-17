@@ -45,6 +45,10 @@ button:disabled { opacity: .6; cursor: wait; }
 @media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: 1fr; }.form-grid .wide { grid-column: auto; }.request-card-heading { flex-direction: column; } }
 @media (prefers-reduced-motion: no-preference) { button, a { transition: opacity .15s ease, background-color .15s ease; } }
 
+.results-viewer { width: min(1120px, calc(100% - 2rem)); margin: 2rem auto; display: grid; gap: 1rem; }
+.results-source-banner { padding: 1rem; color: #102a43; background: #e0f2fe; border-left: 4px solid #0369a1; }
+.results-stage-timeline { display: grid; gap: .75rem; padding-left: 1.5rem; }
+.results-stage-timeline li { padding: .75rem; background: white; border: 1px solid #d9e2ec; border-radius: .5rem; }
 .campaign-list { display: grid; gap: 1rem; }
 .campaign-toolbar { display: flex; align-items: end; flex-wrap: wrap; gap: 1rem; padding: 1rem; background: white; border: 1px solid #d9e2ec; border-radius: .75rem; }
 .campaign-toolbar label { display: grid; flex: 1 1 16rem; gap: .35rem; font-weight: 650; }

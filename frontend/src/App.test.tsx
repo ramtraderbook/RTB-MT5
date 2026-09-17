@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { App } from "./App";
-import { mockFetch, mockFetchPending } from "./test/mockFetch";
+import { mockFetchByPath, mockFetchPending } from "./test/mockFetch";
 
 function renderAt(path: string) {
   return render(
@@ -13,29 +13,44 @@ function renderAt(path: string) {
 }
 
 describe("App routing", () => {
-  it("renders the not-found screen for an unmatched URL", () => {
-    mockFetch(200, []);
+  it("renders the not-found screen for an unmatched URL after normal-mode detection", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
     renderAt("/does-not-exist");
-    expect(screen.getByRole("alert")).toHaveTextContent("Not found: no page matches /does-not-exist");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not found: no page matches /does-not-exist");
   });
 
-  it("renders the not-found screen for a known path with a trailing typo", () => {
-    mockFetch(200, []);
+  it("renders the not-found screen for a known path with a trailing typo", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
     renderAt("/packagez");
-    expect(screen.getByRole("alert")).toHaveTextContent("Not found: no page matches /packagez");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Not found: no page matches /packagez");
   });
 
-  it("offers a way back to the campaigns screen from the not-found screen", () => {
-    mockFetch(200, []);
+  it("offers a way back to the campaigns screen from the not-found screen", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
     renderAt("/does-not-exist");
-    expect(screen.getByRole("link", { name: "Back to campaigns" })).toHaveAttribute("href", "/");
+    expect(await screen.findByRole("link", { name: "Back to campaigns" })).toHaveAttribute("href", "/");
   });
 
-  it("still renders a matched route rather than the not-found screen", () => {
+  it("shows a passive loading shell while results-source is pending", () => {
     mockFetchPending();
     renderAt("/");
-    expect(screen.queryByText(/no page matches/)).not.toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("Loading");
+    expect(screen.queryByRole("banner")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).toHaveTextContent("Loading application");
+  });
+
+  it("mounts the viewer shell only after a valid source response", async () => {
+    mockFetchByPath({
+      "/api/results-source": {
+        status: 200,
+        body: {
+          mode: "read_only", source_id: "archive", campaign_id: "campaign",
+          database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1,
+        },
+      },
+    });
+    renderAt("/");
+    expect(await screen.findByText("Read-only results viewer")).toBeInTheDocument();
+    expect(screen.queryByRole("navigation", { name: "Research workflow" })).not.toBeInTheDocument();
   });
 });
 
@@ -46,14 +61,14 @@ describe("App routing", () => {
  * convention. Without this entry the tree was unreachable unless you
  * were standing on a candidate or knew the URL. */
 describe("the reports entry in the navigation", () => {
-  it("points at the backend-served index, through the proxy prefix", () => {
-    mockFetchPending();
+  it("points at the backend-served index, through the proxy prefix", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
     render(
       <MemoryRouter>
         <App />
       </MemoryRouter>,
     );
-    const link = screen.getByRole("link", { name: "Reports" });
+    const link = await screen.findByRole("link", { name: "Reports" });
     expect(link).toHaveAttribute("href", "/api/reports/index.html");
     expect(link).toHaveAttribute("target", "_blank");
     expect(link).toHaveAttribute("rel", "noreferrer");
@@ -61,10 +76,10 @@ describe("the reports entry in the navigation", () => {
 });
 
 describe("professional workflow shell", () => {
-  it("preserves navigation href reachability while removing only Evaluation", () => {
-    mockFetchPending();
+  it("preserves normal navigation after an unavailable results source", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
     renderAt("/");
-    expect(screen.getByRole("banner")).toBeInTheDocument();
+    expect(await screen.findByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
     const routes = {

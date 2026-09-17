@@ -1,19 +1,37 @@
-import { apiHref } from "./api/client";
+import { useEffect, useState } from "react";
 import { Link, Route, Routes } from "react-router-dom";
-import { CampaignsListPage } from "./pages/CampaignsListPage";
-import { CampaignCreatePage } from "./pages/CampaignCreatePage";
-import { CampaignDetailPage } from "./pages/CampaignDetailPage";
-import { CandidateDetailPage } from "./pages/CandidateDetailPage";
-import { DesignDetailPage } from "./pages/DesignDetailPage";
+import { apiHref } from "./api/client";
+import { getResultsSource, type ResultsSource } from "./api/resultsSource";
 import { ApprovedPackagesPage } from "./pages/ApprovedPackagesPage";
-import { PackageAuditsPage } from "./pages/PackageAuditsPage";
 import { AuditResultsPage } from "./pages/AuditResultsPage";
 import { AuditRunPage } from "./pages/AuditRunPage";
+import { CampaignCreatePage } from "./pages/CampaignCreatePage";
+import { CampaignDetailPage } from "./pages/CampaignDetailPage";
+import { CampaignsListPage } from "./pages/CampaignsListPage";
+import { CandidateDetailPage } from "./pages/CandidateDetailPage";
+import { DesignDetailPage } from "./pages/DesignDetailPage";
 import { NotFoundPage } from "./pages/NotFoundPage";
-import { ResearchRequestsPage } from "./pages/ResearchRequestsPage";
 import { OperatorJobsPage } from "./pages/OperatorJobsPage";
+import { PackageAuditsPage } from "./pages/PackageAuditsPage";
+import { ResearchRequestsPage } from "./pages/ResearchRequestsPage";
+import { ResultsViewerPage } from "./pages/ResultsViewerPage";
 
 export function App() {
+  const [resultsSource, setResultsSource] = useState<ResultsSource | null | undefined>(undefined);
+
+  useEffect(() => {
+    void getResultsSource().then((result) => {
+      setResultsSource(result.kind === "ok" ? result.data : null);
+    });
+  }, []);
+
+  if (resultsSource === undefined) {
+    return <main id="main-content"><p role="status">Loading application…</p></main>;
+  }
+  if (resultsSource) {
+    return <ResultsViewerPage source={resultsSource} />;
+  }
+
   return (
     <div className="app-shell">
       <a className="skip-link" href="#main-content">Skip to content</a>
