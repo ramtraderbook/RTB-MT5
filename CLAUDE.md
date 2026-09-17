@@ -1628,6 +1628,47 @@ no trial count; those pages and index rows state that the search context is
 unknown rather than assuming one. Legacy or corrupt sidecars remain listable
 with search cost unavailable.
 
+### General unattended mission admission and continuation
+
+A new research mission may be admitted before any campaign or workspace is created. The
+research MCP path is:
+
+1. `preview_unattended_mission` with one complete typed bundle (campaign declaration,
+   `StrategyRequest`, `StrategyDesign`, assumptions/ambiguities, profile, windows,
+   robustness/optimization plan, budgets and idempotency identity). Preview is read-only;
+   `PREVIEWED` means only that authoring may begin and never claims measured behavior.
+2. The operator grants one content-bound `MissionAuthorization`, including expiry,
+   prior-family policy, screening/divergence policy, retry budget and conditional final-OOS
+   permission. `authorize_unattended_mission` re-previews the exact bundle, rejects stale
+   profile/config/design substitutions, and atomically commits the campaign, immutable
+   research request and mission authority. Workspace creation remains a later external
+   effect and is not falsely described as part of that database transaction.
+3. The external PI/LLM remains the language/code provider. It repeatedly calls
+   `pull_unattended_mission_action`, performs the returned existing typed operation, and
+   returns the exact bindings plus result/evidence digests through
+   `submit_unattended_mission_result`. No backend model provider was added. The coordinator
+   persists intent before dispatch, resumes from durable effects, and never blindly replays
+   an uncertain effect.
+4. `get_unattended_mission_progress` and `reconcile_unattended_mission` expose durable
+   progress. Unknown choices, exhausted recovery, uncertain execution, expiration or
+   revocation stop in an actionable state. Economic rejection, insufficient evidence and
+   approval remain distinct; approval requires acknowledged final-OOS evidence, and final
+   OOS is unique per mission.
+
+The selected stored execution profile deposit is the capital authority. A conflicting
+`reference_capital` is rejected, and smoke/semantic adapter construction resolves the
+CURRENT bound campaign profile after every live-session rebind. Strategy capabilities are
+separate from terminal MCP permissions: supported entries map to implementation plus
+required static/semantic evidence; an unknown entry returns `extension-required`. Extend
+`rtb.mission.catalog` with a validated capability record rather than adding strategy-name or
+symbol exceptions.
+
+This surface validates contracts and deterministic transitions; it does not prove trade
+count, profitability, broker coverage, generated-code quality or real MT5 behavior. A live
+pilot still requires a compatible captured profile, historical coverage, ordinary readiness
+and ownership checks, and separate authorization to spend Model4/final OOS. Controlled tests
+use fake external/provider/compiler/tester boundaries and synthetic instrument contracts.
+
 ### One open research session can switch campaigns
 
 Finishing a campaign — approved, rejected, or simply abandoned — requires

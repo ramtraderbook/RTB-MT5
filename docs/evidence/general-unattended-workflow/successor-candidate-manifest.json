@@ -1,0 +1,223 @@
+{
+  "baseline": "5a44bedecd475603c1440d29d72fcf411a1eb0d0",
+  "content_domain": "git-index-bytes",
+  "predecessor_serialized_sha256": "77317d8a24047279cb7903478f44cbeaddf7fb7f2542062f6379decaf4c31399",
+  "predecessor_canonical_entries_sha256": "262e85102aa9a2d1a9f81292a485abed2510387ea5fe912ee99dcd6e4a4d3200",
+  "normalization_scope": [
+    "backend/src/rtb/storage/__init__.py",
+    "backend/src/rtb/storage/schema.py",
+    "backend/tests/test_storage_db_resilience.py"
+  ],
+  "entries": [
+    {
+      "path": ".gitattributes",
+      "sha256": "09cb04e1baca38f850bbbd36cc75b73d887a5b373f8cd5b4738e571ad224825b",
+      "size": 315,
+      "lines": 6
+    },
+    {
+      "path": "CLAUDE.md",
+      "sha256": "fb7b6b0a46e270ffa19fd5adcf86077cfe8728dbd65cf2e4a51c4fc37dd82995",
+      "size": 166397,
+      "lines": 2726
+    },
+    {
+      "path": "backend/src/rtb/api/results_viewer.py",
+      "sha256": "fe8a8fdb47d48552859132e75b96d0dcad32f63302fab8a4e6d4756235e26a40",
+      "size": 8148,
+      "lines": 216
+    },
+    {
+      "path": "backend/src/rtb/flow/adapters.py",
+      "sha256": "c5cac99141be5eefe6829a2b468f0126b1ebf03ef5dd2c628eb7b72de2dafeb1",
+      "size": 47617,
+      "lines": 953
+    },
+    {
+      "path": "backend/src/rtb/flow/generation.py",
+      "sha256": "eb73ad56724fd25fdb71eebed938f4fde87fab9e3afe2c7bf325bb61fcc9c1ce",
+      "size": 67919,
+      "lines": 1382
+    },
+    {
+      "path": "backend/src/rtb/mcp/__main__.py",
+      "sha256": "6228c45e9b1783b06c82eae9f7704ec5d3ef1d793c7579382942c81a2d154ffb",
+      "size": 84995,
+      "lines": 1687
+    },
+    {
+      "path": "backend/src/rtb/mcp/mission.py",
+      "sha256": "c2e019e1603ecd61b98cd9a8d37715472e81b45d2b6067764628e1575c490326",
+      "size": 11038,
+      "lines": 272
+    },
+    {
+      "path": "backend/src/rtb/mcp/server.py",
+      "sha256": "dfb6c16a082c00401193d7e06749b2e38589121012901e9748bc76e42859fb27",
+      "size": 30542,
+      "lines": 628
+    },
+    {
+      "path": "backend/src/rtb/mcp/session.py",
+      "sha256": "f02fc6da14268b5a6fc6a12d05fcd28464f046c6852de0347a97b1c3d9dd553e",
+      "size": 8717,
+      "lines": 237
+    },
+    {
+      "path": "backend/src/rtb/mission/__init__.py",
+      "sha256": "b1346b2bbd9ae23a90230b4d21fb68e5c21e9c89af343976a1bee734e8112e43",
+      "size": 29699,
+      "lines": 700
+    },
+    {
+      "path": "backend/src/rtb/mission/catalog.py",
+      "sha256": "28c40c1f37a3937d27f59a674dcf5853c2fa585278efc27c6899ad34475fc93e",
+      "size": 2838,
+      "lines": 72
+    },
+    {
+      "path": "backend/src/rtb/permissions/capabilities.py",
+      "sha256": "254b9a434ecd85594423d386558f28829a654dcccf1108066ecca9d1f27eeb73",
+      "size": 8211,
+      "lines": 171
+    },
+    {
+      "path": "backend/src/rtb/process_inventory.py",
+      "sha256": "efd0a645ca14b2187aee0fb02b03a8ee5e6667b1167b8898eb8a01fd38aa25e3",
+      "size": 7596,
+      "lines": 213
+    },
+    {
+      "path": "backend/src/rtb/storage/__init__.py",
+      "sha256": "3589c73538e4520ffb665e9d182c41d21f6fa90a7ca157c12449e6b4f1f1fdfa",
+      "size": 6606,
+      "lines": 181
+    },
+    {
+      "path": "backend/src/rtb/storage/missions.py",
+      "sha256": "0ad53e1d5120c4ecb5aa52d60d954dc52251cb94e30151cd33d5a822dbeca8bd",
+      "size": 11642,
+      "lines": 231
+    },
+    {
+      "path": "backend/src/rtb/storage/schema.py",
+      "sha256": "9ec25e9650a5151b9a0e9a337e24445b9e61580711b8bed91593e37130dd0728",
+      "size": 324042,
+      "lines": 5637
+    },
+    {
+      "path": "backend/tests/helpers/__init__.py",
+      "sha256": "69eb69640abc6bb00ad8a68fc320dd9c798a1cdd796c2bb179cdf8be6f855b58",
+      "size": 70,
+      "lines": 1
+    },
+    {
+      "path": "backend/tests/helpers/unattended_mission_stdio_server.py",
+      "sha256": "262f32a50f0f7a5168ad055d337870a6c37efb8715536ad9227fad0bea73af93",
+      "size": 3404,
+      "lines": 96
+    },
+    {
+      "path": "backend/tests/test_api_results_viewer.py",
+      "sha256": "bdd0119ad16b47c4b96850c8f0531e1eebd4848e96720f8029364c717b981cbe",
+      "size": 6818,
+      "lines": 174
+    },
+    {
+      "path": "backend/tests/test_flow_adapters.py",
+      "sha256": "e7298f9e8fa9e0fc6b9f6f3769cf006db954a9457da3f39a1c1030525a552a53",
+      "size": 42503,
+      "lines": 935
+    },
+    {
+      "path": "backend/tests/test_flow_generation.py",
+      "sha256": "e58c910eeba09446ed4cb8bb63771ac5c21909fd697c83df065ad002f87ec46b",
+      "size": 105865,
+      "lines": 2591
+    },
+    {
+      "path": "backend/tests/test_mcp_authoring.py",
+      "sha256": "f556103cfc033787f8e464179df6b1bf3fa8b4e6451ec91d249f7cc8dd86a4f8",
+      "size": 61651,
+      "lines": 1485
+    },
+    {
+      "path": "backend/tests/test_mcp_main.py",
+      "sha256": "43bb1e468951f93951df389ded0d260dc7444de3c777b77de5e7875ab06f50da",
+      "size": 8329,
+      "lines": 250
+    },
+    {
+      "path": "backend/tests/test_mcp_server.py",
+      "sha256": "dd50573305a58aeaf7af4953b692f86cb508adce47469fdeea2417c6e030d97c",
+      "size": 43369,
+      "lines": 1009
+    },
+    {
+      "path": "backend/tests/test_mcp_verification.py",
+      "sha256": "e79257501140d7fc5429dfe87abf6c10d8cb4d8c02cafaa251745ce4d1d2365c",
+      "size": 71221,
+      "lines": 1695
+    },
+    {
+      "path": "backend/tests/test_one_session_research_flow.py",
+      "sha256": "5e1d63e4a7fcc3890d2e9377543c544c144d1281ec44c30748845e67178db679",
+      "size": 45939,
+      "lines": 1037
+    },
+    {
+      "path": "backend/tests/test_orchestrator_launcher.py",
+      "sha256": "7ab6b2127f9f93c8b5ece2f79415a22ea8b926395472f0529566fd60a651cf11",
+      "size": 71547,
+      "lines": 1722
+    },
+    {
+      "path": "backend/tests/test_process_inventory.py",
+      "sha256": "7c7e0452cb2b44a66970c9ad23b3b2305077fec4d3fe1e96998090022ebaf998",
+      "size": 3176,
+      "lines": 101
+    },
+    {
+      "path": "backend/tests/test_production_path_integration.py",
+      "sha256": "d787693ca7fa36624b7352c0868a81c69ca458a5fa6400c1706f1ed9b665d099",
+      "size": 209440,
+      "lines": 4709
+    },
+    {
+      "path": "backend/tests/test_storage_db_resilience.py",
+      "sha256": "cdbdcce83d7a046bc856d25c20dd2985a4cdce7771038c12ddd2d6bc0ee995c0",
+      "size": 18043,
+      "lines": 406
+    },
+    {
+      "path": "backend/tests/test_storage_schema_migration_068.py",
+      "sha256": "711d1aaa24204e35f353e3cd7c4304f9181a99f46d34f058783bfb5e993ffb9d",
+      "size": 9738,
+      "lines": 219
+    },
+    {
+      "path": "backend/tests/test_storage_schema_migration_069.py",
+      "sha256": "734e8f767bd46c90387f287fcbf64d608d25dc6ab4b2b8b3f1eeb018bb416285",
+      "size": 7009,
+      "lines": 191
+    },
+    {
+      "path": "backend/tests/test_storage_schema_migration_075.py",
+      "sha256": "bbf9b3bf0f79041b29398cca863162360904ba196f6d1187c8b365faf1a67115",
+      "size": 4270,
+      "lines": 114
+    },
+    {
+      "path": "backend/tests/test_unattended_mission.py",
+      "sha256": "b6047513f0e64ca26eeffbacbbb5e5c9c26cef79338aac8af7c4dd41dd8b2ae6",
+      "size": 26566,
+      "lines": 576
+    },
+    {
+      "path": "backend/tests/test_unattended_mission_stdio.py",
+      "sha256": "4ab0669ec4038a65381173617506b5bde3fafc66fb4b21449fbcdfa64649662d",
+      "size": 8646,
+      "lines": 209
+    }
+  ]
+}
