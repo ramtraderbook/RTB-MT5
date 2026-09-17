@@ -6,7 +6,9 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from rtb.storage.schema import latest_version
+from rtb.mission import MissionState
+from rtb.storage.missions import MissionRepository
+from rtb.storage.schema import apply_migrations, latest_version
 
 CAMPAIGN = "20260916-eurusd-h1-viewer-001"
 
@@ -74,6 +76,53 @@ def test_results_viewer_is_read_only_and_exposes_only_get_routes(tmp_path: Path)
             assert client.get(path).status_code == 404
     assert hashlib.sha256(db.read_bytes()).digest() == before
     assert not list(tmp_path.glob("fixture.db-*"))
+
+
+def test_results_viewer_projects_database_wide_mission_state_from_receipts(
+    tmp_path: Path,
+) -> None:
+    """Mission records are database-wide: they have no campaign foreign key."""
+    from rtb.api.results_viewer import ResultsViewerSettings, create_results_viewer
+
+    database = tmp_path / "missions.db"
+    conn = sqlite3.connect(database)
+    apply_migrations(conn)
+    try:
+        repository = MissionRepository(conn)
+        mission = repository.authorize("a" * 64, '{"retry_budget":1}', "2099-01-01T00:00:00+00:00")
+        repository.transition(
+            mission.mission_id,
+            MissionState.ACTIVE,
+            "ready_to_dispatch",
+            None,
+            None,
+            expected_state="AUTHORIZED",
+            expected_readiness="ready_to_author",
+            expected_pending_action=None,
+        )
+    finally:
+        conn.close()
+    before = hashlib.sha256(database.read_bytes()).digest()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+
+    app = create_results_viewer(ResultsViewerSettings(database, reports, "disposable", None))
+    with TestClient(app, headers={"host": "127.0.0.1"}) as client:
+        response = client.get("/api/mission-results")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "scope": "database_wide",
+        "campaign_association": "unavailable: unattended missions have no campaign foreign key",
+        "missions": [{
+            "mission_id": mission.mission_id,
+            "state": "ACTIVE",
+            "readiness": "ready_to_dispatch",
+            "measured_outcome": None,
+        }],
+    }
+    assert hashlib.sha256(database.read_bytes()).digest() == before
+    assert not list(tmp_path.glob("missions.db-*"))
 
 
 def test_results_viewer_refuses_incompatible_old_or_future_schema(

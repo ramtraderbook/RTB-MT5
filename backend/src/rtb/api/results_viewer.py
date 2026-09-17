@@ -11,8 +11,9 @@ import sqlite3
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
@@ -46,7 +47,7 @@ class ResultsViewerSettings:
     db_path: Path
     reports_root: Path
     source_id: str
-    campaign_id: str
+    campaign_id: str | None
     schema_version: int = 0
 
 
@@ -76,9 +77,11 @@ def _validated_settings(settings: ResultsViewerSettings) -> ResultsViewerSetting
         campaigns = conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' AND name='campaigns'"
         ).fetchone()
-        selected = conn.execute(
-            "SELECT 1 FROM campaigns WHERE campaign_id=?", (settings.campaign_id,)
-        ).fetchone()
+        selected = None
+        if settings.campaign_id is not None:
+            selected = conn.execute(
+                "SELECT 1 FROM campaigns WHERE campaign_id=?", (settings.campaign_id,)
+            ).fetchone()
     except sqlite3.DatabaseError as exc:
         raise ValueError("--db is not a readable RTB results database") from exc
     finally:
@@ -90,7 +93,7 @@ def _validated_settings(settings: ResultsViewerSettings) -> ResultsViewerSetting
             f"--db schema version {version} is incompatible with this checkout "
             f"(requires {latest_version()}); the viewer never migrates databases"
         )
-    if selected is None:
+    if settings.campaign_id is not None and selected is None:
         raise ValueError(f"campaign '{settings.campaign_id}' does not exist in --db")
     return ResultsViewerSettings(
         db_path=db_path,
@@ -157,6 +160,37 @@ def create_results_viewer(
             "database_path": str(settings.db_path),
             "reports_root": str(settings.reports_root),
             "schema_version": settings.schema_version,
+        }
+
+    @api.get("/mission-results")
+    def mission_results(
+        conn: Annotated[sqlite3.Connection, Depends(deps.get_conn)],
+    ) -> dict[str, object]:
+        return {
+            "scope": "database_wide",
+            "campaign_association": (
+                "unavailable: unattended missions have no campaign foreign key"
+            ),
+            "missions": [
+                {
+                    "mission_id": row[0],
+                    "state": row[1],
+                    "readiness": row[2],
+                    "measured_outcome": row[3],
+                }
+                for row in conn.execute(
+                    "SELECT m.mission_id,"
+                    " COALESCE((SELECT t.to_state FROM unattended_mission_transitions t"
+                    "   WHERE t.mission_id=m.mission_id ORDER BY t.ordinal DESC LIMIT 1), m.state),"
+                    " COALESCE((SELECT t.readiness FROM unattended_mission_transitions t"
+                    "   WHERE t.mission_id=m.mission_id ORDER BY t.ordinal DESC "
+                    "LIMIT 1), m.readiness),"
+                    " COALESCE((SELECT t.measured_outcome FROM unattended_mission_transitions t"
+                    "   WHERE t.mission_id=m.mission_id ORDER BY t.ordinal DESC "
+                    "LIMIT 1), m.measured_outcome)"
+                    " FROM unattended_missions m ORDER BY m.mission_id"
+                ).fetchall()
+            ],
         }
 
     app.include_router(api)
