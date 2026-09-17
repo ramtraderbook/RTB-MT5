@@ -4357,6 +4357,16 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
             server.dispatch("release_professional_attempt_claim", {})
         )
         assert results["release_professional_attempt_claim"]["status"] == "error"
+        for name in (
+            "preview_unattended_mission",
+            "authorize_unattended_mission",
+            "reconcile_unattended_mission",
+            "get_unattended_mission_progress",
+            "pull_unattended_mission_action",
+            "submit_unattended_mission_result",
+        ):
+            results[name] = _payload(server.dispatch(name, {}))
+            assert results[name]["status"] == "error"
         assert set(results) == server.tool_names
     finally:
         connection.disconnect()
@@ -4417,6 +4427,12 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
                 "get_screening_review",
                 "record_screening_decision",
                 "release_professional_attempt_claim",
+                "preview_unattended_mission",
+                "authorize_unattended_mission",
+                "reconcile_unattended_mission",
+                "get_unattended_mission_progress",
+                "pull_unattended_mission_action",
+                "submit_unattended_mission_result",
             }:
                 # Empty arguments must reach each production handler.  Some
                 # read projections are valid when empty; mutations refuse via

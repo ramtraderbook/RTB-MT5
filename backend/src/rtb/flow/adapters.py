@@ -60,6 +60,7 @@ from __future__ import annotations
 import codecs
 import hashlib
 import logging
+import math
 import os
 import shutil
 from dataclasses import replace
@@ -334,6 +335,20 @@ def _stage_ex5_for_backtest(ex5_path: Path, approved: ApprovedTarget) -> tuple[P
     return staged_ex5_path, staged_candidate_dir
 
 
+def _validated_authoring_deposit(deposit: float) -> float:
+    """Return a finite positive authoring capital before any tester call."""
+    if isinstance(deposit, bool) or not isinstance(deposit, (int, float)):
+        raise GenerationConfigError(
+            f"authoring deposit must be a finite positive number, got {deposit!r}"
+        )
+    resolved = float(deposit)
+    if not math.isfinite(resolved) or resolved <= 0:
+        raise GenerationConfigError(
+            f"authoring deposit must be a finite positive number, got {deposit!r}"
+        )
+    return resolved
+
+
 def make_real_smoke_fn(
     approved: ApprovedTarget,
     *,
@@ -342,6 +357,7 @@ def make_real_smoke_fn(
     from_date: date,
     to_date: date,
     min_trades: int,
+    deposit: float = 10_000.0,
     report_sink: object | None = None,
     report_identity: object | None = None,
 ) -> VerificationSmokeBacktestFn:
@@ -365,6 +381,7 @@ def make_real_smoke_fn(
         raise GenerationConfigError(
             f"make_real_smoke_fn() requires min_trades as a real int >= 1, got {min_trades!r}"
         )
+    resolved_deposit = _validated_authoring_deposit(deposit)
 
     def _smoke(ex5_path: Path, inputs: AuthoringInputMap) -> SmokeReport:
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
@@ -378,6 +395,7 @@ def make_real_smoke_fn(
                 from_date=from_date,
                 to_date=to_date,
                 inputs=inputs,
+                deposit=resolved_deposit,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
@@ -666,6 +684,7 @@ def make_real_diagnostic_fn(
     period: str,
     from_date: date,
     to_date: date,
+    deposit: float = 10_000.0,
     report_sink: object | None = None,
     report_identity: object | None = None,
 ) -> VerificationDiagnosticBacktestFn:
@@ -717,6 +736,8 @@ def make_real_diagnostic_fn(
     than either silently accepting a stale log OR silently discarding a
     fresh one."""
 
+    resolved_deposit = _validated_authoring_deposit(deposit)
+
     def _diagnostic(ex5_path: Path, inputs: AuthoringInputMap) -> str:
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
@@ -746,6 +767,7 @@ def make_real_diagnostic_fn(
                 from_date=from_date,
                 to_date=to_date,
                 inputs={**inputs, "InpDiagnosticMode": True},
+                deposit=resolved_deposit,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)

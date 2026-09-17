@@ -1001,6 +1001,26 @@ def _run_generation_loop_owned(
                 continue
 
             authored_source = source
+            # Source-only rejection must precede every compiler invocation.
+            # This checks the exact authored bytes; instrumentation below is
+            # authority bookkeeping, not an opportunity to compile source the
+            # static policy has already rejected.
+            static_report = run_static_checks(
+                authored_source,
+                design,
+                require_dependency_declarations=deps.authority_repository is not None,
+            )
+            if not static_report.passed:
+                fail_messages = tuple(
+                    f"{finding.code.value} (line {finding.line}): {finding.message}"
+                    for finding in static_report.findings
+                    if finding.severity is StaticSeverity.FAIL
+                )
+                if repairs[GenerationStage.STATIC] >= limits.max_static_repairs:
+                    return _fail(GenerationStage.STATIC, messages=fail_messages)
+                _repair(GenerationStage.STATIC, fail_messages)
+                continue
+
             if deps.authority_repository is not None and authority_attempt_id is None:
                 if deps.authority_design_id is None or deps.authority_now_fn is None:
                     raise GenerationConfigError("generation authority context is incomplete")
@@ -1094,33 +1114,6 @@ def _run_generation_loop_owned(
                 if repairs[GenerationStage.COMPILE] >= limits.max_compile_repairs:
                     return _fail(GenerationStage.COMPILE, messages=(str(exc),))
                 _repair(GenerationStage.COMPILE, (str(exc),))
-                continue
-
-            static_report = run_static_checks(
-                authored_source,
-                design,
-                require_dependency_declarations=deps.authority_repository is not None,
-            )
-            if not static_report.passed:
-                # `line` is included so repair feedback can LOCATE the
-                # defect. Some findings name the offending text in their
-                # message (EXTRA_INCLUDE carries the include path,
-                # MACRO_UNSAFE_REPLACEMENT the macro and its replacement),
-                # but others are inherently positional -- LINE_CONTINUATION
-                # says only that a backslash splice exists somewhere. Without
-                # the line the generator must guess which line of a
-                # several-hundred-line file to repair, and each wrong guess
-                # burns a repair from `limits.max_static_repairs`. The
-                # interactive `verify_static` tool has always reported
-                # `line`; the automated path simply dropped it.
-                fail_messages = tuple(
-                    f"{finding.code.value} (line {finding.line}): {finding.message}"
-                    for finding in static_report.findings
-                    if finding.severity is StaticSeverity.FAIL
-                )
-                if repairs[GenerationStage.STATIC] >= limits.max_static_repairs:
-                    return _fail(GenerationStage.STATIC, messages=fail_messages)
-                _repair(GenerationStage.STATIC, fail_messages)
                 continue
 
             smoke_report = deps.smoke_fn(ex5_path)

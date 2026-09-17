@@ -90,6 +90,12 @@ _FULL_RESEARCH_TOOL_NAMES = frozenset(
         "get_research_request",
         "list_research_requests",
         "advance_research_request",
+        "get_unattended_mission_progress",
+        "preview_unattended_mission",
+        "authorize_unattended_mission",
+        "pull_unattended_mission_action",
+        "submit_unattended_mission_result",
+        "reconcile_unattended_mission",
     }
 )
 

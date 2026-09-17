@@ -658,6 +658,7 @@ class TestGenerationLoopExhaustion:
         assert result.failed_stage is GenerationStage.STATIC
         assert result.attempts == 1
         assert result.repairs[GenerationStage.STATIC] == 0
+        assert compiler.calls == []
 
     def test_max_smoke_repairs_exhausted_fails_at_smoke(self, tmp_path: Path) -> None:
         generator = _FakeGenerator([_GOOD_SOURCE])

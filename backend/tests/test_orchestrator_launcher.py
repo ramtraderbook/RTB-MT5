@@ -1583,6 +1583,7 @@ class TestSafetyNoNewCapability:
             Capability.MINT_CANDIDATE,
             Capability.RESEARCH_WORKFLOW_READ,
             Capability.RESEARCH_WORKFLOW_WRITE,
+            Capability.UNATTENDED_MISSION,
         }
 
     def test_audit_readonly_capability_set_is_exactly_pinned(self) -> None:

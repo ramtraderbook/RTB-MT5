@@ -767,6 +767,102 @@ class TestDiagnosticLogAttributesOnlyThisRunsRecords:
         assert diagnostic_log_text_for_this_run(log_path, before) == rewritten.decode("utf-8")
 
 
+class TestAuthoringCapital:
+    def test_smoke_and_diagnostic_forward_an_explicit_deposit_unchanged(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved = _research_terminal_under(tmp_path)
+        terminal_dir = Path(approved.path).parent
+        ex5_path = tmp_path / "workspace" / "candidate-capital" / "Experts" / "strategy.ex5"
+        ex5_path.parent.mkdir(parents=True)
+        ex5_path.write_bytes(b"fake-ex5")
+        deposits: list[object] = []
+
+        def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            deposits.append(kwargs["deposit"])
+            if len(deposits) == 2:
+                log_dir = terminal_dir / "Tester" / "logs"
+                log_dir.mkdir(parents=True, exist_ok=True)
+                (log_dir / "20240102.log").write_text("diagnostic evidence", encoding="utf-8")
+            report_path = tmp_path / "report.htm"
+            report_path.write_bytes(b"<html></html>")
+            return report_path
+
+        monkeypatch.setattr(adapters_module, "run_backtest", _fake_run_backtest)
+        monkeypatch.setattr(
+            adapters_module,
+            "parse_report",
+            lambda _path: type(
+                "Report", (), {"metrics": type("Metrics", (), {"total_trades": 1})()}
+            )(),
+        )
+        smoke = make_real_smoke_fn(
+            approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+            to_date=date(2024, 1, 2), min_trades=1, deposit=25_000.0,
+        )
+        diagnostic = make_real_diagnostic_fn(
+            approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+            to_date=date(2024, 1, 2), deposit=25_000.0,
+        )
+
+        assert smoke(ex5_path, {}).passed is True
+        assert diagnostic(ex5_path, {}) == "diagnostic evidence"
+        assert deposits == [25_000.0, 25_000.0]
+
+    @pytest.mark.parametrize("deposit", (0.0, -1.0, float("nan"), float("inf")))
+    def test_invalid_deposit_is_refused_before_any_tester_call(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, deposit: float
+    ) -> None:
+        approved = _research_terminal_under(tmp_path)
+        monkeypatch.setattr(
+            adapters_module,
+            "run_backtest",
+            lambda *_args, **_kwargs: pytest.fail("tester must not be called"),
+        )
+
+        with pytest.raises(GenerationConfigError, match="deposit"):
+            make_real_smoke_fn(
+                approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+                to_date=date(2024, 1, 2), min_trades=1, deposit=deposit,
+            )
+        with pytest.raises(GenerationConfigError, match="deposit"):
+            make_real_diagnostic_fn(
+                approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+                to_date=date(2024, 1, 2), deposit=deposit,
+            )
+
+    def test_legacy_factory_calls_continue_to_use_the_documented_default_deposit(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        approved = _research_terminal_under(tmp_path)
+        ex5_path = tmp_path / "workspace" / "candidate-legacy-capital" / "Experts" / "strategy.ex5"
+        ex5_path.parent.mkdir(parents=True)
+        ex5_path.write_bytes(b"fake-ex5")
+        captured: dict[str, object] = {}
+
+        def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            captured["deposit"] = kwargs["deposit"]
+            report_path = tmp_path / "report.htm"
+            report_path.write_bytes(b"<html></html>")
+            return report_path
+
+        monkeypatch.setattr(adapters_module, "run_backtest", _fake_run_backtest)
+        monkeypatch.setattr(
+            adapters_module,
+            "parse_report",
+            lambda _path: type(
+                "Report", (), {"metrics": type("Metrics", (), {"total_trades": 1})()}
+            )(),
+        )
+        smoke = make_real_smoke_fn(
+            approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
+            to_date=date(2024, 1, 2), min_trades=1,
+        )
+
+        assert smoke(ex5_path, {}).passed is True
+        assert captured["deposit"] == 10_000.0
+
+
 class TestExplicitAuthoringInputs:
     def test_smoke_forwards_the_explicit_design_input_map_unchanged(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

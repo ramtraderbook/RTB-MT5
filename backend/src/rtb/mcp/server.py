@@ -116,6 +116,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
+from rtb.mcp.mission import mission_tool_definitions
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
 from rtb.mcp.professional_claim_recovery import (
     ProfessionalClaimRecoveryContext,
@@ -533,6 +534,16 @@ class RtbMcpServer:
             if capability is Capability.MINT_CANDIDATE:
                 for definition in build_mint_tool_definitions(current_verification_context):
                     tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                continue
+            if capability is Capability.UNATTENDED_MISSION:
+                if authoring_context is None:
+                    raise AuthoringContextMissingError(
+                        "unattended mission tools require the research authoring context"
+                    )
+                for tool, handler in mission_tool_definitions(
+                    authoring_context.workspace.conn, authoring_context.now_fn
+                ):
+                    tool_definitions[tool.name] = _ToolDefinition(tool, handler)
                 continue
             if capability in {
                 Capability.RESEARCH_WORKFLOW_READ, Capability.RESEARCH_WORKFLOW_WRITE,

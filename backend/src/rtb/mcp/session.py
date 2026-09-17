@@ -19,7 +19,7 @@ from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.requests import ResearchRequestContext
 from rtb.mcp.verification import VerificationContext
 from rtb.research_binding import binding_for_campaign
-from rtb.storage.campaigns import Campaign
+from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
 from rtb.tester.guard import ApprovedTarget
 
 
@@ -140,8 +140,6 @@ def build_live_research_session(
         )
     else:
         values = startup_values
-    # binding_for_campaign validates this too; retain an explicit complete-bundle
-    # guard so malformed future carrier construction cannot bypass the window law.
     if date.fromisoformat(values.to_date) < date.fromisoformat(values.from_date):
         raise ValueError("campaign binding leaves an empty evidence window")
 
@@ -161,6 +159,10 @@ def build_live_research_session(
             window_to=values.to_date,
         )
 
+    # Binding creates a new session bundle, so resolve its profile at this
+    # boundary rather than retaining the startup campaign's deposit.
+    deposit = _authoring_deposit_for_campaign(infrastructure.conn, campaign)
+    authoring_deposit = {"deposit": deposit} if deposit is not None else {}
     compile_fn = infrastructure.compile_factory(infrastructure.approved, values.staging_root)
     smoke_fn = infrastructure.smoke_factory(
         infrastructure.approved,
@@ -171,6 +173,7 @@ def build_live_research_session(
         min_trades=values.min_trades,
         report_sink=report_sink,
         report_identity=run_identity,
+        **authoring_deposit,
     )
     diagnostic_fn = infrastructure.diagnostic_factory(
         infrastructure.approved,
@@ -180,6 +183,7 @@ def build_live_research_session(
         to_date=date.fromisoformat(values.to_date),
         report_sink=report_sink,
         report_identity=run_identity,
+        **authoring_deposit,
     )
     binding = BoundCampaign(row_id=campaign.id, public_id=campaign.campaign_id)
     deps = VerificationDeps(
@@ -218,3 +222,16 @@ def build_live_research_session(
         report_sink=report_sink,
         run_identity=run_identity,
     )
+
+
+def _authoring_deposit_for_campaign(conn: sqlite3.Connection, campaign: Campaign) -> float | None:
+    """Resolve the selected stored profile capital for this bound campaign."""
+    profiles = ExecutionProfileRepository(conn)
+    try:
+        projection = profiles.project_for_campaign(campaign.id)
+    except sqlite3.OperationalError:
+        # Unit-only bare SQLite seams model a legacy campaign with no profile.
+        return None
+    if projection.profile_id is None:
+        return None
+    return profiles.runtime_projection(projection.profile_id).runtime_profile.deposit

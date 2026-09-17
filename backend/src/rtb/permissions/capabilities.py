@@ -103,6 +103,10 @@ class Capability(StrEnum):
     RESEARCH_WORKFLOW_READ = "research_workflow_read"
     RESEARCH_WORKFLOW_WRITE = "research_workflow_write"
 
+    # Durable unattended mission preview/admission/progress tools. They are
+    # research-only planning and evidence records, not terminal mutation.
+    UNATTENDED_MISSION = "unattended_mission"
+
 
 _READ_CAPABILITIES: frozenset[Capability] = frozenset(
     {Capability.READ_ACCOUNT, Capability.READ_HISTORY, Capability.READ_MARKET}
@@ -126,7 +130,8 @@ _GENERATION_VERIFICATION_CAPABILITIES: frozenset[Capability] = frozenset(
 )
 
 _RESEARCH_WORKFLOW_CAPABILITIES: frozenset[Capability] = frozenset(
-    {Capability.RESEARCH_WORKFLOW_READ, Capability.RESEARCH_WORKFLOW_WRITE}
+    {Capability.RESEARCH_WORKFLOW_READ, Capability.RESEARCH_WORKFLOW_WRITE,
+     Capability.UNATTENDED_MISSION}
 )
 
 # Mode -> allowed capability set, derived structurally at construction

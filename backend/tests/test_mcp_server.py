@@ -11,6 +11,7 @@ trade, and the dispatch mechanism itself has no generic passthrough to
 """
 
 from __future__ import annotations
+# ruff: noqa: E501, I001
 
 import asyncio
 import json
@@ -62,6 +63,19 @@ def _sdk_call_request(name: str, arguments: dict[str, object] | None = None):
     return mcp_types.CallToolRequest(
         params=mcp_types.CallToolRequestParams(name=name, arguments=arguments)
     )
+
+
+def test_sdk_list_tools_discovers_no_manual_mission_advance(fake_mt5) -> None:
+    """The in-process MCP SDK discovery route needs no service transport."""
+    import asyncio
+
+    server = RtbMcpServer(_terminal_config(Mode.AUDIT_READONLY, "darwinex_demo"), _connected(fake_mt5))
+    handler = server.mcp_server.request_handlers[mcp_types.ListToolsRequest]
+    response = asyncio.run(handler(mcp_types.ListToolsRequest(params=None)))
+    names = {tool.name for tool in response.root.tools}
+
+    assert "advance_unattended_mission" not in names
+    assert "create_unattended_mission" not in names
 
 # Structural generic-dispatch tripwire patterns (Phase 1 final integration
 # risk review, item 3 — `rtb-mt5/phase2-tester-safety-constraint`). The
@@ -320,6 +334,12 @@ class TestNoGenericDispatchEntryPoint:
             "list_selectable_execution_profiles",
             "create_campaign",
             "bind_campaign",
+            "preview_unattended_mission",
+            "authorize_unattended_mission",
+            "reconcile_unattended_mission",
+            "get_unattended_mission_progress",
+            "pull_unattended_mission_action",
+            "submit_unattended_mission_result",
         }
         known_tool_names.update(
             item.tool.name for item in build_research_workflow_tool_definitions(None)
@@ -435,6 +455,12 @@ class TestResearchServerRegistersDeclarationOnlyToolsButNoTrade:
             "list_selectable_execution_profiles",
             "create_campaign",
             "bind_campaign",
+            "preview_unattended_mission",
+            "authorize_unattended_mission",
+            "reconcile_unattended_mission",
+            "get_unattended_mission_progress",
+            "pull_unattended_mission_action",
+            "submit_unattended_mission_result",
         }
         expected.update(
             item.tool.name for item in build_research_workflow_tool_definitions(None)

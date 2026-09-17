@@ -5,7 +5,10 @@ import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
+import pytest
+
 import rtb.mcp.__main__ as mcp_main
+from rtb.flow.errors import GenerationConfigError
 from rtb.storage import db
 from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.operator_jobs import OperatorJobRepository
@@ -74,6 +77,61 @@ def _research_argv(db_path: Path, registry_path: Path, workspace_root: Path) -> 
         "--staging-root", "C:/MT5/Research-01/staging",
         "--workspace-root", str(workspace_root),
     ]
+
+
+def test_profile_bound_authoring_capital_comes_from_the_persisted_selected_profile(
+    monkeypatch
+) -> None:
+    campaign = type("Campaign", (), {"id": 41})()
+    captured: dict[str, object] = {}
+
+    class _Profiles:
+        def __init__(self, conn) -> None:
+            captured["conn"] = conn
+
+        def project_for_campaign(self, campaign_id: int):
+            captured["campaign_id"] = campaign_id
+            return type("Projection", (), {"profile_id": 17})()
+
+        def runtime_projection(self, profile_id: int):
+            captured["profile_id"] = profile_id
+            return type(
+                "RuntimeProjection",
+                (),
+                {
+                    "runtime_profile": type(
+                        "Profile", (), {"deposit": 25_000.0}
+                    )()
+                },
+            )()
+
+    monkeypatch.setattr(mcp_main, "ExecutionProfileRepository", _Profiles)
+
+    assert mcp_main._authoring_deposit_for_campaign_or_exit(object(), campaign) == 25_000.0
+    assert captured == {"conn": captured["conn"], "campaign_id": 41, "profile_id": 17}
+
+
+def test_profile_bound_adapter_factories_bind_both_deposits_and_reject_overrides(
+    monkeypatch
+) -> None:
+    def _smoke_factory(*_args, **kwargs):
+        return kwargs
+
+    def _diagnostic_factory(*_args, **kwargs):
+        return kwargs
+
+    monkeypatch.setattr(mcp_main, "make_real_smoke_fn", _smoke_factory)
+    monkeypatch.setattr(mcp_main, "make_real_diagnostic_fn", _diagnostic_factory)
+    assert mcp_main._authoring_adapter_factories(None) == (
+        _smoke_factory,
+        _diagnostic_factory,
+    )
+    smoke_factory, diagnostic_factory = mcp_main._authoring_adapter_factories(25_000.0)
+
+    assert smoke_factory() == {"deposit": 25_000.0}
+    assert diagnostic_factory() == {"deposit": 25_000.0}
+    with pytest.raises(GenerationConfigError, match="deposit"):
+        smoke_factory(deposit=10_000.0)
 
 
 def test_now_utc_iso_is_canonical_utc() -> None:

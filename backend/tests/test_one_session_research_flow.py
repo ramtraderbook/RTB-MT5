@@ -445,6 +445,63 @@ def test_live_session_factory_constructs_every_campaign_coupled_carrier(
     assert live.run_identity is None
 
 
+def test_live_session_rebind_rebuilds_adapters_with_new_profile_deposit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Offline seam: rebinding changes the deposit passed to both adapters."""
+    conn = sqlite3.connect(":memory:")
+    campaigns = [
+        SimpleNamespace(
+            id=1, campaign_id="campaign-a", spec_json="{}",
+            train_start_utc="2024-01-01T00:00:00Z", train_end_utc="2024-01-31T00:00:00Z",
+            oos_start_utc="2024-02-01T00:00:00Z",
+        ),
+        SimpleNamespace(
+            id=2, campaign_id="campaign-b", spec_json="{}",
+            train_start_utc="2024-03-01T00:00:00Z", train_end_utc="2024-03-31T00:00:00Z",
+            oos_start_utc="2024-04-01T00:00:00Z",
+        ),
+    ]
+    monkeypatch.setattr(session_module, "binding_for_campaign", lambda **kwargs: {
+        "campaign_id": kwargs["campaign_id"], "symbol": "EURUSD", "period": "H1",
+        "from_date": "2024-01-01", "to_date": "2024-01-31",
+        "min_trades": kwargs["min_trades"], "staging_root": kwargs["staging_root"],
+    })
+    monkeypatch.setattr(
+        session_module, "_authoring_deposit_for_campaign",
+        lambda _conn, campaign: {1: 10_000.0, 2: 25_000.0}[campaign.id],
+    )
+    deposits: list[float] = []
+    def compile_factory(*_args: object):
+        return lambda *_args: None
+    def adapter_factory(*_args: object, **kwargs: object):
+        deposits.append(float(kwargs["deposit"]))
+        return lambda *_args: None
+    infrastructure = ResearchSessionInfrastructure(
+        conn=conn,
+        approved=object(),
+        binding_path=tmp_path / "binding.json",
+        workspace_root=tmp_path,
+        kernel_root=tmp_path,
+        report_base_url="",
+        reports_enabled=False,
+        now_fn=lambda: "now",
+        compile_factory=compile_factory,
+        smoke_factory=adapter_factory,
+        diagnostic_factory=adapter_factory,
+    )
+    first = build_live_research_session(
+        infrastructure, campaigns[0], min_trades=1, staging_root="C:/a"
+    )
+    reference = LiveResearchSessionRef(first)
+    second = build_live_research_session(
+        infrastructure, campaigns[1], min_trades=1, staging_root="C:/a"
+    )
+    reference.publish(second)
+    assert reference.current().binding.public_id == "campaign-b"
+    assert deposits == [10_000.0, 10_000.0, 25_000.0, 25_000.0]
+
+
 def test_bind_failure_before_persistence_keeps_old_live_and_file(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

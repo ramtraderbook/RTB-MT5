@@ -331,7 +331,7 @@ from rtb.research_binding import (
     load_active_binding,
     merge_into,
 )
-from rtb.storage.campaigns import Campaign, CampaignRepository
+from rtb.storage.campaigns import Campaign, CampaignRepository, ExecutionProfileRepository
 from rtb.storage.db import connect as db_connect
 from rtb.storage.errors import SchemaDowngradeError, StorageError
 from rtb.tester.errors import GuardRefusal
@@ -926,6 +926,29 @@ def _resolve_campaign_or_exit(db_path: Path, campaign_id: str) -> Campaign:
     return campaign
 
 
+def _authoring_deposit_for_campaign_or_exit(
+    conn: sqlite3.Connection, campaign: Campaign
+) -> float | None:
+    """Return the bound profile's persisted deposit or the legacy adapter default.
+
+    A profile-bound campaign has an immutable selected profile, so failure to
+    project its capital is a startup refusal rather than permission to fall back
+    to the legacy 10,000 deposit.
+    """
+    try:
+        profiles = ExecutionProfileRepository(conn)
+        projection = profiles.project_for_campaign(campaign.id)
+        if projection.profile_id is None:
+            return None
+        return profiles.runtime_projection(projection.profile_id).runtime_profile.deposit
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SystemExit(
+            f"python -m rtb.mcp: could not resolve the selected execution profile capital "
+            f"for campaign {campaign.campaign_id!r} ({type(exc).__name__}: {exc}) -- "
+            "refusing to serve rather than using the legacy authoring deposit."
+        ) from exc
+
+
 def _validate_evidence_window_or_exit(
     campaign: Campaign, *, from_date: date, to_date: date
 ) -> None:
@@ -1159,6 +1182,32 @@ def _build_report_seam(args: argparse.Namespace) -> tuple[object | None, object 
             window_to=args.to_date.isoformat(),
         ),
     )
+
+
+def _authoring_adapter_factories(
+    deposit: float | None,
+) -> tuple[Callable[..., SmokeBacktestFn], Callable[..., DiagnosticBacktestFn]]:
+    """Bind profile capital to both authoring backtest factories.
+
+    A later contradictory `deposit=` is refused rather than silently
+    replacing the selected mission authority. Legacy campaigns intentionally
+    retain the factories' documented default.
+    """
+    if deposit is None:
+        return make_real_smoke_fn, make_real_diagnostic_fn
+
+    def _bind(factory: Callable[..., object]) -> Callable[..., object]:
+        def _bound(*args: object, **kwargs: object) -> object:
+            supplied = kwargs.pop("deposit", deposit)
+            if supplied != deposit:
+                raise GenerationConfigError(
+                    "profile-bound authoring deposit conflicts with the selected mission capital"
+                )
+            return factory(*args, deposit=deposit, **kwargs)
+
+        return _bound
+
+    return _bind(make_real_smoke_fn), _bind(make_real_diagnostic_fn)
 
 
 def _build_research_adapters(
