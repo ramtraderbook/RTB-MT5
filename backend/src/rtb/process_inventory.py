@@ -6,7 +6,7 @@ import hashlib
 import json
 import os
 import subprocess
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -65,22 +65,9 @@ def list_terminal_processes() -> tuple[ProcessInfo, ...]:
     if not completed.stdout.strip():
         return ()
     try:
-        rows = json.loads(completed.stdout)
-    except json.JSONDecodeError as error:
+        return _parse_process_rows(json.loads(completed.stdout), require_positive_pid=True)
+    except (json.JSONDecodeError, ProcessInventoryError) as error:
         raise ProcessInventoryError("process inventory returned malformed JSON") from error
-    if isinstance(rows, dict):
-        rows = [rows]
-    return tuple(
-        ProcessInfo(
-            pid=int(row.get("ProcessId", 0)),
-            executable_path=str(row.get("ExecutablePath") or ""),
-            command_line=str(row.get("CommandLine") or ""),
-            started_at_utc=str(row.get("CreationDate") or ""),
-            parent_pid=int(row.get("ParentProcessId") or 0),
-        )
-        for row in rows
-        if int(row.get("ProcessId", 0)) > 0
-    )
 
 
 def process_info(pid: int) -> ProcessInfo | None:
@@ -145,18 +132,54 @@ def list_processes() -> tuple[ProcessInfo, ...]:
     if completed.returncode != 0 or not completed.stdout.strip():
         raise ProcessInventoryError("complete process inventory could not be verified")
     try:
-        raw = json.loads(completed.stdout)
-        rows = raw if isinstance(raw, list) else [raw]
-        return tuple(
-            ProcessInfo(
-                int(row["ProcessId"]), str(row.get("ExecutablePath") or ""),
-                str(row.get("CommandLine") or ""), str(row.get("CreationDate") or ""),
-                int(row.get("ParentProcessId") or 0),
-            )
-            for row in rows
-        )
-    except (json.JSONDecodeError, KeyError, TypeError, ValueError) as error:
+        return _parse_process_rows(json.loads(completed.stdout), require_positive_pid=False)
+    except (json.JSONDecodeError, ProcessInventoryError) as error:
         raise ProcessInventoryError("complete process inventory returned malformed JSON") from error
+
+
+def _parse_process_rows(
+    raw: object, *, require_positive_pid: bool
+) -> tuple[ProcessInfo, ...]:
+    """Validate PowerShell's object-or-array JSON inventory shape exactly."""
+    if isinstance(raw, Mapping):
+        rows = (raw,)
+    elif isinstance(raw, list):
+        rows = raw
+    else:
+        raise ProcessInventoryError("inventory must be an object or array")
+
+    processes: list[ProcessInfo] = []
+    for row in rows:
+        if not isinstance(row, Mapping):
+            raise ProcessInventoryError("inventory rows must be objects")
+        pid = _inventory_pid(
+            row.get("ProcessId"), field="ProcessId", positive=require_positive_pid
+        )
+        parent_pid = _inventory_pid(row.get("ParentProcessId", 0), field="ParentProcessId")
+        processes.append(
+            ProcessInfo(
+                pid=pid,
+                executable_path=str(row.get("ExecutablePath") or ""),
+                command_line=str(row.get("CommandLine") or ""),
+                started_at_utc=str(row.get("CreationDate") or ""),
+                parent_pid=parent_pid,
+            )
+        )
+    return tuple(processes)
+
+
+def _inventory_pid(value: object, *, field: str, positive: bool = False) -> int:
+    invalid = (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or (positive and value <= 0)
+        or value < 0
+    )
+    if invalid:
+        raise ProcessInventoryError(f"inventory {field} is invalid")
+    return value
+
+
 def process_executable(pid: int) -> str | None:
     """Compatibility projection for callers needing only the executable."""
     found = process_info(pid)
