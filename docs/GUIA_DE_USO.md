@@ -704,3 +704,39 @@ registrada. Las incompatibilidades de ejes, parámetros, robustez, perfil,
 capacidad o cobertura se rechazan en construcción, readiness o admisión cuando
 esas superficies pueden conocerlas, antes del drive costoso. En cambio, si una
 etapa ya medida no alcanza su piso de evidencia, el resultado honesto es
+`INCONCLUSIVE`: no es una excepción especial de configuración ni un PASS.
+
+## Visor aislado de resultados
+
+Para abrir una copia o una base histórica sin iniciar la API operativa, MT5,
+trabajos ni migraciones, primero construya el frontend existente y luego ejecute:
+
+```powershell
+cd frontend; npm run build; cd ..
+./.venv/Scripts/python.exe (Resolve-Path scripts/results_viewer.py) `
+  --db C:/evidencia/resultados.db `
+  --reports-root C:/evidencia/reports `
+  --source-id archivo-20260916 `
+  --campaign-id 20260916-eurusd-h1-viewer-001
+```
+
+El visor exige los cuatro valores, abre SQLite con `mode=ro` y `query_only`,
+exige que la base ya tenga exactamente la versión de esquema del checkout sin
+migrarla, verifica que la campaña exista en esa misma base y publica una URL
+`127.0.0.1` con puerto efímero solo después de reservar su listener. No usa
+`research.db` como alternativa, no copia base/WAL y no abre un listener frontend
+adicional.
+Si falta `frontend/dist`, falla y muestra exactamente `cd frontend && npm run build`;
+no instala dependencias.
+
+Estado y detención usan una identidad positiva (ruta de este script y binding de
+instancia), nunca el puerto. Por eso jamás detienen un proceso ajeno:
+
+```powershell
+./.venv/Scripts/python.exe (Resolve-Path scripts/results_viewer.py) --db C:/evidencia/resultados.db --reports-root C:/evidencia/reports --source-id archivo-20260916 --campaign-id 20260916-eurusd-h1-viewer-001 --status
+./.venv/Scripts/python.exe (Resolve-Path scripts/results_viewer.py) --db C:/evidencia/resultados.db --reports-root C:/evidencia/reports --source-id archivo-20260916 --campaign-id 20260916-eurusd-h1-viewer-001 --stop
+```
+
+El shell muestra explícitamente que es de solo lectura y conserva navegación,
+dossiers y enlaces a informes. No muestra controles operativos ni acepta métodos
+de mutación.
