@@ -20,7 +20,7 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from rtb.campaign_creation import CampaignCreationRequest, create_profile_bound_campaign
 from rtb.campaign_scope import required_evaluation_windows_for_configs
@@ -36,6 +36,8 @@ from rtb.storage.missions import MissionRepository
 __all__ = [
     "InterpretedMission", "MissionAction", "MissionActionResult", "MissionAuthorization",
     "MissionAutomaticCoordinator", "MissionBundle", "MissionConflict", "MissionCoordinator",
+    "MissionExecutionBudgetKind", "MissionExecutionBudgetLimits",
+    "MissionExecutionBudgetReservation",
     "MissionExternalAgentAdapter", "MissionInterpreter", "MissionPendingAction", "MissionPreview",
     "MissionRecord", "MissionResultKind", "MissionState",
 ]
@@ -143,6 +145,42 @@ class InterpretedMission:
     bundle: MissionBundle
 
 
+class MissionExecutionBudgetKind(StrEnum):
+    MODEL1 = "MODEL1"
+    MODEL4_REVALIDATION = "MODEL4_REVALIDATION"
+    FINAL_OOS = "FINAL_OOS"
+    DRIVE_ADMISSION = "DRIVE_ADMISSION"
+    TRANSIENT_RETRY = "TRANSIENT_RETRY"
+
+
+class MissionExecutionBudgetLimits(BaseModel):
+    """Frozen, content-bound limits for pre-dispatch mission reservations."""
+
+    model_config = _CONFIG
+    model1_dispatches: int = Field(default=0, ge=0)
+    model4_revalidation_dispatches: int = Field(default=0, ge=0)
+    final_oos_dispatches: int = Field(default=0, ge=0)
+    drive_admissions: int = Field(default=0, ge=0)
+    global_transient_retries: int = Field(default=0, ge=0)
+    wall_clock_seconds: float = Field(gt=0)
+
+    @field_validator("wall_clock_seconds")
+    @classmethod
+    def _wall_clock_must_be_finite(cls, value: float) -> float:
+        if value == float("inf") or value == float("-inf") or value != value:
+            raise ValueError("wall_clock_seconds must be finite")
+        return value
+
+
+@dataclass(frozen=True, slots=True)
+class MissionExecutionBudgetReservation:
+    """Typed reservation outcome; legacy missions never get synthetic ledger rows."""
+
+    reserved: bool = False
+    replayed: bool = False
+    legacy_unbounded: bool = False
+
+
 class MissionAuthorization(BaseModel):
     model_config = _CONFIG
     mission_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -152,6 +190,7 @@ class MissionAuthorization(BaseModel):
     screening_policy: Literal["pause", "continue"] = "pause"
     divergence_policy: Literal["needs_decision", "reject"] = "needs_decision"
     retry_budget: int = Field(default=0, ge=0)
+    execution_budget: MissionExecutionBudgetLimits | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -347,6 +386,7 @@ class MissionCoordinator:
                 )
                 mission = self._repo.authorize(fresh.digest,
                     _canonical(authorization.model_dump(mode="json")), expires.isoformat())
+                self._repo.bind_authorization(mission.mission_id, campaign.id, request.id)
         except sqlite3.IntegrityError as exc:
             raise ValueError("operation identity is already bound to different intent") from exc
         return mission, campaign, request
@@ -482,18 +522,113 @@ class MissionCoordinator:
 
     def reconcile(self, mission_id: str) -> MissionRecord:
         record = self._repo.get(mission_id)
-        if record.pending_action is not None:
-            return self._transition(
-                record,
-                MissionState.NEEDS_DECISION,
-                record.readiness,
-                None,
-                record.pending_action,
-            )
-        return record
+        effect = self._repo.open_effect(mission_id)
+        if effect is None:
+            return record
+        effect_id, kind, _intent_sha256, state = effect
+        if (
+            kind == MissionAction.PIPELINE_ADMITTED.value
+            and state == "DISPATCHED"
+            and self._repo.has_native_drive_binding(mission_id)
+        ):
+            # Native execution remains observable only until explicit evidence
+            # submission advances this coordinator action.
+            return record
+        return self._transition(
+            record,
+            MissionState.NEEDS_DECISION,
+            record.readiness,
+            None,
+            effect_id,
+        )
 
     def progress(self, mission_id: str) -> MissionRecord:
         return self._repo.get(mission_id)
+
+    def reserve_execution_budget(
+        self,
+        mission_id: str,
+        *,
+        reservation_id: str,
+        kind: MissionExecutionBudgetKind,
+        logical_subject: str,
+        intent_sha256: str,
+        now: datetime | None = None,
+    ) -> MissionExecutionBudgetReservation:
+        """Reserve durable execution capacity before an external effect is started."""
+        _require_sha256(intent_sha256, "reservation intent")
+        if not reservation_id or not logical_subject:
+            raise ValueError("reservation identity and logical subject are required")
+        outcome = self._repo.reserve_execution_budget(
+            mission_id,
+            reservation_id=reservation_id,
+            kind=kind.value,
+            logical_subject=logical_subject,
+            intent_sha256=intent_sha256,
+            now=now or self._now_fn(),
+        )
+        return MissionExecutionBudgetReservation(**{outcome: True})
+
+    def _native_pipeline_fact(self, mission_id: str):
+        return self._conn.execute(
+            "SELECT c.state,j.state,d.final_oos_effect_id,"
+            "j.state='succeeded' AND EXISTS(SELECT 1 FROM operator_job_oos_bindings b "
+            "JOIN oos_results o "
+            "ON o.id=b.oos_result_id WHERE b.operator_job_id=d.operator_job_id "
+            "AND b.campaign_id=c.campaign_id AND b.candidate_id=c.id AND o.passed=1) "
+            "FROM unattended_mission_drive_bindings d "
+            "JOIN candidates c ON c.id=d.candidate_id "
+            "JOIN operator_jobs j ON j.id=d.operator_job_id WHERE d.mission_id=?",
+            (mission_id,),
+        ).fetchone()
+
+    def native_pipeline_evidence_sha256(self, mission_id: str) -> str:
+        """Digest terminal persisted evidence for the exact mission-bound native job."""
+        binding = self._native_pipeline_fact(mission_id)
+        if binding is None:
+            raise ValueError("native pipeline evidence is absent")
+        if binding[1] not in {"succeeded", "failed", "refused", "lost"}:
+            raise ValueError(
+                "native pipeline evidence is unavailable until the bound job is terminal"
+            )
+        return _digest({
+            "mission_id": mission_id, "candidate_state": binding[0],
+            "operator_job_state": binding[1], "final_oos_effect_id": binding[2],
+            "has_final_oos": bool(binding[3]),
+        })
+
+    def require_native_pipeline_evidence(self, mission_id: str, evidence_sha256: str) -> None:
+        if evidence_sha256 != self.native_pipeline_evidence_sha256(mission_id):
+            raise ValueError("native pipeline evidence does not match persisted facts")
+
+    def derive_native_outcome(self, mission_id: str) -> MissionRecord:
+        """Project only durable candidate/job/OOS facts; caller text chooses no verdict."""
+        record = self._repo.get(mission_id)
+        binding = self._native_pipeline_fact(mission_id)
+        if binding is None:
+            return record
+        candidate_state, job_state, effect_id, has_oos = binding
+        if job_state in {"failed", "refused", "lost"}:
+            if record.state is MissionState.ACTIVE:
+                return self._transition(record, MissionState.NEEDS_DECISION, record.readiness,
+                                        "technical_execution_failure", effect_id)
+            return record
+        if candidate_state == "CANDIDATE_REJECTED" and record.state is MissionState.ACTIVE:
+            return self._transition(record, MissionState.REJECTED, record.readiness,
+                                    "native_economic_rejection", effect_id)
+        if candidate_state == "APPROVED_FOR_DEMO" and has_oos:
+            evidence = _digest({"candidate_state": candidate_state, "operator_job_state": job_state,
+                                "final_oos_effect_id": effect_id})
+            self._repo.acknowledge_effect(mission_id, effect_id, evidence)
+            record = self._repo.get(mission_id)
+            if record.state is MissionState.ACTIVE:
+                return self._transition(record, MissionState.APPROVED, record.readiness,
+                                        "native_final_oos_approved", effect_id)
+            return record
+        if job_state == "succeeded" and record.state is MissionState.ACTIVE:
+            return self._transition(record, MissionState.INSUFFICIENT_EVIDENCE, record.readiness,
+                                    "native_pipeline_inconclusive", effect_id)
+        return record
 
     def _transition(
         self, record: MissionRecord, state: MissionState, readiness: str,
@@ -584,14 +719,27 @@ class MissionAutomaticCoordinator:
             return action
         if record.readiness != "ready_for_pipeline_admission":
             return None
-        has_oos = self._coordinator._conn.execute(
-            "SELECT 1 FROM unattended_mission_effects WHERE mission_id=? AND kind=? "
-            "AND state='ACKNOWLEDGED' AND result_kind='accepted' LIMIT 1",
-            (record.mission_id, MissionAction.FINAL_OOS.value),
-        ).fetchone()
-        return MissionAction.APPROVE if has_oos else MissionAction.FINAL_OOS
+        # Pipeline completion is projected from the mission-bound native driver;
+        # it is never an external-agent-selected FINAL_OOS/approval action.
+        return None
 
     def _persist_next(self, record: MissionRecord, action: MissionAction) -> MissionPendingAction:
+        uncertain = self._coordinator._conn.execute(
+            "SELECT 1 FROM unattended_mission_effects WHERE mission_id=? "
+            "AND kind=? AND state='UNCERTAIN'",
+            (record.mission_id, action.value),
+        ).fetchone()
+        if uncertain is not None:
+            raise ValueError("mission action has uncertain prior execution")
+        existing = self._coordinator._conn.execute(
+            "SELECT effect_id,intent_sha256 FROM unattended_mission_effects "
+            "WHERE mission_id=? AND kind=? AND state='DISPATCHED' ORDER BY rowid DESC LIMIT 1",
+            (record.mission_id, action.value),
+        ).fetchone()
+        if existing is not None:
+            return MissionPendingAction(
+                record.mission_id, record.digest, action, record.readiness, *existing
+            )
         attempt = self._coordinator._repo.action_attempts(record.mission_id, action.value)
         intent_sha256 = _digest({
             "mission_id": record.mission_id, "mission_digest": record.digest,

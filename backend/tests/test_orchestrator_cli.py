@@ -116,6 +116,11 @@ def test_durable_profile_sha_refuses_drift_before_pipeline_dispatch(
     monkeypatch.setattr(orchestrator_main, "_resolve_candidate", lambda *_args: candidate)
     monkeypatch.setattr(orchestrator_main, "_resolve_campaign", lambda *_args: campaign)
     monkeypatch.setattr(orchestrator_main, "_resolve_design", lambda *_args: object())
+    monkeypatch.setattr(
+        orchestrator_main,
+        "_require_exact_mission_for_campaign_drive",
+        lambda *_args, **_kwargs: None,
+    )
     monkeypatch.setattr(orchestrator_main, "_check_campaign_is_active", lambda _campaign: None)
     monkeypatch.setattr(orchestrator_main, "_check_entry_state", lambda _candidate: None)
     loads: list[str] = []

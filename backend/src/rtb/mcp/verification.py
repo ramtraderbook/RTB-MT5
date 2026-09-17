@@ -85,10 +85,11 @@ covers this file like every other file under `backend/src/rtb`."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 from mcp import types
@@ -96,11 +97,15 @@ from pydantic import ValidationError
 
 from rtb.campaign.errors import CampaignError
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
+from rtb.campaign.manifest import hash_ea_source
 from rtb.flow.errors import FlowError
 from rtb.flow.models import StrategyDesign
 from rtb.flow.verification import (
     VerificationDeps,
     VerificationWorkspace,
+    _hash_ex5,
+    _read_compile_receipt,
+    _resolve_artifact_paths,
     freeze_and_mint,
     verify_compile,
     verify_semantic,
@@ -118,6 +123,7 @@ from rtb.mcp.sqlite_errors import is_expected_sqlite_error
 from rtb.mt5client.connection import MT5Connection
 from rtb.storage.campaigns import Campaign
 from rtb.storage.errors import StorageError
+from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import (
     BacktestError,
     CompileLaunchError,
@@ -249,6 +255,107 @@ def _require_bound_design(ctx: VerificationContext, design_id: object) -> None:
     require_bound_design(ctx.workspace.conn, ctx.campaign, design_id)
 
 
+def _reserve_mission_model1_dispatch(
+    ctx: VerificationContext,
+    arguments: dict[str, object],
+    *,
+    operation: str,
+) -> None:
+    """Reserve a mission-bound authoring tester dispatch before its seam.
+
+    The campaign binding is the authority boundary: legacy campaigns have no
+    row and remain unbounded, while a bound campaign requires caller-supplied
+    mission/idempotency identity.  The intent includes the fresh compile
+    receipt's source and binary hashes, so an edited source or replacement
+    binary cannot replay a reservation made for earlier authored bytes. A fresh
+    reservation proceeds and legacy unbounded missions remain compatible, but an
+    exact durable replay is refused before the tester seam so uncertain work
+    cannot be dispatched twice against one ledger unit.
+    """
+    row = ctx.workspace.conn.execute(
+        "SELECT mission_id FROM unattended_mission_campaign_bindings WHERE campaign_id=?",
+        (ctx.campaign.row_id,),
+    ).fetchone()
+    if row is None:
+        return
+    mission_id = arguments.get("mission_id")
+    idempotency_key = arguments.get("idempotency_key")
+    if not isinstance(mission_id, str) or not mission_id:
+        raise ValueError("mission-bound tester dispatch requires mission_id")
+    if not isinstance(idempotency_key, str) or not idempotency_key:
+        raise ValueError("mission-bound tester dispatch requires idempotency_key")
+    if mission_id != row[0]:
+        raise ValueError("mission_id does not match the campaign mission binding")
+    design_id = arguments["design_id"]
+    if not isinstance(design_id, str):
+        raise ValueError("design_id must be a string")
+    record = StrategyDesignRepository(ctx.workspace.conn).get(design_id)
+    if record is None:
+        raise ValueError("design_id is not registered")
+    design = StrategyDesign.model_validate_json(record.design_json)
+    mq5_path, ex5_path, design_root = _resolve_artifact_paths(
+        ctx.workspace.workspace_root, design_id, design.strategy_id
+    )
+    receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+    source_sha256 = hash_ea_source(mq5_path)
+    ex5_sha256 = _hash_ex5(ex5_path)
+    if receipt["source_sha256"] != source_sha256 or receipt["ex5_sha256"] != ex5_sha256:
+        raise ValueError("trusted compile receipt does not match the current source and binary")
+    intent = hashlib.sha256(
+        json.dumps(
+            {
+                "campaign_id": ctx.campaign.public_id,
+                "design_id": design_id,
+                "ex5_sha256": ex5_sha256,
+                "operation": operation,
+                "source_sha256": source_sha256,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode("utf-8")
+    ).hexdigest()
+    reservation_id = hashlib.sha256(
+        f"mcp-authoring-model1-v1:{mission_id}:{idempotency_key}".encode()
+    ).hexdigest()
+    from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind
+
+    reservation = MissionCoordinator(ctx.workspace.conn).reserve_execution_budget(
+        mission_id,
+        reservation_id=reservation_id,
+        kind=MissionExecutionBudgetKind.MODEL1,
+        logical_subject=(
+            f"operation={operation};campaign={ctx.campaign.public_id};design={design_id};"
+            f"idempotency_key={idempotency_key}"
+        ),
+        intent_sha256=intent,
+    )
+    if reservation.replayed:
+        raise ValueError(
+            "mission execution budget reservation replayed; refusing duplicate tester dispatch"
+        )
+
+
+def _with_mission_model1_reservation(
+    ctx: VerificationContext,
+    arguments: dict[str, object],
+    *,
+    operation: str,
+) -> VerificationDeps:
+    """Wrap exactly one tester seam so preflight failures spend no capacity."""
+    if operation == "run_smoke":
+        def smoke(ex5_path, input_map):
+            _reserve_mission_model1_dispatch(ctx, arguments, operation=operation)
+            return ctx.deps.smoke_fn(ex5_path, input_map)
+
+        return replace(ctx.deps, smoke_fn=smoke)
+
+    def diagnostic(ex5_path, input_map):
+        _reserve_mission_model1_dispatch(ctx, arguments, operation=operation)
+        return ctx.deps.diagnostic_backtest_fn(ex5_path, input_map)
+
+    return replace(ctx.deps, diagnostic_backtest_fn=diagnostic)
+
+
 def _map_database_error(handler: _VerificationToolHandler) -> _VerificationToolHandler:
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
@@ -349,7 +456,8 @@ def _make_smoke_handler(
             # of there being only one key today.
             _require_arguments(arguments, ("design_id",))
             _require_bound_design(ctx, arguments["design_id"])
-            result = verify_smoke(ctx.workspace, ctx.deps, design_id=arguments["design_id"])
+            deps = _with_mission_model1_reservation(ctx, arguments, operation="run_smoke")
+            result = verify_smoke(ctx.workspace, deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
@@ -381,7 +489,8 @@ def _make_semantic_handler(
             # of there being only one key today.
             _require_arguments(arguments, ("design_id",))
             _require_bound_design(ctx, arguments["design_id"])
-            result = verify_semantic(ctx.workspace, ctx.deps, design_id=arguments["design_id"])
+            deps = _with_mission_model1_reservation(ctx, arguments, operation="run_semantic")
+            result = verify_semantic(ctx.workspace, deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
@@ -457,9 +566,10 @@ def _make_freeze_and_mint_handler(
             # argument check cannot see that: the argument is honest.
             # The refusal has to key on the design.
             _require_bound_design(ctx, arguments["design_id"])
+            deps = _with_mission_model1_reservation(ctx, arguments, operation="freeze_and_mint")
             result = freeze_and_mint(
                 ctx.workspace,
-                ctx.deps,
+                deps,
                 design_id=arguments["design_id"],
                 campaign_id=arguments["campaign_id"],
                 candidate_id=arguments["candidate_id"],
@@ -534,7 +644,11 @@ _SMOKE_TOOL = types.Tool(
     ),
     inputSchema={
         "type": "object",
-        "properties": {"design_id": {"type": "string"}},
+        "properties": {
+            "design_id": {"type": "string"},
+            "mission_id": {"type": "string"},
+            "idempotency_key": {"type": "string"},
+        },
         "required": ["design_id"],
     },
 )
@@ -553,7 +667,11 @@ _SEMANTIC_TOOL = types.Tool(
     ),
     inputSchema={
         "type": "object",
-        "properties": {"design_id": {"type": "string"}},
+        "properties": {
+            "design_id": {"type": "string"},
+            "mission_id": {"type": "string"},
+            "idempotency_key": {"type": "string"},
+        },
         "required": ["design_id"],
     },
 )
@@ -586,6 +704,8 @@ _FREEZE_AND_MINT_TOOL = types.Tool(
                 ),
             },
             "candidate_id": {"type": "string"},
+            "mission_id": {"type": "string"},
+            "idempotency_key": {"type": "string"},
         },
         "required": ["design_id", "campaign_id", "candidate_id"],
     },

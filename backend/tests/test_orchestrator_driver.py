@@ -30,6 +30,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import rtb.orchestrator.__main__ as orchestrator_main
 from rtb.campaign import machine
 from rtb.campaign.errors import (
     CampaignClosedError,
@@ -471,6 +472,122 @@ class FakeTester:
         return _TesterDeps(
             run_backtest_fn=self.run_backtest_fn, parse_report_fn=self.parse_report_fn
         )
+
+
+def test_direct_cli_mission_binding_refuses_omission_or_mismatch_before_composition() -> None:
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.execute(
+            "CREATE TABLE unattended_mission_campaign_bindings("
+            "mission_id TEXT NOT NULL, campaign_id INTEGER NOT NULL)"
+        )
+        conn.execute(
+            "INSERT INTO unattended_mission_campaign_bindings VALUES('mission-exact', 7)"
+        )
+        campaign = SimpleNamespace(id=7)
+
+        for mission_id in (None, "mission-wrong"):
+            with pytest.raises(orchestrator_main._Refusal, match="exact mission_id"):
+                orchestrator_main._require_exact_mission_for_campaign_drive(
+                    conn, campaign=campaign, mission_id=mission_id
+                )
+        orchestrator_main._require_exact_mission_for_campaign_drive(
+            conn, campaign=campaign, mission_id="mission-exact"
+        )
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("mission_id", (None, "mission-wrong"))
+def test_direct_cli_drive_refuses_bound_campaign_mission_before_pipeline_composition(
+    monkeypatch: pytest.MonkeyPatch, mission_id: str | None,
+) -> None:
+    conn = sqlite3.connect(":memory:")
+    conn.executescript(
+        "CREATE TABLE unattended_mission_campaign_bindings(mission_id TEXT, campaign_id INTEGER);"
+        "CREATE TABLE operator_jobs(id TEXT);"
+        "CREATE TABLE unattended_mission_budget_reservations(reservation_id TEXT);"
+        "INSERT INTO unattended_mission_campaign_bindings VALUES('mission-exact', 7);"
+    )
+    args = SimpleNamespace(
+        dry_compose=False, db="fixture.db", registry="fixture.yaml", terminal_id="research_01",
+        candidate_id="candidate-001", mission_id=mission_id, workspace_root=None,
+    )
+    candidate = SimpleNamespace(candidate_id="candidate-001", campaign_id=7)
+    campaign = SimpleNamespace(id=7, campaign_id="campaign-001")
+    monkeypatch.setattr(orchestrator_main, "_parse_args", lambda _argv: args)
+    monkeypatch.setattr(orchestrator_main, "_preflight_db_path", lambda _path: None)
+    monkeypatch.setattr(orchestrator_main, "_load_registry", lambda _path: object())
+    monkeypatch.setattr(orchestrator_main, "_approve", lambda _registry, _terminal: object())
+    monkeypatch.setattr(
+        orchestrator_main, "_preflight_professional_evidence_authority", lambda *_args: None
+    )
+    monkeypatch.setattr(orchestrator_main, "_connect_db", lambda _path: conn)
+    monkeypatch.setattr(orchestrator_main, "_close_quietly", lambda _conn: None)
+    monkeypatch.setattr(orchestrator_main, "_resolve_candidate", lambda _conn, _id: candidate)
+    monkeypatch.setattr(orchestrator_main, "_resolve_campaign", lambda _conn, _candidate: campaign)
+    monkeypatch.setattr(
+        orchestrator_main, "_check_campaign_is_active",
+        lambda _campaign: pytest.fail("bound omission passed direct CLI mission check"),
+    )
+    monkeypatch.setattr(
+        orchestrator_main, "drive_candidate",
+        lambda *_args, **_kwargs: pytest.fail("bound omission reached pipeline composition"),
+    )
+
+    document, exit_code = orchestrator_main._drive([])
+
+    assert exit_code == 5
+    assert document["failure"] == "mission-bound drive requires the exact mission_id"
+    assert conn.execute("SELECT count(*) FROM operator_jobs").fetchone() == (0,)
+    assert conn.execute(
+        "SELECT count(*) FROM unattended_mission_budget_reservations"
+    ).fetchone() == (0,)
+
+
+def test_mission_composition_reserver_replay_refuses_before_second_tester_dispatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The composition-root callback turns a durable replay into a pre-seam refusal."""
+    class _Query:
+        def fetchone(self) -> tuple[int]:
+            return (1,)
+
+    class _Connection:
+        def execute(self, *_args: object, **_kwargs: object) -> _Query:
+            return _Query()
+
+    outcomes = iter((SimpleNamespace(replayed=False), SimpleNamespace(replayed=True)))
+
+    class _Coordinator:
+        def __init__(self, _conn: object) -> None:
+            pass
+
+        def reserve_execution_budget(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
+            return next(outcomes)
+
+    monkeypatch.setattr("rtb.mission.MissionCoordinator", _Coordinator)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.progress.claim_attribution_from_environment",
+        lambda: ("job-1", "owner-1"),
+    )
+    reserve = orchestrator_main._mission_execution_reserver(
+        _Connection(),
+        mission_id="mission-1",
+        candidate=SimpleNamespace(id=7),
+        campaign=SimpleNamespace(id=8),
+    )
+    tester_dispatches: list[str] = []
+
+    def dispatch_tester() -> None:
+        reserve("MODEL1", "smoke-attempt-1")
+        tester_dispatches.append("smoke")
+
+    dispatch_tester()
+    with pytest.raises(ValueError, match="replayed"):
+        dispatch_tester()
+
+    assert tester_dispatches == ["smoke"]
 
 
 def _advance_candidate(
@@ -4461,6 +4578,117 @@ def test_walk_forward_failure_rejects_before_oos_without_rejecting_campaign(
 
 
 # --- Phase 3: retry classification ---------------------------------------
+
+
+def test_mission_retry_scopes_each_tester_reservation_to_its_attempt_and_preserves_retry_unit() -> None:
+    from rtb.orchestrator.driver import _attempt_scoped_reserver
+
+    reservations: set[tuple[str, str]] = set()
+    dispatches: list[str] = []
+
+    def reserve(kind: str, subject: str) -> None:
+        identity = (kind, subject)
+        if identity in reservations:
+            raise ValueError("replayed")
+        reservations.add(identity)
+
+    scoped_reserve = _attempt_scoped_reserver(reserve)
+    failures = iter((BacktestError("transient"), None))
+
+    def step() -> None:
+        scoped_reserve("MODEL1", "smoke")
+        dispatches.append("tester")
+        failure = next(failures)
+        if failure is not None:
+            raise failure
+
+    _run_with_retry(
+        step,
+        RetryPolicy(max_attempts=2),
+        before_retry=lambda _attempt: scoped_reserve("TRANSIENT_RETRY", "retry"),
+    )
+
+    assert dispatches == ["tester", "tester"]
+    assert reservations == {
+        ("MODEL1", "smoke;driver-attempt=1"),
+        ("TRANSIENT_RETRY", "retry"),
+        ("MODEL1", "smoke;driver-attempt=2"),
+    }
+    with pytest.raises(ValueError, match="replayed"):
+        reserve("MODEL1", "smoke;driver-attempt=2")
+
+
+def test_mission_retry_budget_refusal_stops_before_repeated_tester_dispatch() -> None:
+    from rtb.orchestrator.driver import _attempt_scoped_reserver
+
+    for exhausted_kind in ("TRANSIENT_RETRY", "MODEL1"):
+        dispatches: list[str] = []
+        calls: list[tuple[str, str]] = []
+        failures = iter((BacktestError("transient"), None))
+
+        def reserve(
+            kind: str,
+            subject: str,
+            *,
+            calls: list[tuple[str, str]] = calls,
+            exhausted_kind: str = exhausted_kind,
+        ) -> None:
+            calls.append((kind, subject))
+            if kind == exhausted_kind and (
+                kind == "TRANSIENT_RETRY" or subject.endswith("driver-attempt=2")
+            ):
+                raise ValueError("budget is exhausted")
+
+        scoped_reserve = _attempt_scoped_reserver(reserve)
+
+        def step(
+            *,
+            scoped_reserve: object = scoped_reserve,
+            dispatches: list[str] = dispatches,
+            failures: object = failures,
+        ) -> None:
+            assert callable(scoped_reserve)
+            scoped_reserve("MODEL1", "smoke")
+            dispatches.append("tester")
+            failure = next(failures)
+            if failure is not None:
+                raise failure
+
+        with pytest.raises(ValueError, match="budget is exhausted"):
+            _run_with_retry(
+                step,
+                RetryPolicy(max_attempts=2),
+                before_retry=lambda _attempt, scoped_reserve=scoped_reserve: scoped_reserve(
+                    "TRANSIENT_RETRY", "retry"
+                ),
+            )
+
+        assert dispatches == ["tester"]
+        assert calls[0] == ("MODEL1", "smoke;driver-attempt=1")
+        if exhausted_kind == "TRANSIENT_RETRY":
+            assert calls[1] == ("TRANSIENT_RETRY", "retry")
+        else:
+            assert calls[1] == ("TRANSIENT_RETRY", "retry")
+            assert calls[2] == ("MODEL1", "smoke;driver-attempt=2")
+
+
+def test_driver_retry_reserves_global_budget_before_the_repeated_step() -> None:
+    events: list[tuple[str, int]] = []
+    failures = iter((BacktestError("transient"), None))
+
+    def step() -> None:
+        events.append(("step", len(events)))
+        failure = next(failures)
+        if failure is not None:
+            raise failure
+
+    _run_with_retry(
+        step,
+        RetryPolicy(max_attempts=2),
+        before_retry=lambda attempt: events.append(("reserve", attempt)),
+    )
+
+    assert events == [("step", 0), ("reserve", 2), ("step", 2)]
 
 
 def test_retryable_failure_is_not_chained_to_later_ownership_refusal() -> None:

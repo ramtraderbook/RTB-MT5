@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -746,6 +747,10 @@ def test_real_server_rebind_resolves_b_for_verification_and_refuses_stale_a(
     monkeypatch.setattr("rtb.mcp.verification.require_bound_design", lambda _conn, campaign, _design: observed.append(("guard", campaign.public_id)))  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda _workspace, deps, *, design_id: observed.append(("smoke", deps.tag)) or {"status": "ok"})  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.verify_semantic", lambda _workspace, deps, *, design_id: observed.append(("diagnostic", deps.tag)) or {"status": "ok"})  # noqa: E501
+    monkeypatch.setattr(
+        "rtb.mcp.verification._reserve_mission_model1_dispatch",
+        lambda *_args, **_kwargs: None,
+    )
 
     server = _real_rebind_server(ref, binding_path)
     names_before = server.tool_names
@@ -791,6 +796,10 @@ def test_real_server_rebind_routes_every_design_keyed_handler_through_b(
     monkeypatch.setattr("rtb.mcp.verification.verify_smoke", lambda *_args, **_kwargs: {"status": "ok"})  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.verify_semantic", lambda *_args, **_kwargs: {"status": "ok"})  # noqa: E501
     monkeypatch.setattr("rtb.mcp.verification.freeze_and_mint", lambda *_args, **_kwargs: {"status": "ok"})  # noqa: E501
+    monkeypatch.setattr(
+        "rtb.mcp.verification._reserve_mission_model1_dispatch",
+        lambda *_args, **_kwargs: None,
+    )
     server = _real_rebind_server(ref, binding_path)
     assert _payload(server.dispatch("bind_campaign", {"campaign_id": "campaign-b"}))["ok"] is True
 
@@ -841,6 +850,10 @@ def test_real_server_rebind_serializes_dispatch_and_keeps_prior_attempts_cross_c
         lambda _conn: SimpleNamespace(get=lambda _id: SimpleNamespace(id=2)),
     )
     monkeypatch.setattr("rtb.mcp.authoring.check_prior_attempts", lambda _workspace, *, design, campaign: {"prior_attempts": ["campaign-a"], "pre_mint_structural_complexity": {"status": "unknown", "reason": "test"}})  # noqa: E501
+    monkeypatch.setattr(
+        "rtb.mcp.verification._reserve_mission_model1_dispatch",
+        lambda *_args, **_kwargs: None,
+    )
     server = _real_rebind_server(ref, binding_path)
 
     bind_thread = threading.Thread(target=lambda: server.dispatch("bind_campaign", {"campaign_id": "campaign-b"}))  # noqa: E501
@@ -881,10 +894,20 @@ def _real_rebind_server(ref: LiveResearchSessionRef[object], binding_path: Path)
     )
 
 
+@dataclass(frozen=True)
+class _RoutingVerificationDeps:
+    """Minimal replace-compatible verification dependencies for rebind routing."""
+
+    tag: str
+    compile_fn: object = None
+    smoke_fn: object = None
+    diagnostic_backtest_fn: object = None
+
+
 def _live_session(campaign_id: str, row_id: int, symbol: str, to_date: str) -> object:
     binding = BoundCampaign(row_id=row_id, public_id=campaign_id)
     values = ResearchBindingValues(campaign_id, symbol, "H1", "2024-02-01", to_date, 30, "C:/staging")  # noqa: E501
-    deps = SimpleNamespace(tag=campaign_id)
+    deps = _RoutingVerificationDeps(tag=campaign_id)
     workspace = SimpleNamespace(conn=object(), workspace_root=Path("."), kernel_root=Path("."))
     return SimpleNamespace(
         binding=binding,

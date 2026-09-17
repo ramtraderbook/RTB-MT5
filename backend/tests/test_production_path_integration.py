@@ -1408,6 +1408,9 @@ def _professional_process_boundary(
         return execution
 
     def execute_exploratory(**kwargs) -> ExploratoryBoundaryExecution:
+        before_dispatch = kwargs.get("before_dispatch")
+        if before_dispatch is not None:
+            before_dispatch()
         dispatch = kwargs["dispatch"]
         from_utc = f"{kwargs['from_date'].isoformat()}T00:00:00Z"
         to_utc = f"{kwargs['to_date'].isoformat()}T00:00:00Z"

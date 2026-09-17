@@ -90,6 +90,7 @@ class DriveRequest(BaseModel):
     oos_spend_confirmed: StrictBool = False
     workspace_root: StrictStr | None = None
     idempotency_key: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+    mission_id: StrictStr | None = Field(default=None, min_length=1, max_length=200)
 
 
 class StagedExecutionRequest(BaseModel):
@@ -373,6 +374,7 @@ def drive_candidate(
                 oos_spend_confirmed=request.oos_spend_confirmed,
                 workspace_root=request.workspace_root,
                 idempotency_key=request.idempotency_key,
+                mission_id=request.mission_id,
             ),
             registry=registry,
             db_path=Path(str(settings.db_path)),

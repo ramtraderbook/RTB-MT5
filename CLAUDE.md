@@ -1630,30 +1630,34 @@ with search cost unavailable.
 
 ### General unattended mission admission and continuation
 
-A new research mission may be admitted before any campaign or workspace is created. The
-research MCP path is:
+**Supported production path:** prepare a professional profile without a campaign, preview
+and authorize exactly one mission campaign, bind it, author/verify/mint, pull
+`PIPELINE_ADMITTED`, drive it under the mission, submit native evidence, then read progress.
 
-1. `preview_unattended_mission` with one complete typed bundle (campaign declaration,
-   `StrategyRequest`, `StrategyDesign`, assumptions/ambiguities, profile, windows,
-   robustness/optimization plan, budgets and idempotency identity). Preview is read-only;
-   `PREVIEWED` means only that authoring may begin and never claims measured behavior.
-2. The operator grants one content-bound `MissionAuthorization`, including expiry,
-   prior-family policy, screening/divergence policy, retry budget and conditional final-OOS
-   permission. `authorize_unattended_mission` re-previews the exact bundle, rejects stale
-   profile/config/design substitutions, and atomically commits the campaign, immutable
-   research request and mission authority. Workspace creation remains a later external
-   effect and is not falsely described as part of that database transaction.
-3. The external PI/LLM remains the language/code provider. It repeatedly calls
-   `pull_unattended_mission_action`, performs the returned existing typed operation, and
-   returns the exact bindings plus result/evidence digests through
-   `submit_unattended_mission_result`. No backend model provider was added. The coordinator
-   persists intent before dispatch, resumes from durable effects, and never blindly replays
-   an uncertain effect.
-4. `get_unattended_mission_progress` and `reconcile_unattended_mission` expose durable
-   progress. Unknown choices, exhausted recovery, uncertain execution, expiration or
-   revocation stop in an actionable state. Economic rejection, insufficient evidence and
-   approval remain distinct; approval requires acknowledged final-OOS evidence, and final
-   OOS is unique per mission.
+| Step | Authority and durable effect |
+|---|---|
+| Prepare | `python -m rtb.doctor --prepare-professional-profile` captures and validates only the professional profile. It creates no campaign. |
+| Authorize | `preview_unattended_mission` is read-only; `authorize_unattended_mission` re-previews the exact typed bundle and is the sole campaign writer. It atomically commits one campaign, immutable request, and mission authority. |
+| Bind and author | Bind the committed campaign, then use the existing author/verify/mint operations. The external PI/LLM remains the language/code provider; no backend model provider is introduced. |
+| Admit and drive | Pull `PIPELINE_ADMITTED`; a mission-bound drive commits its job binding, final-OOS intent, and drive-admission budget before launch. |
+| Submit and inspect | `submit_unattended_mission_result` accepts exact native evidence digests, not caller-supplied verdict strings. `get_unattended_mission_progress` exposes that digest only once the exact bound native job is terminal (`succeeded`, `failed`, `refused`, or `lost`); queued/running jobs cannot generate or submit it. `FINAL_OOS` remains native driver authority, not a coordinator action, so reconciliation ignores its dispatched intent. |
+
+A content-bound `MissionAuthorization` may freeze explicit budgets for Model1 work,
+Model4 revalidation, final OOS, drive admission, global transient retries, and elapsed wall
+clock. Reservations consume capacity durably before dispatch, are shared by MCP authoring
+and the native driver, survive restart and concurrent callers, and are never released when
+work is uncertain. A reservation replay is not permission to replay external execution:
+authoring and driver dispatch refuse it unless a higher-level operation returns its own
+already-committed durable result.
+
+Mission terminal outcomes come from native candidate, job, and OOS facts: `REJECTED`,
+`INSUFFICIENT_EVIDENCE`, `NEEDS_DECISION`, or `APPROVED`. Unknown choices, exhausted
+recovery, expiration, revocation, or uncertain execution remain actionable stops; approval
+still requires acknowledged final-OOS evidence, and final OOS remains unique per mission.
+
+Legacy missionless paths remain compatible and unbounded. Historical missions with no
+`execution_budget` are not retroactively bounded. This integration adds no live-trading or
+order-mutation capability.
 
 The selected stored execution profile deposit is the capital authority. A conflicting
 `reference_capital` is rejected, and smoke/semantic adapter construction resolves the

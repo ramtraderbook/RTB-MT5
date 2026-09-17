@@ -94,6 +94,7 @@ import os
 import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta
 from pathlib import Path
 
@@ -282,6 +283,8 @@ __all__ = ["run_candidate_pipeline", "verify_robustness_config_usable"]
 _DEFAULT_RETRY_POLICY = RetryPolicy()
 _DEFAULT_TESTER_DEPS = TesterDeps()
 _RETRYABLE_DIAGNOSTIC_PREFIX = "Prior retryable failure: "
+_TESTER_BUDGET_KINDS = frozenset({"MODEL1", "MODEL4_REVALIDATION", "FINAL_OOS"})
+_DRIVER_ATTEMPT: ContextVar[int | None] = ContextVar("driver_attempt", default=None)
 
 
 _ENTRY_STATES: frozenset[CandidateState] = frozenset(
@@ -314,6 +317,51 @@ def _model_kwargs(
     if policy is not None:
         kwargs["model"] = policy.robustness_model if robustness else policy.exploration_model
     return kwargs
+
+
+def _attempt_scoped_reserver(
+    reserve_execution_fn: Callable[[str, str], None],
+) -> Callable[[str, str], None]:
+    """Bind tester reservations to the current retry attempt, when one exists."""
+    def reserve(kind: str, subject: str) -> None:
+        attempt = _DRIVER_ATTEMPT.get()
+        if attempt is not None and kind in _TESTER_BUDGET_KINDS:
+            subject = f"{subject};driver-attempt={attempt}"
+        reserve_execution_fn(kind, subject)
+
+    return reserve
+
+
+def _reserve_execution(
+    deps: TesterDeps, *, kind: str, candidate: Candidate, stage: str, subject: str
+) -> None:
+    """Reserve immediately before a real tester dispatch, never after it."""
+    if deps.reserve_execution_fn is None:
+        return
+    digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+    logical_subject = (
+        f"candidate={candidate.candidate_id};stage={stage};{subject};sha256={digest}"
+    )
+    _attempt_scoped_reserver(deps.reserve_execution_fn)(kind, logical_subject)
+
+
+def _retry_reservation(
+    deps: TesterDeps, candidate: Candidate, state: str
+) -> Callable[[int], None] | None:
+    """Return the mission-only reservation made before a repeated driver step."""
+    if deps.reserve_execution_fn is None:
+        return None
+
+    def reserve(attempt: int) -> None:
+        _reserve_execution(
+            deps,
+            kind="TRANSIENT_RETRY",
+            candidate=candidate,
+            stage=state,
+            subject=f"driver-retry-attempt={attempt}",
+        )
+
+    return reserve
 
 
 def _walk_forward_provenance(
@@ -490,7 +538,12 @@ def _first_retryable_diagnostic(error: BaseException) -> str:
     return f"{_RETRYABLE_DIAGNOSTIC_PREFIX}{type(error).__name__}: {error!r}"
 
 
-def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) -> object:
+def _run_with_retry(
+    step_fn: Callable[[], object],
+    retry_policy: RetryPolicy,
+    *,
+    before_retry: Callable[[int], None] | None = None,
+) -> object:
     """Execute `step_fn()`, applying the 3-way retry classification
     (design decision "Retry classification"). Retries the SAME whole
     `step_fn` call up to `retry_policy.max_attempts` times for a
@@ -506,34 +559,40 @@ def _run_with_retry(step_fn: Callable[[], object], retry_policy: RetryPolicy) ->
     last_retryable_failure: str | None = None
     while True:
         attempts += 1
+        attempt_token = _DRIVER_ATTEMPT.set(attempts)
         try:
-            return step_fn()
-        except NONRETRYABLE_INCONCLUSIVE as exc:
-            failure = repr(exc)
-            if last_retryable_failure is not None:
-                failure = f"{failure} (after prior transient failure: {last_retryable_failure})"
-            stop = _InconclusiveStop(
-                    failure=failure,
-                    attempts=attempts,
-                    terminal_retry_disposition=TerminalRetryDisposition.NONRETRYABLE,
-                )
-            if first_retryable_error is not None:
-                stop.add_note(_first_retryable_diagnostic(first_retryable_error))
-            raise stop from exc
-        except RETRYABLE as exc:
-            if first_retryable_error is None:
-                first_retryable_error = exc
-            last_retryable_failure = repr(exc)
-            if attempts >= retry_policy.max_attempts:
-                raise _InconclusiveStop(
-                    failure=last_retryable_failure,
-                    attempts=attempts,
-                    terminal_retry_disposition=TerminalRetryDisposition.RETRYABLE,
-                ) from exc
-        except Exception as exc:
-            if first_retryable_error is not None:
-                exc.add_note(_first_retryable_diagnostic(first_retryable_error))
-            raise
+            try:
+                if attempts > 1 and before_retry is not None:
+                    before_retry(attempts)
+                return step_fn()
+            except NONRETRYABLE_INCONCLUSIVE as exc:
+                failure = repr(exc)
+                if last_retryable_failure is not None:
+                    failure = f"{failure} (after prior transient failure: {last_retryable_failure})"
+                stop = _InconclusiveStop(
+                        failure=failure,
+                        attempts=attempts,
+                        terminal_retry_disposition=TerminalRetryDisposition.NONRETRYABLE,
+                    )
+                if first_retryable_error is not None:
+                    stop.add_note(_first_retryable_diagnostic(first_retryable_error))
+                raise stop from exc
+            except RETRYABLE as exc:
+                if first_retryable_error is None:
+                    first_retryable_error = exc
+                last_retryable_failure = repr(exc)
+                if attempts >= retry_policy.max_attempts:
+                    raise _InconclusiveStop(
+                        failure=last_retryable_failure,
+                        attempts=attempts,
+                        terminal_retry_disposition=TerminalRetryDisposition.RETRYABLE,
+                    ) from exc
+            except Exception as exc:
+                if first_retryable_error is not None:
+                    exc.add_note(_first_retryable_diagnostic(first_retryable_error))
+                raise
+        finally:
+            _DRIVER_ATTEMPT.reset(attempt_token)
 
 
 def _step_generated(
@@ -759,6 +818,10 @@ def _step_compiled(
     )
     cwd = artifacts.jobs_cwd / "smoke" if artifacts.jobs_cwd is not None else None
 
+    _reserve_execution(
+        deps, kind="MODEL1", candidate=candidate, stage="smoke",
+        subject=f"config={configs.smoke!r};from={train_start};to={to_date}",
+    )
     report_path = deps.run_backtest_fn(
         approved,
         artifacts.ex5_path,
@@ -817,6 +880,10 @@ def _step_smoke_test_passed(
     calendar day == `oos_start_utc`'s own calendar day)."""
     _refuse_if_campaign_closed(conn, campaign=campaign, dispatch="a real in-sample backtest")
     cwd = artifacts.jobs_cwd / "insample" if artifacts.jobs_cwd is not None else None
+    _reserve_execution(
+        deps, kind="MODEL1", candidate=candidate, stage="in-sample",
+        subject=f"config={configs.optimization!r};from={campaign.train_start_utc};to={campaign.oos_start_utc}",
+    )
     report_path = deps.run_backtest_fn(
         approved,
         artifacts.ex5_path,
@@ -1611,6 +1678,10 @@ def _step_backtested(
                 run_backtest_fn=deps.run_backtest_fn,
                 parse_report_fn=deps.parse_report_fn,
                 on_point_report=on_point_report,
+                before_dispatch=lambda point: _reserve_execution(
+                    deps, kind="MODEL1", candidate=candidate, stage="optimization",
+                    subject=f"config={configs.optimization!r};point={point.index};params={dict(point.params)!r}",
+                ),
                 cwd=cwd,
                 **_model_kwargs(artifacts, configs, robustness=True),
             )
@@ -2212,6 +2283,10 @@ def _measure_sensitivity(
         parse_report_fn=deps.parse_report_fn,
         load_point_result_fn=_load_point,
         persist_point_report_fn=_persist_point,
+        before_dispatch=lambda point: _reserve_execution(
+            deps, kind="MODEL1", candidate=candidate, stage="sensitivity",
+            subject=f"config={configs.sensitivity!r};point={point.index};params={dict(point.params)!r}",
+        ),
         cwd=cwd,
         **_model_kwargs(artifacts, configs, robustness=True),
     )
@@ -3015,6 +3090,10 @@ def _measure_walk_forward(
         inputs=params,
         run_backtest_fn=deps.run_backtest_fn,
         parse_report_fn=deps.parse_report_fn,
+        before_dispatch=lambda window: _reserve_execution(
+            deps, kind="MODEL1", candidate=candidate, stage="walk-forward",
+            subject=f"config={configs.walk_forward!r};fold={window.index};from={window.from_date};to={window.to_date}",
+        ),
         cwd=cwd,
         **_model_kwargs(artifacts, configs, robustness=True),
     )
@@ -3942,6 +4021,7 @@ def run_candidate_pipeline(
                         deps=deps,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.COMPILED:
                 _run_with_retry(
@@ -3959,6 +4039,7 @@ def run_candidate_pipeline(
                         deps=deps,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.SMOKE_TEST_PASSED:
                 _run_with_retry(
@@ -3977,6 +4058,7 @@ def run_candidate_pipeline(
                         deps=deps,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.BACKTESTED:
                 _run_with_retry(
@@ -3994,6 +4076,7 @@ def run_candidate_pipeline(
                         deps=deps,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.OPTIMIZED:
                 claim = (
@@ -4019,6 +4102,7 @@ def run_candidate_pipeline(
                             oos_spend_confirmed=oos_spend_confirmed,
                         ),
                         retry_policy,
+                        before_retry=_retry_reservation(deps, current, state.value),
                     )
             elif state is CandidateState.OUT_OF_SAMPLE_PASSED:
                 _run_with_retry(
@@ -4031,6 +4115,7 @@ def run_candidate_pipeline(
                         now_fn=now_fn,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.WALK_FORWARD_PASSED:
                 _run_with_retry(
@@ -4049,6 +4134,7 @@ def run_candidate_pipeline(
                         deps=deps,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.SENSITIVITY_PASSED:
                 _run_with_retry(
@@ -4061,6 +4147,7 @@ def run_candidate_pipeline(
                         now_fn=now_fn,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             elif state is CandidateState.MONTE_CARLO_PASSED:
                 _run_with_retry(
@@ -4077,6 +4164,7 @@ def run_candidate_pipeline(
                         deps=deps,
                     ),
                     retry_policy,
+                    before_retry=_retry_reservation(deps, current, state.value),
                 )
             else:  # pragma: no cover - unreachable given the entry guard above
                 raise UnsupportedEntryStateError(

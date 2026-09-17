@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -42,12 +43,19 @@ from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.research_workflow import build_research_workflow_tool_definitions
 from rtb.mcp.server import RtbMcpServer, VerificationContextMissingError
 from rtb.mcp.verification import VerificationContext
+from rtb.mission import (
+    MissionAuthorization,
+    MissionCoordinator,
+    MissionExecutionBudgetKind,
+    MissionExecutionBudgetLimits,
+)
 from rtb.mt5client.connection import MT5Connection
 from rtb.mt5client.types import TerminalConnectionConfig
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.errors import StrategyDesignStateError
+from rtb.storage.missions import MissionRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 from rtb.tester.errors import (
     BacktestError,
@@ -398,6 +406,422 @@ def _research_server(
         authoring_context=_authoring_context(conn, tmp_path),
         verification_context=_verification_context(conn, tmp_path),
     )
+
+
+class TestMissionBoundAuthoringBudgetContract:
+    def _bind_active_mission(
+        self, conn: sqlite3.Connection, campaign: Campaign, *, model1_dispatches: int
+    ) -> str:
+        authorization = MissionAuthorization(
+            mission_digest="f" * 64,
+            expires_at_utc="2099-01-01T00:00:00Z",
+            execution_budget=MissionExecutionBudgetLimits(
+                model1_dispatches=model1_dispatches, wall_clock_seconds=60
+            ),
+        )
+        repository = MissionRepository(conn)
+        mission = repository.authorize(
+            authorization.mission_digest,
+            authorization.model_dump_json(exclude_none=True),
+            authorization.expires_at_utc,
+        )
+        MissionCoordinator(conn)._create(mission.mission_id)
+        cursor = conn.execute(
+            "INSERT INTO research_requests("
+            "request_id,campaign_id,original_instruction,instruction_sha256,normalized_request_json,"
+            "assumptions_json,ambiguities_json,provider_metadata_json,execution_mode,stage,"
+            "created_at_utc,updated_at_utc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                f"request-{campaign.id}", campaign.id, "test", "a" * 64, "{}", "[]", "[]", "{}",
+                "AUTOMATIC", "READY_FOR_AUTHORING", "2020-01-01T00:00:00Z", "2020-01-01T00:00:00Z",
+            ),
+        )
+        repository.bind_authorization(mission.mission_id, campaign.id, cursor.lastrowid)
+        return mission.mission_id
+
+    def test_tester_backtest_tools_accept_mission_reservation_identity(self) -> None:
+        tools = {
+            definition.tool.name: definition.tool
+            for definition in (
+                *mcp_verification_module.build_verify_tool_definitions(
+                    lambda: pytest.fail("handler must not be invoked")
+                ),
+                *mcp_verification_module.build_mint_tool_definitions(
+                    lambda: pytest.fail("handler must not be invoked")
+                ),
+            )
+        }
+        for name in ("run_smoke", "run_semantic", "freeze_and_mint"):
+            properties = tools[name].inputSchema["properties"]
+            assert "mission_id" in properties
+            assert "idempotency_key" in properties
+
+    def test_smoke_exact_reservation_replay_refuses_before_a_second_dispatch(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-smoke-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="mission-smoke"), design_id=design_id
+        )
+        calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            smoke_fn=lambda *_args: calls.append("smoke") or SmokeReport(passed=True, trades=1),
+        )
+        mcp_verification_module.verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=1)
+        handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_verify_tool_definitions(context)
+        )["run_smoke"]
+        arguments = {"design_id": design_id, "mission_id": mission_id, "idempotency_key": "smoke-1"}
+        assert _result_payload(handler(None, arguments))["ok"] is True
+        replay = _result_payload(handler(None, arguments))
+        assert replay["status"] == "error"
+        assert replay["error"] == "ValueError"
+        assert calls == ["smoke"]
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (1,)
+
+    def test_bound_campaign_refuses_missing_or_mismatched_identity_before_dispatch(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-refusal-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="mission-refusal"), design_id=design_id
+        )
+        calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            diagnostic_fn=lambda *_args: calls.append("semantic") or _DEFAULT_DIAGNOSTIC_LOG,
+        )
+        mcp_verification_module.verify_compile(context.workspace, context.deps, design_id=design_id)
+        self._bind_active_mission(conn, campaign, model1_dispatches=1)
+        handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_verify_tool_definitions(context)
+        )["run_semantic"]
+        missing = _result_payload(handler(None, {"design_id": design_id}))
+        mismatch = _result_payload(handler(None, {
+            "design_id": design_id, "mission_id": "mission-other", "idempotency_key": "semantic-1"
+        }))
+        assert missing["status"] == mismatch["status"] == "error"
+        assert calls == []
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (0,)
+
+    @pytest.mark.parametrize("tool", ["run_smoke", "run_semantic"])
+    def test_compiled_artifact_preflight_refusal_spends_no_model1_budget(
+        self, conn: sqlite3.Connection, tmp_path: Path, tool: str
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-preflight-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="mission-preflight"), design_id=design_id
+        )
+        external_calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            smoke_fn=(lambda *_args: external_calls.append("smoke") or SmokeReport(True, 1)),
+            diagnostic_fn=(
+                lambda *_args: external_calls.append("diagnostic") or _DEFAULT_DIAGNOSTIC_LOG
+            ),
+        )
+        mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=1)
+        handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_verify_tool_definitions(context)
+        )[tool]
+
+        payload = _result_payload(handler(None, {
+            "design_id": design_id,
+            "mission_id": mission_id,
+            "idempotency_key": f"{tool}-preflight",
+        }))
+
+        assert payload["status"] == "error"
+        assert external_calls == []
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (0,)
+
+    def test_semantic_reserves_before_its_diagnostic_backtest_seam(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-semantic-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="mission-semantic"), design_id=design_id
+        )
+        diagnostic_calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            diagnostic_fn=(
+                lambda *_args: diagnostic_calls.append("diagnostic") or _DEFAULT_DIAGNOSTIC_LOG
+            ),
+        )
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=1)
+        handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_verify_tool_definitions(context)
+        )["run_semantic"]
+
+        payload = _result_payload(handler(None, {
+            "design_id": design_id, "mission_id": mission_id, "idempotency_key": "semantic-1"
+        }))
+
+        assert payload["ok"] is True
+        assert diagnostic_calls == ["diagnostic"]
+        assert conn.execute(
+            "SELECT kind FROM unattended_mission_budget_reservations"
+        ).fetchone() == ("MODEL1",)
+
+    def test_freeze_and_mint_reserves_before_its_diagnostic_backtest_seam(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-freeze-001"
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=_structured_design(strategy_id="mission-freeze"),
+            design_id=design_id,
+        )
+        diagnostic_calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            diagnostic_fn=(
+                lambda *_args: diagnostic_calls.append("diagnostic") or _verifying_diagnostic_log()
+            ),
+        )
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=1)
+        handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_mint_tool_definitions(context)
+        )["freeze_and_mint"]
+
+        payload = _result_payload(handler(None, {
+            "design_id": design_id,
+            "campaign_id": campaign.campaign_id,
+            "candidate_id": "20260804-eurusd-m15-mission-freeze-001",
+            "mission_id": mission_id,
+            "idempotency_key": "freeze-1",
+            "generation": 1,
+            "complexity_score": 1.0,
+        }))
+
+        assert payload["status"] == "minted"
+        assert diagnostic_calls == ["diagnostic"]
+        assert conn.execute(
+            "SELECT kind FROM unattended_mission_budget_reservations"
+        ).fetchone() == ("MODEL1",)
+
+    def test_driver_and_distinct_authoring_tools_share_one_model1_ledger(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-shared-ledger-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="mission-shared-ledger"), design_id=design_id
+        )
+        smoke_calls: list[str] = []
+        diagnostic_calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            smoke_fn=(
+                lambda *_args: smoke_calls.append("smoke") or SmokeReport(passed=True, trades=5)
+            ),
+            diagnostic_fn=(
+                lambda *_args: diagnostic_calls.append("semantic") or _DEFAULT_DIAGNOSTIC_LOG
+            ),
+        )
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=3)
+        MissionCoordinator(conn).reserve_execution_budget(
+            mission_id,
+            reservation_id="driver-model1-1",
+            kind=MissionExecutionBudgetKind.MODEL1,
+            logical_subject="driver smoke",
+            intent_sha256="b" * 64,
+        )
+        handlers = {
+            item.tool.name: item.handler
+            for item in mcp_verification_module.build_verify_tool_definitions(context)
+        }
+
+        assert _result_payload(handlers["run_smoke"](None, {
+            "design_id": design_id,
+            "mission_id": mission_id,
+            "idempotency_key": "smoke-1",
+        }))["ok"] is True
+        assert _result_payload(handlers["run_semantic"](None, {
+            "design_id": design_id,
+            "mission_id": mission_id,
+            "idempotency_key": "semantic-1",
+        }))["ok"] is True
+        exhausted = _result_payload(handlers["run_smoke"](None, {
+            "design_id": design_id,
+            "mission_id": mission_id,
+            "idempotency_key": "smoke-2",
+        }))
+
+        assert exhausted["error"] == "ValueError"
+        assert smoke_calls == ["smoke"]
+        assert diagnostic_calls == ["semantic"]
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations WHERE kind='MODEL1'"
+        ).fetchone() == (3,)
+
+    def test_mcp_handler_reservation_survives_restart(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "mission-mcp-restart.db"
+        first = db.connect(path)
+        design_id = "20260804-eurusd-m15-mission-restart-001"
+        campaign = _register_and_author(
+            first, tmp_path, design=_design(strategy_id="mission-restart"), design_id=design_id
+        )
+        first_context = _verification_context(first, tmp_path, campaign=_bind(campaign))
+        verify_compile(first_context.workspace, first_context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(first, campaign, model1_dispatches=1)
+        first_handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_verify_tool_definitions(first_context)
+        )["run_smoke"]
+        assert _result_payload(first_handler(None, {
+            "design_id": design_id,
+            "mission_id": mission_id,
+            "idempotency_key": "before-restart",
+        }))["ok"] is True
+        first.close()
+
+        reopened = db.connect(path)
+        try:
+            restored_campaign = CampaignRepository(reopened).get(campaign.campaign_id)
+            restored_context = _verification_context(
+                reopened, tmp_path, campaign=_bind(restored_campaign)
+            )
+            restored_handler = dict(
+                (item.tool.name, item.handler)
+                for item in mcp_verification_module.build_verify_tool_definitions(restored_context)
+            )["run_smoke"]
+            payload = _result_payload(restored_handler(None, {
+                "design_id": design_id,
+                "mission_id": mission_id,
+                "idempotency_key": "after-restart",
+            }))
+            assert payload["error"] == "ValueError"
+            assert reopened.execute(
+                "SELECT count(*) FROM unattended_mission_budget_reservations"
+            ).fetchone() == (1,)
+        finally:
+            reopened.close()
+
+    def test_concurrent_handlers_admit_only_available_reservations_before_dispatch(
+        self, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "mission-mcp-concurrency.db"
+        setup = db.connect(path)
+        design_id = "20260804-eurusd-m15-mission-concurrency-001"
+        campaign = _register_and_author(
+            setup, tmp_path, design=_design(strategy_id="mission-concurrency"), design_id=design_id
+        )
+        context = _verification_context(setup, tmp_path, campaign=_bind(campaign))
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(setup, campaign, model1_dispatches=1)
+        setup.close()
+
+        def invoke(idempotency_key: str) -> tuple[bool, int]:
+            worker = db.connect(path)
+            try:
+                restored = CampaignRepository(worker).get(campaign.campaign_id)
+                calls: list[str] = []
+                worker_context = _verification_context(
+                    worker,
+                    tmp_path,
+                    campaign=_bind(restored),
+                    smoke_fn=(
+                        lambda *_args: calls.append(idempotency_key)
+                        or SmokeReport(passed=True, trades=5)
+                    ),
+                )
+                handler = dict(
+                    (item.tool.name, item.handler)
+                    for item in mcp_verification_module.build_verify_tool_definitions(
+                        worker_context
+                    )
+                )["run_smoke"]
+                payload = _result_payload(handler(None, {
+                    "design_id": design_id,
+                    "mission_id": mission_id,
+                    "idempotency_key": idempotency_key,
+                }))
+                return payload["ok"] is True, len(calls)
+            finally:
+                worker.close()
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outcomes = list(pool.map(invoke, ("concurrent-1", "concurrent-2")))
+
+        assert sum(admitted for admitted, _calls in outcomes) == 1
+        assert sum(calls for _admitted, calls in outcomes) == 1
+
+    def test_changed_artifact_identity_conflicts_for_reused_idempotency_before_dispatch(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design_id = "20260804-eurusd-m15-mission-identity-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="mission-identity"), design_id=design_id
+        )
+        smoke_calls: list[str] = []
+        context = _verification_context(
+            conn,
+            tmp_path,
+            campaign=_bind(campaign),
+            smoke_fn=(
+                lambda *_args: smoke_calls.append("smoke") or SmokeReport(passed=True, trades=5)
+            ),
+        )
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=2)
+        handler = dict(
+            (item.tool.name, item.handler)
+            for item in mcp_verification_module.build_verify_tool_definitions(context)
+        )["run_smoke"]
+        arguments = {
+            "design_id": design_id,
+            "mission_id": mission_id,
+            "idempotency_key": "same-key",
+        }
+        assert _result_payload(handler(None, arguments))["ok"] is True
+
+        authoring = _authoring_context(conn, tmp_path, campaign=_bind(campaign)).workspace
+        write_project_file(
+            authoring,
+            design_id=design_id,
+            relpath="mission-identity.mq5",
+            content=_GOOD_SOURCE + "\n// changed\n",
+        )
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        payload = _result_payload(handler(None, arguments))
+
+        assert payload["error"] == "ValueError"
+        assert smoke_calls == ["smoke"]
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (1,)
 
 
 class TestResearchServerRegistersVerifyAndMintTools:

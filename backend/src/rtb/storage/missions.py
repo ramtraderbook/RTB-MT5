@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from rtb.storage.db import transaction
@@ -27,7 +27,8 @@ class MissionRepository:
         )
         pending = self._conn.execute(
             "SELECT effect_id FROM unattended_mission_effects WHERE mission_id=? "
-            "AND state='DISPATCHED' ORDER BY rowid DESC LIMIT 1", (row[0],)
+            "AND kind IN ('AUTHOR_VERIFIED','PIPELINE_ADMITTED') "
+            "AND state IN ('DISPATCHED','UNCERTAIN') ORDER BY rowid DESC LIMIT 1", (row[0],)
         ).fetchone()
         return MissionRecord(
             row[0], MissionState(state), row[1], readiness, outcome,
@@ -56,6 +57,203 @@ class MissionRepository:
             if existing.authorization_json != authorization_json:
                 raise ValueError("operation digest was already authorized with different authority")
             return existing
+
+    def bind_authorization(self, mission_id: str, campaign_id: int, request_id: int) -> None:
+        """Append the exact campaign/request created with this mission authority."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            self._conn.execute(
+                "INSERT INTO unattended_mission_campaign_bindings(mission_id,campaign_id,request_id) "
+                "VALUES(?,?,?)", (mission_id, campaign_id, request_id),
+            )
+
+    def bind_native_drive(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int, operator_job_id: str,
+    ) -> None:
+        """Append one mission-bound native driver without reserving an OOS look."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            record = self.get(mission_id)
+            expires = datetime.fromisoformat(record.expires_at_utc.replace("Z", "+00:00"))
+            pipeline = self._conn.execute(
+                "SELECT 1 FROM unattended_mission_effects WHERE mission_id=? "
+                "AND kind='PIPELINE_ADMITTED' AND state='DISPATCHED'",
+                (mission_id,),
+            ).fetchone()
+            binding = self._conn.execute(
+                "SELECT 1 FROM unattended_mission_campaign_bindings b "
+                "JOIN candidates c ON c.campaign_id=b.campaign_id "
+                "JOIN operator_jobs j ON j.id=? AND j.kind='drive' "
+                "AND j.campaign_public_id=(SELECT campaign_id FROM campaigns WHERE id=b.campaign_id) "
+                "AND j.candidate_public_id=c.candidate_id "
+                "WHERE b.mission_id=? AND c.id=?",
+                (operator_job_id, mission_id, candidate_id),
+            ).fetchone()
+            if (record.state.value != "ACTIVE" or record.readiness != "authoring_verified"
+                    or expires <= datetime.now(UTC) or pipeline is None or binding is None):
+                raise ValueError("mission-bound drive is missing or invalid")
+            existing = self._conn.execute(
+                "SELECT candidate_id,operator_job_id FROM unattended_mission_drive_bindings WHERE mission_id=?",
+                (mission_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing == (candidate_id, operator_job_id):
+                    return
+                raise ValueError("mission-bound drive is already reserved")
+            self._conn.execute(
+                "INSERT INTO unattended_mission_drive_bindings("
+                "mission_id,candidate_id,operator_job_id,final_oos_effect_id) VALUES(?,?,?,NULL)",
+                (mission_id, candidate_id, operator_job_id),
+            )
+
+    def reserve_final_oos_drive(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+        operator_job_id: str, effect_id: str, intent_sha256: str, now: datetime,
+    ) -> None:
+        """Atomically bind one native drive and its pre-launch FINAL_OOS intent."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            try:
+                record = self.get(mission_id)
+            except KeyError as error:
+                raise ValueError("mission-bound final-OOS intent is missing or invalid") from error
+            expires = datetime.fromisoformat(record.expires_at_utc.replace("Z", "+00:00"))
+            if (
+                record.state.value != "ACTIVE"
+                or record.readiness != "authoring_verified"
+                or expires <= now
+                or self._conn.execute(
+                    "SELECT 1 FROM unattended_mission_effects WHERE mission_id=? "
+                    "AND kind='PIPELINE_ADMITTED' AND state='DISPATCHED'", (mission_id,)
+                ).fetchone() is None
+            ):
+                raise ValueError("mission-bound final-OOS intent is missing or invalid")
+            try:
+                authorization = json.loads(record.authorization_json)
+            except json.JSONDecodeError as error:
+                raise ValueError("mission-bound final-OOS intent is missing or invalid") from error
+            if not authorization.get("allow_final_oos"):
+                raise ValueError("mission-bound final-OOS intent is missing or invalid")
+            binding = self._conn.execute(
+                "SELECT 1 FROM unattended_mission_campaign_bindings b "
+                "JOIN candidates c ON c.campaign_id=b.campaign_id "
+                "JOIN operator_jobs j ON j.id=? AND j.kind='drive' "
+                "AND j.campaign_public_id=(SELECT campaign_id FROM campaigns WHERE id=b.campaign_id) "
+                "AND j.candidate_public_id=c.candidate_id "
+                "WHERE b.mission_id=? AND b.campaign_id=? AND c.id=?",
+                (operator_job_id, mission_id, campaign_id, candidate_id),
+            ).fetchone()
+            if binding is None:
+                raise ValueError("mission-bound final-OOS intent is missing or invalid")
+            existing = self._conn.execute(
+                "SELECT candidate_id,operator_job_id,final_oos_effect_id FROM unattended_mission_drive_bindings WHERE mission_id=?",
+                (mission_id,),
+            ).fetchone()
+            if existing is not None:
+                if existing == (candidate_id, operator_job_id, effect_id):
+                    return
+                raise ValueError("mission-bound final-OOS intent is already reserved")
+            self._conn.execute(
+                "INSERT INTO unattended_mission_effects(mission_id,effect_id,kind,intent_sha256,state) "
+                "VALUES(?,?,?,?, 'DISPATCHED')",
+                (mission_id, effect_id, "FINAL_OOS", intent_sha256),
+            )
+            self._conn.execute(
+                "INSERT INTO unattended_mission_drive_bindings("
+                "mission_id,candidate_id,operator_job_id,final_oos_effect_id) VALUES(?,?,?,?)",
+                (mission_id, candidate_id, operator_job_id, effect_id),
+            )
+
+    def reserve_execution_budget(
+        self,
+        mission_id: str,
+        *,
+        reservation_id: str,
+        kind: str,
+        logical_subject: str,
+        intent_sha256: str,
+        now: datetime,
+    ) -> str:
+        """Append exactly one pre-dispatch reservation under the frozen authority.
+
+        The ``BEGIN IMMEDIATE`` transaction serializes every global count and the
+        first tester-dispatch clock.  A reservation deliberately has no release:
+        a caller that crashes after this method returns has spent the unit.
+        """
+        from rtb.mission import MissionExecutionBudgetKind, MissionExecutionBudgetLimits
+
+        try:
+            budget_kind = MissionExecutionBudgetKind(kind)
+        except ValueError as error:
+            raise ValueError("execution budget reservation kind is unsupported") from error
+        if not reservation_id or not logical_subject:
+            raise ValueError("reservation identity and logical subject are required")
+        if len(intent_sha256) != 64 or any(char not in "0123456789abcdef" for char in intent_sha256):
+            raise ValueError("reservation intent digest must be lowercase SHA-256")
+        now = now.astimezone(UTC)
+        reserved_at_utc = now.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        with mission_write_authority(self._conn), transaction(self._conn):
+            replay = self._conn.execute(
+                "SELECT mission_id,kind,logical_subject,intent_sha256 "
+                "FROM unattended_mission_budget_reservations WHERE reservation_id=?",
+                (reservation_id,),
+            ).fetchone()
+            if replay is not None:
+                if replay == (mission_id, budget_kind.value, logical_subject, intent_sha256):
+                    return "replayed"
+                raise ValueError("reservation identity is already bound to different reservation")
+            try:
+                record = self.get(mission_id)
+            except KeyError as error:
+                raise ValueError("mission execution authority is missing") from error
+            # New capacity is authority for an actively executing mission only.
+            # The exact replay above intentionally precedes this check: a previously
+            # committed reservation remains an idempotent fact after a terminal
+            # transition, but no new unit may be admitted outside ACTIVE.
+            if record.state.value != "ACTIVE":
+                raise ValueError("mission execution authority is not active")
+            expires = datetime.fromisoformat(record.expires_at_utc.replace("Z", "+00:00"))
+            if expires <= now:
+                raise ValueError("mission execution authority has expired")
+            try:
+                authorization = json.loads(record.authorization_json)
+                raw_limits = authorization.get("execution_budget")
+                limits = (
+                    MissionExecutionBudgetLimits.model_validate(raw_limits)
+                    if raw_limits is not None else None
+                )
+            except (AttributeError, TypeError, ValueError, json.JSONDecodeError) as error:
+                raise ValueError("mission execution authority is malformed") from error
+            if limits is None:
+                return "legacy_unbounded"
+            first_tester = self._conn.execute(
+                "SELECT reserved_at_utc FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind IN ('MODEL1','MODEL4_REVALIDATION','FINAL_OOS') "
+                "ORDER BY reserved_at_utc,rowid LIMIT 1",
+                (mission_id,),
+            ).fetchone()
+            if first_tester is not None:
+                started = datetime.fromisoformat(first_tester[0].replace("Z", "+00:00"))
+                if now >= started + timedelta(seconds=limits.wall_clock_seconds):
+                    raise ValueError("mission execution wall-clock budget has expired")
+            limit_field = {
+                MissionExecutionBudgetKind.MODEL1: "model1_dispatches",
+                MissionExecutionBudgetKind.MODEL4_REVALIDATION: "model4_revalidation_dispatches",
+                MissionExecutionBudgetKind.FINAL_OOS: "final_oos_dispatches",
+                MissionExecutionBudgetKind.DRIVE_ADMISSION: "drive_admissions",
+                MissionExecutionBudgetKind.TRANSIENT_RETRY: "global_transient_retries",
+            }[budget_kind]
+            consumed = int(self._conn.execute(
+                "SELECT count(*) FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind=?",
+                (mission_id, budget_kind.value),
+            ).fetchone()[0])
+            if consumed >= getattr(limits, limit_field):
+                raise ValueError("mission execution budget is exhausted")
+            self._conn.execute(
+                "INSERT INTO unattended_mission_budget_reservations("
+                "mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc"
+                ") VALUES(?,?,?,?,?,?)",
+                (mission_id, reservation_id, budget_kind.value, logical_subject, intent_sha256, reserved_at_utc),
+            )
+        return "reserved"
 
     def get_by_digest(self, digest: str):
         return self._get("digest", digest)
@@ -118,8 +316,19 @@ class MissionRepository:
             if (current.state.value, current.readiness, current.pending_action) != (
                 expected_state, expected_readiness, expected_pending_action
             ):
-                if (current.state.value, current.readiness, current.measured_outcome, current.pending_action) == (
-                    state.value, readiness, measured_outcome, effect_id
+                latest_effect = self._conn.execute(
+                    "SELECT effect_id FROM unattended_mission_transitions WHERE mission_id=? "
+                    "ORDER BY ordinal DESC LIMIT 1",
+                    (mission_id,),
+                ).fetchone()
+                if (
+                    (current.state.value, current.readiness, current.measured_outcome) == (
+                        state.value, readiness, measured_outcome
+                    )
+                    and (
+                        current.pending_action == effect_id
+                        or (current.pending_action is None and latest_effect == (effect_id,))
+                    )
                 ) or self._is_exhausted_recovery_replay(
                     current, state, readiness, measured_outcome, effect_id, expected_pending_action
                 ):
@@ -206,10 +415,35 @@ class MissionRepository:
                 raise ValueError("effect acknowledgement is not valid for its durable state")
 
     def open_effect(self, mission_id: str):
+        """Return open coordinator effects, never FINAL_OOS native intent."""
         return self._conn.execute(
             "SELECT effect_id,kind,intent_sha256,state FROM unattended_mission_effects "
-            "WHERE mission_id=? AND state IN ('DISPATCHED','UNCERTAIN') ORDER BY rowid LIMIT 1", (mission_id,)
+            "WHERE mission_id=? AND kind IN ('AUTHOR_VERIFIED','PIPELINE_ADMITTED') "
+            "AND state IN ('DISPATCHED','UNCERTAIN') ORDER BY rowid LIMIT 1", (mission_id,)
         ).fetchone()
+
+    def has_native_drive_binding(self, mission_id: str) -> bool:
+        """Whether exact native-drive observation authority remains dispatched.
+
+        A pre-OOS drive has no final-OOS effect, but its immutable binding still
+        identifies the one native job whose running or terminal facts may be
+        observed while PIPELINE_ADMITTED remains explicitly unacknowledged.
+        """
+        return self._conn.execute(
+            "SELECT 1 FROM unattended_mission_drive_bindings d "
+            "JOIN unattended_mission_campaign_bindings b "
+            "ON b.mission_id=d.mission_id "
+            "JOIN candidates c ON c.id=d.candidate_id AND c.campaign_id=b.campaign_id "
+            "JOIN campaigns campaign ON campaign.id=b.campaign_id "
+            "JOIN operator_jobs job ON job.id=d.operator_job_id AND job.kind='drive' "
+            "AND job.candidate_public_id=c.candidate_id "
+            "AND job.campaign_public_id=campaign.campaign_id "
+            "LEFT JOIN unattended_mission_effects effect "
+            "ON effect.mission_id=d.mission_id AND effect.effect_id=d.final_oos_effect_id "
+            "WHERE d.mission_id=? AND (d.final_oos_effect_id IS NULL "
+            "OR (effect.kind='FINAL_OOS' AND effect.state='DISPATCHED'))",
+            (mission_id,),
+        ).fetchone() is not None
 
     def action_attempts(self, mission_id: str, action: str) -> int:
         return int(self._conn.execute(

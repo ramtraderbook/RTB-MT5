@@ -218,6 +218,7 @@ def execute_exploratory_backtest(
     tester_runner: Callable[..., Path],
     owned_evidence_probe: Callable[[], tuple[str, str, str]],
     recorded_at_utc: str,
+    before_dispatch: Callable[[], None] | None = None,
 ) -> ExploratoryExecutionReceipt:
     reservation.require_complete()
     pre = bar_probe("pre")
@@ -228,6 +229,8 @@ def execute_exploratory_backtest(
         or pre.window_to_utc != reservation.window_to_utc
     ):
         raise ExploratoryExecutionError("exploratory symbol/window identity differs")
+    if before_dispatch is not None:
+        before_dispatch()
     report = tester_runner(model=1, optimization=False)
     consumed, post = bar_probe("consumed"), bar_probe("post")
     identities = (pre.canonical_sha256(), consumed.canonical_sha256(), post.canonical_sha256())

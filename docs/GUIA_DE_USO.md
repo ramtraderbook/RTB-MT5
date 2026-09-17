@@ -314,6 +314,38 @@ desde React.
 Doctor captura el perfil, valida ticks, persiste el manifiesto inmutable y crea
 la campaña. `READY` confirma infraestructura y dataset; no rentabilidad.
 
+### Misión desatendida: ruta de producción
+
+Para una misión desatendida, prepará primero **solo** el perfil profesional:
+
+```powershell
+./.venv/Scripts/python.exe -m rtb.doctor --prepare-professional-profile ...
+```
+
+Esa ruta no crea una campaña. La única escritora de campaña es
+`authorize_unattended_mission`, después de un `preview_unattended_mission` de solo lectura.
+
+| Paso | Qué verificar |
+|---|---|
+| 1. Preparar perfil | Perfil profesional válido; todavía no existe campaña creada por Doctor. |
+| 2. Previsualizar y autorizar | La autorización compromete exactamente una campaña, la solicitud inmutable y la autoridad de misión. |
+| 3. Vincular y crear | Vinculá la campaña; después creá, verificá y minteá con las operaciones MCP existentes. |
+| 4. Admitir y ejecutar | Esperá `PIPELINE_ADMITTED`; el drive ligado a la misión compromete binding del job, intención OOS y presupuesto de admisión antes del lanzamiento. |
+| 5. Entregar y leer | Cuando el job nativo exacto esté terminal (`succeeded`, `failed`, `refused` o `lost`), obtené su digest desde `get_unattended_mission_progress` y entregalo. Mientras esté queued/running no hay digest entregable. No entregues textos de veredicto. |
+
+La autorización puede congelar presupuestos explícitos para Model1, revalidación Model4,
+OOS final, admisión de drive, reintentos transitorios globales y tiempo total transcurrido. FINAL_OOS es intención de autoridad del driver, no una acción del coordinador: la reconciliación no la convierte en `NEEDS_DECISION`.
+Cada reserva se consume antes del despacho, es durable y compartida entre la autoría MCP y
+el driver nativo; sobrevive reinicios y concurrencia. Un trabajo incierto no libera su
+reserva. Repetir una reserva **no** autoriza repetir ejecución externa: autoría y driver la
+rechazan, salvo que una operación de nivel superior devuelva su resultado durable ya
+comprometido.
+
+Los hechos nativos de candidato, job y OOS determinan `REJECTED`,
+`INSUFFICIENT_EVIDENCE`, `NEEDS_DECISION` o `APPROVED`. Las rutas sin misión siguen siendo
+compatibles y sin límites; una misión histórica sin `execution_budget` no recibe límites
+retroactivos. Esta ruta no agrega capacidad de trading en vivo ni mutación de órdenes.
+
 ## 7. Vincular la TUI a la campaña
 
 1. Abra **Campaigns** y busque el `campaign_id` devuelto por Doctor.
@@ -673,13 +705,17 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
 
 ## Resumen
 
+**Ruta de misión desatendida:**
+
 ```text
-Hipótesis -> memoria -> campaña/perfil/pipeline -> Doctor
--> React prepara binding -> MCP `bind_campaign` -> MCP crea candidato
--> revisión humana -> autorización OOS -> gates
--> rechazo, inconclusión o aprobación limitada a demo
--> cierre auditable
+Perfil profesional -> preview/autorización de una campaña -> bind
+-> crear/verificar/mintear -> PIPELINE_ADMITTED -> drive ligado a misión
+-> evidencia nativa -> progreso: rechazo, evidencia insuficiente,
+decisión necesaria o aprobación limitada a demo
 ```
+
+La ruta histórica sin misión sigue disponible: campaña/perfil/pipeline -> Doctor -> binding
+-> MCP crea candidato -> revisión humana -> autorización OOS -> gates.
 
 La persona dirige el propósito. El LLM realiza el trabajo técnico. RTB-MT5
 protege el experimento y la evidencia. MetaTrader 5 ejecuta las pruebas. React

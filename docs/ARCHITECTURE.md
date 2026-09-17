@@ -283,14 +283,32 @@ either guarantee.
 There are exactly six backend `__main__.py` composition roots: `rtb.api`,
 `rtb.approved`, `rtb.doctor`, `rtb.mcp`, `rtb.orchestrator`, and `rtb.reporting`.
 `rtb.doctor` owns readiness diagnosis and exclusive tester-profile capture. Its
-professional capture service derives the campaign evaluation windows, streams real
-`CopyTicksRange` observations through the owned MT5 lease, builds the canonical v2
-manifest, persists the immutable profile, and atomically creates the campaign,
-its immutable real-tick admission policy, robustness/true-WFO configuration, and
-profile binding. Doctor, repository selection,
-campaign creation, and the driver reuse one professional acceptance verifier; manual
-dataset declarations remain non-professional. The dev launcher and React/Vite remain
-process launchers outside that root count.
+professional capture service derives evaluation windows, streams real `CopyTicksRange`
+observations through the owned MT5 lease, builds the canonical v2 manifest, and persists
+the immutable profile. `python -m rtb.doctor --prepare-professional-profile` is the
+profile-only preparation route: it creates no campaign. The existing combined capture path
+remains compatible; for an unattended mission, `authorize_unattended_mission` is the sole
+campaign writer. Doctor, repository selection, campaign creation, and the driver reuse one
+professional acceptance verifier; manual dataset declarations remain non-professional. The
+dev launcher and React/Vite remain process launchers outside that root count.
+
+### Unattended mission production integration
+
+The supported path is **prepare professional profile → preview/authorize one campaign →
+bind → author/verify/mint → pull `PIPELINE_ADMITTED` → mission-bound drive → submit native
+evidence → read progress**. Preview is read-only. Authorization is content-bound and
+atomically persists the one campaign, immutable request, and mission authority; workspace
+creation remains a later external effect.
+
+| Concern | Architectural rule |
+|---|---|
+| Budget | Authorization may freeze explicit Model1, Model4 revalidation, final-OOS, drive-admission, global transient-retry, and elapsed-wall-clock limits. Reservations are durable pre-dispatch consumption shared by MCP authoring and the native driver; they survive restart/concurrency and uncertain work is never released. |
+| Replay | Reservation replay is not execution replay. External authoring/driver dispatch refuses it unless a higher-level operation returns its own committed durable result. |
+| Drive | Mission-bound admission commits the job binding, final-OOS intent, and admission budget before launch. FINAL_OOS is native-driver authority, not a coordinator action, so reconciliation ignores it while preserving coordinator-effect uncertainty handling. |
+| Outcome | Callers submit exact evidence digests, never verdict strings. `get_unattended_mission_progress` exposes the digest only after the exact mission-bound native job reaches `succeeded`, `failed`, `refused`, or `lost`; queued/running jobs cannot generate or submit one. Native candidate, job, and OOS facts determine `REJECTED`, `INSUFFICIENT_EVIDENCE`, `NEEDS_DECISION`, or `APPROVED`. |
+| Compatibility | Missionless paths remain compatible and unbounded; historical missions without `execution_budget` are not retroactively bounded. |
+
+This integration introduces no live-trading or order-mutation capability.
 
 Operator jobs are durable and exclusive by active terminal, campaign, and
 candidate. On Windows the payload is created suspended, assigned to a

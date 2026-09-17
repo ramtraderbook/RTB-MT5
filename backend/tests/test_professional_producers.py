@@ -536,6 +536,9 @@ def test_revalidation_reject_then_pass_persists_only_second_position_causality(
     attempts: list[str] = []
 
     def boundary(*, attempt_id, reservation, ordinal, **_kwargs):
+        before_dispatch = _kwargs.get("before_dispatch")
+        if before_dispatch is not None:
+            before_dispatch()
         execution = _execution(attempt_id, reservation)
         receipt = dataclasses.replace(
             execution.receipt,
@@ -719,6 +722,9 @@ def test_revalidation_candidate_pass_projection_crash_replays_without_model4_red
     dispatches: list[str] = []
 
     def boundary(*, attempt_id, reservation, recorded_at_utc, **_kwargs):
+        before_dispatch = _kwargs.get("before_dispatch")
+        if before_dispatch is not None:
+            before_dispatch()
         execution = _execution(attempt_id, reservation)
         receipt_time = f"{recorded_at_utc[:17]}{int(recorded_at_utc[17:19]) + 1:02d}Z"
         receipt = dataclasses.replace(
@@ -1389,6 +1395,75 @@ def test_professional_boundary_shares_rotating_journal_with_observer(
     assert captured["tester_timeout"] == 300.0
 
 
+@pytest.mark.parametrize("stage", ("winner-revalidation", "final-oos"))
+def test_professional_boundary_preflight_failure_does_not_reserve_or_run_tester(
+    tmp_path: Path,
+    stage: str,
+) -> None:
+    source = tmp_path / "candidate.mq5"
+    source.write_text("// instrumented", encoding="utf-8")
+    events: list[str] = []
+    profile = SimpleNamespace(
+        require_professional_decisive=lambda: (_ for _ in ()).throw(ValueError("profile invalid")),
+        symbol="EURUSD",
+        model=4,
+    )
+    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path))
+    reservation = SimpleNamespace(canonical_sha256=lambda: "a" * 64)
+
+    with pytest.raises(ValueError, match="profile invalid"):
+        OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)(
+            approved=object(), artifacts=artifacts, reservation=reservation,
+            stage=stage, ordinal=1, professional_profile=profile,
+            attempt_id="attempt-1", evaluation_mode="tick",
+            before_dispatch=lambda: events.append("reserved"),
+        )
+
+    assert events == []
+
+
+def test_professional_boundary_reserves_immediately_before_owned_tester(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "candidate.mq5"
+    source.write_text("// instrumented", encoding="utf-8")
+    events: list[str] = []
+    monkeypatch.setattr("rtb.tester.attestation.parse_mql_dependency_plan", lambda _text: ((), ()))
+    monkeypatch.setattr("rtb.tester.attestation.IndependentRunObserver", lambda *_a, **_k: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", lambda **_k: object())
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.EffectiveTesterConfiguration.from_profile", lambda _p: object(),
+    )
+    monkeypatch.setattr(
+        "rtb.tester.backtest.run_backtest", lambda *_a, **_k: events.append("tester") or source,
+    )
+
+    def execute(*_args, **kwargs):
+        kwargs["tester_runner"]()
+        raise RuntimeError("stop after tester")
+
+    monkeypatch.setattr("rtb.orchestrator.producers.execute_attested_diagnostic_backtest", execute)
+    profile = SimpleNamespace(require_professional_decisive=lambda: None, symbol="EURUSD", model=4)
+    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path))
+    reservation = SimpleNamespace(
+        canonical_sha256=lambda: "a" * 64,
+        requested_period="M1", requested_parameters_json="{}",
+        requested_window_from_utc="2026-08-19T00:00:00Z",
+        requested_window_to_utc="2026-08-20T00:00:00Z",
+    )
+
+    with pytest.raises(RuntimeError, match="stop after tester"):
+        OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)(
+            approved=object(), artifacts=artifacts, reservation=reservation,
+            stage="winner-revalidation", ordinal=1, professional_profile=profile,
+            attempt_id="attempt-1", evaluation_mode="tick",
+            before_dispatch=lambda: events.append("reserved"),
+        )
+
+    assert events == ["reserved", "tester"]
+
+
 @pytest.mark.parametrize(("explicit_timeout", "expected_timeout"), ((None, 300.0), (780, 780.0)))
 def test_professional_boundary_forwards_tester_timeout_to_execution_and_startup_wait(
     tmp_path: Path,
@@ -1710,6 +1785,9 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
 
     def boundary(**kwargs) -> ProfessionalBoundaryExecution:
         nonlocal crash_after_final_oos_seal
+        before_dispatch = kwargs.get("before_dispatch")
+        if before_dispatch is not None:
+            before_dispatch()
         reservation = kwargs["reservation"]
         window = require_evaluation_window(
             __import__("rtb.tester.tickdata", fromlist=["parse_evaluation_dataset_manifest"])
@@ -1846,6 +1924,9 @@ def test_composition_root_runs_authenticated_wfo_through_pipeline_boundary(
         return execution
 
     def exploratory(**kwargs) -> ExploratoryBoundaryExecution:
+        before_dispatch = kwargs.get("before_dispatch")
+        if before_dispatch is not None:
+            before_dispatch()
         dispatch = kwargs["dispatch"]
         reservation = ExploratoryReservation(
             candidate.candidate_id, dispatch.dispatch_id, dispatch.plan_sha256,

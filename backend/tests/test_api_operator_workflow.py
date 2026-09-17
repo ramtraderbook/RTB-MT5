@@ -24,6 +24,7 @@ from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.mission import MissionAction, MissionCoordinator
 from rtb.operator_jobs.admission import (
     AdmissionInvalidRequestError,
     CandidateDriveRequest,
@@ -40,6 +41,7 @@ from rtb.storage.campaigns import (
     ExecutionProfileRepository,
 )
 from rtb.storage.evidence import ProfessionalAttemptRepository
+from rtb.storage.missions import MissionRepository
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.tester.professional_profile import symbol_contract_sha256
 from rtb.tester.tickdata import (
@@ -559,6 +561,305 @@ def test_drive_preserves_oos_confirmation_and_deduplicates_active_terminal(
         assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def _authorize_existing_campaign_mission(conn, campaign_id: int) -> str:
+    request_id = "mission-drive-request"
+    conn.execute(
+        "INSERT INTO research_requests("
+        "request_id,campaign_id,original_instruction,instruction_sha256,normalized_request_json,"
+        "design_json,assumptions_json,ambiguities_json,provider_metadata_json,execution_mode,"
+        "stage,design_id,created_at_utc,updated_at_utc) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (
+            request_id, campaign_id, "mission drive", "a" * 64, "{}", None, "[]", "[]", "{}",
+            "AUTOMATIC", "READY_FOR_AUTHORING", None,
+            "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z",
+        ),
+    )
+    request_row_id = conn.execute(
+        "SELECT id FROM research_requests WHERE request_id=?", (request_id,)
+    ).fetchone()[0]
+    repository = MissionRepository(conn)
+    mission = repository.authorize(
+        "b" * 64,
+        json.dumps({"allow_final_oos": True, "retry_budget": 0}),
+        "2099-01-01T00:00:00+00:00",
+    )
+    repository.bind_authorization(mission.mission_id, campaign_id, request_row_id)
+    coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    coordinator._create(mission.mission_id)
+    coordinator.dispatch_effect(
+        mission.mission_id, MissionAction.AUTHOR_VERIFIED.value, "mission-author", "c" * 64
+    )
+    coordinator.acknowledge_effect(mission.mission_id, "mission-author", "d" * 64)
+    coordinator.advance(
+        mission.mission_id, MissionAction.AUTHOR_VERIFIED, effect_id="mission-author"
+    )
+    coordinator.dispatch_effect(
+        mission.mission_id, MissionAction.PIPELINE_ADMITTED.value, "mission-pipeline", "c" * 64
+    )
+    return mission.mission_id
+
+
+def _transition_mission_to_rejected_after_drive(conn, mission_id: str) -> None:
+    """Move only the mission projection; the committed drive remains untouched."""
+    coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
+    coordinator.acknowledge_effect(mission_id, "mission-pipeline", "e" * 64)
+    coordinator.advance(mission_id, MissionAction.PIPELINE_ADMITTED, effect_id="mission-pipeline")
+    coordinator.dispatch_effect(mission_id, MissionAction.REJECT.value, "mission-reject", "f" * 64)
+    coordinator.acknowledge_effect(mission_id, "mission-reject", "a" * 64)
+    assert coordinator.advance(
+        mission_id, MissionAction.REJECT, effect_id="mission-reject"
+    ).state.value == "REJECTED"
+
+
+def _mission_reservation_count(conn, mission_id: str) -> int:
+    return conn.execute(
+        "SELECT count(*) FROM unattended_mission_budget_reservations WHERE mission_id=?",
+        (mission_id,),
+    ).fetchone()[0]
+
+
+def test_mission_bound_drive_reserves_before_launch_and_is_idempotent(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    observed: list[tuple[int, int, int]] = []
+
+    def launch(database_path: Path, job_id: str, _arguments: tuple[str, ...]) -> None:
+        with db.connect(database_path) as conn:
+            observed.append((
+                conn.execute(
+                    "SELECT count(*) FROM operator_jobs WHERE id=?", (job_id,)
+                ).fetchone()[0],
+                conn.execute(
+                    "SELECT count(*) FROM unattended_mission_effects "
+                    "WHERE mission_id=? AND kind='FINAL_OOS'", (mission_id,)
+                ).fetchone()[0],
+                conn.execute(
+                    "SELECT count(*) FROM unattended_mission_drive_bindings "
+                    "WHERE mission_id=? AND operator_job_id=?", (mission_id, job_id)
+                ).fetchone()[0],
+            ))
+
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True, "mission_id": mission_id, "idempotency_key": "mission-drive",
+    }
+    first = client.post("/candidates/cand-one/drive", json=body)
+    duplicate = client.post("/candidates/cand-one/drive", json=body)
+
+    assert first.status_code == duplicate.status_code == 202
+    assert first.json()["job_id"] == duplicate.json()["job_id"]
+    assert observed == [(1, 1, 1)]
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT count(*) FROM operator_jobs").fetchone() == (1,)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_effects WHERE mission_id=?", (mission_id,)
+        ).fetchone() == (3,)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_drive_bindings "
+            "WHERE mission_id=?", (mission_id,)
+        ).fetchone() == (1,)
+
+
+def test_mission_drive_idempotency_replay_is_read_only_after_terminal_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True, "mission_id": mission_id, "idempotency_key": "late-replay",
+    }
+    first = client.post("/candidates/cand-one/drive", json=body)
+    with db.connect(database) as conn:
+        _transition_mission_to_rejected_after_drive(conn, mission_id)
+        before = _mission_reservation_count(conn, mission_id)
+
+    replay = client.post("/candidates/cand-one/drive", json=body)
+
+    assert replay.status_code == 202
+    assert replay.json()["job_id"] == first.json()["job_id"]
+    launch.assert_called_once()
+    with db.connect(database) as conn:
+        assert _mission_reservation_count(conn, mission_id) == before
+
+
+def test_mission_drive_active_replay_is_read_only_after_terminal_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True, "mission_id": mission_id,
+    }
+    first = client.post("/candidates/cand-one/drive", json=body)
+    with db.connect(database) as conn:
+        _transition_mission_to_rejected_after_drive(conn, mission_id)
+        before = _mission_reservation_count(conn, mission_id)
+
+    replay = client.post("/candidates/cand-one/drive", json=body)
+
+    assert replay.status_code == 202
+    assert replay.json()["job_id"] == first.json()["job_id"]
+    launch.assert_called_once()
+    with db.connect(database) as conn:
+        assert _mission_reservation_count(conn, mission_id) == before
+
+
+def test_mission_drive_mismatched_idempotency_identity_is_refused_after_terminal_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True,
+        "mission_id": mission_id,
+        "idempotency_key": "identity-conflict",
+    }
+    assert client.post("/candidates/cand-one/drive", json=body).status_code == 202
+    with db.connect(database) as conn:
+        _transition_mission_to_rejected_after_drive(conn, mission_id)
+        before = _mission_reservation_count(conn, mission_id)
+
+    conflict = client.post(
+        "/candidates/cand-one/drive", json={**body, "oos_spend_confirmed": False}
+    )
+
+    assert conflict.status_code == 409
+    assert conflict.json()["detail"] == (
+        "idempotency key is already bound to a different action or subject"
+    )
+    launch.assert_called_once()
+    with db.connect(database) as conn:
+        assert _mission_reservation_count(conn, mission_id) == before
+
+
+def test_mission_drive_integrity_replay_is_read_only_after_terminal_transition(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True,
+        "mission_id": mission_id,
+        "idempotency_key": "integrity-replay",
+    }
+    first = client.post("/candidates/cand-one/drive", json=body)
+    with db.connect(database) as conn:
+        _transition_mission_to_rejected_after_drive(conn, mission_id)
+        before = _mission_reservation_count(conn, mission_id)
+
+    original_by_key = OperatorJobRepository.by_idempotency_key
+    original_active = OperatorJobRepository.active_drive
+    calls = {"by_key": 0, "active": 0}
+
+    def hide_first_idempotency_lookup(repository, key):
+        calls["by_key"] += 1
+        return None if calls["by_key"] == 1 else original_by_key(repository, key)
+
+    def hide_first_active_lookup(repository, **kwargs):
+        calls["active"] += 1
+        return None if calls["active"] == 1 else original_active(repository, **kwargs)
+
+    monkeypatch.setattr(OperatorJobRepository, "by_idempotency_key", hide_first_idempotency_lookup)
+    monkeypatch.setattr(OperatorJobRepository, "active_drive", hide_first_active_lookup)
+    replay = client.post("/candidates/cand-one/drive", json=body)
+
+    assert replay.status_code == 202
+    assert replay.json()["job_id"] == first.json()["job_id"]
+    assert calls == {"by_key": 2, "active": 1}
+    launch.assert_called_once()
+    with db.connect(database) as conn:
+        assert _mission_reservation_count(conn, mission_id) == before
+
+
+@pytest.mark.parametrize(
+    "mission_id",
+    ("missing", "expired", "revoked", "candidate-mismatch"),
+)
+def test_mission_bound_oos_intent_is_required_before_candidate_job_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mission_id: str
+) -> None:
+    """Regression: mission authority must be checked and durably reserved pre-launch."""
+    client, database, _settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    response = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01",
+            "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+            # An exact public mission id is validated under the durable binding
+            # authority before the provisional job transaction can commit.
+            "mission_id": mission_id,
+        },
+    )
+
+    assert response.status_code == 422
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute(
+            "SELECT COUNT(*) FROM unattended_mission_effects "
+            "WHERE kind='FINAL_OOS'"
+        ).fetchone()[0] == 0
+    assert response.json()["detail"] == "mission-bound final-OOS intent is missing or invalid"
+
+
+@pytest.mark.parametrize("mission_id", (None, "wrong-mission"))
+def test_bound_campaign_drive_requires_exact_mission_before_job_or_reservation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mission_id: str | None,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+
+    body = {
+        "terminal_id": "research_01",
+        "profile": "config/pipeline.json",
+        "oos_spend_confirmed": True,
+    }
+    if mission_id is not None:
+        body["mission_id"] = mission_id
+    response = client.post("/candidates/cand-one/drive", json=body)
+
+    assert response.status_code == 422
+    assert response.json()["detail"] == "mission-bound drive requires the exact mission_id"
+    launch.assert_not_called()
+    with db.connect(database) as conn:
+        assert conn.execute("SELECT count(*) FROM operator_jobs").fetchone() == (0,)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (0,)
 
 
 def test_drive_refuses_exhausted_campaign_budget_without_launch(

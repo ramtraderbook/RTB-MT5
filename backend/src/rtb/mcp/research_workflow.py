@@ -62,6 +62,7 @@ class ResearchWorkflowContext:
     db_path: Path | None = None
     registry_path: Path | None = None
     pipeline_profile_root: Path | None = None
+    launch_fn: Callable[[Path, str, tuple[str, ...]], None] = launch_job
 
 
 class ResearchWorkflowContextMissingError(RuntimeError):
@@ -270,7 +271,14 @@ def _drive_handler(context: ResearchWorkflowContext | None):
             if workspace_root is not None and not isinstance(workspace_root, str):
                 raise ValueError("workspace_root must be a string")
             key = arguments.get("idempotency_key")
-            job = admit_candidate_drive(ctx.conn, candidate_id, CandidateDriveRequest(terminal_id, profile, confirmed, key if isinstance(key, str) else None, workspace_root), registry=ctx.registry, db_path=ctx.db_path, registry_path=ctx.registry_path, pipeline_profile_root=ctx.pipeline_profile_root, launch=launch_job)  # noqa: E501
+            mission_id = arguments.get("mission_id")
+            if mission_id is not None and not isinstance(mission_id, str):
+                raise ValueError("mission_id must be a string")
+            job = admit_candidate_drive(ctx.conn, candidate_id, CandidateDriveRequest(
+                terminal_id=terminal_id, profile=profile, oos_spend_confirmed=confirmed,
+                idempotency_key=key if isinstance(key, str) else None,
+                workspace_root=workspace_root, mission_id=mission_id,
+            ), registry=ctx.registry, db_path=ctx.db_path, registry_path=ctx.registry_path, pipeline_profile_root=ctx.pipeline_profile_root, launch=ctx.launch_fn)  # noqa: E501
             return _text({"job_id": job.id, "state": job.state, "candidate_id": job.candidate_public_id})  # noqa: E501
         except (OperatorJobAdmissionError, KeyError, ValueError) as exc:
             return _error(exc)
@@ -407,7 +415,7 @@ def build_research_workflow_tool_definitions(
             types.Tool(
                 name="drive_candidate",
                 description="Submit one durable candidate drive. oos_spend_confirmed=false runs eligible pre-OOS work and pauses before the holdout. Resume with true only after the HUMAN operator explicitly authorizes the single OOS look. Consent must never be inferred, including from screening continuation." + OK_CONTRACT_NOTE,  # noqa: E501
-                inputSchema={"type": "object", "properties": {"candidate_id": {"type": "string"}, "terminal_id": {"type": "string"}, "profile": {"type": "string"}, "oos_spend_confirmed": {"type": "boolean"}, "workspace_root": {"type": "string"}, "idempotency_key": {"type": "string"}}, "required": ["candidate_id", "terminal_id", "profile", "oos_spend_confirmed"]},  # noqa: E501
+                inputSchema={"type": "object", "properties": {"candidate_id": {"type": "string"}, "terminal_id": {"type": "string"}, "profile": {"type": "string"}, "oos_spend_confirmed": {"type": "boolean"}, "workspace_root": {"type": "string"}, "idempotency_key": {"type": "string"}, "mission_id": {"type": "string"}}, "required": ["candidate_id", "terminal_id", "profile", "oos_spend_confirmed"]},  # noqa: E501
             ),
             _drive_handler(context),
         ),

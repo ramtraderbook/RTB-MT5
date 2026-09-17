@@ -129,8 +129,12 @@ def _arguments_for(grammar):
     from tests.test_one_session_research_flow import _drive_arguments
 
     arguments = _drive_arguments("true")
-    if "--workspace-root" in grammar:
-        arguments += ("--workspace-root", "C:/isolated generation")
+    optional_values = {
+        "--workspace-root": "C:/isolated generation",
+        "--mission-id": "mission-grammar",
+    }
+    for flag in grammar[len(arguments[3::2]) :]:
+        arguments += (flag, optional_values[flag])
     assert arguments[3::2] == grammar
     return arguments
 

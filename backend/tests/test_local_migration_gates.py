@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import sqlite3
 import subprocess
 import sys
@@ -37,9 +38,14 @@ def test_supported_schema_migrates_to_attested_latest(starting_version: int) -> 
 
 
 def _initialize_with_cli(path: Path) -> None:
+    root = Path(__file__).resolve().parents[2]
+    environment = os.environ | {
+        "PYTHONPATH": os.pathsep.join((str(root / "backend" / "src"), str(root / "backend")))
+    }
     result = subprocess.run(
         [sys.executable, "-m", "rtb.api", "--db", str(path), "--init-db"],
-        cwd=Path(__file__).resolve().parents[2],
+        cwd=root,
+        env=environment,
         capture_output=True,
         text=True,
         check=False,
@@ -55,6 +61,30 @@ def _attested_schema_hash(path: Path) -> str:
         assert verify_migration_attestation(conn).verdict == "verified"
         assert audit_non_positive_rowids(conn).verdict == "clean"
         return _canonical_schema_sha256(conn)
+    finally:
+        conn.close()
+
+
+def test_migration_081_upgrade_attests_mission_binding_reinsert_guards() -> None:
+    conn = sqlite3.connect(":memory:")
+    try:
+        apply_migrations(conn, target_version=80)
+        apply_migrations(conn)
+        assert current_version(conn) == 81
+        assert verify_migration_attestation(conn).verdict == "verified"
+        assert {
+            row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' "
+                "AND name IN ('unattended_mission_campaign_bindings_no_reinsert', "
+                "'unattended_mission_drive_bindings_no_reinsert')"
+            )
+        } == {
+            "unattended_mission_campaign_bindings_no_reinsert",
+            "unattended_mission_drive_bindings_no_reinsert",
+        }
+        assert conn.execute(
+            "SELECT source FROM schema_migrations WHERE version=81"
+        ).fetchone() == ("executed",)
     finally:
         conn.close()
 

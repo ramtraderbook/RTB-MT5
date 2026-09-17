@@ -20,6 +20,7 @@ from rtb.mission import (
     MissionBundle,
     MissionCoordinator,
     MissionPendingAction,
+    MissionRecord,
     MissionResultKind,
     MissionState,
 )
@@ -36,10 +37,23 @@ def mission_tool_definitions(conn, now_fn):
     def coordinator() -> MissionCoordinator:
         return MissionCoordinator(conn, now_fn=lambda: _as_datetime(now_fn()))
 
+    def mission_payload(value):
+        payload = _mission_payload(value)
+        if not isinstance(value, MissionRecord):
+            return payload
+        try:
+            service = coordinator()
+            payload["native_pipeline_evidence_sha256"] = (
+                service.native_pipeline_evidence_sha256(value.mission_id)
+            )
+        except ValueError:
+            pass
+        return payload
+
     def preview(_connection, arguments):
         try:
             bundle = _bundle(arguments["bundle"])
-            return emit(_mission_payload(coordinator().preview_bundle(bundle)))
+            return emit(mission_payload(coordinator().preview_bundle(bundle)))
         except (KeyError, ValidationError, ValueError) as exc:
             return fail(exc)
 
@@ -50,7 +64,7 @@ def mission_tool_definitions(conn, now_fn):
             previewed = coordinator().preview_bundle(bundle)
             mission, campaign, request = coordinator().admit_bundle(bundle, previewed, authority)
             return emit({
-                "mission": _mission_payload(mission),
+                "mission": mission_payload(mission),
                 "campaign_id": campaign.campaign_id,
                 "request_id": request.request_id,
             })
@@ -65,7 +79,7 @@ def mission_tool_definitions(conn, now_fn):
                     value = coordinator().progress(mission_id)
                 else:
                     value = coordinator().reconcile(mission_id)
-                return emit(_mission_payload(value))
+                return emit(mission_payload(value))
             except (KeyError, ValueError) as exc:
                 return fail(exc)
 
@@ -80,8 +94,10 @@ def mission_tool_definitions(conn, now_fn):
                 record = service._create(mission_id)
             automatic = MissionAutomaticCoordinator(service, _NoopAdapter())
             action = automatic._next_action(record)
+            if record.state is MissionState.ACTIVE and action is None:
+                record = service.derive_native_outcome(mission_id)
             if record.state is not MissionState.ACTIVE or action is None:
-                return emit({"pending": None, "mission": _mission_payload(record)})
+                return emit({"pending": None, "mission": mission_payload(record)})
             return emit({"pending": _mission_payload(automatic._persist_next(record, action))})
         except (KeyError, ValueError) as exc:
             return fail(exc)
@@ -101,17 +117,36 @@ def mission_tool_definitions(conn, now_fn):
                 str(arguments.get("evidence_sha256", "")),
                 str(arguments.get("evidence_kind", "")),
             )
+            if pending.action is MissionAction.PIPELINE_ADMITTED:
+                if (
+                    result.kind is not MissionResultKind.ACCEPTED
+                    or result.evidence_kind != "native_pipeline_evidence"
+                ):
+                    raise ValueError(
+                        "pipeline submission requires persisted native pipeline evidence"
+                    )
+                service.require_native_pipeline_evidence(pending.mission_id, result.evidence_sha256)
+                # The provider result only acknowledges delivery of this request;
+                # native facts below determine the mission outcome.
+                result = MissionActionResult(
+                    result.mission_id, result.mission_digest, result.action, result.effect_id,
+                    result.intent_sha256, result.result_sha256, result.kind,
+                    result.evidence_sha256, "pipeline_admission",
+                )
             MissionAutomaticCoordinator._validate_result(pending, result)
             service.acknowledge_effect(
                 pending.mission_id, pending.effect_id, result.result_sha256,
                 result_kind=result.kind.value,
             )
             if result.kind is MissionResultKind.ACCEPTED:
-                return emit(_mission_payload(service.advance(
+                advanced = service.advance(
                     pending.mission_id, pending.action, effect_id=pending.effect_id
-                )))
+                )
+                if pending.action is MissionAction.PIPELINE_ADMITTED:
+                    advanced = service.derive_native_outcome(pending.mission_id)
+                return emit(mission_payload(advanced))
             return emit(
-                _mission_payload(service.require_decision(pending.mission_id, pending.effect_id))
+                mission_payload(service.require_decision(pending.mission_id, pending.effect_id))
             )
         except (KeyError, ValueError) as exc:
             return fail(exc)

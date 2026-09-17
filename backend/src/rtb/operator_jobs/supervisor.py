@@ -57,7 +57,12 @@ _DRIVE_FLAGS = (
     "--tick-pin-terminal-dir",
     "--oos-spend-confirmed",
 )
-_DRIVE_GRAMMARS = (_DRIVE_FLAGS, (*_DRIVE_FLAGS, "--workspace-root"))
+_DRIVE_GRAMMARS = (
+    _DRIVE_FLAGS,
+    (*_DRIVE_FLAGS, "--workspace-root"),
+    (*_DRIVE_FLAGS, "--mission-id"),
+    (*_DRIVE_FLAGS, "--workspace-root", "--mission-id"),
+)
 _EXPORT_FLAGS = ("--candidate-id", "--db", "--dest", "--generation-root")
 _STAGED_FLAGS = (
     "--candidate-id", "--dispatch-id", "--db", "--registry", "--terminal-id",
@@ -231,8 +236,15 @@ def _validate(arguments: tuple[str, ...]) -> None:
     if arguments[1] != "-m":
         raise ValueError("operator job must launch a sanctioned module")
     module = arguments[2]
-    drive_flags = next((flags for flags in _DRIVE_GRAMMARS
-                        if len(arguments) == 3 + len(flags) * 2), None)
+    drive_flags = next(
+        (
+            flags
+            for flags in _DRIVE_GRAMMARS
+            if len(arguments) == 3 + len(flags) * 2
+            and all(arguments[3 + offset * 2] == flag for offset, flag in enumerate(flags))
+        ),
+        None,
+    )
     flags = (drive_flags if module == "rtb.orchestrator" else
              _EXPORT_FLAGS if module == "rtb.approved" else
              _STAGED_FLAGS if module == "rtb.orchestrator.staged_execution" else None)

@@ -1,4 +1,4 @@
-"""Acceptance coverage for unattended-mission migrations 070--075."""
+"""Acceptance coverage for unattended-mission migrations 070--081."""
 from __future__ import annotations
 
 import sqlite3
@@ -13,10 +13,11 @@ from rtb.storage.schema import (
     apply_migrations,
     current_version,
     latest_version,
+    mission_write_authority,
 )
 
 
-@pytest.mark.parametrize("starting_version", range(69, 75))
+@pytest.mark.parametrize("starting_version", range(69, 81))
 def test_every_historical_unattended_mission_boundary_upgrades_cleanly(
     tmp_path: Path, starting_version: int
 ) -> None:
@@ -25,7 +26,7 @@ def test_every_historical_unattended_mission_boundary_upgrades_cleanly(
         apply_migrations(conn, target_version=starting_version)
         apply_migrations(conn)
 
-        assert current_version(conn) == latest_version() == 75
+        assert current_version(conn) == latest_version() == 81
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert verify_migration_attestation(conn).verdict == "verified"
         assert audit_non_positive_rowids(conn).verdict == "clean"
@@ -52,6 +53,7 @@ def test_fresh_latest_and_069_upgrade_are_canonically_equivalent(tmp_path: Path)
             "unattended_missions",
             "unattended_mission_transitions",
             "unattended_mission_effects",
+            "unattended_mission_budget_reservations",
             "unattended_missions_insert_requires_write_authority",
             "unattended_mission_transitions_insert_requires_write_authority",
             "unattended_mission_effects_insert_requires_write_authority",
@@ -60,6 +62,59 @@ def test_fresh_latest_and_069_upgrade_are_canonically_equivalent(tmp_path: Path)
     finally:
         fresh.close()
         upgraded.close()
+
+
+def test_080_upgrade_preserves_whole_seconds_and_admits_microseconds() -> None:
+    conn = sqlite3.connect(":memory:")
+    try:
+        apply_migrations(conn, target_version=79)
+        with mission_write_authority(conn):
+            conn.execute(
+                "INSERT INTO unattended_missions("
+                "mission_id,digest,state,readiness,authorization_json,expires_at_utc"
+                ") VALUES(?,?,?,?,?,?)",
+                (
+                    "mission-080", "d" * 64, "AUTHORIZED", "ready_to_author", "{}",
+                    "2030-01-01T00:00:00Z",
+                ),
+            )
+            conn.execute(
+                "INSERT INTO unattended_mission_budget_reservations("
+                "mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc"
+                ") VALUES(?,?,?,?,?,?)",
+                (
+                    "mission-080", "whole-second", "MODEL1", "subject", "a" * 64,
+                    "2026-01-01T00:00:00Z",
+                ),
+            )
+        before = conn.execute(
+            "SELECT rowid,* FROM unattended_mission_budget_reservations"
+        ).fetchone()
+        conn.commit()
+
+        apply_migrations(conn)
+
+        assert current_version(conn) == latest_version() == 81
+        assert verify_migration_attestation(conn).verdict == "verified"
+        assert conn.execute(
+            "SELECT rowid,* FROM unattended_mission_budget_reservations"
+        ).fetchone() == before
+        with mission_write_authority(conn):
+            conn.execute(
+                "INSERT INTO unattended_mission_budget_reservations("
+                "mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc"
+                ") VALUES(?,?,?,?,?,?)",
+                (
+                    "mission-080", "microseconds", "MODEL1", "subject", "b" * 64,
+                    "2026-01-01T00:00:00.500000Z",
+                ),
+            )
+        assert conn.execute(
+            "SELECT reserved_at_utc FROM unattended_mission_budget_reservations "
+            "WHERE reservation_id='microseconds'"
+        ).fetchone() == ("2026-01-01T00:00:00.500000Z",)
+    finally:
+        conn.close()
 
 
 class _FailDuringMigration075(sqlite3.Connection):
@@ -107,8 +162,107 @@ def test_075_mid_script_failure_leaves_no_partial_schema_or_ledger_then_retries(
     retry = sqlite3.connect(path)
     try:
         apply_migrations(retry)
-        assert current_version(retry) == latest_version() == 75
+        assert current_version(retry) == latest_version() == 81
         assert verify_migration_attestation(retry).verdict == "verified"
         assert _canonical_schema_sha256(retry) != before_hash
     finally:
         retry.close()
+
+
+class TestMigration081BindingReinsertGuards:
+    @pytest.fixture()
+    def conn(self, tmp_path: Path) -> sqlite3.Connection:
+        connection = sqlite3.connect(tmp_path / "v81.db")
+        apply_migrations(connection)
+        for trigger in (
+            "unattended_mission_campaign_bindings_requires_write_authority",
+            "unattended_mission_campaign_bindings_subjects",
+            "unattended_mission_drive_bindings_requires_write_authority",
+            "unattended_mission_drive_bindings_subjects",
+            "unattended_mission_drive_bindings_final_oos_subject",
+        ):
+            connection.execute(f"DROP TRIGGER {trigger}")
+        yield connection
+        connection.close()
+
+    @pytest.mark.parametrize(
+        ("table", "columns", "seed", "domain_replaces", "rowid_replace"),
+        (
+            (
+                "unattended_mission_campaign_bindings",
+                "mission_id,campaign_id,request_id",
+                "'mission-a',1,1",
+                ("'mission-a',2,2", "'mission-b',1,1"),
+                "'mission-b',2,2",
+            ),
+            (
+                "unattended_mission_drive_bindings",
+                "mission_id,candidate_id,operator_job_id,final_oos_effect_id",
+                "'mission-a',1,'job-a','effect-a'",
+                (
+                    "'mission-a',2,'job-b','effect-b'",
+                    "'mission-b',1,'job-b','effect-b'",
+                    "'mission-b',2,'job-a','effect-b'",
+                    "'mission-b',2,'job-b','effect-a'",
+                ),
+                "'mission-b',2,'job-b','effect-b'",
+            ),
+        ),
+    )
+    def test_replace_is_refused_by_domain_and_rowid_guards(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        columns: str,
+        seed: str,
+        domain_replaces: tuple[str, ...],
+        rowid_replace: str,
+    ) -> None:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({seed})")
+        conn.commit()
+
+        for domain_replace in domain_replaces:
+            with pytest.raises(sqlite3.IntegrityError, match="binding is immutable"):
+                conn.execute(
+                    f"INSERT OR REPLACE INTO {table} ({columns}) VALUES ({domain_replace})"
+                )
+            conn.rollback()
+
+        with pytest.raises(sqlite3.IntegrityError, match="binding is immutable"):
+            conn.execute(
+                f"INSERT OR REPLACE INTO {table} (rowid,{columns}) VALUES (1,{rowid_replace})"
+            )
+        conn.rollback()
+
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone() == (1,)
+
+    @pytest.mark.parametrize(
+        ("table", "columns", "first", "second"),
+        (
+            (
+                "unattended_mission_campaign_bindings",
+                "mission_id,campaign_id,request_id",
+                "'mission-a',1,1",
+                "'mission-b',2,2",
+            ),
+            (
+                "unattended_mission_drive_bindings",
+                "mission_id,candidate_id,operator_job_id,final_oos_effect_id",
+                "'mission-a',1,'job-a',NULL",
+                "'mission-b',2,'job-b',NULL",
+            ),
+        ),
+    )
+    def test_ordinary_append_without_explicit_rowid_remains_allowed(
+        self,
+        conn: sqlite3.Connection,
+        table: str,
+        columns: str,
+        first: str,
+        second: str,
+    ) -> None:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({first})")
+        conn.execute(f"INSERT INTO {table} ({columns}) VALUES ({second})")
+        assert conn.execute(f"SELECT count(*) FROM {table}").fetchone() == (2,)

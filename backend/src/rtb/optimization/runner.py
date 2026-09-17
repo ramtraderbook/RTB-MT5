@@ -148,6 +148,7 @@ def run_optimization(
     run_backtest_fn: RunBacktestFn = run_backtest,
     parse_report_fn: ParseReportFn = parse_report,
     on_point_report: OnPointReportFn | None = None,
+    before_dispatch: Callable[[OptimizationGridPoint], None] | None = None,
     **backtest_kwargs: object,
 ) -> OptimizationResult:
     """Run ONE deterministic `run_backtest()` call per point in `grid`
@@ -219,6 +220,8 @@ def run_optimization(
         if shared_cwd is not None:
             point_kwargs["cwd"] = Path(shared_cwd) / f"point_{point.index}"
         try:
+            if before_dispatch is not None:
+                before_dispatch(point)
             report_path = run_backtest_fn(
                 approved,
                 ex5_path,

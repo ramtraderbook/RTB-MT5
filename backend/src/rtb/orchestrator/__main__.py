@@ -227,11 +227,13 @@ WIRE WHAT EXISTS AND IS TESTED, REFUSE WHAT WAS NEVER WRITTEN.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import sqlite3
 import stat
 import sys
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -473,6 +475,7 @@ def _build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument("--profile-sha256", default=None, help=argparse.SUPPRESS)
+    parser.add_argument("--mission-id", default=None, help=argparse.SUPPRESS)
     parser.add_argument(
         "--symbol", required=True, help="Symbol this candidate's identity/backtests bind to."
     )
@@ -723,6 +726,18 @@ def _resolve_campaign(conn: sqlite3.Connection, candidate: Candidate) -> Campaig
             f"candidate {candidate.candidate_id!r}'s campaign row id "
             f"{candidate.campaign_id!r} does not resolve to a campaign -- refusing to drive."
         ) from exc
+
+
+def _require_exact_mission_for_campaign_drive(
+    conn: sqlite3.Connection, *, campaign: Campaign, mission_id: str | None
+) -> None:
+    """Refuse a direct CLI bypass when the campaign is mission-bound."""
+    row = conn.execute(
+        "SELECT mission_id FROM unattended_mission_campaign_bindings WHERE campaign_id=?",
+        (campaign.id,),
+    ).fetchone()
+    if row is not None and mission_id != row[0]:
+        raise _Refusal("mission-bound drive requires the exact mission_id")
 
 
 def _check_campaign_is_active(campaign: Campaign) -> None:
@@ -1017,6 +1032,55 @@ def _stage_artifacts(
         )
     except CandidateStagingError as exc:
         raise _Refusal(str(exc)) from exc
+
+
+def _mission_execution_reserver(
+    conn: sqlite3.Connection, *, mission_id: str, candidate: Candidate, campaign: Campaign
+):
+    """Authenticate CLI mission text against the supervised owner and DB binding.
+
+    Fresh reservations and legacy-unbounded missions may reach a tester seam;
+    an exact durable reservation replay fails closed before that dispatch.
+    """
+    from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind
+    from rtb.operator_jobs.progress import claim_attribution_from_environment
+
+    job_id, _owner_name = claim_attribution_from_environment()
+    if job_id is None:
+        raise _Refusal("mission-bound drive requires supervised operator-job attribution")
+    row = conn.execute(
+        "SELECT 1 FROM unattended_mission_drive_bindings d "
+        "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
+        "WHERE d.mission_id=? AND d.operator_job_id=? AND d.candidate_id=? AND b.campaign_id=?",
+        (mission_id, job_id, candidate.id, campaign.id),
+    ).fetchone()
+    if row is None:
+        raise _Refusal("mission/job/candidate/campaign binding is not authenticated")
+    coordinator = MissionCoordinator(conn)
+
+    def reserve(kind_text: str, subject: str) -> None:
+        try:
+            kind = MissionExecutionBudgetKind(kind_text)
+        except ValueError as exc:
+            raise ValueError("unsupported mission tester budget category") from exc
+        digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+        # The caller's subject carries its durable attempt/retry identity.  Do
+        # not derive an ordinal by reading the ledger: concurrent readers would
+        # mint the same id before either transaction reserves it. Exact replay
+        # is not an external-work authorization: uncertain work stays durable.
+        reservation = coordinator.reserve_execution_budget(
+            mission_id,
+            reservation_id=f"mission-{job_id}-{kind.value}-{digest[:32]}",
+            kind=kind,
+            logical_subject=subject,
+            intent_sha256=digest,
+        )
+        if reservation.replayed:
+            raise ValueError(
+                "mission execution budget reservation replayed; refusing duplicate tester dispatch"
+            )
+
+    return reserve
 
 
 def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -> None:
@@ -1407,6 +1471,9 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
             candidate = _resolve_candidate(conn, candidate_id)
             campaign = _resolve_campaign(conn, candidate)
             campaign_id = campaign.campaign_id
+            _require_exact_mission_for_campaign_drive(
+                conn, campaign=campaign, mission_id=args.mission_id
+            )
             # Before every write, and before the entry-state check: a
             # closed campaign makes the candidate's own state moot.
             _check_campaign_is_active(campaign)
@@ -1430,6 +1497,13 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                 raise _Refusal("pipeline execution fidelity differs from immutable campaign policy")
             _verify_campaign_config(conn, campaign, configs)
             _verify_robustness_config(conn, candidate, configs)
+            mission_reserver = (
+                _mission_execution_reserver(
+                    conn, mission_id=args.mission_id, candidate=candidate, campaign=campaign
+                )
+                if args.mission_id is not None
+                else None
+            )
             # Ordering is load-bearing, not incidental. `_compose_artifacts`
             # (a pure `is_file()` check) and `_compose_usage` (a pure clock
             # comparison) can both REFUSE, and both are detectable with no
@@ -1467,7 +1541,7 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                 symbol=args.symbol,
                 period=args.period,
                 configs=configs,
-                deps=TesterDeps(),
+                deps=TesterDeps(reserve_execution_fn=mission_reserver),
                 now_fn=_now_utc_iso,
                 tick_pin_terminal_dir=Path(args.tick_pin_terminal_dir),
                 retry_policy=_RETRY_POLICY,
@@ -1488,8 +1562,15 @@ def _drive(argv: list[str] | None) -> tuple[dict[str, object], int]:
                     stack, approved, artifacts
                 ),
                 resolve_identity_fn=lambda _drive: _resolve_identity(conn, args, design),
-                tester_deps_fn=lambda: _compose_tester_deps(
-                    conn, args=args, design=design, candidate=candidate
+                tester_deps_fn=lambda: replace(
+                    _compose_tester_deps(
+                        conn,
+                        args=args,
+                        design=design,
+                        candidate=candidate,
+                        reserve_execution_fn=mission_reserver,
+                    ),
+                    reserve_execution_fn=mission_reserver,
                 ),
                 run_pipeline_fn=run_candidate_pipeline,
             )
@@ -1544,6 +1625,7 @@ def _build_tester_deps(
     args: argparse.Namespace,
     conn: sqlite3.Connection | None = None,
     professional_boundary: object | None = None,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
 ) -> TesterDeps:
     """The tester seam, with operator reporting ON unless `--no-report`.
 
@@ -1574,12 +1656,18 @@ def _build_tester_deps(
     )
     professional = {
         "causal_producer_fn": build_causal_producer(boundary),
-        "revalidation_producer_fn": build_revalidation_producer(boundary),
+        "revalidation_producer_fn": build_revalidation_producer(
+            boundary, reserve_execution_fn=reserve_execution_fn,
+        ),
         "true_walk_forward_fn": build_true_walk_forward_producer(boundary),
         "final_oos_fn": build_final_oos_producer(
-            boundary, oos_spend_confirmed=args.oos_spend_confirmed,
+            boundary,
+            oos_spend_confirmed=args.oos_spend_confirmed,
+            reserve_execution_fn=reserve_execution_fn,
         ),
-        "optimization_fn": build_optimization_producer(boundary),
+        "optimization_fn": build_optimization_producer(
+            boundary, reserve_execution_fn=reserve_execution_fn,
+        ),
     }
     if args.no_report:
         return TesterDeps(**professional)
@@ -1609,6 +1697,7 @@ def _compose_tester_deps(
     args: argparse.Namespace,
     design: StrategyDesignRecord,
     candidate: Candidate,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
 ) -> TesterDeps:
     """Bind minted generation authority before constructing professional producers."""
     bind_generated_authority(
@@ -1617,7 +1706,9 @@ def _compose_tester_deps(
         candidate=candidate,
         now_utc=_now_utc_iso(),
     )
-    return _build_tester_deps(args, conn)
+    if reserve_execution_fn is None:
+        return _build_tester_deps(args, conn)
+    return _build_tester_deps(args, conn, reserve_execution_fn=reserve_execution_fn)
 
 
 def main(argv: list[str] | None = None) -> None:

@@ -74,6 +74,7 @@ def run_walk_forward(
     inputs: Mapping[str, object] | None = None,
     run_backtest_fn: RunBacktestFn = run_backtest,
     parse_report_fn: ParseReportFn = parse_report,
+    before_dispatch: Callable[[FoldWindow], None] | None = None,
     **backtest_kwargs: object,
 ) -> WalkForwardResult:
     """Run one deterministic `run_backtest()` call per fold in `windows`
@@ -118,6 +119,8 @@ def run_walk_forward(
         if shared_cwd is not None:
             fold_kwargs["cwd"] = Path(shared_cwd) / f"fold_{window.index}"
         try:
+            if before_dispatch is not None:
+                before_dispatch(window)
             report_path = run_backtest_fn(
                 approved,
                 ex5_path,

@@ -4768,6 +4768,170 @@ BEGIN SELECT RAISE(ABORT,'unattended mission transition is invalid'); END;
 """
 
 
+_MIGRATION_079_UNATTENDED_MISSION_EXECUTION_BUDGET_RESERVATIONS = """
+/* Reservations are durable pre-dispatch consumption.  They are never released:
+   an uncertain external effect remains charged to the frozen mission authority. */
+CREATE TABLE unattended_mission_budget_reservations(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    reservation_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK(kind IN (
+        'MODEL1','MODEL4_REVALIDATION','FINAL_OOS','DRIVE_ADMISSION','TRANSIENT_RETRY'
+    )),
+    logical_subject TEXT NOT NULL,
+    intent_sha256 TEXT NOT NULL CHECK(
+        length(intent_sha256)=64 AND intent_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    reserved_at_utc TEXT NOT NULL CHECK(reserved_at_utc GLOB '????-??-??T??:??:??Z'),
+    PRIMARY KEY(mission_id,reservation_id)
+) STRICT;
+CREATE TRIGGER unattended_mission_budget_reservations_no_update BEFORE UPDATE ON unattended_mission_budget_reservations
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_no_delete BEFORE DELETE ON unattended_mission_budget_reservations
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_no_reinsert BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN EXISTS(SELECT 1 FROM unattended_mission_budget_reservations WHERE reservation_id=NEW.reservation_id
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_requires_write_authority BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_domain BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN length(NEW.reservation_id)=0 OR length(NEW.logical_subject)=0
+ OR NEW.reserved_at_utc NOT GLOB '????-??-??T??:??:??Z'
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation domain is invalid'); END;
+"""
+
+
+_MIGRATION_080_UNATTENDED_MISSION_BUDGET_RESERVATION_MICROSECONDS = """
+/* Migration 079 stored canonical UTC seconds. Rebuild under the same name so
+   historical whole-second facts stay valid while new facts retain microseconds. */
+DROP TRIGGER unattended_mission_budget_reservations_no_update;
+DROP TRIGGER unattended_mission_budget_reservations_no_delete;
+DROP TRIGGER unattended_mission_budget_reservations_no_reinsert;
+DROP TRIGGER unattended_mission_budget_reservations_requires_write_authority;
+DROP TRIGGER unattended_mission_budget_reservations_domain;
+ALTER TABLE unattended_mission_budget_reservations RENAME TO unattended_mission_budget_reservations_079;
+CREATE TABLE unattended_mission_budget_reservations(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    reservation_id TEXT NOT NULL UNIQUE,
+    kind TEXT NOT NULL CHECK(kind IN (
+        'MODEL1','MODEL4_REVALIDATION','FINAL_OOS','DRIVE_ADMISSION','TRANSIENT_RETRY'
+    )),
+    logical_subject TEXT NOT NULL,
+    intent_sha256 TEXT NOT NULL CHECK(
+        length(intent_sha256)=64 AND intent_sha256 NOT GLOB '*[^0-9a-f]*'
+    ),
+    reserved_at_utc TEXT NOT NULL CHECK(
+        reserved_at_utc GLOB '????-??-??T??:??:??Z'
+        OR reserved_at_utc GLOB '????-??-??T??:??:??.??????Z'
+    ),
+    PRIMARY KEY(mission_id,reservation_id)
+) STRICT;
+INSERT INTO unattended_mission_budget_reservations(
+    rowid,mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc
+) SELECT rowid,mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc
+FROM unattended_mission_budget_reservations_079;
+DROP TABLE unattended_mission_budget_reservations_079;
+CREATE TRIGGER unattended_mission_budget_reservations_no_update BEFORE UPDATE ON unattended_mission_budget_reservations
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_no_delete BEFORE DELETE ON unattended_mission_budget_reservations
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_no_reinsert BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN EXISTS(SELECT 1 FROM unattended_mission_budget_reservations WHERE reservation_id=NEW.reservation_id
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation is immutable'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_requires_write_authority BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_budget_reservations_domain BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN length(NEW.reservation_id)=0 OR length(NEW.logical_subject)=0
+ OR NOT (
+    NEW.reserved_at_utc GLOB '????-??-??T??:??:??Z'
+    OR NEW.reserved_at_utc GLOB '????-??-??T??:??:??.??????Z'
+ )
+BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation domain is invalid'); END;
+"""
+
+
+_MIGRATION_081_UNATTENDED_MISSION_BINDING_REINSERT_GUARDS = """
+/* Migration 076 made mission bindings immutable but did not guard REPLACE's
+   implicit delete with SQLite's default recursive_triggers=OFF. */
+CREATE TRIGGER unattended_mission_campaign_bindings_no_reinsert BEFORE INSERT ON unattended_mission_campaign_bindings
+WHEN EXISTS(SELECT 1 FROM unattended_mission_campaign_bindings
+    WHERE mission_id=NEW.mission_id
+       OR (campaign_id=NEW.campaign_id AND request_id=NEW.request_id)
+       OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission binding is immutable'); END;
+CREATE TRIGGER unattended_mission_drive_bindings_no_reinsert BEFORE INSERT ON unattended_mission_drive_bindings
+WHEN EXISTS(SELECT 1 FROM unattended_mission_drive_bindings
+    WHERE mission_id=NEW.mission_id
+       OR candidate_id=NEW.candidate_id
+       OR operator_job_id=NEW.operator_job_id
+       OR (NEW.final_oos_effect_id IS NOT NULL AND final_oos_effect_id=NEW.final_oos_effect_id)
+       OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission binding is immutable'); END;
+"""
+
+
+_MIGRATION_078_UNATTENDED_MISSION_FINAL_OOS_EFFECT_SUBJECT = """
+CREATE TRIGGER unattended_mission_drive_bindings_final_oos_subject BEFORE INSERT ON unattended_mission_drive_bindings
+WHEN NEW.final_oos_effect_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM unattended_mission_effects e WHERE e.effect_id=NEW.final_oos_effect_id
+    AND e.mission_id=NEW.mission_id AND e.kind='FINAL_OOS' AND e.state='DISPATCHED'
+)
+BEGIN SELECT RAISE(ABORT,'unattended mission final OOS effect subject is invalid'); END;
+"""
+
+
+_MIGRATION_077_UNATTENDED_MISSION_BINDING_SUBJECTS = """
+CREATE TRIGGER unattended_mission_campaign_bindings_subjects BEFORE INSERT ON unattended_mission_campaign_bindings
+WHEN NOT EXISTS(SELECT 1 FROM research_requests r WHERE r.id=NEW.request_id AND r.campaign_id=NEW.campaign_id)
+BEGIN SELECT RAISE(ABORT,'unattended mission campaign binding subjects are invalid'); END;
+CREATE TRIGGER unattended_mission_drive_bindings_subjects BEFORE INSERT ON unattended_mission_drive_bindings
+WHEN NOT EXISTS(SELECT 1 FROM unattended_mission_campaign_bindings b JOIN candidates c ON c.id=NEW.candidate_id
+JOIN operator_jobs j ON j.id=NEW.operator_job_id WHERE b.mission_id=NEW.mission_id
+AND c.campaign_id=b.campaign_id AND j.kind='drive'
+AND j.campaign_public_id=(SELECT campaign_id FROM campaigns WHERE id=b.campaign_id)
+AND j.candidate_public_id=c.candidate_id)
+BEGIN SELECT RAISE(ABORT,'unattended mission drive binding subjects are invalid'); END;
+"""
+
+
+_MIGRATION_076_UNATTENDED_MISSION_NATIVE_BINDINGS = """
+/* A mission first binds exactly the campaign/request committed by authorization.
+   A separate append-only row records at most one mission-bound driver and the
+   FINAL_OOS intent reserved before that job can launch. */
+CREATE TABLE unattended_mission_campaign_bindings(
+    mission_id TEXT PRIMARY KEY REFERENCES unattended_missions(mission_id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    request_id INTEGER NOT NULL REFERENCES research_requests(id),
+    UNIQUE(campaign_id, request_id)
+) STRICT;
+CREATE TABLE unattended_mission_drive_bindings(
+    mission_id TEXT PRIMARY KEY REFERENCES unattended_missions(mission_id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    operator_job_id TEXT NOT NULL REFERENCES operator_jobs(id),
+    final_oos_effect_id TEXT UNIQUE REFERENCES unattended_mission_effects(effect_id),
+    UNIQUE(candidate_id),
+    UNIQUE(operator_job_id)
+) STRICT;
+CREATE TRIGGER unattended_mission_campaign_bindings_no_update BEFORE UPDATE ON unattended_mission_campaign_bindings
+BEGIN SELECT RAISE(ABORT,'unattended mission binding is immutable'); END;
+CREATE TRIGGER unattended_mission_campaign_bindings_no_delete BEFORE DELETE ON unattended_mission_campaign_bindings
+BEGIN SELECT RAISE(ABORT,'unattended mission binding is immutable'); END;
+CREATE TRIGGER unattended_mission_drive_bindings_no_update BEFORE UPDATE ON unattended_mission_drive_bindings
+BEGIN SELECT RAISE(ABORT,'unattended mission binding is immutable'); END;
+CREATE TRIGGER unattended_mission_drive_bindings_no_delete BEFORE DELETE ON unattended_mission_drive_bindings
+BEGIN SELECT RAISE(ABORT,'unattended mission binding is immutable'); END;
+CREATE TRIGGER unattended_mission_campaign_bindings_requires_write_authority BEFORE INSERT ON unattended_mission_campaign_bindings
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_drive_bindings_requires_write_authority BEFORE INSERT ON unattended_mission_drive_bindings
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+"""
+
+
 _MIGRATION_075_UNATTENDED_MISSION_WRITE_AUTHORITY = """
 /* Mission receipt writes must originate from MissionRepository on this exact
    connection.  An absent function on an external raw connection fails closed. */
@@ -4980,6 +5144,12 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (73, _MIGRATION_073_UNATTENDED_MISSION_EFFECT_TRANSITIONS),
                     (74, _MIGRATION_074_UNATTENDED_MISSION_APPEND_ONLY_PROJECTION),
                     (75, _MIGRATION_075_UNATTENDED_MISSION_WRITE_AUTHORITY),
+                    (76, _MIGRATION_076_UNATTENDED_MISSION_NATIVE_BINDINGS),
+                    (77, _MIGRATION_077_UNATTENDED_MISSION_BINDING_SUBJECTS),
+                    (78, _MIGRATION_078_UNATTENDED_MISSION_FINAL_OOS_EFFECT_SUBJECT),
+                    (79, _MIGRATION_079_UNATTENDED_MISSION_EXECUTION_BUDGET_RESERVATIONS),
+                    (80, _MIGRATION_080_UNATTENDED_MISSION_BUDGET_RESERVATION_MICROSECONDS),
+                    (81, _MIGRATION_081_UNATTENDED_MISSION_BINDING_REINSERT_GUARDS),
 )
 
 

@@ -490,6 +490,7 @@ def build_optimization_producer(
     boundary: ProfessionalBoundary,
     *,
     dispatch_id: str | None = None,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
 ) -> Callable[..., object]:
     """Freeze Model1 selection for funnel-v1 or run the legacy decisive shortlist."""
 
@@ -546,6 +547,10 @@ def build_optimization_producer(
                 json.dumps(dict(point_parameters), sort_keys=True, separators=(",", ":"))
             ]
             if stage == "SCREENING_MODEL1_M1_OHLC":
+                subject = (
+                    f"funnel-selection;candidate={candidate.candidate_id};"
+                    f"point={point.index};dispatch={dispatch.dispatch_id}"
+                )
                 execution = explore(
                     approved=approved, artifacts=artifacts, candidate=candidate,
                     campaign=campaign, parameters=point.params, dispatch=dispatch,
@@ -553,6 +558,10 @@ def build_optimization_producer(
                     from_date=date.fromisoformat(campaign.train_start_utc[:10]),
                     to_date=date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1),
                     recorded_at_utc=now_fn(),
+                    before_dispatch=(
+                        None if reserve_execution_fn is None
+                        else lambda: reserve_execution_fn("MODEL1", subject)
+                    ),
                 )
                 execution.receipt.require_non_decisive()
                 metrics = execution.report.metrics
@@ -711,6 +720,7 @@ class OwnedMt5ProfessionalBoundary:
         from_date,
         to_date,
         recorded_at_utc,
+        before_dispatch: Callable[[], None] | None = None,
         **_kwargs,
     ) -> ExploratoryBoundaryExecution:
         from rtb.tester import backtest as tester_backtest
@@ -782,6 +792,7 @@ class OwnedMt5ProfessionalBoundary:
             tester_runner=run_model1,
             owned_evidence_probe=owned_evidence,
             recorded_at_utc=recorded_at_utc,
+            before_dispatch=before_dispatch,
         )
         return ExploratoryBoundaryExecution(
             receipt, parse_report(work_root / "exploratory" / dispatch.dispatch_id / "report.htm")
@@ -796,6 +807,7 @@ class OwnedMt5ProfessionalBoundary:
         stage,
         ordinal,
         professional_profile=None,
+        before_dispatch: Callable[[], None] | None = None,
         **_kwargs,
     ):
         from rtb.tester.attestation import (
@@ -877,6 +889,8 @@ class OwnedMt5ProfessionalBoundary:
         )
 
         def run_owned(*args, **kwargs):
+            if before_dispatch is not None:
+                before_dispatch()
             if self.progress is not None:
                 self.progress.begin(
                     activity_id=f"{attempt_id}:mt5",
@@ -1131,7 +1145,11 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
 WINNER_REVALIDATION_TECHNICAL_RETRY_LIMIT = PROFESSIONAL_TECHNICAL_RETRY_LIMIT
 
 
-def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
+def build_revalidation_producer(
+    boundary: ProfessionalBoundary,
+    *,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
+) -> Callable[..., object]:
     """Revalidate an ordered Model1 shortlist under one attested Model4 run at a time.
 
     The accepted run also supplies the causal observations, so the decisive
@@ -1275,7 +1293,19 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
             def spawn(
                 attempt_id, identity, *, position=position,
                 sequence_ordinal=sequence_ordinal, moment=moment,
+                retry_ordinal=retry_ordinal,
             ):
+                if reserve_execution_fn is not None and retry_ordinal > 1:
+                    reserve_execution_fn(
+                        "TRANSIENT_RETRY",
+                        f"winner-revalidation-retry;candidate={identity.candidate_id};"
+                        f"position={position};retry={retry_ordinal};attempt={attempt_id}",
+                    )
+                subject = (
+                    f"winner-revalidation;candidate={identity.candidate_id};"
+                    f"position={position};retry={retry_ordinal};attempt={attempt_id};"
+                    f"reservation={identity.canonical_sha256()}"
+                )
                 execution = boundary(
                     approved=approved,
                     artifacts=artifacts,
@@ -1286,6 +1316,10 @@ def build_revalidation_producer(boundary: ProfessionalBoundary) -> Callable[...,
                     evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                     professional_profile=profile,
                     recorded_at_utc=moment,
+                    before_dispatch=(
+                        None if reserve_execution_fn is None
+                        else lambda: reserve_execution_fn("MODEL4_REVALIDATION", subject)
+                    ),
                 )
                 return DiagnosticExecution(
                     execution.receipt,
@@ -1610,7 +1644,10 @@ def _final_oos_execution_from_payload(payload_json: str) -> ProfessionalBoundary
 
 
 def build_final_oos_producer(
-    boundary: ProfessionalBoundary, *, oos_spend_confirmed: bool,
+    boundary: ProfessionalBoundary,
+    *,
+    oos_spend_confirmed: bool,
+    reserve_execution_fn: Callable[[str, str], None] | None = None,
 ) -> Callable[..., BacktestReport]:
     """Own the single profile-bound final OOS execution before ingestion."""
     if type(oos_spend_confirmed) is not bool:
@@ -1742,6 +1779,10 @@ def build_final_oos_producer(
                     recorded_at_utc=now_fn(),
                 )
 
+            subject = (
+                f"final-oos;candidate={candidate.candidate_id};attempt={attempt.attempt_id};"
+                f"reservation={reservation.canonical_sha256()}"
+            )
             execution = boundary(
                 approved=approved,
                 artifacts=artifacts,
@@ -1753,6 +1794,10 @@ def build_final_oos_producer(
                 recorded_at_utc=now_fn(),
                 attempt_id=attempt.attempt_id,
                 seal_execution_fn=seal_execution,
+                before_dispatch=(
+                    None if reserve_execution_fn is None
+                    else lambda: reserve_execution_fn("FINAL_OOS", subject)
+                ),
             )
             seal_execution(execution)
         claim = attempt.execution_claim_token

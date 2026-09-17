@@ -79,10 +79,11 @@ class CandidateDriveRequest:
     oos_spend_confirmed: bool
     idempotency_key: str | None = None
     workspace_root: str | None = None
+    mission_id: str | None = None
 
 
-def _intent_sha256(arguments: tuple[str, ...]) -> str:
-    payload = json.dumps({"action": "drive", "arguments": arguments}, sort_keys=True, separators=(",", ":"))  # noqa: E501
+def _intent_sha256(arguments: tuple[str, ...], mission_id: str | None) -> str:
+    payload = json.dumps({"action": "drive", "arguments": arguments, "mission_id": mission_id}, sort_keys=True, separators=(",", ":"))  # noqa: E501
     return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
 
@@ -98,6 +99,18 @@ def _deadline(campaign: Campaign) -> str:
     if deadline <= datetime.now(UTC):
         raise AdmissionInvalidRequestError("campaign runtime deadline has elapsed")
     return deadline.isoformat().replace("+00:00", "Z")
+
+
+def _require_exact_mission_for_campaign_drive(
+    conn: sqlite3.Connection, *, campaign_id: int, mission_id: str | None
+) -> None:
+    """Keep a mission-bound campaign out of every missionless admission path."""
+    row = conn.execute(
+        "SELECT mission_id FROM unattended_mission_campaign_bindings WHERE campaign_id=?",
+        (campaign_id,),
+    ).fetchone()
+    if row is not None and mission_id != row[0]:
+        raise AdmissionInvalidRequestError("mission-bound drive requires the exact mission_id")
 
 
 def _require_detached_terminal(path: str) -> None:
@@ -135,6 +148,9 @@ def admit_candidate_drive(
     if terminal.mode is not Mode.RESEARCH:
         raise AdmissionForbiddenError("drive requires a research terminal")
     campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+    _require_exact_mission_for_campaign_drive(
+        conn, campaign_id=campaign.id, mission_id=request.mission_id
+    )
     root = pipeline_profile_root.resolve()
     profile_path = (root / request.profile).resolve()
     if root not in profile_path.parents or not profile_path.is_file():
@@ -198,23 +214,40 @@ def admit_candidate_drive(
     arguments = (str(Path(sys.executable).resolve()), "-m", "rtb.orchestrator", "--candidate-id", candidate.candidate_id, "--db", str(db_path.resolve()), "--registry", str(registry_path.resolve()), "--terminal-id", terminal.id, "--config", str(profile_path), "--profile-sha256", loaded_document.sha256, "--symbol", symbol, "--period", period, "--tick-pin-terminal-dir", str(Path(terminal.path).resolve().parent), "--oos-spend-confirmed", "true" if request.oos_spend_confirmed else "false")  # noqa: E501
     if request.workspace_root is not None:
         arguments += ("--workspace-root", request.workspace_root)
+    if request.mission_id is not None:
+        arguments += ("--mission-id", request.mission_id)
     try:
         _validate(arguments)
     except ValueError as error:
         raise AdmissionInvalidRequestError(str(error)) from error
     repository = OperatorJobRepository(conn)
-    intent = _intent_sha256(arguments)
+    intent = _intent_sha256(arguments, request.mission_id)
+    def is_exact_mission_replay(job) -> bool:
+        if request.mission_id is None:
+            return True
+        return conn.execute(
+            "SELECT 1 FROM unattended_mission_drive_bindings d "
+            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
+            "WHERE d.mission_id=? AND d.operator_job_id=? AND d.candidate_id=? "
+            "AND b.campaign_id=?",
+            (request.mission_id, job.id, candidate.id, campaign.id),
+        ).fetchone() is not None
+
     if request.idempotency_key is not None:
         admitted = repository.by_idempotency_key(request.idempotency_key)
         if admitted is not None:
-            if admitted.intent_sha256 == intent:
+            if admitted.intent_sha256 == intent and is_exact_mission_replay(admitted):
                 return admitted
             raise AdmissionConflictError(
                 "idempotency key is already bound to a different action or subject"
             )
     existing = repository.active_drive(terminal_id=terminal.id, campaign_public_id=campaign.campaign_id, candidate_public_id=candidate.candidate_id)  # noqa: E501
     if existing is not None:
-        if existing.arguments == arguments:
+        if (
+            existing.arguments == arguments
+            and existing.intent_sha256 == intent
+            and is_exact_mission_replay(existing)
+        ):
             return existing
         raise AdmissionConflictError(
             "an active drive already owns this terminal, campaign, or candidate; "
@@ -232,10 +265,53 @@ def admit_candidate_drive(
                 OperatorWatchdogRepository(conn).ensure_admission_policy(
                     job.id, deadline_at_utc=deadline
                 )
+                if request.mission_id is not None:
+                    from rtb.mission import MissionExecutionBudgetKind
+                    from rtb.storage.missions import MissionRepository
+
+                    missions = MissionRepository(conn)
+                    # The job identity exists only after create(). Reserve in this
+                    # same transaction before its binding/effect can be launched.
+                    missions.reserve_execution_budget(
+                        request.mission_id,
+                        reservation_id=f"mission-drive-admission-{job.id}",
+                        kind=MissionExecutionBudgetKind.DRIVE_ADMISSION.value,
+                        logical_subject=(
+                            f"job={job.id};candidate={candidate.candidate_id};"
+                            f"campaign={campaign.campaign_id};intent={intent}"
+                        ),
+                        intent_sha256=intent,
+                        now=datetime.now(UTC),
+                    )
+                    if request.oos_spend_confirmed:
+                        missions.reserve_final_oos_drive(
+                            request.mission_id,
+                            candidate_id=candidate.id,
+                            campaign_id=campaign.id,
+                            operator_job_id=job.id,
+                            effect_id=f"mission-final-oos-{job.id}",
+                            intent_sha256=intent,
+                            now=datetime.now(UTC),
+                        )
+                    else:
+                        missions.bind_native_drive(
+                            request.mission_id, candidate_id=candidate.id,
+                            campaign_id=campaign.id, operator_job_id=job.id,
+                        )
+    except ValueError as error:
+        if request.mission_id is not None and request.oos_spend_confirmed:
+            raise AdmissionInvalidRequestError(
+                "mission-bound final-OOS intent is missing or invalid"
+            ) from error
+        raise AdmissionInvalidRequestError(str(error)) from error
     except sqlite3.IntegrityError:
         conn.rollback()
         duplicate = repository.by_idempotency_key(request.idempotency_key) if request.idempotency_key else repository.active_drive(terminal_id=terminal.id, campaign_public_id=campaign.campaign_id, candidate_public_id=candidate.candidate_id)  # noqa: E501
-        if duplicate is not None and duplicate.intent_sha256 == intent:
+        if (
+            duplicate is not None
+            and duplicate.intent_sha256 == intent
+            and is_exact_mission_replay(duplicate)
+        ):
             return duplicate
         raise AdmissionConflictError(
             "an active drive already owns this terminal, campaign, or candidate; "

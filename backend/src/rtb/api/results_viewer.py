@@ -169,17 +169,18 @@ def create_results_viewer(
         return {
             "scope": "database_wide",
             "campaign_association": (
-                "unavailable: unattended missions have no campaign foreign key"
+                "bound campaign public IDs are projected; historical unbound missions are null"
             ),
             "missions": [
                 {
                     "mission_id": row[0],
-                    "state": row[1],
-                    "readiness": row[2],
-                    "measured_outcome": row[3],
+                    "campaign_id": row[1],
+                    "state": row[2],
+                    "readiness": row[3],
+                    "measured_outcome": row[4],
                 }
                 for row in conn.execute(
-                    "SELECT m.mission_id,"
+                    "SELECT m.mission_id,c.campaign_id,"
                     " COALESCE((SELECT t.to_state FROM unattended_mission_transitions t"
                     "   WHERE t.mission_id=m.mission_id ORDER BY t.ordinal DESC LIMIT 1), m.state),"
                     " COALESCE((SELECT t.readiness FROM unattended_mission_transitions t"
@@ -188,7 +189,10 @@ def create_results_viewer(
                     " COALESCE((SELECT t.measured_outcome FROM unattended_mission_transitions t"
                     "   WHERE t.mission_id=m.mission_id ORDER BY t.ordinal DESC "
                     "LIMIT 1), m.measured_outcome)"
-                    " FROM unattended_missions m ORDER BY m.mission_id"
+                    " FROM unattended_missions m"
+                    " LEFT JOIN unattended_mission_campaign_bindings b ON b.mission_id=m.mission_id"
+                    " LEFT JOIN campaigns c ON c.id=b.campaign_id"
+                    " ORDER BY m.mission_id"
                 ).fetchall()
             ],
         }

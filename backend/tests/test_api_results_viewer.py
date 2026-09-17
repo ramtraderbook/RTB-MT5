@@ -81,7 +81,7 @@ def test_results_viewer_is_read_only_and_exposes_only_get_routes(tmp_path: Path)
 def test_results_viewer_projects_database_wide_mission_state_from_receipts(
     tmp_path: Path,
 ) -> None:
-    """Mission records are database-wide: they have no campaign foreign key."""
+    """Mission records are database-wide; historical unbound rows remain nullable."""
     from rtb.api.results_viewer import ResultsViewerSettings, create_results_viewer
 
     database = tmp_path / "missions.db"
@@ -113,9 +113,12 @@ def test_results_viewer_projects_database_wide_mission_state_from_receipts(
     assert response.status_code == 200
     assert response.json() == {
         "scope": "database_wide",
-        "campaign_association": "unavailable: unattended missions have no campaign foreign key",
+        "campaign_association": (
+            "bound campaign public IDs are projected; historical unbound missions are null"
+        ),
         "missions": [{
             "mission_id": mission.mission_id,
+            "campaign_id": None,
             "state": "ACTIVE",
             "readiness": "ready_to_dispatch",
             "measured_outcome": None,

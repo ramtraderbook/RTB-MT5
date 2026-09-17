@@ -13,8 +13,13 @@ from threading import Barrier
 import pytest
 
 from rtb.storage.missions import MissionRepository
+from rtb.storage.campaigns import CandidateRepository
+from rtb.storage.operator_jobs import OperatorJobRepository
 
 from rtb.api.models import CampaignCreateRequest
+from rtb.doctor import professional_capture as capture_service
+from rtb.orchestrator.bootstrap import load_pipeline_configs
+from rtb.registry import Mode, TerminalConfig
 from rtb.campaign_creation import CampaignCreationRequest
 from rtb.flow.models import (
     AcceptanceExample,
@@ -46,15 +51,21 @@ from rtb.mission import (
 from rtb.mission.catalog import StrategyCapability, register_extension, resolve_capability
 from rtb.requests.models import ResearchExecutionMode
 from rtb.storage import db
+from rtb.storage.schema import mission_write_authority
 from tests import test_api_operator_workflow as operator_workflow
 from tests.test_api_operator_workflow import _campaign_body, _seed_ready_execution_profile
+from tests.test_campaign_machine import _make_candidate
 from tests.test_production_path_integration import _design
 
 
-def _bundle(tmp_path, *, suffix: str = "001") -> tuple[object, MissionBundle]:
-    database = tmp_path / f"mission-{suffix}.sqlite3"
-    db.connect(database).close()
-    profile_id = _seed_ready_execution_profile(database, symbol="EURUSD")
+def _bundle(
+    tmp_path, *, suffix: str = "001", database=None, profile_id: int | None = None
+) -> tuple[object, MissionBundle]:
+    if database is None:
+        database = tmp_path / f"mission-{suffix}.sqlite3"
+        db.connect(database).close()
+    if profile_id is None:
+        profile_id = _seed_ready_execution_profile(database, symbol="EURUSD")
     body = CampaignCreateRequest.model_validate(
         _campaign_body(
             f"20260101-eurusd-h1-mission-{suffix}", execution_profile_id=profile_id, symbol="EURUSD"
@@ -90,7 +101,7 @@ def _bundle(tmp_path, *, suffix: str = "001") -> tuple[object, MissionBundle]:
 def _admitted(tmp_path, *, suffix: str = "001", allow_final_oos: bool = True):
     database, bundle = _bundle(tmp_path, suffix=suffix)
     conn = db.connect(database)
-    now = datetime(2026, 1, 1, tzinfo=UTC)
+    now = datetime.now(UTC)
     coordinator = MissionCoordinator(conn, now_fn=lambda: now)
     preview = coordinator.preview_bundle(bundle)
     mission, _, _ = coordinator.admit_bundle(
@@ -106,6 +117,110 @@ def _admitted(tmp_path, *, suffix: str = "001", allow_final_oos: bool = True):
 def _acknowledge(coordinator, mission_id: str, action: MissionAction, effect_id: str) -> None:
     coordinator.dispatch_effect(mission_id, action.value, effect_id, "a" * 64)
     coordinator.acknowledge_effect(mission_id, effect_id, "b" * 64)
+
+
+def _pending_pipeline_with_running_final_oos(coordinator, mission, *, final_oos: bool = True):
+    """Build exact native-drive facts without completing the pipeline action."""
+    coordinator._create(mission.mission_id)
+    _acknowledge(coordinator, mission.mission_id, MissionAction.AUTHOR_VERIFIED, "author")
+    coordinator.advance(mission.mission_id, MissionAction.AUTHOR_VERIFIED, effect_id="author")
+    pipeline_effect_id = "pipeline"
+    coordinator.dispatch_effect(
+        mission.mission_id, MissionAction.PIPELINE_ADMITTED.value, pipeline_effect_id, "c" * 64
+    )
+    campaign_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM unattended_mission_campaign_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate = _make_candidate(
+        coordinator._conn, campaign_id, state="CANDIDATE_REJECTED", candidate_id="reconciliation"
+    )
+    job = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate.candidate_id,
+        campaign_public_id=coordinator._conn.execute(
+            "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+        ).fetchone()[0],
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="d" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    OperatorJobRepository(coordinator._conn).mark_running(
+        job.id, pid=1, process_started_at_utc="2026-01-01T00:00:00Z",
+        executable="C:/test/terminal64.exe", fingerprint="fixture",
+    )
+    repository = MissionRepository(coordinator._conn)
+    if final_oos:
+        repository.reserve_final_oos_drive(
+            mission.mission_id, candidate_id=candidate.id, campaign_id=campaign_id,
+            operator_job_id=job.id, effect_id="final-oos", intent_sha256="e" * 64,
+            now=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    else:
+        repository.bind_native_drive(
+            mission.mission_id, candidate_id=candidate.id, campaign_id=campaign_id,
+            operator_job_id=job.id,
+        )
+    return pipeline_effect_id, job
+
+
+def test_profile_preparation_then_mission_authorization_creates_exactly_one_campaign(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Profile preparation is campaign-free; authorization is the sole campaign writer."""
+    database = tmp_path / "prepared-profile-mission.sqlite3"
+    db.connect(database).close()
+    seeded_profile_id = _seed_ready_execution_profile(database, symbol="EURUSD")
+    _, bundle = _bundle(tmp_path, suffix="prepared", database=database, profile_id=seeded_profile_id)
+    request = capture_service.ProfessionalCampaignRequest(
+        campaign_id=bundle.campaign.campaign_id,
+        spec=bundle.campaign.spec,
+        limits=bundle.campaign.limits,
+        train_start_utc=bundle.campaign.train_start_utc,
+        train_end_utc=bundle.campaign.train_end_utc,
+        validation_start_utc=bundle.campaign.validation_start_utc,
+        validation_end_utc=bundle.campaign.validation_end_utc,
+        oos_start_utc=bundle.campaign.oos_start_utc,
+        oos_end_utc=bundle.campaign.oos_end_utc,
+        symbol="EURUSD",
+        period="H1",
+        real_tick_admission_policy="real-ticks-only",
+    )
+    conn = db.connect(database)
+    try:
+        monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+        monkeypatch.setattr(capture_service, "require_profile_capture_available", lambda *_a, **_k: None)
+        monkeypatch.setattr(capture_service, "load_professional_evidence_authority", lambda **_k: object())
+        monkeypatch.setattr(capture_service, "capture_profile", lambda *_a, **_k: seeded_profile_id)
+        prepared = capture_service.prepare_professional_profile(
+            conn,
+            TerminalConfig(
+                id="research_01",
+                path="C:/MT5/Research-01/terminal64.exe",
+                mode=Mode.RESEARCH,
+                installed=True,
+            ),
+            request,
+            {"model": 4, "symbol": "EURUSD"},
+            load_pipeline_configs(operator_workflow._PROFILE),
+            launcher=object(),
+        )
+        assert prepared.profile_id == seeded_profile_id
+        assert conn.execute("SELECT count(*) FROM campaigns").fetchone() == (0,)
+
+        coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
+        preview = coordinator.preview_bundle(bundle)
+        assert preview.state is MissionState.PREVIEWED
+        mission, campaign, _ = coordinator.admit_bundle(
+            bundle,
+            preview,
+            MissionAuthorization(
+                mission_digest=preview.digest, expires_at_utc="2026-01-02T00:00:00+00:00"
+            ),
+        )
+        assert mission.state is MissionState.AUTHORIZED
+        assert campaign.id == 1
+        assert conn.execute("SELECT count(*) FROM campaigns").fetchone() == (1,)
+    finally:
+        conn.close()
 
 
 def test_bundle_admission_is_atomic_and_profile_bound(tmp_path) -> None:
@@ -253,13 +368,263 @@ def test_pull_automatic_coordinator_starts_from_admitted_mission(tmp_path) -> No
                 }[pending.action],
             )
 
-    assert MissionAutomaticCoordinator(coordinator, Adapter()).continue_mission(mission.mission_id).state is MissionState.APPROVED
+    # Native driver/candidate/OOS facts, not adapter-selected outcome strings,
+    # are the only route beyond pipeline admission.
+    assert MissionAutomaticCoordinator(coordinator, Adapter()).continue_mission(mission.mission_id).state is MissionState.NEEDS_DECISION
 
 
 def test_revoke_and_progress_remain_available_for_admitted_mission(tmp_path) -> None:
     coordinator, mission = _admitted(tmp_path)
     assert coordinator.progress(mission.mission_id) == mission
     assert coordinator.advance(mission.mission_id, MissionAction.REVOKE).state is MissionState.REVOKED
+
+
+def test_reconcile_preserves_pending_pipeline_while_exact_final_oos_drive_is_running(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    pipeline_effect_id, _job = _pending_pipeline_with_running_final_oos(coordinator, mission)
+
+    reconciled = coordinator.reconcile(mission.mission_id)
+
+    assert reconciled.state is MissionState.ACTIVE
+    assert reconciled.readiness == "authoring_verified"
+    assert reconciled.pending_action == pipeline_effect_id
+    assert coordinator._conn.execute(
+        "SELECT state FROM unattended_mission_effects WHERE effect_id='final-oos'"
+    ).fetchone() == ("DISPATCHED",)
+
+
+def test_reconcile_preserves_terminal_native_evidence_until_pipeline_submission(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(coordinator, mission)
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="succeeded", exit_code=0, stdout="", stderr=""
+    )
+
+    reconciled = coordinator.reconcile(mission.mission_id)
+
+    assert coordinator.native_pipeline_evidence_sha256(mission.mission_id)
+    assert reconciled.state is MissionState.ACTIVE
+    assert reconciled.readiness == "authoring_verified"
+    assert reconciled.pending_action == pipeline_effect_id
+    assert coordinator._conn.execute(
+        "SELECT state FROM unattended_mission_effects WHERE effect_id='final-oos'"
+    ).fetchone() == ("DISPATCHED",)
+
+
+def test_reconcile_preserves_pending_pipeline_while_exact_pre_oos_drive_is_running(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    pipeline_effect_id, _job = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False
+    )
+
+    reconciled = coordinator.reconcile(mission.mission_id)
+
+    assert reconciled.state is MissionState.ACTIVE
+    assert reconciled.pending_action == pipeline_effect_id
+
+
+def test_reconcile_preserves_terminal_pre_oos_native_evidence_until_pipeline_submission(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False
+    )
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="succeeded", exit_code=0, stdout="", stderr=""
+    )
+
+    reconciled = coordinator.reconcile(mission.mission_id)
+
+    assert coordinator.native_pipeline_evidence_sha256(mission.mission_id)
+    assert reconciled.state is MissionState.ACTIVE
+    assert reconciled.pending_action == pipeline_effect_id
+
+
+def test_reconcile_marks_an_uncertain_coordinator_action_needs_decision(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path)
+    active = coordinator._create(mission.mission_id)
+    effect_id = "uncertain-author"
+    coordinator.dispatch_effect(
+        active.mission_id, MissionAction.AUTHOR_VERIFIED.value, effect_id, "a" * 64
+    )
+    MissionRepository(coordinator._conn).mark_effect_uncertain(active.mission_id, effect_id)
+
+    reconciled = coordinator.reconcile(active.mission_id)
+
+    assert reconciled.state is MissionState.NEEDS_DECISION
+    assert reconciled.readiness == "ready_to_author"
+
+
+def test_final_oos_reservation_requires_active_pipeline_readiness(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    with pytest.raises(ValueError, match="missing or invalid"):
+        MissionRepository(coordinator._conn).reserve_final_oos_drive(
+            mission.mission_id, candidate_id=1, campaign_id=1, operator_job_id="job",
+            effect_id="effect", intent_sha256="a" * 64, now=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+    coordinator._create(mission.mission_id)
+    with pytest.raises(ValueError, match="missing or invalid"):
+        MissionRepository(coordinator._conn).reserve_final_oos_drive(
+            mission.mission_id, candidate_id=1, campaign_id=1, operator_job_id="job",
+            effect_id="effect", intent_sha256="a" * 64, now=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+
+
+def test_native_approved_candidate_with_exact_oos_binding_stays_active_until_job_succeeds(tmp_path) -> None:
+    """An APPROVED candidate cannot turn a queued native drive into mission approval."""
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    coordinator._create(mission.mission_id)
+    coordinator.dispatch_effect(mission.mission_id, "AUTHOR_VERIFIED", "author", "a" * 64)
+    coordinator.acknowledge_effect(mission.mission_id, "author", "b" * 64)
+    coordinator.advance(mission.mission_id, MissionAction.AUTHOR_VERIFIED, effect_id="author")
+    coordinator.dispatch_effect(mission.mission_id, "PIPELINE_ADMITTED", "pipeline", "c" * 64)
+    campaign_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM unattended_mission_campaign_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate = _make_candidate(
+        coordinator._conn, campaign_id, state="APPROVED_FOR_DEMO", candidate_id="queued-approved"
+    )
+    job = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate.candidate_id,
+        campaign_public_id=coordinator._conn.execute(
+            "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+        ).fetchone()[0],
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="d" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    oos_result_id = coordinator._conn.execute(
+        "SELECT id FROM oos_results WHERE candidate_id=?", (candidate.id,)
+    ).fetchone()[0]
+    jobs = OperatorJobRepository(coordinator._conn)
+    jobs.mark_running(
+        job.id, pid=1, process_started_at_utc="2026-01-01T00:00:00Z",
+        executable="C:/test/terminal64.exe", fingerprint="fixture",
+    )
+    coordinator._conn.execute(
+        "INSERT INTO operator_job_oos_bindings(operator_job_id,campaign_id,candidate_id,oos_result_id,bound_at_utc) "
+        "VALUES(?,?,?,?,?)",
+        (job.id, campaign_id, candidate.id, oos_result_id, "2026-01-01T00:00:00Z"),
+    )
+    MissionRepository(coordinator._conn).reserve_final_oos_drive(
+        mission.mission_id, candidate_id=candidate.id, campaign_id=campaign_id,
+        operator_job_id=job.id, effect_id="final-oos", intent_sha256="e" * 64,
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    assert coordinator.derive_native_outcome(mission.mission_id).state is MissionState.ACTIVE
+    assert coordinator._conn.execute(
+        "SELECT state FROM unattended_mission_effects WHERE effect_id='final-oos'"
+    ).fetchone() == ("DISPATCHED",)
+
+    jobs.finish(job.id, state="lost", exit_code=None, stdout="", stderr="")
+
+    assert coordinator.derive_native_outcome(mission.mission_id).state is MissionState.NEEDS_DECISION
+    assert coordinator._conn.execute(
+        "SELECT state FROM unattended_mission_effects WHERE effect_id='final-oos'"
+    ).fetchone() == ("DISPATCHED",)
+
+
+@pytest.mark.parametrize(
+    ("effect_mission", "kind", "state"),
+    (
+        ("bound", "PIPELINE_ADMITTED", "DISPATCHED"),
+        ("foreign", "FINAL_OOS", "DISPATCHED"),
+        ("bound", "FINAL_OOS", "ACKNOWLEDGED"),
+    ),
+    ids=("wrong-kind", "wrong-mission", "non-dispatched"),
+)
+def test_migration_078_refuses_an_authorized_binding_to_an_invalid_final_oos_effect(
+    tmp_path, effect_mission: str, kind: str, state: str,
+) -> None:
+    """The v078 trigger validates the final-OOS effect's mission, kind, and state."""
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    campaign_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM unattended_mission_campaign_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate = CandidateRepository(coordinator._conn).create(
+        campaign_id=campaign_id, candidate_id="v078-subject", params_json="{}", generation=0,
+        parameter_count=0, complexity_score=0.0, created_at_utc="2026-01-01T00:00:00Z",
+    )
+    job = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate.candidate_id,
+        campaign_public_id=coordinator._conn.execute(
+            "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+        ).fetchone()[0],
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="a" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    repository = MissionRepository(coordinator._conn)
+    foreign_mission_id = repository.authorize(
+        "c" * 64, "{}", "2099-01-01T00:00:00+00:00"
+    ).mission_id
+    effect_mission_id = mission.mission_id if effect_mission == "bound" else foreign_mission_id
+    with mission_write_authority(coordinator._conn):
+        coordinator._conn.execute(
+            "INSERT INTO unattended_mission_effects(mission_id,effect_id,kind,intent_sha256,state) "
+            "VALUES(?,?,?,?,?)",
+            (effect_mission_id, "invalid-final-oos", kind, "b" * 64, state),
+        )
+        with pytest.raises(sqlite3.IntegrityError, match="final OOS effect subject is invalid"):
+            coordinator._conn.execute(
+                "INSERT INTO unattended_mission_drive_bindings("
+                "mission_id,candidate_id,operator_job_id,final_oos_effect_id) VALUES(?,?,?,?)",
+                (mission.mission_id, candidate.id, job.id, "invalid-final-oos"),
+            )
+
+
+def test_final_oos_reservation_serializes_without_duplicate_effect_or_binding(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    coordinator._create(mission.mission_id)
+    coordinator.dispatch_effect(
+        mission.mission_id, MissionAction.AUTHOR_VERIFIED.value, "author", "a" * 64
+    )
+    coordinator.acknowledge_effect(mission.mission_id, "author", "b" * 64)
+    coordinator.advance(mission.mission_id, MissionAction.AUTHOR_VERIFIED, effect_id="author")
+    coordinator.dispatch_effect(
+        mission.mission_id, MissionAction.PIPELINE_ADMITTED.value, "pipeline", "a" * 64
+    )
+    campaign_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM unattended_mission_campaign_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate = CandidateRepository(coordinator._conn).create(
+        campaign_id=campaign_id, candidate_id="mission-reservation", params_json="{}",
+        generation=0, parameter_count=0, complexity_score=0.0,
+        created_at_utc="2026-01-01T00:00:00Z",
+    )
+    job = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate.candidate_id,
+        campaign_public_id=coordinator._conn.execute(
+            "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+        ).fetchone()[0],
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="a" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    database = coordinator._conn.execute("PRAGMA database_list").fetchone()[2]
+    coordinator._conn.close()
+    barrier = Barrier(2)
+
+    def reserve() -> None:
+        conn = db.connect(database)
+        try:
+            barrier.wait(timeout=5)
+            MissionRepository(conn).reserve_final_oos_drive(
+                mission.mission_id, candidate_id=candidate.id, campaign_id=campaign_id,
+                operator_job_id=job.id, effect_id=f"mission-final-oos-{job.id}",
+                intent_sha256="a" * 64, now=datetime(2026, 1, 1, tzinfo=UTC),
+            )
+        finally:
+            conn.close()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(lambda _unused: reserve(), range(2)))
+    verify = db.connect(database)
+    try:
+        assert verify.execute("SELECT count(*) FROM unattended_mission_effects WHERE kind='FINAL_OOS'").fetchone() == (1,)
+        assert verify.execute("SELECT count(*) FROM unattended_mission_drive_bindings WHERE mission_id=?", (mission.mission_id,)).fetchone() == (1,)
+    finally:
+        verify.close()
 
 
 def test_identical_mission_operations_serialize_across_connections(tmp_path) -> None:
@@ -318,11 +683,18 @@ def test_identical_mission_operations_serialize_across_connections(tmp_path) -> 
     assert race(lambda coordinator, identifier: coordinator.dispatch_effect(
         identifier, "AUTHOR_VERIFIED", "same-effect", "c" * 64
     )) == ["DISPATCHED", "DISPATCHED"]
+    acknowledged = db.connect(database)
+    try:
+        MissionCoordinator(acknowledged, now_fn=lambda: now).acknowledge_effect(
+            mission_id, "same-effect", "f" * 64
+        )
+    finally:
+        acknowledged.close()
 
     def transition(coordinator, identifier):
         return MissionRepository(coordinator._conn).transition(
             identifier, MissionState.ACTIVE, "authoring_verified", None, "same-effect",
-            expected_state="ACTIVE", expected_readiness="ready_to_author", expected_pending_action="same-effect",
+            expected_state="ACTIVE", expected_readiness="ready_to_author", expected_pending_action=None,
         )
 
     assert {item.readiness for item in race(transition)} == {"authoring_verified"}
@@ -337,7 +709,7 @@ def test_identical_mission_operations_serialize_across_connections(tmp_path) -> 
             MissionRepository(conflict).transition(
                 mission_id, MissionState.NEEDS_DECISION, "authoring_verified", None, "conflict",
                 expected_state="ACTIVE", expected_readiness="authoring_verified",
-                expected_pending_action="recovery-a",
+                expected_pending_action=None,
             )
     finally:
         conflict.close()

@@ -71,6 +71,37 @@ class TestProfessionalAttemptRetryLineage:
             )
 
 
+class TestMissionBudgetReservationLedger:
+    def test_migration_079_installs_append_only_reservation_ledger(self) -> None:
+        conn = db.connect(":memory:")
+        objects = {
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type IN ('table','trigger')"
+            )
+        }
+
+        assert dict(schema.MIGRATIONS)[79] == (
+            schema._MIGRATION_079_UNATTENDED_MISSION_EXECUTION_BUDGET_RESERVATIONS
+        )
+        assert dict(schema.MIGRATIONS)[80] == (
+            schema._MIGRATION_080_UNATTENDED_MISSION_BUDGET_RESERVATION_MICROSECONDS
+        )
+        assert dict(schema.MIGRATIONS)[81] == (
+            schema._MIGRATION_081_UNATTENDED_MISSION_BINDING_REINSERT_GUARDS
+        )
+        assert {
+            "unattended_mission_budget_reservations",
+            "unattended_mission_budget_reservations_no_update",
+            "unattended_mission_budget_reservations_no_delete",
+            "unattended_mission_budget_reservations_no_reinsert",
+            "unattended_mission_budget_reservations_requires_write_authority",
+            "unattended_mission_budget_reservations_domain",
+            "unattended_mission_campaign_bindings_no_reinsert",
+            "unattended_mission_drive_bindings_no_reinsert",
+        } <= objects
+
+
 class TestRepeatedInitIsNoOp:
     """Spec scenario: repeated init at current schema_version leaves data
     unchanged."""

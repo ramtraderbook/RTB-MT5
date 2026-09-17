@@ -68,6 +68,7 @@ def run_sensitivity(
     parse_report_fn: ParseReportFn = parse_report,
     load_point_result_fn: LoadPointResultFn | None = None,
     persist_point_report_fn: PersistPointReportFn | None = None,
+    before_dispatch: Callable[[GridPoint], None] | None = None,
     **backtest_kwargs: object,
 ) -> SensitivityResult:
     """Run one deterministic `run_backtest()` call per point in `grid`
@@ -151,6 +152,8 @@ def run_sensitivity(
         if shared_cwd is not None:
             point_kwargs["cwd"] = Path(shared_cwd) / f"point_{point.index}"
         try:
+            if before_dispatch is not None:
+                before_dispatch(point)
             report_path = run_backtest_fn(
                 approved,
                 ex5_path,

@@ -505,6 +505,10 @@ class TesterDeps:
     true_walk_forward_fn: Callable[..., object] | None = None
     final_oos_fn: Callable[..., BacktestReport] | None = None
     optimization_fn: Callable[..., object] | None = None
+    # Optional mission-bound pre-dispatch authority.  It is injected only
+    # after the composition root has authenticated the mission/job binding;
+    # legacy/direct drives keep this None and retain their existing behavior.
+    reserve_execution_fn: Callable[[str, str], None] | None = None
 
 
 LogCandidateRunFn = Callable[..., str]
