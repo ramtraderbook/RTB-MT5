@@ -7,6 +7,8 @@ from collections.abc import Sequence
 from dataclasses import asdict, dataclass
 from enum import StrEnum
 
+from rtb.operator_jobs.native_outcome import classify_native_inconclusive
+
 
 class ExecutionOutcome(StrEnum):
     ACTIVE = "active"
@@ -19,6 +21,7 @@ class ExecutionOutcome(StrEnum):
 class ResearchOutcome(StrEnum):
     OOS_PASSED = "oos_passed"
     OOS_FAILED = "oos_failed"
+    INSUFFICIENT_EVIDENCE = "insufficient_evidence"
     UNKNOWN = "unknown"
 
 
@@ -96,6 +99,7 @@ def _execution(state: object) -> ExecutionOutcome:
 def interpret_joined_operator_job_outcome(
     *, kind: object, state: object, candidate_id: object, campaign_id: object,
     evidence_rows: Sequence[JoinedOosEvidence], schema_reason: str | None = None,
+    exit_code: object = None, stdout: object = None,
 ) -> OperatorJobOutcome:
     """Classify named, already-joined evidence without issuing SQL."""
     execution = _execution(state)
@@ -103,6 +107,14 @@ def interpret_joined_operator_job_outcome(
         return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "not_a_drive_job")
     if not isinstance(campaign_id, str) or not isinstance(candidate_id, str):
         return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, "missing_job_subject")
+    native = classify_native_inconclusive(
+        state=state, exit_code=exit_code, stdout=stdout,
+        candidate_id=candidate_id, campaign_id=campaign_id,
+    )
+    if native is not None:
+        return OperatorJobOutcome(
+            execution, ResearchOutcome.INSUFFICIENT_EVIDENCE, "native_pipeline", native.detail
+        )
     if schema_reason is not None:
         return OperatorJobOutcome(execution, ResearchOutcome.UNKNOWN, None, schema_reason)
     if not evidence_rows:
@@ -146,11 +158,10 @@ def interpret_operator_job_outcome(
     stdout: object, candidate_id: object, campaign_id: object,
 ) -> OperatorJobOutcome:
     """Classify only an exact immutable OOS binding; never infer a strategy verdict."""
-    del exit_code, stdout
     if kind != "drive" or not isinstance(campaign_id, str) or not isinstance(candidate_id, str):
         return interpret_joined_operator_job_outcome(
             kind=kind, state=state, candidate_id=candidate_id, campaign_id=campaign_id,
-            evidence_rows=(),
+            evidence_rows=(), exit_code=exit_code, stdout=stdout,
         )
     try:
         rows = conn.execute(
@@ -173,7 +184,7 @@ def interpret_operator_job_outcome(
             raise
         return interpret_joined_operator_job_outcome(
             kind=kind, state=state, candidate_id=candidate_id, campaign_id=campaign_id,
-            evidence_rows=(), schema_reason=reason,
+            evidence_rows=(), schema_reason=reason, exit_code=exit_code, stdout=stdout,
         )
     evidence_rows = tuple(
         JoinedOosEvidence(
@@ -185,7 +196,7 @@ def interpret_operator_job_outcome(
     )
     return interpret_joined_operator_job_outcome(
         kind=kind, state=state, candidate_id=candidate_id, campaign_id=campaign_id,
-        evidence_rows=evidence_rows,
+        evidence_rows=evidence_rows, exit_code=exit_code, stdout=stdout,
     )
 
 

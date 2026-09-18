@@ -71,7 +71,7 @@ def _require_recoverable_profile(job: OperatorJob) -> None:
 
 _JOB_KINDS = {"drive", "export", "staged_execution"}
 _JOB_STATES = {"queued", "running", "succeeded", "refused", "failed", "lost"}
-_RESEARCH_OUTCOMES = {"unknown", "oos_passed", "oos_failed"}
+_RESEARCH_OUTCOMES = {"unknown", "oos_passed", "oos_failed", "insufficient_evidence"}
 _CANONICAL_UTC = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
 _ADMISSION_HTTP_STATUS = {
     AdmissionNotFoundError: 404,

@@ -119,7 +119,9 @@ def _acknowledge(coordinator, mission_id: str, action: MissionAction, effect_id:
     coordinator.acknowledge_effect(mission_id, effect_id, "b" * 64)
 
 
-def _pending_pipeline_with_running_final_oos(coordinator, mission, *, final_oos: bool = True):
+def _pending_pipeline_with_running_final_oos(
+    coordinator, mission, *, final_oos: bool = True, candidate_state: str = "CANDIDATE_REJECTED"
+):
     """Build exact native-drive facts without completing the pipeline action."""
     coordinator._create(mission.mission_id)
     _acknowledge(coordinator, mission.mission_id, MissionAction.AUTHOR_VERIFIED, "author")
@@ -133,7 +135,7 @@ def _pending_pipeline_with_running_final_oos(coordinator, mission, *, final_oos:
         (mission.mission_id,),
     ).fetchone()[0]
     candidate = _make_candidate(
-        coordinator._conn, campaign_id, state="CANDIDATE_REJECTED", candidate_id="reconciliation"
+        coordinator._conn, campaign_id, state=candidate_state, candidate_id="reconciliation"
     )
     job = OperatorJobRepository(coordinator._conn).create(
         kind="drive", candidate_public_id=candidate.candidate_id,
@@ -377,6 +379,27 @@ def test_revoke_and_progress_remain_available_for_admitted_mission(tmp_path) -> 
     coordinator, mission = _admitted(tmp_path)
     assert coordinator.progress(mission.mission_id) == mission
     assert coordinator.advance(mission.mission_id, MissionAction.REVOKE).state is MissionState.REVOKED
+
+
+@pytest.mark.parametrize("candidate_state", ("CANDIDATE_REJECTED", "GENERATED"))
+def test_mismatched_terminal_native_subjects_fail_closed_without_economic_or_fallback_verdict(
+    tmp_path, candidate_state: str,
+) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, candidate_state=candidate_state
+    )
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="succeeded", exit_code=0, stdout="", stderr=""
+    )
+    coordinator._conn.execute(
+        "UPDATE operator_jobs SET candidate_public_id='mismatched-subject' WHERE id=?", (job.id,)
+    )
+
+    result = coordinator.derive_native_outcome(mission.mission_id)
+
+    assert result.state is MissionState.NEEDS_DECISION
+    assert result.measured_outcome == "native_execution_binding_mismatch"
 
 
 def test_reconcile_preserves_pending_pipeline_while_exact_final_oos_drive_is_running(tmp_path) -> None:

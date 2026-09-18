@@ -646,11 +646,15 @@ def _validate_cross_flags(
     externally-influenced lookup."""
     values = _parsed_flag_values(args)
     if mode is Mode.RESEARCH:
+        supplied = [flag for flag, dest in _RESEARCH_REQUIRED_FLAGS if values[dest] is not None]
+        if not supplied:
+            return
         missing = [flag for flag, dest in _RESEARCH_REQUIRED_FLAGS if values[dest] is None]
         if missing:
             parser.error(
-                f"--terminal-id names a research-mode terminal, which requires: "
-                f"{', '.join(missing)}"
+                "--terminal-id names a research-mode terminal, which requires: "
+                "provide every campaign binding flag, or omit them all for unbound mission "
+                f"preparation; missing: {', '.join(missing)}"
             )
         return
     forbidden = [flag for flag, dest in _RESEARCH_ONLY_FLAGS if values[dest] is not None]
@@ -1543,10 +1547,14 @@ def _bootstrap(
     authoring_context: AuthoringContext | None = None
     request_context: ResearchRequestContext | None = None
     verification_context: VerificationContext | None = None
-    live_session = None
+    live_session: LiveResearchSessionRef[object] | None = None
+    conn: sqlite3.Connection | None = None
+    infrastructure: ResearchSessionInfrastructure | None = None
+    approved: ApprovedTarget | None = None
 
     if cfg.mode is Mode.RESEARCH:
         approved = _approve_or_exit(registry, args.terminal_id)
+        is_bound = args.campaign_id is not None
         # Steps 6a/6b (change `mcp-campaign-bound-window`), placed here
         # and not later for one reason: both are pure refusals against a
         # READ-ONLY database read, so they still land inside the
@@ -1556,14 +1564,19 @@ def _bootstrap(
         # `--db`. An unknown campaign or an OOS-overlapping evidence
         # window therefore leaves the filesystem and the database
         # exactly as this process found them.
-        campaign = _resolve_campaign_or_exit(db_path, args.campaign_id)
-        _validate_evidence_window_or_exit(
-            campaign, from_date=args.from_date, to_date=args.to_date
-        )
-        # Only the two IMMUTABLE identity values travel onward -- never
-        # the `Campaign` row, whose `state` can change under a running
-        # server. See `rtb.mcp.campaign_binding`'s module docstring.
-        kernel_root, workspace_root = _resolve_research_roots(args)
+        campaign = None
+        if is_bound:
+            campaign = _resolve_campaign_or_exit(db_path, args.campaign_id)
+            _validate_evidence_window_or_exit(
+                campaign, from_date=args.from_date, to_date=args.to_date
+            )
+            # Only the two IMMUTABLE identity values travel onward -- never
+            # the `Campaign` row, whose `state` can change under a running
+            # server. See `rtb.mcp.campaign_binding`'s module docstring.
+            kernel_root, workspace_root = _resolve_research_roots(args)
+        else:
+            kernel_root = Path(args.kernel_root or DEFAULT_KERNEL_ROOT)
+            workspace_root = Path(args.workspace_root or DEFAULT_WORKSPACE_ROOT)
         # `db_connect()` runs ONLY here (follow-up round, W1) -- an
         # `audit_readonly` server never references a `sqlite3.Connection`
         # at all (its 3 read tools carry no DB context), so opening one
@@ -1588,34 +1601,37 @@ def _bootstrap(
             smoke_factory=make_real_smoke_fn,
             diagnostic_factory=make_real_diagnostic_fn,
         )
-        try:
-            initial_session = build_live_research_session(
-                infrastructure,
-                campaign,
-                min_trades=args.min_trades,
-                staging_root=args.staging_root,
-                startup_values=ResearchBindingValues(
-                    campaign_id=args.campaign_id,
-                    symbol=args.symbol,
-                    period=args.period,
-                    from_date=args.from_date.isoformat(),
-                    to_date=args.to_date.isoformat(),
+        if is_bound:
+            try:
+                initial_session = build_live_research_session(
+                    infrastructure,
+                    campaign,
                     min_trades=args.min_trades,
                     staging_root=args.staging_root,
-                ),
-            )
-        except GenerationConfigError as exc:
-            raise SystemExit(
-                f"python -m rtb.mcp: could not build the research session "
-                f"({type(exc).__name__}: {exc}) -- refusing to serve."
-            ) from exc
-        live_session = LiveResearchSessionRef(initial_session)
-        authoring_context = initial_session.authoring_context
-        request_context = initial_session.request_context
-        verification_context = initial_session.verification_context
+                    startup_values=ResearchBindingValues(
+                        campaign_id=args.campaign_id,
+                        symbol=args.symbol,
+                        period=args.period,
+                        from_date=args.from_date.isoformat(),
+                        to_date=args.to_date.isoformat(),
+                        min_trades=args.min_trades,
+                        staging_root=args.staging_root,
+                    ),
+                )
+            except GenerationConfigError as exc:
+                raise SystemExit(
+                    f"python -m rtb.mcp: could not build the research session "
+                    f"({type(exc).__name__}: {exc}) -- refusing to serve."
+                ) from exc
+            live_session = LiveResearchSessionRef(initial_session)
+            authoring_context = initial_session.authoring_context
+            request_context = initial_session.request_context
+            verification_context = initial_session.verification_context
+        else:
+            live_session = LiveResearchSessionRef(None)
 
     connection = _build_connection_or_exit(mt5_api_factory, cfg)
-    if cfg.mode is Mode.RESEARCH:
+    if cfg.mode is Mode.RESEARCH and args.campaign_id is not None:
         _preflight_research_connection_or_exit(connection, cfg, approved)
     try:
         server = RtbMcpServer(
@@ -1628,7 +1644,7 @@ def _bootstrap(
                 ResearchWorkflowContext(
                     conn=conn,
                     now_fn=_now_utc_iso,
-                    live_session=live_session,
+                    live_session=live_session,  # type: ignore[arg-type]
                     session_infrastructure=infrastructure,
                     binding_path=infrastructure.binding_path,
                     registry=registry,
@@ -1679,6 +1695,7 @@ def main(
     is injectable purely for testability (mirrors `rtb.api.deps.ApiSettings.
     mt5_api_factory`'s own DI convention) -- production never overrides it."""
     _configure_logging()
+    logger.info("[rtb.mcp] source=%s", Path(__file__).resolve())
     server, connection = _bootstrap(argv, mt5_api_factory=mt5_api_factory)
     _guarantee_disconnect(lambda: anyio.run(_serve, server.mcp_server), connection)
 

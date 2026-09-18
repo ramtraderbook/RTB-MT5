@@ -1,4 +1,5 @@
 """Behavioral coverage for the narrow persisted operator-job outcome projection."""
+# ruff: noqa: E501
 
 from __future__ import annotations
 
@@ -306,6 +307,43 @@ def test_typed_joined_evidence_interpreter_is_pure_and_fails_closed() -> None:
     assert interpret((evidence,), "oos_binding_unavailable_legacy_schema").reason == (
         "oos_binding_unavailable_legacy_schema"
     )
+
+
+def test_native_inconclusive_requires_exact_terminal_document_and_subject() -> None:
+    conn = _conn()
+    document = json.dumps({
+        "kind": "INCONCLUSIVE", "exit_code": 4, "candidate_id": "candidate",
+        "campaign_id": "campaign", "failure": "insufficient_real_tick_history",
+    })
+    conn.execute(
+        "INSERT INTO operator_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+        ("native", "drive", "failed", "campaign", "candidate", "created", "finished", 4,
+         document, "", None),
+    )
+    expected = {
+        "execution": "failed", "research": "insufficient_evidence", "stage": "native_pipeline",
+        "reason": "insufficient_real_tick_history", "evaluation_identity": None,
+    }
+    assert _outcome(conn, "native") == expected
+    for field, value in (
+        ("stdout", "not-json"), ("exit_code", 1), ("state", "succeeded"),
+        ("campaign_public_id", "other"), ("candidate_public_id", "other"),
+    ):
+        conn.execute(f"UPDATE operator_jobs SET {field}=? WHERE id='native'", (value,))
+        assert _outcome(conn, "native")["research"] == "unknown"
+        conn.execute(
+            f"UPDATE operator_jobs SET {field}=? WHERE id='native'",
+            (document if field == "stdout" else 4 if field == "exit_code" else "failed" if field == "state" else "campaign" if field == "campaign_public_id" else "candidate",),
+        )
+    for invalid in (
+        {"kind": "FAILED", "exit_code": 4, "candidate_id": "candidate", "campaign_id": "campaign", "failure": "x"},
+        {"kind": "INCONCLUSIVE", "exit_code": 3, "candidate_id": "candidate", "campaign_id": "campaign", "failure": "x"},
+        {"kind": "INCONCLUSIVE", "exit_code": 4, "candidate_id": "other", "campaign_id": "campaign", "failure": "x"},
+        {"kind": "INCONCLUSIVE", "exit_code": 4, "candidate_id": "candidate", "campaign_id": "campaign", "failure": ""},
+        {"kind": "INCONCLUSIVE", "exit_code": 4, "candidate_id": "candidate", "campaign_id": "campaign", "detail": "not canonical"},
+    ):
+        conn.execute("UPDATE operator_jobs SET stdout=? WHERE id='native'", (json.dumps(invalid),))
+        assert _outcome(conn, "native")["research"] == "unknown"
 
 
 def test_execution_mapping_and_outcome_dict_shape_remain_stable() -> None:

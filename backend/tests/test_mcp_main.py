@@ -1,11 +1,17 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import sqlite3
 import sys
+import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from mcp import ClientSession
+from mcp.client.stdio import StdioServerParameters, stdio_client
 
 import rtb.mcp.__main__ as mcp_main
 from rtb.flow.errors import GenerationConfigError
@@ -60,6 +66,58 @@ def _drive_arguments(path: Path) -> tuple[str, ...]:
         "--oos-spend-confirmed",
         "true",
     )
+
+
+def test_real_module_cold_start_exposes_unbound_mission_tools(tmp_path: Path) -> None:
+    """Production stdio regression; MT5/compiler/tester boundaries are not reached."""
+    database = tmp_path / "cold-start.sqlite3"
+    db.connect(database).close()
+    registry = tmp_path / "terminals.yaml"
+    registry.write_text(
+        "terminals:\n"
+        "  - id: research_01\n"
+        "    path: C:/MT5/Research-01/terminal64.exe\n"
+        "    mode: research\n",
+        encoding="utf-8",
+    )
+    checkout = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": os.pathsep.join((
+        str(checkout / "backend" / "src"), str(checkout / "backend"),
+    ))}
+
+    binding_path = tmp_path / "active-research.json"
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m", "rtb.mcp", "--terminal-id", "research_01", "--db", str(database),
+            "--registry", str(registry), "--no-active-binding", "--active-binding",
+            str(binding_path), "--workspace-root", str(tmp_path / "generation"),
+        ],
+        cwd=checkout,
+        env=env,
+    )
+
+    async def exercise() -> set[str]:
+        with tempfile.TemporaryFile(mode="w+", encoding="utf-8") as stderr:
+            async with stdio_client(parameters, errlog=stderr) as (read, write):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    return {tool.name for tool in (await session.list_tools()).tools}
+
+    tools = asyncio.run(exercise())
+
+    assert {"preview_unattended_mission", "authorize_unattended_mission", "bind_campaign"} <= tools
+    assert {
+        "register_strategy_design", "compile_project", "run_smoke", "freeze_and_mint",
+        "drive_candidate",
+    } <= tools
+    assert database.exists()
+    assert not binding_path.exists()
+    conn = sqlite3.connect(database)
+    try:
+        assert conn.execute("SELECT count(*) FROM campaigns").fetchone() == (0,)
+    finally:
+        conn.close()
 
 
 def _research_argv(db_path: Path, registry_path: Path, workspace_root: Path) -> list[str]:

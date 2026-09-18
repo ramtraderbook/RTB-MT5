@@ -7,6 +7,7 @@ import dataclasses
 import json
 import os
 import sqlite3
+import subprocess
 import sys
 import tempfile
 from datetime import UTC, datetime, timedelta
@@ -23,6 +24,7 @@ from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.missions import MissionRepository
 from rtb.storage.operator_jobs import OperatorJobRepository
+from tests.conftest import assert_binding_file_unchanged, snapshot_binding_file
 from tests.helpers.unattended_mission_stdio_server import HELPER_MARKER
 from tests.test_api_operator_workflow import _PROFILE, _campaign_body, _seed_ready_execution_profile
 from tests.test_campaign_machine import _make_candidate
@@ -80,10 +82,41 @@ def _seed_native_pipeline_fact(database: Path, mission_id: str, case: str) -> No
                 "INSERT INTO operator_job_oos_bindings(operator_job_id,campaign_id,candidate_id,oos_result_id,bound_at_utc) VALUES(?,?,?,?,?)",
                 (job.id, campaign_id, candidate.id, oos_result_id, "2026-01-01T00:00:00Z"),
             )
-        OperatorJobRepository(conn).finish(
-            job.id, state="failed" if case == "technical" else "succeeded",
-            exit_code=1 if case == "technical" else 0, stdout="", stderr="",
-        )
+        if case == "inconclusive":
+            from types import SimpleNamespace
+
+            from rtb.operator_jobs import supervisor
+            from rtb.orchestrator.bootstrap import outcome_to_document
+            from rtb.orchestrator.models import OutcomeKind, PipelineOutcome
+
+            document, expected_exit = outcome_to_document(
+                PipelineOutcome(
+                    kind=OutcomeKind.INCONCLUSIVE, final_state="OPTIMIZED",
+                    failure="insufficient_real_tick_history", attempts=1,
+                ),
+                candidate_id=candidate.candidate_id,
+                campaign_id=job.campaign_public_id,
+                strategy=None,
+                max_attempts=1,
+            )
+            child = subprocess.run(
+                [
+                    sys.executable, "-c",
+                    f"import sys;sys.stdout.write({json.dumps(json.dumps(document, sort_keys=True))});sys.exit({expected_exit})",
+                ],
+                capture_output=True, text=True, check=False,
+            )
+            supervisor._finish_communicated(
+                OperatorJobRepository(conn), job.id,
+                (sys.executable, "-m", "rtb.orchestrator"),
+                SimpleNamespace(termination_forces_lost=False),
+                exit_code=child.returncode, stdout=child.stdout, stderr=child.stderr,
+            )
+        else:
+            OperatorJobRepository(conn).finish(
+                job.id, state="failed" if case == "technical" else "succeeded",
+                exit_code=1 if case == "technical" else 0, stdout="", stderr="",
+            )
         conn.commit()
     finally:
         conn.close()
@@ -99,7 +132,18 @@ async def _legacy_client(
 ) -> dict[str, object]:
     helper = Path(__file__).parent / "helpers" / "unattended_mission_stdio_server.py"
     stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
-    params = StdioServerParameters(command=sys.executable, args=[str(helper), "--db", str(database), "--generation-root", str(generation_root)], cwd=Path.cwd(), env={**os.environ, "PYTHONPATH": "C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend"})
+    checkout = Path(__file__).resolve().parents[2]
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=[str(helper), "--db", str(database), "--generation-root", str(generation_root)],
+        cwd=checkout,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((
+                str(checkout / "backend" / "src"), str(checkout / "backend"),
+            )),
+        },
+    )
     try:
         async with stdio_client(params, errlog=stderr) as (read, write):
             async with ClientSession(read, write) as session, asyncio.timeout(_TIMEOUT_SECONDS):
@@ -129,7 +173,8 @@ async def _legacy_client(
                     ))
                     return {"progress": progress, "pulled": pulled}
                 pipeline.update({"result_sha256": "c" * 64, "result_kind": "accepted", "evidence_sha256": evidence, "evidence_kind": "native_pipeline_evidence"})
-                return _payload(await session.call_tool("submit_unattended_mission_result", pipeline))
+                terminal = _payload(await session.call_tool("submit_unattended_mission_result", pipeline))
+                return {**terminal, "mission_id": mission_id}
     finally:
         stderr.close()
 
@@ -261,6 +306,120 @@ def _bundle(profile_id: int, *, model1_dispatches: int = 3) -> dict[str, object]
     }
 
 
+def test_production_stdio_mission_authorizes_once_then_binds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Real MCP process; professional capture is the only simulated external boundary."""
+    database = tmp_path / "production-unbound.sqlite3"
+    db.connect(database).close()
+    profile_id = _prepare_profile(database, monkeypatch)
+    bundle = _bundle(profile_id)
+    registry = tmp_path / "terminals.yaml"
+    registry.write_text(
+        "terminals:\n  - id: research_01\n    path: C:/MT5/Research-01/terminal64.exe\n    mode: research\n",
+        encoding="utf-8",
+    )
+    checkout = Path(__file__).resolve().parents[2]
+    local_binding = tmp_path / "active-research.json"
+    global_binding = checkout / "config" / "active-research.json"
+    global_before = snapshot_binding_file(global_binding)
+    parameters = StdioServerParameters(
+        command=sys.executable,
+        args=[
+            "-m", "rtb.mcp", "--terminal-id", "research_01", "--db", str(database),
+            "--registry", str(registry), "--no-active-binding", "--active-binding",
+            str(local_binding), "--workspace-root", str(tmp_path / "generation"),
+        ],
+        cwd=checkout,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((
+                str(checkout / "backend" / "src"), str(checkout / "backend"),
+            )),
+        },
+    )
+
+    async def exercise() -> tuple[dict[str, object], dict[str, object], str]:
+        stderr = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+        try:
+            async with stdio_client(parameters, errlog=stderr) as (read, write):
+                async with ClientSession(read, write) as session, asyncio.timeout(_TIMEOUT_SECONDS):
+                    await session.initialize()
+                    before_bind = _payload(await session.call_tool(
+                        "register_strategy_design", {
+                            "design": {}, "design_id": "unbound", "campaign_id": 1,
+                        }
+                    ))
+                    invalid = _payload(await session.call_tool(
+                        "authorize_unattended_mission", {"bundle": bundle, "authorization": {}}
+                    ))
+                    preview = _payload(await session.call_tool(
+                        "preview_unattended_mission", {"bundle": bundle}
+                    ))
+                    authorization = {
+                        "mission_digest": preview["digest"],
+                        "expires_at_utc": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+                        "allow_final_oos": False,
+                    }
+                    first = _payload(await session.call_tool("authorize_unattended_mission", {
+                        "bundle": bundle, "authorization": authorization,
+                    }))
+                    replay = _payload(await session.call_tool("authorize_unattended_mission", {
+                        "bundle": bundle, "authorization": authorization,
+                    }))
+                    missing_bind_values = _payload(await session.call_tool("bind_campaign", {
+                        "campaign_id": first["campaign_id"],
+                    }))
+                    bound = _payload(await session.call_tool("bind_campaign", {
+                        "campaign_id": first["campaign_id"], "min_trades": 1,
+                        "staging_root": "C:/MT5/Research-01/staging",
+                    }))
+                    post_bind = _payload(await session.call_tool(
+                        "register_strategy_design", {
+                            "design": {}, "design_id": "bound", "campaign_id": 1,
+                        }
+                    ))
+                    mismatch = _payload(await session.call_tool(
+                        "register_strategy_design", {
+                            "design": bundle["strategy_design"],
+                            "design_id": "20260101-eurusd-h1-stdio-mismatch-001",
+                            "campaign_id": 999,
+                        }
+                    ))
+                    outcome = {
+                        "before_bind": before_bind, "invalid": invalid, "first": first,
+                        "replay": replay, "missing_bind_values": missing_bind_values, "bound": bound,
+                        "mismatch": mismatch,
+                    }
+            stderr.seek(0)
+            return outcome, post_bind, stderr.read()
+        finally:
+            stderr.close()
+
+    outcome, post_bind, stderr = asyncio.run(exercise())
+    assert outcome["before_bind"]["error"] == "CampaignBindingError"
+    assert outcome["invalid"]["status"] == "error"
+    assert outcome["first"]["campaign_id"] == outcome["replay"]["campaign_id"]
+    assert outcome["first"]["mission"]["mission_id"] == outcome["replay"]["mission"]["mission_id"]
+    assert outcome["missing_bind_values"]["status"] == "error"
+    assert "unbound session requires min_trades" in outcome["missing_bind_values"]["message"]
+    assert outcome["bound"]["campaign_id"] == outcome["first"]["campaign_id"]
+    assert json.loads(local_binding.read_text(encoding="utf-8"))["campaign_id"] == outcome["first"]["campaign_id"]
+    assert_binding_file_unchanged(global_binding, global_before)
+    assert post_bind["error"] != "CampaignBindingError"
+    assert outcome["mismatch"]["error"] == "CampaignBindingError"
+    assert str(checkout / "backend" / "src" / "rtb" / "mcp" / "__main__.py") in stderr
+    conn = sqlite3.connect(database)
+    try:
+        assert conn.execute("SELECT count(*) FROM campaigns").fetchone() == (1,)
+        assert conn.execute("SELECT count(*) FROM operator_jobs").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM unattended_mission_budget_reservations").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM unattended_mission_effects").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM strategy_designs").fetchone() == (0,)
+    finally:
+        conn.close()
+
+
 def _server_parameters(database: Path, root: Path, *, diagnostic_record: Path | None = None) -> StdioServerParameters:
     registry = root / "terminals.yaml"
     registry.write_text("terminals:\n  - id: research_01\n    path: C:/MT5/Research-01/terminal64.exe\n    mode: research\n", encoding="utf-8")
@@ -271,16 +430,23 @@ def _server_parameters(database: Path, root: Path, *, diagnostic_record: Path | 
     profile["sensitivity"]["perturbations"] = [{"name": "FastPeriod", "step": 1, "n_steps": 1}]
     (profile_root / "profile.json").write_text(json.dumps(profile), encoding="utf-8")
     helper = Path(__file__).parent / "helpers" / "unattended_mission_stdio_server.py"
+    checkout = Path(__file__).resolve().parents[2]
     return StdioServerParameters(
-        command="C:/Users/Administrator/Desktop/RTB-MT5/.venv/Scripts/python.exe",
+        command=sys.executable,
         args=[str(helper), "--db", str(database), "--generation-root", str(root / "generation"),
               "--registry", str(registry), "--profile-root", str(profile_root), "--launch-record", str(root / "launch.txt")]
         + ([] if diagnostic_record is None else ["--diagnostic-record", str(diagnostic_record)]),
-        cwd=Path.cwd(), env={**os.environ, "PYTHONPATH": "C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend/src;C:/Users/Administrator/Desktop/RTB-MT5-mission-integration/backend"},
+        cwd=checkout,
+        env={
+            **os.environ,
+            "PYTHONPATH": os.pathsep.join((
+                str(checkout / "backend" / "src"), str(checkout / "backend"),
+            )),
+        },
     )
 
 
-async def _connected_happy_path(database: Path, root: Path, profile_id: int) -> tuple[str, str, str]:
+async def _connected_happy_path(database: Path, root: Path, profile_id: int) -> tuple[str, str, str, dict[str, object]]:
     stderr = (root / "stderr.txt").open("w+", encoding="utf-8")
     try:
         async with stdio_client(_server_parameters(database, root), errlog=stderr) as (read, write):
@@ -345,8 +511,7 @@ async def _connected_happy_path(database: Path, root: Path, profile_id: int) -> 
                 evidence = progress["native_pipeline_evidence_sha256"]
                 pipeline.update({"result_sha256": "c" * 64, "result_kind": "accepted", "evidence_sha256": evidence, "evidence_kind": "native_pipeline_evidence"})
                 terminal = _payload(await session.call_tool("submit_unattended_mission_result", pipeline))
-                assert terminal["state"] == "REJECTED"
-                return mission_id, candidate_id, drive_job_id
+                return mission_id, candidate_id, drive_job_id, terminal
     finally:
         stderr.close()
 
@@ -355,9 +520,10 @@ def test_connected_stdio_mission_authoring_mint_drive_and_restart(tmp_path: Path
     database = tmp_path / "mission.sqlite3"
     db.connect(database).close()
     profile_id = _prepare_profile(database, monkeypatch)
-    mission_id, candidate_id, drive_job_id = asyncio.run(
+    mission_id, candidate_id, drive_job_id, terminal = asyncio.run(
         _connected_happy_path(database, tmp_path, profile_id)
     )
+    assert terminal["state"] == "REJECTED"
     assert HELPER_MARKER == "unattended-mission-stdio"
     launch_job_id, launch_candidate_id = (tmp_path / "launch.txt").read_text(
         encoding="utf-8"
@@ -390,6 +556,53 @@ def test_connected_stdio_mission_authoring_mint_drive_and_restart(tmp_path: Path
         assert conn.execute("SELECT kind, count(*) FROM unattended_mission_budget_reservations GROUP BY kind ORDER BY kind").fetchall() == reservations
     finally:
         conn.close()
+
+
+def test_public_stdio_native_inconclusive_is_terminal_insufficient_evidence_without_replay(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "native-inconclusive.sqlite3"
+    db.connect(database).close()
+    terminal = asyncio.run(_legacy_client(database, tmp_path / "generation", native_case="inconclusive"))
+
+    conn = sqlite3.connect(database)
+    try:
+        state, exit_code, stdout, campaign_id, candidate_id = conn.execute(
+            "SELECT state,exit_code,stdout,campaign_public_id,candidate_public_id FROM operator_jobs"
+        ).fetchone()
+        document = json.loads(stdout)
+        assert (state, exit_code) == ("failed", 4)
+        assert (document["kind"], document["exit_code"]) == ("INCONCLUSIVE", 4)
+        assert (document["candidate_id"], document["campaign_id"]) == (candidate_id, campaign_id)
+        assert document["failure"] == "insufficient_real_tick_history"
+        before = tuple(conn.execute(query).fetchone()[0] for query in (
+            "SELECT count(*) FROM operator_jobs",
+            "SELECT count(*) FROM unattended_mission_budget_reservations",
+            "SELECT count(*) FROM oos_results",
+            "SELECT count(*) FROM unattended_mission_effects",
+        ))
+    finally:
+        conn.close()
+
+    mission_id = terminal["mission_id"]
+    assert isinstance(mission_id, str)
+    first = asyncio.run(_legacy_client(database, tmp_path / "generation", resume_id=mission_id))
+    replay = asyncio.run(_legacy_client(database, tmp_path / "generation", resume_id=mission_id))
+    assert terminal["state"] == first["state"] == replay["state"] == "INSUFFICIENT_EVIDENCE"
+    assert terminal["measured_outcome"] == first["measured_outcome"] == replay["measured_outcome"] == "insufficient_real_tick_history"
+    assert terminal["native_pipeline_evidence_sha256"] == first["native_pipeline_evidence_sha256"] == replay["native_pipeline_evidence_sha256"]
+
+    conn = sqlite3.connect(database)
+    try:
+        after = tuple(conn.execute(query).fetchone()[0] for query in (
+            "SELECT count(*) FROM operator_jobs",
+            "SELECT count(*) FROM unattended_mission_budget_reservations",
+            "SELECT count(*) FROM oos_results",
+            "SELECT count(*) FROM unattended_mission_effects",
+        ))
+    finally:
+        conn.close()
+    assert after == before
 
 
 def test_connected_stdio_model1_budget_exhaustion_stops_before_mint_diagnostic(

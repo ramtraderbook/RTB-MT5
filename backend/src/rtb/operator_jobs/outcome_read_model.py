@@ -19,7 +19,9 @@ class OutcomeFilters:
     state: str | None = None
     candidate_public_id: str | None = None
     kind: str | None = None
-    research_outcome: Literal["oos_passed", "oos_failed", "unknown"] | None = None
+    research_outcome: (
+        Literal["oos_passed", "oos_failed", "insufficient_evidence", "unknown"] | None
+    ) = None
     created_from_utc: str | None = None
     created_to_utc: str | None = None
 
@@ -158,7 +160,7 @@ def _select(
       SELECT job_id,max(sequence) sequence FROM operator_job_progress GROUP BY job_id
     ), evidence AS ({evidence}), designs AS ({designs}), base AS (
       SELECT j.id job_id,j.kind,j.state,j.campaign_public_id,j.candidate_public_id,j.created_at_utc,
-        replace(j.created_at_utc,'Z','!') created_at,j.finished_at_utc,j.exit_code,
+        replace(j.created_at_utc,'Z','!') created_at,j.finished_at_utc,j.exit_code,j.stdout,
         p.phase,p.completed_units,p.total_units,p.unit,p.recorded_at_utc,
         CASE WHEN nullif(j.stderr,'') IS NULL AND nullif(j.error,'') IS NULL
           THEN 'none' ELSE 'present' END diagnostic_category,
@@ -179,6 +181,16 @@ def _select(
         CASE
           WHEN kind != 'drive' OR typeof(campaign_public_id) != 'text'
             OR typeof(candidate_public_id) != 'text' THEN 'unknown'
+          WHEN state='failed' AND typeof(exit_code)='integer' AND exit_code=4
+            AND json_valid(stdout) AND json_type(stdout)='object'
+            AND json_extract(stdout,'$.kind')='INCONCLUSIVE'
+            AND typeof(json_extract(stdout,'$.exit_code'))='integer'
+            AND json_extract(stdout,'$.exit_code')=4
+            AND json_extract(stdout,'$.candidate_id')=candidate_public_id
+            AND json_extract(stdout,'$.campaign_id')=campaign_public_id
+            AND json_type(stdout,'$.failure')='text'
+            AND length(trim(json_extract(stdout,'$.failure')))>0
+            THEN 'insufficient_evidence'
           WHEN {legacy_sql} THEN 'unknown'
           WHEN n IS NULL OR n != 1 OR oos_result_id IS NULL THEN 'unknown'
           WHEN binding_campaign_id IS NOT oos_campaign_id
@@ -194,6 +206,16 @@ def _select(
           WHEN kind != 'drive' THEN 'not_a_drive_job'
           WHEN typeof(campaign_public_id) != 'text'
             OR typeof(candidate_public_id) != 'text' THEN 'missing_job_subject'
+          WHEN state='failed' AND typeof(exit_code)='integer' AND exit_code=4
+            AND json_valid(stdout) AND json_type(stdout)='object'
+            AND json_extract(stdout,'$.kind')='INCONCLUSIVE'
+            AND typeof(json_extract(stdout,'$.exit_code'))='integer'
+            AND json_extract(stdout,'$.exit_code')=4
+            AND json_extract(stdout,'$.candidate_id')=candidate_public_id
+            AND json_extract(stdout,'$.campaign_id')=campaign_public_id
+            AND json_type(stdout,'$.failure')='text'
+            AND length(trim(json_extract(stdout,'$.failure')))>0
+            THEN json_extract(stdout,'$.failure')
           WHEN {legacy_sql} THEN 'oos_binding_unavailable_legacy_schema'
           WHEN n IS NULL THEN 'no_supervised_oos_binding'
           WHEN n != 1 THEN 'conflicting_oos_bindings'
@@ -237,12 +259,12 @@ def _select(
       ORDER BY created_at DESC,job_id DESC LIMIT ?
     )
     SELECT 1 summary_row,
-      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
+      NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,NULL,
       total,state_counts,execution_counts,evaluations_total,passed,failed,unknown_jobs,distinct_candidates,distinct_families,unknown_family_jobs
     FROM summary
     UNION ALL
     SELECT 0,
-      job_id,kind,state,campaign_public_id,candidate_public_id,created_at_utc,finished_at_utc,exit_code,
+      job_id,kind,state,campaign_public_id,candidate_public_id,created_at_utc,finished_at_utc,exit_code,stdout,
       phase,completed_units,total_units,unit,recorded_at_utc,diagnostic_category,n,binding_campaign_id,
       binding_candidate_id,binding_oos_result_id,oos_result_id,oos_campaign_id,oos_candidate_id,passed,
       public_campaign_id,public_candidate_id,candidate_campaign_id,fingerprint,sql_execution,sql_research,
@@ -287,47 +309,52 @@ def _load(
 
 
 def _row(raw: tuple[object, ...], legacy: bool) -> OperatorJobOutcomeRow:
-    evidence = JoinedOosEvidence(*raw[16:26])
-    count = raw[15]
+    evidence = JoinedOosEvidence(*raw[17:27])
+    count = raw[16]
     count = count if type(count) is int and count > 0 else 2
     outcome = interpret_joined_operator_job_outcome(
         kind=raw[2], state=raw[3], candidate_id=raw[5], campaign_id=raw[4],
-        evidence_rows=(evidence,) * count if raw[15] is not None else (),
+        evidence_rows=(evidence,) * count if raw[16] is not None else (),
         schema_reason="oos_binding_unavailable_legacy_schema" if legacy else None,
+        exit_code=raw[8], stdout=raw[9],
     )
-    sql_outcome = (raw[27], raw[28], raw[29], raw[30])
+    sql_outcome = (raw[28], raw[29], raw[30], raw[31])
     pure_outcome = (
         str(outcome.execution), str(outcome.research), outcome.reason,
         outcome.evaluation_identity.id if outcome.evaluation_identity is not None else None,
     )
     assert sql_outcome == pure_outcome, (sql_outcome, pure_outcome)
-    fingerprint = raw[26] if outcome.research != "unknown" and isinstance(raw[26], str) else None
+    fingerprint = (
+        raw[27]
+        if outcome.research in {"oos_passed", "oos_failed"} and isinstance(raw[27], str)
+        else None
+    )
     return OperatorJobOutcomeRow(
         job_id=raw[1], kind=raw[2], state=raw[3], campaign_public_id=raw[4],
         candidate_public_id=raw[5], created_at_utc=raw[6], finished_at_utc=raw[7], exit_code=raw[8],
-        progress_phase=raw[9], progress_completed_units=raw[10], progress_total_units=raw[11],
-        progress_unit=raw[12], progress_recorded_at_utc=raw[13],
+        progress_phase=raw[10], progress_completed_units=raw[11], progress_total_units=raw[12],
+        progress_unit=raw[13], progress_recorded_at_utc=raw[14],
         execution_outcome=outcome.execution, research_outcome=outcome.research,
         research_stage=outcome.stage, research_reason=outcome.reason,
         evaluation_identity=outcome.evaluation_identity, family_fingerprint=fingerprint,
-        diagnostic_category=raw[14],
+        diagnostic_category=raw[15],
     )
 
 
 def _summary(raw: tuple[object, ...]) -> OperatorJobOutcomeSummary:
     states = {name: 0 for name in ("queued", "running", "succeeded", "refused", "failed", "lost")}
-    states.update(json.loads(raw[32]))
+    states.update(json.loads(raw[33]))
     executions = {name: 0 for name in ("active", "completed", "failed", "lost", "unknown")}
-    executions.update(json.loads(raw[33]))
-    evaluations = raw[34]
-    passed, failed = raw[35], raw[36]
+    executions.update(json.loads(raw[34]))
+    evaluations = raw[35]
+    passed, failed = raw[36], raw[37]
     return OperatorJobOutcomeSummary(
-        execution_jobs_total=raw[31], execution_state_counts=states,
+        execution_jobs_total=raw[32], execution_state_counts=states,
         execution_outcome_counts=executions, verified_evaluations_total=evaluations,
-        oos_passed=passed, oos_failed=failed, unknown_jobs=raw[37],
+        oos_passed=passed, oos_failed=failed, unknown_jobs=raw[38],
         oos_pass_percent=None if not evaluations else 100 * passed / evaluations,
         oos_failed_percent=None if not evaluations else 100 * failed / evaluations,
-        distinct_candidates=raw[38], distinct_families=raw[39], unknown_family_jobs=raw[40],
+        distinct_candidates=raw[39], distinct_families=raw[40], unknown_family_jobs=raw[41],
     )
 
 

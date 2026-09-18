@@ -57,6 +57,7 @@ from rtb.flow.models import (
     StrategyDesign,
 )
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.mcp import verification as mcp_verification
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.server import RtbMcpServer
@@ -947,6 +948,39 @@ def _research_argv(
 
 
 class TestBootstrapResearch:
+    def test_unbound_research_exposes_preparation_and_refuses_campaign_work(
+        self, fake_mt5, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        database = tmp_path / "unbound.sqlite3"
+        db.connect(database).close()
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+
+        server, connection = mcp_main._bootstrap(
+            [
+                "--terminal-id", "research_01", "--db", str(database),
+                "--registry", "unused.yaml", "--no-active-binding", "--workspace-root",
+                str(tmp_path / "generation"),
+            ],
+            mt5_api_factory=lambda: fake_mt5,
+        )
+        try:
+            assert {
+                "preview_unattended_mission", "authorize_unattended_mission", "bind_campaign"
+            } <= server.tool_names
+            assert "create_campaign" not in server.tool_names
+            refused = _result_payload(server.dispatch("register_strategy_design", {}))
+            assert refused["error"] == "CampaignBindingError"
+            claim_refused = _result_payload(
+                server.dispatch("release_professional_attempt_claim", {})
+            )
+            assert claim_refused["error"] == "CampaignBindingError"
+            assert fake_mt5.initialize_calls == []
+        finally:
+            connection.disconnect()
+
     def test_owned_preflight_reverifies_lease_immediately_after_ipc_attach(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -2066,6 +2100,58 @@ def _register_and_author(
 def _result_payload(result: list) -> dict[str, object]:
     combined_text = " ".join(item.text for item in result)
     return json.loads(combined_text)
+
+
+class TestMissionBoundTesterRefusal:
+    def test_missing_or_mismatched_mission_refuses_before_tester_or_reservation(
+        self, tmp_path: Path
+    ) -> None:
+        """The wrapped seam is called directly; no compiler, tester, job, or reservation runs."""
+        class _Result:
+            def fetchone(self) -> tuple[str]:
+                return ("mission-001",)
+
+        class _Connection:
+            def __init__(self) -> None:
+                self.queries: list[tuple[str, tuple[object, ...]]] = []
+
+            def execute(self, query: str, values: tuple[object, ...]) -> _Result:
+                self.queries.append((query, values))
+                return _Result()
+
+        conn = _Connection()
+        tester_calls: list[object] = []
+        deps = VerificationDeps(
+            compile_fn=lambda _source: Path("fake.ex5"),
+            smoke_fn=lambda *_args: tester_calls.append("smoke"),
+            diagnostic_backtest_fn=lambda *_args: tester_calls.append("diagnostic"),
+        )
+        context = VerificationContext(
+            workspace=VerificationWorkspace(conn, tmp_path / "generation", DEFAULT_KERNEL_ROOT),
+            deps=deps,
+            now_fn=lambda: "2026-01-01T00:00:00Z",
+            usage_fn=lambda *_args: None,
+            campaign=BoundCampaign(row_id=1, public_id="campaign-001"),
+        )
+
+        for arguments, message in (
+            ({"design_id": "design-001", "idempotency_key": "key-001"}, "requires mission_id"),
+            (
+                {
+                    "design_id": "design-001", "mission_id": "wrong", "idempotency_key": "key-001",
+                },
+                "does not match",
+            ),
+        ):
+            wrapped = mcp_verification._with_mission_model1_reservation(
+                context, arguments, operation="run_smoke"
+            )
+            with pytest.raises(ValueError, match=message):
+                wrapped.smoke_fn(Path("fake.ex5"), {})
+
+        assert tester_calls == []
+        assert len(conn.queries) == 2
+        assert all("unattended_mission_campaign_bindings" in query for query, _ in conn.queries)
 
 
 class TestFreezeAndMintRealUsage:

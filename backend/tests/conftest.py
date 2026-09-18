@@ -32,6 +32,45 @@ _KERNEL_CONTEXT_PATH = (
 )
 
 
+@dataclass(frozen=True)
+class BindingFileSnapshot:
+    """The exact binding-file state that test teardown must preserve."""
+
+    exists: bool
+    contents: bytes | None
+    metadata: tuple[int, int, int, int, int, int] | None
+
+
+def snapshot_binding_file(path: Path) -> BindingFileSnapshot:
+    """Capture presence, bytes, and overwrite-relevant metadata without mutating `path`."""
+    try:
+        metadata = os.stat(path)
+        contents = path.read_bytes()
+    except FileNotFoundError:
+        return BindingFileSnapshot(False, None, None)
+    return BindingFileSnapshot(
+        True,
+        contents,
+        (
+            metadata.st_dev,
+            metadata.st_ino,
+            metadata.st_mode,
+            metadata.st_size,
+            metadata.st_mtime_ns,
+            metadata.st_ctime_ns,
+        ),
+    )
+
+
+def assert_binding_file_unchanged(path: Path, expected: BindingFileSnapshot) -> None:
+    """Fail when a test creates, removes, rewrites, or replaces a binding file."""
+    actual = snapshot_binding_file(path)
+    assert actual == expected, (
+        f"research binding changed during test: {path}\n"
+        f"expected={expected!r}\nactual={actual!r}"
+    )
+
+
 def read_kernel_version() -> str:
     """The audited kernel's own `RTB_KERNEL_VERSION`.
 
@@ -258,6 +297,8 @@ def _no_machine_wide_research_binding(
     calls `rtb.research_binding` directly, neither of which this
     touches.
     """
+    global_binding = Path(__file__).resolve().parents[2] / "config" / "active-research.json"
+    before = snapshot_binding_file(global_binding)
     nowhere = tmp_path / "active-research.json"
 
     # The API resolves the same path for `GET /research/binding` and for
@@ -274,5 +315,11 @@ def _no_machine_wide_research_binding(
     try:
         from rtb.mcp import __main__ as mcp_main
     except ImportError:  # pragma: no cover - the optional `mcp` package
-        return
-    monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: nowhere)
+        mcp_main = None
+    if mcp_main is not None:
+        monkeypatch.setattr(mcp_main, "default_binding_path", lambda _root: nowhere)
+
+    try:
+        yield
+    finally:
+        assert_binding_file_unchanged(global_binding, before)

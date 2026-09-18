@@ -16,7 +16,7 @@ const POLL_INTERVAL_MS = 5_000;
 const ACTIVE_STATES = new Set<OperatorJobState>(["queued", "running"]);
 const FILTER_STATES: OperatorJobState[] = ["queued", "running", "succeeded", "refused", "failed", "lost"];
 const FILTER_KINDS: OperatorJobKind[] = ["drive", "export", "staged_execution"];
-const FILTER_OUTCOMES: OperatorJobResearchOutcome[] = ["oos_passed", "oos_failed", "unknown"];
+const FILTER_OUTCOMES: OperatorJobResearchOutcome[] = ["oos_passed", "oos_failed", "insufficient_evidence", "unknown"];
 
 type JobListError = Exclude<ApiResult<OperatorJobListResponse>, { kind: "ok" }>;
 
@@ -62,6 +62,7 @@ function rate(value: number | null): string {
 function researchOutcome(job: OperatorJobListItem): string {
   if (job.research_outcome === "oos_passed") return "OOS passed";
   if (job.research_outcome === "oos_failed") return "OOS failed";
+  if (job.research_outcome === "insufficient_evidence") return "Insufficient evidence";
   return "Unknown";
 }
 

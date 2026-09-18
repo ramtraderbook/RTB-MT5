@@ -115,6 +115,7 @@ from typing import NamedTuple
 from mcp import types
 from mcp.server.lowlevel import Server
 
+from rtb.flow.authoring import AuthoringWorkspace
 from rtb.mcp.authoring import AuthoringContext, build_authoring_tool_definitions
 from rtb.mcp.mission import mission_tool_definitions
 from rtb.mcp.outcome import OK_CONTRACT_NOTE, with_ok
@@ -467,7 +468,12 @@ class RtbMcpServer:
         self._live_session = live_session
         toolset = build_toolset(cfg)
 
-        if toolset.has(Capability.AUTHOR_STRATEGY) and authoring_context is None:
+        unbound_research = live_session is not None and live_session.current() is None
+        if (
+            toolset.has(Capability.AUTHOR_STRATEGY)
+            and authoring_context is None
+            and not unbound_research
+        ):
             raise AuthoringContextMissingError(
                 f"terminal {cfg.id!r} (mode {cfg.mode!r}) is granted AUTHOR_STRATEGY, but no "
                 "authoring_context was supplied; refusing to construct a server that would "
@@ -476,7 +482,7 @@ class RtbMcpServer:
 
         if (
             toolset.has(Capability.VERIFY_STRATEGY) or toolset.has(Capability.MINT_CANDIDATE)
-        ) and verification_context is None:
+        ) and verification_context is None and not unbound_research:
             raise VerificationContextMissingError(
                 f"terminal {cfg.id!r} (mode {cfg.mode!r}) is granted VERIFY_STRATEGY and/or "
                 "MINT_CANDIDATE, but no verification_context was supplied; refusing to "
@@ -505,44 +511,81 @@ class RtbMcpServer:
             current_authoring_context = lambda: authoring_context  # type: ignore[return-value]  # noqa: E731
             current_request_context = lambda: request_context  # type: ignore[return-value]  # noqa: E731
             current_verification_context = lambda: verification_context  # type: ignore[return-value]  # noqa: E731
+        def require_bound(handler: _ToolHandler) -> _ToolHandler:
+            def refusing_handler(
+                connection: MT5Connection, arguments: dict[str, object]
+            ) -> list[types.TextContent]:
+                if live_session is not None and live_session.current() is None:
+                    return _text_result({
+                        "status": "error",
+                        "error": "CampaignBindingError",
+                        "message": "bind_campaign must succeed before campaign-dependent work",
+                    })
+                return handler(connection, arguments)
+            return refusing_handler
+
         tool_definitions: dict[str, _ToolDefinition] = {}
         for capability in toolset.capabilities:
             if capability is Capability.AUTHOR_STRATEGY:
                 # The resolver is first called by handlers while dispatch owns its lock.
+                prior_attempts_workspace = (
+                    authoring_context.workspace
+                    if authoring_context is not None
+                    else AuthoringWorkspace(
+                        research_workflow_context.conn,
+                        research_workflow_context.session_infrastructure.workspace_root,
+                        research_workflow_context.session_infrastructure.kernel_root,
+                    )
+                )
                 for definition in build_authoring_tool_definitions(
                     current_authoring_context,
-                    prior_attempts_workspace=authoring_context.workspace,  # type: ignore[union-attr]
+                    prior_attempts_workspace=prior_attempts_workspace,
                 ):
-                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
-                resolved_request_context = request_context or ResearchRequestContext(
-                    conn=authoring_context.workspace.conn,  # type: ignore[union-attr]
-                    now_fn=authoring_context.now_fn,  # type: ignore[union-attr]
-                    campaign=authoring_context.campaign,  # type: ignore[union-attr]
-                )
-                request_resolver = (
-                    current_request_context
-                    if live_session is not None
-                    else resolved_request_context
-                )
+                    tool_definitions[definition.tool.name] = _ToolDefinition(
+                        definition.tool, require_bound(definition.handler)
+                    )
+                if live_session is not None:
+                    request_resolver = current_request_context
+                else:
+                    resolved_request_context = request_context or ResearchRequestContext(
+                        conn=authoring_context.workspace.conn,  # type: ignore[union-attr]
+                        now_fn=authoring_context.now_fn,  # type: ignore[union-attr]
+                        campaign=authoring_context.campaign,  # type: ignore[union-attr]
+                    )
+                    request_resolver = resolved_request_context
                 for definition in build_request_tool_definitions(request_resolver):
-                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                    tool_definitions[definition.tool.name] = _ToolDefinition(
+                        definition.tool, require_bound(definition.handler)
+                    )
                 continue
             if capability is Capability.VERIFY_STRATEGY:
                 for definition in build_verify_tool_definitions(current_verification_context):
-                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                    tool_definitions[definition.tool.name] = _ToolDefinition(
+                        definition.tool, require_bound(definition.handler)
+                    )
                 continue
             if capability is Capability.MINT_CANDIDATE:
                 for definition in build_mint_tool_definitions(current_verification_context):
-                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                    tool_definitions[definition.tool.name] = _ToolDefinition(
+                        definition.tool, require_bound(definition.handler)
+                    )
                 continue
             if capability is Capability.UNATTENDED_MISSION:
-                if authoring_context is None:
+                if authoring_context is None and research_workflow_context is None:
                     raise AuthoringContextMissingError(
-                        "unattended mission tools require the research authoring context"
+                        "unattended mission tools require research database authority"
                     )
-                for tool, handler in mission_tool_definitions(
-                    authoring_context.workspace.conn, authoring_context.now_fn
-                ):
+                mission_conn = (
+                    authoring_context.workspace.conn
+                    if authoring_context is not None
+                    else research_workflow_context.conn
+                )
+                mission_now = (
+                    authoring_context.now_fn
+                    if authoring_context is not None
+                    else research_workflow_context.now_fn
+                )
+                for tool, handler in mission_tool_definitions(mission_conn, mission_now):
                     tool_definitions[tool.name] = _ToolDefinition(tool, handler)
                 continue
             if capability in {
@@ -554,7 +597,16 @@ class RtbMcpServer:
                     else workflow_definitions[1:]
                 )
                 for definition in definitions:
-                    tool_definitions[definition.tool.name] = definition  # type: ignore[assignment]
+                    if unbound_research and definition.tool.name == "create_campaign":
+                        continue
+                    handler = definition.handler
+                    if unbound_research and definition.tool.name not in {
+                        "list_selectable_execution_profiles", "bind_campaign",
+                    }:
+                        handler = require_bound(handler)  # type: ignore[arg-type]
+                    tool_definitions[definition.tool.name] = _ToolDefinition(
+                        definition.tool, handler  # type: ignore[arg-type]
+                    )
                 continue
             definition = _CAPABILITY_TOOL_DEFINITIONS[capability]
             tool_definitions[definition.tool.name] = definition
@@ -565,7 +617,7 @@ class RtbMcpServer:
             tool, handler = build_professional_claim_recovery_tool(
                 professional_claim_recovery_context
             )
-            tool_definitions[tool.name] = _ToolDefinition(tool, handler)
+            tool_definitions[tool.name] = _ToolDefinition(tool, require_bound(handler))
         self._tool_definitions: dict[str, _ToolDefinition] = tool_definitions
         self._dispatch_lock = threading.Lock()
 

@@ -164,6 +164,24 @@ describe("OperatorJobsPage", () => {
     expect(screen.queryByText(/stdout|stderr|raw error/i)).not.toBeInTheDocument();
   });
 
+  it("renders failed execution and insufficient evidence as distinct facts", async () => {
+    vi.mocked(listOperatorJobs).mockResolvedValue(ok([{
+      ...running, state: "failed", exit_code: 4, execution_outcome: "failed",
+      research_outcome: "insufficient_evidence", research_stage: "native_pipeline",
+      research_reason: "insufficient_real_tick_history", evaluation_identity: null,
+      family_fingerprint: null, diagnostic_category: "present",
+    }], null, summary));
+    renderPage();
+
+    expect(await screen.findByText("Insufficient evidence")).toBeInTheDocument();
+    expect(screen.getByText("Native pipeline: insufficient_real_tick_history")).toBeInTheDocument();
+    expect(screen.getByText("Failed", { selector: ".status-badge" })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Research outcome"), { target: { value: "insufficient_evidence" } });
+    await waitFor(() => expect(vi.mocked(listOperatorJobs)).toHaveBeenLastCalledWith(
+      undefined, undefined, expect.any(AbortSignal), 200, { research: "insufficient_evidence" },
+    ));
+  });
+
   it("makes the scrollable job results region keyboard-focusable and named without adding controls", async () => {
       vi.mocked(listOperatorJobs).mockResolvedValue(ok([running]));
       renderPage();

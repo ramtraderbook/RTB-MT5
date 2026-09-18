@@ -114,6 +114,20 @@ describe("operator workflow API", () => {
     await expect(listOperatorJobs()).resolves.toMatchObject({ kind: "ok", data: { summary: { oos_passed: 1 } } });
   });
 
+  it("accepts the insufficient-evidence native outcome at the runtime boundary", async () => {
+    const contract = completeAdditiveContract();
+    setLeaf(contract, "row.state", "failed");
+    setLeaf(contract, "row.exit_code", 4);
+    setLeaf(contract, "row.execution_outcome", "failed");
+    setLeaf(contract, "row.research_outcome", "insufficient_evidence");
+    setLeaf(contract, "row.research_stage", "native_pipeline");
+    setLeaf(contract, "row.research_reason", "insufficient_real_tick_history");
+    setLeaf(contract, "row.evaluation_identity", null);
+    mockFetch(200, operatorJobPage(contract));
+    await expect(listOperatorJobs(undefined, undefined, undefined, 50, { research: "insufficient_evidence" }))
+      .resolves.toMatchObject({ kind: "ok" });
+  });
+
   it("accepts nullable additive outcome values", async () => {
     const contract = completeAdditiveContract();
     setLeaf(contract, "row.research_stage", null);

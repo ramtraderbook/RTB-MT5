@@ -55,7 +55,7 @@ from rtb.storage.screening import ScreeningRepository
 class ResearchWorkflowContext:
     conn: sqlite3.Connection
     now_fn: Callable[[], str | datetime]
-    live_session: LiveResearchSessionRef[LiveResearchSession] | None = None
+    live_session: LiveResearchSessionRef[LiveResearchSession | None] | None = None
     session_infrastructure: ResearchSessionInfrastructure | None = None
     binding_path: Path | None = None
     registry: TerminalRegistry | None = None
@@ -303,11 +303,21 @@ def _bind_campaign_handler(context: ResearchWorkflowContext | None):
                 )
             current = ctx.live_session.current()
             campaign = CampaignRepository(ctx.conn).get(campaign_id)
+            if current is None:
+                min_trades = arguments.get("min_trades")
+                staging_root = arguments.get("staging_root")
+                if not isinstance(min_trades, int) or min_trades < 1:
+                    raise ValueError("an unbound session requires min_trades as a positive integer")
+                if not isinstance(staging_root, str) or not staging_root:
+                    raise ValueError("an unbound session requires a non-empty staging_root")
+            else:
+                min_trades = current.values.min_trades
+                staging_root = current.values.staging_root
             candidate = build_live_research_session(
                 ctx.session_infrastructure,
                 campaign,
-                min_trades=current.values.min_trades,
-                staging_root=current.values.staging_root,
+                min_trades=min_trades,
+                staging_root=staging_root,
             )
             response = _text(
                 {
@@ -430,7 +440,21 @@ def build_research_workflow_tool_definitions(
                 ),
                 inputSchema={
                     "type": "object",
-                    "properties": {"campaign_id": {"type": "string"}},
+                    "properties": {
+                        "campaign_id": {"type": "string"},
+                        "min_trades": {
+                            "type": "integer", "minimum": 1,
+                            "description": (
+                                "Required for an initially unbound session; ignored after binding."
+                            ),
+                        },
+                        "staging_root": {
+                            "type": "string",
+                            "description": (
+                                "Required for an initially unbound session; ignored after binding."
+                            ),
+                        },
+                    },
                     "required": ["campaign_id"],
                 },
             ),

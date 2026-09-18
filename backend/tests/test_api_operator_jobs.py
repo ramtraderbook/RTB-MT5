@@ -1,4 +1,5 @@
 """HTTP coverage for the shared operator-job outcomes listing."""
+# ruff: noqa: E501
 
 from __future__ import annotations
 
@@ -86,6 +87,24 @@ def test_list_preserves_items_and_adds_shared_outcomes_summary_and_filters(tmp_p
     assert ids("candidate=middle") == [middle]
     assert ids("research=unknown") == [new, middle, old]
     assert ids("created_from=2026-01-02T00:00:00Z&created_to=2026-01-03T00:00:00Z") == [middle]
+
+
+def test_list_accepts_native_insufficient_evidence_filter_without_changing_oos_summary(tmp_path: Path) -> None:
+    path = tmp_path / "rtb.db"
+    _old, _middle, job_id = _seed(path)
+    conn = db.connect(path)
+    conn.execute(
+        "UPDATE operator_jobs SET exit_code=4,stdout=? WHERE id=?",
+        ('{"kind":"INCONCLUSIVE","exit_code":4,"candidate_id":"new","campaign_id":"camp","failure":"no tick history"}', job_id),
+    )
+    conn.commit()
+    conn.close()
+    body = _client(path).get("/operator-jobs?research=insufficient_evidence").json()
+    assert body["items"][0]["job_id"] == job_id
+    assert body["items"][0]["state"] == "failed"
+    assert body["items"][0]["research_outcome"] == "insufficient_evidence"
+    assert body["items"][0]["research_reason"] == "no tick history"
+    assert body["summary"]["verified_evaluations_total"] == 0
 
 
 def test_list_cursor_pages_only_and_invalid_query_is_read_only(tmp_path: Path) -> None:

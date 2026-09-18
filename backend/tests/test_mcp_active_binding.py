@@ -30,14 +30,13 @@ from rtb.research_binding import (
     load_active_binding,
     merge_into,
 )
+from tests.conftest import assert_binding_file_unchanged, snapshot_binding_file
 from tests.test_mcp_launcher import (
     _patch_registry,
     _registry,
     _terminal_config,
 )
-from tests.test_mcp_launcher import (
-    rtb_db_path as _rtb_db_path,
-)
+from tests.test_mcp_launcher import rtb_db_path as _rtb_db_path
 
 rtb_db_path = _rtb_db_path
 """Re-exported so pytest resolves it as a fixture in this module.
@@ -70,6 +69,48 @@ def _write(tmp_path: Path, document: object) -> Path:
     path = tmp_path / "active-research.json"
     path.write_text(json.dumps(document), encoding="utf-8")
     return path
+
+
+class TestBindingFileSnapshot:
+    def test_preexisting_file_detects_rewrite_without_touching_the_global_binding(
+        self, tmp_path: Path
+    ) -> None:
+        sentinel = tmp_path / "active-research.json"
+        sentinel.write_bytes(b'{"campaign_id":"before"}\n')
+        snapshot = snapshot_binding_file(sentinel)
+
+        assert_binding_file_unchanged(sentinel, snapshot)
+        sentinel.write_bytes(b'{"campaign_id":"after"}\n')
+
+        with pytest.raises(AssertionError, match="research binding changed"):
+            assert_binding_file_unchanged(sentinel, snapshot)
+
+    def test_absent_file_remains_absent_and_detects_creation(
+        self, tmp_path: Path
+    ) -> None:
+        sentinel = tmp_path / "active-research.json"
+        snapshot = snapshot_binding_file(sentinel)
+
+        assert_binding_file_unchanged(sentinel, snapshot)
+        assert not sentinel.exists()
+        sentinel.write_bytes(b"created")
+
+        with pytest.raises(AssertionError, match="research binding changed"):
+            assert_binding_file_unchanged(sentinel, snapshot)
+
+    def test_snapshot_and_unchanged_check_ignore_recovery_path_stat_patch(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        sentinel = tmp_path / "active-research.json"
+        sentinel.write_bytes(b'{"campaign_id":"before"}\n')
+
+        def recovery_stat(_self: Path):
+            raise OSError(123, "recovery stat override")
+
+        monkeypatch.setattr(Path, "stat", recovery_stat)
+
+        snapshot = snapshot_binding_file(sentinel)
+        assert_binding_file_unchanged(sentinel, snapshot)
 
 
 class TestItFillsWhatTheCommandLineOmitted:
@@ -236,10 +277,9 @@ class TestTheFieldSetTracksTheFlagSet:
 
 
 class TestTheSafetyGatesAreUnCHANGED:
-    """The point of the whole change is WHERE a value may come from. What
-    is required, and which mode may receive it, must not move."""
+    """Bound launches remain complete and audit flags remain forbidden."""
 
-    def test_a_research_terminal_still_refuses_when_nothing_supplies_a_flag(
+    def test_a_research_terminal_accepts_no_binding_flags_for_mission_preparation(
         self, tmp_path: Path
     ) -> None:
         from rtb.mcp.__main__ import _build_parser, _validate_cross_flags
@@ -250,6 +290,20 @@ class TestTheSafetyGatesAreUnCHANGED:
             ["--terminal-id", "research_01", "--db", "x", "--registry", "y"]
         )
         merge_into(args, load_active_binding(tmp_path / "absent.json"))
+
+        _validate_cross_flags(parser, args, Mode.RESEARCH)
+
+    def test_a_partially_bound_research_terminal_still_refuses_missing_flags(self) -> None:
+        from rtb.mcp.__main__ import _build_parser, _validate_cross_flags
+        from rtb.registry.models import Mode
+
+        parser = _build_parser()
+        args = parser.parse_args(
+            [
+                "--terminal-id", "research_01", "--db", "x", "--registry", "y",
+                "--campaign-id", "campaign-1",
+            ]
+        )
 
         with pytest.raises(SystemExit):
             _validate_cross_flags(parser, args, Mode.RESEARCH)

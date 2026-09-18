@@ -26,6 +26,7 @@ from rtb.campaign_creation import CampaignCreationRequest, create_profile_bound_
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.flow.models import StrategyDesign, StrategyRequest
 from rtb.flow.validator import validate_strategy_design_for_registration
+from rtb.operator_jobs.native_outcome import classify_native_inconclusive
 from rtb.requests.models import ResearchExecutionMode
 from rtb.requests.repository import ResearchRequestRepository
 from rtb.requests.service import submit_research_request
@@ -571,16 +572,31 @@ class MissionCoordinator:
 
     def _native_pipeline_fact(self, mission_id: str):
         return self._conn.execute(
-            "SELECT c.state,j.state,d.final_oos_effect_id,"
-            "j.state='succeeded' AND EXISTS(SELECT 1 FROM operator_job_oos_bindings b "
-            "JOIN oos_results o "
-            "ON o.id=b.oos_result_id WHERE b.operator_job_id=d.operator_job_id "
-            "AND b.campaign_id=c.campaign_id AND b.candidate_id=c.id AND o.passed=1) "
+            "SELECT c.state,j.state,j.exit_code,j.stdout,d.final_oos_effect_id,"
+            "d.candidate_id,d.operator_job_id,j.kind,j.campaign_public_id,j.candidate_public_id,"
+            "b.campaign_id,c.id,c.candidate_id,c.campaign_id,p.campaign_id,"
+            "j.state='succeeded' AND EXISTS(SELECT 1 FROM operator_job_oos_bindings ojb "
+            "JOIN oos_results o ON o.id=ojb.oos_result_id "
+            "WHERE ojb.operator_job_id=d.operator_job_id AND ojb.campaign_id=c.campaign_id "
+            "AND ojb.candidate_id=c.id AND o.campaign_id=c.campaign_id "
+            "AND o.candidate_id=c.id AND o.passed=1) "
             "FROM unattended_mission_drive_bindings d "
+            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
             "JOIN candidates c ON c.id=d.candidate_id "
+            "JOIN campaigns p ON p.id=b.campaign_id "
             "JOIN operator_jobs j ON j.id=d.operator_job_id WHERE d.mission_id=?",
             (mission_id,),
         ).fetchone()
+
+    @staticmethod
+    def _native_subjects_match(binding: tuple[object, ...]) -> bool:
+        return (
+            binding[7] == "drive"
+            and type(binding[5]) is int and binding[5] > 0
+            and binding[6] is not None
+            and binding[11] == binding[5] and binding[13] == binding[10]
+            and binding[8] == binding[14] and binding[9] == binding[12]
+        )
 
     def native_pipeline_evidence_sha256(self, mission_id: str) -> str:
         """Digest terminal persisted evidence for the exact mission-bound native job."""
@@ -593,8 +609,13 @@ class MissionCoordinator:
             )
         return _digest({
             "mission_id": mission_id, "candidate_state": binding[0],
-            "operator_job_state": binding[1], "final_oos_effect_id": binding[2],
-            "has_final_oos": bool(binding[3]),
+            "operator_job_state": binding[1], "exit_code": binding[2], "stdout": binding[3],
+            "final_oos_effect_id": binding[4], "drive_candidate_id": binding[5],
+            "drive_operator_job_id": binding[6], "job_kind": binding[7],
+            "job_campaign_public_id": binding[8], "job_candidate_public_id": binding[9],
+            "mission_campaign_id": binding[10], "candidate_id": binding[11],
+            "candidate_public_id": binding[12], "candidate_campaign_id": binding[13],
+            "campaign_public_id": binding[14], "has_final_oos": bool(binding[15]),
         })
 
     def require_native_pipeline_evidence(self, mission_id: str, evidence_sha256: str) -> None:
@@ -607,16 +628,41 @@ class MissionCoordinator:
         binding = self._native_pipeline_fact(mission_id)
         if binding is None:
             return record
-        candidate_state, job_state, effect_id, has_oos = binding
+        candidate_state, job_state, exit_code, stdout, effect_id, *_subjects, has_oos = binding
+        subjects_match = self._native_subjects_match(binding)
+        if not subjects_match:
+            if (
+                job_state in {"succeeded", "failed", "refused", "lost"}
+                and record.state is MissionState.ACTIVE
+            ):
+                return self._transition(
+                    record, MissionState.NEEDS_DECISION, record.readiness,
+                    "native_execution_binding_mismatch", effect_id,
+                )
+            return record
+        if candidate_state == "CANDIDATE_REJECTED" and record.state is MissionState.ACTIVE:
+            return self._transition(record, MissionState.REJECTED, record.readiness,
+                                    "native_economic_rejection", effect_id)
+        if subjects_match:
+            native = classify_native_inconclusive(
+                state=job_state, exit_code=exit_code, stdout=stdout,
+                candidate_id=binding[12], campaign_id=binding[14],
+            )
+            if native is not None and record.state is MissionState.ACTIVE:
+                return self._transition(
+                    record, MissionState.INSUFFICIENT_EVIDENCE, record.readiness,
+                    native.detail, effect_id,
+                )
         if job_state in {"failed", "refused", "lost"}:
             if record.state is MissionState.ACTIVE:
                 return self._transition(record, MissionState.NEEDS_DECISION, record.readiness,
                                         "technical_execution_failure", effect_id)
             return record
-        if candidate_state == "CANDIDATE_REJECTED" and record.state is MissionState.ACTIVE:
-            return self._transition(record, MissionState.REJECTED, record.readiness,
-                                    "native_economic_rejection", effect_id)
-        if candidate_state == "APPROVED_FOR_DEMO" and has_oos:
+        if (
+            candidate_state == "APPROVED_FOR_DEMO"
+            and has_oos
+            and self._native_subjects_match(binding)
+        ):
             evidence = _digest({"candidate_state": candidate_state, "operator_job_state": job_state,
                                 "final_oos_effect_id": effect_id})
             self._repo.acknowledge_effect(mission_id, effect_id, evidence)
@@ -625,7 +671,7 @@ class MissionCoordinator:
                 return self._transition(record, MissionState.APPROVED, record.readiness,
                                         "native_final_oos_approved", effect_id)
             return record
-        if job_state == "succeeded" and record.state is MissionState.ACTIVE:
+        if job_state == "succeeded" and subjects_match and record.state is MissionState.ACTIVE:
             return self._transition(record, MissionState.INSUFFICIENT_EVIDENCE, record.readiness,
                                     "native_pipeline_inconclusive", effect_id)
         return record

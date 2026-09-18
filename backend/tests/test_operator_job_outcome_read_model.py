@@ -1,4 +1,5 @@
 """Behavior coverage for the SELECT-only operator-job outcome batch read model."""
+# ruff: noqa: E501
 
 from __future__ import annotations
 
@@ -137,6 +138,23 @@ def test_filters_are_independent_and_time_bounds_are_half_open() -> None:
     assert [row.job_id for row in read_operator_job_outcomes(
         conn, filters=OutcomeFilters(created_to_utc="2026-01-03T00:00:00Z")
     ).items] == ["candidate", "state"]
+
+
+def test_native_insufficient_evidence_is_filterable_but_not_an_oos_evaluation() -> None:
+    conn = _conn()
+    _job(conn, "native", state="failed")
+    conn.execute(
+        "UPDATE operator_jobs SET exit_code=4,stdout=? WHERE id='native'",
+        ('{"kind":"INCONCLUSIVE","exit_code":4,"candidate_id":"cand","campaign_id":"camp","failure":"no real ticks"}',),
+    )
+    page = read_operator_job_outcomes(
+        conn, filters=OutcomeFilters(research_outcome="insufficient_evidence")
+    )
+    assert page.items[0].research_outcome == "insufficient_evidence"
+    assert page.items[0].research_reason == "no real ticks"
+    assert page.items[0].execution_outcome == "failed"
+    assert page.summary.verified_evaluations_total == 0
+    assert page.summary.oos_passed == page.summary.oos_failed == 0
 
 
 def test_empty_page_keeps_full_filtered_summary() -> None:

@@ -310,7 +310,7 @@ class OperatorJobOutcomeItemResponse(BaseModel):
     unit: str | None
     recorded_at_utc: str | None
     execution_outcome: Literal["active", "completed", "failed", "lost", "unknown"]
-    research_outcome: Literal["oos_passed", "oos_failed", "unknown"]
+    research_outcome: Literal["oos_passed", "oos_failed", "insufficient_evidence", "unknown"]
     research_stage: str | None
     research_reason: str
     evaluation_identity: OperatorJobEvaluationIdentityResponse | None
