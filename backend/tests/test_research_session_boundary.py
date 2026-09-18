@@ -1,0 +1,536 @@
+# ruff: noqa: E501, I001
+"""Portable research/maintenance launcher and Pi-hook acceptance coverage."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+SCRIPTS = Path(__file__).parents[2] / "scripts"
+sys.path.insert(0, str(SCRIPTS))
+import maintenance_session  # noqa: E402
+import research_session  # noqa: E402
+import session_boundary as boundary  # noqa: E402
+sys.path.pop(0)
+
+
+def _node(source: str, *, env: dict[str, str] | None = None) -> dict[str, object]:
+    result = subprocess.run(
+        ["node", "--input-type=module", "--eval", source],
+        text=True, capture_output=True, check=False, env=env,
+    )
+    if result.returncode:
+        raise AssertionError(result.stderr)
+    return json.loads(result.stdout)
+
+
+def _extension_script(root: Path, body: str) -> str:
+    return f'''import extension from {json.dumps((SCRIPTS / "research_boundary.mjs").as_uri())};
+const handlers={{}}; let shutdowns=0; const activeToolSets=[];
+extension({{on:(name, fn)=>handlers[name]=fn,setActiveTools:(tools)=>activeToolSets.push(tools)}});
+const notices=[]; const ctx={{cwd:{json.dumps(str(root))},hasUI:true,ui:{{confirm:async()=>true,notify:(text)=>notices.push(text)}},shutdown:()=>shutdowns++}};
+await handlers.session_start({{}},ctx);
+{body}
+'''
+
+
+def _fake_pi(tmp_path: Path) -> tuple[Path, Path]:
+    capture = tmp_path / "pi-capture.json"
+    handler = tmp_path / "fake_pi.py"
+    handler.write_text(
+        """import json
+import os
+import sys
+from pathlib import Path
+
+Path(os.environ[\"RTB_FAKE_PI_CAPTURE\"]).write_text(
+    json.dumps(
+        {
+            \"argv\": sys.argv[1:],
+            \"cwd\": os.getcwd(),
+            \"boundary\": os.environ[\"RTB_SESSION_BOUNDARY\"],
+        }
+    ),
+    encoding=\"utf-8\",
+)
+""",
+        encoding="utf-8",
+    )
+    if os.name == "nt":
+        npm_bin = tmp_path / "npm bin"
+        executable = npm_bin / "pi.cmd"
+        executable.parent.mkdir()
+        executable.write_text("@echo off\r\n", encoding="utf-8")
+        shutil.copy2(getattr(sys, "_base_executable", sys.executable), npm_bin / "node.exe")
+        entrypoint = npm_bin / "node_modules" / "@earendil-works" / "pi-coding-agent" / "dist" / "bundle" / "cli.js"
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.write_text(handler.read_text(encoding="utf-8"), encoding="utf-8")
+    else:
+        executable = tmp_path / "fake-pi"
+        executable.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{handler}" "$@"\n', encoding="utf-8"
+        )
+        executable.chmod(0o755)
+    return executable, capture
+
+
+def _relocated_checkout(tmp_path: Path) -> Path:
+    root = tmp_path / "checkout con espacios ñ"
+    scripts = root / "scripts"
+    scripts.mkdir(parents=True)
+    (root / ".git").mkdir()
+    for name in (
+        "research_session.py",
+        "maintenance_session.py",
+        "research_boundary.mjs",
+        "session_boundary.py",
+    ):
+        shutil.copy2(SCRIPTS / name, scripts / name)
+    return root
+
+
+@pytest.mark.parametrize(
+    ("launcher_name", "arguments", "mode"),
+    [
+        ("research_session.py", [], "research"),
+        ("maintenance_session.py", ["--task", "test", "--scope", "scripts"], "maintenance"),
+    ],
+)
+def test_isolated_launchers_import_their_sibling_boundary_from_any_cwd(
+    tmp_path: Path, launcher_name: str, arguments: list[str], mode: str
+) -> None:
+    fake_pi, capture = _fake_pi(tmp_path)
+    cases = [
+        (SCRIPTS.parent, SCRIPTS / launcher_name),
+        (tmp_path, (SCRIPTS / launcher_name).resolve()),
+    ]
+    relocated = _relocated_checkout(tmp_path)
+    marker = tmp_path / "relocated-boundary.txt"
+    boundary_path = relocated / "scripts" / "session_boundary.py"
+    boundary_path.write_text(
+        boundary_path.read_text(encoding="utf-8")
+        + f'\nPath({str(marker)!r}).write_text(__file__, encoding="utf-8")\n',
+        encoding="utf-8",
+    )
+    cases.append((tmp_path, (relocated / "scripts" / launcher_name).resolve()))
+
+    pi_arguments = ["--literal", "space value", "ñ", 'quote"value', "", "& whoami | echo never"]
+    for cwd, launcher in cases:
+        if marker.exists():
+            marker.unlink()
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-I",
+                str(launcher),
+                *arguments,
+                "--pi",
+                str(fake_pi),
+                *(f"--pi-arg={value}" for value in pi_arguments),
+            ],
+            cwd=cwd,
+            env={**os.environ, "RTB_FAKE_PI_CAPTURE": str(capture)},
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        observed = json.loads(capture.read_text(encoding="utf-8"))
+        expected_root = launcher.parent.parent.resolve()
+        assert observed["cwd"] == str(expected_root)
+        assert observed["boundary"] == mode
+        assert observed["argv"][:2] == ["-e", str(expected_root / "scripts" / "research_boundary.mjs")]
+        assert observed["argv"][2:] == pi_arguments
+        if expected_root == relocated.resolve():
+            assert marker.read_text(encoding="utf-8") == str(boundary_path)
+
+
+def test_portable_boundary_has_no_hklm_sid_acl_or_python_snapshot_contract() -> None:
+    source = (SCRIPTS / "session_boundary.py").read_text(encoding="utf-8")
+    assert all(token not in source for token in ("winreg", "SID", "ACL", "HKLM", "sha256"))
+
+
+def test_relocated_non_ascii_repository_is_discovered(tmp_path: Path) -> None:
+    root = tmp_path / "investigación ñ" / "RTB"
+    (root / "scripts").mkdir(parents=True)
+    launcher = root / "scripts" / "research_session.py"
+    launcher.write_text("", encoding="utf-8")
+    assert boundary.repository_root(launcher) == root.resolve()
+
+
+def test_launchers_compose_only_installed_pi_extension(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    captured: list[tuple[list[str], dict[str, str]]] = []
+    for launcher, arguments, mode in (
+        (research_session, ["--pi", "portable-pi", "--pi-arg=--model", "--pi-arg", "test"], "research"),
+        (maintenance_session, ["--task", "docs", "--scope", "docs", "--pi", "portable-pi"], "maintenance"),
+    ):
+        monkeypatch.setattr(launcher, "repository_root", lambda _path: tmp_path)
+        monkeypatch.setattr(launcher, "acquire_session_lock", lambda _root: object())
+        monkeypatch.setattr(launcher, "release_session_lock", lambda _lock: None)
+        monkeypatch.setattr(
+            launcher,
+            "pi_command",
+            lambda root, executable, pi_args: [
+                executable or "pi",
+                "-e",
+                str(root / "scripts" / "research_boundary.mjs"),
+                *pi_args,
+            ],
+        )
+        monkeypatch.setattr(launcher, "run_child", lambda command, *, root, environment: captured.append((command, environment)) or 0)
+        assert launcher.main(arguments) == 0
+        command, environment = captured.pop()
+        assert command[:3] == ["portable-pi", "-e", str(tmp_path / "scripts" / "research_boundary.mjs")]
+        assert environment["RTB_SESSION_BOUNDARY"] == mode
+    assert "command" not in research_session._parser().format_help()
+    assert "command" not in maintenance_session._parser().format_help()
+
+
+def test_lock_lives_under_git_and_refuses_overlap(tmp_path: Path) -> None:
+    (tmp_path / ".git").mkdir()
+    first = boundary.acquire_session_lock(tmp_path)
+    assert first.path == tmp_path / ".git" / "rtb-research-maintenance.lock"
+    try:
+        with pytest.raises(boundary.BoundaryError, match="another research"):
+            boundary.acquire_session_lock(tmp_path)
+    finally:
+        boundary.release_session_lock(first)
+
+
+def test_extension_allows_existing_campaign_config_and_refuses_shared_config_and_shells(tmp_path: Path) -> None:
+    strategy = tmp_path / "config" / "strategy-existing.json"
+    shared = tmp_path / "config" / "pipeline.json"
+    active = tmp_path / "config" / "active-research.json"
+    nested_active = tmp_path / "config" / "nested" / "active-research.json"
+    nested_strategy = tmp_path / "config" / "nested" / "strategy-nested.json"
+    var_output = tmp_path / "backend" / "var" / "direct.txt"
+    strategy.parent.mkdir()
+    nested_active.parent.mkdir()
+    strategy.write_text("{}", encoding="utf-8")
+    shared.write_text("{}", encoding="utf-8")
+    active.write_text("{}", encoding="utf-8")
+    nested_active.write_text("{}", encoding="utf-8")
+    nested_strategy.write_text("{}", encoding="utf-8")
+    protected = tmp_path / "backend" / "src" / "app.py"
+    protected.parent.mkdir(parents=True)
+    protected.write_text("before", encoding="utf-8")
+    body = '''const strategy=await handlers.tool_call({toolName:"edit",input:{path:$STRATEGY}},ctx);
+const shared=await handlers.tool_call({toolName:"edit",input:{path:$SHARED}},ctx);
+const active=await handlers.tool_call({toolName:"edit",input:{path:$ACTIVE}},ctx);
+const nestedActive=await handlers.tool_call({toolName:"edit",input:{path:$NESTED_ACTIVE}},ctx);
+const nestedStrategy=await handlers.tool_call({toolName:"edit",input:{path:$NESTED_STRATEGY}},ctx);
+const varWrite=await handlers.tool_call({toolName:"write",input:{path:$VAR_OUTPUT}},ctx);
+const nativeWrite=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+const protectedEdit=await handlers.tool_call({toolName:"edit",input:{path:$PROTECTED}},ctx);
+const shell=await handlers.tool_call({toolName:"powershell",input:{command:"echo bypass"}},ctx);
+const user=await handlers.user_bash({command:"echo bypass"},ctx);
+console.log(JSON.stringify({strategy:strategy ?? null,shared,active:active ?? null,nestedActive,nestedStrategy,varWrite,nativeWrite:nativeWrite ?? null,protectedEdit,shell,user}));'''
+    body = body.replace("$STRATEGY", json.dumps(str(strategy))).replace("$SHARED", json.dumps(str(shared))).replace("$ACTIVE", json.dumps(str(active))).replace("$NESTED_ACTIVE", json.dumps(str(nested_active))).replace("$NESTED_STRATEGY", json.dumps(str(nested_strategy))).replace("$VAR_OUTPUT", json.dumps(str(var_output))).replace("$PROTECTED", json.dumps(str(protected)))
+    result = _node(_extension_script(tmp_path, body))
+    assert result["strategy"] is None
+    assert result["shared"]["block"] is True
+    assert result["active"] is None
+    assert result["nestedActive"]["block"] is True
+    assert result["nestedStrategy"]["block"] is True
+    assert result["varWrite"]["block"] is True
+    assert result["nativeWrite"] is None
+    assert result["protectedEdit"]["block"] is True
+    assert result["shell"]["block"] is True
+    assert result["user"]["result"]["exitCode"] == 126
+
+
+def test_extension_refuses_directory_link_escape_when_host_allows_link_creation(tmp_path: Path) -> None:
+    protected = tmp_path / "backend" / "src"
+    escape = tmp_path / "backend" / "var" / "escape"
+    protected.mkdir(parents=True)
+    escape.parent.mkdir()
+    try:
+        os.symlink(protected, escape, target_is_directory=True)
+    except OSError as error:
+        pytest.skip(f"host refuses directory-link creation: {error}")
+    body = '''const escaped=await handlers.tool_call({toolName:"write",input:{path:$ESCAPED}},ctx);
+console.log(JSON.stringify({escaped}));'''
+    body = body.replace("$ESCAPED", json.dumps(str(escape / "bypass.py")))
+    assert _node(_extension_script(tmp_path, body))["escaped"]["block"] is True
+
+
+def test_extension_detects_new_link_in_protected_tree_when_host_allows_it(tmp_path: Path) -> None:
+    target = tmp_path / "outside.txt"
+    target.write_text("outside", encoding="utf-8")
+    linked = tmp_path / "frontend" / "new-link.ts"
+    linked.parent.mkdir()
+    body = '''const {symlinkSync}=await import("node:fs");
+let skipped=false;
+try { symlinkSync($TARGET,$LINKED); } catch (error) { skipped=true; }
+if (skipped) console.log(JSON.stringify({skipped:true}));
+else {
+  const blocked=await handlers.tool_call({toolName:"write",input:{path:$OUTPUT}},ctx);
+  console.log(JSON.stringify({skipped:false,blocked}));
+}'''
+    body = body.replace("$TARGET", json.dumps(str(target))).replace("$LINKED", json.dumps(str(linked))).replace("$OUTPUT", json.dumps(str(tmp_path / "backend" / "var" / "output")))
+    result = _node(_extension_script(tmp_path, body))
+    if result["skipped"]:
+        pytest.skip("host refuses symbolic-link creation")
+    assert result["blocked"]["block"] is True
+
+
+def test_extension_detects_new_modified_and_deleted_protected_paths_without_restoring(tmp_path: Path) -> None:
+    modified = tmp_path / "scripts" / "modified.py"
+    deleted = tmp_path / "backend" / "tests" / "deleted.py"
+    added = tmp_path / "frontend" / "added.ts"
+    for path in (modified, deleted):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("before", encoding="utf-8")
+    added.parent.mkdir()
+    body = '''const {writeFileSync, unlinkSync, readFileSync}=await import("node:fs");
+writeFileSync($MODIFIED,"after"); unlinkSync($DELETED);
+writeFileSync($ADDED,"new");
+const blocked=await handlers.tool_call({toolName:"write",input:{path:$OUTPUT}},ctx);
+await handlers.session_shutdown({},ctx);
+console.log(JSON.stringify({blocked,modified:readFileSync($MODIFIED,"utf8"),deletedExists:false,added:readFileSync($ADDED,"utf8"),notices}));'''
+    body = body.replace("$MODIFIED", json.dumps(str(modified))).replace("$DELETED", json.dumps(str(deleted))).replace("$ADDED", json.dumps(str(added))).replace("$OUTPUT", json.dumps(str(tmp_path / "backend" / "var" / "output")))
+    result = _node(_extension_script(tmp_path, body))
+    assert result["blocked"]["block"] is True
+    assert result["modified"] == "after"
+    assert result["added"] == "new"
+    assert result["notices"]
+
+
+def test_extension_protects_gitignore_and_shared_config_drift(tmp_path: Path) -> None:
+    gitignore = tmp_path / ".gitignore"
+    shared = tmp_path / "config" / "shared.json"
+    shared.parent.mkdir()
+    gitignore.write_text("before", encoding="utf-8")
+    shared.write_text("before", encoding="utf-8")
+    body = '''const {writeFileSync}=await import("node:fs");
+writeFileSync($GITIGNORE,"changed"); writeFileSync($SHARED,"changed");
+const blocked=await handlers.tool_call({toolName:"write",input:{path:$OUTPUT}},ctx);
+console.log(JSON.stringify({blocked}));'''
+    body = body.replace("$GITIGNORE", json.dumps(str(gitignore))).replace("$SHARED", json.dumps(str(shared))).replace("$OUTPUT", json.dumps(str(tmp_path / "backend" / "var" / "output")))
+    assert _node(_extension_script(tmp_path, body))["blocked"]["block"] is True
+
+
+def test_maintenance_uses_pi_shutdown_and_ignores_only_approved_scope_drift(tmp_path: Path) -> None:
+    docs = tmp_path / "docs" / "guide.md"
+    outside = tmp_path / "scripts" / "outside.py"
+    docs.parent.mkdir()
+    outside.parent.mkdir()
+    docs.write_text("before", encoding="utf-8")
+    outside.write_text("before", encoding="utf-8")
+    request = json.dumps({"task": "update guide", "scopes": ["docs"]})
+    body = '''const {writeFileSync}=await import("node:fs");
+writeFileSync($DOCS,"approved edit");
+const first=await handlers.tool_call({toolName:"edit",input:{path:$DOCS}},ctx);
+const second=await handlers.tool_call({toolName:"edit",input:{path:$DOCS}},ctx);
+const native=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+writeFileSync($OUTSIDE,"external drift");
+const blocked=await handlers.tool_call({toolName:"write",input:{path:$DOCS}},ctx);
+console.log(JSON.stringify({first:first ?? null,second:second ?? null,native:native ?? null,blocked,shutdowns}));'''
+    body = body.replace("$DOCS", json.dumps(str(docs))).replace("$OUTSIDE", json.dumps(str(outside)))
+    environment = {**os.environ, "RTB_SESSION_BOUNDARY": "maintenance", "RTB_MAINTENANCE_REQUEST": request}
+    result = _node(_extension_script(tmp_path, body), env=environment)
+    assert result["first"] is None and result["second"] is None
+    assert result["native"] is None
+    assert result["blocked"]["block"] is True
+    assert result["shutdowns"] == 0
+
+
+@pytest.mark.parametrize("has_ui, answer", [(False, True), (True, False)])
+def test_maintenance_headless_or_declined_deactivates_and_blocks_all_tools(
+    tmp_path: Path, has_ui: bool, answer: bool
+) -> None:
+    request = json.dumps({"task": "update guide", "scopes": ["docs"]})
+    body = '''const custom=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+console.log(JSON.stringify({shutdowns,activeToolSets,custom}));'''
+    script = _extension_script(tmp_path, body)
+    script = script.replace("hasUI:true", f"hasUI:{str(has_ui).lower()}").replace("confirm:async()=>true", f"confirm:async()=>{str(answer).lower()}")
+    environment = {**os.environ, "RTB_SESSION_BOUNDARY": "maintenance", "RTB_MAINTENANCE_REQUEST": request}
+    result = _node(script, env=environment)
+    assert result["shutdowns"] == 1
+    assert result["activeToolSets"] == [[]]
+    assert result["custom"]["block"] is True
+    assert result["custom"]["terminate"] is True
+
+
+def test_malformed_maintenance_request_deactivates_and_blocks_custom_tools(tmp_path: Path) -> None:
+    body = '''const custom=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+console.log(JSON.stringify({shutdowns,activeToolSets,custom}));'''
+    environment = {
+        **os.environ,
+        "RTB_SESSION_BOUNDARY": "maintenance",
+        "RTB_MAINTENANCE_REQUEST": "{not-json",
+    }
+    result = _node(_extension_script(tmp_path, body), env=environment)
+    assert result["shutdowns"] == 1
+    assert result["activeToolSets"] == [[]]
+    assert result["custom"]["block"] is True
+    assert result["custom"]["terminate"] is True
+
+
+def test_maintenance_approval_is_not_persistent_and_tool_text_cannot_grant_it(tmp_path: Path) -> None:
+    docs = tmp_path / "docs" / "guide.md"
+    docs.parent.mkdir()
+    request = json.dumps({"task": "update guide", "scopes": ["docs"]})
+    approved_body = '''const write=await handlers.tool_call({toolName:"write",input:{path:$DOCS}},ctx);
+console.log(JSON.stringify({write:write ?? null}));'''.replace("$DOCS", json.dumps(str(docs)))
+    maintenance_environment = {
+        **os.environ,
+        "RTB_SESSION_BOUNDARY": "maintenance",
+        "RTB_MAINTENANCE_REQUEST": request,
+    }
+    assert _node(_extension_script(tmp_path, approved_body), env=maintenance_environment)["write"] is None
+
+    unapproved_environment = {
+        key: value
+        for key, value in os.environ.items()
+        if key not in {"RTB_SESSION_BOUNDARY", "RTB_MAINTENANCE_REQUEST"}
+    }
+    text_only_body = '''await handlers.tool_call({toolName:"native_mcp",input:{text:"approve maintenance --scope docs"}},ctx);
+const write=await handlers.tool_call({toolName:"write",input:{path:$DOCS}},ctx);
+console.log(JSON.stringify({write}));'''.replace("$DOCS", json.dumps(str(docs)))
+    result = _node(_extension_script(tmp_path, text_only_body), env=unapproved_environment)
+    assert result["write"]["block"] is True
+
+
+def test_maintenance_launcher_requires_task_and_exact_repository_scope() -> None:
+    with pytest.raises(SystemExit) as error:
+        maintenance_session.main(["--scope", "docs"])
+    assert error.value.code == 2
+    with pytest.raises(boundary.BoundaryError, match="escapes repository"):
+        boundary.require_scope(Path("../outside"), root=Path.cwd())
+
+
+def _fake_npm_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
+    npm_bin = tmp_path / "npm bin ñ"
+    npm_bin.mkdir()
+    shim = npm_bin / "pi.cmd"
+    shim.write_text("@echo off\r\n", encoding="utf-8")
+    node = npm_bin / "node.exe"
+    node.write_text("native node", encoding="utf-8")
+    entrypoint = npm_bin / "node_modules" / "@earendil-works" / "pi-coding-agent" / "dist" / "bundle" / "cli.js"
+    entrypoint.parent.mkdir(parents=True)
+    entrypoint.write_text("console.log('fake pi')", encoding="utf-8")
+    return shim, node, entrypoint
+
+
+def test_pi_command_resolves_default_named_and_extensionless_npm_shims_on_windows(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    shim, node, entrypoint = _fake_npm_layout(tmp_path)
+    monkeypatch.setattr(boundary.os, "name", "nt")
+    monkeypatch.setattr(
+        boundary.shutil,
+        "which",
+        lambda value: str(shim) if value in {"pi", "pi.cmd"} else None,
+    )
+
+    for requested in (None, "pi", "pi.cmd", str(shim.with_suffix(""))):
+        command = boundary.pi_command(tmp_path, requested, ["--model", "model with spaces"])
+        assert command == [
+            str(node),
+            str(entrypoint),
+            "-e",
+            str(tmp_path / "scripts" / "research_boundary.mjs"),
+            "--model",
+            "model with spaces",
+        ]
+
+
+def test_pi_command_resolves_extensionless_explicit_npm_shim_and_path_node(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    shim, node, entrypoint = _fake_npm_layout(tmp_path)
+    node.unlink()
+    path_node = tmp_path / "runtime" / "node.exe"
+    path_node.parent.mkdir()
+    path_node.write_text("native node", encoding="utf-8")
+    monkeypatch.setattr(boundary.os, "name", "nt")
+    monkeypatch.setattr(
+        boundary.shutil,
+        "which",
+        lambda value: str(path_node) if value == "node" else None,
+    )
+
+    command = boundary.pi_command(tmp_path, str(shim.with_suffix("")), [])
+
+    assert command[:2] == [str(path_node), str(entrypoint)]
+
+
+def test_pi_command_preserves_metacharacters_as_list_arguments(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    executable = tmp_path / "pi.exe"
+    executable.write_text("native", encoding="utf-8")
+    monkeypatch.setattr(boundary.os, "name", "nt")
+    arguments = ["space value", "ñ", 'quote"value', "", "& whoami | echo $HOME"]
+
+    command = boundary.pi_command(tmp_path, str(executable), arguments)
+
+    assert command == [
+        str(executable),
+        "-e",
+        str(tmp_path / "scripts" / "research_boundary.mjs"),
+        *arguments,
+    ]
+
+
+def test_pi_command_refuses_missing_runtime_or_package_entrypoint(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    shim, node, entrypoint = _fake_npm_layout(tmp_path)
+    monkeypatch.setattr(boundary.os, "name", "nt")
+    monkeypatch.setattr(boundary.shutil, "which", lambda value: str(shim) if value == "pi" else None)
+    node.unlink()
+    with pytest.raises(boundary.BoundaryError, match="Node runtime"):
+        boundary.pi_command(tmp_path, None, [])
+
+    node.write_text("native node", encoding="utf-8")
+    entrypoint.unlink()
+    with pytest.raises(boundary.BoundaryError, match="entrypoint"):
+        boundary.pi_command(tmp_path, None, [])
+
+
+@pytest.mark.parametrize(
+    ("launcher", "argv", "label"),
+    [
+        (research_session, [], "research"),
+        (maintenance_session, ["--task", "task", "--scope", "scripts"], "maintenance"),
+    ],
+)
+def test_launchers_refuse_unresolvable_pi_without_traceback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str], launcher: object, argv: list[str], label: str
+) -> None:
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setattr(launcher, "repository_root", lambda _path: tmp_path)
+    monkeypatch.setattr(launcher, "pi_command", lambda *_args: (_ for _ in ()).throw(boundary.BoundaryError("Pi command cannot be resolved")))
+
+    assert launcher.main(argv) == 2
+
+    captured = capsys.readouterr()
+    assert f"{label} session refused: Pi command cannot be resolved" in captured.err
+    assert "Traceback" not in captured.err
+
+
+def test_run_child_uses_list_form_without_a_command_shell(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    observed: dict[str, object] = {}
+
+    class Result:
+        returncode = 17
+
+    def fake_run(*args: object, **kwargs: object) -> Result:
+        observed["args"] = args
+        observed["kwargs"] = kwargs
+        return Result()
+
+    monkeypatch.setattr(boundary.subprocess, "run", fake_run)
+    command = ["pi.exe", "& whoami | echo executed"]
+    assert boundary.run_child(command, root=tmp_path, environment={"X": "1"}) == 17
+    assert observed["args"] == (command,)
+    assert observed["kwargs"] == {"cwd": tmp_path, "env": {"X": "1"}, "check": False}

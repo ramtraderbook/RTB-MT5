@@ -16,9 +16,51 @@ permite observar el estado.
 > conflicto se rechazan. Una campaña histórica sin pin no se migra ni se repinea:
 > una unidad posterior se detiene antes de lanzar el tester.
 
+## Salvaguarda portable para investigación y mantenimiento
+
+Inicie la investigación normal desde el checkout:
+
+`python -I scripts/research_session.py`
+
+El launcher descubre el repositorio desde su propia ubicación, mantiene un lock local
+mientras vive el hijo y abre el `pi` instalado con `scripts/research_boundary.mjs`.
+`--pi <ejecutable>` y `--pi-arg <argumento>` sirven para instalaciones portables y
+tests. `-I` sólo evita inyecciones de arranque de Python: **no es aislamiento del SO**.
+No hacen falta HKLM, SIDs, cuentas extra, ACLs, administrador ni un árbol Git limpio.
+La investigación usa siempre el binding de producción
+`config/active-research.json`.
+
+La extensión permite `write`/`edit` integrados sólo para el binding exacto
+`config/active-research.json` y declaraciones de estrategia de primer nivel
+`config/strategy-*.json` (nuevas o existentes). Bloquea `backend/var`, configuración
+compartida y programa para esas herramientas, además de `bash`, `powershell` y `!`/`!!`.
+No ofrece una aprobación de shell porque un proceso no puede quedar limitado por scopes.
+Las herramientas MCP/backend nativas conservan su propia autoridad para workspaces,
+reportes, evidencia y base de datos; extensiones personalizadas confiables quedan fuera
+de este guard de paths integrados. Antes de llamadas operacionales y al cerrar, detecta cambios externos en programa, tests, políticas,
+dependencias, launchers, extensión y config existente; informa y bloquea, pero nunca
+restaura, resetea, borra ni hace commit. La prevención por herramientas y la detección
+de drift son complementarias; ambas dependen del uso cooperativo del launcher y no
+contienen extensiones confiables arbitrarias ni procesos externos.
+
+Para mantenimiento use scopes exactos y una explicación humana:
+
+`python -I scripts/maintenance_session.py --task "Actualizar guía" --scope docs`
+
+Cada sesión nueva exige confirmación interactiva TUI/RPC mostrando tarea y scopes. En
+modo headless, ante rechazo o request malformado, desactiva y bloquea todas las
+herramientas: el shutdown de Pi en modo print puede ser no-op, pero ninguna herramienta
+puede ejecutarse. La aprobación vive sólo en memoria de ese hijo y `write`/`edit` quedan
+limitados a los scopes aprobados.
+
+**Requisitos:** Windows soportado por el proyecto, venv Python 3.14 y Pi 0.85.1 con
+las APIs `tool_call`, `user_bash`, `session_start`/`session_shutdown` y
+`ctx.ui.confirm`. Un operador puede desplegar aislamiento de SO adicional por fuera,
+pero no es prerrequisito de esta ruta portable.
+
 ## Ruta rápida: de una idea a una conclusión
 
-1. Abra el cliente TUI con el LLM en la carpeta de RTB-MT5.
+1. Inicie la investigación pública con `python -I scripts/research_session.py`; abre Pi con la extensión cooperativa. Use herramientas MCP/nativas, no un shell sin restricciones.
 2. Pídale que compruebe instalación, MCP, base, MetaTrader 5 y servicios.
 3. Describa el comportamiento de mercado que desea investigar.
 4. Pídale que revise la memoria y los intentos registrados en RTB-MT5.

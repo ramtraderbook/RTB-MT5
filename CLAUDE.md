@@ -79,6 +79,43 @@ HTTP `continue` and `reject` decisions are authenticated bearer-principal record
 
 Terminal operators use the same immutable decision record as the web route: first run `python -m rtb.orchestrator --screening-review --candidate-id <id> --db research.db`, then record exactly one decision with `python -m rtb.orchestrator --screening-decision continue --actor <operator> --candidate-id <id> --db research.db` (substitute `reject` to reject). The terminal review is read-only and prints persisted evidence, robustness verdicts, calibration warnings, continuation cost, and file/HTTP report links. CLI filesystem access makes a bearer token redundant, but `--actor` remains mandatory for the shared audit record. The existing HTTP decision route is unchanged and uses its bearer principal as actor.
 
+## Portable research/maintenance safeguard
+
+Ordinary research starts with `python -I scripts/research_session.py`. The launcher
+finds this checkout from its own location, holds a repository-local cross-process
+lock while its Pi child runs, and launches installed `pi` with
+`scripts/research_boundary.mjs`. Use `--pi <path>` and repeatable `--pi-arg <arg>`
+for a portable install or tests. The launcher always composes Pi with the boundary;
+it does not accept an arbitrary child command.
+`-I` is Python startup-path hygiene, **not OS isolation**. No HKLM policy, SID,
+extra account, ACL provisioning, Administrator access, or clean Git tree is required.
+Research always uses the production binding at `config/active-research.json`.
+
+The Pi 0.85.1 extension permits built-in `write`/`edit` only for the exact
+`config/active-research.json` binding and top-level `config/strategy-*.json`
+declarations. It blocks built-in `bash`, `powershell`, and interactive `!`/`!!`.
+Native MCP/backend tools keep their own authority for generation workspaces, reports,
+evidence, and database operations; trusted custom tools are outside this built-in path
+guard. Before
+operational calls and at shutdown it compares a snapshot of protected application,
+test, policy, dependency, launcher, extension, and existing config paths. It reports
+and blocks after external drift; it never restores, resets, deletes, or commits work.
+This detection supplements prevention and cannot contain arbitrary trusted extensions
+or a process started outside the cooperative launcher.
+
+Maintenance uses `python -I scripts/maintenance_session.py --task "..." --scope <path>`
+with repeatable exact scopes. It starts a fresh Pi session carrying only a pending
+request. At `session_start`, Pi must show the task/scopes through `ctx.ui.confirm()`;
+headless, declined, or malformed requests fail closed and approval exists only in that
+extension instance. Maintenance requires interactive TUI/RPC approval: headless modes
+deactivate and block every tool even though Pi print-mode shutdown itself is a no-op.
+Maintenance permits `write`/`edit` only under the approved scopes. Shell routes remain
+blocked rather than receiving an unconstrained shell approval.
+
+Supported prerequisites are project-supported Windows, the Python 3.14 venv, and
+installed Pi 0.85.1 hook APIs. A separately provisioned OS-isolated deployment may be
+chosen by an operator, but it is outside this ordinary portable path.
+
 ## Stack
 
 - Python 3.14 (see "Toolchain" below — the settled, cp314-validated pin).
@@ -1224,31 +1261,16 @@ repository.
 
 A session DRIVING a campaign and a session CHANGING the code are different
 jobs, and the first one editing source while a pipeline runs is how a
-"fix" lands with no review and no test. `.claude/operations.settings.json`
-is the guard rail; activate it per session:
-
-```bash
-claude --settings .claude/operations.settings.json
-```
-
-It denies writes to `backend/src/`, `backend/tests/`, `backend/mql5/`,
-`frontend/`, `scripts/`, `openspec/` and the root config files, plus every
-git/gh mutation, `sqlite3`, and process-killing commands. `config/` and
-`backend/var/` stay writable -- the binding, the pipeline profiles, the
-generation workspaces and the reports all live there and the flow needs
-them.
-
-IT IS A GUARD RAIL, NOT A SANDBOX, and the difference is worth stating
-because this file's own history is full of comments that overclaimed
-protection. A session may run the venv interpreter (it needs to, to read
-the database), and an interpreter can write anywhere. The rules stop the
-obvious and the accidental path; they do not stop a determined one.
-`sandbox.filesystem.denyWrite` is the OS-enforced version if that is ever
-worth its cost.
-
-The MCP surface is already confined independently: `write_project_file`
-resolves under the design's own generation workspace and cannot reach the
-program at all. What this file constrains is the SESSION around it.
+"fix" lands with no review and no test. Public research MUST launch through `scripts/research_session.py`, which composes
+Pi with the portable boundary. Research uses native MCP/custom tools; built-in shell
+routes remain blocked, so do not describe it as an unrestricted shell session.
+The extension permits built-in writes only to the exact active binding and top-level
+campaign strategy declarations; `backend/var`, shared configuration, and program
+surfaces remain protected from built-in writes. Native MCP/backend tools handle
+generation workspaces and operational artifacts under their independent confinement.
+Its snapshot detects external drift but does not restore it. This is cooperative
+prevention, not OS containment: a trusted extension or process started outside the
+launcher keeps host authority.
 
 ### Naming anything: date first
 
