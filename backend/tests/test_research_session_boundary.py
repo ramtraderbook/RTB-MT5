@@ -32,9 +32,9 @@ def _node(source: str, *, env: dict[str, str] | None = None) -> dict[str, object
 
 def _extension_script(root: Path, body: str) -> str:
     return f'''import extension from {json.dumps((SCRIPTS / "research_boundary.mjs").as_uri())};
-const handlers={{}}; let shutdowns=0; const activeToolSets=[];
-extension({{on:(name, fn)=>handlers[name]=fn,setActiveTools:(tools)=>activeToolSets.push(tools)}});
-const notices=[]; const ctx={{cwd:{json.dumps(str(root))},hasUI:true,ui:{{confirm:async()=>true,notify:(text)=>notices.push(text)}},shutdown:()=>shutdowns++}};
+const handlers={{}}; let shutdowns=0; const activeToolSets=[]; const tools={{}}; const commands={{}};
+extension({{on:(name, fn)=>handlers[name]=fn,setActiveTools:(tools)=>activeToolSets.push(tools),registerTool:(tool)=>tools[tool.name]=tool,registerCommand:(name, command)=>commands[name]=command}});
+const notices=[]; const statuses=[]; const ctx={{cwd:{json.dumps(str(root))},hasUI:true,ui:{{confirm:async()=>true,notify:(text)=>notices.push(text),setStatus:(_key, value)=>statuses.push(value)}},shutdown:()=>shutdowns++}};
 await handlers.session_start({{}},ctx);
 {body}
 '''
@@ -145,7 +145,7 @@ def test_isolated_launchers_import_their_sibling_boundary_from_any_cwd(
         expected_root = launcher.parent.parent.resolve()
         assert observed["cwd"] == str(expected_root)
         assert observed["boundary"] == mode
-        assert observed["argv"][:2] == ["-e", str(expected_root / "scripts" / "research_boundary.mjs")]
+        assert observed["argv"][:2] == ["-e", str(expected_root / ".pi" / "extensions" / "rtb-boundary.ts")]
         assert observed["argv"][2:] == pi_arguments
         if expected_root == relocated.resolve():
             assert marker.read_text(encoding="utf-8") == str(boundary_path)
@@ -154,6 +154,18 @@ def test_isolated_launchers_import_their_sibling_boundary_from_any_cwd(
 def test_portable_boundary_has_no_hklm_sid_acl_or_python_snapshot_contract() -> None:
     source = (SCRIPTS / "session_boundary.py").read_text(encoding="utf-8")
     assert all(token not in source for token in ("winreg", "SID", "ACL", "HKLM", "sha256"))
+
+
+def test_project_local_extension_reexports_the_published_boundary() -> None:
+    entrypoint = SCRIPTS.parent / ".pi" / "extensions" / "rtb-boundary.ts"
+    source = entrypoint.read_text(encoding="utf-8")
+    assert "research_boundary.mjs" in source
+    assert "export" in source
+
+
+def test_project_extension_is_part_of_the_protected_baseline() -> None:
+    source = (SCRIPTS / "research_boundary.mjs").read_text(encoding="utf-8")
+    assert ".pi/extensions" in source
 
 
 def test_relocated_non_ascii_repository_is_discovered(tmp_path: Path) -> None:
@@ -180,14 +192,14 @@ def test_launchers_compose_only_installed_pi_extension(monkeypatch: pytest.Monke
             lambda root, executable, pi_args: [
                 executable or "pi",
                 "-e",
-                str(root / "scripts" / "research_boundary.mjs"),
+                str(root / ".pi" / "extensions" / "rtb-boundary.ts"),
                 *pi_args,
             ],
         )
         monkeypatch.setattr(launcher, "run_child", lambda command, *, root, environment: captured.append((command, environment)) or 0)
         assert launcher.main(arguments) == 0
         command, environment = captured.pop()
-        assert command[:3] == ["portable-pi", "-e", str(tmp_path / "scripts" / "research_boundary.mjs")]
+        assert command[:3] == ["portable-pi", "-e", str(tmp_path / ".pi" / "extensions" / "rtb-boundary.ts")]
         assert environment["RTB_SESSION_BOUNDARY"] == mode
     assert "command" not in research_session._parser().format_help()
     assert "command" not in maintenance_session._parser().format_help()
@@ -407,6 +419,121 @@ def test_maintenance_launcher_requires_task_and_exact_repository_scope() -> None
         boundary.require_scope(Path("../outside"), root=Path.cwd())
 
 
+def test_ordinary_startup_is_silent_research_without_a_mode_prompt(tmp_path: Path) -> None:
+    body = '''let confirms=0; ctx.ui.confirm=async()=>{confirms++; return true};
+console.log(JSON.stringify({confirms,statuses,hasMaintenanceTool:!!tools.rtb_request_scoped_maintenance,mode:tools.rtb_request_scoped_maintenance.executionMode}));'''
+    result = _node(_extension_script(tmp_path, body))
+    assert result["confirms"] == 0
+    assert result["statuses"] == ["RTB: research"]
+    assert result["hasMaintenanceTool"] is True and result["mode"] == "sequential"
+
+
+def test_ordinary_maintenance_is_scoped_and_returns_to_research(tmp_path: Path) -> None:
+    docs = tmp_path / "docs" / "guide.md"
+    app = tmp_path / "backend" / "src" / "app.py"
+    docs.parent.mkdir()
+    app.parent.mkdir(parents=True)
+    body = '''let confirms=0; ctx.ui.confirm=async()=>{confirms++; return true};
+const before=await handlers.tool_call({toolName:"write",input:{path:$DOCS}},ctx);
+const grant=await tools.rtb_request_scoped_maintenance.execute("id",{task:"update guide",scopes:["docs"]},undefined,undefined,ctx);
+const inScope=await handlers.tool_call({toolName:"edit",input:{path:$DOCS}},ctx);
+const outside=await handlers.tool_call({toolName:"edit",input:{path:$APP}},ctx);
+const widen=await tools.rtb_request_scoped_maintenance.execute("id",{task:"widen",scopes:["backend"]},undefined,undefined,ctx);
+await handlers.agent_end({},ctx);
+const after=await handlers.tool_call({toolName:"edit",input:{path:$DOCS}},ctx);
+console.log(JSON.stringify({before,grant:grant.details,inScope:inScope ?? null,outside,widen:widen.details,after,confirms,statuses}));'''
+    body = body.replace("$DOCS", json.dumps(str(docs))).replace("$APP", json.dumps(str(app)))
+    result = _node(_extension_script(tmp_path, body))
+    assert result["before"]["block"] is True
+    assert result["grant"]["status"] == "granted"
+    assert result["inScope"] is None
+    assert result["outside"]["block"] is True
+    assert result["widen"]["status"] == "already-granted"
+    assert result["after"]["block"] is True
+    assert result["confirms"] == 1
+    assert "RTB: research" in result["statuses"] and "RTB: maintenance" in result["statuses"]
+
+
+def test_ordinary_refusal_is_memoized_and_headless_stays_in_research(tmp_path: Path) -> None:
+    docs = tmp_path / "docs" / "guide.md"
+    docs.parent.mkdir()
+    body = '''let confirms=0; ctx.ui.confirm=async()=>{confirms++; return false};
+const first=await tools.rtb_request_scoped_maintenance.execute("id",{task:"update guide",scopes:["docs"]},undefined,undefined,ctx);
+const second=await tools.rtb_request_scoped_maintenance.execute("id",{task:"update guide",scopes:["docs"]},undefined,undefined,ctx);
+const research=await handlers.tool_call({toolName:"write",input:{path:$STRATEGY}},ctx);
+const app=await handlers.tool_call({toolName:"write",input:{path:$DOCS}},ctx);
+console.log(JSON.stringify({first:first.details,second:second.details,research:research ?? null,app,confirms}));'''
+    body = body.replace("$DOCS", json.dumps(str(docs))).replace("$STRATEGY", json.dumps(str(tmp_path / "config" / "strategy-test.json")))
+    result = _node(_extension_script(tmp_path, body))
+    assert result["first"]["status"] == "refused" and result["second"]["status"] == "refused"
+    assert result["confirms"] == 1
+    assert result["research"] is None and result["app"]["block"] is True
+
+
+def test_agent_end_blesses_only_approved_protected_drift_and_restores_research_scope(tmp_path: Path) -> None:
+    approved = tmp_path / "scripts" / "approved.py"
+    outside = tmp_path / "backend" / "src" / "outside.py"
+    approved.parent.mkdir()
+    outside.parent.mkdir(parents=True)
+    approved.write_text("before", encoding="utf-8")
+    body = '''const {writeFileSync}=await import("node:fs");
+ctx.ui.confirm=async()=>true;
+await tools.rtb_request_scoped_maintenance.execute("id",{task:"change launcher",scopes:["scripts"]},undefined,undefined,ctx);
+writeFileSync($APPROVED,"after");
+await handlers.agent_end({},ctx);
+const read=await handlers.tool_call({toolName:"read",input:{path:$APPROVED}},ctx);
+const native=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+const write=await handlers.tool_call({toolName:"write",input:{path:$APPROVED}},ctx);
+writeFileSync($OUTSIDE,"outside");
+const blocked=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+console.log(JSON.stringify({read:read ?? null,native:native ?? null,write,blocked}));'''
+    body = body.replace("$APPROVED", json.dumps(str(approved))).replace("$OUTSIDE", json.dumps(str(outside)))
+    result = _node(_extension_script(tmp_path, body))
+    assert result["read"] is None and result["native"] is None
+    assert result["write"]["block"] is True
+    assert result["blocked"]["block"] is True
+
+
+def test_cancel_tool_releases_ordinary_maintenance_but_refuses_launcher_mode(tmp_path: Path) -> None:
+    protected = tmp_path / "scripts" / "change.py"
+    protected.parent.mkdir()
+    body = '''ctx.ui.confirm=async()=>true;
+await tools.rtb_request_scoped_maintenance.execute("id",{task:"change launcher",scopes:["scripts"]},undefined,undefined,ctx);
+const cancelled=await tools.rtb_cancel_scoped_maintenance.execute("id",{},undefined,undefined,ctx);
+const write=await handlers.tool_call({toolName:"write",input:{path:$PROTECTED}},ctx);
+console.log(JSON.stringify({cancelled:cancelled.details,write,statuses}));'''.replace("$PROTECTED", json.dumps(str(protected)))
+    result = _node(_extension_script(tmp_path, body))
+    assert result["cancelled"]["status"] == "research"
+    assert result["write"]["block"] is True
+    assert result["statuses"][-1] == "RTB: research"
+
+    explicit_body = '''const cancelled=await tools.rtb_cancel_scoped_maintenance.execute("id",{},undefined,undefined,ctx);
+console.log(JSON.stringify({cancelled:cancelled.details}));'''
+    explicit = _node(
+        _extension_script(tmp_path, explicit_body),
+        env={
+            **os.environ,
+            "RTB_SESSION_BOUNDARY": "maintenance",
+            "RTB_MAINTENANCE_REQUEST": json.dumps({"task": "change launcher", "scopes": ["scripts"]}),
+        },
+    )
+    assert explicit["cancelled"]["status"] == "conflict"
+
+
+def test_explicit_research_launcher_refuses_in_session_maintenance_without_prompt(tmp_path: Path) -> None:
+    strategy = tmp_path / "config" / "strategy-test.json"
+    body = '''let confirms=0; ctx.ui.confirm=async()=>{confirms++; return true};
+const request=await tools.rtb_request_scoped_maintenance.execute("id",{task:"change docs",scopes:["docs"]},undefined,undefined,ctx);
+const read=await handlers.tool_call({toolName:"read",input:{path:$STRATEGY}},ctx);
+const native=await handlers.tool_call({toolName:"write_project_file",input:{relpath:"strategy.mq5"}},ctx);
+const write=await handlers.tool_call({toolName:"write",input:{path:$STRATEGY}},ctx);
+console.log(JSON.stringify({request:request.details,read:read ?? null,native:native ?? null,write:write ?? null,confirms}));'''.replace("$STRATEGY", json.dumps(str(strategy)))
+    result = _node(_extension_script(tmp_path, body), env={**os.environ, "RTB_SESSION_BOUNDARY": "research"})
+    assert result["request"]["status"] == "conflict"
+    assert result["confirms"] == 0
+    assert result["read"] is None and result["native"] is None and result["write"] is None
+
+
 def _fake_npm_layout(tmp_path: Path) -> tuple[Path, Path, Path]:
     npm_bin = tmp_path / "npm bin ñ"
     npm_bin.mkdir()
@@ -437,7 +564,7 @@ def test_pi_command_resolves_default_named_and_extensionless_npm_shims_on_window
             str(node),
             str(entrypoint),
             "-e",
-            str(tmp_path / "scripts" / "research_boundary.mjs"),
+            str(tmp_path / ".pi" / "extensions" / "rtb-boundary.ts"),
             "--model",
             "model with spaces",
         ]
@@ -476,7 +603,7 @@ def test_pi_command_preserves_metacharacters_as_list_arguments(
     assert command == [
         str(executable),
         "-e",
-        str(tmp_path / "scripts" / "research_boundary.mjs"),
+        str(tmp_path / ".pi" / "extensions" / "rtb-boundary.ts"),
         *arguments,
     ]
 

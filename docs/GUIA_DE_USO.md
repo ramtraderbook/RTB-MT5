@@ -18,49 +18,35 @@ permite observar el estado.
 
 ## Salvaguarda portable para investigación y mantenimiento
 
-Inicie la investigación normal desde el checkout:
+Abrí Pi normalmente dentro del proyecto y describí lo que querés hacer. Tras la única
+confirmación nativa de confianza del proyecto, `.pi/extensions/rtb-boundary.ts` inicia
+silenciosamente en **RTB: research**. La investigación autorizada y desatendida sigue
+operando, mientras `write`/`edit` integrados quedan limitados al binding
+`config/active-research.json` y a `config/strategy-*.json` de primer nivel.
 
-`python -I scripts/research_session.py`
+Para un cambio que la persona pidió explícitamente en código de aplicación, tests,
+políticas o documentación, el modelo puede solicitar una única aprobación de
+mantenimiento acotada. Pi muestra la tarea y los scopes mínimos normalizados; al
+aprobar, permite escrituras sólo allí sin prompts por archivo. Rechazo, modo headless,
+evidencia insuficiente o un fallo de ejecución nunca otorgan autoridad. Cancelar o
+terminar el agente vuelve automáticamente a investigación; reload, nueva sesión,
+resume y fork arrancan sin autoridad anterior. `bash`, `powershell` y `!`/`!!` siguen
+bloqueados.
 
-El launcher descubre el repositorio desde su propia ubicación, mantiene un lock local
-mientras vive el hijo y abre el `pi` instalado con `scripts/research_boundary.mjs`.
-`--pi <ejecutable>` y `--pi-arg <argumento>` sirven para instalaciones portables y
-tests. `-I` sólo evita inyecciones de arranque de Python: **no es aislamiento del SO**.
-No hacen falta HKLM, SIDs, cuentas extra, ACLs, administrador ni un árbol Git limpio.
-La investigación usa siempre el binding de producción
-`config/active-research.json`.
+La protección es cooperativa, no aislamiento del SO: MCP/backend nativos conservan su
+propia autoridad y extensiones confiables o procesos externos quedan fuera del guard.
+Detecta drift de aplicación, tests, políticas, dependencias, launchers, extensión y
+config existente, lo informa y bloquea; nunca restaura, resetea, borra ni hace commit.
 
-La extensión permite `write`/`edit` integrados sólo para el binding exacto
-`config/active-research.json` y declaraciones de estrategia de primer nivel
-`config/strategy-*.json` (nuevas o existentes). Bloquea `backend/var`, configuración
-compartida y programa para esas herramientas, además de `bash`, `powershell` y `!`/`!!`.
-No ofrece una aprobación de shell porque un proceso no puede quedar limitado por scopes.
-Las herramientas MCP/backend nativas conservan su propia autoridad para workspaces,
-reportes, evidencia y base de datos; extensiones personalizadas confiables quedan fuera
-de este guard de paths integrados. Antes de llamadas operacionales y al cerrar, detecta cambios externos en programa, tests, políticas,
-dependencias, launchers, extensión y config existente; informa y bloquea, pero nunca
-restaura, resetea, borra ni hace commit. La prevención por herramientas y la detección
-de drift son complementarias; ambas dependen del uso cooperativo del launcher y no
-contienen extensiones confiables arbitrarias ni procesos externos.
-
-Para mantenimiento use scopes exactos y una explicación humana:
-
-`python -I scripts/maintenance_session.py --task "Actualizar guía" --scope docs`
-
-Cada sesión nueva exige confirmación interactiva TUI/RPC mostrando tarea y scopes. En
-modo headless, ante rechazo o request malformado, desactiva y bloquea todas las
-herramientas: el shutdown de Pi en modo print puede ser no-op, pero ninguna herramienta
-puede ejecutarse. La aprobación vive sólo en memoria de ese hijo y `write`/`edit` quedan
-limitados a los scopes aprobados.
-
-**Requisitos:** Windows soportado por el proyecto, venv Python 3.14 y Pi 0.85.1 con
-las APIs `tool_call`, `user_bash`, `session_start`/`session_shutdown` y
-`ctx.ui.confirm`. Un operador puede desplegar aislamiento de SO adicional por fuera,
-pero no es prerrequisito de esta ruta portable.
+Los launchers son sólo troubleshooting opcional: `python -I
+scripts/research_session.py` compone Pi con la misma extensión canónica; `python -I
+scripts/maintenance_session.py --task "Actualizar guía" --scope docs` conserva su
+confirmación explícita por sesión. `-I` es higiene de arranque de Python, no aislamiento
+del SO.
 
 ## Ruta rápida: de una idea a una conclusión
 
-1. Inicie la investigación pública con `python -I scripts/research_session.py`; abre Pi con la extensión cooperativa. Use herramientas MCP/nativas, no un shell sin restricciones.
+1. Abra Pi normalmente dentro del proyecto y describa la tarea; la extensión cooperativa inicia en investigación. Use herramientas MCP/nativas, no un shell sin restricciones.
 2. Pídale que compruebe instalación, MCP, base, MetaTrader 5 y servicios.
 3. Describa el comportamiento de mercado que desea investigar.
 4. Pídale que revise la memoria y los intentos registrados en RTB-MT5.

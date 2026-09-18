@@ -155,7 +155,7 @@ def pi_command(root: Path, executable: str | None, arguments: list[str]) -> list
     return [
         *_resolve_pi(executable),
         "-e",
-        str(root / "scripts" / "research_boundary.mjs"),
+        str(root / ".pi" / "extensions" / "rtb-boundary.ts"),
         *arguments,
     ]
 

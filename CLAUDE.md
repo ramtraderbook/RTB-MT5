@@ -81,40 +81,30 @@ Terminal operators use the same immutable decision record as the web route: firs
 
 ## Portable research/maintenance safeguard
 
-Ordinary research starts with `python -I scripts/research_session.py`. The launcher
-finds this checkout from its own location, holds a repository-local cross-process
-lock while its Pi child runs, and launches installed `pi` with
-`scripts/research_boundary.mjs`. Use `--pi <path>` and repeatable `--pi-arg <arg>`
-for a portable install or tests. The launcher always composes Pi with the boundary;
-it does not accept an arbitrary child command.
-`-I` is Python startup-path hygiene, **not OS isolation**. No HKLM policy, SID,
-extra account, ACL provisioning, Administrator access, or clean Git tree is required.
-Research always uses the production binding at `config/active-research.json`.
+Open Pi normally in this project and describe the work you want. After the one-time
+native project-trust decision, `.pi/extensions/rtb-boundary.ts` starts silently in
+**RTB: research** mode: unattended authorized research remains available, while
+built-in `write`/`edit` stay limited to `config/active-research.json` and top-level
+`config/strategy-*.json` declarations.
 
-The Pi 0.85.1 extension permits built-in `write`/`edit` only for the exact
-`config/active-research.json` binding and top-level `config/strategy-*.json`
-declarations. It blocks built-in `bash`, `powershell`, and interactive `!`/`!!`.
-Native MCP/backend tools keep their own authority for generation workspaces, reports,
-evidence, and database operations; trusted custom tools are outside this built-in path
-guard. Before
-operational calls and at shutdown it compares a snapshot of protected application,
-test, policy, dependency, launcher, extension, and existing config paths. It reports
-and blocks after external drift; it never restores, resets, deletes, or commits work.
-This detection supplements prevention and cannot contain arbitrary trusted extensions
-or a process started outside the cooperative launcher.
+For an explicit application code, test, policy, or documentation change, the model may
+request one bounded maintenance approval. Pi shows the task and normalized minimal
+repository-relative scopes once; approval permits built-in writes only there, without
+per-file prompts. Declining, headless operation, failed evidence, or runtime failure
+never becomes maintenance authority. Cancellation or `agent_end` automatically returns
+the ordinary session to research, and reload/new/resume/fork starts fresh research
+state. Shell routes (`bash`, `powershell`, `!`/`!!`) remain blocked.
 
-Maintenance uses `python -I scripts/maintenance_session.py --task "..." --scope <path>`
-with repeatable exact scopes. It starts a fresh Pi session carrying only a pending
-request. At `session_start`, Pi must show the task/scopes through `ctx.ui.confirm()`;
-headless, declined, or malformed requests fail closed and approval exists only in that
-extension instance. Maintenance requires interactive TUI/RPC approval: headless modes
-deactivate and block every tool even though Pi print-mode shutdown itself is a no-op.
-Maintenance permits `write`/`edit` only under the approved scopes. Shell routes remain
-blocked rather than receiving an unconstrained shell approval.
+The guard is cooperative, not OS isolation: native MCP/backend tools retain their own
+authority, and trusted extensions or external processes are outside this path guard.
+It snapshots application, tests, policy, dependency, launcher, extension, and existing
+config paths, reports drift, and never restores, resets, deletes, or commits work.
 
-Supported prerequisites are project-supported Windows, the Python 3.14 venv, and
-installed Pi 0.85.1 hook APIs. A separately provisioned OS-isolated deployment may be
-chosen by an operator, but it is outside this ordinary portable path.
+Optional troubleshooting launchers remain available: `python -I
+scripts/research_session.py` composes Pi with the same canonical project extension;
+`python -I scripts/maintenance_session.py --task "..." --scope <path>` retains its
+explicit session-scoped confirmation. `-I` is Python startup-path hygiene, not OS
+isolation. Supported prerequisites are Windows, the Python 3.14 venv, and Pi 0.85.1.
 
 ## Stack
 
@@ -1261,16 +1251,16 @@ repository.
 
 A session DRIVING a campaign and a session CHANGING the code are different
 jobs, and the first one editing source while a pipeline runs is how a
-"fix" lands with no review and no test. Public research MUST launch through `scripts/research_session.py`, which composes
-Pi with the portable boundary. Research uses native MCP/custom tools; built-in shell
-routes remain blocked, so do not describe it as an unrestricted shell session.
-The extension permits built-in writes only to the exact active binding and top-level
-campaign strategy declarations; `backend/var`, shared configuration, and program
-surfaces remain protected from built-in writes. Native MCP/backend tools handle
+"fix" lands with no review and no test. Open Pi normally in this project: its trusted
+project-local extension starts in research mode. Research uses native MCP/custom tools;
+built-in shell routes remain blocked, so do not describe it as an unrestricted shell
+session. The extension permits built-in writes only to the exact active binding and
+top-level campaign strategy declarations; `backend/var`, shared configuration, and
+program surfaces remain protected from built-in writes. Native MCP/backend tools handle
 generation workspaces and operational artifacts under their independent confinement.
 Its snapshot detects external drift but does not restore it. This is cooperative
-prevention, not OS containment: a trusted extension or process started outside the
-launcher keeps host authority.
+prevention, not OS containment: a trusted extension or process started outside Pi keeps
+host authority. The Python launchers are troubleshooting paths, not the ordinary start.
 
 ### Naming anything: date first
 
