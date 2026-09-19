@@ -19,6 +19,7 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 
 from rtb.doctor import professional_capture as capture_service
 from rtb.flow.models import Direction, StrategyRequest
+from rtb.mcp.unattended_client import MissionRunConfig, UnattendedMissionClient
 from rtb.orchestrator.bootstrap import load_pipeline_configs
 from rtb.registry import Mode, TerminalConfig
 from rtb.storage import db
@@ -455,63 +456,29 @@ async def _connected_happy_path(database: Path, root: Path, profile_id: int) -> 
                 assert {"bind_campaign", "drive_candidate", "freeze_and_mint", "preview_unattended_mission"} <= {item.name for item in (await session.list_tools()).tools}
                 bundle = _bundle(profile_id)
                 authorization = {
-                    "mission_digest": None,
                     "expires_at_utc": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
                     "allow_final_oos": True,
                     "execution_budget": {
-                        "model1_dispatches": 3,
-                        "drive_admissions": 1,
-                        "model4_revalidation_dispatches": 1,
-                        "final_oos_dispatches": 1,
-                        "global_transient_retries": 1,
-                        "wall_clock_seconds": 3600,
+                        "model1_dispatches": 3, "drive_admissions": 1,
+                        "model4_revalidation_dispatches": 1, "final_oos_dispatches": 1,
+                        "global_transient_retries": 1, "wall_clock_seconds": 3600,
                     },
                 }
-                preview = _payload(await session.call_tool("preview_unattended_mission", {"bundle": bundle}))
-                assert preview["state"] == "PREVIEWED"
-                authorization["mission_digest"] = preview["digest"]
-                admitted = _payload(await session.call_tool("authorize_unattended_mission", {"bundle": bundle, "authorization": authorization}))
-                mission_id, campaign_id, request_id = admitted["mission"]["mission_id"], admitted["campaign_id"], admitted["request_id"]
-                assert isinstance(mission_id, str) and isinstance(campaign_id, str) and isinstance(request_id, str)
-                assert _payload(await session.call_tool("bind_campaign", {"campaign_id": campaign_id}))["ok"] is True
-                design = bundle["strategy_design"]
-                assert isinstance(design, dict)
-                design_id, candidate_id = "20260101-eurusd-h1-stdio-design-001", "20260101-eurusd-h1-stdio-candidate-001"
-                advanced_request = _payload(await session.call_tool("advance_research_request", {"campaign_id": 1, "request_id": request_id, "design": design, "idempotency_key": "advance-001"}))
-                assert advanced_request["ok"] is True, advanced_request
-                register = _payload(await session.call_tool("register_strategy_design", {"design": design, "design_id": design_id, "campaign_id": 1, "request_id": request_id}))
-                assert register["ok"] is True, register
-                for tool, arguments in (
-                    ("write_project_file", {"design_id": design_id, "relpath": "stdio-mission-design.mq5", "content": "// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE}),
-                    ("compile_project", {"design_id": design_id}),
-                    ("run_static_checks", {"design_id": design_id}),
-                ):
-                    response = _payload(await session.call_tool(tool, arguments))
-                    assert response["ok"] is True, (tool, response)
-                author = _payload(await session.call_tool("pull_unattended_mission_action", {"mission_id": mission_id}))["pending"]
-                assert author["action"] == "AUTHOR_VERIFIED"
-                for tool, arguments in (
-                    ("run_smoke", {"design_id": design_id, "mission_id": mission_id, "idempotency_key": "smoke-001"}),
-                    ("run_semantic", {"design_id": design_id, "mission_id": mission_id, "idempotency_key": "semantic-001"}),
-                    ("freeze_and_mint", {"design_id": design_id, "campaign_id": campaign_id, "candidate_id": candidate_id, "generation": 0, "complexity_score": 1.0, "mission_id": mission_id, "idempotency_key": "mint-001"}),
-                ):
-                    response = _payload(await session.call_tool(tool, arguments))
-                    assert response["ok"] is True, (tool, response)
-                author.update({"result_sha256": "a" * 64, "result_kind": "accepted", "evidence_sha256": "b" * 64, "evidence_kind": "authoring"})
-                assert _payload(await session.call_tool("submit_unattended_mission_result", author))["readiness"] == "authoring_verified"
-                pipeline = _payload(await session.call_tool("pull_unattended_mission_action", {"mission_id": mission_id}))["pending"]
-                assert pipeline["action"] == "PIPELINE_ADMITTED"
-                drive = _payload(await session.call_tool("drive_candidate", {"candidate_id": candidate_id, "terminal_id": "research_01", "profile": "profile.json", "oos_spend_confirmed": True, "mission_id": mission_id, "idempotency_key": "drive-001"}))
-                assert drive["ok"] is True, drive
-                drive_job_id = drive["job_id"]
-                assert isinstance(drive_job_id, str)
-                progress = _payload(await session.call_tool(
-                    "get_unattended_mission_progress", {"mission_id": mission_id}
+                client = UnattendedMissionClient(session)
+                outcome = await client.run(MissionRunConfig(
+                    bundle=bundle, authorization=authorization, design=bundle["strategy_design"],
+                    source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
+                    design_id="20260101-eurusd-h1-stdio-design-001",
+                    candidate_id="20260101-eurusd-h1-stdio-candidate-001",
+                    source_relpath="stdio-mission-design.mq5",
+                    bind_arguments={"min_trades": 1, "staging_root": "C:/MT5/Research-01/staging"},
+                    profile="profile.json",
+                    drive_arguments={"terminal_id": "research_01", "oos_spend_confirmed": True},
+                    idempotency_prefix="stdio-001", max_polls=2,
                 ))
-                evidence = progress["native_pipeline_evidence_sha256"]
-                pipeline.update({"result_sha256": "c" * 64, "result_kind": "accepted", "evidence_sha256": evidence, "evidence_kind": "native_pipeline_evidence"})
-                terminal = _payload(await session.call_tool("submit_unattended_mission_result", pipeline))
-                return mission_id, candidate_id, drive_job_id, terminal
+                terminal = outcome["pipeline_submission"]
+                assert isinstance(terminal, dict)
+                return outcome["mission_id"], outcome["candidate_id"], outcome["job_id"], terminal
     finally:
         stderr.close()
 

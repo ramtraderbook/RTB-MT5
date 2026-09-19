@@ -1,0 +1,19 @@
+{
+  "walk_forward": {"n_folds": 4, "min_fold_days": 30},
+  "sensitivity": {
+    "perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 1}]
+  },
+  "monte_carlo": {"n_simulations": 500, "per_trade_cost": 0, "dropout_rate": 0.1},
+  "optimization": {
+    "axes": [{"name": "FastPeriod", "step": 1, "n_steps": 1}],
+    "promotion_shortlist_k": 2
+  },
+  "smoke": {"window_days": 30, "min_smoke_trades": 1},
+  "true_walk_forward": {
+    "mode": "ROLLING",
+    "n_windows": 2,
+    "train_days": 120,
+    "validation_days": 30,
+    "step_days": 30
+  }
+}

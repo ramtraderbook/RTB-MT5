@@ -1,0 +1,633 @@
+"""Focused transport and protocol coverage for unattended mission client."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from copy import deepcopy
+
+import pytest
+from mcp import types
+
+from rtb.mcp.unattended_client import (
+    MissionClientError,
+    MissionRunConfig,
+    UnattendedMissionClient,
+)
+
+MISSION_ID = "mission-001"
+CAMPAIGN_ID = "20260101-eurusd-h1-client-001"
+REQUEST_ID = "request-001"
+DESIGN_ID = "20260101-eurusd-h1-client-design-001"
+CANDIDATE_ID = "20260101-eurusd-h1-client-candidate-001"
+JOB_ID = "job-001"
+DIGEST = "a" * 64
+
+
+def _result(payload: object, *, error: bool = False) -> types.CallToolResult:
+    return types.CallToolResult(
+        content=[types.TextContent(type="text", text=json.dumps(payload))],
+        isError=error,
+    )
+
+
+class FakeSession:
+    def __init__(self, replies: dict[str, list[object]]) -> None:
+        self.replies = {name: list(items) for name, items in replies.items()}
+        self.calls: list[tuple[str, dict[str, object]]] = []
+        self.result_texts: dict[str, list[str]] = {}
+
+    async def call_tool(self, name: str, arguments: dict[str, object]) -> types.CallToolResult:
+        self.calls.append((name, deepcopy(arguments)))
+        item = self.replies[name].pop(0)
+        if isinstance(item, BaseException):
+            raise item
+        if len(item.content) == 1 and isinstance(item.content[0], types.TextContent):
+            self.result_texts.setdefault(name, []).append(item.content[0].text)
+        return item
+
+
+def _pending(action: str, effect_id: str) -> dict[str, object]:
+    return {
+        "mission_id": MISSION_ID,
+        "mission_digest": DIGEST,
+        "action": action,
+        "effect_id": effect_id,
+        "intent_sha256": "b" * 64,
+        "readiness": "ready_to_author" if action == "AUTHOR_VERIFIED" else "authoring_verified",
+    }
+
+
+def _job(state: str) -> dict[str, object]:
+    return {
+        "ok": True,
+        "job_id": JOB_ID,
+        "candidate_public_id": CANDIDATE_ID,
+        "campaign_public_id": CAMPAIGN_ID,
+        "state": state,
+    }
+
+
+def _success() -> dict[str, list[object]]:
+    author = _pending("AUTHOR_VERIFIED", "author-effect")
+    pipeline = _pending("PIPELINE_ADMITTED", "pipeline-effect")
+    return {
+        "preview_unattended_mission": [
+            _result({"ok": True, "state": "PREVIEWED", "digest": DIGEST})
+        ],
+        "authorize_unattended_mission": [
+            _result(
+                {
+                    "ok": True,
+                    "mission": {
+                        "mission_id": MISSION_ID,
+                        "digest": DIGEST,
+                        "state": "AUTHORIZED",
+                        "readiness": "ready_to_author",
+                    },
+                    "campaign_id": CAMPAIGN_ID,
+                    "campaign_row_id": 1,
+                    "request_id": REQUEST_ID,
+                }
+            )
+        ],
+        "bind_campaign": [_result({"ok": True, "campaign_id": CAMPAIGN_ID})],
+        "check_prior_attempts": [
+            _result(
+                {
+                    "ok": True,
+                    "family_memory": {"measured_count": 0},
+                    "pre_mint_structural_complexity": {
+                        "status": "available",
+                        "calculated": 1.0,
+                        "maximum": 2.0,
+                        "relation": "below",
+                    },
+                }
+            )
+        ],
+        "pull_unattended_mission_action": [
+            _result({"ok": True, "pending": author}),
+            _result({"ok": True, "pending": pipeline}),
+        ],
+        "advance_research_request": [
+            _result({"ok": True, "request": {"request_id": REQUEST_ID, "campaign_id": 1}})
+        ],
+        "register_strategy_design": [
+            _result(
+                {
+                    "ok": True,
+                    "design_id": DESIGN_ID,
+                    "request_id": REQUEST_ID,
+                    "status": "DRAFTED",
+                    "workspace_dir": "C:/workspace/client",
+                }
+            )
+        ],
+        "write_project_file": [_result({"ok": True, "relpath": "client.mq5", "bytes_written": 9})],
+        "compile_project": [_result({"ok": True, "ex5_path": "C:/workspace/client.ex5"})],
+        "run_static_checks": [_result({"ok": True, "passed": True})],
+        "run_smoke": [_result({"ok": True, "passed": True})],
+        "run_semantic": [_result({"ok": True, "outcome": "VERIFIED"})],
+        "freeze_and_mint": [
+            _result(
+                {
+                    "ok": True,
+                    "design_id": DESIGN_ID,
+                    "candidate_id": CANDIDATE_ID,
+                    "candidate_state": "GENERATED",
+                }
+            )
+        ],
+        "submit_unattended_mission_result": [
+            _result(
+                {
+                    "ok": True,
+                    "mission_id": MISSION_ID,
+                    "digest": DIGEST,
+                    "readiness": "authoring_verified",
+                }
+            ),
+            _result(
+                {
+                    "ok": True,
+                    "mission_id": MISSION_ID,
+                    "digest": DIGEST,
+                    "readiness": "ready_for_pipeline_admission",
+                    "state": "REJECTED",
+                }
+            ),
+        ],
+        "drive_candidate": [
+            _result({"ok": True, "job_id": JOB_ID, "candidate_id": CANDIDATE_ID, "state": "queued"})
+        ],
+        "get_operator_job_progress": [_result(_job("running")), _result(_job("succeeded"))],
+        "get_unattended_mission_progress": [
+            _result(
+                {
+                    "ok": True,
+                    "mission_id": MISSION_ID,
+                    "digest": DIGEST,
+                    "state": "REJECTED",
+                    "native_pipeline_evidence_sha256": "e" * 64,
+                }
+            )
+        ],
+    }
+
+
+def _config(**changes: object) -> MissionRunConfig:
+    values: dict[str, object] = {
+        "bundle": {
+            "campaign": {
+                "campaign_id": CAMPAIGN_ID,
+                "limits": {"max_strategy_complexity_score": 2.0},
+            },
+            "strategy_design": {"schema_version": 1},
+        },
+        "authorization": {
+            "mission_digest": None,
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+        },
+        "design": {"schema_version": 1},
+        "source": "// source",
+        "design_id": DESIGN_ID,
+        "candidate_id": CANDIDATE_ID,
+        "bind_arguments": {"min_trades": 1, "staging_root": "C:/staging"},
+        "profile": "profile.json",
+        "drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": True},
+        "idempotency_prefix": "client-001",
+        "max_polls": 2,
+        "source_relpath": "client.mq5",
+    }
+    values.update(changes)
+    return MissionRunConfig(**values)
+
+
+async def _sleep(_: float) -> None:
+    return None
+
+
+def _run(session: FakeSession, **changes: object) -> dict[str, object]:
+    client = UnattendedMissionClient(session, sleep_fn=_sleep)
+    return asyncio.run(client.run(_config(**changes)))
+
+
+def _args(session: FakeSession, tool: str) -> dict[str, object]:
+    return next(arguments for name, arguments in session.calls if name == tool)
+
+
+def _error(raised: pytest.ExceptionInfo[MissionClientError], stage: str, tool: str) -> None:
+    assert (raised.value.stage, raised.value.tool) == (stage, tool)
+    assert raised.value.events[-1]["event"] == "error"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    (
+        {"bundle": {"campaign": {}}},
+        {
+            "bundle": {
+                "campaign": {
+                    "campaign_id": CAMPAIGN_ID,
+                    "limits": {"max_strategy_complexity_score": 2.0},
+                },
+                "strategy_design": {"schema_version": 2},
+            }
+        },
+        {"design_id": ""},
+        {"candidate_id": ""},
+        {"source": ""},
+        {"profile": ""},
+        {"idempotency_prefix": ""},
+        {"source_relpath": "nested/source.mq5"},
+        {"source_relpath": "nested\\source.mq5"},
+        {"source_relpath": "."},
+        {"source_relpath": ".."},
+        {"authorization": {"expires_at_utc": "", "allow_final_oos": True}},
+        {"authorization": {"expires_at_utc": "2099-01-01T00:00:00Z", "allow_final_oos": 1}},
+        {"authorization": {"expires_at_utc": "2099-01-01T00:00:00Z", "allow_final_oos": None}},
+        {
+            "authorization": {
+                "expires_at_utc": "2099-01-01T00:00:00Z",
+                "allow_final_oos": True,
+                "prior_family_policy": "other",
+            }
+        },
+        {
+            "authorization": {
+                "expires_at_utc": "2099-01-01T00:00:00Z",
+                "allow_final_oos": True,
+                "mission_digest": "A" * 64,
+            }
+        },
+        {"bind_arguments": {"min_trades": True, "staging_root": "C:/staging"}},
+        {"bind_arguments": {"min_trades": 1}},
+        {"drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": 1}},
+        {"drive_arguments": {"terminal_id": "research_01"}},
+        {"expected_workspace_dir": ""},
+    ),
+)
+def test_malformed_known_config_fails_before_any_session_call(changes: dict[str, object]) -> None:
+    session = FakeSession(_success())
+
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+
+    _error(raised, "config", "run")
+    assert not session.calls
+
+
+@pytest.mark.parametrize(
+    "authorization",
+    (
+        {"expires_at_utc": "2099-01-01T00:00:00Z", "allow_final_oos": True, "unknown": 1},
+        {
+            "mission_digest": "not-a-digest",
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+        },
+        {"expires_at_utc": "", "allow_final_oos": True},
+        {"expires_at_utc": "2099-01-01T00:00:00Z", "allow_final_oos": 1},
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "prior_family_policy": "unknown",
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "prior_family_policy": None,
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "screening_policy": "unknown",
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "divergence_policy": "unknown",
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "retry_budget": True,
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "retry_budget": -1,
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 1, "unknown": 1},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 0},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": float("inf")},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 1, "model1_dispatches": True},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 1, "model4_revalidation_dispatches": -1},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 1, "final_oos_dispatches": True},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 1, "drive_admissions": -1},
+        },
+        {
+            "expires_at_utc": "2099-01-01T00:00:00Z",
+            "allow_final_oos": True,
+            "execution_budget": {"wall_clock_seconds": 1, "global_transient_retries": True},
+        },
+    ),
+)
+def test_authorization_contract_errors_fail_before_preview(
+    authorization: dict[str, object],
+) -> None:
+    session = FakeSession(_success())
+
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, authorization=authorization)
+
+    _error(raised, "config", "run")
+    assert not session.calls
+
+
+def test_authorization_omits_final_oos_to_use_model_default() -> None:
+    session = FakeSession(_success())
+    authorization = {
+        "mission_digest": None,
+        "expires_at_utc": "2099-01-01T00:00:00Z",
+    }
+
+    _run(session, authorization=authorization)
+
+    assert _args(session, "authorize_unattended_mission")["authorization"] == {
+        **authorization,
+        "mission_digest": DIGEST,
+    }
+
+
+def test_authorization_accepts_all_declared_policy_and_budget_fields() -> None:
+    session = FakeSession(_success())
+    authorization = {
+        "mission_digest": None,
+        "expires_at_utc": "2099-01-01T00:00:00Z",
+        "allow_final_oos": True,
+        "prior_family_policy": "allow",
+        "screening_policy": "continue",
+        "divergence_policy": "reject",
+        "retry_budget": 0,
+        "execution_budget": {
+            "model1_dispatches": 0,
+            "model4_revalidation_dispatches": 0,
+            "final_oos_dispatches": 0,
+            "drive_admissions": 0,
+            "global_transient_retries": 0,
+            "wall_clock_seconds": 1.0,
+        },
+    }
+
+    _run(session, authorization=authorization)
+
+    assert _args(session, "authorize_unattended_mission")["authorization"] == {
+        **authorization,
+        "mission_digest": DIGEST,
+    }
+
+
+@pytest.mark.parametrize("source_relpath", ("C:evil.mq5", "C:\\evil.mq5", "file.mq5:stream"))
+def test_drive_qualified_or_ads_source_relpaths_fail_before_preview(source_relpath: str) -> None:
+    session = FakeSession(_success())
+
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, source_relpath=source_relpath)
+
+    _error(raised, "config", "run")
+    assert not session.calls
+
+
+def test_happy_path_uses_exact_mission_bound_arguments_and_hashes() -> None:
+    session = FakeSession(_success())
+    outcome = _run(session)
+    names = [name for name, _ in session.calls]
+    assert names.index("advance_research_request") < names.index("register_strategy_design")
+    assert names.index("register_strategy_design") < names.index("write_project_file")
+    assert names.index("write_project_file") < names.index("compile_project")
+    assert names.index("compile_project") < names.index("run_static_checks")
+    assert names.index("run_static_checks") < names.index("run_smoke")
+    assert names.index("run_smoke") < names.index("run_semantic")
+    assert names.index("run_semantic") < names.index("freeze_and_mint")
+    assert _args(session, "run_smoke") == {
+        "design_id": DESIGN_ID,
+        "mission_id": MISSION_ID,
+        "idempotency_key": "client-001:smoke",
+    }
+    assert _args(session, "run_semantic") == {
+        "design_id": DESIGN_ID,
+        "mission_id": MISSION_ID,
+        "idempotency_key": "client-001:semantic",
+    }
+    assert _args(session, "freeze_and_mint") == {
+        "campaign_id": CAMPAIGN_ID,
+        "design_id": DESIGN_ID,
+        "candidate_id": CANDIDATE_ID,
+        "mission_id": MISSION_ID,
+        "idempotency_key": "client-001:mint",
+    }
+    submissions = [
+        args for name, args in session.calls if name == "submit_unattended_mission_result"
+    ]
+    author_inputs = outcome["author_hash_inputs"]
+    pipeline_inputs = outcome["pipeline_hash_inputs"]
+    assert submissions[0]["result_sha256"] == hashlib.sha256(
+        author_inputs["result_text"].encode("utf-8")
+    ).hexdigest()
+    assert submissions[1]["result_sha256"] == hashlib.sha256(
+        pipeline_inputs["result_text"].encode("utf-8")
+    ).hexdigest()
+    assert outcome["job_state"] == "succeeded"
+
+
+@pytest.mark.parametrize(
+    "protected",
+    ("campaign_id", "candidate_id", "design_id", "mission_id", "profile", "idempotency_key"),
+)
+def test_bind_arguments_reject_protected_keys(protected: str) -> None:
+    session = FakeSession(_success())
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, bind_arguments={protected: "override"})
+    _error(raised, "config", "run")
+    assert not session.calls
+
+
+@pytest.mark.parametrize(
+    "protected",
+    ("campaign_id", "candidate_id", "design_id", "mission_id", "profile", "idempotency_key"),
+)
+def test_drive_arguments_reject_protected_keys(protected: str) -> None:
+    session = FakeSession(_success())
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, drive_arguments={protected: "override"})
+    _error(raised, "config", "run")
+    assert not session.calls
+
+
+@pytest.mark.parametrize("state", ("succeeded", "failed", "refused", "lost"))
+def test_every_terminal_job_state_reaches_native_submission(state: str) -> None:
+    replies = _success()
+    replies["get_operator_job_progress"] = [_result(_job(state))]
+    session = FakeSession(replies)
+    outcome = _run(session)
+    assert outcome["job_state"] == state
+    assert "get_unattended_mission_progress" in [name for name, _ in session.calls]
+
+
+def test_workspace_dir_normalizes_slashes_and_register_must_be_drafted() -> None:
+    session = FakeSession(_success())
+    _run(session, expected_workspace_dir="C:\\workspace\\client\\")
+    replies = _success()
+    registered = json.loads(replies["register_strategy_design"][0].content[0].text)
+    registered["status"] = "GENERATED"
+    replies["register_strategy_design"] = [_result(registered)]
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+    _error(raised, "register", "register_strategy_design")
+
+
+@pytest.mark.parametrize("payload", ({"ok": False}, {"ok": "yes"}))
+def test_transport_application_errors_remain_fail_closed(payload: dict[str, object]) -> None:
+    replies = _success()
+    replies["preview_unattended_mission"] = [_result(payload)]
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+    _error(raised, "preview", "preview_unattended_mission")
+
+
+def test_preview_pending_and_progress_identity_mismatches_stop() -> None:
+    replies = _success()
+    preview = json.loads(replies["preview_unattended_mission"][0].content[0].text)
+    preview["state"] = "OTHER"
+    replies["preview_unattended_mission"] = [_result(preview)]
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+    _error(raised, "preview", "preview_unattended_mission")
+    replies = _success()
+    replies["pull_unattended_mission_action"] = [_result({"ok": True, "pending": None})]
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+    _error(raised, "pull_author", "pull_unattended_mission_action")
+
+
+@pytest.mark.parametrize(
+    ("submission", "field", "value", "stage"),
+    (
+        (0, "mission_id", "other", "submit_author"),
+        (0, "digest", "f" * 64, "submit_author"),
+        (0, "readiness", "wrong", "submit_author"),
+        (1, "mission_id", "other", "submit_pipeline"),
+        (1, "digest", "f" * 64, "submit_pipeline"),
+        (1, "readiness", "wrong", "submit_pipeline"),
+    ),
+)
+def test_submission_identity_mismatches_preserve_submission_stage_and_payload(
+    submission: int, field: str, value: str, stage: str
+) -> None:
+    replies = _success()
+    payload = json.loads(replies["submit_unattended_mission_result"][submission].content[0].text)
+    payload[field] = value
+    replies["submit_unattended_mission_result"][submission] = _result(payload)
+
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+
+    _error(raised, stage, "submit_unattended_mission_result")
+    assert raised.value.original_payload == {
+        "field": field,
+        "expected": (
+            MISSION_ID if field == "mission_id" else DIGEST if field == "digest" else
+            "authoring_verified" if submission == 0 else "ready_for_pipeline_admission"
+        ),
+        "observed": value,
+    }
+
+
+def test_hashes_bind_exact_provider_text_and_deterministic_author_evidence_document() -> None:
+    session = FakeSession(_success())
+    outcome = _run(session)
+    submissions = [
+        arguments
+        for name, arguments in session.calls
+        if name == "submit_unattended_mission_result"
+    ]
+    author_inputs = outcome["author_hash_inputs"]
+    pipeline_inputs = outcome["pipeline_hash_inputs"]
+
+    assert author_inputs["result_text"] == session.result_texts["freeze_and_mint"][0]
+    assert pipeline_inputs["result_text"] == session.result_texts["get_operator_job_progress"][-1]
+    assert submissions[0]["result_sha256"] == hashlib.sha256(
+        author_inputs["result_text"].encode("utf-8")
+    ).hexdigest()
+    assert submissions[0]["evidence_sha256"] == hashlib.sha256(
+        author_inputs["evidence_document"].encode("utf-8")
+    ).hexdigest()
+    assert submissions[1]["result_sha256"] == hashlib.sha256(
+        pipeline_inputs["result_text"].encode("utf-8")
+    ).hexdigest()
+    assert author_inputs["evidence_document"] == json.dumps(
+        [
+            {"stage": stage, "response_text": session.result_texts[tool][0]}
+            for stage, tool in (
+                ("write", "write_project_file"),
+                ("compile", "compile_project"),
+                ("static", "run_static_checks"),
+                ("smoke", "run_smoke"),
+                ("semantic", "run_semantic"),
+                ("mint", "freeze_and_mint"),
+            )
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    )
+
+
+def test_write_receipt_and_mission_digest_are_required() -> None:
+    replies = _success()
+    replies["write_project_file"] = [_result({"ok": True, "relpath": "wrong", "bytes_written": 9})]
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+    _error(raised, "write", "write_project_file")
+    replies = _success()
+    progress = json.loads(replies["get_unattended_mission_progress"][0].content[0].text)
+    progress["digest"] = "other"
+    replies["get_unattended_mission_progress"] = [_result(progress)]
+    with pytest.raises(MissionClientError) as raised:
+        _run(FakeSession(replies))
+    _error(raised, "mission_progress", "get_unattended_mission_progress")

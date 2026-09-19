@@ -66,6 +66,7 @@ def mission_tool_definitions(conn, now_fn):
             return emit({
                 "mission": mission_payload(mission),
                 "campaign_id": campaign.campaign_id,
+                "campaign_row_id": campaign.id,
                 "request_id": request.request_id,
             })
         except (KeyError, ValidationError, ValueError) as exc:
