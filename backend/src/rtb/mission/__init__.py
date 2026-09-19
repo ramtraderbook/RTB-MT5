@@ -15,24 +15,24 @@ import hashlib
 import json
 import sqlite3
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Literal, Protocol
+from typing import TYPE_CHECKING, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from rtb.campaign_creation import CampaignCreationRequest, create_profile_bound_campaign
-from rtb.campaign_scope import required_evaluation_windows_for_configs
-from rtb.flow.models import StrategyDesign, StrategyRequest
-from rtb.flow.validator import validate_strategy_design_for_registration
-from rtb.operator_jobs.native_outcome import classify_native_inconclusive
-from rtb.requests.models import ResearchExecutionMode
-from rtb.requests.repository import ResearchRequestRepository
-from rtb.requests.service import submit_research_request
-from rtb.storage.campaigns import CampaignRepository, ExecutionProfileRepository
+if TYPE_CHECKING:
+    from rtb.campaign_creation import CampaignCreationRequest
+    from rtb.flow.models import StrategyDesign, StrategyRequest
+    from rtb.requests.models import ResearchExecutionMode
+from rtb.operator_jobs.native_outcome import (
+    classify_native_inconclusive,
+    classify_native_operator_decision_required,
+)
 from rtb.storage.db import transaction
 from rtb.storage.missions import MissionRepository
+from rtb.storage.schema import mission_write_authority
 
 __all__ = [
     "InterpretedMission", "MissionAction", "MissionActionResult", "MissionAuthorization",
@@ -52,6 +52,12 @@ def _canonical(value: object) -> str:
 
 def _digest(value: object) -> str:
     return hashlib.sha256(_canonical(value).encode("utf-8")).hexdigest()
+
+
+class _NativeExecutionEvidence(StrEnum):
+    TECHNICAL = "technical"
+    ECONOMIC = "economic"
+    AMBIGUOUS = "ambiguous"
 
 
 class MissionState(StrEnum):
@@ -122,6 +128,12 @@ class MissionExternalAgentAdapter(Protocol):
     def execute(self, pending: MissionPendingAction) -> MissionActionResult: ...
 
 
+def _automatic_research_mode() -> ResearchExecutionMode:
+    from rtb.requests.models import ResearchExecutionMode
+
+    return ResearchExecutionMode.AUTOMATIC
+
+
 @dataclass(frozen=True, slots=True)
 class MissionBundle:
     """Typed admission payload; filesystem registration is deliberately later."""
@@ -132,7 +144,7 @@ class MissionBundle:
     assumptions: tuple[str, ...]
     ambiguities: tuple[str, ...]
     idempotency_key: str
-    mode: ResearchExecutionMode = ResearchExecutionMode.AUTOMATIC
+    mode: ResearchExecutionMode = field(default_factory=_automatic_research_mode)
 
 
 class MissionInterpreter(Protocol):
@@ -263,6 +275,10 @@ class MissionCoordinator:
 
     def preview_bundle(self, bundle: MissionBundle) -> MissionPreview:
         """Pure typed preview using the stored profile, never caller capital."""
+        from rtb.campaign_scope import required_evaluation_windows_for_configs
+        from rtb.flow.validator import validate_strategy_design_for_registration
+        from rtb.storage.campaigns import ExecutionProfileRepository
+
         conflicts: list[MissionConflict] = []
         try:
             validate_strategy_design_for_registration(bundle.strategy_design)
@@ -341,6 +357,11 @@ class MissionCoordinator:
 
         Workspace/design registration is intentionally not part of this DB transaction.
         """
+        from rtb.campaign_creation import create_profile_bound_campaign
+        from rtb.requests.repository import ResearchRequestRepository
+        from rtb.requests.service import submit_research_request
+        from rtb.storage.campaigns import CampaignRepository
+
         fresh = self.preview_bundle(bundle)
         if fresh.digest != preview.digest:
             raise ValueError("stale preview digest; preview again before authorizing")
@@ -440,8 +461,7 @@ class MissionCoordinator:
                 effect_id,
             )
         if action is MissionAction.FINAL_OOS:
-            auth = json.loads(record.authorization_json)
-            if not auth["allow_final_oos"]:
+            if not self._repo.has_final_oos_authority_for_effect(mission_id, effect_id):
                 return self._transition(
                     record,
                     MissionState.NEEDS_DECISION,
@@ -546,6 +566,272 @@ class MissionCoordinator:
     def progress(self, mission_id: str) -> MissionRecord:
         return self._repo.get(mission_id)
 
+    def record_screening_decision(
+        self, *, candidate_id: int, campaign_id: int, decision: str, actor: str,
+        recorded_at_utc: str,
+    ):
+        """Atomically record a mission-bound decision only after native-pause proof."""
+        from rtb.storage.screening import ScreeningRepository
+
+        with transaction(self._conn):
+            repository = ScreeningRepository(self._conn)
+            existing = repository.get(candidate_id)
+            mission_row = self._conn.execute(
+                "SELECT mission_id FROM unattended_mission_campaign_bindings WHERE campaign_id=?",
+                (campaign_id,),
+            ).fetchone()
+            if mission_row is not None and existing is None:
+                self.derive_native_outcome(mission_row[0])
+                self._repo.require_screening_pause(
+                    mission_row[0], candidate_id=candidate_id, campaign_id=campaign_id
+                )
+            recorded = repository.record(
+                candidate_id=candidate_id, campaign_id=campaign_id, decision=decision,
+                actor=actor, recorded_at_utc=recorded_at_utc,
+            )
+            if mission_row is not None and existing is None:
+                if recorded.decision == "continue":
+                    self._repo.resume_screening_continuation(
+                        mission_row[0], candidate_id=candidate_id, campaign_id=campaign_id
+                    )
+                else:
+                    self._repo.reject_screening_continuation(
+                        mission_row[0], candidate_id=candidate_id, campaign_id=campaign_id
+                    )
+            return recorded
+
+    def resume_screening_continuation(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+    ) -> MissionRecord:
+        self._repo.resume_screening_continuation(
+            mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+        )
+        return self._repo.get(mission_id)
+
+    def reject_screening_continuation(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+    ) -> MissionRecord:
+        self._repo.reject_screening_continuation(
+            mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+        )
+        return self._repo.get(mission_id)
+
+    def grant_post_screening_final_oos(
+        self, mission_id: str, *, campaign_id: int, candidate_id: int,
+        grant_id: str, actor: str,
+    ) -> str:
+        """Persist one exact post-screening grant without changing initial authority."""
+        return self._repo.grant_post_screening_final_oos(
+            mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+            grant_id=grant_id, actor=actor, now=self._now_fn(),
+        )
+
+    def recover_technical_execution_failure(
+        self,
+        *,
+        predecessor_job_id: str,
+        actor: str,
+        idempotency_key: str,
+        authority_expires_at_utc: str,
+        owner_absent: bool,
+    ) -> tuple[object, dict[str, str | int], bool]:
+        """Atomically authorize and append one mission-bound technical drive retry."""
+        from rtb.storage.operator_jobs import OperatorJobRepository
+
+        if not actor.strip() or not idempotency_key:
+            raise ValueError("technical recovery actor and idempotency key are required")
+        requested_expiry = _parse_utc(authority_expires_at_utc)
+        now = self._now_fn()
+        with mission_write_authority(self._conn), transaction(self._conn):
+            existing = self._conn.execute(
+                "SELECT mission_id,campaign_id,candidate_id,predecessor_operator_job_id,"
+                "successor_operator_job_id,actor,idempotency_key,expires_at_utc FROM "
+                "unattended_mission_technical_recovery_authorities "
+                "WHERE predecessor_operator_job_id=? OR idempotency_key=?",
+                (predecessor_job_id, idempotency_key),
+            ).fetchone()
+            if existing is not None:
+                if (
+                    existing[3] != predecessor_job_id
+                    or existing[5] != actor
+                    or existing[6] != idempotency_key
+                    or existing[7] != authority_expires_at_utc
+                ):
+                    raise ValueError(
+                        "technical recovery identity is already bound to different authority"
+                    )
+                successor = OperatorJobRepository(self._conn).get(str(existing[4]))
+                recovery = OperatorJobRepository(self._conn).recovery_for(successor.id)
+                lineage = self._conn.execute(
+                    "SELECT n.mission_id,n.campaign_id,n.candidate_id "
+                    "FROM unattended_mission_drive_continuations n "
+                    "JOIN drive_recoveries r ON r.root_job_id=n.continuation_operator_job_id "
+                    "WHERE r.predecessor_job_id=? AND r.successor_job_id=?",
+                    (predecessor_job_id, successor.id),
+                ).fetchone()
+                if (
+                    recovery is None
+                    or recovery["predecessor_job_id"] != predecessor_job_id
+                    or recovery["successor_job_id"] != successor.id
+                    or lineage != (existing[0], existing[1], existing[2])
+                ):
+                    raise ValueError("technical recovery authority successor is invalid")
+                return successor, recovery, False
+
+            predecessor = OperatorJobRepository(self._conn).get(predecessor_job_id)
+            root = self._conn.execute(
+                "SELECT root_job_id FROM drive_recoveries WHERE successor_job_id=?",
+                (predecessor_job_id,),
+            ).fetchone()
+            root_job_id = predecessor_job_id if root is None else str(root[0])
+            lineage = self._conn.execute(
+                "SELECT n.mission_id,n.campaign_id,n.candidate_id,n.continuation_operator_job_id "
+                "FROM unattended_mission_drive_continuations n "
+                "JOIN unattended_mission_campaign_bindings b ON b.mission_id=n.mission_id "
+                "JOIN candidates c ON c.id=n.candidate_id AND c.campaign_id=n.campaign_id "
+                "JOIN campaigns campaign ON campaign.id=n.campaign_id "
+                "WHERE n.continuation_operator_job_id=? AND b.campaign_id=n.campaign_id",
+                (root_job_id,),
+            ).fetchone()
+            # The explicit job predicates below are deliberately separate from
+            # lineage lookup: a mutable job row must not borrow mission identity.
+            if lineage is None or (
+                predecessor.kind != "drive"
+                or predecessor.campaign_public_id != self._conn.execute(
+                    "SELECT campaign_id FROM campaigns WHERE id=?", (lineage[1],)
+                ).fetchone()[0]
+                or predecessor.candidate_public_id != self._conn.execute(
+                    "SELECT candidate_id FROM candidates WHERE id=?", (lineage[2],)
+                ).fetchone()[0]
+            ):
+                raise ValueError("technical recovery lineage is invalid")
+            latest = self._conn.execute(
+                "SELECT successor_job_id FROM drive_recoveries WHERE root_job_id=? "
+                "ORDER BY ordinal DESC LIMIT 1", (root_job_id,),
+            ).fetchone()
+            if (str(latest[0]) if latest is not None else root_job_id) != predecessor_job_id:
+                raise ValueError("technical recovery predecessor is not canonical latest")
+            lineage_jobs = (
+                "(SELECT ? AS operator_job_id UNION SELECT successor_job_id "
+                "FROM drive_recoveries WHERE root_job_id=?)"
+            )
+            if self._conn.execute(
+                "SELECT 1 FROM operator_job_oos_bindings WHERE operator_job_id IN " + lineage_jobs,
+                (root_job_id, root_job_id),
+            ).fetchone() is not None:
+                raise ValueError("technical recovery has uncertain professional or OOS consumption")
+            claims = self._conn.execute(
+                "SELECT b.operator_job_id,b.attempt_id,a.candidate_id,a.state,a.verdict,"
+                "a.receipt_json,a.receipt_sha256,a.outcome_json "
+                "FROM professional_execution_claim_bindings b "
+                "JOIN professional_stage_attempts a ON a.attempt_id=b.attempt_id "
+                "WHERE b.operator_job_id IN " + lineage_jobs,
+                (root_job_id, root_job_id),
+            ).fetchall()
+
+            mission_id, campaign_id, candidate_id, _continuation = lineage
+            # A durable claim normally means an external tester effect may have begun.
+            # The sole exception is the measured pre-dispatch failure: the same failed
+            # owner committed exactly the authority refusal before receipt/tick/OOS work.
+            if claims:
+                if len(claims) != 1 or not owner_absent:
+                    raise ValueError("technical recovery has uncertain professional consumption")
+                claim = claims[0]
+                try:
+                    outcome = json.loads(claim[7])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    outcome = None
+                exact_pre_dispatch_failure = (
+                    claim[0] == predecessor_job_id
+                    and claim[2] == candidate_id
+                    and claim[3] == "COMMITTED"
+                    and claim[4] == "INCONCLUSIVE"
+                    and claim[5] is None
+                    and claim[6] is None
+                    and outcome == {
+                        "error": {
+                            "message": "mission execution authority is not active",
+                            "type": "ValueError",
+                        },
+                        "status": "execution_failed",
+                    }
+                )
+                if not exact_pre_dispatch_failure:
+                    raise ValueError("technical recovery has uncertain professional consumption")
+            if self._conn.execute(
+                "SELECT 1 FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind IN ('MODEL4_REVALIDATION','FINAL_OOS')",
+                (mission_id,),
+            ).fetchone() is not None:
+                raise ValueError("technical recovery has uncertain professional or OOS consumption")
+            record = self._repo.get(str(mission_id))
+            mission_expiry = _parse_utc(record.expires_at_utc)
+            if (
+                record.state is not MissionState.NEEDS_DECISION
+                or record.measured_outcome != "technical_execution_failure"
+                or mission_expiry <= now
+                or requested_expiry <= now
+                or requested_expiry > mission_expiry
+            ):
+                raise ValueError("technical recovery authority is not live")
+            failure = self._conn.execute(
+                "SELECT effect_id FROM unattended_mission_transitions WHERE mission_id=? "
+                "AND to_state='NEEDS_DECISION' AND measured_outcome='technical_execution_failure' "
+                "ORDER BY ordinal DESC LIMIT 1", (mission_id,),
+            ).fetchone()
+            if failure is None or self._conn.execute(
+                "SELECT 1 FROM unattended_mission_effects WHERE mission_id=? AND effect_id=?",
+                (mission_id, failure[0]),
+            ).fetchone() is None:
+                raise ValueError("technical recovery failure transition is invalid")
+
+            jobs = OperatorJobRepository(self._conn)
+            successor, recovery, created = jobs._recover_failed_drive_in_transaction(
+                predecessor_job_id, owner_absent=owner_absent
+            )
+            recovery_effect_id = "technical-recovery-" + _digest({
+                "mission_id": mission_id, "predecessor_job_id": predecessor_job_id,
+                "idempotency_key": idempotency_key,
+            })
+            recovery_intent = _digest({
+                "mission_id": mission_id, "predecessor_job_id": predecessor_job_id,
+                "successor_job_id": successor.id, "recovery": recovery,
+            })
+            self._conn.execute(
+                "INSERT INTO unattended_mission_effects("
+                "mission_id,effect_id,kind,intent_sha256,state) "
+                "VALUES(?,?,?,?, 'DISPATCHED')",
+                (mission_id, recovery_effect_id, "recovery", recovery_intent),
+            )
+            self._repo.transition(
+                str(mission_id), MissionState.ACTIVE, record.readiness, None, recovery_effect_id,
+                expected_state="NEEDS_DECISION", expected_readiness=record.readiness,
+                expected_pending_action=record.pending_action,
+            )
+            for kind in ("DRIVE_ADMISSION", "TRANSIENT_RETRY"):
+                reservation_id = "technical-recovery-reservation-" + _digest({
+                    "mission_id": mission_id, "successor_job_id": successor.id, "kind": kind,
+                })
+                self._conn.execute(
+                    "INSERT INTO unattended_mission_budget_reservations("
+                    "mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc) "
+                    "VALUES(?,?,?,?,?,?)",
+                    (mission_id, reservation_id, kind, successor.id, successor.intent_sha256,
+                     _utc_timestamp(now)),
+                )
+            self._conn.execute(
+                "INSERT INTO unattended_mission_technical_recovery_authorities("
+                "mission_id,campaign_id,candidate_id,technical_failure_effect_id,recovery_effect_id,"
+                "predecessor_operator_job_id,successor_operator_job_id,actor,idempotency_key,"
+                "drive_admission_extension,transient_retry_extension,"
+                "expires_at_utc,created_at_utc) "
+                "VALUES(?,?,?,?,?,?,?,?,?,1,1,?,?)",
+                (mission_id, campaign_id, candidate_id, failure[0], recovery_effect_id,
+                 predecessor_job_id, successor.id, actor, idempotency_key,
+                 authority_expires_at_utc, _utc_timestamp(now)),
+            )
+        return successor, recovery, created
+
     def reserve_execution_budget(
         self,
         mission_id: str,
@@ -571,21 +857,45 @@ class MissionCoordinator:
         return MissionExecutionBudgetReservation(**{outcome: True})
 
     def _native_pipeline_fact(self, mission_id: str):
+        """Project the latest bound drive, preferring its latest canonical recovery."""
+        from rtb.storage.operator_jobs import is_canonical_drive_recovery_lineage_member
+
+        bound = self._conn.execute(
+            "WITH bound AS ("
+            "SELECT mission_id,candidate_id,operator_job_id,final_oos_effect_id,0 AS ordinal "
+            "FROM unattended_mission_drive_bindings WHERE mission_id=? UNION ALL "
+            "SELECT mission_id,candidate_id,continuation_operator_job_id,final_oos_effect_id,1 "
+            "FROM unattended_mission_drive_continuations WHERE mission_id=?) "
+            "SELECT mission_id,candidate_id,operator_job_id,final_oos_effect_id FROM bound "
+            "ORDER BY ordinal DESC LIMIT 1",
+            (mission_id, mission_id),
+        ).fetchone()
+        if bound is None:
+            return None
+        execution_job_id = str(bound[2])
+        successors = self._conn.execute(
+            "SELECT successor_job_id FROM drive_recoveries WHERE root_job_id=? "
+            "ORDER BY ordinal DESC", (execution_job_id,)
+        ).fetchall()
+        for successor in successors:
+            if is_canonical_drive_recovery_lineage_member(self._conn, str(successor[0])):
+                execution_job_id = str(successor[0])
+                break
         return self._conn.execute(
             "SELECT c.state,j.state,j.exit_code,j.stdout,d.final_oos_effect_id,"
-            "d.candidate_id,d.operator_job_id,j.kind,j.campaign_public_id,j.candidate_public_id,"
+            "d.candidate_id,?1,j.kind,j.campaign_public_id,j.candidate_public_id,"
             "b.campaign_id,c.id,c.candidate_id,c.campaign_id,p.campaign_id,"
             "j.state='succeeded' AND EXISTS(SELECT 1 FROM operator_job_oos_bindings ojb "
             "JOIN oos_results o ON o.id=ojb.oos_result_id "
-            "WHERE ojb.operator_job_id=d.operator_job_id AND ojb.campaign_id=c.campaign_id "
+            "WHERE ojb.operator_job_id=?1 AND ojb.campaign_id=c.campaign_id "
             "AND ojb.candidate_id=c.id AND o.campaign_id=c.campaign_id "
             "AND o.candidate_id=c.id AND o.passed=1) "
-            "FROM unattended_mission_drive_bindings d "
-            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
-            "JOIN candidates c ON c.id=d.candidate_id "
-            "JOIN campaigns p ON p.id=b.campaign_id "
-            "JOIN operator_jobs j ON j.id=d.operator_job_id WHERE d.mission_id=?",
-            (mission_id,),
+            "FROM unattended_mission_campaign_bindings b "
+            "JOIN candidates c ON c.id=?3 JOIN campaigns p ON p.id=b.campaign_id "
+            "JOIN operator_jobs j ON j.id=?1 "
+            "JOIN (SELECT ?2 AS mission_id,?3 AS candidate_id,?4 AS final_oos_effect_id) d "
+            "ON d.mission_id=b.mission_id WHERE b.mission_id=?2",
+            (execution_job_id, mission_id, bound[1], bound[3]),
         ).fetchone()
 
     @staticmethod
@@ -641,8 +951,24 @@ class MissionCoordinator:
                 )
             return record
         if candidate_state == "CANDIDATE_REJECTED" and record.state is MissionState.ACTIVE:
+            execution_evidence = self._native_execution_evidence(binding)
+            if execution_evidence is _NativeExecutionEvidence.TECHNICAL:
+                return self._transition_technical_execution_failure(record, binding)
+            if execution_evidence is _NativeExecutionEvidence.AMBIGUOUS:
+                return self._transition(
+                    record, MissionState.NEEDS_DECISION, record.readiness,
+                    "native_execution_evidence_ambiguous", effect_id,
+                )
             return self._transition(record, MissionState.REJECTED, record.readiness,
                                     "native_economic_rejection", effect_id)
+        if subjects_match and classify_native_operator_decision_required(
+            state=job_state, exit_code=exit_code, stdout=stdout,
+            candidate_id=binding[12], campaign_id=binding[14],
+        ) is not None and record.state is MissionState.ACTIVE:
+            return self._transition(
+                record, MissionState.NEEDS_DECISION, record.readiness,
+                "native_screening_operator_decision_required", effect_id,
+            )
         if subjects_match:
             native = classify_native_inconclusive(
                 state=job_state, exit_code=exit_code, stdout=stdout,
@@ -655,8 +981,7 @@ class MissionCoordinator:
                 )
         if job_state in {"failed", "refused", "lost"}:
             if record.state is MissionState.ACTIVE:
-                return self._transition(record, MissionState.NEEDS_DECISION, record.readiness,
-                                        "technical_execution_failure", effect_id)
+                return self._transition_technical_execution_failure(record, binding)
             return record
         if (
             candidate_state == "APPROVED_FOR_DEMO"
@@ -675,6 +1000,61 @@ class MissionCoordinator:
             return self._transition(record, MissionState.INSUFFICIENT_EVIDENCE, record.readiness,
                                     "native_pipeline_inconclusive", effect_id)
         return record
+
+    def _native_execution_evidence(self, binding: tuple[object, ...]) -> _NativeExecutionEvidence:
+        """Classify the exact bound latest attempt without treating ambiguity as economics."""
+        rows = self._conn.execute(
+            "SELECT a.state,a.verdict,a.receipt_json,a.receipt_sha256,a.outcome_json,"
+            "a.committed_at_utc FROM professional_stage_attempts a "
+            "JOIN professional_execution_claim_bindings b ON b.attempt_id=a.attempt_id "
+            "WHERE a.candidate_id=? AND b.operator_job_id=? "
+            "ORDER BY a.committed_at_utc DESC,a.attempt_id DESC LIMIT 2",
+            (binding[11], binding[6]),
+        ).fetchall()
+        if not rows:
+            return _NativeExecutionEvidence.ECONOMIC
+        if len(rows) == 2 and rows[0][5] == rows[1][5]:
+            return _NativeExecutionEvidence.AMBIGUOUS
+        state, verdict, receipt_json, receipt_sha256, outcome_json, _committed_at = rows[0]
+        if not isinstance(outcome_json, str):
+            return _NativeExecutionEvidence.AMBIGUOUS
+        try:
+            outcome = json.loads(outcome_json)
+            canonical = json.dumps(
+                outcome, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False,
+            )
+        except (TypeError, ValueError, json.JSONDecodeError):
+            return _NativeExecutionEvidence.AMBIGUOUS
+        if canonical != outcome_json or not isinstance(outcome, dict):
+            return _NativeExecutionEvidence.AMBIGUOUS
+        if receipt_json is None and receipt_sha256 is None:
+            if (
+                state == "COMMITTED" and verdict == "INCONCLUSIVE"
+                and outcome.get("status") == "execution_failed"
+            ):
+                return _NativeExecutionEvidence.TECHNICAL
+            return _NativeExecutionEvidence.AMBIGUOUS
+        if receipt_json is None or receipt_sha256 is None or state != "COMMITTED":
+            return _NativeExecutionEvidence.AMBIGUOUS
+        return _NativeExecutionEvidence.ECONOMIC
+
+    def _transition_technical_execution_failure(
+        self, record: MissionRecord, binding: tuple[object, ...],
+    ) -> MissionRecord:
+        technical_effect_id = "technical-execution-failure-" + _digest({
+            "mission_id": record.mission_id, "operator_job_id": binding[6],
+        })
+        technical_intent = _digest({
+            "mission_id": record.mission_id, "operator_job_id": binding[6],
+            "state": binding[1], "exit_code": binding[2],
+        })
+        self._repo.dispatch_effect(
+            record.mission_id, "technical_execution_failure", technical_effect_id, technical_intent
+        )
+        return self._transition(
+            record, MissionState.NEEDS_DECISION, record.readiness,
+            "technical_execution_failure", technical_effect_id,
+        )
 
     def _transition(
         self, record: MissionRecord, state: MissionState, readiness: str,

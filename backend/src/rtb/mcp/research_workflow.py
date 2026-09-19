@@ -32,6 +32,7 @@ from rtb.mcp.session import (
     ResearchSessionInfrastructure,
     build_live_research_session,
 )
+from rtb.mission import MissionCoordinator
 from rtb.operator_jobs.admission import (
     CandidateDriveRequest,
     OperatorJobAdmissionError,
@@ -48,7 +49,6 @@ from rtb.storage.campaigns import (
     CandidateRepository,
     ExecutionProfileSelectionError,
 )
-from rtb.storage.screening import ScreeningRepository
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,19 +228,13 @@ def _decision_handler(context: ResearchWorkflowContext | None):
             ctx = _require_context(context)
             candidate = CandidateRepository(ctx.conn).get(candidate_id)
             campaign = CampaignRepository(ctx.conn).get_by_row_id(candidate.campaign_id)
-            repository = ScreeningRepository(ctx.conn)
-            if repository.get(candidate.id) is not None:
-                raise ValueError("screening decision is immutable")
             now = ctx.now_fn()
             recorded_at_utc = now.isoformat() if isinstance(now, datetime) else now
             if recorded_at_utc.endswith("+00:00"):
                 recorded_at_utc = recorded_at_utc[:-6] + "Z"
-            recorded = repository.record(
-                candidate_id=candidate.id,
-                campaign_id=campaign.id,
-                decision=decision,
-                actor=actor,
-                recorded_at_utc=recorded_at_utc,
+            recorded = MissionCoordinator(ctx.conn).record_screening_decision(
+                candidate_id=candidate.id, campaign_id=campaign.id, decision=decision,
+                actor=actor, recorded_at_utc=recorded_at_utc,
             )
             return _text({
                 "candidate_id": candidate.candidate_id,
@@ -248,6 +242,42 @@ def _decision_handler(context: ResearchWorkflowContext | None):
                 "actor": recorded.actor,
                 "recorded_at_utc": recorded.recorded_at_utc,
                 "disposition": "resumable" if recorded.decision == "continue" else "rejected",
+            })
+        except (KeyError, ValueError) as exc:
+            return _error(exc)
+
+    return handler
+
+
+def _grant_post_screening_final_oos_handler(context: ResearchWorkflowContext | None):
+    def handler(_connection: object, arguments: dict[str, object]) -> list[types.TextContent]:
+        try:
+            mission_id = arguments.get("mission_id")
+            candidate_id = arguments.get("candidate_id")
+            actor = arguments.get("actor")
+            grant_id = arguments.get("idempotency_key")
+            if not isinstance(mission_id, str) or not mission_id:
+                raise ValueError("mission_id must be a non-empty mission id")
+            if not isinstance(candidate_id, str) or not candidate_id:
+                raise ValueError("candidate_id must be a non-empty public candidate id")
+            if not isinstance(actor, str) or not actor.strip():
+                raise ValueError("actor must name a non-empty HUMAN operator")
+            if not isinstance(grant_id, str) or not grant_id:
+                raise ValueError("idempotency_key must be a non-empty grant identity")
+            ctx = _require_context(context)
+            candidate = CandidateRepository(ctx.conn).get(candidate_id)
+            campaign = CampaignRepository(ctx.conn).get_by_row_id(candidate.campaign_id)
+            now = ctx.now_fn()
+            if not isinstance(now, datetime):
+                now = datetime.fromisoformat(now.replace("Z", "+00:00"))
+            coordinator = MissionCoordinator(ctx.conn, now_fn=lambda: now)
+            outcome = coordinator.grant_post_screening_final_oos(
+                mission_id, campaign_id=campaign.id, candidate_id=candidate.id,
+                grant_id=grant_id, actor=actor,
+            )
+            return _text({
+                "mission_id": mission_id, "candidate_id": candidate.candidate_id,
+                "actor": actor, "idempotency_key": grant_id, "outcome": outcome,
             })
         except (KeyError, ValueError) as exc:
             return _error(exc)
@@ -270,6 +300,8 @@ def _drive_handler(context: ResearchWorkflowContext | None):
             workspace_root = arguments.get("workspace_root")
             if workspace_root is not None and not isinstance(workspace_root, str):
                 raise ValueError("workspace_root must be a string")
+            if workspace_root is None and ctx.session_infrastructure is not None:
+                workspace_root = str(ctx.session_infrastructure.workspace_root)
             key = arguments.get("idempotency_key")
             mission_id = arguments.get("mission_id")
             if mission_id is not None and not isinstance(mission_id, str):
@@ -396,6 +428,14 @@ def build_research_workflow_tool_definitions(
                 inputSchema={"type": "object", "properties": {"candidate_id": {"type": "string"}, "decision": {"enum": ["continue", "reject"]}, "actor": {"type": "string"}}, "required": ["candidate_id", "decision", "actor"]},  # noqa: E501
             ),
             _decision_handler(context),
+        ),
+        ResearchWorkflowToolDefinition(
+            types.Tool(
+                name="grant_post_screening_final_oos",
+                description="Append one actor-attributed final-OOS authorization for the exact mission candidate after persisted screening continue. The immutable original mission authority is never changed; exact idempotency_key replays only the same grant." + OK_CONTRACT_NOTE,  # noqa: E501
+                inputSchema={"type": "object", "properties": {"mission_id": {"type": "string"}, "candidate_id": {"type": "string"}, "actor": {"type": "string"}, "idempotency_key": {"type": "string"}}, "required": ["mission_id", "candidate_id", "actor", "idempotency_key"]},  # noqa: E501
+            ),
+            _grant_post_screening_final_oos_handler(context),
         ),
         ResearchWorkflowToolDefinition(
             types.Tool(

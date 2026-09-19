@@ -17,9 +17,10 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr
 
-from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.api.deps import get_conn, get_registry, get_settings, require_operator_principal
 from rtb.api.models import OperatorJobOutcomeItemResponse, OperatorJobOutcomeSummaryResponse
 from rtb.audit.window import InvalidWindowBoundError, parse_canonical_utc
+from rtb.mission import MissionCoordinator
 from rtb.operator_jobs.admission import (
     AdmissionConflictError,
     AdmissionForbiddenError,
@@ -91,6 +92,14 @@ class DriveRequest(BaseModel):
     workspace_root: StrictStr | None = None
     idempotency_key: StrictStr | None = Field(default=None, min_length=1, max_length=200)
     mission_id: StrictStr | None = Field(default=None, min_length=1, max_length=200)
+
+
+class RecoveryRequest(BaseModel):
+    """Human-authorized recovery identity; the actor comes from bearer authentication."""
+
+    model_config = ConfigDict(extra="forbid")
+    idempotency_key: StrictStr = Field(min_length=1, max_length=200)
+    authority_expires_at_utc: StrictStr = Field(min_length=20, max_length=40)
 
 
 class StagedExecutionRequest(BaseModel):
@@ -276,10 +285,14 @@ def get_operator_job(
 @router.post("/operator-jobs/{job_id}/recover", status_code=202)
 def recover_failed_drive(
     job_id: str,
+    request: RecoveryRequest,
     conn: sqlite3.Connection = Depends(get_conn),
     settings: object = Depends(get_settings),
+    actor: str = Depends(require_operator_principal),
 ) -> dict[str, object]:
     """Append the one authenticated replacement permitted for a failed drive."""
+    # Authentication is intentionally resolved before reading mutable job state;
+    # recovery authority is always attributed to the configured principal.
     repository = OperatorJobRepository(conn)
     try:
         predecessor = repository.get(job_id)
@@ -295,10 +308,26 @@ def recover_failed_drive(
             owner_absent = not OwnedProcessLauncher().owner_exists(predecessor.owner_name)
         except Exception:
             owner_absent = False
+    mission_bound = conn.execute(
+        "SELECT 1 FROM unattended_mission_drive_continuations n WHERE "
+        "n.continuation_operator_job_id=COALESCE((SELECT root_job_id FROM drive_recoveries "
+        "WHERE successor_job_id=?),?)",
+        (predecessor.id, predecessor.id),
+    ).fetchone() is not None
     try:
-        successor, recovery, created = repository.recover_failed_drive(
-            predecessor.id, owner_absent=owner_absent
-        )
+        if mission_bound:
+            coordinator = MissionCoordinator(conn)
+            successor, recovery, created = coordinator.recover_technical_execution_failure(
+                predecessor_job_id=predecessor.id,
+                actor=actor,
+                idempotency_key=request.idempotency_key,
+                authority_expires_at_utc=request.authority_expires_at_utc,
+                owner_absent=owner_absent,
+            )
+        else:
+            successor, recovery, created = repository.recover_failed_drive(
+                predecessor.id, owner_absent=owner_absent
+            )
     except (ValueError, sqlite3.IntegrityError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     if created:

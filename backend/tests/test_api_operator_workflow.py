@@ -24,7 +24,7 @@ from rtb.api import app as api_app
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
 from rtb.fidelity import ExecutionFidelityPolicy
-from rtb.mission import MissionAction, MissionCoordinator
+from rtb.mission import MissionAction, MissionCoordinator, MissionState
 from rtb.operator_jobs.admission import (
     AdmissionInvalidRequestError,
     CandidateDriveRequest,
@@ -563,7 +563,9 @@ def test_drive_preserves_oos_confirmation_and_deduplicates_active_terminal(
         conn.close()
 
 
-def _authorize_existing_campaign_mission(conn, campaign_id: int) -> str:
+def _authorize_existing_campaign_mission(
+    conn, campaign_id: int, *, drive_admissions: int | None = None,
+) -> str:
     request_id = "mission-drive-request"
     conn.execute(
         "INSERT INTO research_requests("
@@ -582,7 +584,12 @@ def _authorize_existing_campaign_mission(conn, campaign_id: int) -> str:
     repository = MissionRepository(conn)
     mission = repository.authorize(
         "b" * 64,
-        json.dumps({"allow_final_oos": True, "retry_budget": 0}),
+        json.dumps({
+            "allow_final_oos": True, "retry_budget": 0,
+            **({"execution_budget": {
+                "drive_admissions": drive_admissions, "wall_clock_seconds": 3600,
+            }} if drive_admissions is not None else {}),
+        }),
         "2099-01-01T00:00:00+00:00",
     )
     repository.bind_authorization(mission.mission_id, campaign_id, request_row_id)
@@ -1548,8 +1555,14 @@ def test_failed_drive_recovery_replaces_once_without_rewriting_evidence(
             stdout="original stdout", stderr="original stderr", error="failure",
         )
         before = conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0]
-    recovered = client.post(f"/operator-jobs/{first.json()['job_id']}/recover")
-    replay = client.post(f"/operator-jobs/{first.json()['job_id']}/recover")
+    recovery_request = {
+        "idempotency_key": f"recovery-{symbol}",
+        "authority_expires_at_utc": "2099-01-01T00:00:00Z",
+    }
+    recovery_headers = {"Authorization": "Bearer test-operator-token"}
+    recovery_path = f"/operator-jobs/{first.json()['job_id']}/recover"
+    recovered = client.post(recovery_path, json=recovery_request, headers=recovery_headers)
+    replay = client.post(recovery_path, json=recovery_request, headers=recovery_headers)
     assert recovered.status_code == replay.status_code == 202
     assert recovered.json()["job_id"] == replay.json()["job_id"] != first.json()["job_id"]
     assert recovered.json()["deadline_at_utc"] == first.json()["deadline_at_utc"]
@@ -1568,6 +1581,134 @@ def test_failed_drive_recovery_replaces_once_without_rewriting_evidence(
         assert conn.execute("SELECT COUNT(*) FROM drive_recoveries").fetchone() == (1,)
         assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone()[0] == before
     assert launch.call_count == 2
+
+
+def test_public_mission_technical_recovery_replays_after_fresh_app_without_relaunch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The public route keeps a mission technical retry atomically idempotent."""
+    client, database, settings = _setup(tmp_path)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: False)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    admitted = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True, "mission_id": mission_id,
+            "idempotency_key": "mission-technical-initial",
+        },
+    )
+    assert admitted.status_code == 202, admitted.text
+    predecessor_id = admitted.json()["job_id"]
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        # This fixture needs the persisted continuation shape, not the screening
+        # engine; the route under test only receives that already-authorized job.
+        conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+        conn.execute(
+            "INSERT INTO screening_decisions("
+            "candidate_id,campaign_id,decision,actor,recorded_at_utc) "
+            "VALUES(?,?, 'continue','fixture','2026-08-14T00:00:00Z')",
+            (candidate.id, candidate.campaign_id),
+        )
+        MissionRepository(conn).bind_native_continuation_drive(
+            mission_id, candidate_id=candidate.id, campaign_id=candidate.campaign_id,
+            operator_job_id=predecessor_id,
+        )
+        OperatorJobRepository(conn).finish(
+            predecessor_id, state="failed", exit_code=1, stdout="", stderr="",
+        )
+        coordinator = MissionCoordinator(conn)
+        assert coordinator.derive_native_outcome(mission_id).state is MissionState.NEEDS_DECISION
+        authorization_before = MissionRepository(conn).get(mission_id).authorization_json
+
+    request = {
+        "idempotency_key": "mission-technical-recovery",
+        "authority_expires_at_utc": "2099-01-01T00:00:00Z",
+    }
+    headers = {"Authorization": "Bearer test-operator-token"}
+    path = f"/operator-jobs/{predecessor_id}/recover"
+    first = client.post(path, json=request, headers=headers)
+    assert first.status_code == 202, first.text
+    successor_id = first.json()["job_id"]
+    with db.connect(database) as conn:
+        assert MissionRepository(conn).get(mission_id).state is MissionState.ACTIVE
+        assert MissionRepository(conn).get(mission_id).authorization_json == authorization_before
+        assert conn.execute(
+            "SELECT actor FROM unattended_mission_technical_recovery_authorities"
+        ).fetchone() == ("authenticated-operator",)
+        assert conn.execute(
+            "SELECT kind FROM unattended_mission_budget_reservations WHERE mission_id=? "
+            "AND logical_subject=? ORDER BY kind", (mission_id, successor_id),
+        ).fetchall() == [("DRIVE_ADMISSION",), ("TRANSIENT_RETRY",)]
+        before = {
+            table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in (
+                "operator_jobs", "drive_recoveries", "unattended_mission_effects",
+                "unattended_mission_transitions",
+                "unattended_mission_technical_recovery_authorities",
+                "unattended_mission_budget_reservations",
+            )
+        }
+
+    fresh_client = TestClient(create_app(settings), base_url="http://127.0.0.1")
+    replay = fresh_client.post(path, json=request, headers=headers)
+    assert replay.status_code == 202, replay.text
+    assert replay.json()["job_id"] == successor_id
+    assert launch.call_count == 2  # initial admission plus exactly one recovery launch
+    with db.connect(database) as conn:
+        after = {
+            table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in before
+        }
+        assert after == before
+
+    conflict = fresh_client.post(
+        path,
+        json={**request, "authority_expires_at_utc": "2098-01-01T00:00:00Z"},
+        headers=headers,
+    )
+    assert conflict.status_code == 409
+    with db.connect(database) as conn:
+        assert {
+            table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+            for table in before
+        } == before
+
+
+def test_public_drive_recovery_requires_authenticated_operator_principal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recovery authority is attributed by the API principal, never request JSON."""
+    client, database, _settings = _setup(tmp_path)
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", Mock())
+    monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: False)
+    admitted = client.post(
+        "/candidates/cand-one/drive",
+        json={
+            "terminal_id": "research_01", "profile": "config/pipeline.json",
+            "oos_spend_confirmed": True,
+        },
+    )
+    assert admitted.status_code == 202
+    with db.connect(database) as conn:
+        OperatorJobRepository(conn).finish(
+            admitted.json()["job_id"], state="failed", exit_code=1, stdout="", stderr=""
+        )
+
+    response = client.post(
+        f"/operator-jobs/{admitted.json()['job_id']}/recover",
+        json={
+            "idempotency_key": "recovery-auth",
+            "authority_expires_at_utc": "2099-01-01T00:00:00Z",
+        },
+    )
+
+    assert response.status_code == 401
 
 
 def test_failed_drive_recovery_refuses_pre_sha_or_drifted_profile_before_mutation(
@@ -1596,7 +1737,14 @@ def test_failed_drive_recovery_refuses_pre_sha_or_drifted_profile_before_mutatio
     profile_path = Path(settings.pipeline_profile_root) / "config" / "pipeline.json"
     profile_path.write_text("{}", encoding="utf-8")
 
-    response = client.post(f"/operator-jobs/{admitted.json()['job_id']}/recover")
+    response = client.post(
+        f"/operator-jobs/{admitted.json()['job_id']}/recover",
+        json={
+            "idempotency_key": "drifted-profile",
+            "authority_expires_at_utc": "2099-01-01T00:00:00Z",
+        },
+        headers={"Authorization": "Bearer test-operator-token"},
+    )
 
     assert response.status_code == 409
     assert "profile is unavailable or invalid" in response.json()["detail"]
@@ -1643,7 +1791,14 @@ def test_failed_drive_recovery_refuses_pre_sha_evidence_without_mutation(
         repository.finish(legacy.id, state="failed", exit_code=1, stdout="", stderr="")
         before_jobs = conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0]
 
-    response = client.post(f"/operator-jobs/{legacy.id}/recover")
+    response = client.post(
+        f"/operator-jobs/{legacy.id}/recover",
+        json={
+            "idempotency_key": "legacy-profile",
+            "authority_expires_at_utc": "2099-01-01T00:00:00Z",
+        },
+        headers={"Authorization": "Bearer test-operator-token"},
+    )
 
     assert response.status_code == 409
     assert "pre-SHA" in response.json()["detail"]
@@ -1667,7 +1822,14 @@ def test_failed_drive_recovery_refuses_a_persisted_owned_tree(tmp_path: Path, mo
             first.json()["job_id"], state="failed", exit_code=1, stdout="", stderr="",
         )
     monkeypatch.setattr("rtb.owned_process.OwnedProcessLauncher.owner_exists", lambda *_: True)
-    response = client.post(f"/operator-jobs/{first.json()['job_id']}/recover")
+    response = client.post(
+        f"/operator-jobs/{first.json()['job_id']}/recover",
+        json={
+            "idempotency_key": "owned-tree",
+            "authority_expires_at_utc": "2099-01-01T00:00:00Z",
+        },
+        headers={"Authorization": "Bearer test-operator-token"},
+    )
     assert response.status_code == 409
     assert "still active" in response.json()["detail"]
     assert launch.call_count == 1
@@ -1867,6 +2029,170 @@ def test_screening_decision_persists_only_server_owned_idempotent_checkpoint_act
     with db.connect(database) as conn:
         assert conn.execute("SELECT COUNT(*) FROM screening_decisions").fetchone()[0] == 0
         assert CandidateRepository(conn).get("cand-one").state == "IDEA"
+
+
+def test_mission_screening_pause_continues_through_a_distinct_public_drive(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A screened mission pauses cleanly, then continues from its committed M1 evidence."""
+    client, database, _settings = _setup(tmp_path, screening_opt_in=True)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(
+            conn, candidate.campaign_id, drive_admissions=2
+        )
+    initial = {        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": False, "mission_id": mission_id,
+        "idempotency_key": "screening-initial-drive",
+    }
+    first = client.post("/candidates/cand-one/drive", json=initial)
+    assert first.status_code == 202
+    first_job_id = first.json()["job_id"]
+    with db.connect(database) as conn:
+        coordinator = MissionCoordinator(conn)
+        coordinator.acknowledge_effect(mission_id, "mission-pipeline", "e" * 64)
+        coordinator.advance(
+            mission_id, MissionAction.PIPELINE_ADMITTED, effect_id="mission-pipeline"
+        )
+        assert coordinator.progress(mission_id).readiness == "ready_for_pipeline_admission"
+    native_pause = json.dumps({
+        "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+        "candidate_id": "cand-one", "campaign_id": "20260813-flow-one",
+        "retry_hint": "screening-continue", "divergence_incident_id": None,
+        "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED",
+    })
+    with db.connect(database) as conn:
+        OperatorJobRepository(conn).finish(
+            first_job_id, state="succeeded", exit_code=0, stdout=native_pause, stderr=""
+        )
+        assert (
+            MissionCoordinator(conn).derive_native_outcome(mission_id).state
+            is MissionState.NEEDS_DECISION
+        )
+        assert conn.execute("SELECT count(*) FROM professional_stage_attempts").fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM oos_results").fetchone() == (0,)
+
+    # This public-route fixture simulates only the already-completed human
+    # checkpoint; production keeps the robustness-evidence trigger intact.
+    with db.connect(database) as conn:
+        conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+    decision = client.post(
+        "/candidates/cand-one/screening/decision",
+        json={"decision": "continue"}, headers={"Authorization": "Bearer test-operator-token"},
+    )
+    assert decision.status_code == 200
+    with db.connect(database) as conn:
+        assert MissionCoordinator(conn).progress(mission_id).state is MissionState.ACTIVE
+
+    with db.connect(database) as conn:
+        m1_evidence_before = conn.execute(
+            "SELECT count(*) FROM backtests"
+        ).fetchone()[0]
+        model4_evidence_before = conn.execute(
+            "SELECT count(*) FROM professional_stage_attempts"
+        ).fetchone()[0]
+    continuation = {
+        **initial, "oos_spend_confirmed": True,
+        "idempotency_key": "screening-continuation-drive",
+    }
+    second = client.post("/candidates/cand-one/drive", json=continuation)
+    replay = client.post("/candidates/cand-one/drive", json=continuation)
+    assert second.status_code == replay.status_code == 202
+    assert second.json()["job_id"] == replay.json()["job_id"] != first_job_id
+    with db.connect(database) as conn:
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_drive_bindings WHERE mission_id=?",
+            (mission_id,),
+        ).fetchone() == (1,)
+        continuation_binding = conn.execute(
+            "SELECT predecessor_operator_job_id,continuation_operator_job_id,final_oos_effect_id "
+            "FROM unattended_mission_drive_continuations WHERE mission_id=?", (mission_id,)
+        ).fetchone()
+        assert continuation_binding == (
+            first_job_id, second.json()["job_id"], f"mission-final-oos-{second.json()['job_id']}"
+        )
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations "
+            "WHERE mission_id=? AND kind='DRIVE_ADMISSION'", (mission_id,)
+        ).fetchone() == (2,)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_effects "
+            "WHERE mission_id=? AND kind='FINAL_OOS'", (mission_id,)
+        ).fetchone() == (1,)
+        # A continuation starts from the committed screening checkpoint; it
+        # creates no additional persisted Model1 or Model4 evidence itself.
+        assert conn.execute("SELECT count(*) FROM backtests").fetchone()[0] == m1_evidence_before
+        assert conn.execute(
+            "SELECT count(*) FROM professional_stage_attempts"
+        ).fetchone()[0] == model4_evidence_before
+        assert conn.execute("SELECT count(*) FROM oos_results").fetchone() == (0,)
+        predecessor = OperatorJobRepository(conn).get(first_job_id)
+        successor = OperatorJobRepository(conn).get(second.json()["job_id"])
+        assert predecessor.stdout == native_pause
+        assert predecessor.id == first_job_id and successor.id == second.json()["job_id"]
+    with db.connect(database) as conn:
+        # Completion must project the continuation, not re-read predecessor pause stdout.
+        OperatorJobRepository(conn).finish(
+            second.json()["job_id"], state="succeeded", exit_code=0,
+            stdout="continuation-complete", stderr="",
+        )
+        assert MissionCoordinator(conn).derive_native_outcome(mission_id).state is (
+            MissionState.INSUFFICIENT_EVIDENCE
+        )
+    assert launch.call_count == 2
+
+
+def test_mission_screening_pause_public_reject_is_terminal_without_continuation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, database, _settings = _setup(tmp_path, screening_opt_in=True)
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        mission_id = _authorize_existing_campaign_mission(conn, candidate.campaign_id)
+    request = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "oos_spend_confirmed": False, "mission_id": mission_id,
+        "idempotency_key": "screening-reject-drive",
+    }
+    initial = client.post("/candidates/cand-one/drive", json=request)
+    assert initial.status_code == 202
+    with db.connect(database) as conn:
+        OperatorJobRepository(conn).finish(
+            initial.json()["job_id"], state="succeeded", exit_code=0,
+            stdout=json.dumps({
+                "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+                "candidate_id": "cand-one", "campaign_id": "20260813-flow-one",
+                "retry_hint": "screening-continue", "divergence_incident_id": None,
+                "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED",
+            }), stderr="",
+        )
+        assert (
+            MissionCoordinator(conn).derive_native_outcome(mission_id).state
+            is MissionState.NEEDS_DECISION
+        )
+        # Test-only simulation of the completed human checkpoint shape.
+        conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+    response = client.post(
+        "/candidates/cand-one/screening/decision",
+        json={"decision": "reject"}, headers={"Authorization": "Bearer test-operator-token"},
+    )
+    assert response.status_code == 200
+    with db.connect(database) as conn:
+        assert MissionCoordinator(conn).progress(mission_id).state is MissionState.REJECTED
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_drive_continuations WHERE mission_id=?",
+            (mission_id,),
+        ).fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM professional_stage_attempts").fetchone() == (0,)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_effects WHERE kind='FINAL_OOS'"
+        ).fetchone() == (0,)
+        assert conn.execute("SELECT count(*) FROM funnel_calibration_results").fetchone() == (0,)
+    launch.assert_called_once()
 
 
 def test_admit_candidate_drive_refuses_mismatched_oos_promotion_policy_before_job(

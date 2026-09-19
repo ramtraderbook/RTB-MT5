@@ -26,7 +26,7 @@ def test_every_historical_unattended_mission_boundary_upgrades_cleanly(
         apply_migrations(conn, target_version=starting_version)
         apply_migrations(conn)
 
-        assert current_version(conn) == latest_version() == 81
+        assert current_version(conn) == latest_version() == 85
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
         assert verify_migration_attestation(conn).verdict == "verified"
         assert audit_non_positive_rowids(conn).verdict == "clean"
@@ -94,7 +94,7 @@ def test_080_upgrade_preserves_whole_seconds_and_admits_microseconds() -> None:
 
         apply_migrations(conn)
 
-        assert current_version(conn) == latest_version() == 81
+        assert current_version(conn) == latest_version() == 85
         assert verify_migration_attestation(conn).verdict == "verified"
         assert conn.execute(
             "SELECT rowid,* FROM unattended_mission_budget_reservations"
@@ -162,7 +162,7 @@ def test_075_mid_script_failure_leaves_no_partial_schema_or_ledger_then_retries(
     retry = sqlite3.connect(path)
     try:
         apply_migrations(retry)
-        assert current_version(retry) == latest_version() == 81
+        assert current_version(retry) == latest_version() == 85
         assert verify_migration_attestation(retry).verdict == "verified"
         assert _canonical_schema_sha256(retry) != before_hash
     finally:

@@ -2729,7 +2729,8 @@ def _step_optimized(
             screening = ScreeningRepository(conn).get(candidate.id)
             if screening is None:
                 raise OperatorDecisionRequiredError(
-                    reason="operator screening decision required before Model4 revalidation"
+                    reason="operator screening decision required before Model4 revalidation",
+                    retry_hint="screening-continue",
                 )
             if screening.decision == "reject":
                 transition(

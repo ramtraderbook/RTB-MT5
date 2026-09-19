@@ -807,6 +807,7 @@ class OwnedMt5ProfessionalBoundary:
         stage,
         ordinal,
         professional_profile=None,
+        before_prepare: Callable[[], None] | None = None,
         before_dispatch: Callable[[], None] | None = None,
         **_kwargs,
     ):
@@ -823,6 +824,8 @@ class OwnedMt5ProfessionalBoundary:
         if profile is None:
             raise ValueError("professional MT5 boundary lacks runtime profile projection")
         profile.require_professional_decisive()
+        if before_prepare is not None:
+            before_prepare()
         attempt_id = _kwargs.get("attempt_id")
         if not isinstance(attempt_id, str) or not attempt_id:
             raise ValueError("professional MT5 boundary lacks attempt identity")
@@ -1058,7 +1061,9 @@ def _reservation(
 PROFESSIONAL_TECHNICAL_RETRY_LIMIT = 1
 
 
-def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
+def build_causal_producer(
+    boundary: ProfessionalBoundary, *, validate_before_prepare: Callable[[], None] | None = None,
+) -> Callable[..., object]:
     def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
         require_staged_decisive_authority(conn, candidate.id)
         authority = CandidateCausalAuthorityRepository(conn).require(candidate.id)
@@ -1109,6 +1114,7 @@ def build_causal_producer(boundary: ProfessionalBoundary) -> Callable[..., objec
                 evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                 professional_profile=profile,
                 recorded_at_utc=moment,
+                before_prepare=validate_before_prepare,
             )
             return DiagnosticExecution(
                 execution.receipt,
@@ -1149,6 +1155,7 @@ def build_revalidation_producer(
     boundary: ProfessionalBoundary,
     *,
     reserve_execution_fn: Callable[[str, str], None] | None = None,
+    validate_before_prepare: Callable[[], None] | None = None,
 ) -> Callable[..., object]:
     """Revalidate an ordered Model1 shortlist under one attested Model4 run at a time.
 
@@ -1316,6 +1323,10 @@ def build_revalidation_producer(
                     evaluation_mode=_persisted_evaluation_mode(conn, candidate),
                     professional_profile=profile,
                     recorded_at_utc=moment,
+                    before_prepare=(
+                        None if validate_before_prepare is None
+                        else lambda: validate_before_prepare("MODEL4_REVALIDATION", attempt_id)
+                    ),
                     before_dispatch=(
                         None if reserve_execution_fn is None
                         else lambda: reserve_execution_fn("MODEL4_REVALIDATION", subject)
@@ -1453,6 +1464,7 @@ def _execute_attempt(
     ordinal,
     professional_profile,
     now_fn,
+    before_prepare: Callable[[], None] | None = None,
 ) -> tuple[str, TesterExecutionReceipt, ForwardMetrics]:
     attempt = attempts.reserve_durable(
         candidate_id=candidate.id,
@@ -1497,6 +1509,7 @@ def _execute_attempt(
         professional_profile=professional_profile,
         recorded_at_utc=now_fn(),
         attempt_id=attempt.attempt_id,
+        before_prepare=before_prepare,
     )
     if execution.receipt is None:
         raise ValueError("professional boundary receipt is absent")
@@ -1648,6 +1661,7 @@ def build_final_oos_producer(
     *,
     oos_spend_confirmed: bool,
     reserve_execution_fn: Callable[[str, str], None] | None = None,
+    validate_before_prepare: Callable[[], None] | None = None,
 ) -> Callable[..., BacktestReport]:
     """Own the single profile-bound final OOS execution before ingestion."""
     if type(oos_spend_confirmed) is not bool:
@@ -1794,6 +1808,10 @@ def build_final_oos_producer(
                 recorded_at_utc=now_fn(),
                 attempt_id=attempt.attempt_id,
                 seal_execution_fn=seal_execution,
+                before_prepare=(
+                    None if validate_before_prepare is None
+                    else lambda: validate_before_prepare("FINAL_OOS", attempt.attempt_id)
+                ),
                 before_dispatch=(
                     None if reserve_execution_fn is None
                     else lambda: reserve_execution_fn("FINAL_OOS", subject)
@@ -1855,7 +1873,9 @@ def build_final_oos_producer(
     return produce
 
 
-def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable[..., object]:
+def build_true_walk_forward_producer(
+    boundary: ProfessionalBoundary, *, validate_before_prepare: Callable[[], None] | None = None,
+) -> Callable[..., object]:
     def produce(
         *,
         conn,
@@ -2020,6 +2040,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 ordinal=effective_ordinal,
                 professional_profile=profile,
                 now_fn=now_fn,
+                before_prepare=validate_before_prepare,
             )
             saved_attempt = attempts.require_passing_attempt(
                 attempt_id=attempt_id, candidate_id=candidate.id,
@@ -2101,6 +2122,7 @@ def build_true_walk_forward_producer(boundary: ProfessionalBoundary) -> Callable
                 ordinal=1,
                 professional_profile=profile,
                 now_fn=now_fn,
+                before_prepare=validate_before_prepare,
             )
             return ForwardValidationOutcome(metrics, receipt.canonical_sha256(), attempt_id)
 

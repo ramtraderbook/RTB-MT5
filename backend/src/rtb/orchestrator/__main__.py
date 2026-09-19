@@ -1034,43 +1034,272 @@ def _stage_artifacts(
         raise _Refusal(str(exc)) from exc
 
 
-def _mission_execution_reserver(
-    conn: sqlite3.Connection, *, mission_id: str, candidate: Candidate, campaign: Campaign
-):
-    """Authenticate CLI mission text against the supervised owner and DB binding.
+class _MissionExecutionAuthority:
+    """Mission reservation callable with a read-only early dispatch proof."""
 
-    Fresh reservations and legacy-unbounded missions may reach a tester seam;
-    an exact durable reservation replay fails closed before that dispatch.
-    """
-    from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind
-    from rtb.operator_jobs.progress import claim_attribution_from_environment
+    def __init__(
+        self, conn: sqlite3.Connection, *, mission_id: str, candidate: Candidate, campaign: Campaign
+    ):
+        from rtb.operator_jobs.progress import claim_attribution_from_environment
 
-    job_id, _owner_name = claim_attribution_from_environment()
-    if job_id is None:
-        raise _Refusal("mission-bound drive requires supervised operator-job attribution")
-    row = conn.execute(
-        "SELECT 1 FROM unattended_mission_drive_bindings d "
-        "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
-        "WHERE d.mission_id=? AND d.operator_job_id=? AND d.candidate_id=? AND b.campaign_id=?",
-        (mission_id, job_id, candidate.id, campaign.id),
-    ).fetchone()
-    if row is None:
-        raise _Refusal("mission/job/candidate/campaign binding is not authenticated")
-    coordinator = MissionCoordinator(conn)
+        job_id, _owner_name = claim_attribution_from_environment()
+        if job_id is None:
+            raise _Refusal("mission-bound drive requires supervised operator-job attribution")
+        self.conn = conn
+        self.mission_id = mission_id
+        self.candidate = candidate
+        self.campaign = campaign
+        self.job_id = job_id
 
-    def reserve(kind_text: str, subject: str) -> None:
+    def _bound_job(self) -> bool:
+        from rtb.storage.operator_jobs import is_canonical_drive_recovery_lineage_member
+
+        direct = self.conn.execute(
+            "SELECT 1 FROM unattended_mission_drive_bindings d "
+            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
+            "WHERE d.mission_id=? AND d.candidate_id=? AND b.campaign_id=? "
+            "AND d.operator_job_id=? UNION ALL "
+            "SELECT 1 FROM unattended_mission_drive_continuations n "
+            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=n.mission_id "
+            "WHERE n.mission_id=? AND n.candidate_id=? AND n.campaign_id=? "
+            "AND b.campaign_id=? AND n.continuation_operator_job_id=?",
+            (self.mission_id, self.candidate.id, self.campaign.id, self.job_id,
+             self.mission_id, self.candidate.id, self.campaign.id, self.campaign.id, self.job_id),
+        ).fetchone()
+        if direct is not None:
+            return True
+        root = self.conn.execute(
+            "WITH RECURSIVE lineage(root_job_id,predecessor_job_id,ordinal) AS ("
+            "SELECT root_job_id,predecessor_job_id,ordinal FROM drive_recoveries "
+            "WHERE successor_job_id=? "
+            "UNION ALL SELECT r.root_job_id,r.predecessor_job_id,r.ordinal FROM drive_recoveries r "
+            "JOIN lineage l ON r.successor_job_id=l.predecessor_job_id) "
+            "SELECT root_job_id FROM lineage ORDER BY ordinal LIMIT 1",
+            (self.job_id,),
+        ).fetchone()
+        return root is not None and is_canonical_drive_recovery_lineage_member(
+            self.conn, self.job_id
+        ) and self.conn.execute(
+            "SELECT 1 FROM unattended_mission_drive_bindings d "
+            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
+            "WHERE d.mission_id=? AND d.candidate_id=? AND b.campaign_id=? AND d.operator_job_id=? "
+            "UNION ALL SELECT 1 FROM unattended_mission_drive_continuations n "
+            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=n.mission_id "
+            "WHERE n.mission_id=? AND n.candidate_id=? AND n.campaign_id=? "
+            "AND b.campaign_id=? AND n.continuation_operator_job_id=?",
+            (self.mission_id, self.candidate.id, self.campaign.id, root[0], self.mission_id,
+             self.candidate.id, self.campaign.id, self.campaign.id, root[0]),
+        ).fetchone() is not None
+
+    def _assert_current_attribution(self) -> None:
+        from rtb.operator_jobs.progress import claim_attribution_from_environment
+
+        current, _owner_name = claim_attribution_from_environment()
+        if current != self.job_id or not self._bound_job():
+            raise _Refusal("mission/job/candidate/campaign binding is not authenticated")
+
+    def _recovery_authority(self):
+        return self.conn.execute(
+            "SELECT a.predecessor_operator_job_id,a.expires_at_utc,p.arguments_json,"
+            "p.intent_sha256,"
+            "p.deadline_at_utc,s.arguments_json,s.intent_sha256,s.deadline_at_utc "
+            "FROM unattended_mission_technical_recovery_authorities a "
+            "JOIN operator_jobs p ON p.id=a.predecessor_operator_job_id "
+            "JOIN operator_jobs s ON s.id=a.successor_operator_job_id "
+            "WHERE a.mission_id=? AND a.campaign_id=? AND a.candidate_id=? "
+            "AND a.successor_operator_job_id=?",
+            (self.mission_id, self.campaign.id, self.candidate.id, self.job_id),
+        ).fetchone()
+
+    @staticmethod
+    def _utc_timestamp(value: str) -> datetime:
+        """Parse the UTC text persisted by mission authorities without lexical ordering."""
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return parsed.replace(tzinfo=UTC) if parsed.tzinfo is None else parsed.astimezone(UTC)
+
+    def validate_before_prepare(self, kind_text: str, attempt_id: str) -> None:
+        """Refuse before tick preparation unless this exact claimed attempt remains live."""
+        if kind_text not in {"MODEL4_REVALIDATION", "FINAL_OOS"}:
+            raise ValueError("unsupported mission decisive tester budget category")
+        if not attempt_id:
+            raise ValueError("mission early authority requires an attempt identity")
+        self._assert_current_attribution()
+        from rtb.storage.missions import MissionRepository
+
+        now = self._utc_timestamp(_now_utc_iso())
+        try:
+            mission = MissionRepository(self.conn).get(self.mission_id)
+        except KeyError as exc:
+            raise ValueError("mission execution authority is not active") from exc
+        if (
+            mission.state.value != "ACTIVE"
+            or self._utc_timestamp(mission.expires_at_utc) <= now
+        ):
+            raise ValueError("mission execution authority is not active")
+        if self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='unattended_mission_technical_recovery_authorities'"
+        ).fetchone() is None:
+            return
+        authority = self._recovery_authority()
+        if authority is None:
+            return
+        (
+            predecessor,
+            authority_expiry,
+            p_args,
+            p_intent,
+            p_deadline,
+            s_args,
+            s_intent,
+            s_deadline,
+        ) = authority
+        if self._utc_timestamp(authority_expiry) <= now or (p_args, p_intent, p_deadline) != (
+            s_args, s_intent, s_deadline
+        ):
+            raise ValueError("mission technical recovery authority is not live")
+        if not self.conn.execute(
+            "SELECT 1 FROM drive_recoveries WHERE predecessor_job_id=? AND successor_job_id=?",
+            (predecessor, self.job_id),
+        ).fetchone():
+            raise ValueError("mission technical recovery lineage is not canonical")
+        extensions = self.conn.execute(
+            "SELECT kind FROM unattended_mission_budget_reservations r JOIN operator_jobs j "
+            "ON j.id=? WHERE r.mission_id=? AND r.logical_subject=j.id "
+            "AND r.intent_sha256=j.intent_sha256 "
+            "AND r.kind IN ('DRIVE_ADMISSION','TRANSIENT_RETRY')",
+            (self.job_id, self.mission_id),
+        ).fetchall()
+        if {row[0] for row in extensions} != {"DRIVE_ADMISSION", "TRANSIENT_RETRY"}:
+            raise ValueError("mission technical recovery extensions are unavailable")
+        claims = self.conn.execute(
+            "SELECT a.attempt_id,a.candidate_id,a.stage,a.state,a.receipt_json,a.verdict "
+            "FROM professional_execution_claim_bindings b "
+            "JOIN professional_stage_attempts a ON a.attempt_id=b.attempt_id "
+            "WHERE b.operator_job_id=?",
+            (self.job_id,),
+        ).fetchall()
+        expected_stage = (
+            "winner-revalidation" if kind_text == "MODEL4_REVALIDATION" else "final-oos"
+        )
+        current_claim = (
+            attempt_id, self.candidate.id, expected_stage, "DISPATCHED", None, None
+        )
+        if claims.count(current_claim) != 1:
+            raise ValueError("mission technical recovery has uncertain execution effects")
+        prior_claims = [claim for claim in claims if claim != current_claim]
+        if kind_text == "MODEL4_REVALIDATION" and prior_claims:
+            raise ValueError("mission technical recovery has uncertain execution effects")
+        if self.conn.execute(
+            "SELECT 1 FROM operator_job_oos_bindings WHERE operator_job_id=? "
+            "UNION ALL SELECT 1 FROM oos_results WHERE candidate_id=?",
+            (self.job_id, self.candidate.id),
+        ).fetchone() is not None:
+            raise ValueError("mission technical recovery has uncertain execution effects")
+        model4 = self.conn.execute(
+            "SELECT logical_subject FROM unattended_mission_budget_reservations "
+            "WHERE mission_id=? AND kind='MODEL4_REVALIDATION'",
+            (self.mission_id,),
+        ).fetchall()
+        if kind_text == "MODEL4_REVALIDATION":
+            if model4:
+                raise ValueError("mission technical recovery has exhausted Model4 capacity")
+            if self.conn.execute(
+                "SELECT 1 FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind='FINAL_OOS'",
+                (self.mission_id,),
+            ).fetchone() is not None:
+                raise ValueError("mission technical recovery has uncertain execution effects")
+            return
+        passing = self.conn.execute(
+            "SELECT attempt_id FROM professional_stage_attempts "
+            "WHERE candidate_id=? AND stage='winner-revalidation' AND state='COMMITTED' "
+            "AND receipt_json IS NOT NULL AND verdict='PASS'",
+            (self.candidate.id,),
+        ).fetchall()
+        matching_model4 = [
+            row for row in model4 if f"attempt={passing[0][0]}" in row[0]
+        ] if len(passing) == 1 else []
+        valid_prior_claim = (
+            len(prior_claims) == 1
+            and len(passing) == 1
+            and prior_claims[0][0] == passing[0][0]
+        )
+        if valid_prior_claim:
+            prior = prior_claims[0]
+            valid_prior_claim = (
+                prior[1] == self.candidate.id
+                and prior[2] == "winner-revalidation"
+                and prior[3] == "COMMITTED"
+                and prior[4] is not None
+                and prior[5] == "PASS"
+            )
+        if (
+            len(passing) != 1
+            or model4 != matching_model4
+            or not valid_prior_claim
+        ):
+            raise ValueError("mission technical recovery lacks committed Model4 prerequisite")
+        if self.conn.execute(
+            "SELECT 1 FROM unattended_mission_budget_reservations "
+            "WHERE mission_id=? AND kind='FINAL_OOS'",
+            (self.mission_id,),
+        ).fetchone() is not None:
+            raise ValueError("mission technical recovery has exhausted final OOS capacity")
+
+    def __call__(self, kind_text: str, subject: str) -> None:
+        from rtb.mission import MissionCoordinator, MissionExecutionBudgetKind
+
         try:
             kind = MissionExecutionBudgetKind(kind_text)
         except ValueError as exc:
             raise ValueError("unsupported mission tester budget category") from exc
+        if kind in {
+            MissionExecutionBudgetKind.MODEL4_REVALIDATION,
+            MissionExecutionBudgetKind.FINAL_OOS,
+        }:
+            self.validate_before_prepare(kind.value, subject.split(";attempt=")[-1].split(";")[0])
+        has_recovery_authority = self.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' "
+            "AND name='unattended_mission_technical_recovery_authorities'"
+        ).fetchone() is not None and self._recovery_authority() is not None
+        if kind is MissionExecutionBudgetKind.TRANSIENT_RETRY and has_recovery_authority:
+            from rtb.storage.missions import mission_write_authority
+
+            digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
+            existing = self.conn.execute(
+                "SELECT retry_subject,intent_sha256 FROM "
+                "unattended_mission_technical_recovery_transient_uses "
+                "WHERE mission_id=? AND successor_operator_job_id=?",
+                (self.mission_id, self.job_id),
+            ).fetchone()
+            if existing is not None:
+                if existing != (subject, digest):
+                    raise ValueError(
+                        "mission technical recovery transient credit is already consumed"
+                    )
+                return
+            reservation = self.conn.execute(
+                "SELECT reservation_id FROM unattended_mission_budget_reservations r "
+                "JOIN operator_jobs j ON j.id=? "
+                "WHERE r.mission_id=? AND r.kind='TRANSIENT_RETRY' AND r.logical_subject=j.id "
+                "AND r.intent_sha256=j.intent_sha256",
+                (self.job_id, self.mission_id),
+            ).fetchone()
+            if reservation is None:
+                raise ValueError("mission technical recovery transient credit is unavailable")
+            with mission_write_authority(self.conn):
+                self.conn.execute(
+                    "INSERT INTO unattended_mission_technical_recovery_transient_uses("
+                    "mission_id,successor_operator_job_id,reservation_id,retry_subject,"
+                    "intent_sha256) VALUES(?,?,?,?,?)",
+                    (self.mission_id, self.job_id, reservation[0], subject, digest),
+                )
+            return
         digest = hashlib.sha256(subject.encode("utf-8")).hexdigest()
-        # The caller's subject carries its durable attempt/retry identity.  Do
-        # not derive an ordinal by reading the ledger: concurrent readers would
-        # mint the same id before either transaction reserves it. Exact replay
-        # is not an external-work authorization: uncertain work stays durable.
-        reservation = coordinator.reserve_execution_budget(
-            mission_id,
-            reservation_id=f"mission-{job_id}-{kind.value}-{digest[:32]}",
+        reservation = MissionCoordinator(self.conn).reserve_execution_budget(
+            self.mission_id,
+            reservation_id=f"mission-{self.job_id}-{kind.value}-{digest[:32]}",
             kind=kind,
             logical_subject=subject,
             intent_sha256=digest,
@@ -1080,7 +1309,13 @@ def _mission_execution_reserver(
                 "mission execution budget reservation replayed; refusing duplicate tester dispatch"
             )
 
-    return reserve
+
+def _mission_execution_reserver(
+    conn: sqlite3.Connection, *, mission_id: str, candidate: Candidate, campaign: Campaign
+) -> _MissionExecutionAuthority:
+    return _MissionExecutionAuthority(
+        conn, mission_id=mission_id, candidate=candidate, campaign=campaign
+    )
 
 
 def _record_operator_decision_pause(conn: sqlite3.Connection, outcome: object) -> None:
@@ -1654,16 +1889,24 @@ def _build_tester_deps(
     boundary = professional_boundary or OwnedMt5ProfessionalBoundary(
         terminal_data_dir=Path(args.tick_pin_terminal_dir), progress=progress
     )
+    validate_before_prepare = getattr(reserve_execution_fn, "validate_before_prepare", None)
     professional = {
-        "causal_producer_fn": build_causal_producer(boundary),
-        "revalidation_producer_fn": build_revalidation_producer(
-            boundary, reserve_execution_fn=reserve_execution_fn,
+        "causal_producer_fn": build_causal_producer(
+            boundary, validate_before_prepare=validate_before_prepare,
         ),
-        "true_walk_forward_fn": build_true_walk_forward_producer(boundary),
+        "revalidation_producer_fn": build_revalidation_producer(
+            boundary,
+            reserve_execution_fn=reserve_execution_fn,
+            validate_before_prepare=validate_before_prepare,
+        ),
+        "true_walk_forward_fn": build_true_walk_forward_producer(
+            boundary, validate_before_prepare=validate_before_prepare,
+        ),
         "final_oos_fn": build_final_oos_producer(
             boundary,
             oos_spend_confirmed=args.oos_spend_confirmed,
             reserve_execution_fn=reserve_execution_fn,
+            validate_before_prepare=validate_before_prepare,
         ),
         "optimization_fn": build_optimization_producer(
             boundary, reserve_execution_fn=reserve_execution_fn,

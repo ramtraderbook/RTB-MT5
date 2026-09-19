@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+import rtb.storage.operator_jobs as operator_jobs
 from rtb.api import __main__ as api_main
 from rtb.operator_jobs import recovery
 from rtb.operator_jobs.mutex import ApiDatabaseMutex, database_identity, mutex_name
@@ -523,7 +524,7 @@ def _failed_drive(path: Path, *, candidate: str = "candidate") -> str:
         conn.close()
 
 
-@pytest.mark.parametrize("state", ["queued", "running", "succeeded", "lost"])
+@pytest.mark.parametrize("state", ["queued", "running", "succeeded", "lost", "refused"])
 def test_failed_drive_replacement_refuses_nonfailed_predecessors(
     tmp_path: Path, state: str,
 ) -> None:
@@ -639,6 +640,51 @@ def test_canonical_drive_recovery_lineage_member_revalidates_current_edges(
         conn.commit()
 
         assert not is_canonical_drive_recovery_lineage_member(conn, second.id)
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [
+        ("kind", "export"), ("action", "drive"),
+        ("candidate_public_id", "other-candidate"), ("campaign_public_id", "other-campaign"),
+        ("terminal_id", "other-terminal"), ("arguments_json", '["other"]'),
+        ("intent_sha256", "b" * 64), ("deadline_at_utc", "2099-02-01T00:00:00Z"),
+        ("idempotency_key", "other-recovery-key"),
+    ],
+)
+def test_refused_drive_recovery_lineage_revalidates_successor_inheritance(
+    monkeypatch: pytest.MonkeyPatch, column: str, value: str,
+) -> None:
+    """A stable refused predecessor still requires an exact successor inheritance edge."""
+    conn = sqlite3.connect(":memory:")
+    try:
+        conn.executescript("""
+            CREATE TABLE drive_recoveries(root_job_id TEXT, predecessor_job_id TEXT,
+                successor_job_id TEXT, ordinal INTEGER, replacement_idempotency_key TEXT);
+            CREATE TABLE operator_jobs(id TEXT, kind TEXT, action TEXT, state TEXT,
+                owner_kind TEXT, owner_name TEXT, candidate_public_id TEXT,
+                campaign_public_id TEXT, terminal_id TEXT, arguments_json TEXT,
+                intent_sha256 TEXT, deadline_at_utc TEXT, idempotency_key TEXT);
+        """)
+        conn.execute(
+            "INSERT INTO operator_jobs VALUES('root','drive','drive','refused','windows-job',"
+            "'owner','candidate','campaign','research_01','[]',?,'2099-01-01T00:00:00Z','root')",
+            ("a" * 64,),
+        )
+        conn.execute(
+            "INSERT INTO operator_jobs VALUES('successor','drive','drive_recovery','queued',"
+            "'windows-job','owner','candidate','campaign','research_01','[]',?,'2099-01-01T00:00:00Z','key')",
+            ("a" * 64,),
+        )
+        conn.execute("INSERT INTO drive_recoveries VALUES('root','root','successor',1,'key')")
+        conn.execute(f"UPDATE operator_jobs SET {column}=? WHERE id='successor'", (value,))
+        monkeypatch.setattr(
+            operator_jobs, "_is_known_mission_authentication_refusal", lambda *_args: True
+        )
+
+        assert not operator_jobs.is_canonical_drive_recovery_lineage_member(conn, "successor")
     finally:
         conn.close()
 

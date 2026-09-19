@@ -12,8 +12,13 @@ from threading import Barrier
 
 import pytest
 
+from rtb.mcp.research_workflow import (
+    ResearchWorkflowContext,
+    build_research_workflow_tool_definitions,
+)
 from rtb.storage.missions import MissionRepository
 from rtb.storage.campaigns import CandidateRepository
+from rtb.storage.evidence import ProfessionalAttemptRepository
 from rtb.storage.operator_jobs import OperatorJobRepository
 
 from rtb.api.models import CampaignCreateRequest
@@ -37,6 +42,7 @@ from rtb.flow.models import (
 )
 from rtb.storage.campaigns import ExecutionProfileRepository
 from rtb.tester.professional_profile import symbol_contract_sha256
+from rtb.tester.receipt import ReservationIdentity
 from rtb.tester.tickdata import parse_evaluation_dataset_manifest
 from rtb.mission import (
     MissionAction,
@@ -59,7 +65,8 @@ from tests.test_production_path_integration import _design
 
 
 def _bundle(
-    tmp_path, *, suffix: str = "001", database=None, profile_id: int | None = None
+    tmp_path, *, suffix: str = "001", database=None, profile_id: int | None = None,
+    screening_opt_in: bool = False,
 ) -> tuple[object, MissionBundle]:
     if database is None:
         database = tmp_path / f"mission-{suffix}.sqlite3"
@@ -68,7 +75,8 @@ def _bundle(
         profile_id = _seed_ready_execution_profile(database, symbol="EURUSD")
     body = CampaignCreateRequest.model_validate(
         _campaign_body(
-            f"20260101-eurusd-h1-mission-{suffix}", execution_profile_id=profile_id, symbol="EURUSD"
+            f"20260101-eurusd-h1-mission-{suffix}", execution_profile_id=profile_id,
+            symbol="EURUSD", screening_opt_in=screening_opt_in,
         )
     )
     campaign = CampaignCreationRequest(
@@ -98,8 +106,11 @@ def _bundle(
     )
 
 
-def _admitted(tmp_path, *, suffix: str = "001", allow_final_oos: bool = True):
-    database, bundle = _bundle(tmp_path, suffix=suffix)
+def _admitted(
+    tmp_path, *, suffix: str = "001", allow_final_oos: bool = True,
+    screening_opt_in: bool = False,
+):
+    database, bundle = _bundle(tmp_path, suffix=suffix, screening_opt_in=screening_opt_in)
     conn = db.connect(database)
     now = datetime.now(UTC)
     coordinator = MissionCoordinator(conn, now_fn=lambda: now)
@@ -402,6 +413,92 @@ def test_mismatched_terminal_native_subjects_fail_closed_without_economic_or_fal
     assert result.measured_outcome == "native_execution_binding_mismatch"
 
 
+def test_rejected_candidate_without_exact_technical_attempt_remains_economic_rejection(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(coordinator, mission)
+    OperatorJobRepository(coordinator._conn).finish(
+        job.id, state="failed", exit_code=3, stdout="", stderr=""
+    )
+
+    result = coordinator.derive_native_outcome(mission.mission_id)
+
+    assert result.state is MissionState.REJECTED
+    assert result.measured_outcome == "native_economic_rejection"
+
+
+@pytest.mark.parametrize(
+    ("corrupt_outcome", "competing_same_timestamp"),
+    (
+        ('{"status":', False),
+        ('{ "status":"execution_failed"}', False),
+        (None, True),
+    ),
+    ids=("malformed", "noncanonical", "equal-latest"),
+)
+def test_ambiguous_professional_execution_evidence_needs_decision_without_recovery(
+    tmp_path, corrupt_outcome: str | None, competing_same_timestamp: bool,
+) -> None:
+    coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
+    _pipeline_effect_id, job = _pending_pipeline_with_running_final_oos(coordinator, mission)
+    candidate_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM unattended_mission_drive_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate_public_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_id,)
+    ).fetchone()[0]
+    committed_at = "2026-01-03T00:00:01Z"
+    for ordinal in range(1, 3 if competing_same_timestamp else 2):
+        attempt_id = ProfessionalAttemptRepository(coordinator._conn).reserve(
+            candidate_id=candidate_id, stage="winner-revalidation", ordinal=ordinal,
+            shortlist_position=ordinal, retry_ordinal=1,
+            identity=ReservationIdentity(
+                candidate_id=candidate_public_id, code_sha256="a" * 64,
+                requested_profile_sha256="b" * 64, terminal_id="research_01", terminal_build=1,
+                dataset_sha256="c" * 64, model=4, requested_period="H1",
+                requested_parameters_json="{}", requested_window_from_utc="2026-01-01T00:00:00Z",
+                requested_window_to_utc="2026-01-02T00:00:00Z", attempt_nonce=f"{ordinal:x}" * 32,
+                campaign_id=coordinator._conn.execute(
+                    "SELECT campaign_id FROM campaigns WHERE id=(SELECT campaign_id FROM candidates WHERE id=?)",
+                    (candidate_id,),
+                ).fetchone()[0],
+                design_sha256="e" * 64, campaign_profile_sha256="f" * 64,
+                causal_authority_sha256="0" * 64,
+            ),
+            dispatched_at_utc="2026-01-03T00:00:00Z",
+        ).attempt_id
+        ProfessionalAttemptRepository(coordinator._conn).claim_execution_durable(
+            attempt_id, claim_token=f"{ordinal:x}" * 64,
+            claimed_at_utc="2026-01-03T00:00:00Z", operator_job_id=job.id,
+            owner_name=job.owner_name,
+        )
+        ProfessionalAttemptRepository(coordinator._conn).commit(
+            attempt_id, outcome_json='{"status":"execution_failed"}', verdict="INCONCLUSIVE", receipt=None,
+            committed_at_utc=committed_at, execution_claim_token=f"{ordinal:x}" * 64,
+        )
+    if corrupt_outcome is not None:
+        for (trigger_name,) in coordinator._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' "
+            "AND tbl_name='professional_stage_attempts'"
+        ):
+            coordinator._conn.execute(f'DROP TRIGGER "{trigger_name}"')
+        coordinator._conn.execute(
+            "UPDATE professional_stage_attempts SET outcome_json=? WHERE candidate_id=?",
+            (corrupt_outcome, candidate_id),
+        )
+    OperatorJobRepository(coordinator._conn).finish(job.id, state="failed", exit_code=1, stdout="", stderr="")
+
+    result = coordinator.derive_native_outcome(mission.mission_id)
+
+    assert result.state is MissionState.NEEDS_DECISION
+    assert result.measured_outcome == "native_execution_evidence_ambiguous"
+    assert coordinator.derive_native_outcome(mission.mission_id) == result
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_effects WHERE mission_id=? AND kind='technical_execution_failure'",
+        (mission.mission_id,),
+    ).fetchone() == (0,)
+
+
 def test_reconcile_preserves_pending_pipeline_while_exact_final_oos_drive_is_running(tmp_path) -> None:
     coordinator, mission = _admitted(tmp_path, allow_final_oos=True)
     pipeline_effect_id, _job = _pending_pipeline_with_running_final_oos(coordinator, mission)
@@ -594,6 +691,410 @@ def test_migration_078_refuses_an_authorized_binding_to_an_invalid_final_oos_eff
                 "mission_id,candidate_id,operator_job_id,final_oos_effect_id) VALUES(?,?,?,?)",
                 (mission.mission_id, candidate.id, job.id, "invalid-final-oos"),
             )
+
+
+def test_post_screening_grant_is_actor_attributed_idempotent_and_authorizes_exact_candidate(tmp_path) -> None:
+    coordinator, mission = _admitted(tmp_path, suffix="post-grant", allow_final_oos=False)
+    _pipeline_effect_id, predecessor = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False, candidate_state="OPTIMIZED"
+    )
+    campaign_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM unattended_mission_campaign_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM unattended_mission_drive_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    with pytest.raises(ValueError, match="missing or invalid"):
+        coordinator.grant_post_screening_final_oos(
+            mission.mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+            grant_id="no-screening-decision", actor="oos-operator",
+        )
+    candidate_public_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_id,)
+    ).fetchone()[0]
+    campaign_public_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+    ).fetchone()[0]
+    OperatorJobRepository(coordinator._conn).finish(
+        predecessor.id, state="succeeded", exit_code=0, stdout=json.dumps({
+            "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+            "candidate_id": candidate_public_id, "campaign_id": campaign_public_id,
+            "retry_hint": "screening-continue", "divergence_incident_id": None,
+            "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED",
+        }), stderr="",
+    )
+    assert coordinator.derive_native_outcome(mission.mission_id).state is MissionState.NEEDS_DECISION
+    coordinator._conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+    coordinator._conn.execute(
+        "INSERT INTO screening_decisions(candidate_id,campaign_id,decision,actor,recorded_at_utc) "
+        "VALUES(?,?,?,?,?)",
+        (candidate_id, campaign_id, "continue", "screening-operator", "2026-01-02T00:00:00Z"),
+    )
+    MissionRepository(coordinator._conn).resume_screening_continuation(
+        mission.mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+    )
+    assert MissionCoordinator(coordinator._conn).progress(mission.mission_id).readiness == "authoring_verified"
+    with pytest.raises(ValueError, match="missing or invalid"):
+        coordinator.grant_post_screening_final_oos(
+            mission.mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+            grant_id="authoring-readiness-grant", actor="oos-operator",
+        )
+    coordinator.acknowledge_effect(mission.mission_id, "pipeline", "e" * 64)
+    coordinator.advance(mission.mission_id, MissionAction.PIPELINE_ADMITTED, effect_id="pipeline")
+    assert MissionCoordinator(coordinator._conn).progress(
+        mission.mission_id
+    ).readiness == "ready_for_pipeline_admission"
+
+    with pytest.raises(ValueError, match="missing or invalid"):
+        MissionRepository(coordinator._conn).grant_post_screening_final_oos(
+            mission.mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+            grant_id="expired-post-screening-grant", actor="oos-operator",
+            now=datetime.now(UTC) + timedelta(days=2),
+        )
+    with pytest.raises(ValueError, match="missing or invalid"):
+        coordinator.grant_post_screening_final_oos(
+            mission.mission_id, campaign_id=campaign_id + 1, candidate_id=candidate_id,
+            grant_id="mismatched-post-screening-grant", actor="oos-operator",
+        )
+    assert coordinator.grant_post_screening_final_oos(
+        mission.mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+        grant_id="post-screening-grant", actor="oos-operator",
+    ) == "granted"
+    assert coordinator.grant_post_screening_final_oos(
+        mission.mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+        grant_id="post-screening-grant", actor="oos-operator",
+    ) == "replayed"
+    with pytest.raises(ValueError, match="different authority"):
+        coordinator.grant_post_screening_final_oos(
+            mission.mission_id, campaign_id=campaign_id, candidate_id=candidate_id,
+            grant_id="post-screening-grant", actor="different-operator",
+        )
+    assert json.loads(MissionRepository(coordinator._conn).get(mission.mission_id).authorization_json)[
+        "allow_final_oos"
+    ] is False
+
+    continuation = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate_public_id,
+        campaign_public_id=coordinator._conn.execute(
+            "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+        ).fetchone()[0],
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="f" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    MissionRepository(coordinator._conn).reserve_final_oos_continuation_drive(
+        mission.mission_id, candidate_id=candidate_id, campaign_id=campaign_id,
+        operator_job_id=continuation.id, effect_id="post-grant-final-oos", intent_sha256="f" * 64,
+        now=datetime.now(UTC),
+    )
+    assert coordinator._conn.execute(
+        "SELECT actor FROM unattended_mission_post_screening_final_oos_grants WHERE grant_id=?",
+        ("post-screening-grant",),
+    ).fetchone() == ("oos-operator",)
+    assert predecessor.id != continuation.id
+
+
+def test_technical_recovery_atomically_replays_one_mission_bound_successor(tmp_path) -> None:
+    """The technical extension is a receipt-bound exception, never a limit rewrite."""
+    coordinator, mission = _admitted(tmp_path, suffix="technical-recovery", screening_opt_in=True)
+    _pipeline_effect_id, initial = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False, candidate_state="CANDIDATE_REJECTED"
+    )
+    candidate_id, campaign_id = coordinator._conn.execute(
+        "SELECT d.candidate_id,b.campaign_id FROM unattended_mission_drive_bindings d "
+        "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
+        "WHERE d.mission_id=?", (mission.mission_id,)
+    ).fetchone()
+    candidate_public_id, campaign_public_id = coordinator._conn.execute(
+        "SELECT c.candidate_id,p.campaign_id FROM candidates c JOIN campaigns p ON p.id=c.campaign_id "
+        "WHERE c.id=?", (candidate_id,)
+    ).fetchone()
+    OperatorJobRepository(coordinator._conn).finish(
+        initial.id, state="succeeded", exit_code=0, stderr="", stdout=json.dumps({
+            "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+            "candidate_id": candidate_public_id, "campaign_id": campaign_public_id,
+            "retry_hint": "screening-continue", "divergence_incident_id": None,
+            "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED",
+        }),
+    )
+    coordinator._conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+    coordinator._conn.execute(
+        "INSERT INTO screening_decisions(candidate_id,campaign_id,decision,actor,recorded_at_utc) "
+        "VALUES(?,?, 'continue','operator','2026-01-02T00:00:00Z')", (candidate_id, campaign_id)
+    )
+    continuation = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate_public_id, campaign_public_id=campaign_public_id,
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="a" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    MissionRepository(coordinator._conn).bind_native_continuation_drive(
+        mission.mission_id, candidate_id=candidate_id, campaign_id=campaign_id,
+        operator_job_id=continuation.id,
+    )
+    OperatorJobRepository(coordinator._conn).mark_running(
+        continuation.id, pid=1, process_started_at_utc="2026-01-03T00:00:00Z",
+        executable="C:/test/python.exe", fingerprint="technical-pre-dispatch",
+    )
+    # The real incident committed before a tester launch: its durable claim is
+    # retained, but contains no receipt, Model4/OOS expenditure, or ambiguity.
+    reservation = ReservationIdentity(
+        candidate_id=candidate_public_id, code_sha256="a" * 64,
+        requested_profile_sha256="b" * 64, terminal_id="research_01", terminal_build=1,
+        dataset_sha256="c" * 64, model=4, requested_period="H1",
+        requested_parameters_json="{}", requested_window_from_utc="2026-01-01T00:00:00Z",
+        requested_window_to_utc="2026-01-02T00:00:00Z", attempt_nonce="d" * 32,
+        campaign_id=campaign_public_id, design_sha256="e" * 64,
+        campaign_profile_sha256="f" * 64, causal_authority_sha256="0" * 64,
+    )
+    attempt_id = ProfessionalAttemptRepository(coordinator._conn).reserve(
+        candidate_id=candidate_id, stage="winner-revalidation", ordinal=1,
+        shortlist_position=1, retry_ordinal=1, identity=reservation,
+        dispatched_at_utc="2026-01-03T00:00:00Z",
+    ).attempt_id
+    ProfessionalAttemptRepository(coordinator._conn).claim_execution_durable(
+        attempt_id, claim_token="c" * 64, claimed_at_utc="2026-01-03T00:00:00Z",
+        operator_job_id=continuation.id, owner_name=continuation.owner_name,
+    )
+    ProfessionalAttemptRepository(coordinator._conn).commit(
+        attempt_id,
+        outcome_json=(
+            '{"error":{"message":"mission execution authority is not active",'
+            '"type":"ValueError"},"status":"execution_failed"}'
+        ),
+        verdict="INCONCLUSIVE",
+        receipt=None,
+        committed_at_utc="2026-01-03T00:00:01Z",
+        execution_claim_token="c" * 64,
+    )
+    OperatorJobRepository(coordinator._conn).finish(
+        continuation.id, state="failed", exit_code=1, stdout="", stderr=""
+    )
+    derived = coordinator.derive_native_outcome(mission.mission_id)
+    assert derived.state is MissionState.NEEDS_DECISION
+    assert derived.measured_outcome == "technical_execution_failure"
+    # Reconciliation is a projection: the same durable failure must not append
+    # a second transition or effect before its canonical recovery.
+    before_replay = coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_transitions WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    replayed = coordinator.derive_native_outcome(mission.mission_id)
+    assert replayed == derived
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_transitions WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone() == (before_replay,)
+    authorization_before = MissionRepository(coordinator._conn).get(mission.mission_id).authorization_json
+    expires = (datetime.now(UTC) + timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    first, recovery, created = coordinator.recover_technical_execution_failure(
+        predecessor_job_id=continuation.id, actor="operator", idempotency_key="technical-recovery-1",
+        authority_expires_at_utc=expires, owner_absent=True,
+    )
+    with pytest.raises(ValueError, match="technical recovery identity"):
+        coordinator.recover_technical_execution_failure(
+            predecessor_job_id=first.id, actor="operator", idempotency_key="technical-recovery-1",
+            authority_expires_at_utc=expires, owner_absent=True,
+        )
+    replay, replay_recovery, replay_created = coordinator.recover_technical_execution_failure(
+        predecessor_job_id=continuation.id, actor="operator", idempotency_key="technical-recovery-1",
+        authority_expires_at_utc=expires, owner_absent=True,
+    )
+
+    assert created is True
+    assert replay_created is False
+    assert (replay.id, replay_recovery) == (first.id, recovery)
+    assert MissionRepository(coordinator._conn).get(mission.mission_id).state is MissionState.ACTIVE
+    assert MissionRepository(coordinator._conn).get(mission.mission_id).authorization_json == authorization_before
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_technical_recovery_authorities"
+    ).fetchone() == (1,)
+    assert coordinator._conn.execute(
+        "SELECT kind,logical_subject FROM unattended_mission_budget_reservations "
+        "WHERE mission_id=? AND logical_subject=? ORDER BY kind", (mission.mission_id, first.id)
+    ).fetchall() == [("DRIVE_ADMISSION", first.id), ("TRANSIENT_RETRY", first.id)]
+
+
+def test_native_pipeline_fact_projects_exact_continuation_recovery_without_new_oos_effect(tmp_path) -> None:
+    coordinator, mission = _admitted(
+        tmp_path, suffix="continuation-recovery", screening_opt_in=True
+    )
+    _pipeline_effect_id, initial = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False, candidate_state="OPTIMIZED"
+    )
+    candidate_id, campaign_id = coordinator._conn.execute(
+        "SELECT d.candidate_id,b.campaign_id FROM unattended_mission_drive_bindings d "
+        "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
+        "WHERE d.mission_id=?", (mission.mission_id,)
+    ).fetchone()
+    candidate_public_id, campaign_public_id = coordinator._conn.execute(
+        "SELECT c.candidate_id,p.campaign_id FROM candidates c JOIN campaigns p ON p.id=c.campaign_id "
+        "WHERE c.id=?", (candidate_id,)
+    ).fetchone()
+    OperatorJobRepository(coordinator._conn).finish(
+        initial.id, state="succeeded", exit_code=0, stderr="", stdout=json.dumps({
+            "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+            "candidate_id": candidate_public_id, "campaign_id": campaign_public_id,
+            "retry_hint": "screening-continue", "divergence_incident_id": None,
+            "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED",
+        }),
+    )
+    coordinator._conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+    coordinator._conn.execute(
+        "INSERT INTO screening_decisions(candidate_id,campaign_id,decision,actor,recorded_at_utc) "
+        "VALUES(?,?, 'continue','operator','2026-01-02T00:00:00Z')", (candidate_id, campaign_id)
+    )
+    continuation = OperatorJobRepository(coordinator._conn).create(
+        kind="drive", candidate_public_id=candidate_public_id, campaign_public_id=campaign_public_id,
+        terminal_id="research_01", arguments=("fixture",), intent_sha256="a" * 64,
+        deadline_at_utc="2099-01-01T00:00:00Z",
+    )
+    MissionRepository(coordinator._conn).bind_native_continuation_drive(
+        mission.mission_id, candidate_id=candidate_id, campaign_id=campaign_id,
+        operator_job_id=continuation.id,
+    )
+    refused = {
+        "kind": "REFUSED", "exit_code": 5,
+        "failure": "mission/job/candidate/campaign binding is not authenticated",
+        "candidate_id": candidate_public_id, "campaign_id": campaign_public_id,
+        "attempts": None, "oos_backtest_id": None, "final_state": None, "stopped_at": None,
+    }
+    OperatorJobRepository(coordinator._conn).finish(
+        continuation.id, state="refused", exit_code=5, stdout=json.dumps(refused), stderr=""
+    )
+
+    successor, _recovery, created = OperatorJobRepository(coordinator._conn).recover_failed_drive(
+        continuation.id, owner_absent=True
+    )
+
+    assert created is True
+    coordinator._conn.execute(
+        "INSERT INTO professional_stage_attempts("
+        "attempt_id,candidate_id,stage,ordinal,shortlist_position,retry_ordinal,state,"
+        "identity_json,dispatched_at_utc) VALUES(?,?,?,?,?,?, 'DISPATCHED',?,?)",
+        ("a" * 64, candidate_id, "winner-revalidation", 1, 1, 1, "{}", "2026-01-03T00:00:00Z"),
+    )
+    OperatorJobRepository(coordinator._conn).mark_running(
+        successor.id, pid=2, process_started_at_utc="2026-01-03T00:00:00Z",
+        executable="C:/test/terminal64.exe", fingerprint="successor",
+    )
+    ProfessionalAttemptRepository(coordinator._conn).claim_execution_durable(
+        "a" * 64, claim_token="b" * 64, claimed_at_utc="2026-01-03T00:00:00Z",
+        operator_job_id=successor.id, owner_name=successor.owner_name,
+    )
+    assert MissionCoordinator(coordinator._conn)._native_pipeline_fact(mission.mission_id)[6] == successor.id
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_effects WHERE mission_id=? AND kind='FINAL_OOS'",
+        (mission.mission_id,),
+    ).fetchone() == (0,)
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM professional_stage_attempts WHERE candidate_id=?", (candidate_id,)
+    ).fetchone() == (1,)
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM operator_job_oos_bindings WHERE operator_job_id=?", (continuation.id,)
+    ).fetchone() == (0,)
+
+
+def test_mcp_active_nonpaused_mission_cannot_persist_screening_decision_or_grant(tmp_path) -> None:
+    coordinator, mission = _admitted(
+        tmp_path, suffix="mcp-nonpaused", allow_final_oos=False, screening_opt_in=True
+    )
+    _pipeline_effect_id, _predecessor = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False, candidate_state="OPTIMIZED"
+    )
+    candidate_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM unattended_mission_drive_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate_public_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_id,)
+    ).fetchone()[0]
+    definitions = {
+        item.tool.name: item for item in build_research_workflow_tool_definitions(
+            ResearchWorkflowContext(
+                conn=coordinator._conn, now_fn=lambda: "2026-01-02T00:00:00Z"
+            )
+        )
+    }
+    decision = json.loads(definitions["record_screening_decision"].handler(None, {
+        "candidate_id": candidate_public_id, "decision": "continue", "actor": "screening-operator",
+    })[0].text)
+    assert decision["ok"] is False
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM screening_decisions WHERE candidate_id=?", (candidate_id,)
+    ).fetchone() == (0,)
+    grant = json.loads(definitions["grant_post_screening_final_oos"].handler(None, {
+        "mission_id": mission.mission_id, "candidate_id": candidate_public_id,
+        "actor": "oos-operator", "idempotency_key": "mcp-nonpaused-grant",
+    })[0].text)
+    assert grant["ok"] is False
+    assert coordinator._conn.execute(
+        "SELECT count(*) FROM unattended_mission_post_screening_final_oos_grants"
+    ).fetchone() == (0,)
+
+
+def test_mcp_screening_continue_resumes_exact_native_pause_before_post_screening_grant(tmp_path) -> None:
+    coordinator, mission = _admitted(
+        tmp_path, suffix="mcp-post-grant", allow_final_oos=False, screening_opt_in=True
+    )
+    _pipeline_effect_id, predecessor = _pending_pipeline_with_running_final_oos(
+        coordinator, mission, final_oos=False, candidate_state="OPTIMIZED"
+    )
+    coordinator.acknowledge_effect(mission.mission_id, "pipeline", "e" * 64)
+    coordinator.advance(mission.mission_id, MissionAction.PIPELINE_ADMITTED, effect_id="pipeline")
+    assert MissionCoordinator(coordinator._conn).progress(
+        mission.mission_id
+    ).readiness == "ready_for_pipeline_admission"
+    campaign_id = coordinator._conn.execute(
+        "SELECT campaign_id FROM unattended_mission_campaign_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM unattended_mission_drive_bindings WHERE mission_id=?",
+        (mission.mission_id,),
+    ).fetchone()[0]
+    candidate_public_id = coordinator._conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_id,)
+    ).fetchone()[0]
+    coordinator._conn.execute("DROP TRIGGER screening_decisions_owned_candidate")
+    OperatorJobRepository(coordinator._conn).finish(
+        predecessor.id, state="succeeded", exit_code=0,
+        stdout=json.dumps({
+            "kind": "OPERATOR_DECISION_REQUIRED", "exit_code": 0,
+            "candidate_id": candidate_public_id,
+            "campaign_id": coordinator._conn.execute(
+                "SELECT campaign_id FROM campaigns WHERE id=?", (campaign_id,)
+            ).fetchone()[0],
+            "retry_hint": "screening-continue", "divergence_incident_id": None,
+            "final_state": "OPTIMIZED", "stopped_at": "OPTIMIZED",
+        }), stderr="",
+    )
+    assert coordinator.derive_native_outcome(mission.mission_id).state is MissionState.NEEDS_DECISION
+
+    definitions = {
+        item.tool.name: item for item in build_research_workflow_tool_definitions(
+            ResearchWorkflowContext(
+                conn=coordinator._conn, now_fn=lambda: "2026-01-02T00:00:00Z"
+            )
+        )
+    }
+    decision = json.loads(definitions["record_screening_decision"].handler(None, {
+        "candidate_id": candidate_public_id, "decision": "continue", "actor": "screening-operator",
+    })[0].text)
+    assert decision["ok"] is True, decision
+    assert MissionCoordinator(coordinator._conn).progress(mission.mission_id).state is MissionState.ACTIVE
+
+    grant = json.loads(definitions["grant_post_screening_final_oos"].handler(None, {
+        "mission_id": mission.mission_id, "candidate_id": candidate_public_id,
+        "actor": "oos-operator", "idempotency_key": "mcp-post-screening-grant",
+    })[0].text)
+    assert grant["ok"] is True and grant["outcome"] == "granted"
+    assert coordinator._conn.execute(
+        "SELECT mission_id,campaign_id,candidate_id,actor FROM "
+        "unattended_mission_post_screening_final_oos_grants WHERE grant_id=?",
+        ("mcp-post-screening-grant",),
+    ).fetchone() == (mission.mission_id, campaign_id, candidate_id, "oos-operator")
 
 
 def test_final_oos_reservation_serializes_without_duplicate_effect_or_binding(tmp_path) -> None:

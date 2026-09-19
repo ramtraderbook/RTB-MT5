@@ -102,6 +102,7 @@ import pytest
 import rtb.mcp.__main__ as mcp_main
 import rtb.orchestrator.__main__ as orchestrator_main
 import rtb.orchestrator.autonomous as autonomous
+import rtb.orchestrator.producers as orchestrator_producers
 from rtb.api.routes.workflow import candidate_readiness
 from rtb.campaign.montecarlo_gate import default_monte_carlo_criterion
 from rtb.campaign.states import CandidateState
@@ -126,6 +127,7 @@ from rtb.flow.models import (
 )
 from rtb.flow.staticcheck import run_static_checks
 from rtb.mcp.server import RtbMcpServer
+from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.orchestrator.models import CandidateArtifacts
 from rtb.orchestrator.models import TesterDeps as _TesterDeps
@@ -1280,6 +1282,86 @@ def _install_owned_mt5_edges(
     )
 
 
+def test_owned_professional_boundary_stops_before_ticks_or_tester_on_invalid_early_authority(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The real boundary runs early authority before any external evidence or dispatch."""
+    calls = {"ticks": 0, "tester": 0}
+    boundary = OwnedMt5ProfessionalBoundary(
+        terminal_data_dir=tmp_path,
+        copy_ticks_range=lambda *_args: calls.__setitem__("ticks", calls["ticks"] + 1),
+    )
+    monkeypatch.setattr(
+        "rtb.tester.backtest.run_backtest",
+        lambda *_args, **_kwargs: calls.__setitem__("tester", calls["tester"] + 1),
+    )
+
+    with pytest.raises(ValueError, match="early authority expired"):
+        boundary(
+            approved=object(), artifacts=object(), reservation=object(),
+            stage="winner-revalidation", ordinal=1, attempt_id="attempt",
+            professional_profile=SimpleNamespace(require_professional_decisive=lambda: None),
+            evaluation_mode="tick",
+            before_prepare=lambda: (_ for _ in ()).throw(ValueError("early authority expired")),
+        )
+
+    assert calls == {"ticks": 0, "tester": 0}
+
+
+def test_owned_professional_boundary_rechecks_after_tick_preparation_before_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A boundary drift after independent ticks prevents the owned MT5 launch."""
+    calls = {"ticks": 0, "tester": 0}
+    source = tmp_path / "strategy.mq5"
+    source.write_text(_GOOD_SOURCE, encoding="utf-8")
+    artifacts = CandidateArtifacts(
+        ex5_path=tmp_path / "strategy.ex5", mq5_path=source, symbol=_SYMBOL,
+        period=_PERIOD, code_sha256="a" * 64, jobs_cwd=tmp_path / "jobs",
+    )
+    reservation = SimpleNamespace(
+        canonical_sha256=lambda: "b" * 64,
+        requested_period=_PERIOD,
+        requested_parameters_json="{}",
+        requested_window_from_utc="2020-01-01T00:00:00Z",
+        requested_window_to_utc="2020-01-02T00:00:00Z",
+    )
+    boundary = OwnedMt5ProfessionalBoundary(
+        terminal_data_dir=tmp_path,
+        copy_ticks_range=lambda *_args: calls.__setitem__("ticks", calls["ticks"] + 1) or (),
+    )
+
+    def execute_after_tick(*_args, **kwargs):
+        kwargs["dataset_probe"]("preflight")
+        kwargs["tester_runner"](object(), object())
+        raise AssertionError("before_dispatch must prevent the tester result")
+
+    monkeypatch.setattr(orchestrator_producers, "execute_attested_diagnostic_backtest", execute_after_tick)
+    monkeypatch.setattr(
+        orchestrator_producers, "EffectiveTesterConfiguration",
+        SimpleNamespace(from_profile=lambda _profile: object()),
+    )
+    monkeypatch.setattr("rtb.tester.attestation.IndependentRunObserver", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(
+        "rtb.tester.backtest.run_backtest",
+        lambda *_args, **_kwargs: calls.__setitem__("tester", calls["tester"] + 1),
+    )
+
+    with pytest.raises(ValueError, match="authority drift"):
+        boundary(
+            approved=object(), artifacts=artifacts, reservation=reservation,
+            stage="winner-revalidation", ordinal=1, attempt_id="attempt",
+            professional_profile=SimpleNamespace(
+                symbol=_SYMBOL, model=4, require_professional_decisive=lambda: None
+            ),
+            evaluation_mode="tick",
+            before_prepare=lambda: None,
+            before_dispatch=lambda: (_ for _ in ()).throw(ValueError("authority drift")),
+        )
+
+    assert calls == {"ticks": 1, "tester": 0}
+
+
 def _professional_process_boundary(
     tmp_path: Path, calls: list[str], owned_boundary: OwnedMt5ProfessionalBoundary | None = None,
     monkeypatch: pytest.MonkeyPatch | None = None, owned_state: dict[str, object] | None = None,
@@ -1563,6 +1645,7 @@ def _walk_authoring_to_mint(
     candidate_id: str,
     source: str = _GOOD_SOURCE,
     expected_error_tools: frozenset[str] = frozenset(),
+    mission_id: str | None = None,
 ) -> dict[str, dict[str, object]]:
     """Drive the production authoring -> verify -> mint sequence through
     `RtbMcpServer.dispatch()` ONLY. Nothing here calls `rtb.flow.*`
@@ -1662,8 +1745,17 @@ def _walk_authoring_to_mint(
     results["run_static_checks"] = _payload(
         server.dispatch("run_static_checks", {"design_id": design_id})
     )
-    results["run_smoke"] = _payload(server.dispatch("run_smoke", {"design_id": design_id}))
-    results["run_semantic"] = _payload(server.dispatch("run_semantic", {"design_id": design_id}))
+    mission_smoke = (
+        {"mission_id": mission_id, "idempotency_key": f"smoke:{design_id}"}
+        if mission_id is not None else {}
+    )
+    results["run_smoke"] = _payload(server.dispatch(
+        "run_smoke", {"design_id": design_id, **mission_smoke}))
+    results["run_semantic"] = _payload(server.dispatch(
+        "run_semantic", {"design_id": design_id, **(
+            {"mission_id": mission_id, "idempotency_key": f"semantic:{design_id}"}
+            if mission_id is not None else {}
+        )}))
     results["freeze_and_mint"] = _payload(
         server.dispatch(
             "freeze_and_mint",
@@ -1673,6 +1765,10 @@ def _walk_authoring_to_mint(
                 "candidate_id": candidate_id,
                 "generation": 0,
                 "complexity_score": 1.0,
+                **(
+                    {"mission_id": mission_id, "idempotency_key": f"mint:{design_id}"}
+                    if mission_id is not None else {}
+                ),
             },
         )
     )
@@ -2305,6 +2401,7 @@ def _patch_orchestrator_boundaries(
     tester: FakeTester,
     compiler: FakeCompiler,
     professional_tmp_path: Path | None = None,
+    preserve_runtime_reserver: bool = False,
 ) -> list[str]:
     """Substitute ONLY the two external boundaries, leaving `_drive()`
     itself, every preflight, `resolve_strategy_identity()`, the whole
@@ -2339,21 +2436,34 @@ def _patch_orchestrator_boundaries(
         compile_ea_fn=compiler.compile_ea_fn,
     )
     professional_calls: list[str] = []
+    original_build_tester_deps = orchestrator_main._build_tester_deps
     if professional_tmp_path is None:
         deps = basic
     else:
         owned_boundary, owned_state = _install_owned_mt5_edges(
             monkeypatch, professional_tmp_path
         )
-        deps = orchestrator_main._build_tester_deps(
+        professional_boundary = _professional_process_boundary(
+            professional_tmp_path, professional_calls, owned_boundary, monkeypatch, owned_state,
+        )
+        if preserve_runtime_reserver:
+            def build_at_drive_time(args, conn=None, **kwargs):
+                return replace(
+                    original_build_tester_deps(
+                        args, conn, professional_boundary=professional_boundary, **kwargs
+                    ),
+                    run_backtest_fn=basic.run_backtest_fn,
+                    parse_report_fn=basic.parse_report_fn,
+                    compile_ea_fn=basic.compile_ea_fn,
+                )
+            monkeypatch.setattr(orchestrator_main, "_build_tester_deps", build_at_drive_time)
+            return professional_calls
+        deps = original_build_tester_deps(
             SimpleNamespace(
                 no_report=True, tick_pin_terminal_dir=str(professional_tmp_path),
                 oos_spend_confirmed=True,
             ),
-            professional_boundary=_professional_process_boundary(
-                professional_tmp_path, professional_calls, owned_boundary, monkeypatch,
-                owned_state,
-            ),
+            professional_boundary=professional_boundary,
         )
         deps = replace(
             deps,
@@ -2362,7 +2472,7 @@ def _patch_orchestrator_boundaries(
             compile_ea_fn=basic.compile_ea_fn,
         )
 
-    monkeypatch.setattr(orchestrator_main, "_build_tester_deps", lambda args, conn=None: deps)
+    monkeypatch.setattr(orchestrator_main, "_build_tester_deps", lambda args, conn=None, **_kwargs: deps)
     return professional_calls
 
 
@@ -4343,6 +4453,15 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
             assert ScreeningRepository(conn).get(candidate.id).decision == decision  # type: ignore[union-attr]
             assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == jobs
             assert tuple(conn.execute(f"SELECT COUNT(*) FROM {table} WHERE candidate_id=?", (candidate.id,)).fetchone()[0] for table in forbidden) == before
+        results["grant_post_screening_final_oos"] = _payload(server.dispatch(
+            "grant_post_screening_final_oos", {
+                "mission_id": "missing-mission",
+                "candidate_id": candidate_id,
+                "actor": "human-operator",
+                "idempotency_key": f"post-screening-{decision}",
+            },
+        ))
+        assert results["grant_post_screening_final_oos"]["status"] == "error"
         if decision == "reject":
             later, _ = orchestrator_main._drive(_orchestrator_argv(
                 candidate_id=candidate_id, db_path=rtb_db_path, config_path=config_path,
@@ -4377,6 +4496,128 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
 
 # Stage 3 -- the composition invariants that catch the CLASS
 # ---------------------------------------------------------------------------
+
+
+
+def test_mission_persisted_job_drives_real_launcher_and_replays(
+    fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The public mission protocol persists one exact job consumed by real `_drive()`."""
+    import rtb.campaign_creation as campaign_creation
+    import rtb.mcp.research_workflow as workflow
+    import rtb.operator_jobs.admission as admission
+    from rtb.fidelity import ExecutionFidelityPolicy
+
+    config_path = _write_config_file(tmp_path, professional=True)
+    seed = _capture_professional_campaign(
+        rtb_db_path, campaign_id="20180101-mission-seed", config_path=config_path,
+        monkeypatch=monkeypatch, scope_year=2018,
+    )
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+    server, connection = _bootstrap_research_server(
+        monkeypatch, db_path=rtb_db_path, workspace_root=tmp_path / "generation",
+        fake_mt5=fake_mt5, campaign_id=seed.campaign_id,
+    )
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, _tz=None):
+            return cls.fromisoformat(_CAMPAIGN_CREATED_AT.replace("Z", "+00:00"))
+    monkeypatch.setattr(campaign_creation, "datetime", _Clock)
+    raw = json.loads(config_path.read_text())
+    raw["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    raw["oos_promotion_policy"] = "professional"
+    raw["optimization"]["promotion_shortlist_k"] = 2
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+    context = next(cell.cell_contents for cell in server._tool_definitions["drive_candidate"].handler.__closure__  # type: ignore[attr-defined]
+                   if type(cell.cell_contents).__name__ == "ResearchWorkflowContext")
+    object.__setattr__(context, "pipeline_profile_root", config_path.parent)
+    object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
+    launches: list[tuple[object, ...]] = []
+    monkeypatch.setattr(workflow, "launch_job", lambda *args: launches.append(args))
+    monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
+    monkeypatch.setattr(admission, "_validate", lambda _arguments: None)
+    validations: list[str] = []
+    original = orchestrator_main._MissionExecutionAuthority.validate_before_prepare
+    def validating(self, kind: str, attempt_id: str) -> None:
+        validations.append(kind)
+        original(self, kind, attempt_id)
+    monkeypatch.setattr(orchestrator_main._MissionExecutionAuthority, "validate_before_prepare", validating)
+    tester = _full_chain_tester(professional=True)
+    professional_calls = _patch_orchestrator_boundaries(
+        monkeypatch, tester=tester, compiler=FakeCompiler([Path("fake.ex5")]),
+        professional_tmp_path=tmp_path, preserve_runtime_reserver=True,
+    )
+    try:
+        body = {
+            "symbol": _SYMBOL, "timeframe": _PERIOD, "limits": _LIMITS,
+            "train_start_utc": "2018-01-01T00:00:00Z", "train_end_utc": "2019-01-01T00:00:00Z",
+            "validation_start_utc": "2019-01-01T00:00:00Z", "validation_end_utc": "2019-06-01T00:00:00Z",
+            "oos_start_utc": "2019-06-01T00:00:00Z", "oos_end_utc": "2020-01-01T00:00:00Z",
+            "robustness_config": {k: raw[k] for k in ("walk_forward", "sensitivity", "monte_carlo", "optimization", "true_walk_forward")},
+        }
+        profile_id = _payload(server.dispatch("list_selectable_execution_profiles", body))[0]["id"]  # type: ignore[index]
+        design = _design(strategy_id="mission-persisted-strategy")
+        request = StrategyRequest(symbol=_SYMBOL, timeframe=_PERIOD, directions=frozenset({Direction.LONG}), reference_capital=10_000, position_sizing=design.risk, execution=design.execution, logic="Use the supplied design.")
+        campaign_id = "20200101-mission-persisted-001"
+        bundle = {"campaign": {**body, "campaign_id": campaign_id, "spec": {"symbol": _SYMBOL, "timeframe": _PERIOD}, "execution_profile_id": profile_id, "screening_opt_in": False, "real_tick_admission_policy": "real-ticks-only", "oos_promotion_policy": "professional", "execution_fidelity": json.loads(ExecutionFidelityPolicy().canonical_json())}, "strategy_request": request.model_dump(mode="json"), "strategy_design": design.model_dump(mode="json"), "instruction": "Use the supplied design.", "assumptions": [], "ambiguities": [], "idempotency_key": "mission-persisted-001", "mode": "AUTOMATIC"}
+        preview = _payload(server.dispatch("preview_unattended_mission", {"bundle": bundle}))
+        authorized = _payload(server.dispatch("authorize_unattended_mission", {"bundle": bundle, "authorization": {"mission_digest": preview["digest"], "expires_at_utc": "2030-01-01T00:00:00Z", "allow_final_oos": True, "execution_budget": {"model1_dispatches": 20, "model4_revalidation_dispatches": 2, "final_oos_dispatches": 1, "drive_admissions": 1, "global_transient_retries": 1, "wall_clock_seconds": 86_400}}}))
+        mission_id = str(authorized["mission"]["mission_id"])
+        pending = _payload(server.dispatch("pull_unattended_mission_action", {"mission_id": mission_id}))["pending"]
+        assert pending["action"] == "AUTHOR_VERIFIED" and pending["readiness"] == "ready_to_author"
+        with db.connect(rtb_db_path) as conn:
+            assert conn.execute("SELECT state FROM unattended_missions WHERE mission_id=?", (mission_id,)).fetchone()[0] == "AUTHORIZED"
+        progress = _payload(server.dispatch("get_unattended_mission_progress", {"mission_id": mission_id}))
+        assert progress["state"] == "ACTIVE"
+        assert _payload(server.dispatch("bind_campaign", {"campaign_id": campaign_id}))["campaign_id"] == campaign_id
+        with db.connect(rtb_db_path) as conn:
+            campaign = CampaignRepository(conn).get(campaign_id)
+        minted = _walk_authoring_to_mint(server, design=design, design_id="20200101-design-mission-persisted-001", campaign=campaign, candidate_id="20200101-candidate-mission-persisted-001", source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE, mission_id=mission_id)
+        candidate_id = str(minted["freeze_and_mint"]["candidate_id"])
+        author = _payload(server.dispatch("submit_unattended_mission_result", {**pending, "result_sha256": "c" * 64, "result_kind": "accepted", "evidence_sha256": "d" * 64, "evidence_kind": "authoring"}))
+        assert author["state"] == "ACTIVE"
+        assert _payload(server.dispatch("pull_unattended_mission_action", {"mission_id": mission_id}))["pending"]["action"] == "PIPELINE_ADMITTED"
+        drive = {"candidate_id": candidate_id, "terminal_id": "research_01", "profile": config_path.name, "oos_spend_confirmed": True, "mission_id": mission_id, "idempotency_key": "mission-drive-persisted-001"}
+        admitted = _payload(server.dispatch("drive_candidate", drive))
+        with db.connect(rtb_db_path) as conn:
+            job_id, arguments_json, state, owner_name = conn.execute("SELECT id,arguments_json,state,owner_name FROM operator_jobs WHERE id=?", (admitted["job_id"],)).fetchone()
+            if state == "queued":
+                from rtb.storage.operator_jobs import OperatorJobRepository
+                OperatorJobRepository(conn).mark_running(
+                    job_id, pid=1234, process_started_at_utc=_MCP_NOW,
+                    executable="C:/fake/python.exe", fingerprint="mission-owner",
+                )
+                owner_name = conn.execute("SELECT owner_name FROM operator_jobs WHERE id=?", (job_id,)).fetchone()[0]
+            assert owner_name is not None
+        argv = json.loads(arguments_json)
+        assert argv[-2:] == ["--mission-id", mission_id]
+        refused, refused_code = orchestrator_main._drive(argv[3:])
+        assert refused["kind"] == "REFUSED" and refused_code == 5
+        assert professional_calls == []
+        monkeypatch.setenv(JOB_ID_ENV, str(job_id))
+        monkeypatch.setenv(JOB_OWNER_ENV, owner_name)
+        document, exit_code = orchestrator_main._drive(argv[3:])
+        assert document["kind"] in {"APPROVED", "REJECTED_BY_GATE"} and exit_code in {0, 3}
+        assert validations and professional_calls, document
+        with db.connect(rtb_db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM professional_stage_attempts WHERE candidate_id=? AND state='COMMITTED'",
+                (CandidateRepository(conn).get(candidate_id).id,),
+            ).fetchone()[0] == 2
+            assert conn.execute(
+                "SELECT COUNT(*) FROM unattended_mission_budget_reservations WHERE mission_id=? AND kind='MODEL4_REVALIDATION'",
+                (mission_id,),
+            ).fetchone()[0] == 2
+        assert _payload(server.dispatch("drive_candidate", drive))["job_id"] == admitted["job_id"]
+        with db.connect(rtb_db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM unattended_mission_drive_bindings WHERE mission_id=?", (mission_id,)).fetchone()[0] == 1
+            assert conn.execute("SELECT COUNT(*) FROM unattended_mission_budget_reservations WHERE mission_id=? AND kind='DRIVE_ADMISSION'", (mission_id,)).fetchone()[0] == 1
+        # The bound admission launch callback is outside the public server closure;
+        # durable job identity proves replay did not admit or launch a second drive.
+        assert launches == []
+    finally:
+        connection.disconnect()
 
 
 class TestNoRegisteredToolIsStructurallyUnreachable:
@@ -4432,6 +4673,7 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
                 "release_professional_attempt_claim",
                 "preview_unattended_mission",
                 "authorize_unattended_mission",
+                "grant_post_screening_final_oos",
                 "reconcile_unattended_mission",
                 "get_unattended_mission_progress",
                 "pull_unattended_mission_action",

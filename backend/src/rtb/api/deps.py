@@ -53,12 +53,13 @@ paragraph above describes.
 
 from __future__ import annotations
 
+import hmac
 import sqlite3
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from fastapi import Request
+from fastapi import Depends, Header, HTTPException, Request
 
 from rtb.mt5client.connection import MT5API
 from rtb.registry.loader import TerminalRegistry, load_registry
@@ -73,6 +74,7 @@ __all__ = [
     "get_conn",
     "get_registry",
     "get_settings",
+    "require_operator_principal",
 ]
 
 
@@ -381,6 +383,22 @@ class ApiSettings:
 def get_settings(request: Request) -> ApiSettings:
     """The `ApiSettings` `create_app()` stored on `request.app.state`."""
     return request.app.state.settings
+
+
+def require_operator_principal(
+    authorization: str | None = Header(default=None),
+    settings: object = Depends(get_settings),
+) -> str:
+    """Authenticate the configured operator; request bodies never name an actor."""
+    actor = getattr(settings, "operator_decision_actor", None)
+    token = getattr(settings, "operator_decision_token", None)
+    if not isinstance(actor, str) or not actor.strip() or not isinstance(token, str) or not token:
+        raise HTTPException(
+            status_code=503, detail="operator decision authentication is unavailable"
+        )
+    if authorization is None or not hmac.compare_digest(authorization, f"Bearer {token}"):
+        raise HTTPException(status_code=401, detail="operator authentication is required")
+    return actor
 
 
 def get_conn(request: Request) -> Iterator[sqlite3.Connection]:

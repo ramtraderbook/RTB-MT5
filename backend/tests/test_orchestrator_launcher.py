@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """Tests for the production `python -m rtb.orchestrator` entrypoint
 (change `system-a-driver-cli`, PR2, `backend/src/rtb/orchestrator/
 __main__.py`) -- covers spec `orchestrator-cli-entrypoint`'s Refusal
@@ -35,6 +36,7 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
 from rtb.fidelity import ExecutionFidelityPolicy, pipeline_profile_sha256
+from rtb.mission import MissionState
 from rtb.oos_metrics import OOSPromotionPolicy
 from rtb.orchestrator import driver
 from rtb.orchestrator.models import OutcomeKind, PipelineOutcome
@@ -43,6 +45,7 @@ from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository, Candidate, CandidateRepository
+from rtb.storage.missions import MissionRepository
 from rtb.storage.repositories import StrategyRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
 
@@ -1720,3 +1723,234 @@ def test_oos_promotion_policy_preflight_accepts_matching_professional_pin(
         orchestrator_main._verify_campaign_config(conn, campaign, configs)
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("bound_kind", ("initial", "continuation", "recovery"))
+def test_mission_reserver_accepts_only_exact_bound_lineages(
+    monkeypatch: pytest.MonkeyPatch, bound_kind: str,
+) -> None:
+    """Initial, screening-continuation, and canonical recovery jobs are authenticated."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE unattended_missions(mission_id TEXT, state TEXT, expires_at_utc TEXT);
+        CREATE TABLE unattended_mission_drive_bindings(mission_id TEXT, candidate_id INTEGER, operator_job_id TEXT);
+        CREATE TABLE unattended_mission_campaign_bindings(mission_id TEXT, campaign_id INTEGER);
+        CREATE TABLE unattended_mission_drive_continuations(mission_id TEXT, campaign_id INTEGER, candidate_id INTEGER, predecessor_operator_job_id TEXT, continuation_operator_job_id TEXT);
+        CREATE TABLE operator_jobs(id TEXT, kind TEXT, action TEXT, state TEXT, owner_kind TEXT, owner_name TEXT, candidate_public_id TEXT, campaign_public_id TEXT, terminal_id TEXT, arguments_json TEXT, intent_sha256 TEXT, deadline_at_utc TEXT, idempotency_key TEXT);
+        CREATE TABLE drive_recoveries(root_job_id TEXT, predecessor_job_id TEXT, successor_job_id TEXT, ordinal INTEGER, replacement_idempotency_key TEXT);
+        CREATE TABLE operator_job_termination_records(job_id TEXT, activity_id TEXT, cause TEXT, termination_evidence TEXT, uncertainty TEXT, active_processes INTEGER);
+        CREATE TABLE operator_job_tree_end_authorities(operator_job_id TEXT);
+        CREATE TABLE professional_claim_releases(operator_job_id TEXT, attempt_id TEXT);
+    """)
+    conn.execute("INSERT INTO unattended_missions VALUES('mission', 'ACTIVE', '2099-01-01T00:00:00Z')")
+    conn.execute("INSERT INTO unattended_mission_campaign_bindings VALUES('mission', 8)")
+    conn.execute("INSERT INTO unattended_mission_drive_bindings VALUES('mission', 7, 'initial')")
+    conn.execute("INSERT INTO unattended_mission_drive_continuations VALUES('mission',8,7,'initial','continuation')")
+    for job_id, action in (("initial", "drive"), ("continuation", "drive"), ("recovery", "drive_recovery")):
+        conn.execute(
+            "INSERT INTO operator_jobs VALUES(?,?,?,'failed','windows-job','owner','candidate','campaign','research','[]','a','2099-01-01T00:00:00Z',?)",
+            (job_id, "drive", action, job_id),
+        )
+    conn.execute("INSERT INTO drive_recoveries VALUES('continuation','continuation','recovery',1,'recovery')")
+    job_id = {"initial": "initial", "continuation": "continuation", "recovery": "recovery"}[bound_kind]
+
+    class Coordinator:
+        def __init__(self, _conn: object) -> None:
+            pass
+
+        def reserve_execution_budget(self, *_args: object, **_kwargs: object) -> object:
+            return type("Reservation", (), {"replayed": False})()
+
+    monkeypatch.setattr("rtb.mission.MissionCoordinator", Coordinator)
+    monkeypatch.setattr(
+        "rtb.operator_jobs.progress.claim_attribution_from_environment", lambda: (job_id, "owner")
+    )
+    reserve = orchestrator_main._mission_execution_reserver(
+        conn, mission_id="mission", candidate=type("Candidate", (), {"id": 7})(),
+        campaign=type("Campaign", (), {"id": 8})(),
+    )
+
+    reserve("MODEL1", "exact-bound-drive")
+    conn.close()
+
+
+def test_early_mission_authority_reads_append_only_state_projection(
+    rtb_db_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Recovery ACTIVE is effective even though base authorization remains immutable."""
+    conn = db.connect(rtb_db_path)
+    try:
+        repository = MissionRepository(conn)
+        mission = repository.authorize("a" * 64, "{}", "2099-01-01T00:01:00Z")
+        repository.transition(
+            mission.mission_id, MissionState.NEEDS_DECISION, "recovery_pending", "native_failure",
+            "native-failure", expected_state="AUTHORIZED", expected_readiness="ready_to_author",
+            expected_pending_action=None,
+        )
+        repository.transition(
+            mission.mission_id, MissionState.ACTIVE, "authoring_verified", None, "technical-recovery",
+            expected_state="NEEDS_DECISION", expected_readiness="recovery_pending",
+            expected_pending_action=None,
+        )
+        assert conn.execute(
+            "SELECT state FROM unattended_missions WHERE mission_id=?", (mission.mission_id,)
+        ).fetchone() == ("AUTHORIZED",)
+
+        authority = orchestrator_main._MissionExecutionAuthority.__new__(
+            orchestrator_main._MissionExecutionAuthority
+        )
+        authority.conn, authority.mission_id, authority.job_id = conn, mission.mission_id, "successor"
+        authority.candidate, authority.campaign = type("Candidate", (), {"id": 7})(), type("Campaign", (), {"id": 8})()
+        monkeypatch.setattr(authority, "_assert_current_attribution", lambda: None)
+        monkeypatch.setattr(orchestrator_main, "_now_utc_iso", lambda: "2099-01-01T00:00:00Z")
+
+        authority.validate_before_prepare("MODEL4_REVALIDATION", "exact-current-claim")
+
+        repository.transition(
+            mission.mission_id, MissionState.NEEDS_DECISION, "recovery_pending", "later_failure",
+            "later-failure", expected_state="ACTIVE", expected_readiness="authoring_verified",
+            expected_pending_action=None,
+        )
+        assert conn.execute(
+            "SELECT state FROM unattended_missions WHERE mission_id=?", (mission.mission_id,)
+        ).fetchone() == ("AUTHORIZED",)
+        with pytest.raises(ValueError, match="mission execution authority is not active"):
+            authority.validate_before_prepare("MODEL4_REVALIDATION", "exact-current-claim")
+    finally:
+        conn.close()
+
+
+def test_recovery_early_authority_allows_its_exact_claim_and_utc_equivalent_expiry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A claimed retry reaches tick preparation; only dispatch reserves Model4."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE unattended_missions(mission_id TEXT, digest TEXT, state TEXT, readiness TEXT, measured_outcome TEXT, authorization_json TEXT, expires_at_utc TEXT);
+        CREATE TABLE unattended_mission_transitions(mission_id TEXT, ordinal INTEGER, from_state TEXT, to_state TEXT, readiness TEXT, measured_outcome TEXT, effect_id TEXT, recorded_at_utc TEXT);
+        CREATE TABLE unattended_mission_effects(mission_id TEXT, kind TEXT, state TEXT, effect_id TEXT);
+        CREATE TABLE professional_execution_claim_bindings(attempt_id TEXT, operator_job_id TEXT);
+        CREATE TABLE professional_stage_attempts(attempt_id TEXT, candidate_id INTEGER, stage TEXT, retry_ordinal INTEGER, state TEXT, receipt_json TEXT, verdict TEXT);
+        CREATE TABLE operator_job_oos_bindings(operator_job_id TEXT);
+        CREATE TABLE oos_results(candidate_id INTEGER);
+        CREATE TABLE unattended_mission_budget_reservations(mission_id TEXT, kind TEXT, logical_subject TEXT, intent_sha256 TEXT);
+        CREATE TABLE operator_jobs(id TEXT, intent_sha256 TEXT);
+        CREATE TABLE drive_recoveries(predecessor_job_id TEXT, successor_job_id TEXT);
+        CREATE TABLE unattended_mission_technical_recovery_authorities(
+            mission_id TEXT, campaign_id INTEGER, candidate_id INTEGER,
+            successor_operator_job_id TEXT, predecessor_operator_job_id TEXT, expires_at_utc TEXT
+        );
+    """)
+    conn.execute("INSERT INTO unattended_missions VALUES('mission','digest','AUTHORIZED','ready_to_author',NULL,'{}','2099-01-01T00:01:00+00:00')")
+    conn.execute("INSERT INTO unattended_mission_transitions VALUES('mission',1,'AUTHORIZED','ACTIVE','authoring_verified',NULL,'technical-recovery','2099-01-01T00:00:00Z')")
+    conn.execute("INSERT INTO operator_jobs VALUES('successor','intent')")
+    conn.execute("INSERT INTO drive_recoveries VALUES('predecessor','successor')")
+    conn.execute("INSERT INTO unattended_mission_budget_reservations VALUES('mission','DRIVE_ADMISSION','successor','intent')")
+    conn.execute("INSERT INTO unattended_mission_budget_reservations VALUES('mission','TRANSIENT_RETRY','successor','intent')")
+    conn.execute("INSERT INTO professional_stage_attempts VALUES('attempt',7,'winner-revalidation',2,'DISPATCHED',NULL,NULL)")
+    conn.execute("INSERT INTO professional_execution_claim_bindings VALUES('attempt','successor')")
+    authority = orchestrator_main._MissionExecutionAuthority.__new__(
+        orchestrator_main._MissionExecutionAuthority
+    )
+    authority.conn, authority.mission_id, authority.job_id = conn, "mission", "successor"
+    authority.candidate, authority.campaign = type("Candidate", (), {"id": 7})(), type("Campaign", (), {"id": 8})()
+    monkeypatch.setattr(authority, "_assert_current_attribution", lambda: None)
+    monkeypatch.setattr(
+        authority, "_recovery_authority",
+        lambda: ("predecessor", "2099-01-01T00:01:00+00:00", "a", "i", "d", "a", "i", "d"),
+    )
+    monkeypatch.setattr(orchestrator_main, "_now_utc_iso", lambda: "2099-01-01T00:00:00Z")
+
+    authority.validate_before_prepare("MODEL4_REVALIDATION", "attempt")
+    conn.execute("INSERT INTO professional_stage_attempts VALUES('prior',7,'winner-revalidation',1,'COMMITTED','receipt','PASS')")
+    conn.execute("INSERT INTO professional_execution_claim_bindings VALUES('prior','successor')")
+    with pytest.raises(ValueError, match="uncertain execution effects"):
+        authority.validate_before_prepare("MODEL4_REVALIDATION", "attempt")
+
+
+def test_recovery_early_authority_allows_passing_model4_before_exact_final_oos(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Final OOS accepts its own claim and the committed revalidation prerequisite."""
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE unattended_missions(mission_id TEXT, digest TEXT, state TEXT, readiness TEXT, measured_outcome TEXT, authorization_json TEXT, expires_at_utc TEXT);
+        CREATE TABLE unattended_mission_transitions(mission_id TEXT, ordinal INTEGER, from_state TEXT, to_state TEXT, readiness TEXT, measured_outcome TEXT, effect_id TEXT, recorded_at_utc TEXT);
+        CREATE TABLE unattended_mission_effects(mission_id TEXT, kind TEXT, state TEXT, effect_id TEXT);
+        CREATE TABLE professional_execution_claim_bindings(attempt_id TEXT, operator_job_id TEXT);
+        CREATE TABLE professional_stage_attempts(attempt_id TEXT, candidate_id INTEGER, stage TEXT, retry_ordinal INTEGER, state TEXT, receipt_json TEXT, verdict TEXT);
+        CREATE TABLE operator_job_oos_bindings(operator_job_id TEXT);
+        CREATE TABLE oos_results(candidate_id INTEGER);
+        CREATE TABLE unattended_mission_budget_reservations(mission_id TEXT, kind TEXT, logical_subject TEXT, intent_sha256 TEXT);
+        CREATE TABLE operator_jobs(id TEXT, intent_sha256 TEXT);
+        CREATE TABLE drive_recoveries(predecessor_job_id TEXT, successor_job_id TEXT);
+        CREATE TABLE unattended_mission_technical_recovery_authorities(
+            mission_id TEXT, campaign_id INTEGER, candidate_id INTEGER,
+            successor_operator_job_id TEXT, predecessor_operator_job_id TEXT, expires_at_utc TEXT
+        );
+    """)
+    conn.execute("INSERT INTO unattended_missions VALUES('mission','digest','AUTHORIZED','ready_to_author',NULL,'{}','2099-01-02T00:00:00+00:00')")
+    conn.execute("INSERT INTO unattended_mission_transitions VALUES('mission',1,'AUTHORIZED','ACTIVE','authoring_verified',NULL,'technical-recovery','2099-01-01T00:00:00Z')")
+    conn.execute("INSERT INTO operator_jobs VALUES('successor','intent')")
+    conn.execute("INSERT INTO drive_recoveries VALUES('p','successor')")
+    conn.execute("INSERT INTO unattended_mission_budget_reservations VALUES('mission','DRIVE_ADMISSION','successor','intent')")
+    conn.execute("INSERT INTO unattended_mission_budget_reservations VALUES('mission','TRANSIENT_RETRY','successor','intent')")
+    conn.execute("INSERT INTO professional_stage_attempts VALUES('model4',7,'winner-revalidation',2,'COMMITTED','receipt','PASS')")
+    conn.execute("INSERT INTO professional_stage_attempts VALUES('final',7,'final-oos',1,'DISPATCHED',NULL,NULL)")
+    conn.execute("INSERT INTO professional_execution_claim_bindings VALUES('model4','successor')")
+    conn.execute("INSERT INTO professional_execution_claim_bindings VALUES('final','successor')")
+    conn.execute("INSERT INTO unattended_mission_budget_reservations VALUES('mission','MODEL4_REVALIDATION','winner-revalidation;attempt=model4','digest')")
+    authority = orchestrator_main._MissionExecutionAuthority.__new__(orchestrator_main._MissionExecutionAuthority)
+    authority.conn, authority.mission_id, authority.job_id = conn, "mission", "successor"
+    authority.candidate, authority.campaign = type("Candidate", (), {"id": 7})(), type("Campaign", (), {"id": 8})()
+    monkeypatch.setattr(authority, "_assert_current_attribution", lambda: None)
+    monkeypatch.setattr(authority, "_recovery_authority", lambda: ("p", "2099-01-02T00:00:00+00:00", "a", "i", "d", "a", "i", "d"))
+    monkeypatch.setattr(orchestrator_main, "_now_utc_iso", lambda: "2099-01-01T00:00:00Z")
+
+    authority.validate_before_prepare("FINAL_OOS", "final")
+    conn.execute("INSERT INTO professional_stage_attempts VALUES('conflict',7,'final-oos',2,'DISPATCHED',NULL,NULL)")
+    conn.execute("INSERT INTO professional_execution_claim_bindings VALUES('conflict','successor')")
+    with pytest.raises(ValueError, match="mission technical recovery"):
+        authority.validate_before_prepare("FINAL_OOS", "final")
+
+
+def test_recovery_transient_credit_binds_one_exact_retry_subject(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A recovery retry is idempotent only for its immutable external subject."""
+    from contextlib import nullcontext
+
+    conn = sqlite3.connect(":memory:")
+    conn.executescript("""
+        CREATE TABLE operator_jobs(id TEXT, intent_sha256 TEXT);
+        CREATE TABLE unattended_mission_technical_recovery_authorities(
+            mission_id TEXT, successor_operator_job_id TEXT
+        );
+        CREATE TABLE unattended_mission_budget_reservations(
+            mission_id TEXT, reservation_id TEXT, kind TEXT, logical_subject TEXT, intent_sha256 TEXT
+        );
+        CREATE TABLE unattended_mission_technical_recovery_transient_uses(
+            mission_id TEXT, successor_operator_job_id TEXT, reservation_id TEXT,
+            retry_subject TEXT, intent_sha256 TEXT
+        );
+    """)
+    conn.execute("INSERT INTO operator_jobs VALUES('successor','intent')")
+    conn.execute("INSERT INTO unattended_mission_budget_reservations VALUES('mission','credit','TRANSIENT_RETRY','successor','intent')")
+    authority = orchestrator_main._MissionExecutionAuthority.__new__(orchestrator_main._MissionExecutionAuthority)
+    authority.conn, authority.mission_id, authority.job_id = conn, "mission", "successor"
+    monkeypatch.setattr(authority, "_recovery_authority", lambda: ("p",))
+    monkeypatch.setattr("rtb.storage.missions.mission_write_authority", lambda _conn: nullcontext())
+
+    reservations_before = conn.execute(
+        "SELECT COUNT(*) FROM unattended_mission_budget_reservations"
+    ).fetchone()[0]
+    authority("TRANSIENT_RETRY", "winner-revalidation-retry;attempt=exact")
+    authority("TRANSIENT_RETRY", "winner-revalidation-retry;attempt=exact")
+    with pytest.raises(ValueError, match="already consumed"):
+        authority("TRANSIENT_RETRY", "winner-revalidation-retry;attempt=different")
+    assert conn.execute(
+        "SELECT retry_subject FROM unattended_mission_technical_recovery_transient_uses"
+    ).fetchall() == [("winner-revalidation-retry;attempt=exact",)]
+    assert conn.execute(
+        "SELECT COUNT(*) FROM unattended_mission_budget_reservations"
+    ).fetchone()[0] == reservations_before

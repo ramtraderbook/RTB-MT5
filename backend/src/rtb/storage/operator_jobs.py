@@ -138,6 +138,58 @@ def _owner_absent_diagnostic(source: TreeEndAuthoritySource) -> str:
     return _OWNER_ABSENT_DIAGNOSTICS[source]
 
 
+def _is_known_mission_authentication_refusal(
+    conn: sqlite3.Connection, job_id: str,
+) -> bool:
+    """Identify the one pre-dispatch refusal that may safely be retried.
+
+    It is a stable predecessor predicate: later work belongs to a successor,
+    never retroactively changes this edge. Every other refused drive remains
+    unrecoverable.
+    """
+    return conn.execute(
+        "SELECT 1 FROM operator_jobs p "
+        "JOIN unattended_mission_drive_continuations n "
+        "ON n.continuation_operator_job_id=p.id "
+        "JOIN unattended_mission_drive_bindings d ON d.mission_id=n.mission_id "
+        "AND d.candidate_id=n.candidate_id AND d.operator_job_id=n.predecessor_operator_job_id "
+        "JOIN unattended_mission_campaign_bindings b ON b.mission_id=n.mission_id "
+        "WHERE p.id=? AND p.kind='drive' AND p.state='refused' AND p.exit_code=5 "
+        "AND p.owner_kind='windows-job' AND p.owner_name IS NOT NULL "
+        "AND n.campaign_id=b.campaign_id AND n.candidate_id=d.candidate_id "
+        "AND p.candidate_public_id=(SELECT candidate_id FROM candidates WHERE id=n.candidate_id) "
+        "AND p.campaign_public_id=(SELECT campaign_id FROM campaigns WHERE id=n.campaign_id) "
+        "AND json_valid(p.stdout) AND json_extract(p.stdout,'$.kind')='REFUSED' "
+        "AND json_extract(p.stdout,'$.exit_code')=5 "
+        "AND json_extract(p.stdout,'$.failure')="
+        "'mission/job/candidate/campaign binding is not authenticated' "
+        "AND json_extract(p.stdout,'$.candidate_id')=(SELECT candidate_id FROM candidates "
+        "WHERE id=n.candidate_id) "
+        "AND json_extract(p.stdout,'$.campaign_id')=(SELECT campaign_id FROM campaigns "
+        "WHERE id=n.campaign_id) "
+        "AND json_type(p.stdout,'$.attempts')='null' "
+        "AND json_type(p.stdout,'$.oos_backtest_id')='null' "
+        "AND json_type(p.stdout,'$.final_state')='null' "
+        "AND json_type(p.stdout,'$.stopped_at')='null' "
+        "AND NOT EXISTS(SELECT 1 FROM professional_execution_claim_bindings e "
+        "WHERE e.operator_job_id=p.id) "
+        "AND NOT EXISTS(SELECT 1 FROM operator_job_oos_bindings o WHERE o.operator_job_id=p.id)",
+        (job_id,),
+    ).fetchone() is not None
+
+
+def _is_pre_dispatch_mission_authentication_refusal(
+    conn: sqlite3.Connection, job_id: str,
+) -> bool:
+    """Require the stricter no-attempt evidence condition only before recovery."""
+    return _is_known_mission_authentication_refusal(conn, job_id) and conn.execute(
+        "SELECT 1 FROM unattended_mission_drive_continuations n WHERE "
+        "n.continuation_operator_job_id=? AND NOT EXISTS("
+        "SELECT 1 FROM professional_stage_attempts a WHERE a.candidate_id=n.candidate_id)",
+        (job_id,),
+    ).fetchone() is not None
+
+
 def is_canonical_drive_recovery_lineage_member(
     conn: sqlite3.Connection, job_id: str,
 ) -> bool:
@@ -178,28 +230,45 @@ def is_canonical_drive_recovery_lineage_member(
         "SELECT 1 FROM drive_recoveries WHERE successor_job_id=?", (root,)
     ).fetchone() is not None:
         return False
-    return all(conn.execute(
-        "SELECT 1 FROM operator_jobs AS predecessor JOIN operator_jobs AS successor "
-        "ON successor.id=? WHERE predecessor.id=? AND predecessor.kind='drive' "
-            "AND predecessor.owner_kind='windows-job' AND predecessor.owner_name IS NOT NULL "
-            "AND (predecessor.state='failed' OR (predecessor.state='lost' AND EXISTS("
-            "SELECT 1 FROM operator_job_termination_records t "
-            "JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id "
-            "JOIN professional_claim_releases r ON r.operator_job_id=t.job_id "
-            "AND t.activity_id=r.attempt_id || ':mt5' "
-            "WHERE t.job_id=predecessor.id AND t.cause IN ('watchdog','absolute_deadline') "
-            "AND t.termination_evidence='invoked_affected' AND t.uncertainty='none' "
-            "AND t.active_processes=0))) AND successor.kind='drive' "
-        "AND successor.action='drive_recovery' "
-        "AND successor.candidate_public_id=predecessor.candidate_public_id "
-        "AND successor.campaign_public_id IS predecessor.campaign_public_id "
-        "AND successor.terminal_id IS predecessor.terminal_id "
-        "AND successor.arguments_json=predecessor.arguments_json "
-        "AND successor.intent_sha256 IS predecessor.intent_sha256 "
-        "AND successor.deadline_at_utc IS predecessor.deadline_at_utc "
-        "AND successor.idempotency_key=?",
-        (row[2], row[1], row[4]),
-    ).fetchone() is not None for row in rows)
+    def edge_is_valid(row: tuple[object, ...]) -> bool:
+        predecessor_id = str(row[1])
+        refused = conn.execute(
+            "SELECT state FROM operator_jobs WHERE id=?", (predecessor_id,)
+        ).fetchone() == ("refused",)
+        predecessor_authorized = (
+            _is_known_mission_authentication_refusal(conn, predecessor_id)
+            if refused else conn.execute(
+                "SELECT 1 FROM operator_jobs predecessor WHERE predecessor.id=? "
+                "AND predecessor.kind='drive' AND predecessor.owner_kind='windows-job' "
+                "AND predecessor.owner_name IS NOT NULL AND (predecessor.state='failed' "
+                "OR (predecessor.state='lost' AND EXISTS("
+                "SELECT 1 FROM operator_job_termination_records t "
+                "JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id "
+                "JOIN professional_claim_releases r ON r.operator_job_id=t.job_id "
+                "AND t.activity_id=r.attempt_id || ':mt5' "
+                "WHERE t.job_id=predecessor.id AND t.cause IN ('watchdog','absolute_deadline') "
+                "AND t.termination_evidence='invoked_affected' AND t.uncertainty='none' "
+                "AND t.active_processes=0)))",
+                (predecessor_id,),
+            ).fetchone() is not None
+        )
+        if not predecessor_authorized:
+            return False
+        return conn.execute(
+            "SELECT 1 FROM operator_jobs predecessor JOIN operator_jobs successor "
+            "ON successor.id=? WHERE predecessor.id=? AND successor.kind='drive' "
+            "AND successor.action='drive_recovery' "
+            "AND successor.candidate_public_id=predecessor.candidate_public_id "
+            "AND successor.campaign_public_id IS predecessor.campaign_public_id "
+            "AND successor.terminal_id IS predecessor.terminal_id "
+            "AND successor.arguments_json=predecessor.arguments_json "
+            "AND successor.intent_sha256 IS predecessor.intent_sha256 "
+            "AND successor.deadline_at_utc IS predecessor.deadline_at_utc "
+            "AND successor.idempotency_key=?",
+            (row[2], predecessor_id, row[4]),
+        ).fetchone() is not None
+
+    return all(edge_is_valid(row) for row in rows)
 
 
 class OperatorJobRepository:
@@ -283,75 +352,90 @@ class OperatorJobRepository:
     ) -> tuple[OperatorJob, dict[str, str | int], bool]:
         """Append one deterministic replacement for a proven-dead failed drive."""
         with transaction(self.conn):
-            predecessor = self.get(job_id)
-            controlled_lost = self.conn.execute(
-                "SELECT 1 FROM operator_job_termination_records t "
-                "JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id "
-                "JOIN professional_claim_releases r ON r.operator_job_id=t.job_id "
-                "AND t.activity_id=r.attempt_id || ':mt5' "
-                "WHERE t.job_id=? AND t.cause IN ('watchdog','absolute_deadline') "
-                "AND t.termination_evidence='invoked_affected' AND t.uncertainty='none' "
-                "AND t.active_processes=0",
-                (job_id,),
-            ).fetchone() is not None
-            recoverable_states = {"failed", "lost"} if controlled_lost else {"failed"}
-            if (
-                predecessor.kind != "drive"
-                or predecessor.state not in recoverable_states
-                or predecessor.owner_kind != "windows-job" or not predecessor.owner_name
-                or predecessor.deadline_at_utc is None
-                or predecessor.campaign_public_id is None or predecessor.terminal_id is None
-                or predecessor.intent_sha256 is None
-            ):
-                raise ValueError("drive has no recoverable durable authority")
-            if not owner_absent:
-                raise ValueError("failed drive owner is still active or cannot be authenticated")
-            existing = self.conn.execute(
-                "SELECT root_job_id,successor_job_id,ordinal FROM drive_recoveries "
-                "WHERE predecessor_job_id=?", (predecessor.id,)
-            ).fetchone()
-            if existing is not None:
-                successor = self.get(str(existing[1]))
-                return successor, {
-                    "root_job_id": str(existing[0]), "predecessor_job_id": predecessor.id,
-                    "successor_job_id": successor.id, "ordinal": int(existing[2]),
-                }, False
-            if _utc(predecessor.deadline_at_utc) <= _utc(_now()):
-                raise ValueError("failed drive campaign runtime deadline has elapsed")
-            active = self.active_drive(
-                terminal_id=str(predecessor.terminal_id),
-                campaign_public_id=str(predecessor.campaign_public_id),
-                candidate_public_id=predecessor.candidate_public_id,
-            )
-            if active is not None:
-                raise ValueError("an active execution still owns the failed drive scope")
-            parent = self.conn.execute(
-                "SELECT root_job_id,ordinal FROM drive_recoveries WHERE successor_job_id=?",
-                (predecessor.id,),
-            ).fetchone()
-            root_job_id = predecessor.id if parent is None else str(parent[0])
-            ordinal = 1 if parent is None else int(parent[1]) + 1
-            recovery_payload = json.dumps(
-                {"ordinal": ordinal, "predecessor_job_id": predecessor.id,
-                 "root_job_id": root_job_id}, sort_keys=True, separators=(",", ":"),
-            )
-            replacement_key = "drive-recovery-" + hashlib.sha256(
-                recovery_payload.encode("utf-8")
-            ).hexdigest()
-            successor = self.create(
-                kind="drive", candidate_public_id=predecessor.candidate_public_id,
-                campaign_public_id=predecessor.campaign_public_id,
-                terminal_id=predecessor.terminal_id, arguments=predecessor.arguments,
-                action="drive_recovery", intent_sha256=predecessor.intent_sha256,
-                idempotency_key=replacement_key, deadline_at_utc=predecessor.deadline_at_utc,
-                _commit=False,
-            )
-            self.conn.execute(
-                "INSERT INTO drive_recoveries "
-                "(root_job_id,predecessor_job_id,successor_job_id,ordinal,"
-                "replacement_idempotency_key,created_at_utc) VALUES (?,?,?,?,?,?)",
-                (root_job_id, predecessor.id, successor.id, ordinal, replacement_key, _now()),
-            )
+            return self._recover_failed_drive_in_transaction(job_id, owner_absent=owner_absent)
+
+    def _recover_failed_drive_in_transaction(
+        self, job_id: str, *, owner_absent: bool
+    ) -> tuple[OperatorJob, dict[str, str | int], bool]:
+        """Recovery primitive for a caller that already owns the write transaction.
+
+        The generic public method retains its transaction boundary; coordinated
+        mission recovery composes this variant with its authority receipts.
+        """
+        if not self.conn.in_transaction:
+            raise RuntimeError("drive recovery transaction authority is required")
+        predecessor = self.get(job_id)
+        controlled_lost = self.conn.execute(
+            "SELECT 1 FROM operator_job_termination_records t "
+            "JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id "
+            "JOIN professional_claim_releases r ON r.operator_job_id=t.job_id "
+            "AND t.activity_id=r.attempt_id || ':mt5' "
+            "WHERE t.job_id=? AND t.cause IN ('watchdog','absolute_deadline') "
+            "AND t.termination_evidence='invoked_affected' AND t.uncertainty='none' "
+            "AND t.active_processes=0",
+            (job_id,),
+        ).fetchone() is not None
+        recoverable_states = {"failed", "lost"} if controlled_lost else {"failed"}
+        recoverable_refusal = _is_pre_dispatch_mission_authentication_refusal(
+            self.conn, predecessor.id
+        )
+        if (
+            predecessor.kind != "drive"
+            or (predecessor.state not in recoverable_states and not recoverable_refusal)
+            or predecessor.owner_kind != "windows-job" or not predecessor.owner_name
+            or predecessor.deadline_at_utc is None
+            or predecessor.campaign_public_id is None or predecessor.terminal_id is None
+            or predecessor.intent_sha256 is None
+        ):
+            raise ValueError("drive has no recoverable durable authority")
+        if not owner_absent:
+            raise ValueError("failed drive owner is still active or cannot be authenticated")
+        existing = self.conn.execute(
+            "SELECT root_job_id,successor_job_id,ordinal FROM drive_recoveries "
+            "WHERE predecessor_job_id=?", (predecessor.id,)
+        ).fetchone()
+        if existing is not None:
+            successor = self.get(str(existing[1]))
+            return successor, {
+                "root_job_id": str(existing[0]), "predecessor_job_id": predecessor.id,
+                "successor_job_id": successor.id, "ordinal": int(existing[2]),
+            }, False
+        if _utc(predecessor.deadline_at_utc) <= _utc(_now()):
+            raise ValueError("failed drive campaign runtime deadline has elapsed")
+        active = self.active_drive(
+            terminal_id=str(predecessor.terminal_id),
+            campaign_public_id=str(predecessor.campaign_public_id),
+            candidate_public_id=predecessor.candidate_public_id,
+        )
+        if active is not None:
+            raise ValueError("an active execution still owns the failed drive scope")
+        parent = self.conn.execute(
+            "SELECT root_job_id,ordinal FROM drive_recoveries WHERE successor_job_id=?",
+            (predecessor.id,),
+        ).fetchone()
+        root_job_id = predecessor.id if parent is None else str(parent[0])
+        ordinal = 1 if parent is None else int(parent[1]) + 1
+        recovery_payload = json.dumps(
+            {"ordinal": ordinal, "predecessor_job_id": predecessor.id,
+             "root_job_id": root_job_id}, sort_keys=True, separators=(",", ":"),
+        )
+        replacement_key = "drive-recovery-" + hashlib.sha256(
+            recovery_payload.encode("utf-8")
+        ).hexdigest()
+        successor = self.create(
+            kind="drive", candidate_public_id=predecessor.candidate_public_id,
+            campaign_public_id=predecessor.campaign_public_id,
+            terminal_id=predecessor.terminal_id, arguments=predecessor.arguments,
+            action="drive_recovery", intent_sha256=predecessor.intent_sha256,
+            idempotency_key=replacement_key, deadline_at_utc=predecessor.deadline_at_utc,
+            _commit=False,
+        )
+        self.conn.execute(
+            "INSERT INTO drive_recoveries "
+            "(root_job_id,predecessor_job_id,successor_job_id,ordinal,"
+            "replacement_idempotency_key,created_at_utc) VALUES (?,?,?,?,?,?)",
+            (root_job_id, predecessor.id, successor.id, ordinal, replacement_key, _now()),
+        )
         return successor, {
             "root_job_id": root_job_id, "predecessor_job_id": predecessor.id,
             "successor_job_id": successor.id, "ordinal": ordinal,

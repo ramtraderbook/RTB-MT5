@@ -119,7 +119,14 @@ def test_research_workflow_exposes_persisted_screening_review_and_human_decision
         item.tool.name: item.tool for item in build_research_workflow_tool_definitions(None)
     }
 
-    assert {"get_screening_review", "record_screening_decision"} <= definitions.keys()
+    assert {
+        "get_screening_review", "record_screening_decision", "grant_post_screening_final_oos",
+    } <= definitions.keys()
+    grant = definitions["grant_post_screening_final_oos"]
+    assert grant.inputSchema["required"] == [
+        "mission_id", "candidate_id", "actor", "idempotency_key",
+    ]
+    assert "immutable original mission authority" in grant.description
     decision = definitions["record_screening_decision"]
     assert decision.inputSchema["required"] == ["candidate_id", "decision", "actor"]
     assert "HUMAN operator" in decision.description
@@ -168,7 +175,18 @@ def test_screening_review_is_an_additive_persisted_projection_and_decision_is_wr
             existing.append(decision)
             return decision
 
-    monkeypatch.setattr(research_workflow, "ScreeningRepository", Repository)
+    class Coordinator:
+        def __init__(self, _conn: object) -> None:
+            pass
+
+        def record_screening_decision(self, **kwargs: object) -> object:
+            if existing:
+                raise ValueError("screening decision is immutable")
+            calls.append(kwargs)
+            existing.append(decision)
+            return decision
+
+    monkeypatch.setattr(research_workflow, "MissionCoordinator", Coordinator)
     context = ResearchWorkflowContext(conn=object(), now_fn=lambda: "now")  # type: ignore[arg-type]
     definitions = {
         item.tool.name: item for item in build_research_workflow_tool_definitions(context)
@@ -1004,6 +1022,57 @@ def test_mcp_progress_is_select_only_does_not_reconcile_and_has_default_index_ur
         sqlite3.SQLITE_INSERT, sqlite3.SQLITE_UPDATE, sqlite3.SQLITE_DELETE,
         sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_PRAGMA,
     }
+
+
+def test_mcp_drive_uses_session_workspace_root_when_omitted(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    """MCP drives retain the server's isolated generation workspace by default."""
+    configured_root = tmp_path / "isolated-generation"
+    admitted: list[object] = []
+    job = SimpleNamespace(
+        id="one-job", state="queued", candidate_public_id="candidate-1",
+    )
+
+    def admit(*args: object, **kwargs: object) -> object:
+        admitted.append(args[2])
+        return job
+
+    monkeypatch.setattr(research_workflow, "admit_candidate_drive", admit)
+    infrastructure = ResearchSessionInfrastructure(
+        conn=object(),  # type: ignore[arg-type]
+        approved=object(),  # type: ignore[arg-type]
+        binding_path=tmp_path / "active.json",
+        workspace_root=configured_root,
+        kernel_root=tmp_path / "kernel",
+        report_base_url="",
+        reports_enabled=False,
+        now_fn=lambda: "now",
+        compile_factory=lambda *_args: None,
+        smoke_factory=lambda *_args, **_kwargs: None,
+        diagnostic_factory=lambda *_args, **_kwargs: None,
+    )
+    context = ResearchWorkflowContext(
+        conn=object(),  # type: ignore[arg-type]
+        now_fn=lambda: "now",
+        session_infrastructure=infrastructure,
+        registry=object(),  # type: ignore[arg-type]
+        db_path=tmp_path / "research.db",
+        registry_path=tmp_path / "terminals.yaml",
+        pipeline_profile_root=tmp_path,
+    )
+    definition = next(
+        item for item in build_research_workflow_tool_definitions(context)
+        if item.tool.name == "drive_candidate"
+    )
+
+    payload = _payload(definition.handler(None, {
+        "candidate_id": "candidate-1", "terminal_id": "research", "profile": "profile.json",
+        "oos_spend_confirmed": True,
+    }))
+
+    assert payload["job_id"] == "one-job"
+    assert admitted[0].workspace_root == str(configured_root)  # type: ignore[union-attr]
 
 
 @pytest.mark.parametrize("explicit_root", [False, True])

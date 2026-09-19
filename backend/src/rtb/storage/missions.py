@@ -104,6 +104,163 @@ class MissionRepository:
                 (mission_id, candidate_id, operator_job_id),
             )
 
+    def bind_native_continuation_drive(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int, operator_job_id: str,
+    ) -> None:
+        """Append a new job only after the exact persisted screening continuation."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            decision = self._conn.execute(
+                "SELECT recorded_at_utc FROM screening_decisions WHERE candidate_id=? "
+                "AND campaign_id=? AND decision='continue'", (candidate_id, campaign_id)
+            ).fetchone()
+            predecessor = self._conn.execute(
+                "SELECT operator_job_id FROM unattended_mission_drive_bindings WHERE mission_id=? "
+                "AND candidate_id=?", (mission_id, candidate_id)
+            ).fetchone()
+            if decision is None or predecessor is None:
+                raise ValueError("mission-bound screening continuation is missing or invalid")
+            existing = self._conn.execute(
+                "SELECT continuation_operator_job_id FROM unattended_mission_drive_continuations "
+                "WHERE mission_id=? AND candidate_id=? AND screening_decision_recorded_at_utc=?",
+                (mission_id, candidate_id, decision[0]),
+            ).fetchone()
+            if existing is not None:
+                if existing[0] == operator_job_id:
+                    return
+                raise ValueError("mission-bound screening continuation is already reserved")
+            self._conn.execute(
+                "INSERT INTO unattended_mission_drive_continuations("
+                "mission_id,campaign_id,candidate_id,predecessor_operator_job_id,"
+                "continuation_operator_job_id,screening_decision_recorded_at_utc) VALUES(?,?,?,?,?,?)",
+                (mission_id, campaign_id, candidate_id, predecessor[0], operator_job_id, decision[0]),
+            )
+
+    def grant_post_screening_final_oos(
+        self, mission_id: str, *, campaign_id: int, candidate_id: int,
+        grant_id: str, actor: str, now: datetime,
+    ) -> str:
+        """Append one human-attributed final-OOS authority after screening continue."""
+        if not grant_id or not actor.strip():
+            raise ValueError("post-screening final-OOS grant identity and actor are required")
+        now = now.astimezone(UTC)
+        granted_at_utc = now.isoformat(timespec="microseconds").replace("+00:00", "Z")
+        with mission_write_authority(self._conn), transaction(self._conn):
+            replay = self._conn.execute(
+                "SELECT mission_id,campaign_id,candidate_id,actor FROM "
+                "unattended_mission_post_screening_final_oos_grants WHERE grant_id=?",
+                (grant_id,),
+            ).fetchone()
+            requested = (mission_id, campaign_id, candidate_id, actor)
+            if replay is not None:
+                if replay == requested:
+                    return "replayed"
+                raise ValueError("post-screening final-OOS grant identity is already bound to different authority")
+            record = self.get(mission_id)
+            expires = datetime.fromisoformat(record.expires_at_utc.replace("Z", "+00:00"))
+            decision = self._conn.execute(
+                "SELECT recorded_at_utc FROM screening_decisions WHERE candidate_id=? "
+                "AND campaign_id=? AND decision='continue'", (candidate_id, campaign_id)
+            ).fetchone()
+            try:
+                predecessor_operator_job_id = self.screening_pause_predecessor(
+                    mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+                )
+            except ValueError as error:
+                raise ValueError("post-screening final-OOS grant is missing or invalid") from error
+            if (
+                record.state.value != "ACTIVE" or record.readiness != "ready_for_pipeline_admission"
+                or expires <= now or decision is None
+            ):
+                raise ValueError("post-screening final-OOS grant is missing or invalid")
+            conflict = self._conn.execute(
+                "SELECT grant_id FROM unattended_mission_post_screening_final_oos_grants "
+                "WHERE mission_id=? AND candidate_id=?", (mission_id, candidate_id)
+            ).fetchone()
+            if conflict is not None:
+                raise ValueError("post-screening final-OOS grant is already bound to this mission candidate")
+            self._conn.execute(
+                "INSERT INTO unattended_mission_post_screening_final_oos_grants("
+                "mission_id,campaign_id,candidate_id,predecessor_operator_job_id,grant_id,actor,"
+                "screening_decision_recorded_at_utc,granted_at_utc) VALUES(?,?,?,?,?,?,?,?)",
+                (mission_id, campaign_id, candidate_id, predecessor_operator_job_id, grant_id,
+                 actor, decision[0], granted_at_utc),
+            )
+        return "granted"
+
+    def has_final_oos_authority(
+        self, mission_id: str, *, campaign_id: int, candidate_id: int,
+    ) -> bool:
+        """Return frozen initial authority or its exact append-only screening grant."""
+        try:
+            authorization = json.loads(self.get(mission_id).authorization_json)
+        except (json.JSONDecodeError, KeyError):
+            return False
+        return bool(authorization.get("allow_final_oos")) or self._conn.execute(
+            "SELECT 1 FROM unattended_mission_post_screening_final_oos_grants "
+            "WHERE mission_id=? AND campaign_id=? AND candidate_id=?",
+            (mission_id, campaign_id, candidate_id),
+        ).fetchone() is not None
+
+    def has_final_oos_authority_for_effect(self, mission_id: str, effect_id: str | None) -> bool:
+        """Resolve an already-bound native final-OOS effect to its exact authority."""
+        if effect_id is None:
+            return False
+        try:
+            if json.loads(self.get(mission_id).authorization_json).get("allow_final_oos"):
+                return True
+        except (json.JSONDecodeError, KeyError):
+            return False
+        row = self._conn.execute(
+            "SELECT campaign_id,candidate_id FROM unattended_mission_drive_continuations "
+            "WHERE mission_id=? AND final_oos_effect_id=?",
+            (mission_id, effect_id),
+        ).fetchone()
+        return row is not None and self.has_final_oos_authority(
+            mission_id, campaign_id=row[0], candidate_id=row[1]
+        )
+
+    def reserve_final_oos_continuation_drive(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+        operator_job_id: str, effect_id: str, intent_sha256: str, now: datetime,
+    ) -> None:
+        """Bind one continuation job to the unique explicit final-OOS intent."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            record = self.get(mission_id)
+            expires = datetime.fromisoformat(record.expires_at_utc.replace("Z", "+00:00"))
+            if (
+                record.state.value != "ACTIVE" or record.readiness != "ready_for_pipeline_admission"
+                or expires <= now
+                or not self.has_final_oos_authority(
+                    mission_id, campaign_id=campaign_id, candidate_id=candidate_id
+                )
+            ):
+                raise ValueError("mission-bound final-OOS intent is missing or invalid")
+            decision = self._conn.execute(
+                "SELECT recorded_at_utc FROM screening_decisions WHERE candidate_id=? "
+                "AND campaign_id=? AND decision='continue'", (candidate_id, campaign_id)
+            ).fetchone()
+            predecessor = self._conn.execute(
+                "SELECT operator_job_id FROM unattended_mission_drive_bindings WHERE mission_id=? "
+                "AND candidate_id=?", (mission_id, candidate_id)
+            ).fetchone()
+            if decision is None or predecessor is None or self._conn.execute(
+                "SELECT 1 FROM unattended_mission_effects WHERE mission_id=? AND kind='FINAL_OOS'",
+                (mission_id,),
+            ).fetchone() is not None:
+                raise ValueError("mission-bound final-OOS intent is already reserved")
+            self._conn.execute(
+                "INSERT INTO unattended_mission_effects(mission_id,effect_id,kind,intent_sha256,state) "
+                "VALUES(?,?,?,?, 'DISPATCHED')",
+                (mission_id, effect_id, "FINAL_OOS", intent_sha256),
+            )
+            self._conn.execute(
+                "INSERT INTO unattended_mission_drive_continuations("
+                "mission_id,campaign_id,candidate_id,predecessor_operator_job_id,"
+                "continuation_operator_job_id,final_oos_effect_id,screening_decision_recorded_at_utc) "
+                "VALUES(?,?,?,?,?,?,?)",
+                (mission_id, campaign_id, candidate_id, predecessor[0], operator_job_id, effect_id, decision[0]),
+            )
+
     def reserve_final_oos_drive(
         self, mission_id: str, *, candidate_id: int, campaign_id: int,
         operator_job_id: str, effect_id: str, intent_sha256: str, now: datetime,
@@ -254,6 +411,70 @@ class MissionRepository:
                 (mission_id, reservation_id, budget_kind.value, logical_subject, intent_sha256, reserved_at_utc),
             )
         return "reserved"
+
+    def screening_pause_predecessor(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+    ) -> str:
+        """Return only the exact native screening-pause predecessor identity."""
+        latest = self._conn.execute(
+            "SELECT j.id,j.state,j.exit_code,j.stdout,c.candidate_id,campaign.campaign_id "
+            "FROM unattended_mission_drive_bindings d "
+            "JOIN candidates c ON c.id=d.candidate_id JOIN campaigns campaign ON campaign.id=c.campaign_id "
+            "JOIN operator_jobs j ON j.id=d.operator_job_id WHERE d.mission_id=? AND c.id=? AND c.campaign_id=?",
+            (mission_id, candidate_id, campaign_id),
+        ).fetchone()
+        from rtb.operator_jobs.native_outcome import classify_native_operator_decision_required
+        if latest is None or classify_native_operator_decision_required(
+            state=latest[1], exit_code=latest[2], stdout=latest[3],
+            candidate_id=latest[4], campaign_id=latest[5],
+        ) is None:
+            raise ValueError("mission screening decision is not bound to a native pause")
+        return latest[0]
+
+    def require_screening_pause(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+    ) -> None:
+        """Refuse any mission-bound decision not tied to its exact native pause."""
+        if self.get(mission_id).state.value != "NEEDS_DECISION":
+            raise ValueError("mission screening decision is not bound to a native pause")
+        self.screening_pause_predecessor(
+            mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+        )
+
+    def resume_screening_continuation(self, mission_id: str, *, candidate_id: int, campaign_id: int) -> None:
+        """Reactivate only the exact persisted native screening pause."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            self.require_screening_pause(
+                mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+            )
+            decision = self._conn.execute(
+                "SELECT 1 FROM screening_decisions WHERE candidate_id=? AND campaign_id=? AND decision='continue'",
+                (candidate_id, campaign_id),
+            ).fetchone()
+            if decision is None:
+                raise ValueError("mission screening continuation is not bound to a native pause")
+            record = self.get(mission_id)
+            self.transition(
+                mission_id, __import__("rtb.mission", fromlist=["MissionState"]).MissionState.ACTIVE,
+                record.readiness, None, None, expected_state="NEEDS_DECISION",
+                expected_readiness=record.readiness, expected_pending_action=record.pending_action,
+            )
+
+    def reject_screening_continuation(
+        self, mission_id: str, *, candidate_id: int, campaign_id: int,
+    ) -> None:
+        """Terminally reject only the exact native screening pause."""
+        with mission_write_authority(self._conn), transaction(self._conn):
+            self.require_screening_pause(
+                mission_id, candidate_id=candidate_id, campaign_id=campaign_id
+            )
+            record = self.get(mission_id)
+            self.transition(
+                mission_id, __import__("rtb.mission", fromlist=["MissionState"]).MissionState.REJECTED,
+                record.readiness, "native_screening_rejected", None,
+                expected_state="NEEDS_DECISION", expected_readiness=record.readiness,
+                expected_pending_action=record.pending_action,
+            )
 
     def get_by_digest(self, digest: str):
         return self._get("digest", digest)

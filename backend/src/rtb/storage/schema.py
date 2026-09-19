@@ -4853,6 +4853,260 @@ BEGIN SELECT RAISE(ABORT,'unattended mission budget reservation domain is invali
 """
 
 
+_MIGRATION_082_UNATTENDED_MISSION_SCREENING_CONTINUATIONS = """
+CREATE TABLE unattended_mission_drive_continuations(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    predecessor_operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    continuation_operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    final_oos_effect_id TEXT UNIQUE REFERENCES unattended_mission_effects(effect_id),
+    screening_decision_recorded_at_utc TEXT NOT NULL,
+    PRIMARY KEY(mission_id, continuation_operator_job_id),
+    UNIQUE(mission_id, candidate_id, screening_decision_recorded_at_utc)
+) STRICT;
+CREATE TRIGGER unattended_mission_drive_continuations_no_update BEFORE UPDATE ON unattended_mission_drive_continuations
+BEGIN SELECT RAISE(ABORT,'unattended mission continuation is immutable'); END;
+CREATE TRIGGER unattended_mission_drive_continuations_no_delete BEFORE DELETE ON unattended_mission_drive_continuations
+BEGIN SELECT RAISE(ABORT,'unattended mission continuation is immutable'); END;
+CREATE TRIGGER unattended_mission_drive_continuations_no_reinsert BEFORE INSERT ON unattended_mission_drive_continuations
+WHEN EXISTS(SELECT 1 FROM unattended_mission_drive_continuations WHERE
+    predecessor_operator_job_id=NEW.predecessor_operator_job_id
+    OR continuation_operator_job_id=NEW.continuation_operator_job_id
+    OR (NEW.final_oos_effect_id IS NOT NULL AND final_oos_effect_id=NEW.final_oos_effect_id)
+    OR (mission_id=NEW.mission_id AND candidate_id=NEW.candidate_id
+        AND screening_decision_recorded_at_utc=NEW.screening_decision_recorded_at_utc)
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission continuation is immutable'); END;
+CREATE TRIGGER unattended_mission_drive_continuations_requires_write_authority BEFORE INSERT ON unattended_mission_drive_continuations
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_drive_continuations_subjects BEFORE INSERT ON unattended_mission_drive_continuations
+WHEN NOT EXISTS(SELECT 1 FROM unattended_mission_campaign_bindings b
+    JOIN candidates c ON c.id=NEW.candidate_id AND c.campaign_id=b.campaign_id
+    JOIN operator_jobs p ON p.id=NEW.predecessor_operator_job_id AND p.kind='drive'
+    JOIN operator_jobs n ON n.id=NEW.continuation_operator_job_id AND n.kind='drive'
+    JOIN screening_decisions s ON s.candidate_id=NEW.candidate_id AND s.campaign_id=NEW.campaign_id
+        AND s.decision='continue' AND s.recorded_at_utc=NEW.screening_decision_recorded_at_utc
+    WHERE b.mission_id=NEW.mission_id AND b.campaign_id=NEW.campaign_id
+      AND p.candidate_public_id=c.candidate_id AND n.candidate_public_id=c.candidate_id
+      AND (NEW.final_oos_effect_id IS NULL OR EXISTS(SELECT 1 FROM unattended_mission_effects e
+          WHERE e.effect_id=NEW.final_oos_effect_id AND e.mission_id=NEW.mission_id
+          AND e.kind='FINAL_OOS' AND e.state='DISPATCHED')))
+BEGIN SELECT RAISE(ABORT,'unattended mission continuation subjects are invalid'); END;
+"""
+
+
+_MIGRATION_083_UNATTENDED_MISSION_POST_SCREENING_FINAL_OOS_GRANTS = """
+/* The original mission authorization is immutable. A human may append one
+   actor-attributed final-OOS grant only after the durable screening continue. */
+CREATE TABLE unattended_mission_post_screening_final_oos_grants(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    predecessor_operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    grant_id TEXT NOT NULL UNIQUE,
+    actor TEXT NOT NULL,
+    screening_decision_recorded_at_utc TEXT NOT NULL,
+    granted_at_utc TEXT NOT NULL,
+    PRIMARY KEY(mission_id,candidate_id)
+) STRICT;
+CREATE TRIGGER unattended_mission_post_screening_final_oos_grants_no_update BEFORE UPDATE ON unattended_mission_post_screening_final_oos_grants
+BEGIN SELECT RAISE(ABORT,'unattended mission post-screening final-OOS grant is immutable'); END;
+CREATE TRIGGER unattended_mission_post_screening_final_oos_grants_no_delete BEFORE DELETE ON unattended_mission_post_screening_final_oos_grants
+BEGIN SELECT RAISE(ABORT,'unattended mission post-screening final-OOS grant is immutable'); END;
+CREATE TRIGGER unattended_mission_post_screening_final_oos_grants_no_reinsert BEFORE INSERT ON unattended_mission_post_screening_final_oos_grants
+WHEN EXISTS(SELECT 1 FROM unattended_mission_post_screening_final_oos_grants WHERE
+    grant_id=NEW.grant_id
+    OR predecessor_operator_job_id=NEW.predecessor_operator_job_id
+    OR (mission_id=NEW.mission_id AND candidate_id=NEW.candidate_id)
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'unattended mission post-screening final-OOS grant is immutable'); END;
+CREATE TRIGGER unattended_mission_post_screening_final_oos_grants_requires_write_authority BEFORE INSERT ON unattended_mission_post_screening_final_oos_grants
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_post_screening_final_oos_grants_subjects BEFORE INSERT ON unattended_mission_post_screening_final_oos_grants
+WHEN length(NEW.grant_id)=0 OR length(trim(NEW.actor))=0
+ OR NOT EXISTS(SELECT 1 FROM unattended_mission_campaign_bindings b
+    JOIN candidates c ON c.id=NEW.candidate_id AND c.campaign_id=b.campaign_id
+    JOIN screening_decisions s ON s.candidate_id=NEW.candidate_id AND s.campaign_id=NEW.campaign_id
+        AND s.decision='continue' AND s.recorded_at_utc=NEW.screening_decision_recorded_at_utc
+    JOIN unattended_mission_drive_bindings d ON d.mission_id=NEW.mission_id
+        AND d.candidate_id=NEW.candidate_id AND d.operator_job_id=NEW.predecessor_operator_job_id
+    JOIN operator_jobs j ON j.id=d.operator_job_id AND j.kind='drive'
+        AND j.state='succeeded' AND j.exit_code=0 AND json_valid(j.stdout)
+    WHERE b.mission_id=NEW.mission_id AND b.campaign_id=NEW.campaign_id
+      AND j.candidate_public_id=c.candidate_id
+      AND j.campaign_public_id=(SELECT campaign_id FROM campaigns WHERE id=NEW.campaign_id)
+      AND json_extract(j.stdout,'$.kind')='OPERATOR_DECISION_REQUIRED'
+      AND json_extract(j.stdout,'$.exit_code')=0
+      AND json_extract(j.stdout,'$.candidate_id')=c.candidate_id
+      AND json_extract(j.stdout,'$.campaign_id')=(SELECT campaign_id FROM campaigns WHERE id=NEW.campaign_id)
+      AND json_extract(j.stdout,'$.retry_hint')='screening-continue'
+      AND json_extract(j.stdout,'$.divergence_incident_id') IS NULL
+      AND json_extract(j.stdout,'$.final_state')='OPTIMIZED'
+      AND json_extract(j.stdout,'$.stopped_at')='OPTIMIZED')
+BEGIN SELECT RAISE(ABORT,'unattended mission post-screening final-OOS grant subjects are invalid'); END;
+"""
+
+
+_MIGRATION_084_REFUSED_MISSION_CONTINUATION_RECOVERY = """
+/* Permit only the historic, pre-dispatch continuation-authentication refusal.
+   All other refused drives remain deliberately unrecoverable. */
+DROP TRIGGER drive_recoveries_valid_predecessor;
+CREATE TRIGGER drive_recoveries_valid_predecessor BEFORE INSERT ON drive_recoveries
+WHEN NOT EXISTS(
+    SELECT 1 FROM operator_jobs p WHERE p.id=NEW.predecessor_job_id
+    AND p.kind='drive' AND p.owner_kind='windows-job' AND p.owner_name IS NOT NULL
+    AND (
+        p.state='failed' OR (
+            p.state='lost' AND EXISTS(
+                SELECT 1 FROM operator_job_termination_records t
+                JOIN operator_job_tree_end_authorities a ON a.operator_job_id=t.job_id
+                JOIN professional_claim_releases r ON r.operator_job_id=t.job_id
+                    AND t.activity_id=r.attempt_id || ':mt5'
+                WHERE t.job_id=p.id AND t.cause IN ('watchdog','absolute_deadline')
+                AND t.termination_evidence='invoked_affected' AND t.uncertainty='none'
+                AND t.active_processes=0
+            )
+        ) OR (
+            p.state='refused' AND p.exit_code=5 AND json_valid(p.stdout)
+            AND json_extract(p.stdout,'$.kind')='REFUSED'
+            AND json_extract(p.stdout,'$.exit_code')=5
+            AND json_extract(p.stdout,'$.failure')='mission/job/candidate/campaign binding is not authenticated'
+            AND json_type(p.stdout,'$.attempts')='null'
+            AND json_type(p.stdout,'$.oos_backtest_id')='null'
+            AND json_type(p.stdout,'$.final_state')='null'
+            AND json_type(p.stdout,'$.stopped_at')='null'
+            AND EXISTS(
+                SELECT 1 FROM unattended_mission_drive_continuations n
+                JOIN unattended_mission_drive_bindings d ON d.mission_id=n.mission_id
+                    AND d.candidate_id=n.candidate_id
+                    AND d.operator_job_id=n.predecessor_operator_job_id
+                JOIN unattended_mission_campaign_bindings b ON b.mission_id=n.mission_id
+                WHERE n.continuation_operator_job_id=p.id
+                  AND n.campaign_id=b.campaign_id AND n.candidate_id=d.candidate_id
+                  AND p.candidate_public_id=(SELECT candidate_id FROM candidates WHERE id=n.candidate_id)
+                  AND p.campaign_public_id=(SELECT campaign_id FROM campaigns WHERE id=n.campaign_id)
+                  AND json_extract(p.stdout,'$.candidate_id')=(SELECT candidate_id FROM candidates WHERE id=n.candidate_id)
+                  AND json_extract(p.stdout,'$.campaign_id')=(SELECT campaign_id FROM campaigns WHERE id=n.campaign_id)
+            )
+            AND NOT EXISTS(SELECT 1 FROM professional_stage_attempts a WHERE a.candidate_id=(
+                SELECT n.candidate_id FROM unattended_mission_drive_continuations n
+                WHERE n.continuation_operator_job_id=p.id
+            ))
+            AND NOT EXISTS(SELECT 1 FROM professional_execution_claim_bindings e WHERE e.operator_job_id=p.id)
+            AND NOT EXISTS(SELECT 1 FROM operator_job_oos_bindings o WHERE o.operator_job_id=p.id)
+        )
+    )
+)
+BEGIN SELECT RAISE(ABORT,'drive recovery requires a failed, conclusively released controlled, or exact pre-dispatch mission-authentication predecessor'); END;
+"""
+
+
+_MIGRATION_085_MISSION_TECHNICAL_RECOVERY_AUTHORITY = """
+/* An authorized technical retry is append-only authority, distinct from the
+   original mission authorization and from the generic recovery lineage. */
+CREATE TABLE unattended_mission_technical_recovery_authorities(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    campaign_id INTEGER NOT NULL REFERENCES campaigns(id),
+    candidate_id INTEGER NOT NULL REFERENCES candidates(id),
+    technical_failure_effect_id TEXT NOT NULL UNIQUE REFERENCES unattended_mission_effects(effect_id),
+    recovery_effect_id TEXT NOT NULL UNIQUE REFERENCES unattended_mission_effects(effect_id),
+    predecessor_operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    successor_operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    actor TEXT NOT NULL,
+    idempotency_key TEXT NOT NULL UNIQUE,
+    drive_admission_extension INTEGER NOT NULL CHECK(drive_admission_extension=1),
+    transient_retry_extension INTEGER NOT NULL CHECK(transient_retry_extension=1),
+    expires_at_utc TEXT NOT NULL,
+    created_at_utc TEXT NOT NULL,
+    PRIMARY KEY(mission_id, predecessor_operator_job_id)
+) STRICT;
+CREATE TRIGGER unattended_mission_technical_recovery_authorities_no_update BEFORE UPDATE ON unattended_mission_technical_recovery_authorities
+BEGIN SELECT RAISE(ABORT,'mission technical recovery authority is immutable'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_authorities_no_delete BEFORE DELETE ON unattended_mission_technical_recovery_authorities
+BEGIN SELECT RAISE(ABORT,'mission technical recovery authority is immutable'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_authorities_no_reinsert BEFORE INSERT ON unattended_mission_technical_recovery_authorities
+WHEN EXISTS(SELECT 1 FROM unattended_mission_technical_recovery_authorities WHERE
+    technical_failure_effect_id=NEW.technical_failure_effect_id
+    OR recovery_effect_id=NEW.recovery_effect_id
+    OR predecessor_operator_job_id=NEW.predecessor_operator_job_id
+    OR successor_operator_job_id=NEW.successor_operator_job_id
+    OR idempotency_key=NEW.idempotency_key
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'mission technical recovery authority is immutable'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_authorities_requires_write_authority BEFORE INSERT ON unattended_mission_technical_recovery_authorities
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_authorities_subjects BEFORE INSERT ON unattended_mission_technical_recovery_authorities
+WHEN length(trim(NEW.actor))=0 OR length(NEW.idempotency_key)=0
+ OR NOT EXISTS(SELECT 1 FROM unattended_mission_campaign_bindings b
+    JOIN candidates c ON c.id=NEW.candidate_id AND c.campaign_id=NEW.campaign_id
+    JOIN campaigns campaign ON campaign.id=NEW.campaign_id
+    JOIN operator_jobs p ON p.id=NEW.predecessor_operator_job_id AND p.kind='drive'
+        AND p.candidate_public_id=c.candidate_id AND p.campaign_public_id=campaign.campaign_id
+    JOIN operator_jobs s ON s.id=NEW.successor_operator_job_id AND s.kind='drive'
+        AND s.action='drive_recovery' AND s.candidate_public_id=p.candidate_public_id
+        AND s.campaign_public_id IS p.campaign_public_id AND s.terminal_id IS p.terminal_id
+        AND s.arguments_json=p.arguments_json AND s.intent_sha256 IS p.intent_sha256
+        AND s.deadline_at_utc IS p.deadline_at_utc
+    JOIN drive_recoveries r ON r.predecessor_job_id=p.id AND r.successor_job_id=s.id
+    JOIN unattended_mission_drive_continuations n ON n.mission_id=NEW.mission_id
+        AND n.campaign_id=NEW.campaign_id AND n.candidate_id=NEW.candidate_id
+        AND n.continuation_operator_job_id=r.root_job_id
+    JOIN unattended_mission_effects failure ON failure.effect_id=NEW.technical_failure_effect_id
+        AND failure.mission_id=NEW.mission_id
+    JOIN unattended_mission_transitions failed ON failed.mission_id=NEW.mission_id
+        AND failed.effect_id=failure.effect_id AND failed.to_state='NEEDS_DECISION'
+        AND failed.measured_outcome='technical_execution_failure'
+    JOIN unattended_mission_effects recovery ON recovery.effect_id=NEW.recovery_effect_id
+        AND recovery.mission_id=NEW.mission_id AND recovery.kind='recovery' AND recovery.state='DISPATCHED'
+    JOIN unattended_mission_transitions resumed ON resumed.mission_id=NEW.mission_id
+        AND resumed.effect_id=recovery.effect_id AND resumed.from_state='NEEDS_DECISION'
+        AND resumed.to_state='ACTIVE'
+    WHERE b.mission_id=NEW.mission_id)
+ OR NOT EXISTS(SELECT 1 FROM unattended_mission_budget_reservations d
+    JOIN operator_jobs s ON s.id=NEW.successor_operator_job_id
+    WHERE d.mission_id=NEW.mission_id AND d.kind='DRIVE_ADMISSION'
+      AND d.logical_subject=s.id AND d.intent_sha256=s.intent_sha256)
+ OR NOT EXISTS(SELECT 1 FROM unattended_mission_budget_reservations t
+    JOIN operator_jobs s ON s.id=NEW.successor_operator_job_id
+    WHERE t.mission_id=NEW.mission_id AND t.kind='TRANSIENT_RETRY'
+      AND t.logical_subject=s.id AND t.intent_sha256=s.intent_sha256)
+BEGIN SELECT RAISE(ABORT,'mission technical recovery authority subjects are invalid'); END;
+CREATE TABLE unattended_mission_technical_recovery_transient_uses(
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    successor_operator_job_id TEXT NOT NULL UNIQUE REFERENCES operator_jobs(id),
+    reservation_id TEXT NOT NULL UNIQUE REFERENCES unattended_mission_budget_reservations(reservation_id),
+    retry_subject TEXT NOT NULL,
+    intent_sha256 TEXT NOT NULL CHECK(length(intent_sha256)=64 AND intent_sha256 NOT GLOB '*[^0-9a-f]*'),
+    PRIMARY KEY(mission_id, successor_operator_job_id)
+) STRICT;
+CREATE TRIGGER unattended_mission_technical_recovery_transient_uses_no_update BEFORE UPDATE ON unattended_mission_technical_recovery_transient_uses
+BEGIN SELECT RAISE(ABORT,'mission technical recovery transient use is immutable'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_transient_uses_no_delete BEFORE DELETE ON unattended_mission_technical_recovery_transient_uses
+BEGIN SELECT RAISE(ABORT,'mission technical recovery transient use is immutable'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_transient_uses_no_reinsert BEFORE INSERT ON unattended_mission_technical_recovery_transient_uses
+WHEN EXISTS(SELECT 1 FROM unattended_mission_technical_recovery_transient_uses WHERE
+    successor_operator_job_id=NEW.successor_operator_job_id OR reservation_id=NEW.reservation_id
+    OR (NEW.rowid > 0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'mission technical recovery transient use is immutable'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_transient_uses_requires_write_authority BEFORE INSERT ON unattended_mission_technical_recovery_transient_uses
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER unattended_mission_technical_recovery_transient_uses_subjects BEFORE INSERT ON unattended_mission_technical_recovery_transient_uses
+WHEN length(NEW.retry_subject)=0 OR NOT EXISTS(
+    SELECT 1 FROM unattended_mission_technical_recovery_authorities a
+    JOIN operator_jobs j ON j.id=a.successor_operator_job_id
+    JOIN unattended_mission_budget_reservations r ON r.reservation_id=NEW.reservation_id
+    WHERE a.mission_id=NEW.mission_id AND a.successor_operator_job_id=NEW.successor_operator_job_id
+      AND r.mission_id=a.mission_id AND r.kind='TRANSIENT_RETRY'
+      AND r.logical_subject=j.id AND r.intent_sha256=j.intent_sha256)
+BEGIN SELECT RAISE(ABORT,'mission technical recovery transient use is invalid'); END;
+"""
+
+
 _MIGRATION_081_UNATTENDED_MISSION_BINDING_REINSERT_GUARDS = """
 /* Migration 076 made mission bindings immutable but did not guard REPLACE's
    implicit delete with SQLite's default recursive_triggers=OFF. */
@@ -5150,6 +5404,10 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (79, _MIGRATION_079_UNATTENDED_MISSION_EXECUTION_BUDGET_RESERVATIONS),
                     (80, _MIGRATION_080_UNATTENDED_MISSION_BUDGET_RESERVATION_MICROSECONDS),
                     (81, _MIGRATION_081_UNATTENDED_MISSION_BINDING_REINSERT_GUARDS),
+                    (82, _MIGRATION_082_UNATTENDED_MISSION_SCREENING_CONTINUATIONS),
+                    (83, _MIGRATION_083_UNATTENDED_MISSION_POST_SCREENING_FINAL_OOS_GRANTS),
+                    (84, _MIGRATION_084_REFUSED_MISSION_CONTINUATION_RECOVERY),
+                    (85, _MIGRATION_085_MISSION_TECHNICAL_RECOVERY_AUTHORITY),
 )
 
 

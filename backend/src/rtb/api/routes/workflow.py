@@ -3,16 +3,15 @@
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import sqlite3
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from rtb.api.deps import get_conn, get_registry, get_settings
+from rtb.api.deps import get_conn, get_registry, get_settings, require_operator_principal
 from rtb.api.models import (
     DivergenceDecisionRequest,
     DivergenceDecisionResponse,
@@ -21,6 +20,7 @@ from rtb.api.models import (
 )
 from rtb.campaign_scope import required_evaluation_windows_for_configs
 from rtb.m1_capacity import M1CapacityError, validate_m1_capacity
+from rtb.mission import MissionCoordinator
 from rtb.operator_jobs.readiness import (
     complexity_preview,
     tick_coverage_preview,
@@ -45,7 +45,6 @@ from rtb.storage.campaigns import (
 )
 from rtb.storage.divergence_decisions import DivergenceDecisionRepository
 from rtb.storage.funnel import ExecutionFidelityRepository
-from rtb.storage.screening import ScreeningRepository
 from rtb.walkforward.errors import FoldWindowError
 
 router = APIRouter()
@@ -53,21 +52,6 @@ router = APIRouter()
 
 def _ps(value: str) -> str:
     return "'" + value.replace("'", "''") + "'"
-
-
-def _operator_principal(
-    authorization: str | None = Header(default=None),
-    settings: object = Depends(get_settings),
-) -> str:
-    actor = getattr(settings, "operator_decision_actor", None)
-    token = getattr(settings, "operator_decision_token", None)
-    if not isinstance(actor, str) or not actor.strip() or not isinstance(token, str) or not token:
-        raise HTTPException(
-            status_code=503, detail="operator decision authentication is unavailable"
-        )
-    if authorization is None or not hmac.compare_digest(authorization, f"Bearer {token}"):
-        raise HTTPException(status_code=401, detail="operator authentication is required")
-    return actor
 
 
 @router.post(
@@ -79,7 +63,7 @@ def decide_tick_divergence(
     incident_id: int,
     request: DivergenceDecisionRequest,
     conn: sqlite3.Connection = Depends(get_conn),
-    actor: str = Depends(_operator_principal),
+    actor: str = Depends(require_operator_principal),
 ) -> DivergenceDecisionResponse:
     """Persist a bounded operator decision; resumption remains driver-owned."""
     try:
@@ -118,7 +102,7 @@ def decide_screening(
     candidate_id: str,
     request: ScreeningDecisionRequest,
     conn: sqlite3.Connection = Depends(get_conn),
-    actor: str = Depends(_operator_principal),
+    actor: str = Depends(require_operator_principal),
 ) -> ScreeningDecisionResponse:
     try:
         candidate = CandidateRepository(conn).get(candidate_id)
@@ -128,7 +112,7 @@ def decide_screening(
     if not campaign.screening_opt_in:
         raise HTTPException(status_code=409, detail="campaign did not opt into screening")
     try:
-        decision = ScreeningRepository(conn).record(
+        decision = MissionCoordinator(conn).record_screening_decision(
             candidate_id=candidate.id, campaign_id=campaign.id, decision=request.decision,
             actor=actor, recorded_at_utc=datetime.now(UTC).isoformat().replace("+00:00", "Z"),
         )

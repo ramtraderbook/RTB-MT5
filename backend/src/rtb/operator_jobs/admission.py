@@ -226,11 +226,13 @@ def admit_candidate_drive(
         if request.mission_id is None:
             return True
         return conn.execute(
-            "SELECT 1 FROM unattended_mission_drive_bindings d "
-            "JOIN unattended_mission_campaign_bindings b ON b.mission_id=d.mission_id "
-            "WHERE d.mission_id=? AND d.operator_job_id=? AND d.candidate_id=? "
-            "AND b.campaign_id=?",
-            (request.mission_id, job.id, candidate.id, campaign.id),
+            "SELECT 1 FROM unattended_mission_campaign_bindings b WHERE b.mission_id=? "
+            "AND b.campaign_id=? AND (EXISTS(SELECT 1 FROM unattended_mission_drive_bindings d "
+            "WHERE d.mission_id=b.mission_id AND d.operator_job_id=? AND d.candidate_id=?) "
+            "OR EXISTS(SELECT 1 FROM unattended_mission_drive_continuations d "
+            "WHERE d.mission_id=b.mission_id AND d.continuation_operator_job_id=? "
+            "AND d.candidate_id=?))",
+            (request.mission_id, campaign.id, job.id, candidate.id, job.id, candidate.id),
         ).fetchone() is not None
 
     if request.idempotency_key is not None:
@@ -283,8 +285,16 @@ def admit_candidate_drive(
                         intent_sha256=intent,
                         now=datetime.now(UTC),
                     )
+                    prior = conn.execute(
+                        "SELECT 1 FROM unattended_mission_drive_bindings WHERE mission_id=?",
+                        (request.mission_id,),
+                    ).fetchone()
                     if request.oos_spend_confirmed:
-                        missions.reserve_final_oos_drive(
+                        reserve = (
+                            missions.reserve_final_oos_continuation_drive
+                            if prior is not None else missions.reserve_final_oos_drive
+                        )
+                        reserve(
                             request.mission_id,
                             candidate_id=candidate.id,
                             campaign_id=campaign.id,
@@ -293,8 +303,13 @@ def admit_candidate_drive(
                             intent_sha256=intent,
                             now=datetime.now(UTC),
                         )
-                    else:
+                    elif prior is None:
                         missions.bind_native_drive(
+                            request.mission_id, candidate_id=candidate.id,
+                            campaign_id=campaign.id, operator_job_id=job.id,
+                        )
+                    else:
+                        missions.bind_native_continuation_drive(
                             request.mission_id, candidate_id=candidate.id,
                             campaign_id=campaign.id, operator_job_id=job.id,
                         )
