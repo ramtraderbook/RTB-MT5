@@ -7,13 +7,39 @@ Guidance for Claude Code sessions working in this repository.
 RTB-MT5 is a two-system architecture built on top of MetaTrader 5 (MT5)
 as the single source of truth for account, history, and market data:
 
-- **System A — automatic research factory.** Runs unattended. Takes a
-  trading idea from `IDEA` through compile/backtest/optimize stages to
-  `APPROVED_FOR_DEMO`. Operates against `research` terminals only.
+- **System A — automatic research factory.** Runs authorized research
+  unattended, from `IDEA` through native validation stages. Only sufficient
+  persisted evidence can yield `APPROVED_FOR_DEMO`; rejection or an actionable
+  stop is also a valid outcome. Operates against `research` terminals only.
 - **System B — user-controlled demo/real trading.** A human reviews
   approved strategies and runs them on demo or real accounts, with
   on-demand audits (not continuous automated trading control by this
   codebase). Operates against `audit_readonly` terminals only.
+
+**Responsibility boundary (product contract):**
+- **User:** owns the idea/logic, asset and timeframe, risk, date windows, and
+  evaluation objective.
+- **AI:** translates that intent into a typed strategy and MQL5 subject to
+  native validation, then interprets the persisted evidence.
+- **Program:** owns operational preparation/validation, native stage selection
+  and execution, and calculated outcomes. This assigns responsibility; it does
+  not claim every preparation step is already automatic (see the shared runner
+  under "General unattended mission admission and continuation").
+
+AI must not invent routing, paths, stage order, verdicts, or metrics. Clarify
+material ambiguities before execution, rather than asking constant happy-path
+questions. Automatic continuation stays within frozen authority and policy;
+real gates, faults, limits, and user-selected checkpoints still stop work.
+
+The existing frontend and chat should present measured native results and
+decisions, with AI interpretation clearly separated from authoritative evidence.
+This is their required role, not a claim that AI/UI integration already exists
+or a requirement to build another viewer.
+
+This clarification does not launch, restart, or reauthorize a campaign, apply
+retroactively to already-authorized in-flight work, or grant publication or
+demo/live trading authority. Existing control-plane permissions, runtime budgets,
+System B human authority, and the stabilization safeguard pause remain unchanged.
 
 Full system design: `docs/ARCHITECTURE.md`. Phase-by-phase plan and
 current status: `docs/ROADMAP.md`. Operator setup and execution:
@@ -71,6 +97,12 @@ non-goal with a guard test, and do not treat one as permanent.
 
 ## Pre-Model4 screening checkpoint
 
+The native funnel uses Model1 for exploration, optimization, sensitivity, and
+walk-forward validation, Monte Carlo resampling, then selected Model4 final
+revalidation and final OOS. Native eligibility, persisted policy, and evidence
+determine which stages run; not every strategy reaches every stage or approval.
+This is neither universal strategy support nor an error-free or profit guarantee.
+
 A campaign may opt into screening at creation only; the default is `false` and existing campaigns retain their behavior. For an opted-in candidate, checkpoint ordering is: full in-sample M1 → selected optimization point → M1 sensitivity, classic walk-forward, and Monte Carlo → persisted operator `continue`/`reject` → Model4 shortlist revalidation → Model4 OOS. Robustness replay is idempotent and persisted: a later authorized drive reuses the committed M1 evidence rather than rerunning it.
 
 For profile-bound operation, every new campaign uses the pinned `execution_fidelity` funnel. A historical profile-bound campaign without its persisted policy is intentionally unsupported: it stops before any tester dispatch and is never repinned. Create a new campaign rather than treating omission as a legacy route.
@@ -80,6 +112,24 @@ HTTP `continue` and `reject` decisions are authenticated bearer-principal record
 Terminal operators use the same immutable decision record as the web route: first run `python -m rtb.orchestrator --screening-review --candidate-id <id> --db research.db`, then record exactly one decision with `python -m rtb.orchestrator --screening-decision continue --actor <operator> --candidate-id <id> --db research.db` (substitute `reject` to reject). The terminal review is read-only and prints persisted evidence, robustness verdicts, calibration warnings, continuation cost, and file/HTTP report links. CLI filesystem access makes a bearer token redundant, but `--actor` remains mandatory for the shared audit record. The existing HTTP decision route is unchanged and uses its bearer principal as actor.
 
 ## Portable research/maintenance safeguard
+
+**Current stage — stabilization and program maintenance.** The project-local Pi edit
+safeguard is explicitly paused through `.pi/settings.json` with the native project
+extension exclusion `-extensions/rtb-boundary.ts`. Normal Pi may edit code and run the
+project's existing checks for requested corrections without repeated per-file or
+per-response approval. This does not authorize unrelated refactors, indiscriminate
+changes, weaker economic criteria, campaigns, live trading, historical-data mutation,
+foreign-process control, publication, or OS/global configuration changes. Model1 remains
+the exploration model; Model4 remains the decisive revalidation and final-OOS model.
+
+The pause is reversible only by a future explicit user decision. It must not be lifted
+automatically or made conditional on promising zero errors. To reactivate it, remove
+only `-extensions/rtb-boundary.ts` from `.pi/settings.json` and run `/reload`. Preserve
+all other project settings and extension entries. Optional launchers that pass the
+extension explicitly with `-e` are not the normal path during this stage.
+
+The safeguard implementation below remains in the repository for later reactivation;
+its unverified protected-Pi operation draft is deferred, not approved or complete.
 
 Open Pi normally in this project and describe the work you want. After the one-time
 native project-trust decision, `.pi/extensions/rtb-boundary.ts` starts silently in
@@ -598,13 +648,15 @@ Rollback restores an offline,
 verified backup and never down-migrates in place. The
 React shell is now the unified interactive operator path and never authors.
 It monitors MCP-authored request checkpoints and lineage through GET projections.
-In the human-operated flow, a compatible terminal/TUI LLM performs request
-submission, authoring, verification, and minting through MCP. `AUTOMATIC` and
-`STAGED` describe whether that external agent continues or pauses after a
-durable checkpoint; the server does not sequence the calls. The separate
-`run_autonomous_design_pipeline()` surface begins from an already-typed design,
-has no LLM interpretation or CLI, and receives deterministic generation
-dependencies from its caller. Only the generic MCP
+Direct MCP tools do not sequence their own calls; the server has not become
+a client sequencer. For normal unattended use, the shared client
+`backend/src/rtb/mcp/unattended_client.py` codifies the supported call order
+and reuses the native driver. `AUTOMATIC` continues within existing authority
+and policy; `STAGED` retains its durable checkpoints. Manual MCP calls remain
+a compatibility/diagnostic path, not preferred LLM-authored choreography.
+The separate `run_autonomous_design_pipeline()` surface begins from an
+already-typed design, has no LLM interpretation or CLI, and receives
+deterministic generation dependencies from its caller. Only the generic MCP
 `compile`/`backtest`/`optimize` tools are declaration-only; the specific
 authoring verification tools execute real gated work.
 See the measured release baseline below; rerun the suites instead of treating
@@ -726,8 +778,9 @@ to verify evidence created before the override was enabled.
 
 ### Professional operator flow and process ownership
 
-The happy path is one capture command, one React selection, and one deliberate
-MCP handoff:
+The interactive capture/React path below remains available. For a new unattended
+mission, use the shared entrypoint under "General unattended mission admission and
+continuation" instead; do not combine its authorization with campaign creation here:
 
 1. Doctor's professional capture creates the immutable tester profile, creates
    the campaign, binds them, and reports the existing `campaign_id`. Use measured
@@ -745,11 +798,12 @@ MCP handoff:
    and the operator selects **Work on this campaign**. Do not create it again.
 3. The session binds that campaign with its own `bind_campaign` tool: an
    open research session switches campaign in place and needs no restart.
-   Any compatible terminal/TUI LLM can submit typed requests,
-   inspect or advance their checkpoints, perform prior-attempt checks, author,
-   compile, verify, and mint through MCP. `AUTOMATIC` continuation is agent
-   behavior; `STAGED` pauses the agent after each durable checkpoint. React
-   monitors these persisted projections but cannot create or advance them.
+   Compatible terminal/TUI LLMs can still submit typed requests and
+   author/verify/mint through direct MCP tools. Those tools remain unsequenced;
+   normal unattended sequencing lives in the shared client, not in the server
+   or improvised LLM choreography. `AUTOMATIC` respects frozen authority and
+   native gates; `STAGED` preserves checkpoint pauses. React monitors persisted
+   request projections but cannot create or advance them.
 4. React reads candidate readiness and process inventory, then creates a
    durable drive only after the required OOS confirmation. It never kills MT5.
 5. The standard driver composes staged optimization, authenticated tester
@@ -1642,13 +1696,26 @@ with search cost unavailable.
 
 ### General unattended mission admission and continuation
 
-**Supported production path:** prepare a professional profile without a campaign, preview
-and authorize exactly one mission campaign, bind it, author/verify/mint, pull
-`PIPELINE_ADMITTED`, drive it under the mission, submit native evidence, then read progress.
+**Normal shared entrypoint** (use the configured project interpreter for `python`):
+`python scripts/run_unattended_mission.py --config <prepared-config.json>`,
+backed by `backend/src/rtb/mcp/unattended_client.py`. Use this shared client and
+the existing native driver instead of campaign-specific wrappers or asking an
+LLM to invent the tool order.
+
+**Current preparation boundary:** the runner consumes an already-prepared typed
+design and MQL5 source, professional profile, config, bundle and authorization,
+paths, and bind/drive arguments. It does **not** provide a complete
+natural-language-to-ready-configuration planner. Profile-only preparation remains
+the existing Doctor CLI surface; required inputs must be supplied and validated.
+
+The shared client previews, authorizes, binds, checks prior attempts, authors,
+verifies, and mints before mission-bound driving, polling, and native-evidence
+submission. The driver selects stages from persisted state and gates. The table
+below describes that existing contract, not a second manual orchestration recipe:
 
 | Step | Authority and durable effect |
 |---|---|
-| Prepare | `python -m rtb.doctor --prepare-professional-profile` captures and validates only the professional profile. It creates no campaign. |
+| Prepare | The existing Doctor CLI `--prepare-professional-profile <Path>` surface captures and validates only the professional profile, using its required inputs. It creates no campaign and is not full mission preparation. |
 | Authorize | `preview_unattended_mission` is read-only; `authorize_unattended_mission` re-previews the exact typed bundle and is the sole campaign writer. It atomically commits one campaign, immutable request, and mission authority. |
 | Bind and author | Bind the committed campaign, then use the existing author/verify/mint operations. The external PI/LLM remains the language/code provider; no backend model provider is introduced. |
 | Admit and drive | Pull `PIPELINE_ADMITTED`; a mission-bound drive commits its job binding, final-OOS intent, and drive-admission budget before launch. |
@@ -1742,8 +1809,9 @@ creation-time robustness and OOS-promotion pins).
   between campaign creation and its first drive. Immediately after creation, verify that the campaign has persisted the
   `funnel-v1` pin; a historical absent pin stops before tester dispatch and is
   never repaired by a drive. If something required is
-  missing, do not create the campaign. Once valid, run it to a terminal state
-  and report without asking midway.
+  missing, do not create the campaign. Once valid, continue under its frozen
+  authority and policy without routine midway questions; stop for a native gate,
+  fault, budget/limit, or user-selected checkpoint and report the persisted state.
 
 A declared `desatendido` campaign still stops if an undeclared decision appears
 at runtime. The alternative would be for the session to invent an operator
