@@ -449,6 +449,19 @@ captures profiles; `reporting` reads; `approved` exports. Other launchers are no
 #    page migrations 025 and 026 exist to make possible -- the curve that
 #    spans in-sample AND out-of-sample, which was unbuildable while a
 #    candidate's own in-sample run was unattributable.
+#
+#    The approval projection intentionally presents in-sample and final OOS;
+#    it does not imply that the selected Model4 revalidation report is absent.
+#    A maintainer reading that separate measurement must authenticate the
+#    selected funnel attempt first (`require_funnel_approval_authority` plus
+#    `ProfessionalAttemptSnapshotRepository`), then follow
+#    `CandidateBacktestRepository.get_evidence(candidate.id,
+#    "winner-revalidation")` (the numeric candidate row id) to its persisted
+#    backtest and use `rtb.reporting.approval._window()` for the same canonical
+#    `PerformanceSummary` calculation used by approval reporting. Never select
+#    the first/latest PASS,
+#    scrape HTML, or call `_selected_revalidation_backtest_id()` for readback:
+#    that driver function authenticates AND ingests, so it is a write path.
 ./.venv/Scripts/python.exe -m rtb.reporting approval   --db research.db --candidate-id <public-candidate-id>   --symbol EURUSD --period D1
 
 #    `grid` renders one aggregate page from an OptimizationResult serialised
@@ -1702,11 +1715,35 @@ backed by `backend/src/rtb/mcp/unattended_client.py`. Use this shared client and
 the existing native driver instead of campaign-specific wrappers or asking an
 LLM to invent the tool order.
 
-**Current preparation boundary:** the runner consumes an already-prepared typed
-design and MQL5 source, professional profile, config, bundle and authorization,
-paths, and bind/drive arguments. It does **not** provide a complete
-natural-language-to-ready-configuration planner. Profile-only preparation remains
-the existing Doctor CLI surface; required inputs must be supplied and validated.
+**Preparation boundary:** the runner accepts both the original complete
+`server`/`mission`/`output` document and a compact top-level `prepare` document.
+The compact form reads explicit normalized bundle, authorization, and MQL5 source
+files; selects an explicit research terminal, registry, and pipeline profile; and
+normalizes them into the SAME `RunnerConfig` consumed by the shared client.
+There is no second pipeline or alternate driver.
+
+From the explicit mission `local_root`, compact preparation derives only the
+isolated database, active binding, generation workspace, and evidence/stderr
+paths. It derives the design and design id from the bundle, the source filename
+from the selected `.mq5`, the idempotency prefix from the campaign id, and the
+source kernel from `DEFAULT_KERNEL_ROOT` when no valid override is supplied.
+Explicit path overrides remain supported and confined. Contradictory terminal,
+market, timeframe, risk, design, or identity declarations fail before stdio or
+artifact creation.
+
+The user or environment still supplies every material choice: candidate id,
+terminal, registry, pipeline profile, stored `execution_profile_id`, strategy
+logic/source, dates, risk and capital, permissions/capabilities, authorization
+expiry, budgets, OOS consent, staging root, and polling limits. The pipeline
+profile FILE and stored professional `execution_profile_id` are different
+identities and neither is inferred from the other. Profile-only preparation
+remains the existing Doctor CLI surface because it captures operational state;
+the compact preparer never hides or performs that work. This is deterministic
+configuration normalization, not a natural-language planner or budget estimator.
+
+Pi should translate the operator's intent into the normalized declaration files,
+write one compact `prepare` config, and invoke the shared command above. Complete
+legacy configs retain the same path and meaning.
 
 The shared client previews, authorizes, binds, checks prior attempts, authors,
 verifies, and mints before mission-bound driving, polling, and native-evidence
