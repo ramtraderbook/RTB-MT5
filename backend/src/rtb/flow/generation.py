@@ -104,6 +104,7 @@ __all__ = [
     "StageFeedback",
     "run_generation_loop",
     "scaffold_project",
+    "validate_source_kernel_root",
 ]
 
 # The five audited kernel files every generated project #includes and
@@ -294,7 +295,7 @@ def _kernel_hashes(kernel_root: Path) -> dict[str, str]:
         path = kernel_root / filename
         if not path.is_file():
             raise KernelIntegrityError(
-                f"kernel file {path} does not exist under kernel_root {kernel_root}"
+                f"kernel source file {path} is missing under kernel_root {kernel_root}"
             )
         hashes[filename] = hashlib.sha256(path.read_bytes()).hexdigest()
     return hashes
@@ -305,11 +306,28 @@ def _read_kernel_version(kernel_root: Path) -> str:
     text = context_path.read_text(encoding="utf-8")
     match = _KERNEL_VERSION_PATTERN.search(text)
     if match is None:
+        if "RTB_KERNEL_VERSION" in text:
+            raise KernelIntegrityError(
+                f"{context_path} declares invalid RTB_KERNEL_VERSION"
+            )
         raise KernelIntegrityError(
-            f"{context_path} does not declare RTB_KERNEL_VERSION -- cannot version this "
-            "kernel copy."
+            f"{context_path} is missing RTB_KERNEL_VERSION -- cannot version this kernel copy."
         )
     return match.group(1)
+
+
+def validate_source_kernel_root(kernel_root: str | Path = DEFAULT_KERNEL_ROOT) -> None:
+    """Ensure a source kernel is complete, readable, and versioned without materializing it."""
+    root = Path(kernel_root)
+    try:
+        if not root.is_dir():
+            raise KernelIntegrityError(f"kernel directory {root} is not a readable directory")
+        _kernel_hashes(root)
+        _read_kernel_version(root)
+    except (OSError, UnicodeDecodeError) as exc:
+        raise KernelIntegrityError(f"cannot read kernel source under {root}: {exc}") from exc
+    except KernelIntegrityError as exc:
+        raise KernelIntegrityError(f"kernel directory {root} is invalid: {exc}") from exc
 
 
 def _verify_kernel_integrity(

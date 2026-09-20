@@ -12,6 +12,8 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+from rtb.flow.errors import KernelIntegrityError
+from rtb.flow.generation import validate_source_kernel_root
 from rtb.mcp.unattended_client import MissionClientError, MissionRunConfig, UnattendedMissionClient
 
 
@@ -133,6 +135,16 @@ def load_config(config_path: Path) -> RunnerConfig:
     workspace_root = _require_local(
         _path(base, server_body, "workspace_root"), local_root, "workspace_root"
     )
+    kernel_root_configured = _string(server_body, "kernel_root")
+    kernel_root = _path(base, server_body, "kernel_root")
+    try:
+        validate_source_kernel_root(kernel_root)
+    except (KernelIntegrityError, OSError, UnicodeDecodeError) as exc:
+        raise ConfigError(
+            "server.kernel_root "
+            f"{kernel_root_configured!r} resolved to {kernel_root}: "
+            f"cannot validate source kernel: {exc}"
+        ) from exc
     evidence_path = _require_local(
         _path(base, output_body, "evidence_path"), local_root, "evidence_path"
     )
@@ -146,7 +158,7 @@ def load_config(config_path: Path) -> RunnerConfig:
         registry=_path(base, server_body, "registry"),
         active_binding=active_binding,
         workspace_root=workspace_root,
-        kernel_root=_path(base, server_body, "kernel_root"),
+        kernel_root=kernel_root,
         profile=str(_path(base, server_body, "profile")),
     )
     design_id = _string(mission_body, "design_id")

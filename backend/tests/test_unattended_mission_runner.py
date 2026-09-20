@@ -28,6 +28,25 @@ def _runner():
     return module
 
 
+_KERNEL_FILES = (
+    "PositionOwnership.mqh",
+    "RiskSizing.mqh",
+    "SignalLogger.mqh",
+    "StrategyContext.mqh",
+    "TradeManagement.mqh",
+)
+
+
+def _write_valid_kernel(root: Path, *, strategy_context: str | None = None) -> None:
+    """Create an isolated complete kernel tree for launcher config tests."""
+    root.mkdir(parents=True, exist_ok=True)
+    for filename in _KERNEL_FILES:
+        content = "// isolated test kernel\n"
+        if filename == "StrategyContext.mqh":
+            content = strategy_context or '#define RTB_KERNEL_VERSION "1.8.0"\n'
+        (root / filename).write_text(content, encoding="utf-8")
+
+
 def _config() -> dict[str, object]:
     return {
         "server": {
@@ -63,10 +82,28 @@ def _config() -> dict[str, object]:
     }
 
 
+def _write_config(
+    tmp_path: Path,
+    body: dict[str, object] | None = None,
+    *,
+    filename: str = "mission.json",
+    create_kernel: bool = True,
+) -> Path:
+    """Write config plus an isolated valid kernel unless a test needs it invalid."""
+    config_path = tmp_path / filename
+    body = _config() if body is None else body
+    if create_kernel:
+        kernel_root = Path(body["server"]["kernel_root"])  # type: ignore[index]
+        if not kernel_root.is_absolute():
+            kernel_root = config_path.parent / kernel_root
+        _write_valid_kernel(kernel_root)
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    return config_path
+
+
 def test_load_config_resolves_all_local_paths_and_derives_workspace(tmp_path: Path) -> None:
     runner = _runner()
-    config_path = tmp_path / "mission.json"
-    config_path.write_text(json.dumps(_config()), encoding="utf-8")
+    config_path = _write_config(tmp_path)
 
     loaded = runner.load_config(config_path)
 
@@ -80,6 +117,176 @@ def test_load_config_resolves_all_local_paths_and_derives_workspace(tmp_path: Pa
         tmp_path / "generation" / "20260101-eurusd-h1-runner-design-001"
     )
     assert loaded.evidence_path == tmp_path / "evidence.json"
+
+
+def _assert_kernel_config_error(
+    exc: Exception, *, configured: str, resolved: Path, cause: str
+) -> None:
+    message = str(exc)
+    assert "kernel_root" in message
+    assert configured in message
+    assert str(resolved) in message
+    assert cause in message
+
+
+def test_load_config_rejects_kernel_root_parent_before_launch(tmp_path: Path) -> None:
+    runner = _runner()
+    _write_valid_kernel(tmp_path / "kernel")
+    body = _config()
+    body["server"]["kernel_root"] = "."  # type: ignore[index]
+    config_path = _write_config(tmp_path, body, create_kernel=False)
+
+    with pytest.raises(runner.ConfigError) as raised:
+        runner.load_config(config_path)
+
+    _assert_kernel_config_error(
+        raised.value,
+        configured=".",
+        resolved=tmp_path,
+        cause="kernel directory",
+    )
+
+
+def test_load_config_reports_missing_required_kernel_source_file(tmp_path: Path) -> None:
+    runner = _runner()
+    kernel_root = tmp_path / "kernel"
+    kernel_root.mkdir()
+    for filename in _KERNEL_FILES:
+        if filename != "StrategyContext.mqh":
+            (kernel_root / filename).write_text("// isolated test kernel\n", encoding="utf-8")
+    config_path = _write_config(tmp_path, create_kernel=False)
+
+    with pytest.raises(runner.ConfigError) as raised:
+        runner.load_config(config_path)
+
+    _assert_kernel_config_error(
+        raised.value,
+        configured="kernel",
+        resolved=kernel_root,
+        cause="StrategyContext.mqh",
+    )
+    assert "missing" in str(raised.value)
+
+
+def test_load_config_reports_unreadable_required_kernel_source_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    config_path = _write_config(tmp_path)
+    kernel_root = tmp_path / "kernel"
+    source_file = kernel_root / "StrategyContext.mqh"
+    original_read_text = Path.read_text
+
+    def read_text_or_deny(self: Path, *args: object, **kwargs: object) -> str:
+        if self == source_file:
+            raise OSError("access denied")
+        return original_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_text_or_deny)
+
+    with pytest.raises(runner.ConfigError) as raised:
+        runner.load_config(config_path)
+
+    _assert_kernel_config_error(
+        raised.value,
+        configured="kernel",
+        resolved=kernel_root,
+        cause="access denied",
+    )
+    assert "cannot read" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("strategy_context", "cause"),
+    (
+        ("// RTB kernel without a version\n", "missing RTB_KERNEL_VERSION"),
+        ("#define RTB_KERNEL_VERSION 1.8.0\n", "invalid RTB_KERNEL_VERSION"),
+    ),
+)
+def test_load_config_reports_missing_or_invalid_kernel_version(
+    tmp_path: Path, strategy_context: str, cause: str
+) -> None:
+    runner = _runner()
+    _write_valid_kernel(tmp_path / "kernel", strategy_context=strategy_context)
+    config_path = _write_config(tmp_path, create_kernel=False)
+
+    with pytest.raises(runner.ConfigError) as raised:
+        runner.load_config(config_path)
+
+    _assert_kernel_config_error(
+        raised.value,
+        configured="kernel",
+        resolved=tmp_path / "kernel",
+        cause=cause,
+    )
+
+
+def test_load_config_accepts_complete_kernel_without_modifying_it(tmp_path: Path) -> None:
+    runner = _runner()
+    config_path = _write_config(tmp_path)
+    kernel_root = tmp_path / "kernel"
+    before = {path.name: path.read_bytes() for path in kernel_root.iterdir()}
+
+    loaded = runner.load_config(config_path)
+
+    assert loaded.server.kernel_root == kernel_root
+    assert {path.name: path.read_bytes() for path in kernel_root.iterdir()} == before
+
+
+def test_load_config_resolves_relative_kernel_root_with_spaces_and_unicode(tmp_path: Path) -> None:
+    runner = _runner()
+    config_dir = tmp_path / "configuración con espacios"
+    config_dir.mkdir()
+    body = _config()
+    body["server"]["kernel_root"] = "núcleo con espacios"  # type: ignore[index]
+    config_path = _write_config(config_dir, body)
+
+    loaded = runner.load_config(config_path)
+
+    assert loaded.server.kernel_root == config_dir / "núcleo con espacios"
+
+
+def test_main_rejects_invalid_kernel_root_without_starting_runner_or_writing_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    _write_valid_kernel(tmp_path / "kernel")
+    body = _config()
+    body["server"]["kernel_root"] = "."  # type: ignore[index]
+    body["server"]["workspace_root"] = "workspace-artifact"
+    body["output"] = {
+        "evidence_path": "artifacts/evidence.json",
+        "stderr_path": "artifacts/stderr.log",
+    }
+    config_path = _write_config(tmp_path, body, create_kernel=False)
+    calls: list[str] = []
+
+    def forbidden_run(*_args: object, **_kwargs: object) -> object:
+        calls.append("_run")
+        raise AssertionError("_run must not be called for invalid kernel configuration")
+
+    def forbidden_asyncio_run(*_args: object, **_kwargs: object) -> object:
+        calls.append("asyncio.run")
+        raise AssertionError("asyncio.run must not be called for invalid kernel configuration")
+
+    def forbidden_server_parameters(*_args: object, **_kwargs: object) -> object:
+        calls.append("server parameters")
+        raise AssertionError("stdio/process launch path must not be reached")
+
+    def forbidden_stdio_client(*_args: object, **_kwargs: object) -> object:
+        calls.append("stdio_client")
+        raise AssertionError("stdio must not be called for invalid kernel configuration")
+
+    monkeypatch.setattr(runner, "_run", forbidden_run)
+    monkeypatch.setattr(runner.asyncio, "run", forbidden_asyncio_run)
+    monkeypatch.setattr(runner, "_server_parameters", forbidden_server_parameters)
+    monkeypatch.setattr(runner, "stdio_client", forbidden_stdio_client)
+
+    assert runner.main(["--config", str(config_path)]) == 1
+    assert calls == []
+    assert not (tmp_path / "artifacts" / "evidence.json").exists()
+    assert not (tmp_path / "artifacts" / "stderr.log").exists()
+    assert not (tmp_path / "workspace-artifact").exists()
 
 
 @pytest.mark.parametrize(
@@ -98,8 +305,7 @@ def test_load_config_refuses_mutable_paths_outside_local_root(
     runner = _runner()
     body = _config()
     body[section][field] = value  # type: ignore[index]
-    config_path = tmp_path / "mission.json"
-    config_path.write_text(json.dumps(body), encoding="utf-8")
+    config_path = _write_config(tmp_path, body)
 
     with pytest.raises(runner.ConfigError, match="local_root"):
         runner.load_config(config_path)
@@ -111,8 +317,7 @@ def test_load_config_rejects_drive_workspace_other_than_authoritative_server_roo
     runner = _runner()
     body = _config()
     body["mission"]["drive_arguments"]["workspace_root"] = "other-workspace"  # type: ignore[index]
-    config_path = tmp_path / "mission.json"
-    config_path.write_text(json.dumps(body), encoding="utf-8")
+    config_path = _write_config(tmp_path, body)
 
     with pytest.raises(runner.ConfigError, match="workspace_root"):
         runner.load_config(config_path)
@@ -124,8 +329,7 @@ def test_load_config_refuses_file_local_root_and_global_active_binding(tmp_path:
     local_root = tmp_path / "root-file"
     local_root.write_text("not a directory", encoding="utf-8")
     body["server"]["local_root"] = str(local_root)
-    config_path = tmp_path / "mission.json"
-    config_path.write_text(json.dumps(body), encoding="utf-8")
+    config_path = _write_config(tmp_path, body)
     with pytest.raises(runner.ConfigError, match="local_root"):
         runner.load_config(config_path)
 
@@ -148,8 +352,7 @@ def test_transport_initialization_failure_writes_error_evidence_and_returns_nonz
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     runner = _runner()
-    config_path = tmp_path / "mission.json"
-    config_path.write_text(json.dumps(_config()), encoding="utf-8")
+    config_path = _write_config(tmp_path)
 
     @asynccontextmanager
     async def failing_stdio_client(*_args: object, **_kwargs: object):
@@ -174,8 +377,7 @@ def test_load_config_rejects_unknown_and_identity_override_fields(tmp_path: Path
     runner = _runner()
     body = _config()
     body["unknown"] = {}
-    config_path = tmp_path / "unknown.json"
-    config_path.write_text(json.dumps(body), encoding="utf-8")
+    config_path = _write_config(tmp_path, body, filename="unknown.json")
     try:
         runner.load_config(config_path)
     except runner.ConfigError as exc:
