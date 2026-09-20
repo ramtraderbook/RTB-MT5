@@ -12,9 +12,15 @@ from pathlib import Path
 from mcp import ClientSession
 from mcp.client.stdio import StdioServerParameters, stdio_client
 
+from rtb.api.models import CampaignCreateRequest
 from rtb.flow.errors import KernelIntegrityError
-from rtb.flow.generation import validate_source_kernel_root
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT, validate_source_kernel_root
+from rtb.flow.models import StrategyDesign, StrategyRequest
 from rtb.mcp.unattended_client import MissionClientError, MissionRunConfig, UnattendedMissionClient
+from rtb.mission import MissionAuthorization
+from rtb.orchestrator.bootstrap import load_pipeline_config_file
+from rtb.registry import Mode, load_registry
+from rtb.requests.models import ResearchExecutionMode
 
 
 class ConfigError(ValueError):
@@ -42,6 +48,16 @@ class RunnerConfig:
 
 
 _TOP_LEVEL = frozenset({"server", "mission", "output"})
+_COMPACT_TOP_LEVEL = frozenset({"prepare"})
+_PREPARE = frozenset({
+    "local_root", "terminal_id", "registry", "pipeline_profile", "bundle_path",
+    "authorization_path", "source_path", "candidate_id", "bind_arguments",
+    "drive_arguments", "max_polls", "poll_interval_seconds", "paths",
+})
+_PREPARE_REQUIRED = _PREPARE - {"paths"}
+_PREPARE_PATHS = frozenset({
+    "db", "active_binding", "workspace_root", "kernel_root", "evidence_path", "stderr_path",
+})
 _SERVER = frozenset(
     {
         "terminal_id",
@@ -70,9 +86,15 @@ def _object(value: object, name: str) -> dict[str, object]:
     return value
 
 
-def _closed(value: dict[str, object], allowed: frozenset[str], name: str) -> None:
+def _closed(
+    value: dict[str, object],
+    allowed: frozenset[str],
+    name: str,
+    *,
+    required: frozenset[str] | None = None,
+) -> None:
     unknown = sorted(set(value) - allowed)
-    missing = sorted(allowed - set(value))
+    missing = sorted((allowed if required is None else required) - set(value))
     if unknown:
         raise ConfigError(f"{name} has unknown fields: {', '.join(unknown)}")
     if missing:
@@ -105,13 +127,146 @@ def _arguments(value: dict[str, object], name: str) -> dict[str, object]:
     return arguments
 
 
-def load_config(config_path: Path) -> RunnerConfig:
-    """Read one closed JSON config; every relative path is config-file relative."""
+def _read_json_object(path: Path, name: str) -> dict[str, object]:
     try:
-        payload = json.loads(config_path.read_text(encoding="utf-8"))
+        return _object(json.loads(path.read_text(encoding="utf-8")), name)
     except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"cannot read config: {exc}") from exc
-    root = _object(payload, "config")
+        raise ConfigError(f"cannot read {name}: {exc}") from exc
+
+
+def _validate_compact_bundle(bundle: dict[str, object]) -> tuple[dict[str, object], StrategyDesign]:
+    try:
+        campaign = CampaignCreateRequest.model_validate(bundle.get("campaign"))
+        request = StrategyRequest.model_validate(bundle.get("strategy_request"))
+        design = StrategyDesign.model_validate(bundle.get("strategy_design"))
+        _string(bundle, "instruction")
+        _string(bundle, "idempotency_key")
+        for name in ("assumptions", "ambiguities"):
+            if name in bundle and not isinstance(bundle[name], list):
+                raise ValueError(f"{name} must be an array")
+        mode = bundle.get("mode", ResearchExecutionMode.AUTOMATIC.value)
+        if not isinstance(mode, str):
+            raise ValueError("mode must be a string")
+        ResearchExecutionMode(mode)
+    except (TypeError, ValueError) as exc:
+        raise ConfigError(f"invalid bundle declaration: {exc}") from exc
+    if campaign.symbol is not None and campaign.symbol != request.symbol:
+        raise ConfigError("bundle campaign symbol contradicts strategy request symbol")
+    if campaign.timeframe is not None and campaign.timeframe != request.timeframe:
+        raise ConfigError("bundle campaign timeframe contradicts strategy request timeframe")
+    if request.symbol != design.market.symbol:
+        raise ConfigError("bundle strategy request symbol contradicts strategy design symbol")
+    if request.timeframe != design.market.timeframe:
+        raise ConfigError("bundle strategy request timeframe contradicts strategy design timeframe")
+    if request.position_sizing != design.risk:
+        raise ConfigError("bundle strategy request risk contradicts strategy design")
+    return bundle, design
+
+
+def _compact_path(base: Path, value: dict[str, object], name: str, default: Path) -> Path:
+    configured = value.get(name)
+    if configured is None:
+        return default.resolve(strict=False)
+    if not isinstance(configured, str) or not configured:
+        raise ConfigError(f"paths.{name} must be a non-empty string")
+    path = Path(configured)
+    return (path if path.is_absolute() else base / path).resolve(strict=False)
+
+
+def _validate_authorization_for_client(authorization: dict[str, object]) -> None:
+    """Validate deferred client-owned preview digest without mutating its payload."""
+    for_validation = dict(authorization)
+    if for_validation.get("mission_digest") is None:
+        for_validation["mission_digest"] = "0" * 64
+    try:
+        MissionAuthorization.model_validate(for_validation)
+    except ValueError as exc:
+        raise ConfigError(f"invalid authorization declaration: {exc}") from exc
+
+
+def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerConfig:
+    """Expand compact declarations, then use the complete-config parser unchanged."""
+    prepare = _object(root["prepare"], "prepare")
+    _closed(prepare, _PREPARE, "prepare", required=_PREPARE_REQUIRED)
+    paths = _object(prepare.get("paths", {}), "prepare.paths")
+    _closed(paths, _PREPARE_PATHS, "prepare.paths", required=frozenset())
+    base = config_path.parent.resolve()
+    local_root = _path(base, prepare, "local_root")
+    if local_root.is_file():
+        raise ConfigError("local_root must not be a file")
+    registry_path = _path(base, prepare, "registry")
+    try:
+        terminal = load_registry(registry_path).get(_string(prepare, "terminal_id"))
+    except (KeyError, OSError, ValueError) as exc:
+        raise ConfigError(f"invalid selected terminal: {exc}") from exc
+    if terminal.mode is not Mode.RESEARCH:
+        raise ConfigError("selected terminal must be research mode")
+    pipeline_profile = _path(base, prepare, "pipeline_profile")
+    try:
+        load_pipeline_config_file(pipeline_profile)
+    except (OSError, ValueError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"invalid pipeline_profile: {exc}") from exc
+    bundle_path = _path(base, prepare, "bundle_path")
+    authorization_path = _path(base, prepare, "authorization_path")
+    source_path = _path(base, prepare, "source_path")
+    bundle, design = _validate_compact_bundle(_read_json_object(bundle_path, "bundle"))
+    authorization = _read_json_object(authorization_path, "authorization")
+    _validate_authorization_for_client(authorization)
+    try:
+        source = source_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ConfigError(f"cannot read source: {exc}") from exc
+    if not source_path.name.endswith(".mq5"):
+        raise ConfigError("source_path must name a bare .mq5 file")
+    def path_value(name: str, default: Path) -> str:
+        return str(_compact_path(local_root, paths, name, default))
+    drive_arguments = dict(_arguments(prepare, "drive_arguments"))
+    drive_arguments.setdefault("terminal_id", terminal.id)
+    expanded = {
+        "server": {
+            "terminal_id": terminal.id,
+            "local_root": str(local_root),
+            "db": path_value("db", local_root / "pilot.db"),
+            "registry": str(registry_path),
+            "active_binding": path_value(
+                "active_binding", local_root / "config" / "active-research.json"
+            ),
+            "workspace_root": path_value("workspace_root", local_root / "generation"),
+            "kernel_root": str(
+                _compact_path(local_root, paths, "kernel_root", DEFAULT_KERNEL_ROOT)
+            ),
+            "profile": str(pipeline_profile),
+        },
+        "mission": {
+            "bundle": bundle,
+            "authorization": authorization,
+            "design": bundle["strategy_design"],
+            "source": source,
+            "design_id": design.strategy_id,
+            "candidate_id": _string(prepare, "candidate_id"),
+            "source_relpath": source_path.name,
+            "bind_arguments": _arguments(prepare, "bind_arguments"),
+            "drive_arguments": drive_arguments,
+            "idempotency_prefix": CampaignCreateRequest.model_validate(
+                bundle["campaign"]
+            ).campaign_id,
+            "max_polls": prepare["max_polls"],
+            "poll_interval_seconds": prepare["poll_interval_seconds"],
+        },
+        "output": {
+            "evidence_path": path_value(
+                "evidence_path", local_root / "evidence" / "unattended-run.json"
+            ),
+            "stderr_path": path_value(
+                "stderr_path", local_root / "evidence" / "unattended-run.stderr.log"
+            ),
+        },
+    }
+    return _parse_full_config(expanded, config_path)
+
+
+def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConfig:
+    """Validate and normalize the complete public runner contract."""
     _closed(root, _TOP_LEVEL, "config")
     server_body = _object(root["server"], "server")
     mission_body = _object(root["mission"], "mission")
@@ -162,6 +317,22 @@ def load_config(config_path: Path) -> RunnerConfig:
         profile=str(_path(base, server_body, "profile")),
     )
     design_id = _string(mission_body, "design_id")
+    bundle = _object(mission_body["bundle"], "bundle")
+    if "strategy_design" in bundle:
+        bundled_design = bundle["strategy_design"]
+        bundled_design = _object(bundled_design, "bundle.strategy_design")
+        try:
+            validated_design = StrategyDesign.model_validate(bundled_design)
+        except ValueError as exc:
+            raise ConfigError(f"invalid bundle.strategy_design: {exc}") from exc
+        try:
+            mission_design = StrategyDesign.model_validate(mission_body["design"])
+        except ValueError as exc:
+            raise ConfigError(f"invalid mission.design: {exc}") from exc
+        if mission_design != validated_design:
+            raise ConfigError("mission.design must match bundle.strategy_design")
+        if design_id != validated_design.strategy_id:
+            raise ConfigError("mission.design_id contradicts bundle.strategy_design")
     bind_arguments = _arguments(mission_body, "bind_arguments")
     staging_root = bind_arguments.get("staging_root")
     if isinstance(staging_root, str) and staging_root:
@@ -170,6 +341,12 @@ def load_config(config_path: Path) -> RunnerConfig:
             staging_path = base / staging_path
         bind_arguments["staging_root"] = str(staging_path.resolve(strict=False))
     drive_arguments = _arguments(mission_body, "drive_arguments")
+    configured_terminal = drive_arguments.get("terminal_id")
+    if (
+        configured_terminal is not None
+        and configured_terminal != _string(server_body, "terminal_id")
+    ):
+        raise ConfigError("drive_arguments.terminal_id must equal server.terminal_id")
     configured_workspace = drive_arguments.get("workspace_root")
     if configured_workspace is not None:
         if not isinstance(configured_workspace, str) or not configured_workspace:
@@ -197,6 +374,20 @@ def load_config(config_path: Path) -> RunnerConfig:
         expected_workspace_dir=str(server.workspace_root / design_id),
     )
     return RunnerConfig(server, mission, evidence_path, stderr_path)
+
+
+def load_config(config_path: Path) -> RunnerConfig:
+    """Read one closed JSON config; every relative path is config-file relative."""
+    try:
+        payload = json.loads(config_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ConfigError(f"cannot read config: {exc}") from exc
+    root = _object(payload, "config")
+    if set(root) == _COMPACT_TOP_LEVEL:
+        return _load_compact_config(root, config_path)
+    if "prepare" in root:
+        raise ConfigError("prepare is mutually exclusive with the full config shape")
+    return _parse_full_config(root, config_path)
 
 
 def _json_safe(value: object) -> object:

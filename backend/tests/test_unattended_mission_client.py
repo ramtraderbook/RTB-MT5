@@ -380,12 +380,12 @@ def test_authorization_contract_errors_fail_before_preview(
     assert not session.calls
 
 
-def test_authorization_omits_final_oos_to_use_model_default() -> None:
+@pytest.mark.parametrize("digest", (None, pytest.param("omitted", id="omitted")))
+def test_authorization_omits_final_oos_to_use_model_default(digest: str | None) -> None:
     session = FakeSession(_success())
-    authorization = {
-        "mission_digest": None,
-        "expires_at_utc": "2099-01-01T00:00:00Z",
-    }
+    authorization: dict[str, object] = {"expires_at_utc": "2099-01-01T00:00:00Z"}
+    if digest != "omitted":
+        authorization["mission_digest"] = digest
 
     _run(session, authorization=authorization)
 

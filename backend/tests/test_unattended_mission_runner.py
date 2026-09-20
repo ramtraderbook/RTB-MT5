@@ -101,6 +101,469 @@ def _write_config(
     return config_path
 
 
+def _compact_config(
+    tmp_path: Path, *, bundle: dict[str, object] | None = None
+) -> dict[str, object]:
+    """Create a closed compact declaration without performing any preparation work."""
+    checkout = Path(__file__).resolve().parents[2]
+    bundle = _bundle(1) if bundle is None else bundle
+    declarations = tmp_path / "declarations"
+    declarations.mkdir(exist_ok=True)
+    (declarations / "bundle.json").write_text(json.dumps(bundle), encoding="utf-8")
+    (declarations / "authorization.json").write_text(
+        json.dumps(
+            {
+                "mission_digest": "a" * 64,
+                "expires_at_utc": "2099-01-01T00:00:00Z",
+                "allow_final_oos": True,
+            }
+        ),
+        encoding="utf-8",
+    )
+    (declarations / "source file.mq5").write_text("// source", encoding="utf-8")
+    registry = declarations / "terminals.yaml"
+    registry.write_text(
+        "terminals:\n  - id: research_01\n"
+        "    path: C:/MT5/Research-01/terminal64.exe\n    mode: research\n",
+        encoding="utf-8",
+    )
+    return {
+        "prepare": {
+            "local_root": "mission root",
+            "terminal_id": "research_01",
+            "registry": "declarations/terminals.yaml",
+            "pipeline_profile": "declarations/pipeline.json",
+            "bundle_path": "declarations/bundle.json",
+            "authorization_path": "declarations/authorization.json",
+            "source_path": "declarations/source file.mq5",
+            "candidate_id": "20260101-eurusd-h1-runner-candidate-001",
+            "bind_arguments": {"min_trades": 1, "staging_root": "C:/MT5/Research-01/staging"},
+            "drive_arguments": {"oos_spend_confirmed": True},
+            "max_polls": 2,
+            "poll_interval_seconds": 0,
+            "paths": {"kernel_root": str(checkout / "backend" / "mql5" / "kernel")},
+        }
+    }
+
+
+def test_compact_config_normalizes_to_the_existing_runner_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RED: compact declarations must normalize before the public client is entered."""
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    config_path = tmp_path / "mission configuración con espacios.json"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    calls: list[Path] = []
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda path: calls.append(Path(path)))
+
+    loaded = runner.load_config(config_path)
+
+    assert calls == [tmp_path / "declarations" / "pipeline.json"]
+    assert loaded.server.local_root == tmp_path / "mission root"
+    assert loaded.server.db == loaded.server.local_root / "pilot.db"
+    assert loaded.server.active_binding == (
+        loaded.server.local_root / "config" / "active-research.json"
+    )
+    assert loaded.server.workspace_root == loaded.server.local_root / "generation"
+    assert loaded.evidence_path == loaded.server.local_root / "evidence" / "unattended-run.json"
+    assert loaded.stderr_path == loaded.server.local_root / "evidence" / "unattended-run.stderr.log"
+    assert loaded.mission.design == _bundle(1)["strategy_design"]
+    assert loaded.mission.design_id == "stdio-mission-design"
+    assert loaded.mission.source_relpath == "source file.mq5"
+    assert loaded.mission.drive_arguments["terminal_id"] == "research_01"
+    assert loaded.server.kernel_root == Path(body["prepare"]["paths"]["kernel_root"])  # type: ignore[index]
+
+    body["prepare"]["paths"] = {}  # type: ignore[index]
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    assert runner.load_config(config_path).server.kernel_root == runner.DEFAULT_KERNEL_ROOT
+
+    bundle = _bundle(1)
+    bundle.pop("mode")
+    (tmp_path / "declarations" / "bundle.json").write_text(
+        json.dumps(bundle), encoding="utf-8"
+    )
+    assert "mode" not in runner.load_config(config_path).mission.bundle
+    bundle["mode"] = "invalid"
+    (tmp_path / "declarations" / "bundle.json").write_text(
+        json.dumps(bundle), encoding="utf-8"
+    )
+    with pytest.raises(runner.ConfigError, match="invalid bundle"):
+        runner.load_config(config_path)
+
+
+def test_compact_and_full_configs_normalize_equivalently(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    bundle = _bundle(1)
+    bundle["strategy_design"]["acceptance_examples"][0].pop("condition_tolerances")  # type: ignore[index]
+    compact = _compact_config(tmp_path, bundle=bundle)
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    compact_path = tmp_path / "compact.json"
+    compact_path.write_text(json.dumps(compact), encoding="utf-8")
+    authorization = json.loads(
+        (tmp_path / "declarations" / "authorization.json").read_text(encoding="utf-8")
+    )
+    root = tmp_path / "mission root"
+    full = {
+        "server": {
+            "terminal_id": "research_01",
+            "local_root": str(root),
+            "db": str(root / "pilot.db"),
+            "registry": str(tmp_path / "declarations" / "terminals.yaml"),
+            "active_binding": str(root / "config" / "active-research.json"),
+            "workspace_root": str(root / "generation"),
+            "kernel_root": str(Path(__file__).resolve().parents[2] / "backend" / "mql5" / "kernel"),
+            "profile": str(tmp_path / "declarations" / "pipeline.json"),
+        },
+        "mission": {
+            "bundle": bundle,
+            "authorization": authorization,
+            "design": bundle["strategy_design"],
+            "source": "// source",
+            "design_id": bundle["strategy_design"]["strategy_id"],
+            "candidate_id": "20260101-eurusd-h1-runner-candidate-001",
+            "source_relpath": "source file.mq5",
+            "bind_arguments": {"min_trades": 1, "staging_root": "C:/MT5/Research-01/staging"},
+            "drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": True},
+            "idempotency_prefix": bundle["campaign"]["campaign_id"],
+            "max_polls": 2,
+            "poll_interval_seconds": 0,
+        },
+        "output": {
+            "evidence_path": str(root / "evidence" / "unattended-run.json"),
+            "stderr_path": str(root / "evidence" / "unattended-run.stderr.log"),
+        },
+    }
+    full_path = tmp_path / "full.json"
+    full_path.write_text(json.dumps(full), encoding="utf-8")
+
+    compact_loaded = runner.load_config(compact_path)
+    full_loaded = runner.load_config(full_path)
+
+    assert compact_loaded == full_loaded
+    assert compact_loaded.mission.design == bundle["strategy_design"]
+    assert compact_loaded.mission.bundle["campaign"]["execution_profile_id"] == 1  # type: ignore[index]
+    assert compact_loaded.mission.authorization == authorization
+    assert compact_loaded.mission.source == "// source"
+    assert compact_loaded.mission.drive_arguments["terminal_id"] == "research_01"
+    assert compact_loaded.mission.design["required_capabilities"] == []
+
+
+@pytest.mark.parametrize(
+    ("mutation", "message"),
+    (
+        (
+            lambda body: body["prepare"]["drive_arguments"].update({"terminal_id": "other"}),
+            "must equal",
+        ),  # type: ignore[index]
+        (lambda body: body["prepare"].update({"terminal_id": "missing"}), "selected terminal"),  # type: ignore[index]
+    ),
+)
+def test_compact_refuses_terminal_contradictions_before_running(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mutation: object, message: str
+) -> None:
+    runner = _runner()
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    body = _compact_config(tmp_path)
+    mutation(body)  # type: ignore[operator]
+    path = tmp_path / "compact.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+    with pytest.raises(runner.ConfigError, match=message):
+        runner.load_config(path)
+
+
+def test_compact_refuses_audit_terminal_and_invalid_pipeline_before_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    registry = tmp_path / "declarations" / "terminals.yaml"
+    registry.write_text(
+        "terminals:\n  - id: research_01\n"
+        "    path: C:/MT5/Audit/terminal64.exe\n    mode: audit_readonly\n",
+        encoding="utf-8",
+    )
+    path = tmp_path / "compact.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    monkeypatch.setattr(
+        runner,
+        "_run",
+        lambda _config: (_ for _ in ()).throw(AssertionError("must not run")),
+    )
+
+    with pytest.raises(runner.ConfigError, match="research mode"):
+        runner.load_config(path)
+
+    registry.write_text(
+        "terminals:\n  - id: research_01\n"
+        "    path: C:/MT5/Research/terminal64.exe\n    mode: research\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        runner,
+        "load_pipeline_config_file",
+        lambda _path: (_ for _ in ()).throw(ValueError("bad profile")),
+    )
+    with pytest.raises(runner.ConfigError, match="pipeline_profile"):
+        runner.load_config(path)
+    assert not (tmp_path / "mission root" / "pilot.db").exists()
+    assert not (tmp_path / "mission root" / "generation").exists()
+
+
+def test_compact_preserves_authorization_and_rejects_bundle_contradictions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    body = _compact_config(tmp_path)
+    authorization = tmp_path / "declarations" / "authorization.json"
+    authorization.write_text(
+        json.dumps(
+            {
+                "mission_digest": "b" * 64,
+                "expires_at_utc": "2099-01-01T00:00:00Z",
+                "allow_final_oos": True,
+                "prior_family_policy": "allow",
+                "execution_budget": {"model1_dispatches": 3, "wall_clock_seconds": 60},
+            }
+        ),
+        encoding="utf-8",
+    )
+    path = tmp_path / "compact.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    loaded = runner.load_config(path)
+    assert loaded.mission.authorization == json.loads(authorization.read_text(encoding="utf-8"))
+    assert loaded.mission.bundle["campaign"]["execution_profile_id"] == 1  # type: ignore[index]
+
+    bundle = _bundle(1)
+    bundle["strategy_request"]["symbol"] = "GBPUSD"  # type: ignore[index]
+    body = _compact_config(tmp_path, bundle=bundle)
+    path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="symbol contradicts"):
+        runner.load_config(path)
+
+
+def test_compact_preserves_deferred_authorization_digest_and_bundle_defaults(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RED: client-owned digest binding and omitted native defaults stay untouched."""
+    runner = _runner()
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    body = _compact_config(tmp_path)
+    authorization_path = tmp_path / "declarations" / "authorization.json"
+    bundle_path = tmp_path / "declarations" / "bundle.json"
+    authorization = {
+        "expires_at_utc": "2099-01-01T00:00:00Z",
+        "allow_final_oos": True,
+        "execution_budget": {"model1_dispatches": 3, "wall_clock_seconds": 60},
+    }
+    authorization_path.write_text(json.dumps(authorization), encoding="utf-8")
+    bundle = _bundle(1)
+    bundle.pop("assumptions")
+    bundle.pop("ambiguities")
+    bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+    config_path = tmp_path / "compact.json"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+
+    loaded = runner.load_config(config_path)
+
+    assert loaded.mission.authorization == authorization
+    assert "assumptions" not in loaded.mission.bundle
+    assert "ambiguities" not in loaded.mission.bundle
+
+    authorization["mission_digest"] = None
+    authorization_path.write_text(json.dumps(authorization), encoding="utf-8")
+    assert runner.load_config(config_path).mission.authorization == authorization
+    authorization["mission_digest"] = "not-a-digest"
+    authorization_path.write_text(json.dumps(authorization), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="authorization"):
+        runner.load_config(config_path)
+
+
+def test_compact_accepts_omitted_optional_campaign_market_fields(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    bundle = _bundle(1)
+    bundle["campaign"].pop("symbol", None)  # type: ignore[index]
+    bundle["campaign"].pop("timeframe", None)  # type: ignore[index]
+    body = _compact_config(tmp_path, bundle=bundle)
+    config_path = tmp_path / "compact.json"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+
+    loaded = runner.load_config(config_path)
+
+    assert loaded.mission.bundle["campaign"].get("symbol") is None  # type: ignore[index]
+    assert loaded.mission.bundle["campaign"].get("timeframe") is None  # type: ignore[index]
+
+
+def test_compact_checks_each_market_and_risk_identity(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    cases = (
+        ("campaign", "symbol", "GBPUSD", "campaign symbol"),
+        ("campaign", "timeframe", "M15", "campaign timeframe"),
+        ("strategy_request", "symbol", "GBPUSD", "request symbol"),
+        ("strategy_request", "timeframe", "M15", "request timeframe"),
+        ("strategy_request", "position_sizing", {"mode": "fixed_lot", "fixed_lot": 0.2}, "risk"),
+    )
+    for section, field, value, message in cases:
+        bundle = _bundle(1)
+        bundle[section][field] = value  # type: ignore[index]
+        body = _compact_config(tmp_path, bundle=bundle)
+        config_path = tmp_path / f"{section}-{field}.json"
+        config_path.write_text(json.dumps(body), encoding="utf-8")
+        with pytest.raises(runner.ConfigError, match=message):
+            runner.load_config(config_path)
+
+
+def test_compact_paths_relocate_and_remain_confined(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    relocated = tmp_path / "relocated configuración ñ"
+    relocated.mkdir()
+    body = _compact_config(relocated)
+    paths = body["prepare"]["paths"]  # type: ignore[index]
+    paths.update({
+        "db": "state/pilot.db",
+        "active_binding": "state/active.json",
+        "workspace_root": "work space",
+        "evidence_path": "evidence/out.json",
+        "stderr_path": "evidence/out.log",
+    })
+    config_path = relocated / "mission config.json"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    loaded = runner.load_config(config_path)
+    root = relocated / "mission root"
+    assert loaded.server.db == root / "state" / "pilot.db"
+    assert loaded.server.workspace_root == root / "work space"
+    assert loaded.server.active_binding == root / "state" / "active.json"
+    assert loaded.evidence_path == root / "evidence" / "out.json"
+    assert loaded.stderr_path == root / "evidence" / "out.log"
+
+    _write_valid_kernel(root / "kernel")
+    paths["kernel_root"] = "kernel"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    assert runner.load_config(config_path).server.kernel_root == root / "kernel"
+
+    paths["db"] = "../outside.db"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="within local_root"):
+        runner.load_config(config_path)
+
+
+def test_compact_closed_shape_and_invalid_main_never_launches(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    body["prepare"]["unknown"] = True  # type: ignore[index]
+    config_path = tmp_path / "invalid.json"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "_run", lambda _config: calls.append("run"))
+    monkeypatch.setattr(runner.asyncio, "run", lambda _value: calls.append("asyncio"))
+    monkeypatch.setattr(runner, "stdio_client", lambda *_args, **_kwargs: calls.append("stdio"))
+    monkeypatch.setattr(
+        runner,
+        "write_evidence",
+        lambda *_args, **_kwargs: calls.append("evidence"),
+    )
+
+    assert runner.main(["--config", str(config_path)]) == 1
+    assert calls == []
+    assert not (tmp_path / "mission root").exists()
+
+    mixed = {"prepare": body["prepare"], "server": {}}
+    config_path.write_text(json.dumps(mixed), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="mutually exclusive"):
+        runner.load_config(config_path)
+
+
+def test_compact_uses_real_pipeline_profile_loader(tmp_path: Path) -> None:
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    fixture = Path(__file__).parent / "fixtures" / "operational_admission" / "refused-pipeline.json"
+    pipeline = tmp_path / "declarations" / "pipeline.json"
+    pipeline.write_bytes(fixture.read_bytes())
+    config_path = tmp_path / "compact.json"
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+
+    assert runner.load_config(config_path).server.profile == str(pipeline)
+
+
+def test_main_refuses_explicit_null_bundle_design_before_artifacts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """RED: an explicit null is not the compatible absent legacy field."""
+    runner = _runner()
+    body = _config()
+    body["mission"]["bundle"] = {"strategy_design": None}  # type: ignore[index]
+    config_path = _write_config(tmp_path, body)
+    calls: list[str] = []
+    monkeypatch.setattr(runner, "_run", lambda _config: calls.append("run"))
+    monkeypatch.setattr(runner.asyncio, "run", lambda _value: calls.append("asyncio"))
+    monkeypatch.setattr(runner, "stdio_client", lambda *_args, **_kwargs: calls.append("stdio"))
+
+    assert runner.main(["--config", str(config_path)]) == 1
+    assert calls == []
+    assert not (tmp_path / "evidence.json").exists()
+    assert not (tmp_path / "stderr.log").exists()
+    assert not (tmp_path / "generation").exists()
+    assert not (tmp_path / "mission.sqlite3").exists()
+    assert not (tmp_path / "active-research.json").exists()
+
+
+def test_full_config_compares_normalized_designs(tmp_path: Path) -> None:
+    runner = _runner()
+    bundle = _bundle(1)
+    body = _config()
+    body["mission"]["bundle"] = bundle  # type: ignore[index]
+    normalized_design = json.loads(json.dumps(bundle["strategy_design"]))
+    normalized_design["acceptance_examples"][0].pop("condition_tolerances")
+    body["mission"]["design"] = normalized_design  # type: ignore[index]
+    body["mission"]["design_id"] = bundle["strategy_design"]["strategy_id"]  # type: ignore[index]
+    config_path = _write_config(tmp_path, body)
+
+    assert runner.load_config(config_path).mission.design == normalized_design
+
+
+def test_full_config_refuses_design_identity_contradictions(tmp_path: Path) -> None:
+    """RED: full input must reject duplicate identities before client execution."""
+    runner = _runner()
+    bundle = _bundle(1)
+    body = _config()
+    body["mission"]["bundle"] = bundle  # type: ignore[index]
+    body["mission"]["design"] = bundle["strategy_design"]  # type: ignore[index]
+    body["mission"]["design_id"] = bundle["strategy_design"]["strategy_id"]  # type: ignore[index]
+    config_path = _write_config(tmp_path, body)
+
+    body["mission"]["drive_arguments"]["terminal_id"] = "other"  # type: ignore[index]
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="terminal_id"):
+        runner.load_config(config_path)
+
+    body["mission"]["drive_arguments"]["terminal_id"] = "research_01"  # type: ignore[index]
+    body["mission"]["design"] = {"not": "the bundled design"}  # type: ignore[index]
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="mission.design"):
+        runner.load_config(config_path)
+
+    body["mission"]["design"] = bundle["strategy_design"]  # type: ignore[index]
+    body["mission"]["design_id"] = "other-design"  # type: ignore[index]
+    config_path.write_text(json.dumps(body), encoding="utf-8")
+    with pytest.raises(runner.ConfigError, match="mission.design_id"):
+        runner.load_config(config_path)
+
+
 def test_load_config_resolves_all_local_paths_and_derives_workspace(tmp_path: Path) -> None:
     runner = _runner()
     config_path = _write_config(tmp_path)
@@ -396,8 +859,9 @@ def test_load_config_rejects_unknown_and_identity_override_fields(tmp_path: Path
         raise AssertionError("protected identity override was accepted")
 
 
+@pytest.mark.parametrize("config_form", ("full", "compact"))
 def test_runner_uses_actual_public_mcp_entrypoint_with_only_external_boundaries_fake(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, config_form: str
 ) -> None:
     database = tmp_path / "mission.sqlite3"
     db.connect(database).close()
@@ -511,6 +975,7 @@ supervisor.launch_job = fake_launch
         encoding="utf-8",
     )
     bundle = _bundle(profile_id)
+    bundle["strategy_design"]["strategy_id"] = "20260101-eurusd-h1-runner-design-001"  # type: ignore[index]
     config = {
         "server": {
             "terminal_id": "research_01",
@@ -548,7 +1013,7 @@ supervisor.launch_job = fake_launch
             "source": "// RTB_DEPENDENCY EMA PERIOD_M15 g_ma_handle 0 2 50\n" + _GOOD_SOURCE,
             "design_id": "20260101-eurusd-h1-runner-design-001",
             "candidate_id": "20260101-eurusd-h1-runner-candidate-001",
-            "source_relpath": "stdio-mission-design.mq5",
+            "source_relpath": "20260101-eurusd-h1-runner-design-001.mq5",
             "bind_arguments": {"min_trades": 1, "staging_root": "C:/MT5/Research-01/staging"},
             "drive_arguments": {"terminal_id": "research_01", "oos_spend_confirmed": True},
             "idempotency_prefix": "runner-001",
@@ -558,6 +1023,42 @@ supervisor.launch_job = fake_launch
         "output": {"evidence_path": "evidence.json", "stderr_path": "server.stderr"},
     }
     config_path = tmp_path / "mission.json"
+    if config_form == "compact":
+        declarations = tmp_path / "declarations"
+        declarations.mkdir()
+        bundle_path = declarations / "bundle.json"
+        authorization_path = declarations / "authorization.json"
+        source_path = declarations / "20260101-eurusd-h1-runner-design-001.mq5"
+        pipeline_path = Path(config["server"]["profile"])
+        bundle_path.write_text(json.dumps(bundle), encoding="utf-8")
+        authorization_path.write_text(
+            json.dumps(config["mission"]["authorization"]), encoding="utf-8"
+        )
+        source_path.write_text(config["mission"]["source"], encoding="utf-8")
+        config = {
+            "prepare": {
+                "local_root": str(tmp_path),
+                "terminal_id": "research_01",
+                "registry": str(registry),
+                "pipeline_profile": str(pipeline_path),
+                "bundle_path": str(bundle_path),
+                "authorization_path": str(authorization_path),
+                "source_path": str(source_path),
+                "candidate_id": "20260101-eurusd-h1-runner-candidate-001",
+                "bind_arguments": config["mission"]["bind_arguments"],
+                "drive_arguments": config["mission"]["drive_arguments"],
+                "max_polls": 2,
+                "poll_interval_seconds": 0,
+                "paths": {
+                    "db": str(database),
+                    "active_binding": str(tmp_path / "active-research.json"),
+                    "workspace_root": str(tmp_path / "generation"),
+                    "kernel_root": str(checkout / "backend" / "mql5" / "kernel"),
+                    "evidence_path": str(tmp_path / "evidence.json"),
+                    "stderr_path": str(tmp_path / "server.stderr"),
+                },
+            }
+        }
     config_path.write_text(json.dumps(config), encoding="utf-8")
     global_binding = checkout / "config" / "active-research.json"
     before = global_binding.read_bytes() if global_binding.exists() else None
