@@ -32,8 +32,8 @@ def _node(source: str, *, env: dict[str, str] | None = None) -> dict[str, object
 
 def _extension_script(root: Path, body: str) -> str:
     return f'''import extension from {json.dumps((SCRIPTS / "research_boundary.mjs").as_uri())};
-const handlers={{}}; let shutdowns=0; const activeToolSets=[]; const tools={{}}; const commands={{}};
-extension({{on:(name, fn)=>handlers[name]=fn,setActiveTools:(tools)=>activeToolSets.push(tools),registerTool:(tool)=>tools[tool.name]=tool,registerCommand:(name, command)=>commands[name]=command}});
+const handlers={{}}; let shutdowns=0; const activeToolSets=[]; const tools={{}}; const commands={{}}; const execCalls=[];
+extension({{on:(name, fn)=>handlers[name]=fn,setActiveTools:(tools)=>activeToolSets.push(tools),registerTool:(tool)=>tools[tool.name]=tool,registerCommand:(name, command)=>commands[name]=command,exec:async(command,args,options)=>{{execCalls.push({{command,args,options:{{cwd:options?.cwd,timeout:options?.timeout}}}}); return {{stdout:"simulated stdout",stderr:"",code:0,killed:false}};}}}});
 const notices=[]; const statuses=[]; const ctx={{cwd:{json.dumps(str(root))},hasUI:true,ui:{{confirm:async()=>true,notify:(text)=>notices.push(text),setStatus:(_key, value)=>statuses.push(value)}},shutdown:()=>shutdowns++}};
 await handlers.session_start({{}},ctx);
 {body}
@@ -421,11 +421,109 @@ def test_maintenance_launcher_requires_task_and_exact_repository_scope() -> None
 
 def test_ordinary_startup_is_silent_research_without_a_mode_prompt(tmp_path: Path) -> None:
     body = '''let confirms=0; ctx.ui.confirm=async()=>{confirms++; return true};
-console.log(JSON.stringify({confirms,statuses,hasMaintenanceTool:!!tools.rtb_request_scoped_maintenance,mode:tools.rtb_request_scoped_maintenance.executionMode}));'''
+console.log(JSON.stringify({confirms,statuses,hasMaintenanceTool:!!tools.rtb_request_scoped_maintenance,hasProfileTool:!!tools.rtb_prepare_professional_profile,hasVerificationTool:!!tools.rtb_run_scoped_verification,mode:tools.rtb_request_scoped_maintenance.executionMode}));'''
     result = _node(_extension_script(tmp_path, body))
     assert result["confirms"] == 0
     assert result["statuses"] == ["RTB: research"]
     assert result["hasMaintenanceTool"] is True and result["mode"] == "sequential"
+    assert result["hasProfileTool"] is True
+    assert result["hasVerificationTool"] is True
+
+
+def test_ordinary_research_prepares_profile_through_exact_doctor_argv(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    pilot = tmp_path / "backend" / "var" / "pilots" / "new-profile"
+    config.mkdir()
+    pilot.mkdir(parents=True)
+    declarations = config / "strategy-profile-declarations.json"
+    request = config / "strategy-profile-request.json"
+    pipeline = config / "pipeline-professional.json"
+    registry = config / "terminals.yaml"
+    for path in (declarations, request, pipeline, registry):
+        path.write_text("{}", encoding="utf-8")
+    for executable in (
+        tmp_path / ".venv" / "Scripts" / "python.exe",
+        tmp_path / ".venv" / "bin" / "python",
+    ):
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text("", encoding="utf-8")
+    database = pilot / "research.db"
+    binding = config / "active-research.json"
+    binding.write_text('{"preserve":true}', encoding="utf-8")
+    body = '''let confirms=0; ctx.ui.confirm=async()=>{confirms++; return true};
+const result=await tools.rtb_prepare_professional_profile.execute("id",{terminal_id:"research_01",declarations:$DECLARATIONS,profile_request:$REQUEST,database:$DATABASE,pipeline:$PIPELINE},undefined,undefined,ctx);
+console.log(JSON.stringify({details:result.details,execCalls,confirms,binding:(await import("node:fs")).readFileSync($BINDING,"utf8")}));'''
+    body = (
+        body.replace("$DECLARATIONS", json.dumps(str(declarations.relative_to(tmp_path)).replace("\\", "/")))
+        .replace("$REQUEST", json.dumps(str(request.relative_to(tmp_path)).replace("\\", "/")))
+        .replace("$DATABASE", json.dumps(str(database.relative_to(tmp_path)).replace("\\", "/")))
+        .replace("$PIPELINE", json.dumps(str(pipeline.relative_to(tmp_path)).replace("\\", "/")))
+        .replace("$BINDING", json.dumps(str(binding)))
+    )
+    result = _node(_extension_script(tmp_path, body))
+    assert result["details"]["ok"] is True
+    assert result["confirms"] == 1
+    assert result["binding"] == '{"preserve":true}'
+    assert len(result["execCalls"]) == 1
+    call = result["execCalls"][0]
+    assert Path(call["command"]).name in {"python", "python.exe"}
+    assert call["args"] == [
+        "-m",
+        "rtb.doctor",
+        "--registry",
+        str(registry),
+        "--database",
+        str(database),
+        "--pipeline",
+        str(pipeline),
+        "--capture",
+        str(declarations),
+        "--prepare-professional-profile",
+        str(request),
+        "--terminal-id",
+        "research_01",
+        "--json",
+    ]
+
+
+def test_scoped_verification_is_maintenance_only_and_uses_closed_recipes(tmp_path: Path) -> None:
+    test_file = tmp_path / "backend" / "tests" / "test_research_session_boundary.py"
+    extension = tmp_path / "scripts" / "research_boundary.mjs"
+    test_file.parent.mkdir(parents=True)
+    extension.parent.mkdir()
+    test_file.write_text("", encoding="utf-8")
+    extension.write_text("", encoding="utf-8")
+    for executable in (
+        tmp_path / ".venv" / "Scripts" / "python.exe",
+        tmp_path / ".venv" / "bin" / "python",
+    ):
+        executable.parent.mkdir(parents=True, exist_ok=True)
+        executable.write_text("", encoding="utf-8")
+    body = '''const before=await tools.rtb_run_scoped_verification.execute("id",{check:"boundary-tests"},undefined,undefined,ctx);
+const grant=await tools.rtb_request_scoped_maintenance.execute("id",{task:"verify boundary",scopes:["scripts/research_boundary.mjs","backend/tests/test_research_session_boundary.py"]},undefined,undefined,ctx);
+const pytest=await tools.rtb_run_scoped_verification.execute("id",{check:"boundary-tests"},undefined,undefined,ctx);
+const ruff=await tools.rtb_run_scoped_verification.execute("id",{check:"boundary-ruff"},undefined,undefined,ctx);
+const node=await tools.rtb_run_scoped_verification.execute("id",{check:"boundary-node-check"},undefined,undefined,ctx);
+const unknown=await tools.rtb_run_scoped_verification.execute("id",{check:"arbitrary-command"},undefined,undefined,ctx);
+console.log(JSON.stringify({before:before.details,grant:grant.details,pytest:pytest.details,ruff:ruff.details,node:node.details,unknown:unknown.details,execCalls}));'''
+    result = _node(_extension_script(tmp_path, body))
+    assert result["before"]["status"] == "maintenance-required"
+    assert result["grant"]["status"] == "granted"
+    assert result["pytest"]["ok"] is True
+    assert result["ruff"]["ok"] is True
+    assert result["node"]["ok"] is True
+    assert result["unknown"]["status"] == "invalid"
+    assert len(result["execCalls"]) == 3
+    assert result["execCalls"][0]["args"] == [
+        "-m", "pytest", "-q", "backend/tests/test_research_session_boundary.py"
+    ]
+    assert result["execCalls"][1]["args"] == [
+        "-m", "ruff", "check", "backend/tests/test_research_session_boundary.py"
+    ]
+    assert result["execCalls"][2]["args"] == [
+        "--check", str(extension)
+    ]
+    assert all(call["options"]["cwd"] == str(tmp_path) for call in result["execCalls"])
 
 
 def test_ordinary_maintenance_is_scoped_and_returns_to_research(tmp_path: Path) -> None:

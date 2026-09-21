@@ -18,6 +18,35 @@ permite observar el estado.
 
 ## Salvaguarda portable para investigación y mantenimiento
 
+### Etapa actual: estabilización del programa
+
+La salvaguarda local de edición de Pi está pausada explícitamente en este proyecto
+mediante `.pi/settings.json`:
+
+```json
+{
+  "extensions": ["-extensions/rtb-boundary.ts"]
+}
+```
+
+Durante esta etapa, Pi normal puede editar el programa y ejecutar las comprobaciones
+existentes necesarias para las correcciones solicitadas sin pedir autorización por cada
+archivo o respuesta. Esto no habilita refactorizaciones ajenas, cambios indiscriminados
+ni criterios económicos más permisivos. Model1 continúa reservado para exploración y
+Model4 para revalidación decisiva y OOS final. Tampoco concede autoridad adicional sobre
+campañas, operaciones reales, datos históricos, procesos ajenos, publicaciones,
+servicios ni configuración global, de Windows o del sistema operativo.
+
+La pausa no se revierte automáticamente ni depende de prometer cero errores. Para
+reactivar la salvaguarda cuando la persona lo decida, eliminá **únicamente** la entrada
+`-extensions/rtb-boundary.ts` del arreglo `extensions`, conservá el resto de
+`.pi/settings.json` y ejecutá `/reload`. Los launchers opcionales que cargan la extensión
+con `-e` no corresponden a esta etapa.
+
+El comportamiento descrito a continuación queda conservado para una futura
+reactivación. El borrador de operaciones protegidas registrado en Engram #8617/#8618
+permanece diferido y pendiente de verificación; no está probado, terminado ni aprobado.
+
 Abrí Pi normalmente dentro del proyecto y describí lo que querés hacer. Tras la única
 confirmación nativa de confianza del proyecto, `.pi/extensions/rtb-boundary.ts` inicia
 silenciosamente en **RTB: research**. La investigación autorizada y desatendida sigue
@@ -32,6 +61,25 @@ evidencia insuficiente o un fallo de ejecución nunca otorgan autoridad. Cancela
 terminar el agente vuelve automáticamente a investigación; reload, nueva sesión,
 resume y fork arrancan sin autoridad anterior. `bash`, `powershell` y `!`/`!!` siguen
 bloqueados.
+
+La extensión registra dos operaciones cerradas adicionales:
+
+- `rtb_prepare_professional_profile` reutiliza la composición pública de
+  `rtb.doctor --prepare-professional-profile`. Acepta sólo declaraciones
+  `config/strategy-*.json`, un pipeline `config/pipeline-*`, el registro canónico y
+  una base `.db` bajo `backend/var`; exige confirmación interactiva, puede abrir la
+  captura MT5 propiedad de Doctor, pero no crea campañas ni modifica el binding.
+- `rtb_run_scoped_verification` está disponible sólo después de una aprobación de
+  mantenimiento vigente. No recibe comandos ni argumentos libres: elige una receta
+  fija (`boundary-tests`, `boundary-ruff` o `boundary-node-check`), comprueba que sus
+  archivos estén cubiertos por los scopes aprobados y ejecuta binario más argumentos
+  directamente, sin shell.
+
+Después de modificar la extensión, ejecutá `/reload` en Pi. El reload destruye la
+instancia anterior y **no transfiere** su aprobación: la nueva instancia vuelve a
+**RTB: research**. Para correr las verificaciones, solicitá otra autorización de
+mantenimiento con los scopes exactos y recién entonces llamá las tres recetas. Un
+resultado fallido o una receta desconocida no amplía autoridad.
 
 La protección es cooperativa, no aislamiento del SO: MCP/backend nativos conservan su
 propia autoridad y extensiones confiables o procesos externos quedan fuera del guard.

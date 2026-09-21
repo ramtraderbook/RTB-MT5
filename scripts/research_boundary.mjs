@@ -7,6 +7,26 @@ const ROOT_FILES = new Set(["pyproject.toml", "uv.lock", ".python-version", ".gi
 const READ_ONLY_TOOLS = new Set(["read", "grep", "find", "ls"]);
 const SHELL_TOOLS = new Set(["bash", "powershell"]);
 const MAINTENANCE_TOOL = "rtb_request_scoped_maintenance";
+const PROFILE_PREPARATION_TOOL = "rtb_prepare_professional_profile";
+const VERIFICATION_TOOL = "rtb_run_scoped_verification";
+const OUTPUT_LIMIT = 20_000;
+const VERIFICATION_RECIPES = Object.freeze({
+  "boundary-tests": {
+    executable: "python",
+    args: ["-m", "pytest", "-q", "backend/tests/test_research_session_boundary.py"],
+    scopes: ["scripts/research_boundary.mjs", "backend/tests/test_research_session_boundary.py"],
+  },
+  "boundary-ruff": {
+    executable: "python",
+    args: ["-m", "ruff", "check", "backend/tests/test_research_session_boundary.py"],
+    scopes: ["backend/tests/test_research_session_boundary.py"],
+  },
+  "boundary-node-check": {
+    executable: "node",
+    args: ["--check", "scripts/research_boundary.mjs"],
+    scopes: ["scripts/research_boundary.mjs"],
+  },
+});
 
 function normal(path) { return resolve(path); }
 function inside(path, root) {
@@ -72,6 +92,41 @@ function pathFrom(input) { return input?.path ?? input?.filePath ?? input?.file_
 function researchWriteAllowed(path, root) { return !!path && mutableConfig(canonicalTarget(path, root), root); }
 function maintenanceWriteAllowed(path, root, scopes) {
   return !!path && scopes.some(scope => inside(canonicalTarget(path, root), scope));
+}
+function bounded(value) {
+  const text = String(value ?? "");
+  return text.length <= OUTPUT_LIMIT ? text : `[truncated to last ${OUTPUT_LIMIT} characters]\n${text.slice(-OUTPUT_LIMIT)}`;
+}
+function pythonExecutable(root) {
+  const candidates = [join(root, ".venv", "Scripts", "python.exe"), join(root, ".venv", "bin", "python")];
+  const executable = candidates.find(pathExists);
+  if (!executable) throw new Error("the project Python environment is unavailable");
+  return executable;
+}
+function repositoryInput(root, value, label) {
+  if (typeof value !== "string" || !value.trim() || value.includes("\\") || /^(?:[A-Za-z]:|\/)/.test(value)) throw new Error(`${label} must be a repository-relative path using forward slashes`);
+  const parts = value.split("/");
+  if (parts.some(part => !part || part === "." || part === ".." || part === ".git")) throw new Error(`${label} contains a forbidden segment`);
+  const target = canonicalTarget(join(root, value), root);
+  if (!inside(target, root) || target === root) throw new Error(`${label} escapes repository`);
+  return target;
+}
+function existingFile(root, value, label) {
+  const target = repositoryInput(root, value, label);
+  if (!pathExists(target) || !lstatSync(target).isFile()) throw new Error(`${label} must name an existing file`);
+  return target;
+}
+function profilePreparationInputs(root, params) {
+  if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(params.terminal_id ?? "")) throw new Error("terminal_id has an invalid shape");
+  const declarations = existingFile(root, params.declarations, "declarations");
+  const profileRequest = existingFile(root, params.profile_request, "profile_request");
+  if (!mutableConfig(declarations, root) || !mutableConfig(profileRequest, root)) throw new Error("profile declarations must use top-level config/strategy-*.json files");
+  const pipeline = existingFile(root, params.pipeline, "pipeline");
+  if (normal(pipeline) !== join(root, "config", basename(pipeline)) || !/^pipeline-[a-z0-9-]+\.(?:json|ya?ml)$/i.test(basename(pipeline))) throw new Error("pipeline must name an existing top-level config/pipeline-* declaration");
+  const registry = existingFile(root, "config/terminals.yaml", "registry");
+  const database = repositoryInput(root, params.database, "database");
+  if (!inside(database, join(root, "backend", "var")) || !database.toLowerCase().endsWith(".db")) throw new Error("database must be a .db path under backend/var");
+  return { declarations, profileRequest, pipeline, registry, database };
 }
 function parseRequest(environment = process.env) {
   try {
@@ -147,6 +202,65 @@ export default function researchBoundary(pi, Type = { Object: properties => ({ t
     setStatus(ctx, "maintenance");
     return toolResult({ ok: true, status: "granted", scopes: normalized.map(item => item.scope) });
   };
+  const executeProcess = async (executable, args, signal) => {
+    const result = await pi.exec(executable, args, { cwd: state.root, signal });
+    return { ok: result.code === 0 && !result.killed, code: result.code, killed: !!result.killed, stdout: bounded(result.stdout), stderr: bounded(result.stderr) };
+  };
+  pi.registerTool({
+    name: PROFILE_PREPARATION_TOOL,
+    label: "Prepare professional profile",
+    description: "Prepare one professional execution profile through the existing rtb.doctor profile-only authority. Inputs are confined to checked repository declarations and an isolated database under backend/var. This creates no campaign and never changes the active research binding. It may launch the owned MT5 profile-capture boundary, so explicit interactive confirmation is required.",
+    parameters: Type.Object({
+      terminal_id: Type.String({ minLength: 1 }),
+      declarations: Type.String({ minLength: 1 }),
+      profile_request: Type.String({ minLength: 1 }),
+      database: Type.String({ minLength: 1 }),
+      pipeline: Type.String({ minLength: 1 }),
+    }),
+    executionMode: "sequential",
+    async execute(_id, params, signal, _update, ctx) {
+      if (!state) return toolResult({ ok: false, status: "research", reason: "boundary is not initialized" });
+      const changed = ensureNoDrift();
+      if (changed) return toolResult({ ok: false, status: "drift", reason: changed });
+      let inputs;
+      try { inputs = profilePreparationInputs(state.root, params); }
+      catch (error) { return toolResult({ ok: false, status: "invalid", reason: error.message }); }
+      if (!ctx.hasUI) return toolResult({ ok: false, status: "confirmation-required", reason: "interactive profile preparation confirmation is required" });
+      const approved = await ctx.ui.confirm("Prepare professional profile?", `Terminal: ${params.terminal_id}\nDatabase: ${relative(state.root, inputs.database)}\nThis runs the existing profile-only Doctor authority, may launch owned MT5 capture, creates no campaign, and does not change config/active-research.json.`);
+      if (!approved) return toolResult({ ok: false, status: "refused", reason: "profile preparation declined" });
+      const result = await executeProcess(pythonExecutable(state.root), [
+        "-m", "rtb.doctor",
+        "--registry", inputs.registry,
+        "--database", inputs.database,
+        "--pipeline", inputs.pipeline,
+        "--capture", inputs.declarations,
+        "--prepare-professional-profile", inputs.profileRequest,
+        "--terminal-id", params.terminal_id,
+        "--json",
+      ], signal);
+      return toolResult({ ...result, status: result.ok ? "completed" : "failed", campaign_created: false, binding_changed: false });
+    },
+  });
+  pi.registerTool({
+    name: VERIFICATION_TOOL,
+    label: "Run scoped verification",
+    description: "Run one repository-owned verification recipe during active scoped maintenance. The caller selects only a closed recipe name; executable and arguments are fixed in the extension, run without a command shell, and must be covered by the approved maintenance scopes.",
+    parameters: Type.Object({ check: Type.String({ minLength: 1 }) }),
+    executionMode: "sequential",
+    async execute(_id, params, signal) {
+      if (!state?.approved) return toolResult({ ok: false, status: "maintenance-required", reason: "scoped maintenance approval is required" });
+      const recipe = VERIFICATION_RECIPES[params.check];
+      if (!recipe) return toolResult({ ok: false, status: "invalid", reason: "unknown verification recipe" });
+      const covered = recipe.scopes.every(scope => maintenanceWriteAllowed(join(state.root, scope), state.root, state.scopes));
+      if (!covered) return toolResult({ ok: false, status: "scope-mismatch", reason: "the active maintenance scopes do not cover this verification recipe" });
+      const changed = ensureNoDrift();
+      if (changed) return toolResult({ ok: false, status: "drift", reason: changed });
+      const executable = recipe.executable === "python" ? pythonExecutable(state.root) : process.execPath;
+      const args = recipe.args.map((value, index) => recipe.executable === "node" && index === 1 ? join(state.root, value) : value);
+      const result = await executeProcess(executable, args, signal);
+      return toolResult({ ...result, status: result.ok ? "passed" : "failed", check: params.check });
+    },
+  });
   pi.registerTool({
     name: MAINTENANCE_TOOL,
     label: "Request scoped maintenance",
