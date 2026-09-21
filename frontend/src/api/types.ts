@@ -22,6 +22,51 @@ export interface CampaignResponse {
   screening_opt_in: boolean;
 }
 
+export interface FinalResultArtifactResponse {
+  available: boolean;
+}
+
+export interface FinalResultAssetCountResponse {
+  symbol: string;
+  timeframe: string;
+  count: number;
+}
+
+/** Complete persisted final-OOS evaluation; nullable metrics are unavailable, never zero. */
+export interface FinalResultResponse {
+  candidate_id: string;
+  campaign_id: string;
+  verdict: "approved" | "rejected";
+  completion: "complete";
+  evidence_integrity: "verified" | "inconclusive";
+  final_oos_recorded_at_utc: string;
+  strategy_id: string;
+  strategy_version: number;
+  symbol: string;
+  timeframe: string;
+  total_net_profit: number;
+  profit_factor: number | null;
+  return_to_max_drawdown: number | null;
+  max_drawdown: number | null;
+  max_drawdown_percent: number | null;
+  total_trades: number;
+}
+
+export interface FinalResultListResponse {
+  items: FinalResultResponse[];
+  total: number;
+  counters: Record<"approved" | "rejected" | "total", number>;
+  asset_counts: FinalResultAssetCountResponse[];
+  limit: number;
+  offset: number;
+}
+
+export interface FinalResultDetailResponse extends FinalResultResponse {
+  /** Backend-owned final-OOS payload; no browser-side financial derivation. */
+  final_oos_metrics: Record<string, unknown> | null;
+  artifacts: Record<"approved_package" | "final_oos_metrics", FinalResultArtifactResponse>;
+}
+
 export interface OOSResultResponse {
   id: number;
   campaign_id: number;

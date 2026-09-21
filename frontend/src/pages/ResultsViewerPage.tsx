@@ -7,6 +7,8 @@ import type { CandidateDossierResponse, CandidateResponse, CampaignResponse } fr
 import { EvaluationDossier } from "../components/EvaluationDossier";
 import { ResultsStageTimeline } from "../components/ResultsStageTimeline";
 import { DesignDetailPage } from "./DesignDetailPage";
+import { FinalResultsPage } from "./FinalResultsPage";
+import { FinalResultDetailPage } from "./FinalResultDetailPage";
 import type { ResultsSource } from "../api/resultsSource";
 
 function outcomeText(value: string) {
@@ -28,13 +30,13 @@ function useLoaded<T>(key: string, load: () => Promise<ApiResult<T>>) {
 
 function ViewerHeader({ source }: { source: ResultsSource }) {
   return <><Banner source={source} /><nav aria-label="Results viewer navigation">
-    <Link to="/">Campaign history</Link> · <Link to={`/campaigns/${encodeURIComponent(source.campaign_id)}`}>Selected campaign</Link> · <a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">Reports index</a>
+    <Link to="/">Campaign history</Link> · {source.campaign_id !== null && <><Link to={`/campaigns/${encodeURIComponent(source.campaign_id)}`}>Selected campaign</Link> · </>}<Link to="/final-results">Final results</Link> · <a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">Reports index</a>
   </nav></>;
 }
 
 function Banner({ source }: { source: ResultsSource }) {
   return <aside className="results-source-banner">
-    <strong>Read-only results viewer</strong> · Source: {source.source_id} · Campaign: {source.campaign_id}
+    <strong>Read-only results viewer</strong> · Source: {source.source_id} · Campaign: {source.campaign_id ?? "Unavailable"}
     <br />Database: {source.database_path} · Reports: {source.reports_root} · Schema: {source.schema_version}
   </aside>;
 }
@@ -122,6 +124,8 @@ export function ResultsViewerPage({ source }: { source: ResultsSource }) {
     <Route path="/campaigns/:campaignId" element={<CampaignDetail source={source} />} />
     <Route path="/candidates/:candidateId" element={<CandidateDetail source={source} />} />
     <Route path="/designs/:designId" element={<DesignDetail source={source} />} />
+    <Route path="/final-results" element={<><ViewerHeader source={source} /><FinalResultsPage /></>} />
+    <Route path="/final-results/:candidateId" element={<><ViewerHeader source={source} /><FinalResultDetailPage /></>} />
     <Route path="*" element={<CampaignList source={source} />} />
   </Routes></main>;
 }

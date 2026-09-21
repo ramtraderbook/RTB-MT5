@@ -109,6 +109,12 @@ describe("ResultsViewerPage", () => {
     expect(screen.getByText(/Later pipeline stages were not executed/)).toBeInTheDocument();
   });
 
+  it("does not construct a selected-campaign link for a null source campaign", () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({}), { status: 200 }));
+    render(<MemoryRouter><ResultsViewerPage source={{ mode: "read_only", source_id: "archive", campaign_id: null, database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1 }} /></MemoryRouter>);
+    expect(screen.queryByRole("link", { name: "Selected campaign" })).not.toBeInTheDocument();
+  });
+
   it("keeps the viewer header around the read-only design route", () => {
     vi.stubGlobal("fetch", async () => new Response(JSON.stringify({}), { status: 200 }));
     render(<MemoryRouter initialEntries={["/designs/design"]}><Routes><Route path="*" element={<ResultsViewerPage source={{ mode: "read_only", source_id: "archive", campaign_id: "camp", database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1 }} />} /></Routes></MemoryRouter>);

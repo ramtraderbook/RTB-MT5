@@ -12,6 +12,7 @@ import { getAuditResults } from "./audits";
 import { getCandidate, getCandidateDossier, getMonteCarloVisualization } from "./candidates";
 import { getReports } from "./reports";
 import { getResearchBinding } from "./research";
+import { getFinalResult, getFinalResults, type FinalResultsQuery } from "./finalResults";
 import type {
   ApprovedPackageResponse,
   AuditResultResponse,
@@ -24,6 +25,8 @@ import type {
   DesignDossierResponse,
   ReportResponse,
   ResearchBindingResponse,
+  FinalResultDetailResponse,
+  FinalResultListResponse,
 } from "./types";
 
 /** `loading: true` while the fetch is in flight; once resolved, the
@@ -160,4 +163,13 @@ export function useResearchBinding(): ApiState<ResearchBindingResponse> {
 
 export function useAuditResults(): ApiState<AuditResultResponse[]> {
   return useApi(() => getAuditResults(), []);
+}
+
+export function useFinalResults(query: FinalResultsQuery): ApiState<FinalResultListResponse> {
+  const key = JSON.stringify(query);
+  return useApi(() => getFinalResults(query), [key]);
+}
+
+export function useFinalResult(candidateId: string): ApiState<FinalResultDetailResponse> {
+  return useApi(() => getFinalResult(candidateId), [candidateId]);
 }

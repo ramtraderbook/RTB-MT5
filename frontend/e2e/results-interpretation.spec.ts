@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
-const origin = "http://127.0.0.1:5183";
+const origin = `http://127.0.0.1:${process.env.PLAYWRIGHT_VITE_PORT ?? "5183"}`;
 
 type Fixture = { path: string; body?: unknown; html?: string };
 
@@ -54,6 +54,29 @@ const visualization = {
   },
 };
 
+function finalResult(candidateId: string, verdict: "approved" | "rejected", overrides: Record<string, unknown> = {}) {
+  return {
+    candidate_id: candidateId, campaign_id: "campaign-results", verdict, completion: "complete", evidence_integrity: "verified",
+    final_oos_recorded_at_utc: "2026-01-03T12:00:00Z", strategy_id: verdict === "approved" ? "strategy-approved" : "strategy-rejected",
+    strategy_version: verdict === "approved" ? 3 : 2, symbol: verdict === "approved" ? "EURUSD" : "GBPJPY", timeframe: "H1",
+    total_net_profit: verdict === "approved" ? 1250.5 : -420.25, profit_factor: verdict === "approved" ? 1.42 : 0.83,
+    return_to_max_drawdown: verdict === "approved" ? 2.1 : -0.4, max_drawdown: 600, max_drawdown_percent: 4.5, total_trades: verdict === "approved" ? 41 : 19,
+    ...overrides,
+  };
+}
+
+function finalDossier(candidateId: string, verdict: "approved" | "rejected") {
+  if (verdict === "rejected") return dossier;
+  return {
+    ...dossier,
+    candidate: { ...candidate(candidateId), state: "APPROVED_FOR_DEMO", lineage_strategy_id: "strategy-approved" },
+    outcome: "APPROVED_FOR_DEMO",
+    outcome_reason: "Persisted final OOS approval.",
+    design: { ...dossier.design!, design_id: "design-approved", candidate_id: candidateId },
+    professional_evidence: { ...dossier.professional_evidence!, oos_status: "PASS" },
+  };
+}
+
 async function installIsolation(page: Page, fixtures: Fixture[], logs: string[]): Promise<void> {
   const exact = new Map(fixtures.map((fixture) => [`${origin}${fixture.path}`, fixture]));
   await page.route("**/*", async (route) => {
@@ -77,6 +100,11 @@ async function installIsolation(page: Page, fixtures: Fixture[], logs: string[])
         : { status: 200, contentType: "text/html; charset=utf-8", body: fixture.html });
       return;
     }
+    if (url.pathname === "/api/results-source") {
+      logs.push(`fulfilled normal-operator absence GET ${url.href}`);
+      await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ detail: "Not found" }) });
+      return;
+    }
     if (url.pathname.startsWith("/api/")) {
       logs.push(`blocked unmatched API GET ${url.href}`);
       await route.abort();
@@ -88,20 +116,28 @@ async function installIsolation(page: Page, fixtures: Fixture[], logs: string[])
 
 async function screenshotEvidence(page: Page, testInfo: TestInfo, suffix: string): Promise<void> {
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.screenshot({ path: testInfo.outputPath(`${suffix}-desktop-1440x900.png`), fullPage: true });
+  const normalScreenshot = await page.screenshot({ path: testInfo.outputPath(`${suffix}-desktop-1440x900.png`), fullPage: true });
   await page.setViewportSize({ width: 360, height: 800 });
   await page.screenshot({ path: testInfo.outputPath(`${suffix}-narrow-360x800.png`), fullPage: true });
   await page.setViewportSize({ width: 1440, height: 900 });
-  const initialScale = await page.evaluate(() => window.visualViewport?.scale);
-  if (typeof initialScale !== "number") return;
+  const normalGeometry = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight, deviceScaleFactor: window.devicePixelRatio }));
   const cdp = await page.context().newCDPSession(page);
   try {
-    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 2 });
-    await expect.poll(() => page.evaluate(() => window.visualViewport?.scale)).toBe(2);
-    await page.screenshot({ path: testInfo.outputPath(`${suffix}-desktop-200pct-chromium.png`), fullPage: true });
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width: 720, height: 450, deviceScaleFactor: 2, mobile: false });
+    await expect.poll(() => page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight, deviceScaleFactor: window.devicePixelRatio }))).toEqual({ width: 720, height: 450, deviceScaleFactor: 2 });
+    expect(normalGeometry).not.toEqual({ width: 720, height: 450, deviceScaleFactor: 2 });
+    const zoomedScreenshot = await page.screenshot({ path: testInfo.outputPath(`${suffix}-desktop-200pct-chromium.png`), fullPage: true });
+    expect(zoomedScreenshot.equals(normalScreenshot)).toBe(false);
   } finally {
-    await cdp.send("Emulation.setPageScaleFactor", { pageScaleFactor: 1 });
-    await cdp.detach();
+    try {
+      await cdp.send("Emulation.clearDeviceMetricsOverride");
+    } finally {
+      try {
+        await page.setViewportSize({ width: 1440, height: 900 });
+      } finally {
+        await cdp.detach();
+      }
+    }
   }
 }
 
@@ -116,8 +152,18 @@ function generatedReportFixture(): string {
 test("fixture-only results keep campaign, candidate, professional, job, and OOS facts distinct", async ({ page }, testInfo) => {
   const logs: string[] = [];
   const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  const failedResponses: Array<{ url: string; status: number }> = [];
+  const failedRequests: Array<{ request: string; errorText: string }> = [];
   const axeResults: Awaited<ReturnType<AxeBuilder["analyze"]>>[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
+  page.on("console", (message) => {
+    if (message.type() === "error") consoleErrors.push(message.text());
+  });
+  page.on("response", (response) => {
+    if (response.status() >= 400) failedResponses.push({ url: response.url(), status: response.status() });
+  });
+  page.on("requestfailed", (request) => failedRequests.push({ request: `${request.method()} ${request.url()}`, errorText: request.failure()?.errorText ?? "unknown" }));
 
   const encodedCampaignId = "20260913-eurusd-h1-long-encoded-%2F-campaign-001";
   await installIsolation(page, [
@@ -173,6 +219,85 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   axeResults.push(await new AxeBuilder({ page }).analyze());
   await screenshotEvidence(page, testInfo, "campaign-comparison-mixed-report-states");
 
+  const catalogue = Array.from({ length: 26 }, (_, index) => {
+    const ordinal = index + 1;
+    const verdict: "approved" | "rejected" = ordinal <= 15 ? "approved" : "rejected";
+    const candidateId = ordinal === 1 ? "cand-approved" : ordinal === 16 ? "cand-rejected" : `cand-final-${ordinal}`;
+    return finalResult(candidateId, verdict, { strategy_id: ordinal === 1 ? "strategy-approved" : ordinal === 16 ? "strategy-rejected" : `strategy-final-${ordinal}`, strategy_version: ordinal === 1 ? 3 : ordinal === 16 ? 2 : ordinal });
+  });
+  const approvedResults = catalogue.filter((item) => item.verdict === "approved");
+  const rejectedResults = catalogue.filter((item) => item.verdict === "rejected");
+  const approved = approvedResults[0];
+  const rejected = rejectedResults[0];
+  const counters = { approved: 15, rejected: 11, total: 26 };
+  expect(catalogue).toHaveLength(26);
+  expect(approvedResults).toHaveLength(15);
+  expect(rejectedResults).toHaveLength(11);
+  await installIsolation(page, [
+    { path: "/api/final-results?limit=25&offset=0", body: { items: catalogue.slice(0, 25), total: 26, counters, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: 15 }, { symbol: "GBPJPY", timeframe: "H1", count: 11 }], limit: 25, offset: 0 } },
+    { path: "/api/final-results?limit=25&offset=25", body: { items: catalogue.slice(25), total: 26, counters, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: 15 }, { symbol: "GBPJPY", timeframe: "H1", count: 11 }], limit: 25, offset: 25 } },
+    { path: "/api/final-results?verdict=approved&limit=25&offset=0", body: { items: approvedResults, total: approvedResults.length, counters, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: approvedResults.length }], limit: 25, offset: 0 } },
+    { path: "/api/final-results?verdict=rejected&limit=25&offset=0", body: { items: rejectedResults, total: rejectedResults.length, counters, asset_counts: [{ symbol: "GBPJPY", timeframe: "H1", count: rejectedResults.length }], limit: 25, offset: 0 } },
+    { path: "/api/final-results/cand-approved", body: { ...approved, final_oos_metrics: { total_net_profit: 1250.5, profit_factor: 1.42, total_trades: 41 }, artifacts: { approved_package: { available: true }, final_oos_metrics: { available: true } } } },
+    { path: "/api/final-results/cand-rejected", body: { ...rejected, final_oos_metrics: { total_net_profit: -420.25, profit_factor: 0.83, total_trades: 19 }, artifacts: { approved_package: { available: false }, final_oos_metrics: { available: true } } } },
+    { path: "/api/candidates/cand-approved/dossier", body: finalDossier("cand-approved", "approved") },
+    { path: "/api/candidates/cand-rejected/dossier", body: finalDossier("cand-rejected", "rejected") },
+    { path: "/api/candidates/cand-approved/monte-carlo-visualization", body: visualization },
+    { path: "/api/candidates/cand-rejected/monte-carlo-visualization", body: visualization },
+    { path: "/api/operator-jobs?limit=50&candidate=cand-approved&state=running", body: { items: [], next_cursor: null, summary: null } },
+    { path: "/api/operator-jobs?limit=50&candidate=cand-approved&state=queued", body: { items: [], next_cursor: null, summary: null } },
+    { path: "/api/operator-jobs?limit=50&candidate=cand-rejected&state=running", body: { items: [], next_cursor: null, summary: null } },
+    { path: "/api/operator-jobs?limit=50&candidate=cand-rejected&state=queued", body: { items: [], next_cursor: null, summary: null } },
+    { path: "/api/reports", body: [] },
+  ], logs);
+  await page.goto("/final-results");
+  await expect(page.getByRole("heading", { name: "Final results" })).toBeVisible();
+  await expect(page.getByLabel("Catalogue totals")).toContainText("26 completed final evaluations");
+  await expect(page.getByLabel("Asset groups")).toContainText("EURUSD H1 (15)");
+  await expect(page.getByLabel("Asset groups")).toContainText("GBPJPY H1 (11)");
+  await expect(page.getByRole("link", { name: "strategy-approved v3" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "strategy-rejected v2" })).toBeVisible();
+  await expect(page.getByLabel("Final evaluation results").getByRole("cell", { name: "Approved for demo", exact: true })).toHaveCount(15);
+  await expect(page.getByLabel("Final evaluation results").getByRole("cell", { name: "Rejected", exact: true })).toHaveCount(10);
+  await page.getByRole("button", { name: "Next" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/\/final-results\?offset=25$/);
+  await expect(page.getByText("Showing 26-26 of 26 filtered final evaluations.")).toBeVisible();
+  await page.goto("/final-results?verdict=approved");
+  await expect(page.getByRole("link", { name: "strategy-approved v3" })).toBeVisible();
+  await expect(page.getByText("Showing 1-15 of 15 filtered final evaluations.")).toBeVisible();
+  await expect(page).toHaveURL(/\/final-results\?verdict=approved$/);
+  await page.getByLabel("Verdict").selectOption("rejected");
+  await expect(page).toHaveURL(/\/final-results\?verdict=rejected$/);
+  await expect(page.getByText("Showing 1-11 of 11 filtered final evaluations.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "strategy-rejected v2" })).toBeVisible();
+  const finalResultsTable = page.getByLabel("Final evaluation results");
+  await finalResultsTable.focus();
+  await expect(finalResultsTable).toBeFocused();
+  axeResults.push(await new AxeBuilder({ page }).analyze());
+  await screenshotEvidence(page, testInfo, "final-results-catalogue");
+
+  await page.goto("/final-results/cand-approved");
+  await expect(page.getByRole("heading", { name: "Recorded final evaluation" })).toBeVisible();
+  await expect(page.getByText("strategy-approved", { exact: true })).toBeVisible();
+  await expect(page.getByText("version 3", { exact: false })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Final-OOS metrics" })).toBeVisible();
+  await expect(page.getByText("1250.5", { exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Recorded stage evidence" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Evaluation dossier" })).toBeVisible();
+  await page.getByRole("link", { name: "strategy-approved" }).focus();
+  await expect(page.getByRole("link", { name: "strategy-approved" })).toBeFocused();
+  axeResults.push(await new AxeBuilder({ page }).analyze());
+  await screenshotEvidence(page, testInfo, "final-result-approved-detail");
+
+  await page.goto("/final-results/cand-rejected");
+  await expect(page.locator(".final-result-detail").getByText("Rejected", { exact: true })).toBeVisible();
+  await expect(page.locator(".decision-summary").first()).toContainText("Approved packageUnavailable");
+  await expect(page.getByText("-420.25")).toBeVisible();
+  axeResults.push(await new AxeBuilder({ page }).analyze());
+  await page.screenshot({ path: testInfo.outputPath("final-result-rejected-detail.png"), fullPage: true });
+  await page.waitForLoadState("networkidle");
+
   await installIsolation(page, [
     { path: "/api/candidates/cand-rejected/dossier", body: dossier },
     { path: "/api/candidates/cand-rejected", body: { ...candidate(), oos_result: null, walk_forward_result: null, sensitivity_result: null, monte_carlo_result: null, optimization_result: null, tick_divergences: [] } },
@@ -223,6 +348,7 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   expect(await monteCarloValuesScrollRegion.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
   axeResults.push(await new AxeBuilder({ page }).analyze());
   await screenshotEvidence(page, testInfo, "candidate-dossier");
+  await page.waitForLoadState("networkidle");
 
   await installIsolation(page, [
     { path: "/api/operator-jobs?limit=200", body: { items: [{ job_id: "job-failed-3", kind: "drive", state: "failed", execution_outcome: "failed", research_outcome: "unknown", research_stage: null, research_reason: "No OOS result was persisted.", evaluation_identity: null, family_fingerprint: "fixture-family", diagnostic_category: "present", campaign_public_id: "campaign-results", candidate_public_id: "cand-rejected", created_at_utc: "2026-01-03T00:00:00Z", finished_at_utc: "2026-01-03T00:01:00Z", exit_code: 3, phase: "drive", completed_units: null, total_units: null, unit: null, recorded_at_utc: "2026-01-03T00:01:00Z" }], next_cursor: null, summary: { execution_jobs_total: 1, execution_state_counts: { failed: 1 }, execution_outcome_counts: { failed: 1 }, verified_evaluations_total: 0, oos_passed: 0, oos_failed: 0, oos_pass_percent: null, oos_failed_percent: null, unknown_jobs: 1, distinct_candidates: 1, distinct_families: 1, unknown_family_jobs: 0, execution_unit: "operator_job", evaluation_unit: "database_local_oos_evaluation", family_unit: "advisory_structural_family_fingerprint", database_local: true, family_is_economic_independence: false } } },
@@ -246,6 +372,7 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   await page.screenshot({ path: testInfo.outputPath("operator-job-outcome-horizontal-end-360x800.png"), fullPage: true });
   axeResults.push(await new AxeBuilder({ page }).analyze());
   await screenshotEvidence(page, testInfo, "operator-job-outcome");
+  await page.waitForLoadState("networkidle");
   const proof = await page.evaluate(() => fetch("/api/unexpected-proof").then(() => "fulfilled").catch(() => "blocked"));
   expect(proof).toBe("blocked");
   expect(logs).toContain(`${"blocked unmatched API GET"} ${origin}/api/unexpected-proof`);
@@ -296,11 +423,39 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   const unexpectedTraffic = logs.filter((entry) => entry.startsWith("blocked") && !entry.endsWith("/api/unexpected-proof"));
   expect(unexpectedTraffic).toEqual([]);
   expect(pageErrors).toEqual([]);
+  const resultsSourceUrl = `${origin}/api/results-source`;
+  const mutationProofUrl = `${origin}/api/mutation-proof`;
+  const unexpectedProofUrl = `${origin}/api/unexpected-proof`;
+  const resultsSourceLog = `fulfilled normal-operator absence GET ${resultsSourceUrl}`;
+  const mutationProofLog = `rejected non-GET POST ${mutationProofUrl}`;
+  const unexpectedProofLog = `blocked unmatched API GET ${unexpectedProofUrl}`;
+  const expected404Message = "Failed to load resource: the server responded with a status of 404 (Not Found)";
+  const expectedAbortedMessage = "Failed to load resource: net::ERR_FAILED";
+  const resultsSourceCount = logs.filter((entry) => entry === resultsSourceLog).length;
+  expect(resultsSourceCount).toBeGreaterThan(0);
+  expect(failedResponses).toEqual(Array.from({ length: resultsSourceCount }, () => ({ url: resultsSourceUrl, status: 404 })));
+  const failedRequestErrors = failedRequests.filter(({ errorText }) => errorText === "net::ERR_FAILED");
+  const abortedFixtureRequests = failedRequests.filter(({ errorText }) => errorText === "net::ERR_ABORTED");
+  expect(failedRequestErrors.map(({ request }) => request).sort()).toEqual([`POST ${mutationProofUrl}`, `GET ${unexpectedProofUrl}`].sort());
+  expect(abortedFixtureRequests.sort((left, right) => left.request.localeCompare(right.request))).toEqual([
+    { request: `GET ${origin}/api/operator-jobs?limit=50&candidate=cand-rejected&state=running`, errorText: "net::ERR_ABORTED" },
+    { request: `GET ${origin}/api/operator-jobs?limit=50&candidate=cand-rejected&state=queued`, errorText: "net::ERR_ABORTED" },
+    { request: `GET ${origin}/api/operator-jobs?limit=200`, errorText: "net::ERR_ABORTED" },
+  ].sort((left, right) => left.request.localeCompare(right.request)));
+  expect(failedRequests).toHaveLength(failedRequestErrors.length + abortedFixtureRequests.length);
+  expect(logs).toContain(mutationProofLog);
+  expect(logs).toContain(unexpectedProofLog);
+  expect(consoleErrors.filter((error) => error === expected404Message)).toHaveLength(resultsSourceCount);
+  expect(consoleErrors.filter((error) => error === expectedAbortedMessage)).toHaveLength(failedRequestErrors.length);
+  expect(consoleErrors).toHaveLength(resultsSourceCount + failedRequestErrors.length);
   const routingLogPath = testInfo.outputPath("request-routing-log.json");
   const pageErrorLogPath = testInfo.outputPath("page-error-log.json");
+  const consoleErrorLogPath = testInfo.outputPath("console-error-log.json");
   writeFileSync(routingLogPath, JSON.stringify(logs, null, 2));
   writeFileSync(pageErrorLogPath, JSON.stringify(pageErrors, null, 2));
+  writeFileSync(consoleErrorLogPath, JSON.stringify(consoleErrors, null, 2));
   await testInfo.attach("request-routing-log", { path: routingLogPath, contentType: "application/json" });
   await testInfo.attach("page-error-log", { path: pageErrorLogPath, contentType: "application/json" });
+  await testInfo.attach("console-error-log", { path: consoleErrorLogPath, contentType: "application/json" });
   expect(axeResults.flatMap((result) => result.violations)).toEqual([]);
 });

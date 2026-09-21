@@ -50,6 +50,11 @@ import type {
   DesignDossierResponse,
   ReportResponse,
   ResearchBindingResponse,
+  FinalResultArtifactResponse,
+  FinalResultAssetCountResponse,
+  FinalResultDetailResponse,
+  FinalResultListResponse,
+  FinalResultResponse,
 } from "./types";
 
 /** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
@@ -495,6 +500,58 @@ const REPORT_FIELDS: FieldSpec = {
 
 export function isReportResponse(value: unknown): value is ReportResponse {
   return matchesSpec(value, REPORT_FIELDS);
+}
+
+const FINAL_RESULT_FIELDS: FieldSpec = {
+  candidate_id: nonEmptyStr,
+  campaign_id: nonEmptyStr,
+  verdict: (value) => value === "approved" || value === "rejected",
+  completion: (value) => value === "complete",
+  evidence_integrity: (value) => value === "verified" || value === "inconclusive",
+  final_oos_recorded_at_utc: str,
+  strategy_id: nonEmptyStr,
+  strategy_version: integer,
+  symbol: nonEmptyStr,
+  timeframe: nonEmptyStr,
+  total_net_profit: finiteNum,
+  profit_factor: nullable(finiteNum),
+  return_to_max_drawdown: nullable(finiteNum),
+  max_drawdown: nullable(finiteNum),
+  max_drawdown_percent: nullable(finiteNum),
+  total_trades: integer,
+};
+
+export function isFinalResultResponse(value: unknown): value is FinalResultResponse {
+  return matchesSpec(value, FINAL_RESULT_FIELDS);
+}
+
+export function isFinalResultAssetCountResponse(value: unknown): value is FinalResultAssetCountResponse {
+  return matchesSpec(value, { symbol: nonEmptyStr, timeframe: nonEmptyStr, count: integer });
+}
+
+export function isFinalResultArtifactResponse(value: unknown): value is FinalResultArtifactResponse {
+  return matchesSpec(value, { available: bool });
+}
+
+export function isFinalResultListResponse(value: unknown): value is FinalResultListResponse {
+  return matchesSpec(value, {
+    items: arrayOf(isFinalResultResponse),
+    total: integer,
+    counters: (item) => matchesSpec(item, { approved: integer, rejected: integer, total: integer }),
+    asset_counts: arrayOf(isFinalResultAssetCountResponse),
+    limit: integer,
+    offset: integer,
+  });
+}
+
+export function isFinalResultDetailResponse(value: unknown): value is FinalResultDetailResponse {
+  return matchesSpec(value, {
+    ...FINAL_RESULT_FIELDS,
+    final_oos_metrics: nullable(jsonObject),
+    artifacts: (item) => isJsonObject(item) &&
+      isFinalResultArtifactResponse(item.approved_package) &&
+      isFinalResultArtifactResponse(item.final_oos_metrics),
+  });
 }
 
 const RESEARCH_BINDING_FIELDS: FieldSpec = {

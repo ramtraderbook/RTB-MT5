@@ -127,3 +127,19 @@ button:disabled { opacity: .6; cursor: wait; }
 .metric-value-exact button { padding: 0; color: inherit; background: none; border: 0; border-radius: 0; font: inherit; font-weight: inherit; text-align: inherit; text-decoration: underline; text-decoration-style: dotted; }
 .metric-value-exact > span { display: block; margin-top: .25rem; }
 .optimization-trials-pagination { display: flex; align-items: center; gap: 1rem; }
+
+.final-result-kpis, .asset-counts { display: flex; flex-wrap: wrap; gap: .75rem; padding: 0; list-style: none; }
+.final-result-kpis div, .asset-counts li { padding: .75rem 1rem; background: white; border: 1px solid #d9e2ec; border-radius: .5rem; }
+.final-result-kpis strong { display: block; font-size: 1.35rem; }
+.final-results-table { min-width: 74rem; }
+.final-results-table small { color: #52667a; }
+@media (max-width: 720px) {
+  .final-result-kpis { display: grid; grid-template-columns: repeat(3, 1fr); }
+  .final-results-table { min-width: 0; }
+  .final-results-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  .final-results-table, .final-results-table tbody, .final-results-table tr, .final-results-table th, .final-results-table td { display: block; width: 100%; }
+  .final-results-table tr { margin: .75rem; width: calc(100% - 1.5rem); padding: .75rem; border: 1px solid #d9e2ec; border-radius: .5rem; }
+  .final-results-table td { display: grid; grid-template-columns: minmax(8rem, 45%) 1fr; gap: .5rem; padding: .35rem 0; border: 0; }
+  .final-results-table td::before { color: #52667a; font-weight: 700; content: attr(data-label); }
+  .final-results-table td:nth-of-type(1)::before { content: "Asset"; }.final-results-table td:nth-of-type(2)::before { content: "Final date"; }.final-results-table td:nth-of-type(3)::before { content: "Verdict"; }.final-results-table td:nth-of-type(4)::before { content: "Net profit"; }.final-results-table td:nth-of-type(5)::before { content: "Return / max DD"; }.final-results-table td:nth-of-type(6)::before { content: "Max DD"; }.final-results-table td:nth-of-type(7)::before { content: "Profit factor"; }.final-results-table td:nth-of-type(8)::before { content: "Trades"; }
+}

@@ -15,18 +15,26 @@ import { OperatorJobsPage } from "./pages/OperatorJobsPage";
 import { PackageAuditsPage } from "./pages/PackageAuditsPage";
 import { ResearchRequestsPage } from "./pages/ResearchRequestsPage";
 import { ResultsViewerPage } from "./pages/ResultsViewerPage";
+import { FinalResultsPage } from "./pages/FinalResultsPage";
+import { FinalResultDetailPage } from "./pages/FinalResultDetailPage";
 
 export function App() {
   const [resultsSource, setResultsSource] = useState<ResultsSource | null | undefined>(undefined);
+  const [sourceError, setSourceError] = useState<string | null>(null);
 
   useEffect(() => {
     void getResultsSource().then((result) => {
-      setResultsSource(result.kind === "ok" ? result.data : null);
+      if (result.kind === "ok") setResultsSource(result.data);
+      else if (result.kind === "notFound") setResultsSource(null);
+      else setSourceError(result.kind === "backendError" ? result.message : "Invalid results source response");
     });
   }, []);
 
-  if (resultsSource === undefined) {
+  if (resultsSource === undefined && sourceError === null) {
     return <main id="main-content"><p role="status">Loading application…</p></main>;
+  }
+  if (sourceError !== null) {
+    return <main id="main-content"><p role="alert">Results source probe failed: {sourceError}</p></main>;
   }
   if (resultsSource) {
     return <ResultsViewerPage source={resultsSource} />;
@@ -44,6 +52,7 @@ export function App() {
         <Link to="/create-campaign">Authoring</Link>
         <Link to="/packages">Approved for demo</Link>
         <Link to="/audit-results">Audits</Link>
+        <Link to="/final-results">Final results</Link>
         {/* THE WHOLE REPORT TREE, reachable from the menu.
             The per-candidate links reach a candidate's own reports; this
             reaches the index, which is the only place a run whose
@@ -79,6 +88,8 @@ export function App() {
           <Route path="/audits/run" element={<AuditRunPage />} />
           <Route path="/research-requests" element={<ResearchRequestsPage />} />
           <Route path="/operator-jobs" element={<OperatorJobsPage />} />
+          <Route path="/final-results" element={<FinalResultsPage />} />
+          <Route path="/final-results/:candidateId" element={<FinalResultDetailPage />} />
           {/* Catch-all: every URL outside the 8 routes above resolves to an
               explicit not-found screen instead of a blank `<main>`. */}
           <Route path="*" element={<NotFoundPage />} />

@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
 import { mockFetchByPath, mockFetchPending } from "./test/mockFetch";
 
@@ -36,6 +36,18 @@ describe("App routing", () => {
     renderAt("/");
     expect(screen.queryByRole("banner")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).toHaveTextContent("Loading application");
+  });
+
+  it("renders a source-probe error for network or server failures", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 500, body: { detail: "nope" } } });
+    renderAt("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Results source probe failed: Backend error");
+  });
+
+  it("renders a source-probe error for a network failure", async () => {
+    vi.stubGlobal("fetch", async () => { throw new TypeError("offline"); });
+    renderAt("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Results source probe failed: Network error");
   });
 
   it("mounts the viewer shell only after a valid source response", async () => {
