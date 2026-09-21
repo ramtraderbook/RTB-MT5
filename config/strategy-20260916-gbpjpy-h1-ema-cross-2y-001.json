@@ -1,0 +1,123 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20260916-gbpjpy-h1-ema-cross-2y-001",
+  "market": {
+    "symbol": "GBPJPY",
+    "timeframe": "H1"
+  },
+  "behavior": "Long-only closed-bar EMA cross. On the first tick of each next H1 bar, first exit owned exposure when EMA20[2] >= EMA50[2] and EMA20[1] < EMA50[1]; then, only if flat at bar start, enter when EMA20[2] <= EMA50[2] and EMA20[1] > EMA50[1]. Equality is only prior-side eligibility, never a current-side trigger. An owned position at bar start blocks same-bar reentry. The initial stop is Ask minus two ATR(14)[1], is never widened or modified, and there is no take profit, pyramiding, or averaging.",
+  "signals": {
+    "entry_description": "On the first tick of a new H1 bar, emit a long signal only when flat at bar start, EMA20[2] <= EMA50[2], and EMA20[1] > EMA50[1].",
+    "exit_description": "Before entry evaluation, emit an exit signal when owned, EMA20[2] >= EMA50[2], and EMA20[1] < EMA50[1]; recount ownership and do not reenter on that bar."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 25.0,
+    "fixed_lot": null,
+    "min_lot": 0.01,
+    "max_lot": null
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1
+  },
+  "required_capabilities": [],
+  "parameters": [
+    {
+      "name": "InpFastPeriod",
+      "type": "int",
+      "default": 20,
+      "minimum": 10,
+      "maximum": 30,
+      "step": 5,
+      "optimizable": true
+    },
+    {
+      "name": "InpSlowPeriod",
+      "type": "int",
+      "default": 50,
+      "minimum": 30,
+      "maximum": 70,
+      "step": 10,
+      "optimizable": true
+    },
+    {
+      "name": "InpAtrPeriod",
+      "type": "int",
+      "default": 14,
+      "minimum": 14,
+      "maximum": 14,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "InpStopAtrMultiple",
+      "type": "double",
+      "default": 2.0,
+      "minimum": 2.0,
+      "maximum": 2.0,
+      "step": 0.1,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "MT5 iMA and iATR are executable authority for EMA and ATR(14) initialization and values.",
+    "Fixed cash risk is 25 USD on a simulated 10000 USD deposit; percentage sizing is not used.",
+    "The submitted stop is never modified or widened; gaps, server constraints, and slippage can make realized loss differ from intended risk.",
+    "The Expert emits entry_eligible, entry_blocked, and exit_eligible unit-interval condition keys on at least two distinct qualifying bars per verified example.",
+    "This two-year pilot reuses a previously measured strategy family and overlapping calendar history; its results are operational evidence only."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "ema-entry-opens-long",
+      "given": "Two or more completed H1 bars are flat at bar start with EMA20[2] <= EMA50[2] and EMA20[1] > EMA50[1].",
+      "expect": "One long signal and no exit signal are emitted.",
+      "conditions": {
+        "entry_eligible": 1.0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": null,
+      "expected_exit": false,
+      "condition_tolerances": {
+        "entry_eligible": 1e-06
+      },
+      "condition_scales": {
+        "entry_eligible": "unit_interval"
+      }
+    },
+    {
+      "example_id": "ema-blocked-stays-flat",
+      "given": "Two or more completed H1 bars are flat at bar start and do not satisfy the strict current-side entry trigger.",
+      "expect": "Neither entry nor exit is emitted.",
+      "conditions": {
+        "entry_blocked": 1.0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": false,
+      "condition_tolerances": {
+        "entry_blocked": 1e-06
+      },
+      "condition_scales": {
+        "entry_blocked": "unit_interval"
+      }
+    },
+    {
+      "example_id": "ema-exit-closes-long",
+      "given": "Two or more completed H1 bars have owned exposure with EMA20[2] >= EMA50[2] and EMA20[1] < EMA50[1].",
+      "expect": "An exit and no entry are emitted.",
+      "conditions": {
+        "exit_eligible": 1.0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": true,
+      "condition_tolerances": {
+        "exit_eligible": 1e-06
+      },
+      "condition_scales": {
+        "exit_eligible": "unit_interval"
+      }
+    }
+  ]
+}

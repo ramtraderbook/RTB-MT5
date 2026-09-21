@@ -1,36 +1,39 @@
-# EURUSD unattended pilot runbook
+# EURUSD H1 RSI(2) unattended pilot runbook
 
-> **Status: PROPOSED / NOT AUTHORIZED.** Commands are verified current shapes for future execution only. This runbook grants no runtime authority.
+> **Status: BLOCKED / planning only.** `runtime_authorized=false`. Every command is a future shape and **NOT AUTHORIZED**. Do not use runtime, DB, MT5, Doctor, services, campaigns, authoring, backtests, OOS, commits, or other paths.
 
 ## Unattended precondition
 
-This is a `desatendido` proposal. Before the coupled `--capture-professional` command, coordinator approval must convert every applicable **proposed** decision into a fixed record: `screening_opt_in=false`, OOS spend, the predeclared profile's `funnel-v1` fidelity, profile/config selection, OOS-promotion policy, limits, prior-attempt rerun disposition, and the one-replacement pilot policy. Omitting `execution_fidelity` at creation atomically pins canonical `funnel-v1`; explicit `null`, malformed input, or profile conflict is refused. Any unresolved decision or either missing explicit authorization (`professional_capture_authorized`, `campaign_creation_authorized`) forbids the coupled command. It has two effects—profile capture, then campaign creation—is not transactional, and has no rollback claim.
+The fixed logical strategy is `eurusd-h1-rsi2-mean-reversion` version 1. Public IDs remain templates `YYYYMMDD-eurusd-h1-rsi2-meanrev-001` until the actual creation date.
 
-No ordinary false/true OOS two-job sequence is planned. The one admitted drive carries `oos_spend_confirmed: true` only after the OOS authorization was fixed at creation and separate runtime authorization exists. The boolean remains required by current code; a manifest does not bypass it. A divergence incident causes STOP, not a midpoint decision.
+Before creation, coordinator approval must turn all applicable proposed decisions into a fixed record: `desatendido`, `screening_opt_in=false`, OOS spend, profile/config, `oos_promotion_policy=professional`, robustness configuration, limits, prior-attempt rerun disposition, and the one-replacement policy. Divergence is STOP.
+
+The predeclared profile contains `funnel-v1`; creation omits `execution_fidelity`, resolves canonical `funnel-v1`, and atomically persists that pin in the creation transaction. The first authorized drive verifies the already-persisted pin before tester dispatch; it does not create or persist the pin. Explicit null, malformed input, or profile conflict refuses. Any unresolved decision forbids creation. This does not make any command authorized.
 
 ## Future sequence
 
 | Step | Future gate | Stop / escalation |
 |---|---|---|
-| 1. Freeze | Coordinator-approved decisions and immutable identities/digests/output roots. | Any unresolved decision, consent, identity, budget, or digest. |
-| 2. Isolate | Separately authorized proof of empty database/workspace and exclusive machine, port, and terminal. | Existing data, shared resources, or ownership ambiguity. |
-| 3. Capture + create campaign | One coupled `--capture-professional` command captures the profile, then creates the campaign; both explicit authorizations are required before invocation. It is not transactional. | Stale/invalid coverage, profile/config/data drift, or either missing authorization. |
-| 4. Historical guard | Separately authorized read-only EURUSD prior-attempt/OOS exposure query before authoring. | Exposed OOS or an undeclared prior-family disposition. |
-| 5. Author and mint | All frozen facts match current validators. | Any readiness/admission blocker or divergence incident. |
-| 6. Admit one drive | Durable API admission with explicit `oos_spend_confirmed: true`; verify the atomically persisted `funnel-v1` campaign pin before launch. | Terminal attached/ambiguous, an historical absent pin (stops before tester dispatch and is never repinned), campaign-age deadline, or budget exhaustion. |
-| 7. Observe and close | Read persisted projections and preserve evidence. | Threshold breach: stop admission/escalate; do not invent cancellation. |
+| 1. Freeze | Coordinator-approved identities, strategy, profile/config/data/cost digests, creation decisions, and output roots. | Unresolved decision, consent, identity, budget, or digest. |
+| 2. Read-only historical guard | Supported `check_prior_attempts` / attempt-memory query after rough fingerprint; record family coverage. | It cannot prove complete OOS exposure; retain that blocker. |
+| 3. Isolate | Separately authorized proof of empty DB/workspace and exclusive machine, port, terminal, reports, and diagnostics resources. | Existing data, shared resource, or ownership ambiguity. |
+| 4. Capture + create | Future coupled Doctor capture then campaign creation; both explicit authorizations required and it is nontransactional. | Missing grants, stale coverage, or profile/config/data drift. |
+| 5. Author and mint | Real bars satisfy structured templates and code-level distinct-bar floor. | Readiness/admission blocker or divergence. |
+| 6. Admit one drive | Durable API request with `oos_spend_confirmed:true`; verify the creation-persisted `funnel-v1` pin before tester dispatch. | Absent historical pin, attached/ambiguous terminal, deadline, or budget exhaustion. |
+| 7. Observe and close | Read persisted projections and preserve evidence. | Stop admission/escalate; never invent cancellation. |
 
 ## Preflight checklist
 
-- [ ] IDs match `YYYYMMDD-eurusd-h1-<idea>-001`; templates are not runtime identities.
-- [ ] `screening_opt_in=false`; every unattended decision is fixed before creation; divergence policy is STOP.
-- [ ] Profile is directly under `config/`, its SHA-256 is frozen, and validators/pins match.
-- [ ] Fresh capture—not the coverage reference alone—attests EURUSD, server, terminal/build, Models 1/4, `real-ticks-only`, costs, and all requested all-past windows.
-- [ ] Read-only EURUSD history proves the OOS reservation/exposure decision; no cross-asset inference.
-- [ ] Database/workspace/reports/diagnostics roots, selected terminal, API port, and machine are exclusive. Do not signal PIDs.
-- [ ] `--capture-professional` requires both `professional_capture_authorized` and `campaign_creation_authorized` before invocation. It is one coupled command with two effects, not a transaction; capture-only invocation is not safe.
-- [ ] The predeclared profile declares `funnel-v1`; creation atomically persists its campaign pin and it is verified before launch. A historical absent pin stops before tester dispatch; do not repin it or call it legacy Model4 work.
-- [ ] Campaign age starts at persisted campaign creation and controls the native 24-hour deadline. The independent pilot-observation clock and its 12-hour escalation threshold start at durable initial-job admission. Job elapsed starts at durable job creation/start and never extends either clock.
+- [ ] Strategy is EURUSD H1 long-only, one own position, first tick of new H1 bar using shift 1; exit precedes entry.
+- [ ] `SMA200[1]` is the arithmetic mean of 200 closes. `TR_t=max(H_t-L_t, |H_t-C_{t-1}|, |L_t-C_{t-1}|)`; ATR14 and RSI2 use MT5 Wilder-style smoothing, with iATR/iRSI authoritative for edge behavior. RSI is `100-100/(1+avg_gain/avg_loss)`.
+- [ ] Entry/exit grid is 5/10/15 × 50/60/70, fixed 10/60 base, and `entry < exit`; fixed SMA 200/RSI 2/ATR 14/2×ATR stop/24 bars.
+- [ ] Acceptance templates use schema version 2 and planned telemetry keys; observed readings, bar times, and tolerances are not invented. At least one structured example must match two distinct observed bars before mint.
+- [ ] Sizing evidence freezes `E`, currency, min/max lots, and `fixed_cash_risk=0.0025*E`; it is not dynamic-percent sizing.
+- [ ] Profile is directly under `config/`, SHA-256 is frozen, predeclares `funnel-v1`, and maps exact optimization 9, sensitivity 5, WFO 5, Monte Carlo 1000, model 4, and `professional` promotion. True-WFO geometry remains unresolved.
+- [ ] Proposed all-past windows have coverage and 201 completed H1 warm-up bars: development 2020-03-01..2025-02-28, validation 2024-03-01..2025-02-28, OOS 2025-03-01..2026-02-28.
+- [ ] Fresh capture—not reference coverage alone—attests EURUSD/server/terminal/build, real ticks, costs, dataset/tick identity, and windows.
+- [ ] DB/workspace/reports/diagnostics, terminal, API port, and machine are empty/exclusive. Do not signal PIDs.
+- [ ] Historical exposure assurance remains separate from attempt memory. A historical absent fidelity pin stops before tester dispatch; never repin it or call it legacy Model4 work.
 
 ## Future command shapes — NOT AUTHORIZED
 
@@ -40,7 +43,7 @@ No ordinary false/true OOS two-job sequence is planned. The one admitted drive c
 ```
 
 ```powershell
-# NOT AUTHORIZED — this coupled command captures a profile, then creates a campaign; it requires both explicit authorizations and is not transactional.
+# NOT AUTHORIZED — coupled profile capture then campaign creation; nontransactional.
 ./.venv/Scripts/python.exe -m rtb.doctor `
   --registry config/terminals.yaml `
   --database <ISOLATED_EMPTY_DATABASE_PATH> `
@@ -51,62 +54,50 @@ No ordinary false/true OOS two-job sequence is planned. The one admitted drive c
 ```
 
 ```powershell
-# NOT AUTHORIZED — serving requires an existing database and does not initialize it.
-./.venv/Scripts/python.exe -m rtb.api `
-  --db <FROZEN_EXISTING_DATABASE_PATH> `
-  --registry config/terminals.yaml --port 8010
+# NOT AUTHORIZED — serve only an existing database.
+./.venv/Scripts/python.exe -m rtb.api --db <FROZEN_EXISTING_DATABASE_PATH> --registry config/terminals.yaml --port 8010
 ```
 
-The verified durable-drive request is `POST /candidates/{candidate_id}/drive` with `terminal_id`, `profile`, `oos_spend_confirmed`, optional `workspace_root`, and optional `idempotency_key` only.
+There is deliberately no bare `python -m rtb.mcp` command: it is invalid without terminal, DB, registry, and resolved research campaign/evidence binding.
+
+The durable future-only drive request is:
 
 ```json
-{
-  "terminal_id": "research_01",
-  "profile": "config/<FROZEN_PROFILE>.json",
-  "oos_spend_confirmed": true,
-  "workspace_root": null,
-  "idempotency_key": "<FROZEN_1_TO_200_CHARACTER_KEY>"
-}
+{"terminal_id":"research_01","profile":"config/<FROZEN_PROFILE>.json","oos_spend_confirmed":true,"workspace_root":null,"idempotency_key":"<FROZEN_1_TO_200_CHARACTER_KEY>"}
 ```
 
-Direct execution is not this pilot's durable admission route. If separately authorized, its current future-only shape is:
+Direct orchestrator is not the pilot route; retained only as a future shape:
 
 ```powershell
-# NOT AUTHORIZED — not the durable pilot route.
-./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <CANDIDATE_ID> `
-  --db <DATABASE_PATH> --registry config/terminals.yaml --terminal-id research_01 `
-  --config config/<FROZEN_PROFILE>.json --symbol EURUSD --period H1 `
-  --tick-pin-terminal-dir <FROZEN_TERMINAL_DIRECTORY> `
-  --oos-spend-confirmed true --max-attempts 3
+# NOT AUTHORIZED — not durable pilot admission.
+./.venv/Scripts/python.exe -m rtb.orchestrator --candidate-id <CANDIDATE_ID> --db <DATABASE_PATH> --registry config/terminals.yaml --terminal-id research_01 --config config/<FROZEN_PROFILE>.json --symbol EURUSD --period H1 --tick-pin-terminal-dir <FROZEN_TERMINAL_DIRECTORY> --oos-spend-confirmed true --max-attempts 3
 ```
 
-`--max-attempts=3` is magic-number allocation only. The current execution-retry default is 2. The one-replacement limit is **PILOT POLICY**, not an API limit.
+`--max-attempts=3` is identity allocation only. `RetryPolicy.max_attempts=2` means total step attempts. Do not claim an exact retry-expanded dispatch total.
 
-## Read-only observation and mechanisms
-
-`GET /operator-jobs` is a pure persisted snapshot. Current source documents `GET /operator-jobs/{job_id}` as persisted/non-reconciling; historical contrary claims require deployed-revision verification. A live PID and a heartbeat alone are not real progress.
+## Observation and clocks
 
 | Observation | Meaning | Permitted response |
 |---|---|---|
-| Campaign age | Starts at persisted campaign creation; native deadline is creation plus campaign runtime limit. | Do not admit another job after its deadline; await native lifecycle/reconciliation and escalate. |
-| Pilot observation / 12-hour threshold | Both start at durable initial-job admission; 24 hours is the observation horizon and 12 hours is escalation only. | Stop further admission, preserve evidence, escalate. Neither authorizes cancellation. |
-| Job elapsed | Starts at durable job creation/start; telemetry only. | Record only; it does not reset either other clock. |
-| Stale persisted progress in `MT5_EXECUTION` or `INDEPENDENT_TICK_EVIDENCE` | Native watchdog may classify stall only with separately persisted `mt5_stall_seconds=1800` or `tick_stall_seconds=1800` and a frozen `sample_seconds` (currently unresolved). Heartbeat is not its predicate. | Use native watchdog/owned-job lifecycle only where available. |
-| Any other stale heartbeat/no-progress, unknown phase, drift, unavailable resource, ambiguity, or unrecognized failure | Observed stop condition outside the watchdog predicate. | Stop admission/escalate; do not launch another job, cancel, or PID-signal. |
+| Campaign age | Persisted creation + 86,400s hard limit. | No further admission; await lifecycle/reconciliation and escalate. |
+| Pilot observation / escalation | Both begin at initial durable-job admission: 86,400s horizon / 43,200s escalation. | Stop admission, preserve evidence, escalate; neither cancels. |
+| Job elapsed | Job creation/start; telemetry only. | Record only; it resets no clock. |
+| Progress stall | Only `MT5_EXECUTION` / `INDEPENDENT_TICK_EVIDENCE`, proposed 1,800s, with frozen `sample_seconds` (currently null). | Native watchdog/owner lifecycle only where available. |
+| Other stale/no-progress, drift, ambiguity, unknown phase/failure | Outside watchdog authority. | Stop admission/escalate; no new job, cancellation, or PID signal. |
 
-Record: `stage`, `job_id`, `candidate_id`, `heartbeat_at_utc`, job elapsed, latest persisted progress sequence/value/time, separate identity/execution/recovery counts, remaining pilot policy budget, and exact blocking reason.
+Record stage, job/candidate IDs, heartbeat, job elapsed, latest persisted progress sequence/value/time, separate identity/execution/recovery counts, remaining budget, and blocking reason.
 
-## Recovery and orderly termination
+## Workload and recovery boundary
 
-There is no API cancel/stop endpoint. Do not invent active-job cancellation.
+Pre-candidate Model1 work is 3 runs. Candidate unique Model1 work is 21 (smoke 1, in-sample 1, optimization 9, sensitivity 5, WFO 5), combined 24; Monte Carlo is 1000 persisted-deal simulations with zero MT5 dispatch; Model4 is at most 3 (two ordered revalidations plus final OOS). The second revalidation follows only a first failure; final OOS follows a passing revalidation and all gates. One initial durable job plus one justified same-candidate replacement is pilot policy, not duplicate OOS/new-candidate authority. Rejection is terminal.
 
-The only documented offline CLI recovery is legacy-only and reboot-bound:
+There is no API cancel/stop endpoint. The legacy offline recovery shape is future-only and reboot-bound:
 
 ```powershell
-# NOT AUTHORIZED — legacy v31/v32 recovery only; never signals processes.
+# NOT AUTHORIZED — legacy recovery only; never signals processes.
 ./.venv/Scripts/python.exe -m rtb.api --db <EXISTING_DATABASE_PATH> --recover-operator-jobs
 ```
 
-For a current failed durable drive, source exposes `POST /operator-jobs/{job_id}/recover`; no verified CLI equivalent exists, so none is invented. Current code can represent a contiguous recovery chain, but this pilot permits at most one replacement job as **PILOT POLICY**. Verify deployed applicability before any separately authorized use.
+For a current failed durable drive, source exposes `POST /operator-jobs/{job_id}/recover`; no CLI equivalent is invented. Verify deployed applicability before any separately authorized use.
 
-Orderly termination is only the owner/job lifecycle where native authority supports it. Otherwise wait for the bounded native deadline/reconciliation, preserve evidence, stop further admission, and escalate. Never kill by PID/image name, signal discovered processes, replay OOS, relax gates, or change strategy/config/data/windows after final-OOS inspection.
+Orderly termination is only owner/job lifecycle where native authority applies. Otherwise await bounded deadline/reconciliation, preserve evidence, stop further admission, and escalate. Never kill by PID/image, replay OOS, relax gates, or change strategy/config/data/windows after final-OOS inspection.

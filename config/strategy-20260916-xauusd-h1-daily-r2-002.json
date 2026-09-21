@@ -1,0 +1,62 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20260916-xauusd-h1-daily-r2-002",
+  "market": {"symbol": "XAUUSD", "timeframe": "H1"},
+  "behavior": "Long-only previous completed broker-day R2 breakout. On the first tick of each new H1 bar, when flat, enter only when the completed H1 close is strictly above R2 from the prior completed broker day; no crossover is required. Use the minimum of the six preceding completed H1 closes as the initial stop. Submit initial protection using the next-tick Ask, then finalize the take profit once from the actual fill at exactly 3R; no pyramiding, averaging, or discretionary exit exists.",
+  "signals": {
+    "entry_description": "On a new H1 bar while flat, emit a long signal only when Close[1] is strictly greater than R2 computed from the previous completed broker D1 bar.",
+    "exit_description": "The kernel owns bracket exits; actual-fill take profit is finalized once at the declared reward/risk multiple."
+  },
+  "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50.0, "fixed_lot": null, "min_lot": 0.01, "max_lot": 100.0},
+  "execution": {"evaluate_on": "closed_bar", "max_positions": 1},
+  "required_capabilities": [
+    {"name": "timeseries_price_access", "tier": "native", "rationale": "Reads completed H1 and broker D1 prices for R2 and prior-close stop calculation."},
+    {"name": "symbol_properties_read", "tier": "native", "rationale": "Reads executable ask, point, tick size, volume constraints and broker symbol properties."},
+    {"name": "audited_kernel_risk_sizing", "tier": "audited", "rationale": "Uses Risk_LotForCashRisk for fail-closed fixed-cash sizing and broker-step flooring."},
+    {"name": "audited_kernel_trade_management", "tier": "audited", "rationale": "Uses Trade_OpenLongPostFillBracket for owned post-fill protection, one TP finalization, blocking and verified recovery."}
+  ],
+  "parameters": [
+    {"name": "InpStopLookbackBars", "type": "int", "default": 6, "minimum": 5, "maximum": 7, "step": 1, "optimizable": false},
+    {"name": "InpRewardRisk", "type": "double", "default": 3.0, "minimum": 2.5, "maximum": 3.5, "step": 0.5, "optimizable": false}
+  ],
+  "assumptions": [
+    "The captured profile must verify the actual XAUUSD symbol, Darwinex server, terminal build, contract specification, and real-tick coverage before runtime; any mismatch fails closed.",
+    "Spread is dynamic from ticks; commission is declared at 5.0 USD per lot round-trip and slippage is declared at 0 points.",
+    "Sensitivity neighbors are diagnostic-only and never select, promote, revalidate, or reach final OOS."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "bracket-finalized",
+      "given": "A qualifying strict R2 breakout completes its actual-fill bracket finalization.",
+      "expect": "The decision emits a long signal with reason code 12.",
+      "conditions": {"condition": 12.0},
+      "expected_long_signal": true,
+      "expected_short_signal": false,
+      "expected_exit": null,
+      "condition_tolerances": {"condition": 0.000001},
+      "condition_scales": {"condition": "zero_centered"}
+    },
+    {
+      "example_id": "no-signal",
+      "given": "A completed H1 bar does not strictly exceed the previous completed broker-day R2.",
+      "expect": "The decision emits no long signal with reason code 0.",
+      "conditions": {"condition": 0.0},
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": null,
+      "condition_tolerances": {"condition": 0.000001},
+      "condition_scales": {"condition": "zero_centered"}
+    },
+    {
+      "example_id": "position-exists",
+      "given": "A qualifying strict R2 breakout occurs while an owned position already exists.",
+      "expect": "The decision emits no long signal with reason code 6.",
+      "conditions": {"condition": 6.0},
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": null,
+      "condition_tolerances": {"condition": 0.000001},
+      "condition_scales": {"condition": "zero_centered"}
+    }
+  ]
+}

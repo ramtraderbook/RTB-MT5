@@ -1,65 +1,289 @@
 {
-  "status": "PROPOSED",
+  "status": "STOPPED_INCONCLUSIVE_AT_OPTIMIZED",
   "runtime_authorized": false,
-  "coordinator_approval": null,
+  "published_commit": "354c67c65796a35cd79f8e7801b647ef56feee3c",
+  "coordinator_approval": {
+    "authorized": true,
+    "recorded_at_utc": "2026-09-15T03:16:40Z",
+    "source": "explicit_user_prompt_current_session",
+    "evidence_path": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/evidence/authorization.json"
+  },
   "protocol": {
-    "id": null,
-    "version": 1,
-    "purpose": "One bounded EURUSD H1 desatendido operational pilot."
-  },
-  "identities": {
-    "campaign_id": null,
-    "design_id": null,
-    "candidate_id": null,
-    "required_public_id_template": "YYYYMMDD-eurusd-h1-<idea>-001",
-    "strategy_name": null,
-    "strategy_version": null,
     "symbol": "EURUSD",
-    "timeframe": "H1"
-  },
-  "proposed_creation_time_decisions": {
+    "timeframe": "H1",
     "mode": "desatendido",
     "screening_opt_in": false,
-    "oos_spend_authorization": "proposed_fixed_at_campaign_creation",
+    "divergence_policy": "STOP"
+  },
+  "identities": {
+    "strategy_slug": "eurusd-h1-rsi2-mean-reversion",
+    "strategy_version": 1,
+    "campaign_id": "20260915-eurusd-h1-rsi2-meanrev-001",
+    "design_id": "20260915-eurusd-h1-rsi2-meanrev-001",
+    "candidate_id": "20260915-eurusd-h1-rsi2-meanrev-001",
+    "public_id_template": "YYYYMMDD-eurusd-h1-rsi2-meanrev-001",
+    "public_ids_minted": true
+  },
+  "proposed_creation_time_decisions": {
+    "oos_spend_authorization": "authorized_once_if_all_pre_oos_gates_pass",
     "predeclared_pipeline_execution_fidelity": "funnel-v1",
-    "campaign_execution_fidelity_pin_timing": "atomically_persisted_at_creation_when_omitted_or_declared_and_must_be_verified_before_launch",
-    "oos_promotion_policy": null,
-    "robustness_config": null,
-    "prior_attempt_rerun_disposition": null,
-    "divergence_incident_policy": "STOP",
-    "all_required_decisions_must_be_fixed_before_creation": true,
-    "grant_status": "PROPOSED_NOT_GRANTED"
+    "creation_omits_execution_fidelity": true,
+    "creation_resolves_and_atomically_persists_canonical_funnel_pin": true,
+    "first_authorized_drive_verifies_existing_pin_before_tester_dispatch": "not_reached_readiness_refused_before_POST",
+    "explicit_null_malformed_or_conflicting_fidelity": "refused",
+    "historical_absent_pin": "stop_before_tester_dispatch_never_repin",
+    "oos_promotion_policy": "professional",
+    "robustness_config": "config/pipeline-20260915-eurusd-h1-rsi2-meanrev-001.json@cdaddd029ac2a7362f9845c088c0b8126c7d98dd1e62eeab6c65d7f79617fb94",
+    "prior_attempt_rerun_disposition": "proceed_for_operational_coverage_not_edge",
+    "one_replacement_policy": 1,
+    "all_required_decisions_fixed_before_creation": true,
+    "grant_status": "CAMPAIGN_CREATED_RUNTIME_AUTHORIZED"
+  },
+  "strategy": {
+    "direction": "long_only",
+    "max_own_positions": 1,
+    "evaluation": "first_tick_of_new_H1_bar_using_completed_shift_1",
+    "indicators": {
+      "sma200_formula": "sum(Close[1..200]) / 200",
+      "true_range_formula": "max(H_t-L_t, abs(H_t-C_(t-1)), abs(L_t-C_(t-1)))",
+      "atr14_formula": "MT5 Wilder-style smoothed true range",
+      "rsi2_formula": "100 - 100/(1 + avg_gain/avg_loss), with MT5 Wilder-style smoothed up/down close changes",
+      "executable_edge_authority": [
+        "iMA(SMA,200,PRICE_CLOSE)",
+        "iATR(14)",
+        "iRSI(2,PRICE_CLOSE)"
+      ],
+      "deferred_to_iRSI": [
+        "zero_loss",
+        "initialization",
+        "rounding"
+      ]
+    },
+    "entry": {
+      "flat_at_bar_start": true,
+      "close_1_above_sma200_1": true,
+      "rsi2_1_below_entry_threshold": true,
+      "order": "market_buy",
+      "requested_stop": "Ask - 2*ATR14[1]",
+      "take_profit": null,
+      "no_reentry_if_position_existed_at_bar_start": true
+    },
+    "exit": {
+      "evaluated_before_entry": true,
+      "rsi_rule": "RSI2[1] > exit_threshold",
+      "holding_h1_bars": 24,
+      "entry_bar_is_holding_bar": 1,
+      "close_timing": "opening_after_24th_holding_bar",
+      "check_trade_return_values": true,
+      "recount_own_positions": true
+    },
+    "stop": {
+      "never_modified_or_widened": true,
+      "server_stop_may_close_intrabar": true,
+      "gap_or_slippage_may_exceed_intended_risk": true,
+      "telemetry_cannot_fully_prove": [
+        "next_bar_ordering",
+        "rule_attribution",
+        "holding_ceiling",
+        "never_widened"
+      ]
+    }
+  },
+  "parameters": {
+    "base": {
+      "rsi_entry": 10,
+      "rsi_exit": 60
+    },
+    "optimization_axes": {
+      "rsi_entry": [
+        5,
+        10,
+        15
+      ],
+      "rsi_exit": [
+        50,
+        60,
+        70
+      ]
+    },
+    "optimization_generated_configurations": 9,
+    "fixed": {
+      "sma_period": 200,
+      "rsi_period": 2,
+      "atr_period": 14,
+      "stop_multiplier": 2.0,
+      "holding_bars": 24
+    },
+    "validation": "rsi_entry < rsi_exit",
+    "sensitivity": {
+      "base": {
+        "rsi_entry": 10,
+        "rsi_exit": 60
+      },
+      "entry_step": 5,
+      "exit_step": 10,
+      "n_steps": 1,
+      "entry_bounds": [
+        5,
+        15
+      ],
+      "exit_bounds": [
+        50,
+        70
+      ],
+      "additive_formula": "1 + sum(2*n_steps)",
+      "generated_runs": 5
+    }
+  },
+  "acceptance_examples": {
+    "schema_version": 2,
+    "planned_telemetry_keys": [
+      "bar_time",
+      "signal",
+      "exit",
+      "conditions",
+      "own_count"
+    ],
+    "observed_numeric_readings_bar_time_tolerances": null,
+    "templates": [
+      {
+        "name": "eligible_entry",
+        "conditions": {
+          "close": "above_sma200",
+          "rsi2": "below_entry_threshold"
+        },
+        "condition_scales": {
+          "close": "price",
+          "sma200": "price",
+          "rsi2": "percent_0_100"
+        },
+        "expected_signal": "long",
+        "expected_exit": false
+      },
+      {
+        "name": "blocked_entry",
+        "conditions": {
+          "close": "at_or_below_sma200_or_rsi2_at_or_above_entry_threshold"
+        },
+        "condition_scales": {
+          "close": "price",
+          "sma200": "price",
+          "rsi2": "percent_0_100"
+        },
+        "expected_signal": "none",
+        "expected_exit": false
+      },
+      {
+        "name": "rsi_exit",
+        "conditions": {
+          "own_position": 1,
+          "rsi2": "above_exit_threshold"
+        },
+        "condition_scales": {
+          "rsi2": "percent_0_100"
+        },
+        "expected_signal": "none",
+        "expected_exit": true
+      },
+      {
+        "name": "timed_exit",
+        "conditions": {
+          "own_position": 1,
+          "holding_bars_completed": 24
+        },
+        "condition_scales": {},
+        "expected_signal": "none",
+        "expected_exit": true
+      }
+    ],
+    "must_resolve_to_real_bars_or_be_non_verification_prose_before_registration_mint": true,
+    "minimum_distinct_observed_bars_for_one_structured_example": 2
+  },
+  "sizing": {
+    "requested_initial_equity_fraction": 0.0025,
+    "supported_mode": "fixed_cash_risk",
+    "risk_formula_after_freeze": "0.0025 * E",
+    "risk_per_trade": 25.0,
+    "initial_equity_E": 10000.0,
+    "account_currency": "USD",
+    "broker_min_lot": 0.01,
+    "broker_max_lot": 100.0,
+    "not_dynamic_percent": true,
+    "blocked_until_evidenced": false
   },
   "resources": {
-    "broker_server": {"proposed": "Darwinex-Demo", "verified": false},
+    "broker_server": {
+      "proposed": "Darwinex-Demo",
+      "verified": true
+    },
     "terminal": {
       "proposed_name": "Research-01",
-      "terminal_id": null,
-      "build": null,
-      "executable_sha256": null,
-      "data_directory": null,
-      "exclusive": true
+      "terminal_id": "research_01",
+      "build": 6182,
+      "executable_sha256": "3847f2ca307eee05ac44224c3b1883363650ad37b07368905671cd785af7df93",
+      "data_directory": "C:/MT5/Research-01",
+      "exclusive": true,
+      "inventory_at_utc": "2026-09-15T03:16:40Z"
     },
     "database": {
-      "path": null,
-      "sha256": null,
+      "path": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/pilot.db",
+      "sha256": "0ebf1a4420d05c494d19bf2157fadc823b7e522820dabc5aaa8fc5fef15a6232",
       "must_be_isolated_empty": true,
-      "creation_requires_separate_authorization": true
+      "creation_requires_separate_authorization": false
     },
-    "workspace_root": null,
-    "reports_root": null,
-    "diagnostics_root": null,
-    "api": {"host": "127.0.0.1", "port": 8010, "exclusive": true},
-    "machine_identity": null
+    "workspace_root": "backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-001",
+    "reports_root": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/reports",
+    "diagnostics_root": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/diagnostics",
+    "api": {
+      "host": "127.0.0.1",
+      "port": 8010,
+      "exclusive": true,
+      "inventory_at_utc": "2026-09-15T03:16:40Z"
+    },
+    "machine_identity": "WIN-0934DNMPPIM"
   },
   "pipeline": {
-    "profile_path": null,
-    "profile_sha256": null,
-    "immediate_parent_must_be": "config",
-    "currently_verified_eurusd_profile_found": false,
-    "campaign_execution_fidelity_pin": null,
-    "campaign_execution_fidelity_pin_verified_before_launch": false,
-    "models": {"exploration_and_robustness": 1, "decisive_revalidation_and_final_oos": 4}
+    "profile_path": "config/pipeline-20260915-eurusd-h1-rsi2-meanrev-001.json",
+    "profile_sha256": "cdaddd029ac2a7362f9845c088c0b8126c7d98dd1e62eeab6c65d7f79617fb94",
+    "profile_must_be_directly_under_config": true,
+    "profile_file_creation_authorized": true,
+    "models": {
+      "exploration_and_robustness": 1,
+      "professional": 4,
+      "decisive_revalidation_and_final_oos": 4
+    },
+    "execution_fidelity_policy": "funnel-v1",
+    "oos_promotion_policy": "professional",
+    "optimization_axes": [
+      "rsi_entry",
+      "rsi_exit"
+    ],
+    "optimization_generated_points": 9,
+    "optimization_generated_points_max": 25,
+    "sensitivity_axes": [
+      "rsi_entry",
+      "rsi_exit"
+    ],
+    "sensitivity_generated_points": 5,
+    "sensitivity_generated_points_max": 9,
+    "classic_walk_forward_n_folds": 5,
+    "monte_carlo_n_simulations": 1000,
+    "true_walk_forward_required_for_profile_coverage_compatibility": true,
+    "legacy_model4_true_walk_forward_dispatched_by_funnel_v1": false,
+    "true_walk_forward_geometry": {
+      "mode": "ANCHORED",
+      "n_windows": 1,
+      "train_days": 20,
+      "validation_days": 10,
+      "step_days": 10,
+      "dispatched_under_funnel_v1": false
+    },
+    "admission_blocker": {
+      "kind": "immutable_sensitivity_domain_incompatible_with_optimization_edge_winner",
+      "evidence_path": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/evidence/13-admission-blocker.json",
+      "recovery": "new campaign with corrected predeclared config only",
+      "authorized": false
+    }
   },
   "data_and_geometry": {
     "real_tick_admission_policy": "real-ticks-only",
@@ -73,73 +297,184 @@
       "viable_start": "2020-02-06T00:00:00Z",
       "reference_only_requires_fresh_capture": true
     },
-    "fresh_capture_attestation": null,
-    "dataset_identity": null,
-    "tick_identity": null,
-    "costs": {"commission": null, "spread": null, "slippage": null, "deposit": null, "currency": null},
-    "train_window": null,
-    "validation_window": null,
-    "walk_forward_windows": null,
-    "oos_window": null,
+    "fresh_capture_attestation": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/evidence/doctor-professional-capture.json",
+    "dataset_identity": "19afaba305423fc23d94c33ed0e9374c88972fd04eac1bfced754fa87c02647c",
+    "tick_identity": "profile-bound complete real-tick coverage table in doctor-professional-capture.json",
+    "costs": {
+      "commission": {
+        "value": 5.0,
+        "basis": "declared per lot in captured profile",
+        "independently_measured": false
+      },
+      "spread": {
+        "points_at_capture": 3,
+        "execution": "dynamic_from_ticks"
+      },
+      "slippage": {
+        "points": 0.0,
+        "basis": "declared; not independently measured"
+      },
+      "deposit": 10000.0,
+      "currency": "USD",
+      "broker_settings": {
+        "leverage": 200,
+        "contract_size": 100000.0,
+        "volume_min": 0.01,
+        "volume_max": 100.0,
+        "volume_step": 0.01,
+        "stops_level_points": 0,
+        "freeze_level_points": 0,
+        "swap_long": -8.2,
+        "swap_short": 0.9
+      }
+    },
+    "development_half_open": [
+      "2020-03-01",
+      "2025-03-01"
+    ],
+    "development_tester_inclusive": [
+      "2020-03-01",
+      "2025-02-28"
+    ],
+    "validation_half_open": [
+      "2024-03-01",
+      "2025-03-01"
+    ],
+    "validation_tester_inclusive": [
+      "2024-03-01",
+      "2025-02-28"
+    ],
+    "oos_half_open": [
+      "2025-03-01",
+      "2026-03-01"
+    ],
+    "oos_tester_inclusive": [
+      "2025-03-01",
+      "2026-02-28"
+    ],
+    "warmup_completed_h1_bars_min": 201,
+    "warmup_trades_counted": false,
     "all_windows_must_be_in_past_at_execution": true,
-    "oos_reserved_before_exploration": false,
+    "coverage_exposure_warmup_can_invalidate_dates": true,
     "prior_attempt_query": {
-      "authorized": false,
-      "evidence_reference": null,
-      "eurusd_oos_exposure_verified": false,
-      "result": null
+      "authorized": true,
+      "evidence_reference": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-001/evidence/prior-attempts.json",
+      "result": {
+        "fingerprint": "8197566533cbdbcedb4722516c7e3d755e4927033679e86b5fbff3e7dc3e07c1",
+        "prior_attempts": [],
+        "family_memory": {
+          "prior_trial_count": 0,
+          "trial_count_for_deflation": 1,
+          "approved_count": 0,
+          "rejected_count": 0,
+          "generation_failed_count": 0,
+          "unfinished_count": 0,
+          "measured_count": 0,
+          "is_saturated": false,
+          "declared_axis_names": [],
+          "swept_axis_names": [],
+          "attempts": []
+        }
+      },
+      "attempt_memory_can_prove_complete_oos_exposure": false
+    },
+    "complete_oos_exposure_assurance": false,
+    "exposure_disclosure": "Prior EURUSD H1 RSI2 campaigns used overlapping reserved windows. No same-fingerprint measured attempt was found, but informational non-exposure is not provable; this pilot cannot establish strategy edge."
+  },
+  "cohort": {
+    "candidate_slots": 1,
+    "concurrency": 1,
+    "initial_durable_jobs": 1,
+    "native_same_candidate_replacements_max": 1,
+    "replacement_candidate_allowed": false,
+    "final_oos_consumptions": 1,
+    "rejection_is_valid_terminal": true,
+    "rejection_authorizes_search_retry_or_oos_replay": false
+  },
+  "workload": {
+    "pre_candidate_model1": {
+      "smoke": 1,
+      "semantic": 1,
+      "authoritative_semantic_rerun_at_mint": 1,
+      "total_max": 3,
+      "extra_repair_or_verification_authorized": false
+    },
+    "candidate_unique_model1": {
+      "orchestrator_smoke": 1,
+      "full_in_sample": 1,
+      "optimization": 9,
+      "sensitivity": 5,
+      "classic_walk_forward": 5,
+      "total_max": 21
+    },
+    "combined_unique_model1_total_max": 24,
+    "monte_carlo": {
+      "persisted_deal_simulations": 1000,
+      "mt5_dispatches": 0
+    },
+    "model4": {
+      "ordered_shortlist_revalidations_max": 2,
+      "second_only_if_first_fails": true,
+      "final_oos_max": 1,
+      "total_max": 3,
+      "final_oos_requires_revalidation_and_all_gates": true
+    },
+    "retry_policy": {
+      "max_attempts": 2,
+      "means_total_attempts_per_step": true,
+      "committed_evidence_reused_not_replayed": true,
+      "exact_retry_expanded_dispatch_total": null,
+      "runtime_must_enumerate_per_stage_actual_dispatch_ceilings": true
+    },
+    "retry_expanded_limits": {
+      "pre_candidate_model1_actual_dispatches_max": 3,
+      "per_drive": {
+        "candidate_smoke_max": 2,
+        "full_in_sample_max": 2,
+        "optimization_max": 18,
+        "sensitivity_max": 10,
+        "classic_walk_forward_max": 10,
+        "model1_total_max": 42,
+        "model4_shortlist_revalidation_max": 4,
+        "model4_final_oos_max": 2,
+        "model4_total_max": 6,
+        "mt5_total_max": 48
+      },
+      "same_candidate_replacement_drives_max": 1,
+      "pilot_wide_conservative_mt5_dispatch_max": 99,
+      "note": "99 = 3 pre-candidate + 48 initial + 48 replacement. Replacement must resume committed evidence and may not intentionally replay it; this is a hard conservative authorization ceiling, not expected work."
     }
   },
-  "cohort": {"fixed_candidate_slots": 1, "slot_id": "pilot-slot-001", "replacement_candidate_allowed": false, "branch_coverage_claimed": false},
-  "pilot_policy_budgets": {
-    "campaign_max_runtime_seconds": 86400,
-    "campaign_age_clock_starts_at": "persisted_campaign_creation_time",
-    "pilot_observation_horizon_seconds": 86400,
-    "pilot_observation_clock_starts_at": "durable_initial_job_admission",
-    "job_elapsed_clock_starts_at": "durable_job_creation_or_start",
-    "job_elapsed_is_separate_telemetry_not_another_horizon": true,
-    "observation_escalation_after_seconds_without_terminal_result": 43200,
-    "observation_escalation_clock_starts_at": "durable_initial_job_admission",
-    "observation_threshold_is_not_native_cancellation_authority": true,
-    "native_watchdog_mt5_stall_seconds": 1800,
-    "native_watchdog_tick_stall_seconds": 1800,
-    "native_watchdog_sample_seconds": null,
-    "native_watchdog_sample_seconds_reason": "Unresolved until a future authorized watchdog-policy freeze; no watchdog configuration is assumed by this PROPOSED manifest.",
-    "native_watchdog_progress_phases_only": ["MT5_EXECUTION", "INDEPENDENT_TICK_EVIDENCE"],
-    "heartbeat_is_not_watchdog_predicate": true,
-    "concurrent_active_drives": 1,
-    "initial_durable_drive_jobs": 1,
-    "total_durable_drive_jobs": 2,
-    "native_failed_drive_replacement_jobs": 1,
-    "replacement_cap_kind": "PILOT_POLICY_NOT_API_LIMIT",
-    "identity_allocation_max_attempts": 3,
-    "execution_retry_max_attempts": 2,
-    "oos_consumptions": 1,
-    "unbounded_retry_prohibited": true
-  },
-  "required_future_authorizations": {
-    "database_initialization": null,
-    "professional_capture_authorized": null,
-    "campaign_creation_authorized": null,
-    "prior_attempt_read": null,
-    "authoring_and_minting": null,
-    "runtime_drive": null,
-    "notes": [
-      "The proposed creation-time OOS decision does not bypass current per-drive oos_spend_confirmed=true input.",
-      "The coupled --capture-professional command requires both professional_capture_authorized and campaign_creation_authorized before invocation; it is not transactional and has no rollback claim.",
-      "No screening decision is applicable because screening_opt_in is false.",
-      "A divergence incident is not preauthorized; it stops the pilot."
-    ]
+  "clocks": {
+    "expected_duration": null,
+    "campaign_hard_limit_seconds": 86400,
+    "campaign_age_origin": "persisted_campaign_creation",
+    "observation_horizon_seconds": 86400,
+    "observation_origin": "durable_initial_job_admission",
+    "escalation_seconds": 43200,
+    "escalation_origin": "durable_initial_job_admission",
+    "escalation_is_not_cancellation_authority": true,
+    "job_elapsed_origin": "durable_job_creation_or_start",
+    "proposed_mt5_stall_seconds": 1800,
+    "proposed_tick_stall_seconds": 1800,
+    "watchdog_sample_seconds": 60,
+    "watchdog_progress_phases_only": [
+      "MT5_EXECUTION",
+      "INDEPENDENT_TICK_EVIDENCE"
+    ],
+    "watchdog_armed": false,
+    "watchdog_policy_source": "pilot policy: 60s sampling, 1800s MT5/tick stalls; persisted at job start"
   },
   "stop_conditions": [
-    "unresolved_required_creation_time_decision",
+    "unresolved_creation_decision",
     "unavailable_or_ambiguous_resource_or_terminal_ownership",
     "invalid_or_stale_coverage",
     "profile_config_data_or_identity_drift",
+    "missing_warmup_or_exposure_assurance",
     "divergence_incident",
     "unrecognized_failure",
-    "campaign_age_horizon_or_pilot_policy_budget_exhausted",
-    "stale_progress_outside_native_watchdog_predicate"
+    "campaign_age_or_policy_budget_exhausted",
+    "stale_progress_outside_watchdog_predicate"
   ],
   "recovery_and_termination": {
     "native_only": true,
@@ -147,9 +482,133 @@
     "pid_signaling_prohibited": true,
     "oos_replay_prohibited": true,
     "gate_relaxation_prohibited": true,
-    "strategy_change_after_final_oos_inspection_prohibited": true,
+    "post_final_oos_strategy_config_data_window_change_prohibited": true,
     "current_api_recovery_invocation_verified": false,
     "deployed_detail_get_reconciliation_verified": false
   },
-  "exclusions": ["live_orders", "demo_installation_or_enabling", "deployment", "database_access_during_planning", "mt5_or_terminal_access_during_planning", "service_start_during_planning"]
+  "exclusions": [
+    "live_orders",
+    "demo_installation_or_enabling",
+    "deployment",
+    "database_access_during_planning",
+    "mt5_or_terminal_access_during_planning",
+    "doctor_capture_during_planning",
+    "service_start_during_planning",
+    "campaign_creation_during_planning",
+    "authoring_backtests_oos_during_planning",
+    "installs",
+    "commits",
+    "pushes"
+  ],
+  "future_authorization_fields": {
+    "database_initialization": true,
+    "professional_capture_authorized": true,
+    "campaign_creation_authorized": true,
+    "prior_attempt_read_only": true,
+    "resource_artifact_inventory_read_only": true,
+    "authoring_and_minting": true,
+    "runtime_drive": true,
+    "recovery": "conditional_one_native_same_candidate_replacement",
+    "all_runtime_grants": false
+  },
+  "runtime_grants": {
+    "database": true,
+    "mt5": true,
+    "doctor_capture": true,
+    "services": true,
+    "campaigns": true,
+    "authoring": true,
+    "backtests": false,
+    "oos": false,
+    "installs": false,
+    "commits": false,
+    "pushes": false,
+    "profile_file_creation": true,
+    "recovery": "not_authorized_retry_will_not_help",
+    "minimal_code_correction": "conditional_after_quiescence"
+  },
+  "runtime_stop": {
+    "reason": "readiness rejected the write-once sensitivity configuration before durable drive admission",
+    "drive_post_sent": false,
+    "operator_jobs": 0,
+    "candidate_state": "GENERATED",
+    "oos_results": 0,
+    "new_campaign_or_extra_authoring_runs_authorized": false
+  },
+  "recovery_002": {
+    "authorized": true,
+    "authorization_source": "explicit user selection authorize_recovery_002",
+    "campaign_id": "20260915-eurusd-h1-rsi2-meanrev-002",
+    "design_id": "20260915-eurusd-h1-rsi2-meanrev-002",
+    "candidate_id": "20260915-eurusd-h1-rsi2-meanrev-002",
+    "pipeline_path": "config/pipeline-20260915-eurusd-h1-rsi2-meanrev-002.json",
+    "pipeline_sha256": "85c602e36f1f739d781b3e14f0875d5938ab2a47bc95c23ab79482c925bccf43",
+    "strategy_sha256": "0e46f2c4d16e4aaa9d17aab584e5627f2280422a7c469cae9d2fb50f443df7e1",
+    "optimization_values": {
+      "InpRsiEntry": [
+        5,
+        10,
+        15
+      ],
+      "InpRsiExit": [
+        50,
+        60,
+        70
+      ]
+    },
+    "sensitivity_domains": {
+      "InpRsiEntry": [
+        0,
+        20
+      ],
+      "InpRsiExit": [
+        40,
+        80
+      ]
+    },
+    "additional_pre_candidate_model1_runs_max": 3,
+    "fresh_professional_capture": true,
+    "preserve_001": true,
+    "status": "REFUSED_WORKSPACE_ROOT_MISMATCH",
+    "job_id": "b6aaed3d932749c68856a984f1d564ad",
+    "candidate_state": "GENERATED",
+    "professional_stage_attempts": 0,
+    "oos_results": 0,
+    "replacement_admission": {
+      "authorized": true,
+      "required_workspace_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002/20260915-eurusd-h1-rsi2-meanrev-002",
+      "required_idempotency_key": "pilot-20260915-eurusd-h1-rsi2-meanrev-002-drive-002",
+      "reason": "native recovery route rejects predecessor state refused; a fresh POST is a distinct replacement intent",
+      "evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/15-refused-workspace-root.json",
+      "authorization_source": "explicit user selection authorize_workspace_replacement",
+      "status": "CONSUMED_REFUSED_PRE_DISPATCH",
+      "replacement_job_id": "93484a8ee04549b0af2499e2dbbbdc00",
+      "correct_orchestrator_workspace_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002",
+      "postmortem_evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/23-second-refusal-workspace-root-contract.json"
+    },
+    "final_admission": {
+      "authorized": true,
+      "authorization_source": "explicit user selection authorize_final_workspace_post",
+      "workspace_root": "C:/Users/Administrator/Desktop/RTB-MT5/backend/var/generation/20260915-eurusd-h1-rsi2-meanrev-002",
+      "idempotency_key": "pilot-20260915-eurusd-h1-rsi2-meanrev-002-drive-003",
+      "dry_compose_evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/24-final-workspace-dry-compose.json",
+      "further_replacement_authorized": false,
+      "status": "FAILED_INCONCLUSIVE",
+      "job_id": "4fff04160c5f48b3b9513db9eb976b09",
+      "candidate_state": "OPTIMIZED",
+      "failure": "OOS promotion in-sample expectancy is degenerate",
+      "retry_hint": "retry-will-not-help",
+      "tester_dispatch_summary": {
+        "smoke_model1": 1,
+        "in_sample_model1": 1,
+        "optimization_model1": 9,
+        "sensitivity_model1": 0,
+        "walk_forward_model1": 0,
+        "monte_carlo": 0,
+        "model4_revalidation": 0,
+        "final_oos_model4": 0
+      },
+      "terminal_evidence": "backend/var/pilots/20260915-eurusd-h1-rsi2-meanrev-002/evidence/32-pilot-inconclusive-terminal-blocker.json"
+    }
+  }
 }

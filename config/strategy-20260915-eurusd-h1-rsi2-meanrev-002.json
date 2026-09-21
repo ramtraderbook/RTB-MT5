@@ -1,0 +1,167 @@
+{
+  "schema_version": 2,
+  "strategy_id": "20260915-eurusd-h1-rsi2-meanrev-002",
+  "market": {
+    "symbol": "EURUSD",
+    "timeframe": "H1"
+  },
+  "behavior": "Long-only RSI(2) mean reversion above SMA(200), evaluated on the first tick of each new H1 bar from completed shift 1. Exit before entry when RSI(2) exceeds the exit threshold or 24 holding bars have completed. Enter only while flat at bar start when Close[1] exceeds SMA(200)[1] and RSI(2)[1] is below the entry threshold. Use one owned position, a requested stop at Ask minus 2 times ATR(14)[1], no take profit, and no same-bar re-entry after an owned position existed.",
+  "signals": {
+    "entry_description": "On the first tick of a new H1 bar, after exit handling, enter long only when the strategy was flat at bar start, Close[1] > SMA200[1], RSI2[1] < InpRsiEntry, and no owned position remains.",
+    "exit_description": "Before evaluating entry, close owned exposure when RSI2[1] > InpRsiExit or the opening after holding bar 24 has arrived. Recount ownership after every trade request."
+  },
+  "risk": {
+    "mode": "fixed_cash_risk",
+    "risk_per_trade": 25.0,
+    "fixed_lot": null,
+    "min_lot": 0.01,
+    "max_lot": null
+  },
+  "execution": {
+    "evaluate_on": "closed_bar",
+    "max_positions": 1,
+    "max_continuous_exposure_bars": 24
+  },
+  "required_capabilities": [],
+  "parameters": [
+    {
+      "name": "InpRsiEntry",
+      "type": "double",
+      "default": 10.0,
+      "minimum": 0.0,
+      "maximum": 20.0,
+      "step": 5.0,
+      "optimizable": true
+    },
+    {
+      "name": "InpRsiExit",
+      "type": "double",
+      "default": 60.0,
+      "minimum": 40.0,
+      "maximum": 80.0,
+      "step": 10.0,
+      "optimizable": true
+    },
+    {
+      "name": "InpSmaPeriod",
+      "type": "int",
+      "default": 200,
+      "minimum": 200,
+      "maximum": 200,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "InpRsiPeriod",
+      "type": "int",
+      "default": 2,
+      "minimum": 2,
+      "maximum": 2,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "InpAtrPeriod",
+      "type": "int",
+      "default": 14,
+      "minimum": 14,
+      "maximum": 14,
+      "step": 1,
+      "optimizable": false
+    },
+    {
+      "name": "InpStopAtrMultiple",
+      "type": "double",
+      "default": 2.0,
+      "minimum": 2.0,
+      "maximum": 2.0,
+      "step": 0.1,
+      "optimizable": false
+    },
+    {
+      "name": "InpMaxHoldingBars",
+      "type": "int",
+      "default": 24,
+      "minimum": 24,
+      "maximum": 24,
+      "step": 1,
+      "optimizable": false
+    }
+  ],
+  "assumptions": [
+    "MT5 iMA, iRSI, and iATR are executable authority for initialization, smoothing, rounding, and zero-loss behavior.",
+    "The fixed cash risk is 25 USD on the captured 10000 USD profile; it is not dynamic percentage sizing.",
+    "The submitted stop is never modified or widened, but server stops, gaps, and slippage can make realized loss differ from intended risk.",
+    "This campaign evaluates operational integrity only because prior informational exposure prevents a clean strategy-edge claim."
+  ],
+  "acceptance_examples": [
+    {
+      "example_id": "eligible-entry-opens-long",
+      "given": "A completed H1 bar satisfies the full entry predicate while the strategy was flat at bar start and no exit was requested.",
+      "expect": "The strategy emits one long signal and no exit signal.",
+      "conditions": {
+        "eligible_entry": 1.0
+      },
+      "expected_long_signal": true,
+      "expected_short_signal": false,
+      "expected_exit": false,
+      "condition_tolerances": {
+        "eligible_entry": 0.000001
+      },
+      "condition_scales": {
+        "eligible_entry": "unit_interval"
+      }
+    },
+    {
+      "example_id": "blocked-entry-stays-flat",
+      "given": "The strategy is flat but the completed H1 bar does not satisfy the full entry predicate.",
+      "expect": "The strategy emits neither an entry nor an exit signal.",
+      "conditions": {
+        "blocked_entry": 1.0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": false,
+      "condition_tolerances": {
+        "blocked_entry": 0.000001
+      },
+      "condition_scales": {
+        "blocked_entry": "unit_interval"
+      }
+    },
+    {
+      "example_id": "rsi-exit-closes-long",
+      "given": "An owned position exists and the completed H1 RSI(2) exceeds the exit threshold before the holding ceiling.",
+      "expect": "The strategy emits an exit signal and no entry signal.",
+      "conditions": {
+        "rsi_exit": 1.0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": true,
+      "condition_tolerances": {
+        "rsi_exit": 0.000001
+      },
+      "condition_scales": {
+        "rsi_exit": "unit_interval"
+      }
+    },
+    {
+      "example_id": "timed-exit-closes-long",
+      "given": "An owned position exists at the opening after holding bar 24 and the RSI exit predicate is false.",
+      "expect": "The strategy emits an exit signal and no entry signal.",
+      "conditions": {
+        "timed_exit": 1.0
+      },
+      "expected_long_signal": false,
+      "expected_short_signal": null,
+      "expected_exit": true,
+      "condition_tolerances": {
+        "timed_exit": 0.000001
+      },
+      "condition_scales": {
+        "timed_exit": "unit_interval"
+      }
+    }
+  ]
+}
