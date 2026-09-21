@@ -74,8 +74,7 @@ __all__ = [
 ]
 
 
-class TesterError(Exception):
-    """Base class for every typed error raised by `rtb.tester`."""
+from rtb.report_errors import ReportParseError, TesterError
 
 
 class ConfigError(TesterError):
@@ -376,10 +375,6 @@ class BacktestLaunchError(BacktestError):
     without first establishing the fact each one assumes."""
 
 
-class ReportParseError(TesterError):
-    """Raised when a tester report cannot be parsed (wired in a later
-    PR — backtest report parsing). Never returns a partial or
-    default-filled result instead of raising."""
 
 
 class TickDataError(TesterError):

@@ -85,6 +85,11 @@
   text("f-generated", D.generated_at);
   text("f-root", D.root);
 
+  /* One API-owned entry point; this is navigation, not a second renderer. */
+  var finalResults = F.html("a", "final-results-link", document.getElementById("page-title").parentNode);
+  finalResults.href = "/reports/final-results.html";
+  finalResults.textContent = "Resultados finales";
+
   render(D.reports, false);
   refresh();
 

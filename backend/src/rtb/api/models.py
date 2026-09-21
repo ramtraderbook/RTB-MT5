@@ -261,6 +261,11 @@ __all__ = [
     "SensitivityResultResponse",
     "StoredExecutionProfileResponse",
     "ExecutionProfileCompatibilityResponse",
+    "FinalResultArtifactResponse",
+    "FinalResultAssetCountResponse",
+    "FinalResultDetailResponse",
+    "FinalResultListResponse",
+    "FinalResultResponse",
     "WalkForwardConfigRequest",
     "WalkForwardResultResponse",
 ]
@@ -288,6 +293,49 @@ __all__ = [
 # fail-closed direction -- a JSON string or boolean is never a value any
 # of these fields legitimately holds.
 _JsonNumber = StrictInt | StrictFloat
+
+
+class FinalResultArtifactResponse(BaseModel):
+    available: bool
+
+
+class FinalResultAssetCountResponse(BaseModel):
+    symbol: str
+    timeframe: str
+    count: int
+
+
+class FinalResultResponse(BaseModel):
+    candidate_id: str
+    campaign_id: str
+    verdict: Literal["approved", "rejected"]
+    completion: Literal["complete"]
+    evidence_integrity: Literal["verified", "inconclusive"]
+    final_oos_recorded_at_utc: str
+    strategy_id: str
+    strategy_version: int
+    symbol: str
+    timeframe: str
+    total_net_profit: float
+    profit_factor: float | None
+    return_to_max_drawdown: float | None
+    max_drawdown: float | None
+    max_drawdown_percent: float | None
+    total_trades: int
+
+
+class FinalResultListResponse(BaseModel):
+    items: list[FinalResultResponse]
+    total: int
+    counters: dict[str, int]
+    asset_counts: list[FinalResultAssetCountResponse]
+    limit: int
+    offset: int
+
+
+class FinalResultDetailResponse(FinalResultResponse):
+    final_oos_metrics: dict[str, Any] | None
+    artifacts: dict[str, FinalResultArtifactResponse]
 
 
 class OperatorJobEvaluationIdentityResponse(BaseModel):

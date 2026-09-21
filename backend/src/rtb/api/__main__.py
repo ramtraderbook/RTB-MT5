@@ -88,6 +88,7 @@ import uvicorn
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings, ApiSettingsPathError
+from rtb.final_results_sources import default_final_results_sources_path
 from rtb.operator_jobs.diagnostics import record_exception
 from rtb.operator_jobs.recovery import recover_legacy_jobs
 from rtb.operator_jobs.supervisor import run_owned_job
@@ -466,6 +467,9 @@ def main(argv: list[str] | None = None) -> None:
     settings = ApiSettings(
         db_path=args.db,
         registry_path=args.registry,
+        final_results_sources_path=default_final_results_sources_path(
+            Path(__file__).resolve().parents[4]
+        ),
         **_operator_decision_settings_from_environment(),
         **({} if args.reports_root is None else {"reports_root": args.reports_root}),
     )

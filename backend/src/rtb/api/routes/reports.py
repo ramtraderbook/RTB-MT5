@@ -68,9 +68,10 @@ import os
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, Response
 
 from rtb.api.deps import get_settings
+from rtb.api.final_results_report import FINAL_RESULTS_ASSETS, final_results_html, report_asset
 from rtb.api.models import ReportResponse
 from rtb.reports_root import (
     METRIC_FIELDS,
@@ -209,6 +210,45 @@ def _listable(directory: Path) -> list[Path]:
         path
         for path in directory.iterdir()
         if path.is_file() and path.name.lower().endswith(_REPORT_SUFFIX)
+    )
+
+
+@router.get("/reports/final-results.html", include_in_schema=False)
+def get_final_results_report() -> HTMLResponse:
+    """The API-owned standalone catalogue, before the generic index route."""
+    try:
+        page = final_results_html()
+    except (OSError, ValueError):
+        raise HTTPException(
+            status_code=404, detail="final results report assets unavailable"
+        ) from None
+    return HTMLResponse(
+        page,
+        headers={
+            "Content-Security-Policy": (
+                "default-src 'self'; script-src 'self'; style-src 'self'; "
+                "connect-src 'self'; img-src 'self' data:; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            ),
+            "X-Content-Type-Options": "nosniff",
+            "Referrer-Policy": "same-origin",
+        },
+    )
+
+
+@router.get("/reports/final-results/{asset}", include_in_schema=False)
+def get_final_results_asset(asset: str) -> Response:
+    if asset not in FINAL_RESULTS_ASSETS:
+        raise HTTPException(status_code=404, detail="not found")
+    try:
+        content = report_asset(asset)
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="not found") from None
+    media_type = "text/css" if asset.endswith(".css") else "text/javascript"
+    return Response(
+        content,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "no-store"},
     )
 
 

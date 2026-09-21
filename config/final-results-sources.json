@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "id": "operational",
+      "label": "Operational database",
+      "database": "api",
+      "artifact_root": "backend/var"
+    },
+    {
+      "id": "pilot-20260920-xauusd-h1-turtle-donchian-006",
+      "label": "Verified XAUUSD H1 Turtle Donchian pilot 006",
+      "database": "backend/var/pilots/20260920-xauusd-h1-turtle-donchian-006/pilot.db",
+      "campaign_id": "20260920-xauusd-h1-turtle-donchian-006"
+    }
+  ]
+}

@@ -511,6 +511,25 @@ class TestTheListingNeverAdvertisesAnUnservableLink:
         assert is_servable_segment(f"{stage}-20260805-120000.html")
 
 
+def test_final_results_report_import_does_not_load_reporting_or_tester() -> None:
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; import rtb.api.final_results_report; "
+                "assert not any(name == 'rtb.reporting' or name.startswith('rtb.reporting.') "
+                "or name == 'rtb.tester' or name.startswith('rtb.tester.') "
+                "for name in sys.modules)"
+            ),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+
+
 def test_api_projections_import_does_not_load_tester() -> None:
     result = subprocess.run(
         [

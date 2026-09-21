@@ -647,10 +647,37 @@ check_prior_attempts otra vez.
 | **Research request monitoring** | Consultar solicitudes y checkpoints MCP. |
 | **Design detail** | Revisar un diseño registrado y su linaje. |
 | **Candidate detail** | Revisar dossier, readiness, procesos, drive e incidentes de divergencia; registrar una decisión auditada si corresponde. |
-| **Reports** | Abrir informes. |
+| **Reports** | Abrir el índice histórico de informes. |
+| **Resultados finales** | Comparar evaluaciones completas y abrir su informe visual por estrategia. |
 | **Approved packages** | Preparar carpeta confinada para copia manual. |
 | **Package audits** | Consultar auditorías asociadas a un paquete aprobado. |
 | **Audit results** | Ejecutar auditorías autorizadas de solo lectura. |
+
+### Informe visual de resultados finales
+
+Con el API habitual en ejecución, abra:
+
+```text
+http://127.0.0.1:8010/reports/final-results.html
+```
+
+La página funciona sin Vite y consulta la misma base configurada para el API.
+Incluye únicamente evaluaciones completas con veredicto económico final, ya sea
+**Aprobada para demo** o **Rechazada para demo**. Permite filtrar el catálogo,
+abrir enlaces directos y revisar el recorrido persistido de cada estrategia.
+
+Las curvas muestran **balance realizado**, no equity flotante. La comparación
+IS/OOS conserva ejecuciones y capitales independientes: no une las curvas ni
+calcula un rendimiento global ficticio. Cuando un histórico no permite probar
+la relación exacta entre un intento Model4 y su backtest, la página declara esa
+limitación y no inventa una curva o etiqueta de modelo. La ausencia de un
+gráfico opcional tampoco invalida un veredicto final registrado.
+
+El índice histórico existente continúa disponible en:
+
+```text
+http://127.0.0.1:8010/reports/index.html
+```
 
 Leer el dossier no ejecuta MT5 ni repara evidencia. Solo
 `APPROVED_FOR_DEMO` puede exportarse. Preparar la carpeta no instala el EA; la

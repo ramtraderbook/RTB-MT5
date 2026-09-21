@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="es" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Resultados finales · RTB</title>
+    <script src="final-results/theme.js"></script>
+    <link rel="stylesheet" href="final-results/page.css">
+  </head>
+  <body>
+    <a class="skip" href="#main">Saltar al contenido</a>
+    <header>
+      <div class="wrap brand">
+        <a class="brand-home" href="final-results.html" aria-label="RTB · Resultados finales"><b class="brand-mark">R</b><strong>RTB</strong></a>
+        <span class="brand-context">Informes de investigación</span>
+        <div class="header-actions"><a href="index.html">Índice de informes</a><label class="theme-control" for="theme-toggle">Tema<select id="theme-toggle" aria-label="Tema de la página"><option value="dark">Oscuro</option><option value="light">Claro</option></select></label></div>
+      </div>
+    </header>
+    <main id="main" class="wrap" tabindex="-1">
+      <section id="catalogue">
+        <p class="kicker">Del proceso de investigación al resultado</p>
+        <h1>Resultados finales</h1>
+        <p class="deck">Evaluaciones completas con veredicto final para demo. El resultado, su riesgo y la evidencia que lo explica proceden de registros persistidos.</p>
+        <div id="counters" class="counters" aria-live="polite"></div>
+        <details class="coverage"><summary>Cobertura de fuentes <span id="coverage-note" role="status"></span></summary><div id="coverage" aria-live="polite"></div></details>
+        <form id="filters">
+          <label>Buscar estrategia <input name="search" type="search" placeholder="Nombre, indicador o activo…"></label>
+          <label>Activo <select name="symbol"><option value="">Todos</option></select></label>
+          <label>Temporalidad <select name="timeframe"><option value="">Todas</option></select></label>
+          <label>Veredicto
+            <select name="verdict">
+              <option value="">Todos los veredictos</option>
+              <option value="approved">Aprobadas</option>
+              <option value="rejected">Rechazadas</option>
+            </select>
+          </label>
+          <button>Aplicar filtros</button>
+          <button type="reset">Limpiar</button>
+        </form>
+        <p id="status" role="status"></p>
+        <div id="cards"></div>
+        <button id="more" hidden>Cargar más</button>
+      </section>
+      <article id="detail" hidden></article>
+    </main>
+    <script type="module" src="final-results/page.js"></script>
+  </body>
+</html>

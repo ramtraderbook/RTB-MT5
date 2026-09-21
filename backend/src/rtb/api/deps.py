@@ -169,6 +169,13 @@ class ApiSettings:
     campaign, which is why activating a campaign does not ask for it.
     """
 
+    final_results_sources_path: str | Path | None = None
+    """Optional explicit source registry for the final-results report.
+
+    In-process callers retain the historical operational-database-only report
+    unless the CLI (or another caller) supplies this repository registry.
+    """
+
     reports_root: str | Path = field(default_factory=default_reports_root)
     """Where `rtb.reporting` writes generated reports, for `GET /reports`.
 

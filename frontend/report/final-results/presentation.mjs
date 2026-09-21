@@ -1,0 +1,147 @@
+import { translatedRules } from "./narrative.mjs";
+import { formatSpanishDate, formatSpanishNumber, parseUtcTime } from "./format.mjs";
+
+export const escapeHtml = (value) => String(value == null ? "No disponible" : value).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#39;");
+const e = escapeHtml;
+const n = (value, suffix = "") => Number.isFinite(value) ? `${formatSpanishNumber(value)}${suffix}` : "No disponible";
+const percentage = (value) => Number.isFinite(value) ? n(value * 100, " %") : "No disponible";
+const money = (value) => n(value, " USD");
+export function fieldValue(field) {
+  if (field?.available === false) return null;
+  const value = field?.value ?? field;
+  if (typeof value !== "string") return value;
+  try { return JSON.parse(value); } catch { return value; }
+}
+export function rawDisclosure(label, value) {
+  return `<details class="raw-evidence"><summary>${e(label)}</summary><pre>${e(typeof value === "string" ? value : JSON.stringify(value, null, 2))}</pre></details>`;
+}
+export function humanize(value) {
+  return String(value || "No disponible").replace(/^Inp/, "").replace(/([a-z])([A-Z])/g, "$1 $2").replace(/[-_]+/g, " ");
+}
+export function sourceLabel(source) {
+  if (!source) return "Fuente registrada";
+  if (source.id === "operational" || source.source_id === "operational") return "Base operativa";
+  if ((source.id || source.source_id || "").startsWith("pilot-")) return `Piloto ${source.campaign_id?.match(/\d+$/)?.[0] || source.label?.match(/\d+$/)?.[0] || "registrado"}`;
+  return source.label || humanize(source.id || source.source_id);
+}
+export function strategyTitle(identity) {
+  const name = identity.display_name || identity.strategy_id || "Estrategia registrada";
+  if (!/[-_]/.test(name)) return name;
+  const abbreviations = new Set(["rsi", "rsi2", "macd", "ema", "sma", "atr"]);
+  const words = name.split(/[-_]+/).filter((word) => !/^\d{3,}$/.test(word) && !/^\d{8}$/.test(word) && !/^(design|candidate|strategy)$/i.test(word) && word.toUpperCase() !== identity.symbol && word.toUpperCase() !== identity.timeframe);
+  return words.map((word) => abbreviations.has(word.toLowerCase()) ? word.toUpperCase() : word[0].toUpperCase() + word.slice(1)).join(" / ") || name;
+}
+export const assetName = (symbol) => ({ XAUUSD: "Oro / dólar", EURUSD: "Euro / dólar", GBPJPY: "Libra / yen" }[symbol] || symbol);
+const PARAMETER_LABELS = { InpMacdFast: "MACD · período rápido", InpMacdSlow: "MACD · período lento", InpMacdSignal: "MACD · señal", InpRsiMidline: "RSI · nivel medio", InpRsiPeriod: "RSI · período", InpRsiBuyLevel: "RSI · umbral de compra", InpRsiSellLevel: "RSI · umbral de venta", InpTrendPeriod: "Filtro de tendencia · período", InpEntryPeriod: "Entrada · período", InpExitPeriod: "Salida · período", InpEntryChannelBars: "Canal de entrada · velas", InpExitChannelBars: "Canal de salida · velas", InpSmaPeriod: "Media SMA · período", InpAtrPeriod: "ATR · período", InpStopAtrMultiple: "Stop · múltiplo de ATR", InpMaPeriod: "Media SMA · período", InpSLAtrMult: "Stop · múltiplo de ATR", InpTPAtrMult: "Objetivo · múltiplo de ATR", InpStopLookbackBars: "Stop · velas anteriores", InpRewardRisk: "Objetivo / riesgo", InpCommissionGBPPerLotRoundTrip: "Comisión GBP · lote completo" };
+export const parameterLabel = (key) => PARAMETER_LABELS[key] || humanize(key);
+export function parameterTable(values) {
+  if (!values || typeof values !== "object") return '<p class="unavailable">Parámetros no disponibles.</p>';
+  return `<dl class="parameter-map">${Object.entries(values).map(([key, value]) => `<div data-parameter="${e(key)}"><dt>${e(parameterLabel(key))}<small>${e(key)}</small></dt><dd>${e(typeof value === "object" ? JSON.stringify(value) : value)}</dd></div>`).join("")}</dl>`;
+}
+export function parameterDisclosure(run) {
+  const context = run?.receipt_context;
+  const content = context?.available ? `<div class="parameter-columns"><section><h4>Solicitados</h4>${parameterTable(context.requested_parameters)}</section><section><h4>Efectivos</h4>${parameterTable(context.effective_parameters)}</section></div>` : run?.parameters?.available ? parameterTable(run.parameters.values) : '<p class="unavailable">Parámetros de esta ejecución no disponibles.</p>';
+  return `<details><summary>Parámetros completos de la ejecución</summary>${content}</details>`;
+}
+function facts(rows) { return `<dl class="compact-facts">${rows.map(([key, value]) => `<div><dt>${e(key)}</dt><dd>${e(value)}</dd></div>`).join("")}</dl>`; }
+function array(field) { const value = fieldValue(field); return Array.isArray(value) ? value : []; }
+const net = (point) => point?.net_profit ?? point?.total_net_profit ?? point?.net;
+const result = (passed) => passed == null ? "No evaluado" : passed ? "Criterio superado" : "Criterio no superado";
+function windowText(window) {
+  const from = window?.from_utc || window?.from_date;
+  const to = window?.to_utc || window?.to_date;
+  return Number.isFinite(parseUtcTime(from)) && Number.isFinite(parseUtcTime(to)) ? `${formatSpanishDate(from)} → ${formatSpanishDate(to)}` : "Fechas no disponibles";
+}
+function bars(entries, label) {
+  if (!entries.length) return '<p class="unavailable">No hay valores comparables persistidos.</p>';
+  const extent = Math.max(...entries.map((row) => Math.abs(row.value)), 1);
+  return `<div class="evidence-bars" aria-label="${e(label)}">${entries.map((row) => `<div class="evidence-bar"><div><strong>${e(row.label)}</strong>${row.note ? `<small>${e(row.note)}</small>` : ""}</div><svg class="bar-track" aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="10" class="bar-ground"/><rect x="0" y="0" width="${Math.abs(row.value) / extent * 100}" height="10" class="${row.value < 0 ? "negative" : "positive"}"/></svg><b>${e(money(row.value))}</b></div>`).join("")}</div>`;
+}
+function optimization(row) {
+  return (row.passes || []).map((pass) => {
+    const points = array(pass.grid_points_json), metrics = array(pass.grid_metrics_json), scores = array(pass.scores_json);
+    const indexed = points.map((point, position) => {
+      const metric = metrics.find((m) => (m.index ?? m.ordinal) === point.index) ?? metrics[position];
+      const score = scores[position] ?? metric?.objective;
+      const measured = Number.isFinite(net(metric)) || Number.isFinite(score);
+      const state = Number.isFinite(score) ? "scored" : measured && net(metric) <= 0 && pass.objective_name === "net_profit_over_max_drawdown" ? "excluded" : measured ? "unscored" : "unmeasured";
+      return { point, position, metric, score, state, selected: position === pass.best_index };
+    });
+    const keys = [...new Set(points.flatMap((point) => Object.keys(point.params || {})))];
+    const dimensions = keys.map((key) => ({ key, values: [...new Set(points.map((point) => point.params?.[key]))].sort((a, b) => typeof a === "number" && typeof b === "number" ? a - b : String(a).localeCompare(String(b))) })).filter((axis) => axis.values.length > 1);
+    const measured = indexed.filter((item) => item.state !== "unmeasured").length;
+    const excluded = indexed.filter((item) => item.state === "excluded").length;
+    const scored = indexed.filter((item) => item.state === "scored").length;
+    const status = (item) => ({ scored: "Puntuación", excluded: "Excluida: beneficio no positivo", unscored: "Medida sin puntuación", unmeasured: "Medición no disponible" }[item.state]);
+    const metricText = (item) => `Neto ${money(net(item.metric))} · DD ${money(item.metric?.max_drawdown)} · ${n(item.metric?.total_trades)} operaciones`;
+    const cell = (item) => `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}" tabindex="0" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric)) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`;
+    let visual;
+    if (dimensions.length === 2) {
+      const [x, y] = dimensions;
+      visual = `<div class="heatmap-wrap"><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><th scope="col">${e(parameterLabel(y.key))} ↓ / ${e(parameterLabel(x.key))} →</th>${x.values.map((value) => `<th scope="col">${e(typeof value === "number" ? n(value) : value)}</th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row">${e(typeof yv === "number" ? n(yv) : yv)}</th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table><p class="heatmap-legend">★ Configuración elegida · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en USD; no equivalen a pruebas fallidas.</p></div>`;
+    } else {
+      visual = `<div class="optimization-points" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>`;
+    }
+    return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones comparadas`}</h4><p>${points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto medido." : `${measured} mediciones · ${scored} puntuadas · ${excluded} excluidas de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
+  }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>';
+}
+function sensitivity(row) {
+  const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
+  const entries = metrics.filter((m) => Number.isFinite(net(m))).map((m, i) => {
+    const point = points.find((p) => p.index === m.index) || points[i];
+    const name = m.param_name ?? point?.param_name;
+    return { label: name ? `${parameterLabel(name)}: ${point?.params?.[name] ?? "valor no disponible"}` : (m.offset === 0 || point?.offset === 0 ? "Configuración base" : `Variante ${i + 1}`), value: net(m) };
+  });
+  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} mediciones conservadas. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes")}</div>`;
+}
+function walkForward(row) {
+  const metrics = array(row.fold_metrics_json), windows = array(row.fold_windows_json);
+  const entries = metrics.filter((m) => Number.isFinite(net(m))).map((m, i) => ({ label: `Ventana ${(m.index ?? i) + 1}`, note: windowText(windows.find((w) => w.index === m.index) || windows[i] || m), value: net(m) }));
+  return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>${metrics.length} ventanas con métricas. Cada barra conserva el resultado de su propia ventana.</p>${facts([["Fracción rentable", percentage(row.profitable_fold_fraction)], ["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward")}</div>`;
+}
+function monteCarlo(row) {
+  const data = fieldValue(row.result_json) || {};
+  const percentiles = [["P10", data.profit_p10], ["P50", data.profit_p50], ["P90", data.profit_p90]].filter(([, value]) => Number.isFinite(value));
+  const drawdowns = [["P50", data.dd_p50], ["P80", data.dd_p80], ["P90", data.dd_p90], ["P95", data.dd_p95]].filter(([, value]) => Number.isFinite(value));
+  const quantilePlot = (entries, label, measure = "balance") => {
+    if (!entries.length) return '<p class="unavailable">Percentiles no disponibles.</p>';
+    const min = Math.min(...entries.map(([,v]) => v)), max = Math.max(...entries.map(([,v]) => v));
+    const x = (value) => 40 + (value - min) / (max - min || 1) * 320;
+    return `<svg class="quantile-plot" data-measure="${measure}" viewBox="0 0 400 80" role="img" aria-label="${e(label)}: ${e(entries.map(([key,value]) => `${key} ${money(value)}`).join('; '))}"><line x1="40" x2="360" y1="35" y2="35" class="quantile-range"/>${entries.map(([key,value],i) => `<g data-quantile="${key}"><circle cx="${x(value)}" cy="35" r="5"/><text x="${x(value)}" y="${i % 2 ? 70 : 14}" text-anchor="${i === 0 ? 'start' : i === entries.length - 1 ? 'end' : 'middle'}">${key}: ${n(value)}</text></g>`).join("")}</svg>`;
+  };
+  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · USD</h4>${quantilePlot(percentiles, "Cuantiles del beneficio en USD")}<div class="percentile-row">${percentiles.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div><h4>Drawdown · USD</h4>${quantilePlot(drawdowns, "Cuantiles del drawdown en USD", "drawdown")}<div class="percentile-row" data-measure="drawdown">${drawdowns.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div></div></div>`;
+}
+const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
+export function journeyPresentation(rows) {
+  const analytical = [], coverage = [];
+  rows.filter((row) => row.kind !== "run" && row.key !== "final_oos_m4").forEach((row) => {
+    const available = row.available ?? Boolean(row.attempts?.length);
+    if (!available || row.key === "professional_attempts" || row.attempts) {
+      const attempts = row.attempts || [];
+      const text = row.absence_context === "stopped_after_oos_rejection" ? "La evaluación se detuvo tras el rechazo del OOS. No hay un resultado registrado para esta prueba posterior; no se interpreta como una prueba ejecutada y fallida." : attempts.length ? `${attempts.length} ejecuciones registradas; ${attempts.filter((attempt) => attempt.receipt_authentication?.status === "authenticated").length} con recibo autenticado. Estos registros verifican las pruebas IS/OOS; no son una fase analítica adicional.` : row.key === "true_walk_forward" ? "No hay un registro vinculado de reoptimización por ventana. El walk-forward clásico, cuando existe, divide resultados en ventanas y no demuestra esa reoptimización." : row.key === "professional_attempts" ? "No hay un registro de recibos de ejecución en esta fuente. La evidencia histórica disponible se identifica por separado; no se presenta como ejecución autenticada." : "No hay un registro disponible de esta evaluación en la fuente consultada. Esto no permite afirmar si no se configuró, no se ejecutó o no se conservó.";
+      const chronology = [...attempts].sort((a,b) => (parseUtcTime(a.dispatched_at_utc) || 0) - (parseUtcTime(b.dispatched_at_utc) || 0));
+      coverage.push(`<section><h4>${e(STAGES[row.key] || row.label)}</h4><p>${text}</p>${chronology.length ? `<ol class="attempt-chronology">${chronology.map((attempt) => `<li><strong>${e(({ "winner-revalidation": "Revalidación IS", "final-oos": "OOS final" }[attempt.stage] || humanize(attempt.stage)))} · intento ${e(attempt.retry_ordinal ?? attempt.ordinal)}</strong><span>${e(({ PASS: "Superado", FAIL: "No superado", INCONCLUSIVE: "No concluyente" }[attempt.verdict] || "Resultado pendiente"))} · ${attempt.receipt_authentication?.status === "authenticated" ? "Recibo autenticado" : "Sin recibo autenticado"}</span></li>`).join("")}</ol>` : ""}${rawDisclosure("Registro técnico original", row)}</section>`);
+      return;
+    }
+    const content = row.kind === "optimization" ? optimization(row) : row.key === "sensitivity" ? sensitivity(row) : row.key === "classic_walk_forward" ? walkForward(row) : row.key === "monte_carlo" ? monteCarlo(row) : facts([["Resultado", result(row.passed)]]);
+    analytical.push(`<section class="journey-entry"><header><span>${String(analytical.length + 1).padStart(2, "0")}</span><h3>${e(STAGES[row.key] || row.label)}</h3><p>Evidencia persistida</p></header><div class="panel">${content}${rawDisclosure("Evidencia original completa", row)}</div></section>`);
+  });
+  return `<section id="recorrido" class="section"><header class="section-heading"><span>03</span><h2>Del hallazgo a la prueba final</h2><p>Evidencia de evaluación</p></header><div class="journey">${analytical.join("")}</div>${coverage.length ? `<details class="stage-coverage panel"><summary>Cobertura y verificación de ejecución · ${coverage.length} registros</summary>${coverage.join("")}</details>` : ""}</section>`;
+}
+export function strategyPresentation(payload) {
+  const design = payload.design || {}, raw = design.design || fieldValue(design.raw_design) || {};
+  const behavior = design.behavior || {}, signals = raw.signals || {};
+  const risk = fieldValue(behavior.risk) || raw.risk || {};
+  const execution = fieldValue(behavior.execution) || raw.execution || {};
+  const oos = payload.final_oos;
+  const passes = payload.journey?.find((row) => row.kind === "optimization")?.passes || [];
+  const latest = passes.at(-1);
+  const selected = oos?.receipt_context?.available ? oos.receipt_context.effective_parameters : oos?.parameters?.available ? oos.parameters.values : fieldValue(latest?.best_params_json);
+  const origin = oos?.receipt_context?.available ? "Parámetros efectivos del OOS final autenticado." : oos?.parameters?.available ? "Parámetros registrados de la ejecución OOS." : selected ? "Configuración elegida en optimización; no confirma los parámetros efectivos del OOS." : "La configuración elegida no está disponible; no se sustituye por valores por defecto.";
+  const entry = fieldValue(behavior.entry_description) || signals.entry_description;
+  const exit = fieldValue(behavior.exit_description) || signals.exit_description;
+  const narrative = translatedRules(entry, exit);
+  const riskText = `${risk.mode === "fixed_cash_risk" ? `Riesgo planificado de ${n(risk.risk_per_trade)} por operación, en la moneda de la cuenta. Las pérdidas pueden superarlo por gaps o deslizamiento.` : `Modo declarado: ${humanize(risk.mode)}.`} ${execution.max_positions != null ? `Máximo de posiciones: ${execution.max_positions}.` : ""} ${risk.min_lot != null ? `Lote mínimo: ${n(risk.min_lot)}.` : ""} ${risk.max_lot != null ? `Lote máximo: ${n(risk.max_lot)}.` : ""}`;
+  const rules = [["Cuándo entra", narrative?.entry || (execution.evaluate_on === "closed_bar" ? "Evalúa sobre vela cerrada. La condición completa se conserva en el diseño original; no se infiere a partir del nombre." : "La condición completa se conserva en el diseño original; no se infiere a partir del nombre.")], ["Cuándo sale", narrative?.exit || "Consulte la regla original de salida: no hay una traducción verificada para esta descripción."], ["Cómo controla el riesgo", riskText]];
+  return `<section id="como-opera" class="section"><header class="section-heading"><span>02</span><h2>Cómo opera</h2><p>Reglas respaldadas por el diseño</p></header><div class="strategy-grid"><section class="panel strategy-rules"><p class="strategy-description">${e(narrative?.idea || "Estrategia definida por sus condiciones de entrada, salida y riesgo registradas.")}</p><ol class="logic-rules">${rules.map(([heading,text]) => `<li><h3>${heading}</h3><p>${e(text)}</p></li>`).join("")}</ol><p class="muted">Diseño de estrategia persistido · ${e(({ VERIFIED: "Verificado", GENERATED: "Generado" }[design.status] || humanize(design.status)))}</p>${rawDisclosure("Diseño y reglas originales completos", design)}</section><section class="panel selected-parameters"><h3>Configuración seleccionada</h3><p class="muted">${origin}</p>${parameterTable(selected)}${rawDisclosure("Identidad y ventanas exactas", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, campaign_window: payload.campaign_window })}</section></div></section>`;
+}

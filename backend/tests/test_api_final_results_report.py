@@ -1,0 +1,763 @@
+from __future__ import annotations
+
+# ruff: noqa: E501
+import json
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+
+from rtb.api import final_results_report
+from rtb.api.app import create_app
+from rtb.api.deps import ApiSettings
+from rtb.storage import final_results_report as report_projection
+from tests.test_api_final_results import _seed_catalog
+
+
+def _client(path: Path, tmp_path: Path) -> TestClient:
+    app = create_app(ApiSettings(db_path=path, registry_path=tmp_path / "terminals.yaml"))
+    return TestClient(app, base_url="http://127.0.0.1")
+
+
+def test_visual_report_html_and_each_closed_asset_route_are_servable(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+    html = client.get("/reports/final-results.html")
+    assert html.status_code == 200
+    assert html.headers["content-security-policy"].startswith("default-src 'self'")
+    for asset in (
+        "page.css", "page.js", "helpers.mjs", "charts.mjs", "catalogue.mjs", "format.mjs", "presentation.mjs", "theme.js", "narrative.mjs"
+    ):
+        response = client.get(f"/reports/final-results/{asset}")
+        assert response.status_code == 200
+        assert response.headers["x-content-type-options"] == "nosniff"
+    assert client.get("/reports/final-results/unexpected.js").status_code == 404
+
+
+def test_visual_catalogue_uses_only_complete_final_evaluations(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    response = _client(database, tmp_path).get("/final-results-report")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["total"] == 2
+    assert payload["source_coverage"] == [{
+        "source_id": "operational", "label": "Operational database", "available": True,
+        "count": 2, "schema": payload["source_coverage"][0]["schema"], "cause": None,
+    }]
+    assert all(item["source"]["id"] == "operational" for item in payload["items"])
+    assert all(item["mini_series"]["available"] is False for item in payload["items"])
+
+
+def test_registryless_catalogue_links_resolve_only_the_emitted_source(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+    items = client.get("/final-results-report").json()["items"]
+    for item in items:
+        route = f"/final-results-report/sources/{item['source']['id']}/{item['candidate_id']}"
+        detail = client.get(route)
+        assert detail.status_code == 200
+        assert detail.json()["candidate_id"] == item["candidate_id"]
+        assert detail.json()["source"]["id"] == "operational"
+    assert client.get("/final-results-report/sources/unknown/cand_approved").status_code == 404
+
+
+def test_rejected_visual_detail_keeps_recorded_summary_when_run_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        payload = report_projection.get_report_detail(conn, "candidate-rejected")
+
+    assert payload is not None
+    assert payload["final_oos"]["available"] is True
+    assert payload["final_oos"]["authentication"]["status"] == "recorded_only"
+    assert payload["final_oos"]["attempt"] is None
+    assert payload["final_oos"]["model"] is None
+    assert payload["recorded_summary"] == {
+        "verdict": "rejected",
+        "completion": "complete",
+        "evidence_integrity": "verified",
+        "recorded_at_utc": "2024-02-02T00:00:00Z",
+        "metrics": {
+            "total_net_profit": -25.0,
+            "return_to_max_drawdown": None,
+            "max_drawdown": 0.0,
+            "max_drawdown_percent": None,
+            "profit_factor": None,
+            "total_trades": 7,
+        },
+    }
+
+
+def test_visual_catalogue_uses_recorded_metrics_when_rejected_run_is_unavailable(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+
+    payload = _client(database, tmp_path).get("/final-results-report").json()
+    rejected = next(
+        item for item in payload["items"] if item["candidate_id"] == "candidate-rejected"
+    )
+
+    assert rejected["metrics"] == {
+        "total_net_profit": -25.0,
+        "return_to_max_drawdown": None,
+        "max_drawdown": 0.0,
+        "max_drawdown_percent": None,
+        "profit_factor": None,
+        "total_trades": 7,
+    }
+    assert rejected["mini_series"]["available"] is False
+    assert rejected["mini_series"]["samples"] == []
+
+
+def test_visual_detail_keeps_missing_selected_revalidation_explicit(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    detail = _client(database, tmp_path).get("/final-results-report/candidate-rejected")
+    assert detail.status_code == 200
+    payload = detail.json()
+    assert payload["selected_model4_is"]["available"] is False
+    assert payload["combined"]["global_metrics_available"] is False
+    assert payload["documents"] == {
+        "available": False,
+        "unavailable_reason": "report files are not database-bound evidence in this projection",
+    }
+    assert "path" not in str(payload["documents"]).lower()
+
+
+def test_foreign_sibling_oos_and_incomplete_candidate_never_enter_visual_catalogue(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+
+    catalogue = client.get("/final-results-report").json()
+    ids = {row["candidate_id"] for row in catalogue["items"]}
+    # `_seed_catalog` persists a cross-candidate OOS row for candidate-mismatch.
+    assert "candidate-mismatch" not in ids
+    assert client.get("/final-results-report/candidate-mismatch").status_code == 404
+    assert client.get("/final-results-report/candidate-early").status_code == 404
+
+
+def test_missing_optional_chart_and_legacy_stage_evidence_stays_explicit(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    payload = _client(database, tmp_path).get("/final-results-report/cand_approved").json()
+
+    assert payload["completion"] == "complete"
+    assert payload["final_oos"]["balance"] == {
+        "kind": "realized_balance",
+        "samples": [],
+        "available": False,
+        "unavailable_reason": "persisted balance samples are unavailable",
+    }
+    # This fixture has classic walk-forward evidence, but retains no true-M4
+    # walk-forward attempt: the two stage families remain separate.
+    classic = next(row for row in payload["journey"] if row["key"] == "classic_walk_forward")
+    true_wfo = next(row for row in payload["journey"] if row["key"] == "true_walk_forward")
+    assert classic["available"] is True
+    assert true_wfo["available"] is False
+    assert true_wfo["unavailable_reason"] == "true walk-forward was not persisted"
+
+
+def test_realized_balance_series_seeds_opening_and_tracks_drawdown() -> None:
+    import sqlite3
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE deals (backtest_id INTEGER, time_utc TEXT, balance REAL, seq INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE backtest_openings (backtest_id INTEGER, opening_balance REAL, "
+        "opening_balance_at_utc TEXT)"
+    )
+    conn.execute("INSERT INTO backtest_openings VALUES (1,100.0,'2024-01-01T00:00:00Z')")
+    conn.executemany(
+        "INSERT INTO deals VALUES (?,?,?,?)",
+        [(1, "2024-01-02T00:00:00Z", 120.0, 1), (1, "2024-01-03T00:00:00Z", 110.0, 2)],
+    )
+    assert report_projection._series(conn, 1)["samples"] == [
+        {"time_utc": "2024-01-01T00:00:00Z", "balance": 100.0, "drawdown": 0.0},
+        {"time_utc": "2024-01-02T00:00:00Z", "balance": 120.0, "drawdown": 0.0},
+        {"time_utc": "2024-01-03T00:00:00Z", "balance": 110.0, "drawdown": -10.0},
+    ]
+
+
+def test_final_oos_receipt_mismatches_stay_unavailable(monkeypatch) -> None:
+    reservation = {
+        "candidate_id": "candidate-1",
+        "campaign_id": "campaign-1",
+        "model": 4,
+        "requested_parameters_json": "{\"period\":20}",
+        "requested_window_from_utc": "2024-01-01T00:00:00Z",
+        "requested_window_to_utc": "2024-02-01T00:00:00Z",
+        "requested_profile_sha256": "a" * 64,
+        "requested_period": "H1",
+    }
+    observed = {
+        "model": 4,
+        "effective_parameters_json": reservation["requested_parameters_json"],
+        "actual_window_from_utc": reservation["requested_window_from_utc"],
+        "actual_window_to_utc": reservation["requested_window_to_utc"],
+    }
+
+    class Snapshot:
+        canonical_sha256 = "f" * 64
+        reservation_identity_json = json.dumps(reservation)
+
+        @classmethod
+        def from_json(cls, _value: str):
+            return cls()
+
+    monkeypatch.setattr(report_projection, "ExecutionReceiptSnapshot", Snapshot)
+    receipt = json.dumps({"post_run_evidence": observed, "effective": {"deposit": 10000}})
+    identity = {
+        "candidate_id": reservation["candidate_id"],
+        "campaign_id": reservation["campaign_id"],
+        "requested_parameters_json": reservation["requested_parameters_json"],
+        "requested_window_from_utc": reservation["requested_window_from_utc"],
+        "requested_window_to_utc": reservation["requested_window_to_utc"],
+        "requested_profile_sha256": reservation["requested_profile_sha256"],
+        "requested_period": reservation["requested_period"],
+        "model": 4,
+    }
+    assert report_projection._receipt_context(
+        receipt, candidate_id="candidate-1", campaign_id="campaign-1", attempt_identity=identity,
+        receipt_sha256="f" * 64
+    )["available"] is True
+
+    for key, wrong in {
+        "candidate_id": "other-candidate",
+        "campaign_id": "other-campaign",
+        "requested_parameters_json": "{\"period\":21}",
+        "requested_window_from_utc": "2023-01-01T00:00:00Z",
+        "requested_window_to_utc": "2025-01-01T00:00:00Z",
+        "requested_profile_sha256": "b" * 64,
+        "model": 1,
+    }.items():
+        mismatch = dict(identity)
+        mismatch[key] = wrong
+        context = report_projection._receipt_context(
+            receipt,
+            candidate_id="candidate-1",
+            campaign_id="campaign-1",
+            attempt_identity=mismatch,
+            receipt_sha256="f" * 64,
+        )
+        assert context["available"] is False
+        assert context["reason"] == "authenticated Model4 receipt binding is unavailable"
+
+    observed["model"] = 1
+    observed_receipt = json.dumps({"post_run_evidence": observed, "effective": {"deposit": 10000}})
+    assert report_projection._receipt_context(
+        observed_receipt,
+        candidate_id="candidate-1",
+        campaign_id="campaign-1",
+        attempt_identity=identity,
+        receipt_sha256="f" * 64,
+    )["available"] is False
+
+
+def _seed_authenticated_detail(path: Path, monkeypatch) -> None:
+    """Seed one disposable, fully bound detail through its SQL read path."""
+    import hashlib
+    import sqlite3
+
+    _seed_catalog(path)
+    receipt = json.dumps({
+        "post_run_evidence": {
+            "model": 4, "effective_parameters_json": '{"period":20}',
+            "actual_window_from_utc": "2024-01-01T00:00:00Z",
+            "actual_window_to_utc": "2024-02-01T00:00:00Z",
+        },
+        "effective": {"deposit": 10_000},
+        "report_sha256": "b" * 64,
+    })
+    reservation = {
+        "candidate_id": "cand_approved", "campaign_id": "camp_approved", "model": 4,
+        "requested_parameters_json": '{"period":20}',
+        "requested_window_from_utc": "2024-01-01T00:00:00Z",
+        "requested_window_to_utc": "2024-02-01T00:00:00Z",
+        "requested_profile_sha256": "c" * 64, "requested_period": "H1",
+        "code_sha256": "d" * 64,
+    }
+
+    class Snapshot:
+        reservation_identity_json = json.dumps(reservation)
+
+        @classmethod
+        def from_json(cls, value: str):
+            instance = cls()
+            instance.canonical_sha256 = hashlib.sha256(value.encode()).hexdigest()
+            return instance
+
+    monkeypatch.setattr(report_projection, "ExecutionReceiptSnapshot", Snapshot)
+    identity = json.dumps(reservation)
+    selected_receipt = json.dumps({**json.loads(receipt), "selected": True})
+    receipt_sha = hashlib.sha256(receipt.encode()).hexdigest()
+    selected_receipt_sha = hashlib.sha256(selected_receipt.encode()).hexdigest()
+    outcome = '{"outcome":"pass"}'
+    from rtb.storage import final_results_evidence
+    from rtb.storage.evidence import HmacEvidenceAuthority
+
+    authority = HmacEvidenceAuthority(bytes.fromhex("ab" * 32))
+    monkeypatch.setattr(
+        final_results_evidence,
+        "load_professional_evidence_authority",
+        lambda *, required: authority,
+    )
+    with sqlite3.connect(path) as conn:
+        for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND "
+            "(tbl_name IN ('professional_stage_attempts','final_oos_bindings','candidate_backtests','backtests', "
+                "'funnel_calibration_results') "
+            "OR name='oos_results_no_update')"
+        ):
+            conn.execute(f"DROP TRIGGER {row[0]}")
+        candidate_id, campaign_id = conn.execute(
+            "SELECT c.id,c.campaign_id FROM candidates c WHERE c.candidate_id='cand_approved'"
+        ).fetchone()
+        oos_id, backtest_id, metrics_json = conn.execute(
+            "SELECT id,backtest_id,metrics_json FROM oos_results WHERE candidate_id=?", (candidate_id,)
+        ).fetchone()
+        run_hash = "e" * 64
+        conn.execute("UPDATE backtests SET run_hash=? WHERE id=?", (run_hash, backtest_id))
+        conn.execute(
+            "INSERT INTO backtest_openings (backtest_id,opening_balance,opening_balance_at_utc) "
+            "VALUES (?,100.0,'2024-01-01T00:00:00Z')",
+            (backtest_id,)
+        )
+        conn.executemany(
+            "INSERT INTO deals (backtest_id,seq,time_utc,deal_ticket,symbol,type,direction,"
+            "volume,price,commission,swap,profit,balance) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            [(backtest_id, 1, "2024-01-02T00:00:00Z", 1, "EURUSD", "buy", "in", 0.1,
+              1.0, 0.0, 0.0, 20.0, 120.0),
+             (backtest_id, 2, "2024-01-03T00:00:00Z", 2, "EURUSD", "sell", "out", 0.1,
+              1.0, 0.0, 0.0, -10.0, 110.0)],
+        )
+        conn.executemany(
+            "INSERT INTO candidate_backtests (candidate_id,stage,backtest_id,recorded_at_utc) VALUES (?,?,?,?)",
+            [(candidate_id, "winner-revalidation", backtest_id, "2024-02-02T00:00:00Z"),
+             (candidate_id, "out-of-sample", backtest_id, "2024-02-02T00:00:00Z")],
+        )
+        conn.execute(
+            "INSERT INTO funnel_calibration_results "
+            "(candidate_id,campaign_id,outcome,selected_shortlist_position,selected_parameters_json,"
+            "model1_winner_model4_rank,first_choice_relative_loss,policy_sha256,recorded_at_utc) "
+            "VALUES (?,?, 'FIRST_PASS', 1, ?, 1, 0.0, ?, '2024-02-02T00:00:00Z')",
+            (candidate_id, campaign_id, reservation["requested_parameters_json"], "f" * 64),
+        )
+        for attempt_id, stage, attempt_receipt, attempt_receipt_sha in (
+            ("1" * 64, "winner-revalidation", selected_receipt, selected_receipt_sha),
+            ("2" * 64, "final-oos", receipt, receipt_sha),
+        ):
+            conn.execute(
+                "INSERT INTO professional_stage_attempts "
+                "(attempt_id,candidate_id,stage,ordinal,state,identity_json,outcome_json,receipt_json,"
+                "receipt_sha256,verdict,dispatched_at_utc,committed_at_utc,shortlist_position,retry_ordinal) "
+                "VALUES (?,?,?,1,'COMMITTED',?,?,?,?,?,'2024-02-01T00:00:00Z',"
+                "'2024-02-02T00:00:00Z',1,1)",
+                (attempt_id, candidate_id, stage, identity, outcome, attempt_receipt, attempt_receipt_sha, "PASS"),
+            )
+        binding_material = {
+            "attempt_id": "2" * 64,
+            "backtest_id": backtest_id,
+            "campaign_id": campaign_id,
+            "candidate_id": candidate_id,
+            "metrics_sha256": hashlib.sha256(metrics_json.encode()).hexdigest(),
+            "oos_result_id": oos_id,
+            "outcome_sha256": hashlib.sha256(outcome.encode()).hexdigest(),
+            "receipt_sha256": receipt_sha,
+            "report_sha256": "b" * 64,
+            "run_hash": run_hash,
+        }
+        conn.execute(
+            "INSERT INTO final_oos_bindings VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
+            (campaign_id, candidate_id, "2" * 64, receipt_sha, "b" * 64,
+             binding_material["outcome_sha256"], backtest_id, run_hash, oos_id,
+             binding_material["metrics_sha256"],
+             authority.sign(json.dumps(binding_material, sort_keys=True, separators=(",", ":")).encode()),
+             "2024-02-02T00:00:00Z"),
+        )
+
+
+def test_authenticated_detail_tampering_preserves_recorded_run_but_removes_authentication(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3
+
+    database = tmp_path / "authenticated.db"
+    _seed_authenticated_detail(database, monkeypatch)
+    mutations = {
+        "receipt": "UPDATE professional_stage_attempts SET receipt_sha256='0' || substr(receipt_sha256,2) WHERE stage='final-oos'",
+        "selected_parameters": "UPDATE funnel_calibration_results SET selected_parameters_json='{\"period\":21}'",
+        "selected_campaign": "UPDATE funnel_calibration_results SET campaign_id=0",
+        "selected_position": "UPDATE funnel_calibration_results SET outcome='SECOND_PASS', selected_shortlist_position=2",
+        "selected_retry_ordinal": "UPDATE professional_stage_attempts SET retry_ordinal=0 WHERE stage='winner-revalidation'",
+        "selected_state": "UPDATE professional_stage_attempts SET state='DISPATCHED' WHERE stage='winner-revalidation'",
+        "selected_verdict": "UPDATE professional_stage_attempts SET verdict='FAIL' WHERE stage='winner-revalidation'",
+        "final_candidate": "UPDATE professional_stage_attempts SET candidate_id=999 WHERE stage='final-oos'",
+        "final_stage": "UPDATE professional_stage_attempts SET stage='other' WHERE stage='final-oos'",
+        "final_state": "UPDATE professional_stage_attempts SET state='DISPATCHED' WHERE stage='final-oos'",
+        "final_verdict": "UPDATE professional_stage_attempts SET verdict='FAIL' WHERE stage='final-oos'",
+        "binding_receipt": "UPDATE final_oos_bindings SET receipt_sha256='0' || substr(receipt_sha256,2)",
+        "binding_report": "UPDATE final_oos_bindings SET report_sha256='0' || substr(report_sha256,2)",
+        "binding_outcome": "UPDATE final_oos_bindings SET outcome_sha256='0' || printf('%063d',0)",
+        "binding_metrics": "UPDATE final_oos_bindings SET metrics_sha256='0' || printf('%063d',0)",
+        "binding_authority": "UPDATE final_oos_bindings SET authority_sha256='0' || substr(authority_sha256,2)",
+        "binding_backtest": "UPDATE final_oos_bindings SET backtest_id=0",
+        "binding_run": "UPDATE final_oos_bindings SET run_hash='0' || substr(run_hash,2)",
+        "binding_oos": "UPDATE final_oos_bindings SET oos_result_id=0",
+        "stage_link": "UPDATE candidate_backtests SET stage='other' WHERE stage='out-of-sample'",
+        "final_parameters": "UPDATE professional_stage_attempts SET identity_json=replace(identity_json,'period\\\":20','period\\\":21') WHERE stage='final-oos'",
+        "final_profile": "UPDATE professional_stage_attempts SET identity_json=replace(identity_json,'cccc','eeee') WHERE stage='final-oos'",
+        "final_code": "UPDATE professional_stage_attempts SET identity_json=replace(identity_json,'dddd','eeee') WHERE stage='final-oos'",
+    }
+    with sqlite3.connect(database) as conn:
+        clean = report_projection.get_report_detail(conn, "cand_approved")
+    assert clean is not None
+    assert clean["final_oos"]["authentication"]["status"] == "authenticated"
+    assert clean["selected_model4_is"]["authentication"]["status"] == "authenticated"
+    assert clean["selected_model4_is"].get("model") is None
+    journey = {item["key"]: item for item in clean["journey"]}
+    assert all("M4" not in item["label"] for item in journey.values())
+    assert clean["exploratory_is"] == journey["exploratory_is_m1"]["evidence"]
+    assert clean["selected_is"] == clean["selected_model4_is"]
+    assert journey["selected_model4_is"]["evidence"] == clean["selected_model4_is"]
+    assert journey["final_oos_m4"]["evidence"] == clean["final_oos"]
+    assert clean["selected_model4_is"]["curve_authentication"]["status"] == "candidate_stage_only"
+    assert clean["final_oos"]["final_balance"]["value"] is not None
+    assert clean["combined"] == {
+        "available": True,
+        "kind": "independent_runs",
+        "global_metrics_available": False,
+        "reason": "independent executions retain separate capital and drawdown",
+    }
+    baseline = (clean["final_oos"]["metrics"], clean["final_oos"]["balance"])
+
+    for name, statement in mutations.items():
+        with sqlite3.connect(database) as conn:
+            conn.execute("PRAGMA ignore_check_constraints=ON")
+            conn.execute("SAVEPOINT tamper")
+            conn.execute(statement)
+            detail = report_projection.get_report_detail(conn, "cand_approved")
+            conn.execute("ROLLBACK TO tamper")
+        assert detail is not None, name
+        assert (detail["final_oos"]["metrics"], detail["final_oos"]["balance"]) == baseline, name
+        assert detail["final_oos"]["balance"]["samples"] == [
+            {"time_utc": "2024-01-01T00:00:00Z", "balance": 100.0, "drawdown": 0.0},
+            {"time_utc": "2024-01-02T00:00:00Z", "balance": 120.0, "drawdown": 0.0},
+            {"time_utc": "2024-01-03T00:00:00Z", "balance": 110.0, "drawdown": -10.0},
+        ], name
+        assert detail["final_oos"]["authentication"]["status"] != "authenticated", name
+
+
+def test_professional_attempts_label_does_not_overstate_mixed_receipt_authentication(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import sqlite3
+
+    database = tmp_path / "authenticated.db"
+    _seed_authenticated_detail(database, monkeypatch)
+    with sqlite3.connect(database) as conn:
+        candidate_id = conn.execute(
+            "SELECT id FROM candidates WHERE candidate_id='cand_approved'"
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO professional_stage_attempts "
+            "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc,"
+            "shortlist_position,retry_ordinal) VALUES (?,?, 'sensitivity', 2, 'DISPATCHED', "
+            "'{}', '2024-02-03T00:00:00Z', 1, 1)",
+            ("3" * 64, candidate_id),
+        )
+        detail = report_projection.get_report_detail(conn, "cand_approved")
+
+    assert detail is not None
+    attempts = next(item for item in detail["journey"] if item["key"] == "professional_attempts")
+    assert attempts["label"] == "Intentos profesionales registrados"
+    assert {item["receipt_authentication"]["status"] for item in attempts["attempts"]} == {
+        "authenticated", "unavailable"
+    }
+
+
+def test_packaged_asset_is_used_when_checkout_asset_is_absent(
+    tmp_path: Path, monkeypatch
+) -> None:
+    package_asset = tmp_path / "page.js"
+    package_asset.write_text("export {};", encoding="utf-8")
+    monkeypatch.setattr(
+        final_results_report,
+        "_asset_paths",
+        lambda _name: (tmp_path / "missing.js", package_asset),
+    )
+    assert final_results_report.report_asset("page.js") == "export {};"
+
+
+def test_report_routes_aggregate_explicit_readonly_sources_and_preserve_root_endpoints(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import hashlib
+    import sqlite3
+
+    from rtb.api import routes
+    from rtb.storage.schema import latest_version
+
+    root = tmp_path / "root.db"
+    pilot = tmp_path / "pilot.db"
+    scoped = tmp_path / "scoped.db"
+    _seed_catalog(root)
+    _seed_catalog(pilot)
+    _seed_catalog(scoped)
+    # Make the pagination tie intentional: only candidate/source may order it.
+    for database in (root, pilot):
+        tie_conn = sqlite3.connect(database)
+        tie_conn.execute("UPDATE oos_results SET recorded_at_utc='2024-02-02T00:00:00Z'")
+        tie_conn.commit()
+        tie_conn.close()
+    non_sqlite = tmp_path / "not-sqlite.db"
+    non_sqlite.write_text("not sqlite", encoding="utf-8")
+    no_schema = tmp_path / "no-schema.db"
+    no_schema_conn = sqlite3.connect(no_schema)
+    no_schema_conn.execute("CREATE TABLE foreign_table (id INTEGER)")
+    no_schema_conn.close()
+    incompatible = tmp_path / "incompatible.db"
+    _seed_catalog(incompatible)
+    incompatible_conn = sqlite3.connect(incompatible)
+    incompatible_conn.execute(f"PRAGMA user_version={latest_version() - 1}")
+    incompatible_conn.close()
+    config = tmp_path / "sources.json"
+    config.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "sources": [
+                {"id": "operational", "label": "Operational", "database": "api"},
+                {"id": "pilot", "label": "Pilot", "database": "pilot.db"},
+                {"id": "missing", "label": "Missing", "database": "missing.db"},
+                {"id": "non-sqlite", "label": "Non SQLite", "database": "not-sqlite.db"},
+                {"id": "no-schema", "label": "No schema", "database": "no-schema.db"},
+                {"id": "incompatible", "label": "Incompatible", "database": "incompatible.db"},
+                {"id": "bad-scope", "label": "Bad scope", "database": "scoped.db",
+                 "campaign_id": "missing-campaign"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(routes.final_results, "_REPO_ROOT", tmp_path)
+    app = create_app(
+        ApiSettings(
+            db_path=root,
+            registry_path=tmp_path / "terminals.yaml",
+            final_results_sources_path=config,
+        )
+    )
+    before = {path: hashlib.sha256(path.read_bytes()).digest() for path in (root, pilot, scoped)}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        catalogue = client.get("/final-results-report")
+        assert catalogue.status_code == 200
+        payload = catalogue.json()
+        assert payload["total"] == 4
+        assert payload["counters"] == {"approved": 2, "rejected": 2, "total": 4}
+        assert payload["groups"] == [
+            {"symbol": "EURUSD", "timeframe": "H1", "count": 2},
+            {"symbol": "GBPUSD", "timeframe": "M15", "count": 2},
+        ]
+        assert {item["result_key"] for item in payload["items"]} == {
+            "operational:cand_approved", "operational:candidate-rejected",
+            "pilot:cand_approved", "pilot:candidate-rejected",
+        }
+        tied_page = client.get("/final-results-report?limit=2&offset=1").json()["items"]
+        assert [item["result_key"] for item in tied_page] == [
+            "pilot:cand_approved", "operational:candidate-rejected",
+        ]
+        assert {item["source"]["label"] for item in payload["items"]} == {"Operational", "Pilot"}
+        symbol_page = client.get("/final-results-report?symbol=EURUSD&limit=1&offset=1")
+        assert symbol_page.json()["total"] == 2
+        assert client.get("/final-results-report?timeframe=H1").json()["total"] == 2
+        campaign_id = next(
+            item["campaign_id"] for item in payload["items"] if item["symbol"] == "EURUSD"
+        )
+        assert client.get(f"/final-results-report?campaign_id={campaign_id}").json()["total"] == 2
+        assert client.get("/final-results-report?verdict=rejected").json()["total"] == 2
+        assert client.get("/final-results-report?search=cand_approved").json()["total"] == 2
+        page = client.get("/final-results-report?limit=1&offset=1").json()["items"]
+        assert page == client.get("/final-results-report?limit=1&offset=1").json()["items"]
+        detail = client.get("/final-results-report/sources/pilot/cand_approved")
+        assert detail.status_code == 200
+        assert detail.json()["source"]["label"] == "Pilot"
+        assert client.get("/final-results-report/sources/unknown/cand_approved").status_code == 404
+        path_like = client.get("/final-results-report/sources/%2e%2e%2froot.db/cand_approved")
+        assert path_like.status_code == 404
+        assert client.get("/final-results").json()["total"] == 2
+        coverage = {item["source_id"]: item for item in payload["source_coverage"]}
+        unavailable_causes = {
+            key: coverage[key]["cause"]
+            for key in coverage
+            if key not in {"operational", "pilot"}
+        }
+        assert unavailable_causes == {
+            "missing": "missing", "non-sqlite": "not_sqlite", "no-schema": "missing_schema",
+            "incompatible": "incompatible_schema", "bad-scope": "missing_campaign",
+        }
+    assert {path: hashlib.sha256(path.read_bytes()).digest() for path in before} == before
+
+
+def test_detail_projects_structured_frc03_evidence_fields(tmp_path: Path) -> None:
+    import sqlite3
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        candidate_id, campaign_id = conn.execute(
+            "SELECT id,campaign_id FROM candidates WHERE candidate_id='cand_approved'"
+        ).fetchone()
+        for (name,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name IN "
+            "('optimization_results','sensitivity_results','walk_forward_results',"
+            "'monte_carlo_results','strategy_designs','professional_stage_attempts')"
+        ):
+            conn.execute(f"DROP TRIGGER {name}")
+        for table in (
+            "optimization_results", "sensitivity_results", "walk_forward_results", "monte_carlo_results"
+        ):
+            conn.execute(f"DELETE FROM {table} WHERE candidate_id=?", (candidate_id,))
+        conn.execute(
+            "INSERT INTO optimization_results VALUES (NULL,?,2,'{\"period\":20}',"
+            "'{bad','[]','[1.2]', 'net_profit',0,'{\"period\":20}',1.2,"
+            "'2020-01-01','2020-06-30',1,'2024-02-03T00:00:00Z')",
+            (candidate_id,),
+        )
+        conn.execute(
+            "INSERT INTO sensitivity_results VALUES (NULL,?,'{bad','[]','{bad',0.5,"
+            "12.0,'2020-01-01','2020-06-30',1,'2024-02-03T00:00:00Z')",
+            (candidate_id,),
+        )
+        conn.execute(
+            "INSERT INTO walk_forward_results "
+            "(candidate_id,fold_windows_json,fold_metrics_json,profitable_fold_fraction,"
+            "max_fold_profit_share,passed,recorded_at_utc,provenance_json,provenance_sha256) "
+            "VALUES (?,'[]','{bad',0.5,0.75,1,'2024-02-03T00:00:00Z','{bad',?)",
+            (candidate_id, "a" * 64),
+        )
+        backtest_id = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=?", (candidate_id,)
+        ).fetchone()[0]
+        conn.execute(
+            "INSERT INTO monte_carlo_results VALUES (NULL,?,?,1,5.0,'{bad',"
+            "'2024-02-03T00:00:00Z')",
+            (candidate_id, backtest_id),
+        )
+        conn.execute(
+            "INSERT INTO strategy_designs "
+            "(design_id,campaign_id,design_json,status,candidate_id,code_sha256,created_at_utc) "
+            "VALUES ('design-projection',?,'{\"behavior\":{\"entry_description\":\"enter\"}}',"
+            "'GENERATED',? ,?, '2024-01-01T00:00:00Z')",
+            (campaign_id, candidate_id, "b" * 64),
+        )
+        conn.execute(
+            "INSERT INTO professional_stage_attempts "
+            "(attempt_id,candidate_id,stage,ordinal,state,identity_json,dispatched_at_utc,"
+            "shortlist_position,retry_ordinal) VALUES (?,?, 'sensitivity', 9, 'DISPATCHED', "
+            "'{}', '2024-02-03T00:00:00Z', 1, 1)",
+            ("c" * 64, candidate_id),
+        )
+        detail = report_projection.get_report_detail(conn, "cand_approved")
+
+    assert detail is not None
+    metrics = detail["final_oos"]["metrics"]
+    assert metrics == {
+        "total_net_profit": 25.0, "gross_profit": 40.0, "gross_loss": -15.0,
+        "profit_factor": 1.5, "return_to_max_drawdown": 5.0, "max_drawdown": 5.0,
+        "max_drawdown_percent": 2.5, "total_trades": 12, "expected_payoff": 2.0,
+        "final_balance": None,
+    }
+    journey = {row["key"]: row for row in detail["journey"]}
+    optimization = journey["optimization"]["passes"][-1]
+    assert optimization["base_params_json"]["value"] == {"period": 20}
+    assert optimization["grid_points_json"]["available"] is False
+    assert optimization["scores_json"]["value"] == [1.2]
+    assert journey["sensitivity"]["base_params_json"]["available"] is False
+    assert journey["classic_walk_forward"]["provenance_json"]["available"] is False
+    assert journey["classic_walk_forward"]["provenance_sha256"] == "a" * 64
+    assert journey["monte_carlo"]["result_json"]["available"] is False
+    behavior = detail["design"]["behavior"]
+    assert behavior["entry_description"]["value"] == "enter"
+    assert behavior["exit_description"]["available"] is False
+    assert "source" not in detail["design"]
+    professional_attempts = journey["professional_attempts"]
+    assert professional_attempts["label"] == "Intentos profesionales registrados"
+    attempt = next(row for row in professional_attempts["attempts"] if row["stage"] == "sensitivity")
+    assert attempt["shortlist_position"] == 1
+    assert attempt["receipt_authentication"]["status"] == "unavailable"
+
+
+def test_zero_drawdown_ratio_stays_undefined_not_infinite(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    payload = _client(database, tmp_path).get("/final-results/candidate-rejected").json()
+
+    # The fixture's max drawdown is exactly zero. The existing JSON contract
+    # represents the ratio as null rather than inventing infinity.
+    assert payload["return_to_max_drawdown"] is None
+
+
+def test_schema_v2_signals_are_not_lost_from_design_behavior() -> None:
+    design = {
+        "schema_version": 2,
+        "behavior": "Original behavior prose",
+        "signals": {"entry_description": "Original entry", "exit_description": "Original exit"},
+        "risk": {"mode": "fixed_cash_risk", "risk_per_trade": 50},
+    }
+    assert report_projection._design_field(design, "entry_description")["value"] == "Original entry"
+    assert report_projection._design_field(design, "exit_description")["value"] == "Original exit"
+    assert report_projection._design_field(design, "risk")["value"] == design["risk"]
+
+
+def test_identity_bound_historical_report_is_source_scoped_read_only_and_json_safe(tmp_path: Path, monkeypatch) -> None:
+    import sqlite3
+
+    from rtb.api.routes import final_results as routes
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        candidate_id, campaign_db_id = conn.execute("SELECT id,campaign_id FROM candidates WHERE candidate_id='cand_approved'").fetchone()
+        # Assemble historical projection evidence in this disposable terminal fixture.
+        for trigger in conn.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='strategy_designs'").fetchall():
+            conn.execute(f'DROP TRIGGER "{trigger[0]}"')
+        conn.execute("INSERT INTO strategy_designs (design_id,campaign_id,design_json,status,candidate_id,code_sha256,created_at_utc) VALUES ('historical-design',?,'{}','GENERATED',?,?,'2024-01-01T00:00:00Z')", (campaign_db_id, candidate_id, "b" * 64))
+        identity = report_projection.get_report_detail(conn, "cand_approved")["identity"]
+    root = tmp_path / "artifacts"
+    target = root / "reports" / "cand_approved" / "in-sample-one.html"
+    target.parent.mkdir(parents=True)
+    data = {"identity": {"candidate_id": "cand_approved", "campaign_id": "camp_approved", "design_id": "historical-design", "code_sha256": "b" * 64, "symbol": identity["symbol"], "period": identity["timeframe"], "stage": "in-sample", "deposit": 100000}, "summary": {"net_profit": 155.3, "trade_count": 130, "max_drawdown": 215.1, "final_balance": 100155.3}, "curve": [["2024-01-01 00:00:00", 100000, 0], ["2024-02-01 00:00:00", 100155.3, 0]]}
+    def persist(value: str) -> None:
+        target.write_text('<script id="report-data" type="application/json">' + value + '</script>', encoding="utf-8")
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({"schema_version": 1, "sources": [{"id": "operational", "label": "Operational", "database": "api", "artifact_root": "artifacts"}]}), encoding="utf-8")
+    monkeypatch.setattr(routes, "_REPO_ROOT", tmp_path)
+    client = TestClient(create_app(ApiSettings(db_path=database, registry_path=tmp_path / "terminals.yaml", final_results_sources_path=registry)), base_url="http://127.0.0.1")
+    before = database.read_bytes()
+    persist(json.dumps(data))
+    response = client.get("/final-results-report/sources/operational/cand_approved")
+    assert response.status_code == 200
+    payload = response.json()
+    assert client.get("/final-results-report/cand_approved").json()["selected_is"] == payload["selected_is"]
+    assert payload["selected_is"]["metrics"]["total_net_profit"] == 155.3
+    assert payload["selected_is"]["capital"]["initial"] == 100000
+    assert payload["selected_is"]["model"] is None
+    assert payload["selected_model4_is"]["available"] is False
+    for corrupted in ["1e309", "9" * 400, "NaN"]:
+        persist(json.dumps(data).replace('"deposit": 100000', '"deposit": ' + corrupted))
+        response = client.get("/final-results-report/sources/operational/cand_approved")
+        assert response.status_code == 200
+        assert response.json()["selected_is"]["available"] is False
+        assert client.get("/final-results-report").json()["total"] == 2
+    assert database.read_bytes() == before

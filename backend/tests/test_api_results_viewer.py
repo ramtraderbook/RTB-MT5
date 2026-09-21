@@ -78,6 +78,26 @@ def test_results_viewer_is_read_only_and_exposes_only_get_routes(tmp_path: Path)
     assert not list(tmp_path.glob("fixture.db-*"))
 
 
+def test_results_viewer_exposes_final_results_without_mutating_database(tmp_path: Path) -> None:
+    from rtb.api.results_viewer import ResultsViewerSettings, create_results_viewer
+    from tests.test_api_final_results import _seed_catalog
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    before = hashlib.sha256(database.read_bytes()).digest()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    app = create_results_viewer(ResultsViewerSettings(database, reports, "fixture", None))
+
+    with TestClient(app, headers={"host": "127.0.0.1"}) as client:
+        response = client.get("/api/final-results")
+        assert response.status_code == 200
+        assert response.json()["total"] == 2
+        assert client.post("/api/final-results").status_code == 405
+
+    assert hashlib.sha256(database.read_bytes()).digest() == before
+
+
 def test_results_viewer_projects_database_wide_mission_state_from_receipts(
     tmp_path: Path,
 ) -> None:

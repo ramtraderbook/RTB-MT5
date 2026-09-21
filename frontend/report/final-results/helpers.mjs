@@ -1,0 +1,86 @@
+import { parseUtcTime } from "./format.mjs";
+
+export function apiPrefix(pathname = globalThis.location?.pathname ?? "/") {
+  return pathname.startsWith("/api/reports/") ? "/api" : "";
+}
+
+const SECTION_ANCHORS = new Set(["resultado", "ejecuciones", "como-opera", "recorrido", "evidencia"]);
+
+export function routeFromUrl(url) {
+  const parsed = new URL(url, "http://local");
+  const query = new URLSearchParams(parsed.search);
+  const sourceId = query.get("source");
+  const candidateId = query.get("candidate");
+  query.delete("source");
+  query.delete("candidate");
+  const hash = parsed.hash || "";
+  const legacyId = hash && !SECTION_ANCHORS.has(decodeURIComponent(hash.slice(1)))
+    ? decodeURIComponent(hash.slice(1)) : null;
+  return { sourceId, candidateId, detailId: sourceId && candidateId ? null : legacyId, hash, query };
+}
+
+export function requestPath(pathname, query, candidateId = null, sourceId = null) {
+  const suffix = query.toString();
+  const resource = candidateId
+    ? sourceId
+      ? `/final-results-report/sources/${encodeURIComponent(sourceId)}/${encodeURIComponent(candidateId)}`
+      : `/final-results-report/${encodeURIComponent(candidateId)}`
+    : "/final-results-report";
+  return `${apiPrefix(pathname)}${resource}${suffix ? `?${suffix}` : ""}`;
+}
+
+export function catalogueQuery(form, current = new URLSearchParams()) {
+  const query = new URLSearchParams(current);
+  for (const key of ["search", "symbol", "timeframe", "verdict"]) {
+    const value = String(form.get(key) ?? "").trim();
+    if (value) query.set(key, value);
+    else query.delete(key);
+  }
+  query.delete("offset");
+  return query;
+}
+
+export function mergePage(existing, incoming) {
+  const key = (item) => item.result_key || item.candidate_id;
+  const seen = new Set(existing.map(key));
+  return existing.concat(incoming.filter((item) => {
+    if (seen.has(key(item))) return false;
+    seen.add(key(item));
+    return true;
+  }));
+}
+
+export function facets(groups) {
+  return {
+    symbols: [...new Set(groups.map((group) => group.symbol).filter(Boolean))].sort(),
+    timeframes: [...new Set(groups.map((group) => group.timeframe).filter(Boolean))].sort(),
+  };
+}
+
+export function nearestInRange(series, instant) {
+  if (!series.length) return null;
+  const first = parseUtcTime(series[0].time_utc);
+  const last = parseUtcTime(series.at(-1).time_utc);
+  if (instant < first || instant > last) return null;
+  return series.reduce((nearest, point) => (
+    Math.abs(parseUtcTime(point.time_utc) - instant) < Math.abs(parseUtcTime(nearest.time_utc) - instant)
+      ? point
+      : nearest
+  ), series[0]);
+}
+
+export function selectCombinedSegment(segments, instant) {
+  for (const segment of segments) {
+    const point = nearestInRange(segment.samples, instant);
+    if (point) return { segment, point };
+  }
+  return null;
+}
+
+export function clampTooltip(left, width, viewportWidth) {
+  return Math.max(0, Math.min(left, Math.max(0, viewportWidth - width)));
+}
+
+export function escapeState(key) {
+  return { hidden: key === "Escape" };
+}
