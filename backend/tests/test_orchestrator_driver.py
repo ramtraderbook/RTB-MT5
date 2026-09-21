@@ -2429,6 +2429,11 @@ def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(
     job_id = _supervise_oos_driver(conn, monkeypatch, campaign, candidate)
     import rtb.orchestrator.driver as driver_module
 
+    # This isolated OOS-owner test supplies a synthetic revalidation callback;
+    # real selected retention is covered by the authenticated full-chain test.
+    retained: list[bool] = []
+    monkeypatch.setattr(driver_module, "_selected_revalidation_backtest_id",
+                        lambda *_a, **kwargs: retained.append(kwargs["require_report"]))
     final_oos_calls: list[str] = []
     monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition", lambda *_a, **_k: None)
     monkeypatch.setattr(driver_module, "require_oos_causality_precondition", lambda *_a, **_k: None)
@@ -2447,6 +2452,7 @@ def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(
     with pytest.raises(StopAfterOos):
         _run(conn, campaign=campaign, candidate=candidate, strategy=strategy, configs=configs, deps=deps)
     oos = OOSResultRepository(conn).get(campaign.id)
+    assert retained == [False]
     assert final_oos_calls == ["final-oos"]
     assert conn.execute("SELECT COUNT(*) FROM oos_results").fetchone() == (1,)
     assert conn.execute("SELECT operator_job_id,campaign_id,candidate_id,oos_result_id FROM operator_job_oos_bindings").fetchall() == [(job_id, campaign.id, candidate.id, oos.id)]
@@ -6388,8 +6394,9 @@ def test_screening_decision_concurrent_identical_requests_replay_one_row(
         verify_conn.close()
 
 
+@pytest.mark.parametrize("legacy_without_report", [False, True])
 def test_selected_revalidation_ingests_only_accepted_second_position(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, legacy_without_report: bool,
 ) -> None:
     """The selected Model4 attempt, not Model1/base evidence, owns OOS preflight."""
     import rtb.orchestrator.driver as driver
@@ -6447,12 +6454,22 @@ def test_selected_revalidation_ingests_only_accepted_second_position(
         lambda _conn, _report, _binding, **kwargs: captured.update(kwargs) or SimpleNamespace(backtest_id=73),
     )
 
+    if legacy_without_report:
+        old_outcome = json.loads(attempt.outcome_json)
+        old_outcome.pop("report")
+        attempt.outcome_json = json.dumps(old_outcome)
     timestamps: list[str] = []
-    backtest_id, attempt_id = driver._selected_revalidation_backtest_id(
+    result = driver._selected_revalidation_backtest_id(
         object(), candidate=SimpleNamespace(id=11), binding=object(),
-        selected_parameters_json=selected,
+        selected_parameters_json=selected, require_report=False,
         now_fn=lambda: timestamps.append("2020-03-01T00:00:00Z") or timestamps[-1],
     )
+    if legacy_without_report:
+        assert result is None
+        assert captured == {}
+        assert timestamps == []
+        return
+    backtest_id, attempt_id = result
 
     assert (backtest_id, attempt_id) == (73, "attempt-2")
     assert timestamps == ["2020-03-01T00:00:00Z"]

@@ -1066,7 +1066,8 @@ def _paired_trade_nets(
 def _selected_revalidation_backtest_id(
     conn: sqlite3.Connection, *, candidate: Candidate, binding: StrategyBinding,
     selected_parameters_json: str, now_fn: Callable[[], str],
-) -> tuple[int, str]:
+    require_report: bool = True,
+) -> tuple[int, str] | None:
     """Ingest only the signed parsed report of the accepted Model4 winner."""
     calibration = FunnelCalibrationRepository(conn).outcome(candidate.id)
     if (
@@ -1093,6 +1094,10 @@ def _selected_revalidation_backtest_id(
             )
         receipt = TesterExecutionReceipt.from_json(attempt.receipt_json or "")
         outcome = json.loads(attempt.outcome_json or "")
+        # Pre-full-report resumptions retain their prior policy-none behavior.
+        # New producers always include a report; malformed present reports still fail closed.
+        if isinstance(outcome, dict) and "report" not in outcome and not require_report:
+            return None
         report = _report_from_payload(outcome["report"])
         reservation = receipt.reservation_identity
         observed = receipt.post_run_evidence
@@ -2857,17 +2862,16 @@ def _step_optimized(
                     return 0
                 assert revalidation.selected_parameters_json is not None
                 params = json.loads(revalidation.selected_parameters_json)
+                selected_evidence = _selected_revalidation_backtest_id(
+                    conn, candidate=candidate, binding=binding,
+                    selected_parameters_json=revalidation.selected_parameters_json,
+                    now_fn=now_fn,
+                    require_report=configs.oos_promotion_policy is not None,
+                )
                 if configs.oos_promotion_policy is not None:
                     assert promotion_search_cost is not None
-                    selected_backtest_id, selected_attempt_id = (
-                        _selected_revalidation_backtest_id(
-                            conn,
-                            candidate=candidate,
-                            binding=binding,
-                            selected_parameters_json=revalidation.selected_parameters_json,
-                            now_fn=now_fn,
-                        )
-                    )
+                    assert selected_evidence is not None
+                    selected_backtest_id, selected_attempt_id = selected_evidence
                     promotion_preflight = _preflight_oos_promotion(
                         conn,
                         revalidation_backtest_id=selected_backtest_id,

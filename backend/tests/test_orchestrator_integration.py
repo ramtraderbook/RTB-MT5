@@ -629,7 +629,7 @@ class TestAuthenticatedSuccessfulFlows:
     """Successful funnel coverage uses real persisted Model1/Model4 contracts."""
 
     def test_full_chain_persists_evidence_and_dispatches_models(  # noqa: E501
-        self, conn: sqlite3.Connection
+        self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         campaign = _make_campaign(conn, campaign_id="camp_authenticated_happy")
         strategy = _register_strategy(conn, strategy_id="strat_authenticated_happy", magic=930101)
@@ -645,6 +645,35 @@ class TestAuthenticatedSuccessfulFlows:
 
         assert outcome.kind is OutcomeKind.APPROVED
         assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+        selected_id = CandidateBacktestRepository(conn).get(candidate.id, "winner-revalidation")
+        assert selected_id is not None, "selected evidence must survive disabled promotion"
+        from rtb.storage.final_results_report import get_report_detail, list_report_catalogue
+        projected = get_report_detail(conn, candidate.candidate_id)
+        assert projected is not None
+        assert projected["selected_model4_is"]["backtest_id"] == selected_id
+        assert (projected["selected_model4_is"]["metrics"]["total_trades"]
+                == oos_report.metrics.total_trades)
+        assert projected["selected_model4_is"]["balance"]["available"] is True
+        catalogue = list_report_catalogue(
+            conn, verdict=None, symbol=None, timeframe=None, campaign_id=None,
+            search=None, limit=25, offset=0,
+        )
+        assert candidate.candidate_id in {row["candidate_id"] for row in catalogue["items"]}
+        from fastapi.testclient import TestClient
+
+        from rtb.api.app import create_app
+        from rtb.api.deps import ApiSettings
+        database = tmp_path / "native-retention.db"
+        with sqlite3.connect(database) as snapshot:
+            conn.backup(snapshot)
+        app = create_app(ApiSettings(db_path=database, registry_path=tmp_path / "terminals.yaml"))
+        client = TestClient(app, base_url="http://127.0.0.1")
+        items = client.get("/final-results-report").json()["items"]
+        item = next(row for row in items if row["candidate_id"] == candidate.candidate_id)
+        source_id = item["source"]["id"]
+        response = client.get(f"/final-results-report/sources/{source_id}/{candidate.candidate_id}")
+        assert response.status_code == 200
+        assert response.json()["selected_model4_is"]["backtest_id"] == selected_id
         assert [call.model for call in funnel.calls].count(1) == _OPTIMIZATION_GRID_SIZE
         assert [call.model for call in funnel.calls].count(4) == 2
         assert {call.stage for call in funnel.calls if call.model == 4} == {
@@ -664,6 +693,21 @@ class TestAuthenticatedSuccessfulFlows:
             strategy_id=strategy.strategy_id, version=strategy.version,
             magic_number=strategy.magic_number, symbol="EURUSD", timeframe="M15",
         )
+        from rtb.orchestrator.driver import _selected_revalidation_backtest_id
+        selected_parameters = conn.execute(
+            "SELECT selected_parameters_json FROM funnel_calibration_results WHERE candidate_id=?",
+            (candidate.id,),
+        ).fetchone()[0]
+        replay = _selected_revalidation_backtest_id(
+            conn, candidate=candidate, binding=binding,
+            selected_parameters_json=selected_parameters,
+            now_fn=lambda: "2024-03-01T00:00:00Z", require_report=False,
+        )
+        assert replay[0] == selected_id
+        assert conn.execute(
+            "SELECT COUNT(*) FROM candidate_backtests WHERE candidate_id=? "
+            "AND stage='winner-revalidation'", (candidate.id,),
+        ).fetchone()[0] == 1
         is_backtest = BacktestRepository(conn).get_by_run_hash(run_hash(is_report, binding))
         assert is_backtest is not None
         assert oos.backtest_id != is_backtest.id
