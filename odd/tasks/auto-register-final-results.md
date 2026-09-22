@@ -31,7 +31,7 @@ Expose every repository-confined isolated campaign database in the graphical fin
 
 - [x] Document that isolated databases remain authoritative and appear automatically only after a qualifying terminal result.
 - [x] Run focused backend/API tests, lint, and independent verification.
-- [ ] Record commit/review evidence when explicitly authorized.
+- [x] Record commit/review evidence when explicitly authorized.
 
 ## Non-goals
 
@@ -44,6 +44,7 @@ Expose every repository-confined isolated campaign database in the graphical fin
 ## Evidence
 
 - Branch: `feat/auto-register-final-results`
+- Work-unit commit: `f49a1126` (`feat(reporting): discover isolated final results`).
 - Existing XTIUSD terminal evidence: `backend/var/pilots/20260922-xtiusd-h1-turtle-donchian-001/evidence/11-post-run-audit.json`
 - Current manual registry: `config/final-results-sources.json`
 - TDD: focused suite first failed on unsupported schema v2, then passed with 26 tests.
