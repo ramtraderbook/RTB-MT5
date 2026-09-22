@@ -708,6 +708,37 @@ def test_zero_drawdown_ratio_stays_undefined_not_infinite(tmp_path: Path) -> Non
     assert payload["return_to_max_drawdown"] is None
 
 
+def test_schema_v2_auto_discovery_exposes_terminal_results_and_source_detail(
+    tmp_path: Path, monkeypatch
+) -> None:
+    from rtb.api import routes
+
+    operational = tmp_path / "research.db"
+    pilot = tmp_path / "backend" / "var" / "pilots" / "opaque-directory" / "pilot.db"
+    pilot.parent.mkdir(parents=True)
+    _seed_catalog(operational)
+    _seed_catalog(pilot)
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2,
+        "sources": [{"id": "operational", "label": "Operational", "database": "api"}],
+        "discovery_roots": [{"root": "backend/var/pilots", "database": "pilot.db"}],
+    }), encoding="utf-8")
+    monkeypatch.setattr(routes.final_results, "_REPO_ROOT", tmp_path)
+    client = TestClient(create_app(ApiSettings(
+        db_path=operational,
+        registry_path=tmp_path / "terminals.yaml",
+        final_results_sources_path=registry,
+    )), base_url="http://127.0.0.1")
+
+    payload = client.get("/final-results-report").json()
+    discovered = next(item for item in payload["items"] if item["source"]["label"].endswith("opaque-directory"))
+    assert payload["total"] == 4
+    assert discovered["verdict"] in {"approved", "rejected"}
+    assert client.get(discovered["detail_url"]).status_code == 200
+    assert client.get("/final-results").json()["total"] == 2
+
+
 def test_schema_v2_signals_are_not_lost_from_design_behavior() -> None:
     design = {
         "schema_version": 2,

@@ -885,11 +885,12 @@ def list_multi_source_report_catalogue(
                     conn, verdict=None, symbol=None, timeframe=None,
                     campaign_id=source.campaign_id, search=None, limit=1_000_000, offset=0,
                 )
-                coverage.append(
-                    {"source_id": source.source_id, "label": source.label,
-                     "available": True, "count": len(evaluations),
-                     "schema": latest_version(), "cause": None}
-                )
+                if evaluations or not source.discovered:
+                    coverage.append(
+                        {"source_id": source.source_id, "label": source.label,
+                         "available": True, "count": len(evaluations),
+                         "schema": latest_version(), "cause": None}
+                    )
                 all_items.extend((source, item, conn) for item in evaluations)
             except _SourceUnavailable as exc:
                 coverage.append({"source_id": source.source_id, "label": source.label,

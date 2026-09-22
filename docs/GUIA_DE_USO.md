@@ -714,6 +714,16 @@ Incluye únicamente evaluaciones completas con veredicto económico final, ya se
 **Aprobada para demo** o **Rechazada para demo**. Permite filtrar el catálogo,
 abrir enlaces directos y revisar el recorrido persistido de cada estrategia.
 
+Además de las fuentes declaradas manualmente, el registro puede descubrir bases
+aisladas bajo los roots explícitos de `config/final-results-sources.json`. La
+descubierta está confinada: solo revisa `pilot.db` directamente dentro de cada
+subdirectorio inmediato del root configurado; no recorre árboles ni archivos
+arbitrarios y rechaza escapes de repositorio o de root, incluidos symlinks. La
+base aislada sigue siendo la autoridad: no se importa ni se copia ninguna fila a
+`research.db`, y el catálogo no modifica la configuración seguida por Git. Una
+base descubierta aparece recién cuando su propia evidencia terminal califica;
+una campaña incompleta no agrega un resultado.
+
 Las curvas muestran **balance realizado**, no equity flotante. La comparación
 IS/OOS conserva ejecuciones y capitales independientes: no une las curvas ni
 calcula un rendimiento global ficticio. Cuando un histórico no permite probar

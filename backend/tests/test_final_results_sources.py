@@ -44,9 +44,9 @@ def test_registry_requires_version_exact_keys_labels_and_scoped_api_campaign(
     try:
         load_final_results_sources(config, api_db_path=root / "research.db", repo_root=root)
     except FinalResultsSourceError as exc:
-        assert "schema_version" in str(exc)
+        assert "top-level keys" in str(exc)
     else:
-        raise AssertionError("unsupported registry version was accepted")
+        raise AssertionError("incomplete schema v2 registry was accepted")
 
 
 def test_multi_source_catalogue_keeps_candidate_collisions_distinct_and_read_only(
@@ -150,3 +150,141 @@ def test_registry_artifact_roots_are_explicit_optional_and_confined(tmp_path: Pa
             load_final_results_sources(
                 registry, api_db_path=tmp_path / "snapshot.db", repo_root=tmp_path
             )
+
+
+def test_schema_v2_discovers_exactly_one_confined_child_database_and_deduplicates_manual_path(
+    tmp_path: Path,
+) -> None:
+    import sqlite3
+
+    import pytest
+
+    from rtb.final_results_sources import FinalResultsSourceError, load_final_results_sources
+
+    pilots = tmp_path / "backend" / "var" / "pilots"
+    pilot = pilots / "human-readable-directory" / "pilot.db"
+    pilot.parent.mkdir(parents=True)
+    sqlite3.connect(pilot).close()
+    nested = pilot.parent / "nested" / "pilot.db"
+    nested.parent.mkdir()
+    sqlite3.connect(nested).close()
+    sqlite3.connect(pilots / "pilot.db").close()
+    registry = tmp_path / "sources.json"
+
+    def write(value: dict[str, object]) -> None:
+        registry.write_text(json.dumps(value), encoding="utf-8")
+
+    write({
+        "schema_version": 2,
+        "sources": [{
+            "id": "manual",
+            "label": "Manual",
+            "database": str(pilot.relative_to(tmp_path)),
+        }],
+        "discovery_roots": [{"root": "backend/var/pilots", "database": "pilot.db"}],
+    })
+    sources = load_final_results_sources(
+        registry, api_db_path=tmp_path / "research.db", repo_root=tmp_path
+    )
+    assert [(source.source_id, source.path, source.discovered) for source in sources] == [
+        ("manual", pilot.resolve(), False)
+    ]
+
+    write({
+        "schema_version": 2,
+        "sources": [],
+        "discovery_roots": [{"root": "backend/var/pilots", "database": "pilot.db"}],
+    })
+    discovered = load_final_results_sources(
+        registry, api_db_path=tmp_path / "research.db", repo_root=tmp_path
+    )
+    assert len(discovered) == 1
+    assert discovered[0].path == pilot.resolve()
+    assert discovered[0].discovered is True
+    assert discovered[0].label.endswith("human-readable-directory")
+    assert discovered[0].source_id.isascii()
+    assert discovered[0].source_id.startswith("discovered-")
+    stable_id = discovered[0].source_id
+    pilot.parent.rename(pilots / "different-directory")
+    renamed = load_final_results_sources(
+        registry, api_db_path=tmp_path / "research.db", repo_root=tmp_path
+    )
+    assert renamed[0].source_id == stable_id
+    assert renamed[0].label.endswith("different-directory")
+
+    write({
+        "schema_version": 2,
+        "sources": [],
+        "discovery_roots": [{"root": "backend/var/pilots", "database": "../pilot.db"}],
+    })
+    with pytest.raises(FinalResultsSourceError, match="filename"):
+        load_final_results_sources(
+            registry, api_db_path=tmp_path / "research.db", repo_root=tmp_path
+        )
+
+
+def test_discovery_refuses_symlink_escapes(tmp_path: Path) -> None:
+    import os
+
+    import pytest
+
+    from rtb.final_results_sources import FinalResultsSourceError, load_final_results_sources
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    pilots = tmp_path / "backend" / "var" / "pilots"
+    pilots.mkdir(parents=True)
+    linked = pilots / "escape"
+    try:
+        os.symlink(outside, linked, target_is_directory=True)
+    except OSError as exc:
+        pytest.skip(f"symlink unavailable: {exc}")
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2,
+        "sources": [],
+        "discovery_roots": [{"root": "backend/var/pilots", "database": "pilot.db"}],
+    }), encoding="utf-8")
+    with pytest.raises(FinalResultsSourceError, match="escapes"):
+        load_final_results_sources(
+            registry, api_db_path=tmp_path / "research.db", repo_root=tmp_path
+        )
+
+
+def test_healthy_zero_result_discoveries_do_not_clutter_coverage(tmp_path: Path) -> None:
+    import sqlite3
+
+    from rtb.final_results_sources import load_final_results_sources
+    from rtb.storage.schema import apply_migrations
+
+    pilots = tmp_path / "backend" / "var" / "pilots"
+    empty = pilots / "empty" / "pilot.db"
+    empty.parent.mkdir(parents=True)
+    with sqlite3.connect(empty) as conn:
+        apply_migrations(conn)
+    malformed = pilots / "malformed" / "pilot.db"
+    malformed.parent.mkdir()
+    malformed.write_text("not sqlite", encoding="utf-8")
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({
+        "schema_version": 2,
+        "sources": [],
+        "discovery_roots": [{"root": "backend/var/pilots", "database": "pilot.db"}],
+    }), encoding="utf-8")
+    sources = load_final_results_sources(
+        registry, api_db_path=tmp_path / "research.db", repo_root=tmp_path
+    )
+    payload = list_multi_source_report_catalogue(
+        sources,
+        verdict=None,
+        symbol=None,
+        timeframe=None,
+        campaign_id=None,
+        search=None,
+        limit=10,
+        offset=0,
+    )
+    assert payload["total"] == 0
+    assert [(item["available"], item["cause"]) for item in payload["source_coverage"]] == [
+        (False, "not_sqlite")
+    ]
