@@ -110,6 +110,7 @@ from rtb.api.routes.jobs import router as jobs_router
 from rtb.api.routes.packages import router as packages_router
 from rtb.api.routes.reports import router as reports_router
 from rtb.api.routes.research import router as research_router
+from rtb.api.routes.results_source import router as results_source_router
 from rtb.api.routes.workflow import router as workflow_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
@@ -257,6 +258,17 @@ def create_app(settings: ApiSettings) -> FastAPI:
         www_redirect=False,
     )
 
+    # Change `replace-results-source-404-probe`: the React shell used to read a
+    # 404 here as "normal operator backend". This router answers
+    # `200 {"mode": "operator"}` instead, so a normal page load carries no
+    # expected HTTP failure. It is deliberately the ONE router in this app whose
+    # handlers take no dependencies at all -- no database, no registry, no
+    # settings -- and that is its contract, not an accident: a mode probe that
+    # could open (and therefore CREATE) a database, or disclose a filesystem
+    # path, would recreate the problem it exists to remove. The isolated results
+    # viewer serves the same path from its own handler in
+    # `rtb.api.results_viewer` and is untouched by this route.
+    app.include_router(results_source_router)
     app.include_router(campaigns_router)
     app.include_router(final_results_router)
     app.include_router(packages_router)

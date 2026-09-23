@@ -381,4 +381,30 @@ describe("final-results visual DOM contracts", () => {
   });
 });
 
+describe("no-network favicon declarations", () => {
+  // Chromium requests `/favicon.ico` from any origin that does not declare an
+  // icon, and on these two origins there is no such route: the request is a
+  // guaranteed 404 console error. A `data:` href is the smallest declaration
+  // that keeps the browser from asking at all, and it needs no asset, route,
+  // or CSP relaxation because it never leaves the document.
+  const documents = [
+    ["React shell", "index.html"],
+    ["standalone final-results report", "report/final-results/index.html"],
+  ];
+  const declaresIcon = (link) => (link.getAttribute("rel") ?? "").toLowerCase().includes("icon");
+
+  it.each(documents)("declares exactly one data: favicon in the %s so the origin is never asked", (_label, relativePath) => {
+    const dom = new JSDOM(readFileSync(`${process.cwd()}/${relativePath}`, "utf8"));
+    const all = [...dom.window.document.querySelectorAll("link")].filter(declaresIcon);
+    // A declaration outside <head> is inert in Chromium: the document still
+    // triggers the implicit /favicon.ico request, so requiring the count in
+    // both scopes is what makes this guard match the browser rule.
+    const inHead = [...dom.window.document.head.querySelectorAll("link")].filter(declaresIcon);
+    expect(all).toHaveLength(1);
+    expect(inHead).toHaveLength(1);
+    expect(inHead[0].getAttribute("rel")).toBe("icon");
+    expect(inHead[0].getAttribute("href")).toBe("data:,");
+  });
+});
+
 afterEach(() => { vi.restoreAllMocks(); window.history.replaceState(null, "", "/"); });

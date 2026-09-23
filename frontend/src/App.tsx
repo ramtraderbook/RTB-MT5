@@ -36,9 +36,19 @@ export function App() {
   if (sourceError !== null) {
     return <main id="main-content"><p role="alert">Results source probe failed: {sourceError}</p></main>;
   }
-  if (resultsSource) {
+  if (resultsSource?.mode === "read_only") {
     return <ResultsViewerPage source={resultsSource} />;
   }
+
+  /* Everything below is the NORMAL operator shell, reached two ways.
+   *
+   * `mode: "operator"` is the paired backend's explicit answer -- the
+   * route asserts it rather than the shell inferring it from an absence.
+   * `resultsSource === null` is the 404 COMPATIBILITY FALLBACK: a backend
+   * started before that route existed still answers 404 here, and a
+   * frontend reloaded against it must keep working. Any other outcome
+   * (unknown mode, malformed body, network failure, 5xx) already returned
+   * the error alert above instead of choosing a shell. */
 
   return (
     <div className="app-shell">

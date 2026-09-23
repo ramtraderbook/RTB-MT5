@@ -9,7 +9,7 @@ import { ResultsStageTimeline } from "../components/ResultsStageTimeline";
 import { DesignDetailPage } from "./DesignDetailPage";
 import { FinalResultsPage } from "./FinalResultsPage";
 import { FinalResultDetailPage } from "./FinalResultDetailPage";
-import type { ResultsSource } from "../api/resultsSource";
+import type { ReadOnlyResultsSource } from "../api/resultsSource";
 
 function outcomeText(value: string) {
   if (value === "APPROVED_FOR_DEMO") return "Approved for demo";
@@ -28,26 +28,26 @@ function useLoaded<T>(key: string, load: () => Promise<ApiResult<T>>) {
   return result;
 }
 
-function ViewerHeader({ source }: { source: ResultsSource }) {
+function ViewerHeader({ source }: { source: ReadOnlyResultsSource }) {
   return <><Banner source={source} /><nav aria-label="Results viewer navigation">
     <Link to="/">Campaign history</Link> · {source.campaign_id !== null && <><Link to={`/campaigns/${encodeURIComponent(source.campaign_id)}`}>Selected campaign</Link> · </>}<Link to="/final-results">Final results</Link> · <a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">Reports index</a>
   </nav></>;
 }
 
-function Banner({ source }: { source: ResultsSource }) {
+function Banner({ source }: { source: ReadOnlyResultsSource }) {
   return <aside className="results-source-banner">
     <strong>Read-only results viewer</strong> · Source: {source.source_id} · Campaign: {source.campaign_id ?? "Unavailable"}
     <br />Database: {source.database_path} · Reports: {source.reports_root} · Schema: {source.schema_version}
   </aside>;
 }
 
-function CampaignList({ source }: { source: ResultsSource }) {
+function CampaignList({ source }: { source: ReadOnlyResultsSource }) {
   const campaigns = useLoaded("campaigns", () => getCampaigns());
   if (campaigns?.kind !== "ok") return <p>{campaigns ? "Campaign history is unavailable." : "Loading campaign history…"}</p>;
   return <section><ViewerHeader source={source} /><h2>Campaign history</h2><ul>{campaigns.data.map((campaign) => <li key={campaign.campaign_id}><Link to={`/campaigns/${encodeURIComponent(campaign.campaign_id)}`}>{campaign.campaign_id}</Link> — {outcomeText(campaign.state)}</li>)}</ul><a href={apiHref("/reports/index.html")} target="_blank" rel="noreferrer">Reports index</a></section>;
 }
 
-function CampaignDetail({ source }: { source: ResultsSource }) {
+function CampaignDetail({ source }: { source: ReadOnlyResultsSource }) {
   const { campaignId = "" } = useParams();
   const campaign = useLoaded(`campaign:${campaignId}`, () => getCampaign(campaignId));
   const candidates = useLoaded(`candidates:${campaignId}`, () => getCampaignCandidates(campaignId));
@@ -104,7 +104,7 @@ export function InterpretationFor(
   return "Outcome evidence is unavailable or non-terminal; no economic rejection is inferred.";
 }
 
-function CandidateDetail({ source }: { source: ResultsSource }) {
+function CandidateDetail({ source }: { source: ReadOnlyResultsSource }) {
   const { candidateId = "" } = useParams();
   const dossier = useLoaded(`candidate:${candidateId}`, () => getCandidateDossier(candidateId));
   if (dossier?.kind !== "ok") return <p>{dossier ? "Candidate evidence is unavailable." : "Loading candidate evidence…"}</p>;
@@ -114,11 +114,11 @@ function CandidateDetail({ source }: { source: ResultsSource }) {
   return <section><ViewerHeader source={source} /><h2>Result interpretation</h2><p><strong>Raw outcome:</strong> {value.outcome}</p><p><strong>Raw reason:</strong> {value.outcome_reason || "Unavailable"}</p><p>{interpretation}</p>{fidelity === undefined ? <p>Professional model fidelity: unavailable.</p> : <p>Professional model fidelity: Model {fidelity}.</p>}<ResultsStageTimeline stages={value.timeline} /><EvaluationDossier dossier={value} /></section>;
 }
 
-function DesignDetail({ source }: { source: ResultsSource }) {
+function DesignDetail({ source }: { source: ReadOnlyResultsSource }) {
   return <section><ViewerHeader source={source} /><DesignDetailPage /></section>;
 }
 
-export function ResultsViewerPage({ source }: { source: ResultsSource }) {
+export function ResultsViewerPage({ source }: { source: ReadOnlyResultsSource }) {
   return <main className="results-viewer"><Routes>
     <Route path="/" element={<CampaignList source={source} />} />
     <Route path="/campaigns/:campaignId" element={<CampaignDetail source={source} />} />

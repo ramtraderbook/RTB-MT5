@@ -65,6 +65,64 @@ function finalResult(candidateId: string, verdict: "approved" | "rejected", over
   };
 }
 
+/** One `/api/final-results-report` catalogue row, shaped exactly as the
+ * report guards require: `result_key` IS `<source.id>:<candidate_id>` (the
+ * guard refuses a response whose keys are not the row's own identity or that
+ * repeat), and `display_name` is the projection's own alias of `strategy_id`
+ * -- the catalogue keys rows and builds links from those fields, so a fixture
+ * that guessed either would assert a contract the backend does not have. */
+function reportItem(
+  candidateId: string,
+  verdict: "approved" | "rejected",
+  overrides: { strategy_id?: string } = {},
+) {
+  const strategyId = overrides.strategy_id ?? (verdict === "approved" ? "strategy-approved" : "strategy-rejected");
+  return {
+    candidate_id: candidateId,
+    campaign_id: "campaign-results",
+    verdict,
+    symbol: verdict === "approved" ? "EURUSD" : "GBPJPY",
+    timeframe: "H1",
+    strategy_id: strategyId,
+    display_name: strategyId,
+    design_id: `design-${candidateId}`,
+    completed_at_utc: "2026-01-03T12:00:00Z",
+    metrics: {
+      total_net_profit: verdict === "approved" ? 1250.5 : -420.25,
+      return_to_max_drawdown: verdict === "approved" ? 2.1 : -0.4,
+      max_drawdown: 600,
+      max_drawdown_percent: 4.5,
+      profit_factor: verdict === "approved" ? 1.42 : 0.83,
+      total_trades: verdict === "approved" ? 41 : 19,
+    },
+    source: { id: "operational", label: "Operational database", campaign_id: null },
+    result_key: `operational:${candidateId}`,
+  };
+}
+
+/** Every declared source the catalogue reports, available or not. A source
+ * that cannot be read is rendered as a warning rather than silently omitted,
+ * so the fixture keeps one available source and one unavailable one.
+ * (`schema` is this checkout's `latest_version()`.) */
+const sourceCoverage = [
+  { source_id: "operational", label: "Operational database", available: true, count: 26, schema: 85, cause: null },
+  { source_id: "pilot-20260913", label: "Pilot archive", available: false, count: 0, schema: null, cause: "missing" },
+];
+
+function reportCatalogue(items: unknown[], total: number, offset: number) {
+  return {
+    items,
+    total,
+    // Pre-filter, as the backend reports them: these total every AVAILABLE
+    // source, and the groups are the projection's own symbol/timeframe tally.
+    counters: { approved: 15, rejected: 11, total: 26 },
+    groups: [{ symbol: "EURUSD", timeframe: "H1", count: 15 }, { symbol: "GBPJPY", timeframe: "H1", count: 11 }],
+    limit: 25,
+    offset,
+    source_coverage: sourceCoverage,
+  };
+}
+
 function finalDossier(candidateId: string, verdict: "approved" | "rejected") {
   if (verdict === "rejected") return dossier;
   return {
@@ -101,8 +159,11 @@ async function installIsolation(page: Page, fixtures: Fixture[], logs: string[])
       return;
     }
     if (url.pathname === "/api/results-source") {
-      logs.push(`fulfilled normal-operator absence GET ${url.href}`);
-      await route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ detail: "Not found" }) });
+      // The paired backend answers the mode probe with a SUCCESS. It used to be
+      // a 404 the shell read as "normal operator backend", which put an expected
+      // HTTP failure and a console error on every normal page load.
+      logs.push(`fulfilled normal-operator mode GET ${url.href}`);
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ mode: "operator" }) });
       return;
     }
     if (url.pathname.startsWith("/api/")) {
@@ -223,23 +284,29 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
     const ordinal = index + 1;
     const verdict: "approved" | "rejected" = ordinal <= 15 ? "approved" : "rejected";
     const candidateId = ordinal === 1 ? "cand-approved" : ordinal === 16 ? "cand-rejected" : `cand-final-${ordinal}`;
-    return finalResult(candidateId, verdict, { strategy_id: ordinal === 1 ? "strategy-approved" : ordinal === 16 ? "strategy-rejected" : `strategy-final-${ordinal}`, strategy_version: ordinal === 1 ? 3 : ordinal === 16 ? 2 : ordinal });
+    return reportItem(candidateId, verdict, {
+      strategy_id: ordinal === 1 ? "strategy-approved" : ordinal === 16 ? "strategy-rejected" : `strategy-final-${ordinal}`,
+    });
   });
   const approvedResults = catalogue.filter((item) => item.verdict === "approved");
   const rejectedResults = catalogue.filter((item) => item.verdict === "rejected");
-  const approved = approvedResults[0];
-  const rejected = rejectedResults[0];
-  const counters = { approved: 15, rejected: 11, total: 26 };
   expect(catalogue).toHaveLength(26);
   expect(approvedResults).toHaveLength(15);
   expect(rejectedResults).toHaveLength(11);
+  // The guard refuses a row whose `result_key` is not its own
+  // `<source>:<candidate>` identity, and one that repeats; the fixture asserts
+  // its own geometry before the app ever sees it.
+  expect(new Set(catalogue.map((item) => item.result_key)).size).toBe(26);
   await installIsolation(page, [
-    { path: "/api/final-results?limit=25&offset=0", body: { items: catalogue.slice(0, 25), total: 26, counters, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: 15 }, { symbol: "GBPJPY", timeframe: "H1", count: 11 }], limit: 25, offset: 0 } },
-    { path: "/api/final-results?limit=25&offset=25", body: { items: catalogue.slice(25), total: 26, counters, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: 15 }, { symbol: "GBPJPY", timeframe: "H1", count: 11 }], limit: 25, offset: 25 } },
-    { path: "/api/final-results?verdict=approved&limit=25&offset=0", body: { items: approvedResults, total: approvedResults.length, counters, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: approvedResults.length }], limit: 25, offset: 0 } },
-    { path: "/api/final-results?verdict=rejected&limit=25&offset=0", body: { items: rejectedResults, total: rejectedResults.length, counters, asset_counts: [{ symbol: "GBPJPY", timeframe: "H1", count: rejectedResults.length }], limit: 25, offset: 0 } },
-    { path: "/api/final-results/cand-approved", body: { ...approved, final_oos_metrics: { total_net_profit: 1250.5, profit_factor: 1.42, total_trades: 41 }, artifacts: { approved_package: { available: true }, final_oos_metrics: { available: true } } } },
-    { path: "/api/final-results/cand-rejected", body: { ...rejected, final_oos_metrics: { total_net_profit: -420.25, profit_factor: 0.83, total_trades: 19 }, artifacts: { approved_package: { available: false }, final_oos_metrics: { available: true } } } },
+    { path: "/api/final-results-report?limit=25&offset=0", body: reportCatalogue(catalogue.slice(0, 25), 26, 0) },
+    { path: "/api/final-results-report?limit=25&offset=25", body: reportCatalogue(catalogue.slice(25), 26, 25) },
+    { path: "/api/final-results-report?verdict=approved&limit=25&offset=0", body: reportCatalogue(approvedResults, approvedResults.length, 0) },
+    { path: "/api/final-results-report?verdict=rejected&limit=25&offset=0", body: reportCatalogue(rejectedResults, rejectedResults.length, 0) },
+    // The typed detail is source-aware now: the page reads it from the
+    // source-qualified route, and only the operational source may also answer
+    // the operational-only dossier and Monte-Carlo evidence below.
+    { path: "/api/final-results/sources/operational/cand-approved", body: { ...finalResult("cand-approved", "approved"), final_oos_metrics: { total_net_profit: 1250.5, profit_factor: 1.42, total_trades: 41 }, artifacts: { approved_package: { available: true }, final_oos_metrics: { available: true } } } },
+    { path: "/api/final-results/sources/operational/cand-rejected", body: { ...finalResult("cand-rejected", "rejected"), final_oos_metrics: { total_net_profit: -420.25, profit_factor: 0.83, total_trades: 19 }, artifacts: { approved_package: { available: false }, final_oos_metrics: { available: true } } } },
     { path: "/api/candidates/cand-approved/dossier", body: finalDossier("cand-approved", "approved") },
     { path: "/api/candidates/cand-rejected/dossier", body: finalDossier("cand-rejected", "rejected") },
     { path: "/api/candidates/cand-approved/monte-carlo-visualization", body: visualization },
@@ -255,8 +322,15 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   await expect(page.getByLabel("Catalogue totals")).toContainText("26 completed final evaluations");
   await expect(page.getByLabel("Asset groups")).toContainText("EURUSD H1 (15)");
   await expect(page.getByLabel("Asset groups")).toContainText("GBPJPY H1 (11)");
-  await expect(page.getByRole("link", { name: "strategy-approved v3" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "strategy-rejected v2" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "strategy-approved", exact: true })).toBeVisible();
+  await expect(page.getByRole("link", { name: "strategy-rejected", exact: true })).toBeVisible();
+  // The row link is source-qualified, which is what keeps two same-id results
+  // from different sources apart.
+  await expect(page.getByRole("link", { name: "strategy-approved", exact: true })).toHaveAttribute("href", "/final-results/operational/cand-approved");
+  // Provenance is per row, and an unreadable declared source is reported
+  // rather than silently absent.
+  await expect(page.getByLabel("Final evaluation results").getByRole("cell", { name: "Operational database" })).toHaveCount(25);
+  await expect(page.getByLabel("Unavailable final results sources")).toContainText("Pilot archive is unavailable (missing); its results are omitted from this catalogue.");
   await expect(page.getByLabel("Final evaluation results").getByRole("cell", { name: "Approved for demo", exact: true })).toHaveCount(15);
   await expect(page.getByLabel("Final evaluation results").getByRole("cell", { name: "Rejected", exact: true })).toHaveCount(10);
   await page.getByRole("button", { name: "Next" }).focus();
@@ -264,20 +338,20 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   await expect(page).toHaveURL(/\/final-results\?offset=25$/);
   await expect(page.getByText("Showing 26-26 of 26 filtered final evaluations.")).toBeVisible();
   await page.goto("/final-results?verdict=approved");
-  await expect(page.getByRole("link", { name: "strategy-approved v3" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "strategy-approved", exact: true })).toBeVisible();
   await expect(page.getByText("Showing 1-15 of 15 filtered final evaluations.")).toBeVisible();
   await expect(page).toHaveURL(/\/final-results\?verdict=approved$/);
   await page.getByLabel("Verdict").selectOption("rejected");
   await expect(page).toHaveURL(/\/final-results\?verdict=rejected$/);
   await expect(page.getByText("Showing 1-11 of 11 filtered final evaluations.")).toBeVisible();
-  await expect(page.getByRole("link", { name: "strategy-rejected v2" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "strategy-rejected", exact: true })).toBeVisible();
   const finalResultsTable = page.getByLabel("Final evaluation results");
   await finalResultsTable.focus();
   await expect(finalResultsTable).toBeFocused();
   axeResults.push(await new AxeBuilder({ page }).analyze());
   await screenshotEvidence(page, testInfo, "final-results-catalogue");
 
-  await page.goto("/final-results/cand-approved");
+  await page.goto("/final-results/operational/cand-approved");
   await expect(page.getByRole("heading", { name: "Recorded final evaluation" })).toBeVisible();
   await expect(page.getByText("strategy-approved", { exact: true })).toBeVisible();
   await expect(page.getByText("version 3", { exact: false })).toBeVisible();
@@ -426,14 +500,17 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   const resultsSourceUrl = `${origin}/api/results-source`;
   const mutationProofUrl = `${origin}/api/mutation-proof`;
   const unexpectedProofUrl = `${origin}/api/unexpected-proof`;
-  const resultsSourceLog = `fulfilled normal-operator absence GET ${resultsSourceUrl}`;
+  const resultsSourceLog = `fulfilled normal-operator mode GET ${resultsSourceUrl}`;
   const mutationProofLog = `rejected non-GET POST ${mutationProofUrl}`;
   const unexpectedProofLog = `blocked unmatched API GET ${unexpectedProofUrl}`;
   const expected404Message = "Failed to load resource: the server responded with a status of 404 (Not Found)";
   const expectedAbortedMessage = "Failed to load resource: net::ERR_FAILED";
   const resultsSourceCount = logs.filter((entry) => entry === resultsSourceLog).length;
   expect(resultsSourceCount).toBeGreaterThan(0);
-  expect(failedResponses).toEqual(Array.from({ length: resultsSourceCount }, () => ({ url: resultsSourceUrl, status: 404 })));
+  // The mode probe used to be the ONLY >=400 response in this run, and reading
+  // its 404 as "normal backend" was the contract. It answers 200 now, so no
+  // failed response -- for `/api/results-source` or anything else -- remains.
+  expect(failedResponses).toEqual([]);
   const failedRequestErrors = failedRequests.filter(({ errorText }) => errorText === "net::ERR_FAILED");
   const abortedFixtureRequests = failedRequests.filter(({ errorText }) => errorText === "net::ERR_ABORTED");
   expect(failedRequestErrors.map(({ request }) => request).sort()).toEqual([`POST ${mutationProofUrl}`, `GET ${unexpectedProofUrl}`].sort());
@@ -445,9 +522,9 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   expect(failedRequests).toHaveLength(failedRequestErrors.length + abortedFixtureRequests.length);
   expect(logs).toContain(mutationProofLog);
   expect(logs).toContain(unexpectedProofLog);
-  expect(consoleErrors.filter((error) => error === expected404Message)).toHaveLength(resultsSourceCount);
+  expect(consoleErrors.filter((error) => error === expected404Message)).toHaveLength(0);
   expect(consoleErrors.filter((error) => error === expectedAbortedMessage)).toHaveLength(failedRequestErrors.length);
-  expect(consoleErrors).toHaveLength(resultsSourceCount + failedRequestErrors.length);
+  expect(consoleErrors).toHaveLength(failedRequestErrors.length);
   const routingLogPath = testInfo.outputPath("request-routing-log.json");
   const pageErrorLogPath = testInfo.outputPath("page-error-log.json");
   const consoleErrorLogPath = testInfo.outputPath("console-error-log.json");

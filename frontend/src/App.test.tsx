@@ -12,21 +12,33 @@ function renderAt(path: string) {
   );
 }
 
+/** The paired backend's explicit answer: this is the NORMAL case. */
+const operatorMode = { status: 200, body: { mode: "operator" } };
+
+/** The isolated results viewer's source-specific answer. */
+const readOnlyMode = {
+  status: 200,
+  body: {
+    mode: "read_only", source_id: "archive", campaign_id: "campaign",
+    database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1,
+  },
+};
+
 describe("App routing", () => {
-  it("renders the not-found screen for an unmatched URL after normal-mode detection", async () => {
-    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
+  it("renders the not-found screen for an unmatched URL in normal operator mode", async () => {
+    mockFetchByPath({ "/api/results-source": operatorMode });
     renderAt("/does-not-exist");
     expect(await screen.findByRole("alert")).toHaveTextContent("Not found: no page matches /does-not-exist");
   });
 
   it("renders the not-found screen for a known path with a trailing typo", async () => {
-    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
+    mockFetchByPath({ "/api/results-source": operatorMode });
     renderAt("/packagez");
     expect(await screen.findByRole("alert")).toHaveTextContent("Not found: no page matches /packagez");
   });
 
   it("offers a way back to the campaigns screen from the not-found screen", async () => {
-    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
+    mockFetchByPath({ "/api/results-source": operatorMode });
     renderAt("/does-not-exist");
     expect(await screen.findByRole("link", { name: "Back to campaigns" })).toHaveAttribute("href", "/");
   });
@@ -50,19 +62,40 @@ describe("App routing", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Results source probe failed: Network error");
   });
 
+  it("renders a source-probe error for an unknown mode instead of choosing a shell", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 200, body: { mode: "unknown" } } });
+    renderAt("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Results source probe failed: Invalid response body");
+  });
+
+  it("renders a source-probe error for a malformed viewer body", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 200, body: { mode: "read_only", source_id: "archive" } } });
+    renderAt("/");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Results source probe failed: Invalid response body");
+  });
+
   it("mounts the viewer shell only after a valid source response", async () => {
-    mockFetchByPath({
-      "/api/results-source": {
-        status: 200,
-        body: {
-          mode: "read_only", source_id: "archive", campaign_id: "campaign",
-          database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1,
-        },
-      },
-    });
+    mockFetchByPath({ "/api/results-source": readOnlyMode });
     renderAt("/");
     expect(await screen.findByText("Read-only results viewer")).toBeInTheDocument();
     expect(screen.queryByRole("navigation", { name: "Research workflow" })).not.toBeInTheDocument();
+  });
+});
+
+/* THE 404 COMPATIBILITY FALLBACK.
+ *
+ * A backend started before the explicit probe existed answers 404 here,
+ * and that absence must still mean "normal operator shell" -- the frontend
+ * may be reloaded against a not-yet-restarted API. It is a FALLBACK, not
+ * the contract: the paired backend answers 200 `{"mode":"operator"}`, which
+ * the normal-mode tests below pin. */
+describe("a stale backend that predates the explicit mode probe", () => {
+  it("still resolves to the normal operator shell on a 404", async () => {
+    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
+    renderAt("/");
+    expect(await screen.findByRole("banner")).toBeInTheDocument();
+    expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeInTheDocument();
+    expect(screen.queryByText("Read-only results viewer")).not.toBeInTheDocument();
   });
 });
 
@@ -74,7 +107,7 @@ describe("App routing", () => {
  * were standing on a candidate or knew the URL. */
 describe("the reports entry in the navigation", () => {
   it("points at the backend-served index, through the proxy prefix", async () => {
-    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
+    mockFetchByPath({ "/api/results-source": operatorMode });
     render(
       <MemoryRouter>
         <App />
@@ -88,12 +121,13 @@ describe("the reports entry in the navigation", () => {
 });
 
 describe("professional workflow shell", () => {
-  it("preserves normal navigation after an unavailable results source", async () => {
-    mockFetchByPath({ "/api/results-source": { status: 404, body: { detail: "Not found" } } });
+  it("preserves normal navigation after an explicit operator mode", async () => {
+    mockFetchByPath({ "/api/results-source": operatorMode });
     renderAt("/");
     expect(await screen.findByRole("banner")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Research workflow" })).toBeInTheDocument();
     expect(screen.getByRole("main")).toHaveAttribute("id", "main-content");
+    expect(screen.queryByText("Read-only results viewer")).not.toBeInTheDocument();
     const routes = {
       "Request monitoring": "/research-requests",
       Jobs: "/operator-jobs",
