@@ -43,14 +43,14 @@ zero as unavailable (never as a match), and additionally refuses
 
 - [x] Run focused runner tests, affected checks, Ruff, and diff validation.
 - [x] Obtain independent read-only verification of behavior and regression coverage. Independent result: 53 focused runner tests passed; 66 runner/stdio/clean-startup tests passed; Ruff and diff-check passed; import probes resolved both `rtb` and the runner inside this sibling worktree. After a wording correction, the verifier reran 53 focused tests and Ruff clean. The full non-live suite passed 8,408 tests with 16 deselected and 1,634 warnings in 30:02 after excluding one linked-worktree-only parametrized test; both excluded launcher cases pass in the primary checkout (2 passed in 3.32s). No product failure remains.
-- [ ] Commit one conventional work unit and push `fix/unattended-runner-output-collision`.
+- [x] Commit and push `fix/unattended-runner-output-collision`. Implementation work unit: `13777771` (`fix(runner): refuse output stream collisions`), published to `origin/fix/unattended-runner-output-collision`.
 
 ## Constraints
 
 - No campaign, MT5, database, or mission execution.
 - No mutation of prior pilot evidence or global binding.
 - No unrelated final-results changes from the parent worktree.
-- One cohesive commit containing behavior, tests, and tracker evidence.
+- Behavior and tests ship together in one cohesive implementation commit; a follow-up tracker-only commit records the immutable implementation SHA after publication.
 
 ## Known environmental failure
 
