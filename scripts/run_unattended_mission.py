@@ -5,6 +5,7 @@ import argparse
 import asyncio
 import json
 import os
+import stat
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -390,6 +391,86 @@ def load_config(config_path: Path) -> RunnerConfig:
     return _parse_full_config(root, config_path)
 
 
+_STREAMS = ((1, "stdout"), (2, "stderr"))
+
+
+def _regular_file_identity(status: os.stat_result | None) -> tuple[int, int] | None:
+    """Return a positive regular-file ``(st_dev, st_ino)`` identity, else ``None``.
+
+    A missing status, a non-regular file and a zero identity are all reported as
+    unavailable rather than compared: ``(0, 0)`` is what Windows reports for a
+    pipe, and treating an unavailable identity as a match would refuse a
+    legitimate invocation that merely shares an unknown identity.
+    """
+    if status is None or not stat.S_ISREG(status.st_mode):
+        return None
+    identity = (status.st_dev, status.st_ino)
+    if identity[0] == 0 or identity[1] == 0:
+        return None
+    return identity
+
+
+def _stream_identity(stream_fd: int) -> tuple[int, int] | None:
+    """Identity of a process stream, or ``None`` when it is not a regular file."""
+    try:
+        return _regular_file_identity(os.fstat(stream_fd))
+    except OSError:
+        return None
+
+
+def _output_identity(path: Path) -> tuple[int, int] | None:
+    """Identity of a configured output target, following symlinks like ``os.stat``."""
+    try:
+        return _regular_file_identity(os.stat(path))
+    except OSError:
+        return None
+
+
+def _refuse_output_collisions(config: RunnerConfig) -> None:
+    """Fail closed when the runner's own output files are an invoking process stream.
+
+    The runner atomically replaces ``evidence_path`` and truncates
+    ``stderr_path``. If the caller redirects its own stdout or stderr onto either
+    file, the shell and the runner become competing writers for one file and the
+    evidence publication can fail (or output can be silently clobbered) only
+    after the mission has already run and spent its authority. Detection is
+    deliberately placed before any mission work so the caller can rerun with
+    safe redirection.
+    """
+    evidence, stderr = config.evidence_path, config.stderr_path
+    evidence_identity = _output_identity(evidence)
+    if evidence == stderr or (
+        evidence_identity is not None and evidence_identity == _output_identity(stderr)
+    ):
+        raise ConfigError(
+            "output.evidence_path and output.stderr_path name the same file "
+            f"({evidence}); the runner writes evidence and server stderr separately, "
+            "so two writers would collide there even without shell redirection. "
+            "Configure distinct output paths and rerun. Mission execution was not started."
+        )
+    stream_identities = {stream_fd: _stream_identity(stream_fd) for stream_fd, _ in _STREAMS}
+    for field, path in (("evidence_path", evidence), ("stderr_path", stderr)):
+        path_identity = _output_identity(path)
+        if path_identity is None:
+            continue
+        for stream_fd, stream_name in _STREAMS:
+            if stream_identities[stream_fd] == path_identity:
+                output_action = (
+                    "atomically replaces evidence"
+                    if field == "evidence_path"
+                    else "truncates server stderr"
+                )
+                raise ConfigError(
+                    f"the invoking process {stream_name} is redirected onto the "
+                    f"runner-owned output field output.{field} ({path}); the runner "
+                    f"{output_action} there, so the shell and the runner would be "
+                    "competing writers for one file. "
+                    f"Do not redirect process {stream_name} onto runner-owned output "
+                    "files: point the redirection at a separate path or leave the "
+                    "stream inherited. Mission execution was not started."
+                )
+
+
 def _json_safe(value: object) -> object:
     try:
         json.dumps(value, ensure_ascii=True)
@@ -468,6 +549,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         config = load_config(args.config.resolve())
+        _refuse_output_collisions(config)
         evidence = asyncio.run(_run(config))
         write_evidence(config.evidence_path, evidence)
         return 0 if evidence["status"] == "success" else 1
