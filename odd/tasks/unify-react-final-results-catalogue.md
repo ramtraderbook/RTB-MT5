@@ -158,6 +158,15 @@ collapsed. RED reproduced both warnings; GREEN is 3 dedicated tests and the
 53-file / 698-test full frontend suite. Final live verification observed no
 duplicate-key or page-JavaScript errors.
 
+## Delivery evidence
+
+- Implementation work unit: `bf75dcdc` (`feat(final-results): unify multi-source React catalogue`).
+- Native RDD review was unavailable because the repository switch is off; the
+  mandated high-risk fallback was satisfied by writer self-verification plus an
+  independent verifier. The independent verifier passed current code, focused
+  tests, live browser/API behavior, database immutability, and zero MT5 process
+  checks.
+
 ## Constraints
 
 - Read-only presentation only; no campaign, MT5, backtest, database migration, or research-data mutation.
