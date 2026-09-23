@@ -36,7 +36,20 @@ Replace the normal React shell's absence-based `/api/results-source` mode detect
 
 - [x] Run focused backend/frontend tests, build, lint/Ruff, diff checks, and independent verification. Final observed gates: 162 backend tests, 713 frontend tests, frontend build, lint (7 existing warnings), Ruff, focused Playwright, and `git diff --check` passed.
 - [x] Restart only the owned API, then verify current Chromium traffic has no `/api/results-source` failure and the 7-result catalogue remains correct. Fresh Chrome observed 253 GET requests, eight successful mode probes, zero HTTP >=400 responses, failed requests, console errors, page errors, CSP errors, or favicon requests. Database hashes/counts were unchanged and MT5 process count stayed zero.
-- [ ] Commit and push the verified work unit; record commit evidence here.
+- [x] Commit and push the verified work unit; record commit evidence here.
+
+## Delivery evidence
+
+- Implementation work unit: `a11a3ab5` (`fix(frontend): replace error-based mode probe`).
+- Independent verification: 162 backend tests, 713 frontend tests, build,
+  lint, Ruff, focused Playwright, and diff checks passed.
+- Live acceptance after API-only restart: direct/proxied mode probes returned
+  exact 200 operator responses; the complete React/detail/standalone sequence
+  emitted zero HTTP failures, failed requests, console errors, page errors,
+  CSP errors, or favicon requests. All 253 captured requests were GET, database
+  snapshots were unchanged, and MT5 process count remained zero.
+- Concurrent strategy-journey documentation paths were excluded explicitly and
+  remain untouched by this work unit.
 
 ## Constraints
 
