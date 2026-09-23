@@ -28,6 +28,7 @@ from rtb.storage.evaluation_read_model import (
 )
 from rtb.storage.final_results_report import (
     get_multi_source_report_detail,
+    get_source_final_evaluation,
     list_multi_source_report_catalogue,
 )
 
@@ -69,6 +70,22 @@ def _summary(item: FinalEvaluation) -> FinalResultResponse:
         max_drawdown=item.max_drawdown,
         max_drawdown_percent=item.max_drawdown_percent,
         total_trades=item.total_trades,
+    )
+
+
+def _detail_response(item: FinalEvaluation) -> FinalResultDetailResponse:
+    """One typed detail projection, shared by the operational and source routes."""
+    return FinalResultDetailResponse(
+        **_summary(item).model_dump(),
+        final_oos_metrics=item.final_oos_metrics,
+        artifacts={
+            "approved_package": FinalResultArtifactResponse(
+                available=item.approved_package_available
+            ),
+            "final_oos_metrics": FinalResultArtifactResponse(
+                available=item.final_oos_metrics is not None
+            ),
+        },
     )
 
 
@@ -163,6 +180,30 @@ def get_visual_result(
     return detail
 
 
+@router.get(
+    "/final-results/sources/{source_id}/{candidate_id}",
+    response_model=FinalResultDetailResponse,
+)
+def get_source_result(
+    source_id: str,
+    candidate_id: str,
+    settings: Annotated[object, Depends(get_settings)],
+) -> FinalResultDetailResponse:
+    """Typed detail from ONE confined read-only source declared for the report.
+
+    The selected source decides the identity, so two sources holding the same
+    candidate id stay two distinct results. Nothing is copied and no database
+    is migrated: the source is opened ``mode=ro`` and must already carry this
+    checkout's schema. An unknown source, an unavailable source, a candidate
+    outside the source's declared campaign scope, and an absent candidate all
+    fail closed with the same refusal.
+    """
+    item = get_source_final_evaluation(_report_sources(settings), source_id, candidate_id)
+    if item is None:
+        raise HTTPException(status_code=404, detail="completed final evaluation not found")
+    return _detail_response(item)
+
+
 @router.get("/final-results/{candidate_id}", response_model=FinalResultDetailResponse)
 def get_result(
     candidate_id: str,
@@ -171,16 +212,4 @@ def get_result(
     item = get_final_evaluation(conn, candidate_id)
     if item is None:
         raise HTTPException(status_code=404, detail="completed final evaluation not found")
-    summary = _summary(item)
-    return FinalResultDetailResponse(
-        **summary.model_dump(),
-        final_oos_metrics=item.final_oos_metrics,
-        artifacts={
-            "approved_package": FinalResultArtifactResponse(
-                available=item.approved_package_available
-            ),
-            "final_oos_metrics": FinalResultArtifactResponse(
-                available=item.final_oos_metrics is not None
-            ),
-        },
-    )
+    return _detail_response(item)

@@ -4,8 +4,46 @@ import { MemoryRouter, useLocation } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { FinalResultsPage } from "./FinalResultsPage";
 
-function item(candidateId: string) {
-  return { candidate_id: candidateId, campaign_id: "camp", verdict: "approved", completion: "complete", evidence_integrity: "verified", final_oos_recorded_at_utc: "2026-01-01", strategy_id: "design", strategy_version: 2, symbol: "EURUSD", timeframe: "H1", total_net_profit: 15, profit_factor: null, return_to_max_drawdown: null, max_drawdown: null, max_drawdown_percent: null, total_trades: 3 };
+function reportItem(overrides: Record<string, unknown> = {}) {
+  return {
+    candidate_id: "cand",
+    campaign_id: "camp",
+    verdict: "approved",
+    symbol: "EURUSD",
+    timeframe: "H1",
+    strategy_id: "design",
+    display_name: "Design",
+    design_id: "design-1",
+    completed_at_utc: "2026-01-01T00:00:00Z",
+    metrics: {
+      total_net_profit: 15,
+      return_to_max_drawdown: null,
+      max_drawdown: null,
+      max_drawdown_percent: null,
+      profit_factor: null,
+      total_trades: 3,
+    },
+    source: { id: "operational", label: "Operational database", campaign_id: null },
+    result_key: "operational:cand",
+    detail_url: "/final-results-report/sources/operational/cand",
+    ...overrides,
+  };
+}
+
+function catalogue(overrides: Record<string, unknown> = {}) {
+  return {
+    items: [reportItem()],
+    total: 8,
+    counters: { approved: 6, rejected: 2, total: 8 },
+    groups: [{ symbol: "EURUSD", timeframe: "H1", count: 8 }],
+    limit: 25,
+    offset: 0,
+    source_coverage: [{
+      source_id: "operational", label: "Operational database", available: true,
+      count: 8, schema: 64, cause: null,
+    }],
+    ...overrides,
+  };
 }
 
 function Location() {
@@ -18,40 +56,98 @@ function renderPage(entry = "/final-results?verdict=approved") {
 }
 
 describe("FinalResultsPage", () => {
-  it("uses backend counters rather than page length and exposes labelled URL-backed filters", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ items: [item("cand")], total: 8, counters: { approved: 6, rejected: 2, total: 8 }, asset_counts: [{ symbol: "EURUSD", timeframe: "H1", count: 8 }], limit: 25, offset: 0 }), { status: 200 }));
+  it("reads the multi-source report catalogue rather than the operational-only list", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify(catalogue()), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    renderPage("/final-results");
+    expect(await screen.findByLabelText("Catalogue totals")).toHaveTextContent("8 completed final evaluations");
+    expect(fetch).toHaveBeenCalledWith("/api/final-results-report?limit=25&offset=0", undefined);
+    expect(fetch).not.toHaveBeenCalledWith("/api/final-results?limit=25&offset=0", undefined);
+  });
+
+  it("uses backend counters and groups rather than page length", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue()), { status: 200 }));
     renderPage();
     expect(await screen.findByLabelText("Catalogue totals")).toHaveTextContent("8 completed final evaluations");
-    expect(screen.getByLabelText("Verdict")).toHaveValue("approved");
-    expect(screen.getAllByText("Approved for demo")).toHaveLength(2);
+    expect(screen.getByLabelText("Catalogue totals")).toHaveTextContent("6 approved");
     expect(screen.getByText("EURUSD H1 (8)")).toBeInTheDocument();
+    expect(screen.getByLabelText("Verdict")).toHaveValue("approved");
+  });
+
+  it("keeps colliding candidate ids as distinct source-qualified rows", async () => {
+    const shared = { candidate_id: "collision", campaign_id: "camp", display_name: "Shared" };
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      items: [
+        reportItem({ ...shared, result_key: "operational:collision", source: { id: "operational", label: "Operational database", campaign_id: null } }),
+        reportItem({ ...shared, result_key: "pilot:collision", source: { id: "pilot", label: "Pilot", campaign_id: "camp" } }),
+      ],
+      total: 2,
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const links = await screen.findAllByRole("link", { name: "Shared" });
+    expect(links.map((link) => link.getAttribute("href"))).toEqual([
+      "/final-results/operational/collision",
+      "/final-results/pilot/collision",
+    ]);
+    expect(screen.getByText("Operational database")).toBeInTheDocument();
+    expect(screen.getByText("Pilot")).toBeInTheDocument();
+  });
+
+  it("warns about declared sources whose results are unavailable", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      source_coverage: [
+        { source_id: "operational", label: "Operational database", available: true, count: 1, schema: 64, cause: null },
+        { source_id: "pilot", label: "Pilot 006", available: false, count: 0, schema: null, cause: "incompatible_schema" },
+      ],
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const warnings = await screen.findByLabelText("Unavailable final results sources");
+    expect(warnings).toHaveTextContent("Pilot 006");
+    expect(warnings).toHaveTextContent("incompatible_schema");
   });
 
   it("keeps explicit pagination offsets in the URL and fetches each page", async () => {
     const fetch = vi.fn(async (url: string) => {
       const offset = new URL(url, "http://example.test").searchParams.get("offset");
-      const page = offset === "25" ? item("second-page") : item("first-page");
-      return new Response(JSON.stringify({ items: [page], total: 50, counters: { approved: 50, rejected: 0, total: 50 }, asset_counts: [], limit: 25, offset: Number(offset ?? 0) }), { status: 200 });
+      const page = offset === "25"
+        ? reportItem({ candidate_id: "second-page", display_name: "Second", result_key: "operational:second-page" })
+        : reportItem({ candidate_id: "first-page", display_name: "First", result_key: "operational:first-page" });
+      return new Response(JSON.stringify(catalogue({ items: [page], total: 50, counters: { approved: 50, rejected: 0, total: 50 }, groups: [], offset: Number(offset ?? 0) })), { status: 200 });
     });
     vi.stubGlobal("fetch", fetch);
     const user = userEvent.setup();
     renderPage("/final-results?offset=0");
-    expect(await screen.findByRole("link", { name: "design v2" })).toHaveAttribute("href", "/final-results/first-page");
+    expect(await screen.findByRole("link", { name: "First" })).toHaveAttribute("href", "/final-results/operational/first-page");
     await user.click(screen.getByRole("button", { name: "Next" }));
-    expect(await screen.findByRole("link", { name: "design v2" })).toHaveAttribute("href", "/final-results/second-page");
+    expect(await screen.findByRole("link", { name: "Second" })).toHaveAttribute("href", "/final-results/operational/second-page");
     expect(screen.getByTestId("location")).toHaveTextContent("?offset=25");
     await user.click(screen.getByRole("button", { name: "Previous" }));
-    expect(await screen.findByRole("link", { name: "design v2" })).toHaveAttribute("href", "/final-results/first-page");
+    expect(await screen.findByRole("link", { name: "First" })).toHaveAttribute("href", "/final-results/operational/first-page");
     expect(screen.getByTestId("location")).toHaveTextContent("?offset=0");
-    expect(fetch).toHaveBeenCalledWith("/api/final-results?limit=25&offset=25", undefined);
+    expect(fetch).toHaveBeenCalledWith("/api/final-results-report?limit=25&offset=25", undefined);
   });
 
-  it("resets pagination when a filter changes", async () => {
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ items: [item("filtered")], total: 50, counters: { approved: 50, rejected: 0, total: 50 }, asset_counts: [], limit: 25, offset: 25 }), { status: 200 }));
+  it("resets pagination when a filter changes and forwards it to the report endpoint", async () => {
+    const fetch = vi.fn(async () => new Response(JSON.stringify(catalogue()), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
     const user = userEvent.setup();
     renderPage("/final-results?offset=25");
     await screen.findByLabelText("Catalogue totals");
     await user.selectOptions(screen.getByLabelText("Verdict"), "approved");
     expect(screen.getByTestId("location")).toHaveTextContent("?verdict=approved");
+    expect(fetch).toHaveBeenLastCalledWith("/api/final-results-report?verdict=approved&limit=25&offset=0", undefined);
+  });
+
+  it("renders the reported metrics for every row", async () => {
+    vi.stubGlobal("fetch", async () => new Response(JSON.stringify(catalogue({
+      items: [reportItem({ metrics: { total_net_profit: -12.5, return_to_max_drawdown: 1.25, max_drawdown: 10, max_drawdown_percent: 4.5, profit_factor: 0.75, total_trades: 42 } })],
+    })), { status: 200 }));
+    renderPage("/final-results");
+    const row = (await screen.findByRole("row", { name: /Design/ })).textContent ?? "";
+    expect(row).toContain("-12.5");
+    expect(row).toContain("1.25");
+    expect(row).toContain("4.5");
+    expect(row).toContain("0.75");
+    expect(row).toContain("42");
   });
 });

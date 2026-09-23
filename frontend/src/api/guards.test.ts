@@ -7,6 +7,8 @@ import {
   isCandidateDetailResponse,
   isDivergenceDecisionResponse,
   isCandidateResponse,
+  isFinalResultSourceCoverageItem,
+  isFinalResultsReportResponse,
   isJsonObject,
   isReportResponse,
   isResearchBindingResponse,
@@ -324,5 +326,140 @@ describe("isJsonObject", () => {
     expect(isJsonObject(null)).toBe(false);
     expect(isJsonObject([])).toBe(false);
     expect(isJsonObject("x")).toBe(false);
+  });
+});
+
+/** `GET /final-results-report` is the multi-source catalogue: one row per
+ * (source, candidate), which is exactly what makes a candidate-id collision
+ * two distinct rows instead of one overwritten one. */
+function catalogueReport() {
+  return {
+    items: [{
+      candidate_id: "cand",
+      campaign_id: "camp",
+      verdict: "approved",
+      symbol: "EURUSD",
+      timeframe: "H1",
+      strategy_id: "design",
+      display_name: "Design",
+      design_id: "design-1",
+      completed_at_utc: "2026-01-01T00:00:00Z",
+      metrics: {
+        total_net_profit: 15,
+        return_to_max_drawdown: null,
+        max_drawdown: null,
+        max_drawdown_percent: null,
+        profit_factor: null,
+        total_trades: 3,
+      },
+      source: { id: "operational", label: "Operational database", campaign_id: null },
+      result_key: "operational:cand",
+      detail_url: "/final-results-report/sources/operational/cand",
+    }],
+    total: 1,
+    counters: { approved: 1, rejected: 0, total: 1 },
+    groups: [{ symbol: "EURUSD", timeframe: "H1", count: 1 }],
+    limit: 25,
+    offset: 0,
+    source_coverage: [{
+      source_id: "operational", label: "Operational database", available: true,
+      count: 1, schema: 64, cause: null,
+    }],
+  };
+}
+
+describe("isFinalResultsReportResponse", () => {
+  it("accepts the multi-source catalogue contract", () => {
+    expect(isFinalResultsReportResponse(catalogueReport())).toBe(true);
+  });
+
+  it("accepts an unavailable source in the coverage list", () => {
+    const body = {
+      ...catalogueReport(),
+      source_coverage: [
+        ...catalogueReport().source_coverage,
+        { source_id: "pilot", label: "Pilot", available: false, count: 0, schema: null, cause: "missing" },
+      ],
+    };
+    expect(isFinalResultsReportResponse(body)).toBe(true);
+  });
+
+  it("rejects a row without source identity or result_key", () => {
+    for (const field of ["source", "result_key"]) {
+      const body = catalogueReport();
+      body.items = [without(body.items[0], field) as never];
+      expect(isFinalResultsReportResponse(body)).toBe(false);
+    }
+  });
+
+  it("rejects a batch metric contract violation", () => {
+    const body = catalogueReport();
+    body.items[0].metrics = { ...body.items[0].metrics, total_trades: "3" as never };
+    expect(isFinalResultsReportResponse(body)).toBe(false);
+  });
+
+  it("rejects a missing source_coverage list, which would hide an unavailable source", () => {
+    const body = without(catalogueReport(), "source_coverage");
+    expect(isFinalResultsReportResponse(body)).toBe(false);
+  });
+
+  it("accepts the same candidate id in two sources as two distinct results", () => {
+    const body = catalogueReport();
+    body.items = [
+      body.items[0],
+      {
+        ...body.items[0],
+        result_key: "pilot:cand",
+        source: { id: "pilot", label: "Pilot", campaign_id: null },
+      },
+    ];
+    expect(isFinalResultsReportResponse(body)).toBe(true);
+  });
+
+  it("rejects a result_key that contradicts its own source and candidate id", () => {
+    const contradicted = catalogueReport();
+    contradicted.items[0].result_key = "pilot:cand";
+    expect(isFinalResultsReportResponse(contradicted)).toBe(false);
+
+    const shortened = catalogueReport();
+    shortened.items[0].result_key = "cand";
+    expect(isFinalResultsReportResponse(shortened)).toBe(false);
+
+    const wrongCandidate = catalogueReport();
+    wrongCandidate.items[0].result_key = "operational:other";
+    expect(isFinalResultsReportResponse(wrongCandidate)).toBe(false);
+  });
+
+  it("rejects a response that repeats one result_key", () => {
+    const body = catalogueReport();
+    const duplicate = { ...body.items[0], candidate_id: "other", result_key: "operational:cand" };
+    body.items = [body.items[0], duplicate as never];
+    expect(isFinalResultsReportResponse(body)).toBe(false);
+  });
+
+  it("rejects a duplicate that only collides on the source-qualified identity", () => {
+    const body = catalogueReport();
+    body.items = [
+      body.items[0],
+      {
+        ...body.items[0],
+        campaign_id: "other-campaign",
+        symbol: "GBPUSD",
+        timeframe: "M15",
+      },
+    ];
+    expect(isFinalResultsReportResponse(body)).toBe(false);
+  });
+});
+
+describe("isFinalResultSourceCoverageItem", () => {
+  it("requires an explicit availability and cause", () => {
+    expect(isFinalResultSourceCoverageItem({
+      source_id: "pilot", label: "Pilot", available: false, count: 0, schema: null,
+      cause: "incompatible_schema",
+    })).toBe(true);
+    expect(isFinalResultSourceCoverageItem({
+      source_id: "pilot", label: "Pilot", available: false, count: 0, schema: null,
+    })).toBe(false);
   });
 });

@@ -195,3 +195,31 @@ def test_results_viewer_confines_reports_and_requires_selected_campaign(tmp_path
         assert "--db" in str(exc)
     else:
         raise AssertionError("missing database was accepted")
+
+
+def test_results_viewer_serves_only_the_declared_source_scoped_typed_detail(
+    tmp_path: Path,
+) -> None:
+    """Route parity: the viewer mirrors the application's source-aware URL."""
+    from rtb.api.results_viewer import ResultsViewerSettings, create_results_viewer
+    from tests.test_api_final_results import _seed_catalog
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    before = hashlib.sha256(database.read_bytes()).digest()
+    reports = tmp_path / "reports"
+    reports.mkdir()
+    app = create_results_viewer(ResultsViewerSettings(database, reports, "fixture", None))
+
+    with TestClient(app, headers={"host": "127.0.0.1"}) as client:
+        scoped = client.get("/api/final-results/sources/operational/cand_approved")
+        assert scoped.status_code == 200
+        assert scoped.json() == client.get("/api/final-results/cand_approved").json()
+        assert client.post(
+            "/api/final-results/sources/operational/cand_approved"
+        ).status_code == 405
+        assert client.get(
+            "/api/final-results/sources/unknown/cand_approved"
+        ).status_code == 404
+
+    assert hashlib.sha256(database.read_bytes()).digest() == before

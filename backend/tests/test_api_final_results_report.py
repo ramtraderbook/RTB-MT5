@@ -2,14 +2,18 @@ from __future__ import annotations
 
 # ruff: noqa: E501
 import json
+import sqlite3
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 from rtb.api import final_results_report
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
+from rtb.final_results_sources import FinalResultsSource
 from rtb.storage import final_results_report as report_projection
+from rtb.storage.schema import latest_version
 from tests.test_api_final_results import _seed_catalog
 
 
@@ -792,3 +796,294 @@ def test_identity_bound_historical_report_is_source_scoped_read_only_and_json_sa
         assert response.json()["selected_is"]["available"] is False
         assert client.get("/final-results-report").json()["total"] == 2
     assert database.read_bytes() == before
+
+
+def _multi_source_registry(tmp_path: Path, scoped_campaign_id: str) -> Path:
+    config = tmp_path / "sources.json"
+    config.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "sources": [
+                {"id": "operational", "label": "Operational", "database": "api"},
+                {"id": "pilot", "label": "Pilot", "database": "pilot.db"},
+                {"id": "missing", "label": "Missing", "database": "missing.db"},
+                {"id": "non-sqlite", "label": "Non SQLite", "database": "not-sqlite.db"},
+                {"id": "bad-scope", "label": "Bad scope", "database": "scoped.db",
+                 "campaign_id": scoped_campaign_id},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    return config
+
+
+def test_source_scoped_typed_detail_is_confined_and_keeps_operational_endpoints(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The typed source route resolves ONE declared source and nothing else."""
+    import hashlib
+    import sqlite3
+
+    from rtb.api import routes
+
+    root = tmp_path / "root.db"
+    pilot = tmp_path / "pilot.db"
+    scoped = tmp_path / "scoped.db"
+    for database in (root, pilot, scoped):
+        _seed_catalog(database)
+    with sqlite3.connect(scoped) as conn:
+        scoped_campaign = conn.execute(
+            "SELECT ca.campaign_id FROM candidates c JOIN campaigns ca ON ca.id=c.campaign_id "
+            "WHERE c.candidate_id='candidate-rejected'"
+        ).fetchone()[0]
+    (tmp_path / "not-sqlite.db").write_text("not sqlite", encoding="utf-8")
+    config = _multi_source_registry(tmp_path, scoped_campaign)
+    monkeypatch.setattr(routes.final_results, "_REPO_ROOT", tmp_path)
+    app = create_app(ApiSettings(
+        db_path=root,
+        registry_path=tmp_path / "terminals.yaml",
+        final_results_sources_path=config,
+    ))
+    before = {path: hashlib.sha256(path.read_bytes()).digest() for path in (root, pilot, scoped)}
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        operational = client.get("/final-results/sources/operational/cand_approved")
+        from_pilot = client.get("/final-results/sources/pilot/cand_approved")
+
+        assert operational.status_code == 200, operational.text
+        assert from_pilot.status_code == 200, from_pilot.text
+        # The projection is the EXISTING typed operational detail contract.
+        assert operational.json() == client.get("/final-results/cand_approved").json()
+        assert set(operational.json()) == {
+            "candidate_id", "campaign_id", "verdict", "completion", "evidence_integrity",
+            "final_oos_recorded_at_utc", "strategy_id", "strategy_version", "symbol",
+            "timeframe", "total_net_profit", "profit_factor", "return_to_max_drawdown",
+            "max_drawdown", "max_drawdown_percent", "total_trades", "final_oos_metrics",
+            "artifacts",
+        }
+        # Collision: one candidate id in two sources stays two distinct results.
+        assert operational.json()["candidate_id"] == "cand_approved"
+        assert from_pilot.json()["candidate_id"] == "cand_approved"
+        assert from_pilot.json()["strategy_id"] == operational.json()["strategy_id"]
+
+        # Fail closed: unknown source, unavailable sources, out-of-scope
+        # campaign, missing candidate, traversal-shaped source id.
+        for route in (
+            "/final-results/sources/unknown/cand_approved",
+            "/final-results/sources/missing/cand_approved",
+            "/final-results/sources/non-sqlite/cand_approved",
+            "/final-results/sources/bad-scope/cand_approved",
+            "/final-results/sources/pilot/candidate-early",
+            "/final-results/sources/%2e%2e%2froot.db/cand_approved",
+        ):
+            assert client.get(route).status_code == 404, route
+        # The bad-scope source still serves the campaign it declares.
+        assert client.get(
+            "/final-results/sources/bad-scope/candidate-rejected"
+        ).status_code == 200
+
+        # Operational-only endpoints stay operational-only and unchanged.
+        assert client.get("/final-results").json()["total"] == 2
+        assert client.get("/final-results-report").json()["total"] == 5
+    assert {path: hashlib.sha256(path.read_bytes()).digest() for path in before} == before
+
+
+def test_source_scoped_typed_detail_refuses_every_unusable_source(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Triangulation: each unusable source class stays a closed refusal."""
+    import hashlib
+    import sqlite3
+
+    from rtb.api import routes
+    from rtb.storage.schema import latest_version
+
+    root = tmp_path / "root.db"
+    _seed_catalog(root)
+    (tmp_path / "not-sqlite.db").write_text("SQLite format 3\x00not really", encoding="utf-8")
+    no_schema = sqlite3.connect(tmp_path / "no-schema.db")
+    no_schema.execute("CREATE TABLE foreign_table (id INTEGER)")
+    no_schema.close()
+    incompatible = tmp_path / "incompatible.db"
+    _seed_catalog(incompatible)
+    with sqlite3.connect(incompatible) as conn:
+        conn.execute(f"PRAGMA user_version={latest_version() - 1}")
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_bytes(b"SQLite format 3\x00" + b"\x00" * 128)
+    config = tmp_path / "sources.json"
+    config.write_text(
+        json.dumps({
+            "schema_version": 1,
+            "sources": [
+                {"id": "operational", "label": "Operational", "database": "api"},
+                {"id": "missing", "label": "Missing", "database": "missing.db"},
+                {"id": "not-sqlite", "label": "Non SQLite", "database": "not-sqlite.db"},
+                {"id": "no-schema", "label": "No schema", "database": "no-schema.db"},
+                {"id": "incompatible", "label": "Incompatible", "database": "incompatible.db"},
+                {"id": "corrupt", "label": "Corrupt", "database": "corrupt.db"},
+            ],
+        }),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(routes.final_results, "_REPO_ROOT", tmp_path)
+    app = create_app(ApiSettings(
+        db_path=root,
+        registry_path=tmp_path / "terminals.yaml",
+        final_results_sources_path=config,
+    ))
+    before = hashlib.sha256(root.read_bytes()).digest()
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        assert client.get("/final-results/sources/operational/cand_approved").status_code == 200
+        for source_id in ("missing", "not-sqlite", "no-schema", "incompatible", "corrupt"):
+            refused = client.get(f"/final-results/sources/{source_id}/cand_approved")
+            assert refused.status_code == 404, source_id
+            assert refused.json() == {"detail": "completed final evaluation not found"}
+        # A refused source never weakens the operational route.
+        assert client.get("/final-results/cand_approved").status_code == 200
+    assert hashlib.sha256(root.read_bytes()).digest() == before
+
+
+class _SqliteModuleProxy:
+    """`final_results_report`'s `sqlite3` reference with an injectable `connect`.
+
+    Patching the module attribute rather than the global `sqlite3.connect`
+    keeps the injection inside the module under test; every other symbol
+    (`DatabaseError`, `OperationalError`, ...) still reaches the real module,
+    so the except clauses under test keep their real exception types.
+    """
+
+    def __init__(self, connect: object) -> None:
+        self.connect = connect
+
+    def __getattr__(self, name: str) -> object:
+        return getattr(sqlite3, name)
+
+
+class _Row:
+    def __init__(self, value: object) -> None:
+        self._value = value
+
+    def fetchone(self) -> object:
+        return self._value
+
+
+class _TrackedConnection:
+    """A real read-only connection with a counted close and injectable faults.
+
+    `fail_on` injects the three post-connect failure classes that used to leak:
+    the `query_only` pragma, the schema probe query, and the `user_version`
+    conversion. `probe` forces the schema-state answers instead.
+    """
+
+    def __init__(
+        self,
+        real: sqlite3.Connection,
+        *,
+        fail_on: str | None = None,
+        probe: str | None = None,
+    ) -> None:
+        self._real = real
+        self._fail_on = fail_on
+        self._probe = probe
+        self.close_calls = 0
+
+    def execute(self, statement: str, *args: object) -> object:
+        if self._fail_on == "pragma" and statement == "PRAGMA query_only=ON":
+            raise sqlite3.OperationalError("injected pragma failure")
+        if self._fail_on == "query" and statement.startswith("SELECT 1 FROM sqlite_master"):
+            raise sqlite3.DatabaseError("injected query failure")
+        if statement == "PRAGMA user_version":
+            if self._fail_on == "conversion":
+                return _Row(("not-an-integer",))
+            if self._probe == "incompatible_schema":
+                return _Row((latest_version() - 1,))
+        if self._probe == "missing_schema" and statement.startswith(
+            "SELECT 1 FROM sqlite_master"
+        ):
+            return _Row(None)
+        return self._real.execute(statement, *args)
+
+    def close(self) -> None:
+        self.close_calls += 1
+        self._real.close()
+
+
+def test_readonly_source_closes_the_connection_on_every_post_connect_failure(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """A refused source must never leak its handle, whatever refused it."""
+    database = tmp_path / "root.db"
+    _seed_catalog(database)
+    source = FinalResultsSource("operational", "Operational", database, None)
+    uri = f"{database.resolve().as_uri()}?mode=ro"
+
+    def open_tracked(*, fail_on: str | None = None) -> _TrackedConnection:
+        tracked = _TrackedConnection(sqlite3.connect(uri, uri=True), fail_on=fail_on)
+        monkeypatch.setattr(
+            report_projection, "sqlite3", _SqliteModuleProxy(lambda *args, **kwargs: tracked)
+        )
+        return tracked
+
+    for fail_on, expected in (
+        ("pragma", sqlite3.OperationalError),
+        ("query", sqlite3.DatabaseError),
+        ("conversion", ValueError),
+    ):
+        tracked = open_tracked(fail_on=fail_on)
+        with pytest.raises(expected):
+            report_projection._readonly_source(source)
+        assert tracked.close_calls == 1, fail_on
+
+    # Success hands the connection over: exactly one close, owned by the caller.
+    tracked = open_tracked()
+    connection = report_projection._readonly_source(source)
+    assert tracked.close_calls == 0
+    connection.close()
+    assert tracked.close_calls == 1
+
+
+def test_readonly_source_preserves_declared_causes_and_never_connects_before_them(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The refusal causes are unchanged, and a non-SQLite path is never opened."""
+    database = tmp_path / "root.db"
+    _seed_catalog(database)
+    uri = f"{database.resolve().as_uri()}?mode=ro"
+    connects: list[object] = []
+
+    def open_probed(*, probe: str | None = None) -> _TrackedConnection:
+        tracked = _TrackedConnection(sqlite3.connect(uri, uri=True), probe=probe)
+
+        def connect(*args: object, **kwargs: object) -> object:
+            connects.append(args)
+            return tracked
+
+        monkeypatch.setattr(report_projection, "sqlite3", _SqliteModuleProxy(connect))
+        return tracked
+
+    raw = tmp_path / "raw.txt"
+    raw.write_text("not sqlite", encoding="utf-8")
+    for path, cause in (
+        (tmp_path / "missing.db", "missing"),
+        (raw, "not_sqlite"),
+    ):
+        with pytest.raises(report_projection._SourceUnavailable) as raised:
+            report_projection._readonly_source(
+                FinalResultsSource("probe", "Probe", path, None)
+            )
+        assert raised.value.cause == cause
+    assert connects == []
+
+    for probe, expected_cause, expected_schema in (
+        ("missing_schema", "missing_schema", latest_version()),
+        ("incompatible_schema", "incompatible_schema", latest_version() - 1),
+        (None, "missing_campaign", latest_version()),
+    ):
+        tracked = open_probed(probe=probe)
+        campaign_id = "absent-campaign" if expected_cause == "missing_campaign" else None
+        with pytest.raises(report_projection._SourceUnavailable) as raised:
+            report_projection._readonly_source(
+                FinalResultsSource("probe", "Probe", database, campaign_id)
+            )
+        assert raised.value.cause == expected_cause
+        assert raised.value.schema == expected_schema
+        assert tracked.close_calls == 1

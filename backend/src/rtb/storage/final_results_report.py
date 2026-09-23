@@ -814,30 +814,42 @@ class _SourceUnavailable(ValueError):
 
 
 def _readonly_source(source: FinalResultsSource) -> sqlite3.Connection:
-    """Open an already-existing declared source without migrations or writes."""
+    """Open an already-existing declared source without migrations or writes.
+
+    The CALLER owns the returned connection and closes it. Ownership is only
+    transferred on success: every failure after ``sqlite3.connect()`` -- the
+    ``query_only`` pragma, the schema probe query, the ``user_version``
+    conversion, and the campaign-scope probe, plus any ``_SourceUnavailable``
+    this raises itself -- closes the handle before the failure propagates. A
+    refused source must not leave a read-only connection open, and a
+    successful one must not be closed twice.
+    """
     if not source.path.is_file():
         raise _SourceUnavailable("missing")
     with source.path.open("rb") as handle:
         if handle.read(16) != b"SQLite format 3\x00":
             raise _SourceUnavailable("not_sqlite")
     conn = sqlite3.connect(f"{source.path.resolve().as_uri()}?mode=ro", uri=True)
-    conn.execute("PRAGMA query_only=ON")
-    version = int(conn.execute("PRAGMA user_version").fetchone()[0])
-    campaigns = conn.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='campaigns'"
-    ).fetchone()
-    if campaigns is None:
-        conn.close()
-        raise _SourceUnavailable("missing_schema", version)
-    if version != latest_version():
-        conn.close()
-        raise _SourceUnavailable("incompatible_schema", version)
-    if source.campaign_id is not None and conn.execute(
-        "SELECT 1 FROM campaigns WHERE campaign_id=?", (source.campaign_id,)
-    ).fetchone() is None:
-        conn.close()
-        raise _SourceUnavailable("missing_campaign", version)
-    return conn
+    handed_over = False
+    try:
+        conn.execute("PRAGMA query_only=ON")
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        campaigns = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='campaigns'"
+        ).fetchone()
+        if campaigns is None:
+            raise _SourceUnavailable("missing_schema", version)
+        if version != latest_version():
+            raise _SourceUnavailable("incompatible_schema", version)
+        if source.campaign_id is not None and conn.execute(
+            "SELECT 1 FROM campaigns WHERE campaign_id=?", (source.campaign_id,)
+        ).fetchone() is None:
+            raise _SourceUnavailable("missing_campaign", version)
+        handed_over = True
+        return conn
+    finally:
+        if not handed_over:
+            conn.close()
 
 
 def _source_card(
@@ -940,6 +952,39 @@ def list_multi_source_report_catalogue(
     finally:
         for conn in opened:
             conn.close()
+
+
+def get_source_final_evaluation(
+    sources: tuple[FinalResultsSource, ...], source_id: str, candidate_id: str
+) -> FinalEvaluation | None:
+    """Project ONE typed final evaluation from one confined read-only source.
+
+    This is the typed sibling of :func:`get_multi_source_report_detail`: it
+    answers with the same ``FinalEvaluation`` the operational read model
+    returns, so the selected source decides the identity and the caller never
+    reads across sources. An undeclared source, an unreadable or
+    schema-incompatible source, a source whose declared campaign scope does
+    not own the candidate, and an absent candidate all resolve to ``None`` --
+    the caller fails closed rather than substituting another source's row.
+    """
+    source = next((item for item in sources if item.source_id == source_id), None)
+    if source is None:
+        return None
+    try:
+        conn = _readonly_source(source)
+    except (OSError, sqlite3.DatabaseError, ValueError):
+        return None
+    try:
+        item = get_final_evaluation(conn, candidate_id)
+        if item is None or (
+            source.campaign_id is not None and item.campaign_id != source.campaign_id
+        ):
+            return None
+        return item
+    except (TypeError, ValueError, sqlite3.DatabaseError):
+        return None
+    finally:
+        conn.close()
 
 
 def get_multi_source_report_detail(

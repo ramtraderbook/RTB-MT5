@@ -125,6 +125,7 @@ export function ResultsViewerPage({ source }: { source: ResultsSource }) {
     <Route path="/candidates/:candidateId" element={<CandidateDetail source={source} />} />
     <Route path="/designs/:designId" element={<DesignDetail source={source} />} />
     <Route path="/final-results" element={<><ViewerHeader source={source} /><FinalResultsPage /></>} />
+    <Route path="/final-results/:sourceId/:candidateId" element={<><ViewerHeader source={source} /><FinalResultDetailPage /></>} />
     <Route path="/final-results/:candidateId" element={<><ViewerHeader source={source} /><FinalResultDetailPage /></>} />
     <Route path="*" element={<CampaignList source={source} />} />
   </Routes></main>;

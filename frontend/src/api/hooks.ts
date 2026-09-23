@@ -12,7 +12,13 @@ import { getAuditResults } from "./audits";
 import { getCandidate, getCandidateDossier, getMonteCarloVisualization } from "./candidates";
 import { getReports } from "./reports";
 import { getResearchBinding } from "./research";
-import { getFinalResult, getFinalResults, type FinalResultsQuery } from "./finalResults";
+import {
+  getFinalResult,
+  getFinalResultSourceDetail,
+  getFinalResults,
+  getFinalResultsReport,
+  type FinalResultsQuery,
+} from "./finalResults";
 import type {
   ApprovedPackageResponse,
   AuditResultResponse,
@@ -27,6 +33,7 @@ import type {
   ResearchBindingResponse,
   FinalResultDetailResponse,
   FinalResultListResponse,
+  FinalResultReportResponse,
 } from "./types";
 
 /** `loading: true` while the fetch is in flight; once resolved, the
@@ -170,6 +177,43 @@ export function useFinalResults(query: FinalResultsQuery): ApiState<FinalResultL
   return useApi(() => getFinalResults(query), [key]);
 }
 
+/** The multi-source catalogue the React list renders. Keyed on the serialized
+ * query like `useFinalResults`, so a filter or offset change is one fetch. */
+export function useFinalResultsReport(query: FinalResultsQuery): ApiState<FinalResultReportResponse> {
+  const key = JSON.stringify(query);
+  return useApi(() => getFinalResultsReport(query), [key]);
+}
+
 export function useFinalResult(candidateId: string): ApiState<FinalResultDetailResponse> {
   return useApi(() => getFinalResult(candidateId), [candidateId]);
+}
+
+/** Typed detail of ONE declared source. The source id is a dependency, not a
+ * decoration: switching source for the same candidate id is a new read. */
+export function useFinalResultSourceDetail(
+  sourceId: string,
+  candidateId: string,
+): ApiState<FinalResultDetailResponse> {
+  return useApi(() => getFinalResultSourceDetail(sourceId, candidateId), [sourceId, candidateId]);
+}
+
+/** The candidate dossier exists ONLY for the operational database.
+ *
+ * `enabled: false` resolves to `data: null` WITHOUT issuing a request, so a
+ * non-operational source never reaches the operational-only dossier or
+ * Monte-Carlo endpoints. The hook is still called unconditionally on every
+ * render -- only the fetcher is conditional -- which keeps hook order stable
+ * while a route param changes.
+ */
+export function useOperationalCandidateDossier(
+  candidateId: string,
+  enabled: boolean,
+): ApiState<CandidateDossierResponse | null> {
+  return useApi(
+    () =>
+      enabled
+        ? getCandidateDossier(candidateId)
+        : Promise.resolve<ApiResult<CandidateDossierResponse | null>>({ kind: "ok", data: null }),
+    [candidateId, enabled],
+  );
 }

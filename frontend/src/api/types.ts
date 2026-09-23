@@ -67,6 +67,89 @@ export interface FinalResultDetailResponse extends FinalResultResponse {
   artifacts: Record<"approved_package" | "final_oos_metrics", FinalResultArtifactResponse>;
 }
 
+/** Which declared source a catalogue row came from. `campaign_id` is the
+ * source's own declared scope, `null` when the source is not scoped to one
+ * campaign -- so it identifies the SOURCE, never the result's campaign. */
+export interface FinalResultSourceReference {
+  id: string;
+  label: string;
+  campaign_id: string | null;
+}
+
+/** One declared source, available or not.
+ *
+ * `GET /final-results-report` reports every declared source even when it
+ * cannot be read, so `available: false` with a `cause` is the honest
+ * "results from here are missing" signal. A catalogue that omitted these
+ * entries would make an unreadable pilot indistinguishable from a pilot
+ * that recorded nothing.
+ *
+ * `cause` is `null` for an available source; the values are backend-owned
+ * (`missing`, `not_sqlite`, `missing_schema`, `incompatible_schema`,
+ * `missing_campaign`, `unreadable`) and deliberately NOT enumerated here,
+ * because this app only displays them. */
+export interface FinalResultSourceCoverageItem {
+  source_id: string;
+  label: string;
+  available: boolean;
+  count: number;
+  schema: number | null;
+  cause: string | null;
+}
+
+/** Headline metrics of one completed final evaluation.
+ *
+ * Deliberately NOT `FinalResultResponse`: the multi-source catalogue reads
+ * these from the report projection's recorded summary, which carries no
+ * `total_trades`-independent fields and no `evidence_integrity`. A nullable
+ * metric is unavailable, never zero. */
+export interface FinalResultReportMetrics {
+  total_net_profit: number;
+  return_to_max_drawdown: number | null;
+  max_drawdown: number | null;
+  max_drawdown_percent: number | null;
+  profit_factor: number | null;
+  total_trades: number;
+}
+
+/** One completed result IN ONE SOURCE.
+ *
+ * `result_key` (`<source_id>:<candidate_id>`) is the identity, not
+ * `candidate_id`: the same business candidate id can exist in the
+ * operational database and in an isolated pilot, and those are two distinct
+ * results. React keys, links and collision handling all key off it. */
+export interface FinalResultReportItem {
+  candidate_id: string;
+  campaign_id: string;
+  verdict: "approved" | "rejected";
+  symbol: string;
+  timeframe: string;
+  strategy_id: string;
+  display_name: string;
+  design_id: string | null;
+  completed_at_utc: string;
+  metrics: FinalResultReportMetrics;
+  source: FinalResultSourceReference;
+  result_key: string;
+}
+
+/** `GET /final-results-report` -- the authoritative multi-source catalogue
+ * that the standalone `/reports/final-results.html` page also reads.
+ *
+ * `groups` is the report projection's own symbol/timeframe tally, shaped
+ * exactly like `FinalResultAssetCountResponse`, and `counters` totals every
+ * AVAILABLE source before filtering (matching the operational list, whose
+ * counters are likewise pre-filter). */
+export interface FinalResultReportResponse {
+  items: FinalResultReportItem[];
+  total: number;
+  counters: Record<"approved" | "rejected" | "total", number>;
+  groups: FinalResultAssetCountResponse[];
+  limit: number;
+  offset: number;
+  source_coverage: FinalResultSourceCoverageItem[];
+}
+
 export interface OOSResultResponse {
   id: number;
   campaign_id: number;

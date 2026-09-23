@@ -37,6 +37,7 @@ _ALLOWED_PATHS = frozenset(
         "/candidates/{candidate_id}/monte-carlo-visualization",
         "/designs/{design_id}/dossier",
         "/final-results",
+        "/final-results/sources/{source_id}/{candidate_id}",
         "/final-results/{candidate_id}",
         "/final-results-report",
         "/final-results-report/{candidate_id}",

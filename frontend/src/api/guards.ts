@@ -54,7 +54,9 @@ import type {
   FinalResultAssetCountResponse,
   FinalResultDetailResponse,
   FinalResultListResponse,
+  FinalResultReportResponse,
   FinalResultResponse,
+  FinalResultSourceCoverageItem,
 } from "./types";
 
 /** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
@@ -552,6 +554,110 @@ export function isFinalResultDetailResponse(value: unknown): value is FinalResul
       isFinalResultArtifactResponse(item.approved_package) &&
       isFinalResultArtifactResponse(item.final_oos_metrics),
   });
+}
+
+const FINAL_RESULT_REPORT_METRIC_FIELDS: FieldSpec = {
+  total_net_profit: finiteNum,
+  return_to_max_drawdown: nullable(finiteNum),
+  max_drawdown: nullable(finiteNum),
+  max_drawdown_percent: nullable(finiteNum),
+  profit_factor: nullable(finiteNum),
+  total_trades: integer,
+};
+
+/** One declared source and whether its results could be read.
+ *
+ * `cause` is checked as a nullable string, not against an enumerated set:
+ * the backend owns that vocabulary and a new cause is not a client-side
+ * outage. What IS required is `available` and the presence of `cause` (null
+ * when available), because the catalogue uses exactly those to warn.
+ * `schema` is `number | null` on purpose -- SQLite's `user_version` is an
+ * integer, and `Number.isInteger` on a boolean `true` is false, so a
+ * boolean cannot slip through as `1`. */
+export function isFinalResultSourceCoverageItem(
+  value: unknown,
+): value is FinalResultSourceCoverageItem {
+  return matchesSpec(value, {
+    source_id: nonEmptyStr,
+    label: nonEmptyStr,
+    available: bool,
+    count: integer,
+    schema: nullable(integer),
+    cause: nullable(str),
+  });
+}
+
+/** The source-aware identity of one catalogue row. Validated because the
+ * LIST is built from it: a missing `source` or `result_key` would make two
+ * colliding candidate ids render as one row with a fallback key, which is
+ * exactly the defect this contract exists to prevent. */
+const finalResultReportItem: FieldCheck = (value) =>
+  matchesSpec(value, {
+    candidate_id: nonEmptyStr,
+    campaign_id: nonEmptyStr,
+    verdict: (item) => item === "approved" || item === "rejected",
+    symbol: nonEmptyStr,
+    timeframe: nonEmptyStr,
+    strategy_id: nonEmptyStr,
+    display_name: nonEmptyStr,
+    design_id: nullable(str),
+    completed_at_utc: str,
+    metrics: (item) => matchesSpec(item, FINAL_RESULT_REPORT_METRIC_FIELDS),
+    source: (item) => matchesSpec(item, {
+      id: nonEmptyStr,
+      label: nonEmptyStr,
+      campaign_id: nullable(str),
+    }),
+    result_key: nonEmptyStr,
+  });
+
+export function isFinalResultsReportResponse(
+  value: unknown,
+): value is FinalResultReportResponse {
+  if (!matchesSpec(value, FINAL_RESULTS_REPORT_FIELDS)) return false;
+  if (!isJsonObject(value) || !Array.isArray(value.items)) return false;
+  return hasUniqueSourceAwareIdentities(value.items);
+}
+
+const FINAL_RESULTS_REPORT_FIELDS: FieldSpec = {
+  items: arrayOf(finalResultReportItem),
+  total: integer,
+  counters: (item) => matchesSpec(item, { approved: integer, rejected: integer, total: integer }),
+  groups: arrayOf(isFinalResultAssetCountResponse),
+  limit: integer,
+  offset: integer,
+  source_coverage: arrayOf(isFinalResultSourceCoverageItem),
+};
+
+/** `result_key` must BE the row's own source-qualified identity, and no two
+ * rows in one response may share one.
+ *
+ * Both halves are load-bearing on the client, which is why they are checked
+ * here rather than trusted:
+ *
+ *   - the LIST keys its rows by `result_key` and builds each link from
+ *     `source.id` + `candidate_id`. A key that disagrees with those fields
+ *     means the row is claiming an identity it does not have, so the two
+ *     sources that share a candidate id stop being two rows;
+ *   - a REPEATED key is a response the backend cannot legitimately produce
+ *     (`<source>:<candidate>` is unique per source) and React would silently
+ *     drop one of the duplicates, hiding a completed result.
+ *
+ * A candidate id appearing twice with DIFFERENT source ids stays valid: that
+ * is the collision this contract exists to keep visible. */
+function hasUniqueSourceAwareIdentities(items: unknown[]): boolean {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (!isJsonObject(item)) return false;
+    const { candidate_id: candidateId, result_key: resultKey, source } = item;
+    if (!isJsonObject(source)) return false;
+    if (typeof candidateId !== "string" || typeof resultKey !== "string") return false;
+    const sourceId = source.id;
+    if (typeof sourceId !== "string" || resultKey !== `${sourceId}:${candidateId}`) return false;
+    if (seen.has(resultKey)) return false;
+    seen.add(resultKey);
+  }
+  return true;
 }
 
 const RESEARCH_BINDING_FIELDS: FieldSpec = {

@@ -89,8 +89,13 @@ export function App() {
           <Route path="/research-requests" element={<ResearchRequestsPage />} />
           <Route path="/operator-jobs" element={<OperatorJobsPage />} />
           <Route path="/final-results" element={<FinalResultsPage />} />
+          {/* Source AND candidate in the path: two sources can hold the same
+              business candidate id. The one-segment route below keeps every
+              existing direct URL valid and resolves to the operational
+              source, which is where those URLs always pointed. */}
+          <Route path="/final-results/:sourceId/:candidateId" element={<FinalResultDetailPage />} />
           <Route path="/final-results/:candidateId" element={<FinalResultDetailPage />} />
-          {/* Catch-all: every URL outside the 8 routes above resolves to an
+          {/* Catch-all: every URL outside the routes above resolves to an
               explicit not-found screen instead of a blank `<main>`. */}
           <Route path="*" element={<NotFoundPage />} />
         </Routes>

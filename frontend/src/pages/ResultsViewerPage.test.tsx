@@ -121,4 +121,29 @@ describe("ResultsViewerPage", () => {
     expect(screen.getByText("Read-only results viewer")).toBeInTheDocument();
     expect(screen.getByRole("navigation", { name: "Results viewer navigation" })).toBeInTheDocument();
   });
+
+  it.each([
+    ["/final-results/candidate", "/api/final-results/sources/operational/candidate"],
+    ["/final-results/pilot/candidate", "/api/final-results/sources/pilot/candidate"],
+  ])("routes %s to that source's typed detail", async (route, expected) => {
+    const fetch = vi.fn(async (url: string) => new Response(JSON.stringify(String(url).includes("/dossier") ? {
+      candidate: { candidate_id: "candidate", id: 1, campaign_id: 1, state: "CANDIDATE_REJECTED", params: {}, lineage_strategy_id: null, generation: 1, optimization_passes: 0, parameter_count: 0, complexity_score: 0, created_at_utc: "now" },
+      outcome: "CANDIDATE_REJECTED", outcome_reason: "oos failed", timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [], screening: null, funnel_calibration: null, professional_summary: null, professional_evidence: null, optimization_trials: [],
+    } : {
+      candidate_id: "candidate", campaign_id: "camp", verdict: "rejected", completion: "complete",
+      evidence_integrity: "inconclusive", final_oos_recorded_at_utc: "2026-01-01", strategy_id: "design",
+      strategy_version: 2, symbol: "EURUSD", timeframe: "H1", total_net_profit: -15, profit_factor: null,
+      return_to_max_drawdown: null, max_drawdown: null, max_drawdown_percent: null, total_trades: 3,
+      final_oos_metrics: null,
+      artifacts: { approved_package: { available: false }, final_oos_metrics: { available: false } },
+    }), { status: 200 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<MemoryRouter initialEntries={[route]}><Routes><Route path="*" element={<ResultsViewerPage source={{ mode: "read_only", source_id: "archive", campaign_id: "camp", database_path: "C:/archive.db", reports_root: "C:/reports", schema_version: 1 }} />} /></Routes></MemoryRouter>);
+    expect(await screen.findByText("Recorded final evaluation")).toBeInTheDocument();
+    expect(screen.getByText("Read-only results viewer")).toBeInTheDocument();
+    expect(fetch).toHaveBeenCalledWith(expected, undefined);
+    if (route.split("/").length === 4) {
+      expect(fetch.mock.calls.map(([url]) => String(url)).some((url) => url.includes("/dossier"))).toBe(false);
+    }
+  });
 });

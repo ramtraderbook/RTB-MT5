@@ -1,11 +1,12 @@
 import { Link, useSearchParams } from "react-router-dom";
-import { useFinalResults } from "../api/hooks";
+import { finalResultDetailPath } from "../api/finalResults";
+import { useFinalResultsReport } from "../api/hooks";
+import type { FinalResultReportItem } from "../api/types";
 import { ErrorMessage } from "../components/ErrorMessage";
 import { Loading } from "../components/Loading";
 import { MetricValue } from "../components/MetricValue";
 
 const PAGE_SIZE = 25;
-const text = (value: string) => value;
 
 export function FinalResultsPage() {
   const [params, setParams] = useSearchParams();
@@ -20,7 +21,10 @@ export function FinalResultsPage() {
     limit: PAGE_SIZE,
     offset,
   } as const;
-  const state = useFinalResults(query);
+  // The multi-source report catalogue, not the operational-only list: this is
+  // the same membership `/reports/final-results.html` shows, including
+  // discovered isolated pilots, and each row states its source.
+  const state = useFinalResultsReport(query);
   const updateFilter = (key: string, value: string) => {
     const next = new URLSearchParams(params);
     if (value) next.set(key, value);
@@ -35,9 +39,10 @@ export function FinalResultsPage() {
   };
   if (state.loading) return <Loading />;
   if (state.kind !== "ok") return <ErrorMessage result={state} />;
-  const { items, total, counters, asset_counts, limit } = state.data;
+  const { items, total, counters, groups, source_coverage, limit } = state.data;
   const first = total === 0 ? 0 : offset + 1;
   const last = Math.min(offset + items.length, total);
+  const unavailable = source_coverage.filter((source) => !source.available);
   return <div className="page-stack final-results"><section aria-labelledby="final-results-heading">
     <p className="eyebrow">Read-only evidence catalogue</p><h2 id="final-results-heading">Final results</h2>
     <div className="final-result-kpis" aria-label="Catalogue totals"><div><strong>{counters.total}</strong><span> completed final evaluations</span></div><div><strong>{counters.approved}</strong><span> approved</span></div><div><strong>{counters.rejected}</strong><span> rejected</span></div></div>
@@ -49,12 +54,16 @@ export function FinalResultsPage() {
       <label className="wide">Search<input type="search" value={query.search ?? ""} onChange={(event) => updateFilter("search", event.target.value)} /></label>
     </form>
     <p aria-live="polite">Showing {first}-{last} of {total} filtered final evaluations.</p>
-    {asset_counts.length > 0 && <ul className="asset-counts" aria-label="Asset groups">{asset_counts.map((asset) => <li key={`${asset.symbol}:${asset.timeframe}`}>{asset.symbol} {asset.timeframe} ({asset.count})</li>)}</ul>}
+    {/* A declared source that could not be read is reported, never silently
+        absent: without this an unreadable pilot looks like a pilot that
+        simply recorded nothing. */}
+    {unavailable.length > 0 && <ul className="source-coverage-warnings" aria-label="Unavailable final results sources">{unavailable.map((source) => <li key={source.source_id}>{source.label} is unavailable{source.cause ? ` (${source.cause})` : ""}; its results are omitted from this catalogue.</li>)}</ul>}
+    {groups.length > 0 && <ul className="asset-counts" aria-label="Asset groups">{groups.map((group) => <li key={`${group.symbol}:${group.timeframe}`}>{group.symbol} {group.timeframe} ({group.count})</li>)}</ul>}
     {total === 0 ? <p>No completed final evaluations are recorded.</p> : items.length === 0 ? <p>No final evaluations match the current filters.</p> : <ResultsTable items={items} />}
     <nav className="campaign-pagination" aria-label="Final results pagination"><button type="button" disabled={offset === 0} onClick={() => updateOffset(Math.max(0, offset - limit))}>Previous</button><span>Page {Math.floor(offset / limit) + 1}</span><button type="button" disabled={offset + items.length >= total} onClick={() => updateOffset(offset + limit)}>Next</button></nav>
   </section></div>;
 }
 
-function ResultsTable({ items }: { items: import("../api/types").FinalResultResponse[] }) {
-  return <div className="job-table-wrap" tabIndex={0} aria-label="Final evaluation results"><table className="job-table final-results-table"><caption>Persisted final-OOS evidence</caption><thead><tr><th>Strategy / version</th><th>Asset</th><th>Final date</th><th>Verdict</th><th>Net profit</th><th>Return / max DD</th><th>Max DD</th><th>Profit factor</th><th>Trades</th></tr></thead><tbody>{items.map((item) => <tr key={item.candidate_id}><th scope="row"><Link to={`/final-results/${encodeURIComponent(item.candidate_id)}`}>{item.strategy_id} v{item.strategy_version}</Link><br /><small>{text(item.campaign_id)}</small></th><td>{item.symbol} {item.timeframe}</td><td>{item.final_oos_recorded_at_utc}</td><td>{item.verdict === "approved" ? "Approved for demo" : "Rejected"}</td><td><MetricValue value={item.total_net_profit} /></td><td><MetricValue value={item.return_to_max_drawdown} /></td><td><MetricValue value={item.max_drawdown} /> / <MetricValue value={item.max_drawdown_percent} unit="%" /></td><td><MetricValue value={item.profit_factor} /></td><td><MetricValue value={item.total_trades} /></td></tr>)}</tbody></table></div>;
+function ResultsTable({ items }: { items: FinalResultReportItem[] }) {
+  return <div className="job-table-wrap" tabIndex={0} aria-label="Final evaluation results"><table className="job-table final-results-table"><caption>Persisted final-OOS evidence</caption><thead><tr><th>Strategy</th><th>Source</th><th>Asset</th><th>Final date</th><th>Verdict</th><th>Net profit</th><th>Return / max DD</th><th>Max DD</th><th>Profit factor</th><th>Trades</th></tr></thead><tbody>{items.map((item) => <tr key={item.result_key}><th scope="row"><Link to={finalResultDetailPath(item.source.id, item.candidate_id)}>{item.display_name}</Link><br /><small>{item.campaign_id}</small></th><td>{item.source.label}</td><td>{item.symbol} {item.timeframe}</td><td>{item.completed_at_utc}</td><td>{item.verdict === "approved" ? "Approved for demo" : "Rejected"}</td><td><MetricValue value={item.metrics.total_net_profit} /></td><td><MetricValue value={item.metrics.return_to_max_drawdown} /></td><td><MetricValue value={item.metrics.max_drawdown} /> / <MetricValue value={item.metrics.max_drawdown_percent} unit="%" /></td><td><MetricValue value={item.metrics.profit_factor} /></td><td><MetricValue value={item.metrics.total_trades} /></td></tr>)}</tbody></table></div>;
 }
