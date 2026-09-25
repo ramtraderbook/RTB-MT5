@@ -104,7 +104,8 @@ del SO.
 7. Abra en React la campaña creada y pulse **Work on this campaign**.
 8. En la sesión MCP abierta, pida al LLM que llame a `bind_campaign` y confirme
    el binding de esa campaña.
-9. Pida al LLM un candidato `GENERATED`, sin consumir OOS.
+9. Confirme la interpretación exacta de la estrategia (identificador y revisión)
+   y luego pida al LLM un candidato `GENERATED`, sin consumir OOS.
 10. Revise la evidencia previa y decida si autoriza el único uso de OOS.
 11. El LLM conduce el pipeline hasta rechazo, inconclusión o aprobación.
 12. Cierre la investigación con un resumen auditable.
@@ -132,7 +133,7 @@ y qué evidencia las refutaría.
 
 | Participante | Responsabilidad |
 |---|---|
-| Persona | Define el objetivo, aporta datos reales, resuelve ambigüedades y autoriza decisiones irreversibles. |
+| Persona | Define el objetivo, aporta datos reales, resuelve ambigüedades, aprueba la interpretación antes de la autoría y autoriza decisiones irreversibles. |
 | LLM en la TUI | Interpreta, revisa memoria, prepara artefactos, llama MCP, ejecuta comandos y explica evidencia. |
 | RTB-MT5 | Valida contratos, limita intentos, protege OOS y conserva evidencia. No invoca otro modelo. |
 | MetaTrader 5 | Compila el EA y ejecuta Strategy Tester. |
@@ -405,7 +406,7 @@ Esa ruta no crea una campaña. La única escritora de campaña es
 |---|---|
 | 1. Preparar perfil | Perfil profesional válido; todavía no existe campaña creada por Doctor. |
 | 2. Previsualizar y autorizar | La autorización compromete exactamente una campaña, la solicitud inmutable y la autoridad de misión. |
-| 3. Vincular y crear | Vinculá la campaña; después creá, verificá y minteá con las operaciones MCP existentes. |
+| 3. Vincular y crear | Vinculá la campaña; después creá, verificá y minteá con las operaciones MCP existentes. Antes de escribir MQL5 se confirma la interpretación exacta (identificador y revisión); el runner recibe el diseño y el código ya preparados y no verifica esa aprobación. |
 | 4. Admitir y ejecutar | Esperá `PIPELINE_ADMITTED`; el drive ligado a la misión compromete binding del job, intención OOS y presupuesto de admisión antes del lanzamiento. |
 | 5. Entregar y leer | Cuando el job nativo exacto esté terminal (`succeeded`, `failed`, `refused` o `lost`), obtené su digest desde `get_unattended_mission_progress` y entregalo. Mientras esté queued/running no hay digest entregable. No entregues textos de veredicto. |
 
@@ -447,25 +448,151 @@ ambigüedades. RTB-MT5 valida y persiste; no reinterpreta el texto con otro mode
 
 Recorrido real:
 
-1. `submit_research_request`: registra intención y modo.
-2. Resolución humana de ambigüedades.
-3. `advance_research_request`: confirma el diseño.
-4. `check_prior_attempts`: evita repetir antes de crear.
-5. `register_strategy_design` y `write_project_file`: registran y escriben.
-6. `compile_project`, `run_static_checks`, `run_smoke` y `run_semantic`.
-7. `freeze_and_mint`: crea el candidato `GENERATED`.
+1. `check_prior_attempts`: primer acto de autoría. Compara el diseño con intentos
+   de todas las campañas y, cuando esta ruta lo permite, ocurre antes de
+   registrar la solicitud y el diseño. La confirmación de intención no lo
+   reemplaza.
+2. `submit_research_request`: registra la instrucción, el modo y el diseño
+   validado.
+3. Resolución humana de ambigüedades.
+4. `advance_research_request`: valida el checkpoint inmutable (la solicitud y el
+   diseño deben coincidir) y habilita la autoría. **No es aprobación humana de la
+   intención**: es una comprobación nativa y no recibe ni registra una
+   confirmación de la persona.
+5. **Confirmación de intención:** antes de escribir MQL5, el LLM presenta la
+   interpretación exacta (identificador y revisión, con ejemplos concretos de
+   acción y de ausencia de operación) y espera una aprobación explícita. Sin
+   aprobación no se prepara código fuente ni se lanza un runner.
+6. `register_strategy_design` y `write_project_file`: registran y escriben.
+7. `compile_project`, `run_static_checks`, `run_smoke` y `run_semantic`.
+8. `freeze_and_mint`: crea el candidato `GENERATED`.
 
 Smoke confirma ejecución básica, no rentabilidad. `GENERATED` significa que
 existe un candidato verificable, no que tenga edge.
 
-```text
-Registra esta solicitud en modo AUTOMATIC y sigue cada next_action de MCP.
-Resuelve conmigo ambigüedades materiales. Llama a check_prior_attempts antes del
-diseño. Construye, compila, verifica y congela un único candidato GENERATED.
+La confirmación es un protocolo cooperativo documentado, no un gate del backend:
+ningún campo, tabla o argumento del programa la exige. Ver
+`docs/AUTHOR_INTENT_CONFIRMATION.md`. No autoriza ejecución, OOS, campaña ni
+trading; esos permisos siguen siendo decisiones separadas, y las etapas nativas
+continúan después de la aprobación sin preguntas rutinarias.
 
-No conduzcas la evaluación ni consumas OOS. Resume reglas, parámetros,
+```text
+Registre esta solicitud en modo AUTOMATIC y siga cada next_action de MCP.
+Resuelva conmigo las ambigüedades materiales, una por vez.
+Llame a check_prior_attempts antes del diseño.
+
+Antes de escribir MQL5, presénteme la interpretación exacta con identificador y
+revisión, más al menos un ejemplo de acción y uno de ausencia de operación.
+Espere mi aprobación explícita de esa revisión; sin ella no prepare código ni
+lance el runner.
+
+Construya, compile, verifique y congele un único candidato GENERATED.
+No conduzca la evaluación ni consuma OOS. Resuma reglas, parámetros,
 verificaciones, candidate_id y evidencia.
 ```
+
+Nota sobre el orden: `check_prior_attempts` es el primer acto de autoría y, cuando
+esta ruta lo permite, se ejecuta antes de `submit_research_request`. La secuencia
+nativa de la solicitud (`submit_research_request` → ambigüedades →
+`advance_research_request`) conserva ese orden porque el programa lo exige, y
+validar el checkpoint inmutable no es aprobación de intención. Si la solicitud o
+el diseño ya están registrados, no reescriba registros inmutables para simular
+una aprobación ni para reordenar el chequeo previo: confirme la interpretación y
+autorice solo lo aprobado.
+
+### Ejemplo de autoría nueva
+
+Ejemplo hipotético —el identificador no está registrado— de la aprobación que
+precede a cualquier escritura MQL5:
+
+```text
+Interpretación: 20260917-eurusd-h1-range-breakout-001
+Revisión: v1
+Regla: entrar en la dirección de la ruptura al cierre H1; respetar el filtro de sesión declarado.
+Acción: cierre H1 confirma la ruptura y la sesión está habilitada -> aplicar la entrada.
+Sin operación: la misma ruptura ocurre en sesión bloqueada -> no entrar.
+
+¿Aprueba exactamente 20260917-eurusd-h1-range-breakout-001 / v1 para preparar el código?
+Persona: Sí, apruebo exactamente esa interpretación / v1 para preparar el código.
+```
+
+Solo una respuesta afirmativa inequívoca para ese identificador y revisión permite
+preparar el código. Después, el flujo nativo registra el diseño y ejecuta compilación, controles
+estáticos, smoke y verificación semántica; `freeze_and_mint` aplica sus propios
+gates nativos. Un mint exitoso **no acredita por sí solo un smoke PASS**: la
+calificación técnica de una versión exige la evidencia de smoke vinculada a esa
+fuente y binario. La publicación en el catálogo, cuando está conectada, sucede
+después del mint nativo exitoso; no se publica por adelantado.
+Esto no aprueba la campaña ni autoriza el drive o OOS.
+
+### Ejemplo de reutilización con identidad fijada
+
+Para evaluar una estrategia cuyo origen es XAUUSD/H1 en AUDCAD/H1, abra la vista
+**Strategy library** en `/strategies`, elija la versión inmutable, revise su detalle
+y complete la vista previa con los valores reales del objetivo: AUDCAD, H1, dirección
+admitida, perfil, capital, inputs y ventanas declaradas. La lista, el detalle y la
+vista previa son de solo lectura. Si la compatibilidad resulta ejecutable, copie la
+instrucción de preparación que presenta la vista; no descarga código ni EX5.
+
+La autorización debe confirmar la interpretación exacta del objetivo AUDCAD/H1
+(identificador y revisión) antes de cualquier preparación o ejecución. Se conserva
+el mismo algoritmo y los bytes originales de la fuente: no se reescribe ni adapta
+la lógica para el nuevo símbolo. El objetivo conserva su propio diseño, campaña,
+perfil de ejecución y magic number; no hereda los del origen. Un smoke del origen
+no es prueba para el objetivo, y ni una vista compatible ni un smoke demuestran
+rentabilidad.
+
+Para `scripts/run_unattended_mission.py`, la forma de reutilización usa
+`source_mode: "library"` y todos los campos siguientes. Este fragmento es solo
+ilustrativo y **no es ejecutable**: cada marcador debe sustituirse por datos
+reales confirmados, las ventanas deben pertenecer al horizonte de la campaña y
+los inputs deben coincidir exactamente con el diseño objetivo (`{}` solo si no
+hay inputs declarados). No invente un profile ID, capital, dirección, inputs ni
+fechas.
+
+```json
+{
+  "source_mode": "library",
+  "library_declaration": {
+    "version_id": "<version_inmutable>",
+    "expected_manifest_sha256": "<sha256_del_manifest>",
+    "symbol": "AUDCAD",
+    "timeframe": "H1",
+    "direction": "<LONG_o_SHORT_declarado_por_el_objetivo>",
+    "profile_id": "<profile_id_del_objetivo>",
+    "requested_capital": "<capital_declarado_para_el_objetivo>",
+    "requested_inputs": {
+      "<nombre_de_input_del_objetivo>": "<valor_confirmado>"
+    },
+    "evaluation_windows": [
+      ["<inicio_UTC_confirmado>", "<fin_UTC_confirmado>"]
+    ]
+  }
+}
+```
+
+El runner compacto también exige el bundle completo de campaña/solicitud/diseño,
+la autorización, el perfil de pipeline y los demás datos de preparación; este
+fragmento no es una configuración completa ni debe ejecutarse. No use esa ruta
+hasta obtener la confirmación de intención explícita para el identificador y la
+revisión del objetivo y la autorización de misión correspondiente. El runner
+exige `drive_arguments.oos_spend_confirmed` como booleano explícito: declare
+`false` si no hay autorización específica para gastar OOS; no existe una
+confirmación implícita.
+
+Si falta o está alterado el blob o un perfil fijado, o la dirección no está
+admitida por el diseño objetivo, el flujo debe detenerse de forma cerrada. No pida
+al LLM que reescriba o reconstruya la fuente. Si el mint de **la autoría original**
+ya tuvo éxito pero falló la publicación del catálogo, conserve el resultado mint
+y reintente solo el registro/proyección idempotente (`register_strategy_version`);
+no vuelva a mintear ni a ejecutar backtests para reparar el catálogo. Si la
+evidencia de smoke original quedó obsoleta por la instrumentación del mint ligado
+al perfil, ejecute la compilación y el smoke post-mint por la vía nativa sancionada
+**para ese sujeto original** y luego reintente su publicación. La evaluación
+reutilizada tiene verificaciones propias y un enlace a la versión, no publica
+otra versión ni hereda esa evidencia. Un paquete solo puede estar disponible
+tras `APPROVED_FOR_DEMO` de ese objetivo y la exportación existente; `/packages`
+es la lista general y no implica elegibilidad de este candidato.
 
 `STAGED` permite detenerse en cada checkpoint si se desea mayor control.
 
@@ -807,6 +934,10 @@ necesaria. No reconstruyas evidencia para ocultar el problema.
   y robustez corren en M1 OHLC y son **no decisivas**: no pueden aprobar nada por
   sí solas. La lista corta tiene dos posiciones ordenadas y predeclaradas; si
   fallan ambas, el candidato se rechaza sin OOS.
+- La confirmación de intención precede a la escritura de MQL5 y a cualquier
+  lanzamiento del runner; es un protocolo cooperativo documentado, no un gate
+  del backend. `advance_research_request` valida el checkpoint inmutable, no la
+  intención humana. Ver `docs/AUTHOR_INTENT_CONFIRMATION.md`.
 - Los estados posteriores a OOS releen evidencia previa; no miden nada
   nuevo. Nunca informe un walk-forward o una sensibilidad como si se
   hubieran ejecutado después del examen.
@@ -835,6 +966,10 @@ protege el experimento y la evidencia. MetaTrader 5 ejecuta las pruebas. React
 permite observar y autorizar acciones cerradas. Ninguna pieza garantiza edge:
 la calidad nace de hipótesis claras, límites previos y una lectura honesta de la
 evidencia.
+
+Antes de la autoría, la persona confirma la interpretación exacta (identificador
+y revisión) y esa aprobación no cambia los gates nativos, no autoriza OOS y no
+agrega una quinta decisión operativa.
 
 ## Estrategias fijas y parametrizadas
 

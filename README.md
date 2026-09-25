@@ -122,7 +122,9 @@ authority. It exposes no PUT/PATCH/DELETE route and never installs a bundle or
 operates MT5.
 
 For terminal registration, candidate execution, UI interpretation, resume
-semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md).
+semantics, and troubleshooting, follow the [operator guide](docs/GUIA_DE_USO.md),
+including its [new-author and pinned-reuse handoff examples](docs/GUIA_DE_USO.md#8-registrar-y-construir-el-candidato).
+
 
 ## Current capabilities
 

@@ -31,6 +31,14 @@ material ambiguities before execution, rather than asking constant happy-path
 questions. Automatic continuation stays within frozen authority and policy;
 real gates, faults, limits, and user-selected checkpoints still stop work.
 
+**Intent confirmation at the preparation boundary.** Before AI prepares MQL5
+source for a new interpretation, it presents the exact interpreted strategy —
+identifier plus revision, with concrete action and no-trade examples — and stops
+for one explicit human approval. It grants no execution, OOS, campaign or trading
+authority, and the four stop-and-ask decisions below keep their count and
+content: this is a separate preparation-boundary step, never a fifth decision.
+Canonical workflow: `docs/AUTHOR_INTENT_CONFIRMATION.md`.
+
 The existing frontend and chat should present measured native results and
 decisions, with AI interpretation clearly separated from authoritative evidence.
 This is their required role, not a claim that AI/UI integration already exists
@@ -816,7 +824,10 @@ continuation" instead; do not combine its authorization with campaign creation h
    normal unattended sequencing lives in the shared client, not in the server
    or improvised LLM choreography. `AUTOMATIC` respects frozen authority and
    native gates; `STAGED` preserves checkpoint pauses. React monitors persisted
-   request projections but cannot create or advance them.
+   request projections but cannot create or advance them. Direct MCP clients
+   follow the same intent-confirmation expectation as every other path: the
+   server does not sequence those calls and does not enforce the confirmation
+   (`docs/AUTHOR_INTENT_CONFIRMATION.md`).
 4. React reads candidate readiness and process inventory, then creates a
    durable drive only after the required OOS confirmation. It never kills MT5.
 5. The standard driver composes staged optimization, authenticated tester
@@ -1504,6 +1515,12 @@ in one place and left the other two saying something different. This is
 the first act of work on an idea, ahead of `register_strategy_design`
 and well ahead of any MQL5.
 
+**Intent confirmation follows this check and precedes any MQL5 preparation.**
+The prior-attempt memory stays the first act and is neither replaced nor
+duplicated by it. A confirmed interpretation is required before source is
+written for it and before a runner is launched for it — see
+`docs/AUTHOR_INTENT_CONFIRMATION.md`.
+
 The machinery has existed since migration 017 and was, in practice,
 never used: `prior_attempts` arrived as a field in a payload that a
 session could skim past, and nothing in this protocol obliged anyone to
@@ -1745,6 +1762,12 @@ Pi should translate the operator's intent into the normalized declaration files,
 write one compact `prepare` config, and invoke the shared command above. Complete
 legacy configs retain the same path and meaning.
 
+**Intent confirmation sits at that boundary, before source preparation.** This
+runner receives an already-written design and MQL5 source and has no confirmation
+hook, so it neither checks nor enforces the human approval described in
+`docs/AUTHOR_INTENT_CONFIRMATION.md`. Confirmation must therefore happen before PI
+writes that source or launches this command for a new interpretation.
+
 The shared client previews, authorizes, binds, checks prior attempts, authors,
 verifies, and mints before mission-bound driving, polling, and native-evidence
 submission. The driver selects stages from persisted state and gates. The table
@@ -1850,6 +1873,16 @@ creation-time robustness and OOS-promotion pins).
   authority and policy without routine midway questions; stop for a native gate,
   fault, budget/limit, or user-selected checkpoint and report the persisted state.
 
+Intent confirmation is required in BOTH modes and is not part of that list. In
+both, the session displays the exact identifier plus revision and obtains an
+explicit affirmative response at the preparation boundary; neither a full
+declaration nor the campaign's creation establishes that approval by itself. In
+`desatendido` the approval is obtained before source preparation and runner
+launch and is not a recurring midway question; if that exact approval is absent,
+stop. It is one step, not a recurring checkpoint, and it adds no fifth stop to
+the four below, which keep their count and content
+(`docs/AUTHOR_INTENT_CONFIRMATION.md`).
+
 A declared `desatendido` campaign still stops if an undeclared decision appears
 at runtime. The alternative would be for the session to invent an operator
 answer. Recovery is a new campaign with a complete declaration, never a mode
@@ -1911,6 +1944,13 @@ static checks, smoke, semantic verification, and minting — the whole
 RTB-Flow front, up to a candidate sitting at `GENERATED`. Do not narrate
 a plan and wait for approval on steps that have an obvious correct
 answer.
+
+One approval is not a routine question and is never skipped: the exact strategy
+interpretation is confirmed once at the preparation boundary before any MQL5
+source is prepared for it (`docs/AUTHOR_INTENT_CONFIRMATION.md`). After that
+approval this default resumes unchanged, and it never retroactively interrupts or
+revokes already-authorized in-flight work: a new or materially changed
+interpretation pauses before its own authoring.
 
 In `acompañado` mode, stop and ask ONLY when the next action is genuinely
 the operator's call:
