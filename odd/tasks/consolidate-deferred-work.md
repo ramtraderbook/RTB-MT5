@@ -26,8 +26,8 @@ This work does not implement the separately approved percent-range, SPP-statisti
 
 ## Work unit
 
-- [ ] T1 — Publish the canonical status register, transfer conflicting live-register authority, reconcile approved versus deferred scope, validate links/statuses, persist the full task mirror and canonical locator, and create a scoped Conventional Commit.
-  - Route: delegated; preparation and multi-document writing triggers.
+- [x] T1 — Publish the canonical status register, transfer conflicting live-register authority, reconcile approved versus deferred scope, validate links/statuses, persist the full task mirror and canonical locator, and create a scoped Conventional Commit.
+  - Route: delegated; preparation and multi-document writing triggers. Parent closure is a mechanical one-file evidence update after resolving the native scope declaration.
   - Acceptance: stable D1-D5 IDs and rationale survive; current accepted profile/SPP work is not deferred; joint expansion is pending; historical closures and uncertain items are explicitly separated.
   - Checks: structural readback, internal/relative link validation, source/status reconciliation, scoped whitespace/diff review, exact commit membership, native review applicability.
 
@@ -43,9 +43,12 @@ This work does not implement the separately approved percent-range, SPP-statisti
 - Structural readback and status/source reconciliation passed: 48 unique status IDs, full D1-D5 rationale, approved A1 distinct from pending P1/P2, and historical/uncertain records separated. Introduced relative links and the D1-D5 heading anchor were checked; the untracked activation record remains an explicitly local source, not a broken committed link.
 - Scoped `git diff --check` passed. Existing Git LF-to-CRLF notices are disclosed, not suppressed; no source-mutating formatter was run.
 - Canonical locator/role saved and fully retrieved as #9171 under `architecture/deferred-work-source`; task mirror #9170 and author-intent mirror #8997 read back in full. Native PowerShell quoting initially dropped two quotation marks in #8997; corrected the CLI argument and confirmed exact LF-normalized full-content equality before delivery.
-- Commit membership and native work-unit assessment remain pending before T1 closure.
+- Content commit: `3cda271ac5dee32937ac635bdad4fc2f3bb703ae` (`docs: consolidate deferred-work status`), exactly seven authorized paths, 273 additions and 15 deletions. All 22 introduced links/anchors and commit membership passed.
+- Initial native assessment was unassessable because unrelated untracked files lacked a declaration. Parent obtained the native inventory and explicitly excluded them; none were modified or included.
+- Native content result: low risk, `non_executable_only`, no reviewer lenses, lineage `review-3f7bb817ec774c33`. The provider closed the review approved; its exact acknowledgement returned `acknowledged`, followed by terminal `target_already_acknowledged`. No additional gate receipt or runtime PASS is claimed.
+- Content delivery completed; final bookkeeping commit and its separate assessment are recorded in Engram delivery topic `odd/consolidate-deferred-work/delivery` to avoid a self-referential commit ID in this file.
 - Initial branch boundary: `f5471571cfab7213c232a9b2c264ed813988dabd`; index empty, unrelated untracked files preserved. Recheck the actual boundary and owned-file hashes immediately before delivery.
 
 ## Next step and rollback
 
-Write the scoped documentation work unit using the verified source map, then validate and persist its actual outcome. Reverting only the owned documentation changes restores previous navigation/status ownership without changing runtime behavior or evidence.
+The canonical register is available at `docs/DEFERRED_WORK.md` and its locator is persisted in #9171. Await the user's decision on expanded joint-parameter robustness before treating P1 as approved or deferred; the other approved enhancements remain unimplemented by this documentation work. Reverting only the owned documentation changes restores previous navigation/status ownership without changing runtime behavior or evidence.
