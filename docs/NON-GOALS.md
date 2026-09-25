@@ -1,7 +1,9 @@
 # Declared non-goals
 
-This file is the single register of things this codebase **deliberately
-does not do**. Each entry was a decision, not an oversight.
+This file preserves detailed rationale for things this codebase **deliberately
+does not do**. Each entry was a decision, not an oversight. The
+[canonical project status register](DEFERRED_WORK.md) indexes these conditional
+non-goals alongside deferrals, accepted work and unresolved decisions; maintain current status there.
 
 ## How to read this file
 

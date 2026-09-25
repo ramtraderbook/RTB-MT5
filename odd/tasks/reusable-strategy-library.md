@@ -10,7 +10,7 @@
 | Operational exclusions | No real campaign creation/execution, production database migration/import, MetaTrader, OOS spending, installation/trading, commits, remote operations or deployment |
 | Canonical file | `odd/tasks/reusable-strategy-library.md` |
 | Full Engram mirror | Project `rtb-mt5`, topic `odd/reusable-strategy-library/tasks`, observation #9042; complete LF-normalized UTF-8 text stored as gzip+base64 with SHA-256 and decode instructions because direct Engram text truncates this document |
-| Related work | [Intent confirmation and deferred register](author-intent-confirmation.md); D2 is related, not implemented or closed by this feature |
+| Related work | [Intent confirmation](author-intent-confirmation.md) and [canonical deferred register](../../docs/DEFERRED_WORK.md#authoring-d1-d5); D2 is related, not implemented or closed by this feature |
 | Progress | T1-T7 locally implemented and independently checked within stated limits; real-terminal proof pending |
 
 ## Outcome and normal user flow

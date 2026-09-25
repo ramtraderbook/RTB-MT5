@@ -1,5 +1,9 @@
 # Roadmap
 
+For current deferred work, accepted followups and unresolved decisions, use the
+[canonical status register](DEFERRED_WORK.md). Dated phase notes below remain history,
+not an independent active backlog or permission to resume work.
+
 Phase-by-phase plan for RTB-MT5. Nine top-level phases; each substantial
 phase is delivered as its own SDD change (`openspec/changes/…`) and this
 file is updated as each phase's PRs land.

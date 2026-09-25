@@ -1,6 +1,6 @@
 # Confirm strategy intent before authoring: PI implementation handoff
 
-**Decision:** add one explicit human confirmation of the interpreted strategy before PI writes MQL5. Implement this first as an operator/agent workflow, not a new backend gate. All other improvements remain deferred below.
+**Decision:** add one explicit human confirmation of the interpreted strategy before PI writes MQL5. Implement this first as an operator/agent workflow, not a new backend gate. D1-D5 remain deferred in the canonical register linked below.
 
 | Status | Value |
 | --- | --- |
@@ -168,15 +168,11 @@ This follow-up does not reopen T1-T5 and does not activate D1-D5. It distinguish
 
 ## Deferred register — not authorized for implementation
 
-Deferred items live HERE, with the same full Engram mirror. No second backlog, automatic activation, or implicit approval is created.
-
-| ID | Deferred proposal | Why deferred / reactivation condition | Expected benefit and adverse effects |
-| --- | --- | --- | --- |
-| D1 | Measure interpretation, authoring, compilation, verification, and repair durations/attempts | Current priority is intent fidelity. Revisit when user authorizes a bounded measurement effort to identify the real bottleneck. | Enables evidence-based optimization; adds logging/maintenance and does not itself make runs faster. |
-| D2 | Reuse proven strategy skeletons and actionable repair feedback | Separate author-quality work. Revisit after repeated error classes/families are measured and user approves the scope. | May reduce repeated mistakes; template maintenance, stale patterns, and constraining unusual strategies are risks. |
-| D3 | Independent semantic verification, initially one supported strategy | Important but larger design/data-consistency effort. Revisit with a selected strategy, independent expected-behavior source, and explicit authorization. | Less reliance on EA self-report; additional implementation cost and false alarms from data/timing differences. |
-| D4 | Safe reuse of unchanged verification evidence | No performance evidence or complete equivalence contract yet. Revisit after D1 and a reviewed identity/invalidation design. | Could avoid redundant work; stale evidence can approve the wrong result. Source hash alone is insufficient. Do not remove the final verification now. |
-| D5 | Deterministic universal MQL5 generator | Out of current scope; feasibility investigation ONLY if separately requested, with supported language/strategy limits defined first. | Restricted generators may improve consistency; arbitrary natural language cannot be assumed covered, and cost/constraints may exceed the benefit. |
+**Authority transfer, 2026-09-25:** current D1-D5 status, purpose, reopening conditions,
+benefits and risks now live in the [canonical project register](../../docs/DEFERRED_WORK.md#authoring-d1-d5).
+This supersedes the former HERE-only live register, not its decisions or this task's historical evidence.
+All five remain deferred; the reusable library does not close D2. No automatic activation or implicit approval is created.
+This document and its full Engram mirror retain the author-intent workflow and original decision lineage.
 
 **Not recommended or approved backlog:** arbitrary retry reductions, shorter test windows, or weakening acceptance examples to avoid inconclusive results. Reconsider only with evidence and explicit agreement on the resulting loss of coverage; never apply them as incidental speed improvements.
 
