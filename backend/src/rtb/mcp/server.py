@@ -99,6 +99,24 @@ identically to `authoring_context`: a server granted either capability
 but constructed with `verification_context=None` raises
 `VerificationContextMissingError` at `__init__` time. The verify/mint
 handlers likewise ignore `connection` entirely.
+
+`strategy_library_context` (feature `reusable-strategy-library`, work units
+T2/T3/T4b) is the OPTIONAL registration and materialization authority behind
+the library's WRITE tools, `register_strategy_version` and
+`materialize_strategy_version`, which ride the EXISTING
+`Capability.AUTHOR_STRATEGY` grant -- no new capability member, so an
+`audit_readonly` terminal cannot represent them and never constructs them. The
+grant also covers the library's read-only projections. It is
+resolved per dispatch from the LIVE session when one exists, so an open
+session that switches campaign through its own `bind_campaign` publishes AND
+materializes against the campaign current at DISPATCH; a non-live composition
+may inject one explicitly. Neither is a hard requirement, and that is a
+deliberate departure from the two seams above: a server built without either
+simply does NOT register the tools (visible in `tool_names`), and a live bundle
+that carries no library context gets a structured
+`StrategyLibraryContextMissingError` refusal rather than an `AttributeError`
+from inside the handler. The production research composition root always
+provides one (`rtb.mcp.session.build_live_research_session()`).
 """
 
 from __future__ import annotations
@@ -130,6 +148,10 @@ from rtb.mcp.research_workflow import (
     build_research_workflow_tool_definitions,
 )
 from rtb.mcp.session import LiveResearchSession, LiveResearchSessionRef
+from rtb.mcp.strategy_library import (
+    StrategyLibraryContext,
+    build_strategy_library_tool_definitions,
+)
 from rtb.mcp.verification import (
     VerificationContext,
     build_mint_tool_definitions,
@@ -283,6 +305,28 @@ def _handle_read_market(
             "open_orders": [asdict(o) for o in market.list_open_orders(connection)],
         }
     )
+
+
+def _current_library_context(
+    live_session: LiveResearchSessionRef[LiveResearchSession],
+) -> Callable[[], StrategyLibraryContext | None]:
+    """Bind the library registration tool to the CURRENT live session bundle.
+
+    A function returning the accessor, rather than an inline lambda assigned in
+    `__init__`: the returned callable is invoked per DISPATCH, so an open
+    research session that switches campaign through its own `bind_campaign`
+    tool is immediately publishing against the new campaign. `None` is a
+    truthful answer (a bundle assembled without a library context), and the
+    adapter turns it into a structured refusal.
+    """
+    return lambda: live_session.current().strategy_library_context
+
+
+def _injected_library_context(
+    context: StrategyLibraryContext,
+) -> Callable[[], StrategyLibraryContext | None]:
+    """Bind the tool to a context injected for a NON-live composition."""
+    return lambda: context
 
 
 def _declaration_only_handler(capability_name: str) -> _ToolHandler:
@@ -459,6 +503,7 @@ class RtbMcpServer:
         authoring_context: AuthoringContext | None = None,
         request_context: ResearchRequestContext | None = None,
         verification_context: VerificationContext | None = None,
+        strategy_library_context: StrategyLibraryContext | None = None,
         research_workflow_context: ResearchWorkflowContext | None = None,
         professional_claim_recovery_context: ProfessionalClaimRecoveryContext | None = None,
         live_session: LiveResearchSessionRef[LiveResearchSession] | None = None,
@@ -507,10 +552,24 @@ class RtbMcpServer:
             current_authoring_context = lambda: live_session.current().authoring_context  # noqa: E731
             current_request_context = lambda: live_session.current().request_context  # noqa: E731
             current_verification_context = lambda: live_session.current().verification_context  # noqa: E731
+            # Read from the LIVE bundle, never captured once: an open session that
+            # switches campaign through its own `bind_campaign` tool publishes a
+            # new `LiveResearchSession`, and the library tool must record against
+            # the campaign that is current at DISPATCH, not the one at startup.
+            current_strategy_library_context = _current_library_context(live_session)
         else:
             current_authoring_context = lambda: authoring_context  # type: ignore[return-value]  # noqa: E731
             current_request_context = lambda: request_context  # type: ignore[return-value]  # noqa: E731
             current_verification_context = lambda: verification_context  # type: ignore[return-value]  # noqa: E731
+            # An explicitly injected context is the non-live composition's whole
+            # library authority; with none, the tool is simply NOT registered --
+            # visible in `tool_names` rather than silently inert, and impossible in
+            # `audit_readonly`, which is never granted `AUTHOR_STRATEGY`.
+            current_strategy_library_context = (
+                None
+                if strategy_library_context is None
+                else _injected_library_context(strategy_library_context)
+            )
         def require_bound(handler: _ToolHandler) -> _ToolHandler:
             def refusing_handler(
                 connection: MT5Connection, arguments: dict[str, object]
@@ -544,6 +603,13 @@ class RtbMcpServer:
                     tool_definitions[definition.tool.name] = _ToolDefinition(
                         definition.tool, require_bound(definition.handler)
                     )
+                if current_strategy_library_context is not None:
+                    for definition in build_strategy_library_tool_definitions(
+                        current_strategy_library_context
+                    ):
+                        tool_definitions[definition.tool.name] = _ToolDefinition(
+                            definition.tool, require_bound(definition.handler)
+                        )
                 if live_session is not None:
                     request_resolver = current_request_context
                 else:

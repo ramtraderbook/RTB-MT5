@@ -5107,6 +5107,398 @@ BEGIN SELECT RAISE(ABORT,'mission technical recovery transient use is invalid');
 """
 
 
+_MIGRATION_086_STRATEGY_LIBRARY = """
+-- Feature `reusable-strategy-library`, T1. Additive on top of migrations
+-- 001-085: it modifies no prior migration script in any way.
+--
+-- THREE append-only identity layers, deliberately kept SEPARATE from the
+-- native campaign/design/strategy/candidate identities (which this
+-- migration only REFERENCES, never alters):
+--   1. `strategy_library_strategies` -- the stable, human-named grouping;
+--   2. `strategy_library_versions`  -- one immutable authored source
+--      version, pinned by canonical digests, with the registration request
+--      identity that makes a retry idempotent;
+--   3. `strategy_library_evaluation_links` -- one reuse of one version in
+--      one market evaluation, bound to that version's exact manifest
+--      digest and to the native identities of that evaluation. A native
+--      identity is never PARTIAL: naming a design or a candidate without
+--      the campaign they belong to is refused, each must belong to that
+--      campaign, and a named candidate must be the exact candidate the
+--      named design minted (`strategy_designs.candidate_id` -- the linkage
+--      authority migration 015 established; there is deliberately no
+--      reverse column on `candidates`).
+--
+-- NO PATH IS EVER STORED. A version row records the SHA-256 of its source
+-- bytes; the managed artifact root that holds those bytes is selected by
+-- the application, never by a caller and never by a record.
+--
+-- Every digest column is structurally bound to the JSON column it
+-- describes (`<x>_sha256 = rtb_sha256(<x>_json)`, the same rule migration
+-- 065 uses), and the manifest is additionally bound to the columns it
+-- pins via `json_type(...) IS ...` / `json_extract(...) IS ...`. The `IS`
+-- operator is load-bearing: a plain `=` would evaluate to NULL for a
+-- MISSING JSON key, and a CHECK constraint passes on NULL -- `IS` is
+-- null-safe, so an absent key fails closed instead.
+--
+-- WHAT IS DELIBERATELY NOT A CHECK: whether the manifest's EMBEDDED
+-- `$.dependencies` / `$.supported_inputs` / `$.description` still agree
+-- with the `dependencies_json` / `supported_inputs_json` / `description`
+-- columns beside them. That tie is enforced on READ, in Python, by
+-- `rtb.storage.strategy_library._version_record()` -- because a CHECK
+-- comparing them would have to rest on SQLite's JSON re-rendering being
+-- byte-identical to this codebase's canonical Python encoding, which is
+-- NOT true in general (both writers happen to emit the same unicode escape
+-- form for non-ASCII text, but that is a shared implementation detail of
+-- two independent renderers, not a contract).
+-- A CHECK that wrongly refused a legitimate free-text description would be
+-- an outage; a read that re-derives every digest and refuses a disagreeing
+-- row fails closed instead, and the sanctioned writer derives all of these
+-- columns from ONE payload, so it can never produce the disagreement.
+CREATE TABLE strategy_library_strategies (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    library_strategy_id TEXT NOT NULL UNIQUE
+        CHECK (length(trim(library_strategy_id)) > 0),
+    name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    created_at_utc TEXT NOT NULL CHECK (created_at_utc GLOB '????-??-??T??:??:??*Z')
+) STRICT;
+CREATE TRIGGER strategy_library_strategies_no_update BEFORE UPDATE ON strategy_library_strategies
+BEGIN SELECT RAISE(ABORT,'strategy library strategy is write-once'); END;
+CREATE TRIGGER strategy_library_strategies_no_delete BEFORE DELETE ON strategy_library_strategies
+BEGIN SELECT RAISE(ABORT,'strategy library strategy is write-once'); END;
+CREATE TRIGGER strategy_library_strategies_no_reinsert BEFORE INSERT ON strategy_library_strategies
+WHEN EXISTS(SELECT 1 FROM strategy_library_strategies
+    WHERE library_strategy_id=NEW.library_strategy_id OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library strategy identity is write-once'); END;
+CREATE TABLE strategy_library_versions (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    version_id TEXT NOT NULL UNIQUE CHECK (length(trim(version_id)) > 0),
+    library_strategy_id TEXT NOT NULL
+        REFERENCES strategy_library_strategies(library_strategy_id),
+    registration_request_id TEXT NOT NULL UNIQUE
+        CHECK (length(trim(registration_request_id)) > 0),
+    description TEXT NOT NULL CHECK (length(trim(description)) > 0),
+    source_sha256 TEXT NOT NULL
+        CHECK (length(source_sha256)=64 AND source_sha256 NOT GLOB '*[^0-9a-f]*'),
+    dependencies_json TEXT NOT NULL CHECK (json_valid(dependencies_json)),
+    dependencies_sha256 TEXT NOT NULL CHECK (
+        length(dependencies_sha256)=64
+        AND dependencies_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND dependencies_sha256=rtb_sha256(dependencies_json)),
+    supported_inputs_json TEXT NOT NULL CHECK (json_valid(supported_inputs_json)),
+    supported_inputs_sha256 TEXT NOT NULL CHECK (
+        length(supported_inputs_sha256)=64
+        AND supported_inputs_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND supported_inputs_sha256=rtb_sha256(supported_inputs_json)),
+    provenance_sha256 TEXT CHECK (
+        provenance_sha256 IS NULL OR (
+            length(provenance_sha256)=64
+            AND provenance_sha256 NOT GLOB '*[^0-9a-f]*')),
+    manifest_json TEXT NOT NULL CHECK (json_valid(manifest_json)),
+    manifest_sha256 TEXT NOT NULL CHECK (
+        length(manifest_sha256)=64
+        AND manifest_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND manifest_sha256=rtb_sha256(manifest_json)),
+    created_at_utc TEXT NOT NULL CHECK (created_at_utc GLOB '????-??-??T??:??:??*Z'),
+    CHECK (json_type(manifest_json) IS 'object'),
+    CHECK (json_type(manifest_json,'$.version_id') IS 'text'
+        AND json_extract(manifest_json,'$.version_id') IS version_id),
+    CHECK (json_type(manifest_json,'$.library_strategy_id') IS 'text'
+        AND json_extract(manifest_json,'$.library_strategy_id') IS library_strategy_id),
+    CHECK (json_type(manifest_json,'$.source_sha256') IS 'text'
+        AND json_extract(manifest_json,'$.source_sha256') IS source_sha256),
+    CHECK (json_type(manifest_json,'$.dependencies_sha256') IS 'text'
+        AND json_extract(manifest_json,'$.dependencies_sha256') IS dependencies_sha256),
+    CHECK (json_type(manifest_json,'$.supported_inputs_sha256') IS 'text'
+        AND json_extract(manifest_json,'$.supported_inputs_sha256') IS supported_inputs_sha256),
+    CHECK ((json_type(manifest_json,'$.provenance_sha256') IS 'null'
+            AND provenance_sha256 IS NULL)
+        OR (json_type(manifest_json,'$.provenance_sha256') IS 'text'
+            AND json_extract(manifest_json,'$.provenance_sha256') IS provenance_sha256))
+) STRICT;
+CREATE TRIGGER strategy_library_versions_no_update BEFORE UPDATE ON strategy_library_versions
+BEGIN SELECT RAISE(ABORT,'strategy library version is write-once'); END;
+CREATE TRIGGER strategy_library_versions_no_delete BEFORE DELETE ON strategy_library_versions
+BEGIN SELECT RAISE(ABORT,'strategy library version is write-once'); END;
+CREATE TRIGGER strategy_library_versions_no_reinsert BEFORE INSERT ON strategy_library_versions
+WHEN EXISTS(SELECT 1 FROM strategy_library_versions
+    WHERE version_id=NEW.version_id
+       OR registration_request_id=NEW.registration_request_id
+       OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library version identity is write-once'); END;
+CREATE TABLE strategy_library_evaluation_links (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    evaluation_link_id TEXT NOT NULL UNIQUE
+        CHECK (length(trim(evaluation_link_id)) > 0),
+    version_id TEXT NOT NULL REFERENCES strategy_library_versions(version_id),
+    manifest_sha256 TEXT NOT NULL
+        CHECK (length(manifest_sha256)=64 AND manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
+    campaign_id INTEGER REFERENCES campaigns(id),
+    design_id TEXT REFERENCES strategy_designs(design_id),
+    candidate_id INTEGER REFERENCES candidates(id),
+    symbol TEXT CHECK (symbol IS NULL OR length(trim(symbol)) > 0),
+    timeframe TEXT CHECK (timeframe IS NULL OR length(trim(timeframe)) > 0),
+    effective_inputs_json TEXT NOT NULL CHECK (json_valid(effective_inputs_json)),
+    effective_inputs_sha256 TEXT NOT NULL CHECK (
+        length(effective_inputs_sha256)=64
+        AND effective_inputs_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND effective_inputs_sha256=rtb_sha256(effective_inputs_json)),
+    native_result_reference TEXT CHECK (
+        native_result_reference IS NULL OR length(trim(native_result_reference)) > 0),
+    created_at_utc TEXT NOT NULL CHECK (created_at_utc GLOB '????-??-??T??:??:??*Z'),
+    CHECK (json_type(effective_inputs_json) IS 'object')
+) STRICT;
+CREATE TRIGGER strategy_library_evaluation_links_no_update BEFORE UPDATE ON strategy_library_evaluation_links
+BEGIN SELECT RAISE(ABORT,'strategy library evaluation link is write-once'); END;
+CREATE TRIGGER strategy_library_evaluation_links_no_delete BEFORE DELETE ON strategy_library_evaluation_links
+BEGIN SELECT RAISE(ABORT,'strategy library evaluation link is write-once'); END;
+CREATE TRIGGER strategy_library_evaluation_links_no_reinsert BEFORE INSERT ON strategy_library_evaluation_links
+WHEN EXISTS(SELECT 1 FROM strategy_library_evaluation_links
+    WHERE evaluation_link_id=NEW.evaluation_link_id OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library evaluation link identity is write-once'); END;
+CREATE TRIGGER strategy_library_evaluation_links_manifest_pin BEFORE INSERT ON strategy_library_evaluation_links
+WHEN NOT EXISTS(SELECT 1 FROM strategy_library_versions v
+    WHERE v.version_id=NEW.version_id AND v.manifest_sha256=NEW.manifest_sha256)
+BEGIN SELECT RAISE(ABORT,'strategy library evaluation link must pin its version manifest'); END;
+CREATE TRIGGER strategy_library_evaluation_links_native_identity BEFORE INSERT ON strategy_library_evaluation_links
+WHEN ((NEW.design_id IS NOT NULL OR NEW.candidate_id IS NOT NULL) AND NEW.campaign_id IS NULL)
+ OR (NEW.design_id IS NOT NULL AND
+      (SELECT campaign_id FROM strategy_designs WHERE design_id=NEW.design_id)
+        IS NOT NEW.campaign_id)
+ OR (NEW.candidate_id IS NOT NULL AND
+      (SELECT campaign_id FROM candidates WHERE id=NEW.candidate_id)
+        IS NOT NEW.campaign_id)
+ OR (NEW.design_id IS NOT NULL AND NEW.candidate_id IS NOT NULL AND
+      (SELECT candidate_id FROM strategy_designs WHERE design_id=NEW.design_id)
+        IS NOT NEW.candidate_id)
+BEGIN SELECT RAISE(ABORT,'strategy library evaluation link native identities must agree'); END;
+"""
+
+
+_MIGRATION_087_STRATEGY_LIBRARY_PUBLICATION = """
+-- Feature `reusable-strategy-library`, T2. Additive on top of migrations
+-- 001-086: it modifies no prior migration script in any way, and it
+-- changes nothing about migration 086's three identity tables (which
+-- this feature's T1 landed).
+--
+-- TWO append-only records, and each exists because the fact it carries
+-- cannot be re-derived from anything already persisted:
+--
+--   1. `strategy_library_registration_pending` -- a native authorship
+--      whose publication metadata (name, descriptions, supported-input
+--      contract) is not user-confirmed yet. Durable, because the
+--      operator completes it in a LATER session: a returned-but-unstored
+--      outcome would be lost at process end. RESOLUTION IS DERIVED, NEVER
+--      WRITTEN -- a pending item is complete when a
+--      `strategy_library_versions` row exists carrying the same
+--      `provenance_sha256` -- so this table needs no mutable status
+--      column and stays strictly write-once.
+--
+--   2. `strategy_library_technical_evidence` -- one OBSERVED result per
+--      native check (compile/static/smoke/semantic), bound to the exact
+--      provenance chain digest it was observed against. Durable because
+--      no native check result is persisted: `run_smoke`/`run_semantic`
+--      return their verdict as data, and `freeze_and_mint` deliberately
+--      does NOT gate on smoke. Without this table a later session could
+--      not tell "smoke was never observed" from "smoke passed", and
+--      minting would silently become technical qualification -- the one
+--      inference this feature forbids.
+--
+-- APPEND-ONLY, NOT ONE-ROW-PER-CHECK. Evidence for a check kind is a
+-- HISTORY: the CURRENT state is the highest-rowid row for
+-- (version, kind), and a later matching observation is a NEW row. A
+-- write-once one-row-per-kind table could therefore never complete a
+-- version whose smoke PASS arrived after publication.
+--
+-- WHAT IS DELIBERATELY NOT A CHECK: whether an evidence row's
+-- `subject_source_sha256`/`subject_ex5_sha256` agree with the subject the
+-- version's provenance document names. The version stores that document
+-- only as a DIGEST (`provenance_sha256`), so SQL has nothing to compare
+-- them against. The service that writes both derives them from ONE
+-- resolution, and the read path re-derives the projection. The one
+-- structural tie that IS available -- an evidence row must name a version
+-- whose recorded provenance digest equals its own -- is enforced by the
+-- trigger below, and it is the tie that makes "matching evidence"
+-- checkable at all.
+--
+-- Every digest column is bound to the JSON column it describes
+-- (`<x>_sha256 = rtb_sha256(<x>_json)`, the rule migrations 065 and 086
+-- already use), and each table carries the full three-part write-once
+-- rule (no UPDATE, no DELETE, and a REPLACE-proof reinsert guard whose
+-- `NEW.<rowid alias> > 0` arm keeps a planted non-positive rowid from
+-- blocking sanctioned inserts -- migrations 022/028).
+CREATE TABLE strategy_library_registration_pending (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    pending_id TEXT NOT NULL UNIQUE CHECK (length(trim(pending_id)) > 0),
+    library_strategy_id TEXT NOT NULL CHECK (length(trim(library_strategy_id)) > 0),
+    design_id TEXT NOT NULL REFERENCES strategy_designs(design_id),
+    campaign_id TEXT NOT NULL CHECK (length(trim(campaign_id)) > 0),
+    candidate_id TEXT NOT NULL CHECK (length(trim(candidate_id)) > 0),
+    provenance_sha256 TEXT NOT NULL
+        CHECK (length(provenance_sha256)=64 AND provenance_sha256 NOT GLOB '*[^0-9a-f]*'),
+    authored_source_sha256 TEXT NOT NULL
+        CHECK (length(authored_source_sha256)=64
+               AND authored_source_sha256 NOT GLOB '*[^0-9a-f]*'),
+    missing_metadata_json TEXT NOT NULL CHECK (json_valid(missing_metadata_json)),
+    missing_metadata_sha256 TEXT NOT NULL CHECK (
+        length(missing_metadata_sha256)=64
+        AND missing_metadata_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND missing_metadata_sha256=rtb_sha256(missing_metadata_json)),
+    reason TEXT NOT NULL CHECK (length(trim(reason)) > 0),
+    created_at_utc TEXT NOT NULL CHECK (created_at_utc GLOB '????-??-??T??:??:??*Z'),
+    CHECK (json_type(missing_metadata_json) IS 'array')
+) STRICT;
+CREATE TRIGGER strategy_library_registration_pending_no_update
+BEFORE UPDATE ON strategy_library_registration_pending
+BEGIN SELECT RAISE(ABORT,'strategy library registration pending item is write-once'); END;
+CREATE TRIGGER strategy_library_registration_pending_no_delete
+BEFORE DELETE ON strategy_library_registration_pending
+BEGIN SELECT RAISE(ABORT,'strategy library registration pending item is write-once'); END;
+CREATE TRIGGER strategy_library_registration_pending_no_reinsert
+BEFORE INSERT ON strategy_library_registration_pending
+WHEN EXISTS(SELECT 1 FROM strategy_library_registration_pending
+    WHERE pending_id=NEW.pending_id OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library registration pending identity is write-once'); END;
+CREATE TABLE strategy_library_technical_evidence (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    evidence_id TEXT NOT NULL UNIQUE CHECK (length(trim(evidence_id)) > 0),
+    version_id TEXT NOT NULL REFERENCES strategy_library_versions(version_id),
+    provenance_sha256 TEXT NOT NULL
+        CHECK (length(provenance_sha256)=64 AND provenance_sha256 NOT GLOB '*[^0-9a-f]*'),
+    check_kind TEXT NOT NULL CHECK (check_kind IN ('compile','static','smoke','semantic')),
+    state TEXT NOT NULL
+        CHECK (state IN ('passed','failed','stale','missing','unavailable')),
+    subject_source_sha256 TEXT CHECK (
+        subject_source_sha256 IS NULL OR (
+            length(subject_source_sha256)=64
+            AND subject_source_sha256 NOT GLOB '*[^0-9a-f]*')),
+    subject_ex5_sha256 TEXT CHECK (
+        subject_ex5_sha256 IS NULL OR (
+            length(subject_ex5_sha256)=64
+            AND subject_ex5_sha256 NOT GLOB '*[^0-9a-f]*')),
+    design_id TEXT NOT NULL REFERENCES strategy_designs(design_id),
+    campaign_id TEXT NOT NULL CHECK (length(trim(campaign_id)) > 0),
+    candidate_id TEXT NOT NULL CHECK (length(trim(candidate_id)) > 0),
+    context_json TEXT NOT NULL CHECK (json_valid(context_json)),
+    context_sha256 TEXT NOT NULL CHECK (
+        length(context_sha256)=64
+        AND context_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND context_sha256=rtb_sha256(context_json)),
+    detail_json TEXT NOT NULL CHECK (json_valid(detail_json)),
+    detail_sha256 TEXT NOT NULL CHECK (
+        length(detail_sha256)=64
+        AND detail_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND detail_sha256=rtb_sha256(detail_json)),
+    observed_at_utc TEXT NOT NULL CHECK (observed_at_utc GLOB '????-??-??T??:??:??*Z'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    CHECK (json_type(context_json) IS 'object'),
+    CHECK (json_type(detail_json) IS 'object'),
+    CHECK (state IN ('missing','unavailable')
+        OR (subject_source_sha256 IS NOT NULL AND subject_ex5_sha256 IS NOT NULL))
+) STRICT;
+CREATE TRIGGER strategy_library_technical_evidence_no_update
+BEFORE UPDATE ON strategy_library_technical_evidence
+BEGIN SELECT RAISE(ABORT,'strategy library technical evidence is append-only'); END;
+CREATE TRIGGER strategy_library_technical_evidence_no_delete
+BEFORE DELETE ON strategy_library_technical_evidence
+BEGIN SELECT RAISE(ABORT,'strategy library technical evidence is append-only'); END;
+CREATE TRIGGER strategy_library_technical_evidence_no_reinsert
+BEFORE INSERT ON strategy_library_technical_evidence
+WHEN EXISTS(SELECT 1 FROM strategy_library_technical_evidence
+    WHERE evidence_id=NEW.evidence_id OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library technical evidence identity is write-once'); END;
+CREATE TRIGGER strategy_library_technical_evidence_binds_version
+BEFORE INSERT ON strategy_library_technical_evidence
+WHEN NOT EXISTS(SELECT 1 FROM strategy_library_versions v
+    WHERE v.version_id=NEW.version_id
+      AND v.provenance_sha256 IS NEW.provenance_sha256)
+BEGIN SELECT RAISE(ABORT,'strategy library technical evidence must bind its version provenance'); END;
+"""
+
+
+_MIGRATION_088_STRATEGY_LIBRARY_NATIVE_SEMANTIC_ATTESTATION = """
+-- Feature `reusable-strategy-library`, T2 correction. Additive on top of
+-- migrations 001-087: it modifies no prior migration script in any way,
+-- and it changes nothing about migration 086's three identity tables or
+-- migration 087's two publication records.
+--
+-- ONE append-only record, and it exists because the fact it carries
+-- cannot be re-derived from anything already persisted:
+--
+--   `strategy_library_native_semantic_attestations` -- the semantic
+--   verdict the NATIVE mint observed, keyed by the provenance chain it
+--   was observed for. `freeze_and_mint()` runs the semantic evaluation
+--   itself and its verdict exists only in memory; `run_semantic` returns
+--   its verdict as data and persists nothing. So a later session cannot
+--   re-obtain it without spending another diagnostic backtest, and
+--   without this row the ordinary post-mint `registration_pending` path
+--   would DISCARD it: the operator completes the registration in a later
+--   call and the verdict the mint proved is gone.
+--
+-- WHY A TABLE OF ITS OWN RATHER THAN A COLUMN ON
+-- `strategy_library_registration_pending`. Both are append-only and both
+-- are keyed by the same chain, so the choice is about WHICH failures the
+-- record must survive. The attestation is written by the post-mint
+-- projection BEFORE any publication metadata is validated and before any
+-- pending item is drafted -- that is the whole point: a projection that
+-- fails on malformed metadata must still leave the native verdict
+-- durable, because the retry path is "publish/link again", never "mint
+-- again". A pending row does not exist at that moment, so a column on it
+-- could not be written in the exact case this record exists for.
+--
+-- WHAT IS DELIBERATELY NOT STORED, AND NOT CHECKED:
+--   * no source or binary digest, because the attestation belongs to the
+--     CHAIN and the chain document is already pinned by
+--     `strategy_library_versions.provenance_sha256`; a second copy could
+--     only disagree with it;
+--   * no verdict STATE vocabulary, because the document is the exact
+--     observation the native mint reported (outcome, records observed,
+--     evidence-floor flag, example verdicts, observed-at timestamp) and
+--     the service -- not SQL -- maps it to a check state. A CHECK here
+--     would be a second, divergent copy of that mapping.
+--
+-- The digest column is bound to the JSON column it describes
+-- (`attestation_sha256 = rtb_sha256(attestation_json)`, the rule
+-- migrations 065, 086 and 087 already use), the observed-at COLUMN is
+-- bound to the document it must agree with (`json_extract(...) IS
+-- observed_at_utc`, the null-safe pattern migration 086 uses), and the
+-- table carries the full three-part write-once rule: no UPDATE, no
+-- DELETE, and a REPLACE-proof reinsert guard whose `NEW.id > 0` arm keeps
+-- a planted non-positive rowid from blocking sanctioned inserts
+-- (migrations 022/028).
+CREATE TABLE strategy_library_native_semantic_attestations (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    provenance_sha256 TEXT NOT NULL UNIQUE
+        CHECK (length(provenance_sha256)=64
+               AND provenance_sha256 NOT GLOB '*[^0-9a-f]*'),
+    design_id TEXT NOT NULL REFERENCES strategy_designs(design_id),
+    campaign_id TEXT NOT NULL CHECK (length(trim(campaign_id)) > 0),
+    candidate_id TEXT NOT NULL CHECK (length(trim(candidate_id)) > 0),
+    attestation_json TEXT NOT NULL CHECK (json_valid(attestation_json)),
+    attestation_sha256 TEXT NOT NULL CHECK (
+        length(attestation_sha256)=64
+        AND attestation_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND attestation_sha256=rtb_sha256(attestation_json)),
+    observed_at_utc TEXT NOT NULL CHECK (observed_at_utc GLOB '????-??-??T??:??:??*Z'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    CHECK (json_type(attestation_json) IS 'object'),
+    CHECK (json_type(attestation_json,'$.observed_at_utc') IS 'text'
+        AND json_extract(attestation_json,'$.observed_at_utc') IS observed_at_utc)
+) STRICT;
+CREATE TRIGGER strategy_library_native_semantic_attestations_no_update
+BEFORE UPDATE ON strategy_library_native_semantic_attestations
+BEGIN SELECT RAISE(ABORT,'strategy library native semantic attestation is write-once'); END;
+CREATE TRIGGER strategy_library_native_semantic_attestations_no_delete
+BEFORE DELETE ON strategy_library_native_semantic_attestations
+BEGIN SELECT RAISE(ABORT,'strategy library native semantic attestation is write-once'); END;
+CREATE TRIGGER strategy_library_native_semantic_attestations_no_reinsert
+BEFORE INSERT ON strategy_library_native_semantic_attestations
+WHEN EXISTS(SELECT 1 FROM strategy_library_native_semantic_attestations
+    WHERE provenance_sha256=NEW.provenance_sha256 OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library native semantic attestation identity is write-once'); END;
+"""
+
+
 _MIGRATION_081_UNATTENDED_MISSION_BINDING_REINSERT_GUARDS = """
 /* Migration 076 made mission bindings immutable but did not guard REPLACE's
    implicit delete with SQLite's default recursive_triggers=OFF. */
@@ -5322,6 +5714,254 @@ WHEN NOT EXISTS(
 BEGIN SELECT RAISE(ABORT,'professional attempt causal evidence must match committed authenticated attempt'); END;
 """
 
+_MIGRATION_089_STRATEGY_LIBRARY_NATIVE_SMOKE_RECEIPT = """
+-- Feature `reusable-strategy-library`, work unit T3.1 (corrected). Additive
+-- on top of migrations 001-088: it modifies no prior migration script in any
+-- way, and it changes nothing about migration 086's identity tables,
+-- migration 087's publication records or migration 088's semantic
+-- attestation.
+--
+-- ONE append-only record, in TWO PHASES OF THE SAME NATIVE RUN, and it exists
+-- because neither fact can be re-derived from anything already persisted:
+--
+--   `strategy_library_native_smoke_receipts` -- the CLAIMED start and the
+--   ACTUAL result of one native smoke run, bound to the exact source and
+--   binary the run was about, to the fresh compile receipt that described
+--   them, and to the native identity (design/campaign/strategy) that owns
+--   them. The decision that produced this table: the candidate's own
+--   `transition_log` row is NOT smoke evidence. It carries no source digest,
+--   no binary digest and no receipt, and `SMOKE_TEST_PASSED` is reachable
+--   through the public state machine without any smoke run behind it, so a
+--   lifecycle state can never be bound to a version's artifacts. Only the run
+--   itself can say what it observed, and nothing persisted it.
+--
+-- WHY THE CLAIMED PHASE EXISTS, AND IT IS A CAUSALITY FIX RATHER THAN
+-- BOOKKEEPING. A run whose result never reaches this table used to leave NO
+-- durable trace at all, so a later reader would find the PREVIOUS reading
+-- still sitting at the head of the history and present it as the current one:
+-- a smoke FAIL whose persistence failed would be read as the older PASS,
+-- silently qualifying a version on a superseded measurement. Recording the
+-- run's claim BEFORE it executes is what makes that state visible: the newest
+-- row for an artifact pair is then a claim with no observation, and the
+-- reader reports the check as unqualified instead of falling back to an
+-- earlier verdict. The claim states NO verdict -- `passed` and `trades` are
+-- NULL for exactly that reason, and the CHECKs below forbid a claim carrying
+-- either -- because an unpersisted result is not a failed run.
+--
+-- WHY `phase` AND `run_identity` ARE COLUMNS. `run_identity` is the identity
+-- of the ACTUAL EXECUTION, minted by the run itself (never chosen by a caller
+-- and never accepted from a tool argument), so two runs that happen to share
+-- a timestamp AND a result are still two measurements that take two rows --
+-- conflating them would make repeated measurement unrecoverable. `phase` says
+-- which of the run's two durable facts a row is. `(run_identity, phase)` is
+-- UNIQUE, so one run contributes at most one claim and at most one
+-- observation, and the append-only history orders them by rowid: for a given
+-- artifact pair the NEWEST row is the run's claim while its result is still
+-- outstanding and its observation once that result is persisted.
+--
+-- AN OBSERVATION IS ONLY AN OBSERVATION OF A CLAIMED RUN, AND THE CLAIM MUST
+-- BE ABOUT THE SAME SUBJECT. This is the T3.1 correction and it is a FOREIGN
+-- KEY the table cannot express as one: the referenced row is in the SAME
+-- table, keyed by `(run_identity, phase)`, and the binding is not just the run
+-- but the nine subject columns. Without the trigger, a writer holding SQL
+-- access could file an `observed` row for a run that never declared a claim,
+-- or could pair a claim taken against ONE pair of artifacts with an
+-- observation of ANOTHER -- and the second row would then look, to every
+-- reader, like the result of the run the claim described. The comparison is
+-- NULL-safe (`IS`) on all nine columns, so a NULL `generation_attempt_id`
+-- matches a NULL and never matches a value. The sanctioned writer checks the
+-- same rule first, inside its own transaction, so the failure a caller sees is
+-- a typed conflict naming the mismatch rather than a raw SQLite abort; this
+-- trigger is what makes the rule structural for any other writer.
+--
+-- WHY IT IS NOT KEYED BY A CANDIDATE, AND WHY THAT IS THE DESIGN. The
+-- qualifying smoke run happens BEFORE the mint, because `run_smoke` is an
+-- authoring tool and a minted candidate does not exist yet. So this row
+-- deliberately records `design_id`/`campaign_row_id`/`campaign_id`/
+-- `strategy_id` and NO candidate: writing one would require inventing the
+-- candidate the run predates. The link to a library version is made LATER,
+-- on the publication path, when the post-mint provenance chain exists -- and
+-- it is made by matching the subject digests, never by trusting this row's
+-- mere presence.
+--
+-- WHY `passed` IS STORED EVEN WHEN IT IS FALSE. A failed smoke run is a real
+-- observation about real artifacts, and discarding it would leave the next
+-- reader unable to tell "smoke was never run" from "smoke ran and failed".
+-- The state vocabulary the service maps (migration 087's `state` column) is
+-- defined in Python, not here: this table stores the OBSERVED fact (passed /
+-- trades) and the service -- not SQL -- decides that a failed observation is
+-- never a qualification.
+--
+-- WHAT IS DELIBERATELY NOT STORED: no message text from the smoke seam. The
+-- advisory message is produced by an injected callable, so it is not this
+-- codebase's text, and an immutable row is the worst place to discover that
+-- a third-party string contains a path. The verdict and the trade count are
+-- the observed RESULT; the prose stays in the process that produced it.
+--
+-- Every digest column is bound to the JSON column it describes
+-- (`receipt_sha256 = rtb_sha256(receipt_json)`, the rule migrations 065, 086,
+-- 087 and 088 already use), the observed-at, run-identity and identity
+-- COLUMNS are bound to the document they must agree with
+-- (`json_extract(...) IS <column>`, the null-safe pattern migration 086
+-- uses), and the table carries the full three-part write-once rule: no
+-- UPDATE, no DELETE, and a REPLACE-proof reinsert guard whose `NEW.id > 0`
+-- arm keeps a planted non-positive rowid from blocking sanctioned inserts
+-- (migrations 022/028). That guard covers BOTH uniqueness axes -- the
+-- `smoke_receipt_id` primary identity and the `(run_identity, phase)` run
+-- identity -- because `REPLACE` resolves a conflict on EITHER one.
+--
+-- The ROW IDENTITY is `smoke_receipt_id`, and it is UNIQUE. Nothing in SQL
+-- derives it; the sanctioned writer derives it from the run's whole stored
+-- document, so re-submitting the same observation of the same run converges
+-- on ONE row (idempotent retry) while a genuinely different run, result,
+-- binary or source is a different identity and takes its own row rather than
+-- overwriting the first (append-only history).
+CREATE TABLE strategy_library_native_smoke_receipts (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    smoke_receipt_id TEXT NOT NULL UNIQUE CHECK (length(trim(smoke_receipt_id)) > 0),
+    run_identity TEXT NOT NULL CHECK (length(trim(run_identity)) > 0),
+    phase TEXT NOT NULL CHECK (phase IN ('claimed','observed')),
+    design_id TEXT NOT NULL REFERENCES strategy_designs(design_id),
+    campaign_row_id INTEGER NOT NULL REFERENCES campaigns(id),
+    campaign_id TEXT NOT NULL CHECK (length(trim(campaign_id)) > 0),
+    strategy_id TEXT NOT NULL CHECK (length(trim(strategy_id)) > 0),
+    generation_attempt_id TEXT CHECK (
+        generation_attempt_id IS NULL OR length(trim(generation_attempt_id)) > 0),
+    subject_source_sha256 TEXT NOT NULL CHECK (
+        length(subject_source_sha256)=64
+        AND subject_source_sha256 NOT GLOB '*[^0-9a-f]*'),
+    subject_ex5_sha256 TEXT NOT NULL CHECK (
+        length(subject_ex5_sha256)=64
+        AND subject_ex5_sha256 NOT GLOB '*[^0-9a-f]*'),
+    receipt_source_sha256 TEXT NOT NULL CHECK (
+        length(receipt_source_sha256)=64
+        AND receipt_source_sha256 NOT GLOB '*[^0-9a-f]*'),
+    receipt_ex5_sha256 TEXT NOT NULL CHECK (
+        length(receipt_ex5_sha256)=64
+        AND receipt_ex5_sha256 NOT GLOB '*[^0-9a-f]*'),
+    passed INTEGER CHECK (passed IS NULL OR passed IN (0, 1)),
+    trades INTEGER CHECK (trades IS NULL OR trades >= 0),
+    receipt_json TEXT NOT NULL CHECK (json_valid(receipt_json)),
+    receipt_sha256 TEXT NOT NULL CHECK (
+        length(receipt_sha256)=64
+        AND receipt_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND receipt_sha256=rtb_sha256(receipt_json)),
+    observed_at_utc TEXT NOT NULL CHECK (observed_at_utc GLOB '????-??-??T??:??:??*Z'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    UNIQUE (run_identity, phase),
+    CHECK (json_type(receipt_json) IS 'object'),
+    -- An OBSERVATION carries a verdict and a trade count; a CLAIM carries
+    -- neither. The two arms are stated separately so neither phase can be
+    -- stored half-formed.
+    CHECK ((phase='observed') = (passed IS NOT NULL)),
+    CHECK ((phase='observed') = (trades IS NOT NULL)),
+    CHECK (json_type(receipt_json,'$.run_identity') IS 'text'
+        AND json_extract(receipt_json,'$.run_identity') IS run_identity),
+    CHECK (json_type(receipt_json,'$.design_id') IS 'text'
+        AND json_extract(receipt_json,'$.design_id') IS design_id),
+    CHECK (json_type(receipt_json,'$.campaign_id') IS 'text'
+        AND json_extract(receipt_json,'$.campaign_id') IS campaign_id),
+    CHECK (json_type(receipt_json,'$.strategy_id') IS 'text'
+        AND json_extract(receipt_json,'$.strategy_id') IS strategy_id),
+    CHECK (json_type(receipt_json,'$.subject_source_sha256') IS 'text'
+        AND json_extract(receipt_json,'$.subject_source_sha256') IS subject_source_sha256),
+    CHECK (json_type(receipt_json,'$.subject_ex5_sha256') IS 'text'
+        AND json_extract(receipt_json,'$.subject_ex5_sha256') IS subject_ex5_sha256),
+    CHECK (phase='claimed' OR (json_type(receipt_json,'$.passed') IN ('true','false')
+        AND json_extract(receipt_json,'$.passed') IS passed)),
+    CHECK (phase='claimed' OR (json_type(receipt_json,'$.trades') IS 'integer'
+        AND json_extract(receipt_json,'$.trades') IS trades)),
+    CHECK (phase='observed' OR (json_type(receipt_json,'$.passed') IS NULL
+        AND json_type(receipt_json,'$.trades') IS NULL)),
+    CHECK (json_type(receipt_json,'$.observed_at_utc') IS 'text'
+        AND json_extract(receipt_json,'$.observed_at_utc') IS observed_at_utc)
+) STRICT;
+CREATE TRIGGER strategy_library_native_smoke_receipts_no_update
+BEFORE UPDATE ON strategy_library_native_smoke_receipts
+BEGIN SELECT RAISE(ABORT,'strategy library native smoke receipt is write-once'); END;
+CREATE TRIGGER strategy_library_native_smoke_receipts_no_delete
+BEFORE DELETE ON strategy_library_native_smoke_receipts
+BEGIN SELECT RAISE(ABORT,'strategy library native smoke receipt is append-only'); END;
+CREATE TRIGGER strategy_library_native_smoke_receipts_no_reinsert
+BEFORE INSERT ON strategy_library_native_smoke_receipts
+WHEN EXISTS(SELECT 1 FROM strategy_library_native_smoke_receipts
+    WHERE smoke_receipt_id=NEW.smoke_receipt_id
+       OR (run_identity=NEW.run_identity AND phase=NEW.phase)
+       OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library native smoke receipt identity is write-once'); END;
+CREATE TRIGGER strategy_library_native_smoke_receipts_subject
+BEFORE INSERT ON strategy_library_native_smoke_receipts
+WHEN (SELECT campaign_id FROM strategy_designs WHERE design_id=NEW.design_id)
+        IS NOT NEW.campaign_row_id
+ OR (SELECT campaign_id FROM campaigns WHERE id=NEW.campaign_row_id)
+        IS NOT NEW.campaign_id
+ OR (SELECT json_extract(design_json,'$.strategy_id') FROM strategy_designs
+        WHERE design_id=NEW.design_id) IS NOT NEW.strategy_id
+BEGIN SELECT RAISE(ABORT,'strategy library native smoke receipt subjects are invalid'); END;
+-- An `observed` row must be the result of a run that DID claim FIRST, and of a
+-- claim about the SAME subject. Both halves are one condition because a reader
+-- cannot tell them apart afterwards: an observation whose claim is missing and
+-- one whose claim describes other artifacts both present a verdict with no
+-- verified predecessor, which is exactly the state the claim exists to rule
+-- out. The comparison is NULL-safe on every column, so a NULL generation
+-- attempt matches a NULL and never a value.
+CREATE TRIGGER strategy_library_native_smoke_receipts_observation_requires_claim
+BEFORE INSERT ON strategy_library_native_smoke_receipts
+WHEN NEW.phase='observed'
+ AND NOT EXISTS(SELECT 1 FROM strategy_library_native_smoke_receipts AS claimed
+    WHERE claimed.run_identity IS NEW.run_identity
+      AND claimed.phase='claimed'
+      AND claimed.design_id IS NEW.design_id
+      AND claimed.campaign_row_id IS NEW.campaign_row_id
+      AND claimed.campaign_id IS NEW.campaign_id
+      AND claimed.strategy_id IS NEW.strategy_id
+      AND claimed.generation_attempt_id IS NEW.generation_attempt_id
+      AND claimed.subject_source_sha256 IS NEW.subject_source_sha256
+      AND claimed.subject_ex5_sha256 IS NEW.subject_ex5_sha256
+      AND claimed.receipt_source_sha256 IS NEW.receipt_source_sha256
+      AND claimed.receipt_ex5_sha256 IS NEW.receipt_ex5_sha256)
+BEGIN SELECT RAISE(ABORT,'strategy library native smoke observation requires a matching claim'); END;
+"""
+
+_MIGRATION_090_STRATEGY_LIBRARY_PENDING_REUSE = """
+-- A durable, append-only write-ahead marker closes the gap between a reuse
+-- source entering a DRAFTED workspace and its preliminary evaluation link.
+-- The exact link is the only completion evidence; the marker is never updated.
+CREATE TABLE strategy_library_pending_reuses (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    marker_id TEXT NOT NULL UNIQUE CHECK (length(trim(marker_id)) > 0),
+    design_id TEXT NOT NULL UNIQUE REFERENCES strategy_designs(design_id),
+    version_id TEXT NOT NULL REFERENCES strategy_library_versions(version_id),
+    manifest_sha256 TEXT NOT NULL CHECK (
+        length(manifest_sha256)=64 AND manifest_sha256 NOT GLOB '*[^0-9a-f]*'),
+    source_sha256 TEXT NOT NULL CHECK (
+        length(source_sha256)=64 AND source_sha256 NOT GLOB '*[^0-9a-f]*'),
+    created_at_utc TEXT NOT NULL CHECK (created_at_utc GLOB '????-??-??T??:??:??*Z')
+) STRICT;
+CREATE TRIGGER strategy_library_pending_reuses_no_update BEFORE UPDATE
+ON strategy_library_pending_reuses
+BEGIN SELECT RAISE(ABORT,'strategy library pending reuse is write-once'); END;
+CREATE TRIGGER strategy_library_pending_reuses_no_delete BEFORE DELETE
+ON strategy_library_pending_reuses
+BEGIN SELECT RAISE(ABORT,'strategy library pending reuse is append-only'); END;
+CREATE TRIGGER strategy_library_pending_reuses_no_reinsert BEFORE INSERT
+ON strategy_library_pending_reuses
+WHEN EXISTS(SELECT 1 FROM strategy_library_pending_reuses
+    WHERE marker_id=NEW.marker_id OR design_id=NEW.design_id
+       OR (NEW.id > 0 AND id=NEW.id))
+BEGIN SELECT RAISE(ABORT,'strategy library pending reuse identity is write-once'); END;
+CREATE TRIGGER strategy_library_pending_reuses_subject BEFORE INSERT
+ON strategy_library_pending_reuses
+WHEN NOT EXISTS(
+    SELECT 1 FROM strategy_designs d
+    JOIN strategy_library_versions v ON v.version_id=NEW.version_id
+    WHERE d.design_id=NEW.design_id AND d.status='DRAFTED'
+      AND v.manifest_sha256=NEW.manifest_sha256
+      AND v.source_sha256=NEW.source_sha256)
+BEGIN SELECT RAISE(ABORT,'strategy library pending reuse subject is invalid'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -5408,6 +6048,11 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (83, _MIGRATION_083_UNATTENDED_MISSION_POST_SCREENING_FINAL_OOS_GRANTS),
                     (84, _MIGRATION_084_REFUSED_MISSION_CONTINUATION_RECOVERY),
                     (85, _MIGRATION_085_MISSION_TECHNICAL_RECOVERY_AUTHORITY),
+                    (86, _MIGRATION_086_STRATEGY_LIBRARY),
+                    (87, _MIGRATION_087_STRATEGY_LIBRARY_PUBLICATION),
+                    (88, _MIGRATION_088_STRATEGY_LIBRARY_NATIVE_SEMANTIC_ATTESTATION),
+                    (89, _MIGRATION_089_STRATEGY_LIBRARY_NATIVE_SMOKE_RECEIPT),
+                    (90, _MIGRATION_090_STRATEGY_LIBRARY_PENDING_REUSE),
 )
 
 

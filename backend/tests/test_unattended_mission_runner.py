@@ -146,6 +146,90 @@ def _compact_config(
     }
 
 
+def test_compact_library_mode_omits_source_path_and_derives_source_filename(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    bundle = _bundle(1)
+    body = _compact_config(tmp_path, bundle=bundle)
+    prepare = body["prepare"]  # type: ignore[index]
+    prepare.pop("source_path")
+    prepare["source_mode"] = "library"
+    prepare["library_declaration"] = {
+        "version_id": "version-001",
+        "expected_manifest_sha256": "a" * 64,
+        "symbol": bundle["strategy_design"]["market"]["symbol"],  # type: ignore[index]
+        "timeframe": bundle["strategy_design"]["market"]["timeframe"],  # type: ignore[index]
+        "direction": "LONG",
+        "profile_id": bundle["campaign"]["execution_profile_id"],  # type: ignore[index]
+        "requested_capital": bundle["strategy_request"]["reference_capital"],  # type: ignore[index]
+        "requested_inputs": {},
+        "evaluation_windows": [["2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]],
+    }
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    path = tmp_path / "library.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+    loaded = runner.load_config(path)
+
+    assert loaded.mission.source_mode == "library"
+    assert loaded.mission.source == ""
+    assert loaded.mission.source_relpath == ""
+    assert loaded.mission.library_declaration == prepare["library_declaration"]
+    assert "source" not in body["prepare"]
+
+
+def test_full_library_config_omits_source_fields_and_preserves_pinned_declaration(
+    tmp_path: Path,
+) -> None:
+    runner = _runner()
+    bundle = _bundle(1)
+    body = _config()
+    mission = body["mission"]  # type: ignore[index]
+    mission["bundle"] = bundle
+    mission["design"] = bundle["strategy_design"]
+    mission["design_id"] = bundle["strategy_design"]["strategy_id"]
+    mission.pop("source")
+    mission.pop("source_relpath")
+    mission["source_mode"] = "library"
+    declaration = {
+        "version_id": "version-001",
+        "expected_manifest_sha256": "a" * 64,
+        "symbol": bundle["strategy_design"]["market"]["symbol"],  # type: ignore[index]
+        "timeframe": bundle["strategy_design"]["market"]["timeframe"],  # type: ignore[index]
+        "direction": "LONG",
+        "profile_id": bundle["campaign"]["execution_profile_id"],  # type: ignore[index]
+        "requested_capital": bundle["strategy_request"]["reference_capital"],  # type: ignore[index]
+        "requested_inputs": {},
+        "evaluation_windows": [["2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]],
+    }
+    mission["library_declaration"] = declaration
+    config_path = _write_config(tmp_path, body)
+
+    loaded = runner.load_config(config_path)
+
+    assert loaded.mission.source_mode == "library"
+    assert loaded.mission.source == ""
+    assert loaded.mission.source_relpath == ""
+    assert loaded.mission.library_declaration == declaration
+
+
+def test_library_config_rejects_mixed_source_declaration_before_launch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    runner = _runner()
+    body = _compact_config(tmp_path)
+    prepare = body["prepare"]  # type: ignore[index]
+    prepare["source_mode"] = "library"
+    prepare["library_declaration"] = {"version_id": "version-001"}
+    monkeypatch.setattr(runner, "load_pipeline_config_file", lambda _path: None)
+    path = tmp_path / "mixed.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+
+    with pytest.raises(runner.ConfigError, match="forbids source_path"):
+        runner.load_config(path)
+
+
 def test_compact_config_normalizes_to_the_existing_runner_contract(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

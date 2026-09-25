@@ -12,6 +12,7 @@ from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
+from rtb.campaign.staged_optimization_gate import _restore_reused_magic_for_reconstruction
 from rtb.m1_capacity import validate_m1_capacity
 from rtb.operator_jobs.mutex import ApiDatabaseMutex
 from rtb.operator_jobs.progress import OperatorJobProgressRecorder
@@ -32,6 +33,7 @@ from rtb.orchestrator.producers import (
     _reservation,
     build_optimization_producer,
 )
+from rtb.orchestrator.reuse_dispatch_guard import ReuseGuardedBoundary
 from rtb.orchestrator.staged_optimization import resolve_staged_attempt
 from rtb.orchestrator.staged_recovery import _oos_counts, _require_zero_target_oos
 from rtb.pipeline_config import load_profile_document
@@ -45,6 +47,11 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.operator_jobs import OperatorJobRepository
 from rtb.storage.schema import current_version, latest_version
+from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.strategy_library.materialization import (
+    StrategyMagicBindingRefusedError,
+    StrategyReuseMagicAuthority,
+)
 from rtb.tester.provider_diagnostics import sanitized_provider_text
 
 _OWNED_WORKER_FLAG = "--owned-worker"
@@ -127,6 +134,53 @@ def _report_guard(conn, campaign, candidate, artifacts, dispatch) -> None:
         raise StagedExecutionRefusal("bound professional attempt already has a report")
 
 
+def _reuse_dispatch_guard(
+    conn: sqlite3.Connection,
+    *,
+    candidate,
+    artifacts,
+    workspace_root: Path | None,
+) -> tuple[str, Path] | None:
+    """Authenticate reuse provenance and return the immutable design/binary subject."""
+    record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    if record is None:
+        return None
+    authority = StrategyReuseMagicAuthority(conn)
+    try:
+        binding = authority.dispatch_binding(
+            design_id=record.design_id, campaign_row_id=candidate.campaign_id,
+        )
+    except StrategyMagicBindingRefusedError as exc:
+        raise StagedExecutionRefusal(str(exc)) from exc
+    if binding is None:
+        return None
+    ex5_path = getattr(artifacts, "ex5_path", None)
+    if ex5_path is None:
+        raise StagedExecutionRefusal("linked reuse has no staged EX5 path to authenticate")
+    from rtb.strategy_library.service import (
+        ProvenanceMismatchError,
+        ProvenanceUnavailableError,
+        verify_reuse_dispatch_provenance,
+    )
+
+    try:
+        authority.require_candidate_link(
+            design_id=record.design_id, candidate_id=candidate.candidate_id,
+            campaign_row_id=candidate.campaign_id,
+        )
+        verify_reuse_dispatch_provenance(
+            conn,
+            workspace_root=workspace_root,
+            design_id=record.design_id,
+            candidate_id=candidate.candidate_id,
+            staged_ex5_path=ex5_path,
+        )
+    except (StrategyMagicBindingRefusedError, ProvenanceMismatchError,
+            ProvenanceUnavailableError) as exc:
+        raise StagedExecutionRefusal(str(exc)) from exc
+    return record.design_id, Path(ex5_path)
+
+
 def execute_exact_dispatch(
     conn: sqlite3.Connection, *, args: argparse.Namespace, approved, campaign,
     candidate, artifacts, configs, boundary,
@@ -168,12 +222,47 @@ def execute_exact_dispatch(
     _require_zero_target_oos(before)
     if artifacts is not None:
         artifacts = replace(artifacts, jobs_cwd=resolve_pipeline_jobs_root(args.config))
+    workspace_root = getattr(args, "workspace_root", None)
+    if workspace_root is None:
+        workspace_root = composition.DEFAULT_WORKSPACE_ROOT
+    reuse_subject = _reuse_dispatch_guard(
+        conn, candidate=candidate, artifacts=artifacts,
+        workspace_root=Path(workspace_root),
+    )
+    if reuse_subject is not None:
+        design_id, expected_ex5_path = reuse_subject
+
+        def verify_reuse_at_dispatch(call_kwargs):
+            current_artifacts = call_kwargs.get("artifacts")
+            current_path = getattr(current_artifacts, "ex5_path", None)
+            if current_path is None or Path(current_path) != expected_ex5_path:
+                raise StagedExecutionRefusal(
+                    "linked reuse dispatch substituted or omitted its authenticated staged EX5"
+                )
+            current_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+            if current_record is None or current_record.design_id != design_id:
+                raise StagedExecutionRefusal(
+                    "linked reuse candidate-to-design identity changed before native dispatch"
+                )
+            checked = _reuse_dispatch_guard(
+                conn, candidate=candidate, artifacts=current_artifacts,
+                workspace_root=Path(workspace_root),
+            )
+            if checked != reuse_subject:
+                raise StagedExecutionRefusal(
+                    "linked reuse dispatch provenance changed before native dispatch"
+                )
+
+        boundary = ReuseGuardedBoundary(boundary, verify_reuse_at_dispatch)
     _report_guard(conn, campaign, candidate, artifacts, dispatch)
     result = build_optimization_producer(
         boundary, dispatch_id=dispatch.dispatch_id,
     )(
         conn=conn, approved=approved, campaign=campaign, candidate=candidate,
-        artifacts=artifacts, parameters=json.loads(candidate.params_json),
+        artifacts=artifacts,
+        parameters=_restore_reused_magic_for_reconstruction(
+            conn, candidate, json.loads(candidate.params_json)
+        ),
         config=configs.optimization,
         now_fn=lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
     )

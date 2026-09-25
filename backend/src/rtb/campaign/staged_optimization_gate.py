@@ -126,7 +126,9 @@ def evaluate_funnel_selection_gate(
         now_utc=now_utc,
     )
     shortlist = list(promotion.shortlist)
-    winner = json.loads(result.winner_parameters_json)
+    winner = _project_reused_magic_from_winner(
+        conn, candidate, json.loads(result.winner_parameters_json)
+    )
     with transaction(conn):
         states = conn.execute(
             "SELECT c.state,k.state,k.optimization_passes FROM campaigns c JOIN candidates k "
@@ -202,6 +204,85 @@ def evaluate_funnel_selection_gate(
         optimization_passes=new_pass,
         params_json=_json(winner),
     )
+
+
+def _project_reused_magic_from_winner(
+    conn: sqlite3.Connection,
+    candidate: Candidate,
+    winner: Mapping[str, object],
+) -> dict[str, object]:
+    """Persist only the design-declared parameters of a reused winner.
+
+    Native dispatches retain the full authenticated link inputs. Candidate and
+    optimization-result parameter JSON remain the design-only projection.
+    """
+    projected = dict(winner)
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+
+    design = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    if design is None:
+        return projected
+    from rtb.strategy_library.materialization import (
+        StrategyMagicBindingRefusedError,
+        StrategyReuseMagicAuthority,
+    )
+
+    try:
+        return StrategyReuseMagicAuthority(conn).project_selected_parameters(
+            candidate_id=candidate.id,
+            campaign_row_id=candidate.campaign_id,
+            selected_parameters=projected,
+        )
+    except StrategyMagicBindingRefusedError as exc:
+        raise ValueError(str(exc)) from exc
+
+
+def _restore_reused_magic_for_reconstruction(
+    conn: sqlite3.Connection,
+    candidate: Candidate,
+    parameters: Mapping[str, object],
+) -> dict[str, object]:
+    """Restore the authenticated target magic only while rebuilding tester inputs.
+
+    Candidate and optimization-result parameter JSON deliberately omit native
+    identity. The candidate's persisted design, reuse link, and strategies row
+    are the sole authority for restoring it; an ordinary unlinked design is
+    unchanged, while any linked disagreement refuses reconstruction.
+    """
+    restored = dict(parameters)
+    # The staged worker's unit seam uses a sentinel instead of SQLite for
+    # candidates that cannot carry persisted reuse authority. Real execution is
+    # always given the database connection established by its composition root.
+    if not isinstance(conn, sqlite3.Connection):
+        return restored
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+
+    design = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    if design is None:
+        return restored
+    from rtb.strategy_library.materialization import StrategyReuseMagicAuthority
+
+    authority = StrategyReuseMagicAuthority(conn)
+    inputs = authority.dispatch_effective_inputs(
+        design_id=design.design_id,
+        campaign_row_id=candidate.campaign_id,
+        candidate_id=candidate.candidate_id,
+    )
+    if inputs is None:
+        return restored
+    from rtb.flow.models import StrategyDesign
+
+    declaration = StrategyDesign.model_validate_json(design.design_json)
+    declared = {parameter.name for parameter in declaration.parameters}
+    for name, value in inputs.items():
+        if name in restored and name not in declared and restored[name] != value:
+            raise ValueError(
+                f"reconstructed parameters disagree with authenticated native magic/input "
+                f"{name!r}"
+            )
+    if set(restored) != declared:
+        raise ValueError("reconstructed design parameters do not match the immutable declaration")
+    return {**inputs, **restored}
 
 
 def _json(value: object) -> str:
@@ -323,8 +404,11 @@ def require_profile_bound_optimization_loss(
     from rtb.storage.campaigns import CandidateCausalAuthorityRepository, ExecutionProfileRepository
     from rtb.storage.generation_attempts import GenerationAttemptRepository
 
+    parameters = _restore_reused_magic_for_reconstruction(
+        conn, candidate, json.loads(candidate.params_json)
+    )
     points = tuple(dict(point.params) for point in generate_optimization_grid(
-        json.loads(candidate.params_json), config,
+        parameters, config,
     ))
     repository = StagedOptimizationRepository(conn)
     if any(row.stage == "DECISIVE_MODEL4" for row in repository.list_dispatches(candidate.id)):
@@ -495,7 +579,9 @@ def evaluate_staged_optimization_gate(
                 now_utc,
             ),
         )
-        winner = json.loads(result.winner_parameters_json)
+        winner = _project_reused_magic_from_winner(
+            conn, candidate, json.loads(result.winner_parameters_json)
+        )
         OptimizationResultRepository(conn).insert(
             candidate_id=candidate.id,
             pass_number=new_pass,
@@ -539,5 +625,5 @@ def evaluate_staged_optimization_gate(
         candidate,
         state="OPTIMIZED",
         optimization_passes=new_pass,
-        params_json=_json(json.loads(result.winner_parameters_json)),
+        params_json=_json(winner),
     )

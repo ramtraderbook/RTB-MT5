@@ -70,7 +70,7 @@ def test_migration_081_upgrade_attests_mission_binding_reinsert_guards() -> None
     try:
         apply_migrations(conn, target_version=80)
         apply_migrations(conn)
-        assert current_version(conn) == 85
+        assert current_version(conn) == 90
         assert verify_migration_attestation(conn).verdict == "verified"
         assert {
             row[0] for row in conn.execute(
@@ -93,6 +93,18 @@ def test_migration_081_upgrade_attests_mission_binding_reinsert_guards() -> None
         ).fetchone() == ("executed",)
         assert conn.execute(
             "SELECT source FROM schema_migrations WHERE version=85"
+        ).fetchone() == ("executed",)
+        assert conn.execute(
+            "SELECT source FROM schema_migrations WHERE version=86"
+        ).fetchone() == ("executed",)
+        assert conn.execute(
+            "SELECT source FROM schema_migrations WHERE version=87"
+        ).fetchone() == ("executed",)
+        assert conn.execute(
+            "SELECT source FROM schema_migrations WHERE version=88"
+        ).fetchone() == ("executed",)
+        assert conn.execute(
+            "SELECT source FROM schema_migrations WHERE version=90"
         ).fetchone() == ("executed",)
     finally:
         conn.close()

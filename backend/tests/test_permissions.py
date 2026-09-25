@@ -742,6 +742,58 @@ class TestApiModuleCoveredByStructuralScan:
             f"(stdout={result.stdout!r}, stderr={result.stderr!r})"
         )
 
+    def test_the_strategy_library_route_defers_its_domain_import(self) -> None:
+        """Feature `reusable-strategy-library` (T3): the new route stays tester-free.
+
+        The library route must serve the read-only catalog, dossier and
+        compatibility preview WITHOUT pulling the generation/verification graph
+        into a plain `import rtb.api.app`. Importing ANY submodule of
+        `rtb.strategy_library` executes that package's `__init__`, which
+        re-exports the publication service and therefore loads `rtb.flow` and
+        `rtb.tester` -- so the domain import has to live INSIDE the handlers.
+
+        This is asserted structurally, not left to the runtime probe above: the
+        probe would still pass on a checkout where the route module happened not
+        to be imported, and a module-level import added later would only surface
+        as a mysterious tester load. Both halves are pinned -- no module-level
+        domain import, and the deferred one is really there -- and then the
+        module is imported in a FRESH interpreter to prove the property holds.
+        """
+        route_path = _REPO_RTB_SRC / "api" / "routes" / "strategy_library.py"
+        source = route_path.read_text(encoding="utf-8")
+        module_level = [
+            line
+            for line in source.splitlines()
+            if line.startswith(("import ", "from "))
+        ]
+        assert not any(
+            line.startswith("from rtb.strategy_library") for line in module_level
+        ), "the library route imports the domain package at module level"
+        assert any(
+            line != line.lstrip()
+            and line.strip() == "from rtb.strategy_library import preview as module"
+            for line in source.splitlines()
+        ), "the library route no longer defers its domain import into the handlers"
+
+        probe = (
+            "import sys\n"
+            "import rtb.api.routes.strategy_library\n"
+            "assert 'rtb.tester' not in sys.modules, sorted(\n"
+            "    m for m in sys.modules if m.startswith('rtb.')\n"
+            ")\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", probe],
+            cwd=str(_REPO_RTB_SRC.parent),
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        assert result.returncode == 0, (
+            "importing the strategy-library route loaded rtb.tester "
+            f"(stdout={result.stdout!r}, stderr={result.stderr!r})"
+        )
+
     def test_preflight_resolver_call_does_not_load_tester_or_reporting(
         self, tmp_path: Path
     ) -> None:

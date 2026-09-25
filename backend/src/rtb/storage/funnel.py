@@ -247,6 +247,32 @@ class FunnelCalibrationRepository:
         selected_parameters = (
             attempts[selected - 1].parameters_json if selected is not None else None
         )
+        projected_candidate_parameters = selected_parameters
+        if selected_parameters is not None:
+            candidate = self._conn.execute(
+                "SELECT candidate_id,campaign_id FROM candidates WHERE id=?",
+                (candidate_id,),
+            ).fetchone()
+            if candidate is None or candidate[1] != campaign_id:
+                raise ValueError("calibration candidate does not belong to its campaign")
+            from rtb.strategy_library.materialization import (
+                StrategyMagicBindingRefusedError,
+                StrategyReuseMagicAuthority,
+            )
+
+            try:
+                projected = StrategyReuseMagicAuthority(self._conn).project_selected_parameters(
+                    candidate_id=candidate_id,
+                    campaign_row_id=campaign_id,
+                    selected_parameters=json.loads(selected_parameters),
+                )
+            except (StrategyMagicBindingRefusedError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    "decisive selected parameters cannot be projected against linked authority"
+                ) from exc
+            projected_candidate_parameters = json.dumps(
+                projected, sort_keys=True, separators=(",", ":"), allow_nan=False
+            )
         policy_sha = ExecutionFidelityRepository(self._conn).pin(
             campaign_id=campaign_id,
             policy=policy,
@@ -280,7 +306,7 @@ class FunnelCalibrationRepository:
                     raise ValueError("revalidation can select parameters only while OPTIMIZED")
                 self._conn.execute(
                     "UPDATE candidates SET params_json=? WHERE id=?",
-                    (selected_parameters, candidate_id),
+                    (projected_candidate_parameters, candidate_id),
                 )
 
     def selected_parameters(self, candidate_id: int) -> str | None:

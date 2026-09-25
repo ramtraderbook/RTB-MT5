@@ -31,6 +31,7 @@ from rtb.flow.models import (
     AcceptanceExample,
     CapabilityDefinition,
     CapabilityTier,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -163,6 +164,37 @@ def _draft(conn: sqlite3.Connection, *, campaign, design_id: str, design: Strate
         design_json=design.model_dump_json(),
         created_at_utc="2020-02-01T00:00:00Z",
     )
+
+
+def _draft_design_json(
+    conn: sqlite3.Connection, *, campaign, design_id: str, design_json: str
+):
+    """Draft a row holding EXACTLY `design_json`.
+
+    `_draft()` can only ever write today's canonical document; this helper
+    exists so a test can persist the document an EARLIER version of this
+    codebase would have written, which is the only way to reproduce a legacy
+    `DRAFTED` row (`strategy_designs.design_json` is write-once, so a real one
+    can never be rewritten into that shape either).
+    """
+    return StrategyDesignRepository(conn).draft(
+        campaign_id=campaign.id,
+        design_id=design_id,
+        design_json=design_json,
+        created_at_utc="2020-02-01T00:00:00Z",
+    )
+
+
+def _legacy_design_json(design: StrategyDesign) -> str:
+    """The `design_json` a PRE-T4a writer persisted: today's canonical
+    document with the `declared_directions` entry absent ENTIRELY, which is
+    the shape every row drafted before feature `reusable-strategy-library`
+    (work unit T4a) carries."""
+    canonical = design.model_dump_json()
+    legacy = canonical.replace('"declared_directions":null,', "", 1)
+    assert legacy != canonical
+    assert '"declared_directions"' not in legacy
+    return legacy
 
 
 def _mint(conn, *, campaign, design, design_id, candidate_id, generation_result=None, **overrides):
@@ -547,6 +579,211 @@ class TestMintGuards:
                 conn, campaign=campaign, design=design, design_id="design_cand_bound",
                 candidate_id="cand_bound_2",
             )
+
+
+class TestDeclaredDirectionsDocumentBinding:
+    """Feature `reusable-strategy-library`, work unit T4a -- the mint's
+    `design_json` binding guard.
+
+    `declared_directions` is an ADDITIVE optional field, so a row drafted
+    before T4a carries no such key while the SAME design re-validated today
+    serializes it as `null` (which is exactly how `freeze_and_mint()` obtains
+    the `design` it passes to this writer). Under plain byte equality every
+    one of those rows was refused with `StrategyDesignBindingError`, making
+    every pre-T4a `DRAFTED` design structurally unmintable. These tests pin
+    both halves of the fix: the one legacy omission is accommodated, and
+    nothing else is.
+    """
+
+    def test_a_legacy_drafted_row_without_the_key_still_mints(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-legacy-01")
+        _draft_design_json(
+            conn,
+            campaign=campaign,
+            design_id="design_legacy_row",
+            design_json=_legacy_design_json(design),
+        )
+
+        candidate, design_record = _mint(
+            conn,
+            campaign=campaign,
+            design=design,
+            design_id="design_legacy_row",
+            candidate_id="cand_legacy_row",
+        )
+
+        assert candidate.state == "GENERATED"
+        assert design_record.status == "GENERATED"
+        assert design_record.candidate_id == candidate.id
+
+    def test_a_legacy_row_is_still_bound_by_bytes_not_by_parsed_values(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """The legacy accommodation must not degrade the guard into
+        JSON-value equality: a stored document that differs from the canonical
+        text only in whitespace is still refused."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-legacy-02")
+        re_serialized = json.dumps(json.loads(_legacy_design_json(design)))
+        _draft_design_json(
+            conn,
+            campaign=campaign,
+            design_id="design_legacy_whitespace",
+            design_json=re_serialized,
+        )
+
+        with pytest.raises(StrategyDesignBindingError):
+            _mint(
+                conn,
+                campaign=campaign,
+                design=design,
+                design_id="design_legacy_whitespace",
+                candidate_id="cand_legacy_whitespace",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+    def test_a_legacy_row_cannot_gain_a_declaration_at_mint(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Declared-direction SUBSTITUTION, the dangerous direction: the row
+        declared nothing, so a design that declares `LONG` must be refused
+        rather than silently minted with a declaration the row never carried."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-legacy-03")
+        _draft_design_json(
+            conn,
+            campaign=campaign,
+            design_id="design_legacy_gain",
+            design_json=_legacy_design_json(design),
+        )
+        declaring = design.model_copy(update={"declared_directions": (Direction.LONG,)})
+
+        with pytest.raises(StrategyDesignBindingError):
+            _mint(
+                conn,
+                campaign=campaign,
+                design=declaring,
+                design_id="design_legacy_gain",
+                candidate_id="cand_legacy_gain",
+            )
+
+        record = StrategyDesignRepository(conn).get("design_legacy_gain")
+        assert record.status == "DRAFTED"
+        assert '"declared_directions"' not in record.design_json
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+    def test_an_explicit_null_row_has_its_key_compared(self, conn: sqlite3.Connection) -> None:
+        """A post-T4a row that recorded `"declared_directions":null` carries
+        the key, so the legacy branch must NOT apply to it: it is compared as
+        a key, and a design declaring `LONG` is refused."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-legacy-04")
+        _draft(conn, campaign=campaign, design_id="design_explicit_null", design=design)
+        assert '"declared_directions":null' in StrategyDesignRepository(conn).get(
+            "design_explicit_null"
+        ).design_json
+        declaring = design.model_copy(update={"declared_directions": (Direction.LONG,)})
+
+        with pytest.raises(StrategyDesignBindingError):
+            _mint(
+                conn,
+                campaign=campaign,
+                design=declaring,
+                design_id="design_explicit_null",
+                candidate_id="cand_explicit_null",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+    def test_a_declared_row_mints_when_the_declaration_matches(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-legacy-05").model_copy(
+            update={"declared_directions": (Direction.LONG, Direction.SHORT)}
+        )
+        _draft(conn, campaign=campaign, design_id="design_declared_row", design=design)
+
+        candidate, design_record = _mint(
+            conn,
+            campaign=campaign,
+            design=design,
+            design_id="design_declared_row",
+            candidate_id="cand_declared_row",
+        )
+
+        assert candidate.state == "GENERATED"
+        assert json.loads(design_record.design_json)["declared_directions"] == [
+            "long",
+            "short",
+        ]
+
+    def test_a_declared_row_cannot_be_redeclared_differently(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        campaign = _make_campaign(conn)
+        base = _design(strategy_id="rsi-cross-legacy-06")
+        declared = base.model_copy(update={"declared_directions": (Direction.LONG,)})
+        _draft(conn, campaign=campaign, design_id="design_redeclared", design=declared)
+        other = base.model_copy(update={"declared_directions": (Direction.SHORT,)})
+
+        with pytest.raises(StrategyDesignBindingError):
+            _mint(
+                conn,
+                campaign=campaign,
+                design=other,
+                design_id="design_redeclared",
+                candidate_id="cand_redeclared",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+    def test_a_declaration_cannot_be_dropped_at_mint(self, conn: sqlite3.Connection) -> None:
+        campaign = _make_campaign(conn)
+        base = _design(strategy_id="rsi-cross-legacy-07")
+        declared = base.model_copy(update={"declared_directions": (Direction.LONG,)})
+        _draft(conn, campaign=campaign, design_id="design_dropped_declaration", design=declared)
+
+        with pytest.raises(StrategyDesignBindingError):
+            _mint(
+                conn,
+                campaign=campaign,
+                design=base,
+                design_id="design_dropped_declaration",
+                candidate_id="cand_dropped_declaration",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
+
+    def test_the_legacy_accommodation_covers_no_other_field(
+        self, conn: sqlite3.Connection
+    ) -> None:
+        """Every OTHER field still binds byte-literally on a legacy row: a
+        changed `behavior` is refused even though the row lacks the T4a key."""
+        campaign = _make_campaign(conn)
+        design = _design(strategy_id="rsi-cross-legacy-08")
+        _draft_design_json(
+            conn,
+            campaign=campaign,
+            design_id="design_legacy_other_field",
+            design_json=_legacy_design_json(design),
+        )
+        changed = design.model_copy(update={"behavior": design.behavior + " (revised)"})
+
+        with pytest.raises(StrategyDesignBindingError):
+            _mint(
+                conn,
+                campaign=campaign,
+                design=changed,
+                design_id="design_legacy_other_field",
+                candidate_id="cand_legacy_other_field",
+            )
+
+        assert conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0] == 0
 
 
 class TestRecordGenerationFailure:

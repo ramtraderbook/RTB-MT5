@@ -1,5 +1,6 @@
 import hashlib
 import json
+import sqlite3
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,7 +35,8 @@ def _args(symbol: str = "EURUSD", config: str = "config/pipeline.json"):
 
 def _objects():
     candidate = SimpleNamespace(
-        id=7, candidate_id="candidate", state="BACKTESTED", params_json='{"n":6}',
+        id=7, candidate_id="candidate", campaign_id=3, state="BACKTESTED",
+        params_json='{"n":6}',
     )
     campaign = SimpleNamespace(id=3, campaign_id="campaign")
     dispatch = SimpleNamespace(
@@ -55,6 +57,10 @@ def _admit(monkeypatch: pytest.MonkeyPatch, dispatch, *, claimed=False, outcome=
         lambda _conn: SimpleNamespace(active_drive=lambda **_kwargs: None),
     )
     monkeypatch.setattr(staged_execution, "StagedOptimizationRepository", lambda _conn: repository)
+    monkeypatch.setattr(
+        staged_execution, "StrategyDesignRepository",
+        lambda _conn: SimpleNamespace(get_by_candidate=lambda _candidate_id: None),
+    )
     monkeypatch.setattr(
         staged_execution, "resolve_staged_attempt",
         lambda *_args, **_kwargs: SimpleNamespace(
@@ -105,6 +111,177 @@ def test_exact_execution_uses_bound_dispatch_without_search_or_oos(
     assert result["outcome"]["params"] == {"n": 6}
     assert result["outcome"]["jobs_cwd"] == str(config.parent.parent / "backend/var/tester_jobs")
     assert result["oos_before"] == result["oos_after"]
+
+
+@pytest.mark.parametrize("mode", ["model1", "model4"])
+def test_reused_dispatch_authenticates_each_native_point(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, mode: str,
+) -> None:
+    candidate, campaign, dispatch = _objects()
+    _admit(monkeypatch, dispatch)
+    monkeypatch.setattr(
+        staged_execution, "_restore_reused_magic_for_reconstruction",
+        lambda _conn, _candidate, parameters: parameters,
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    staged = tmp_path / "staged.ex5"
+    staged.write_bytes(b"authenticated-binary")
+    artifacts = CandidateArtifacts(staged, "EURUSD", "H1", "a" * 64)
+    design_record = SimpleNamespace(design_id="design-linked")
+    monkeypatch.setattr(
+        staged_execution, "StrategyDesignRepository",
+        lambda _conn: SimpleNamespace(get_by_candidate=lambda _candidate_id: design_record),
+    )
+
+    class Authority:
+        def __init__(self, _conn):
+            pass
+
+        def dispatch_binding(self, **_kwargs):
+            return object()
+
+        def require_candidate_link(self, **_kwargs):
+            return None
+
+    monkeypatch.setattr(staged_execution, "StrategyReuseMagicAuthority", Authority)
+    import rtb.strategy_library.service as library_service
+
+    def verify(_conn, **kwargs):
+        assert kwargs["workspace_root"] == workspace
+        assert kwargs["design_id"] == design_record.design_id
+        assert kwargs["candidate_id"] == candidate.candidate_id
+        assert Path(kwargs["staged_ex5_path"]).read_bytes() == b"authenticated-binary"
+
+    monkeypatch.setattr(library_service, "verify_reuse_dispatch_provenance", verify)
+    native_calls = []
+
+    class Boundary:
+        def execute_exploratory(self, **kwargs):
+            kwargs["before_dispatch"]()
+            native_calls.append("model1")
+
+        def __call__(self, **kwargs):
+            kwargs["before_dispatch"]()
+            native_calls.append("model4")
+
+    def producer(boundary, *, dispatch_id):
+        def run(**_kwargs):
+            for _ in range(2):
+                if mode == "model1":
+                    boundary.execute_exploratory(artifacts=artifacts)
+                else:
+                    boundary(artifacts=artifacts)
+            return dispatch_id
+        return run
+
+    monkeypatch.setattr(staged_execution, "build_optimization_producer", producer)
+    config = tmp_path / "config" / "pipeline.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    args = _args(config=str(config))
+    args.workspace_root = workspace
+    result = execute_exact_dispatch(
+        sqlite3.connect(":memory:"), args=args, approved="approved",
+        campaign=campaign, candidate=candidate, artifacts=artifacts,
+        configs=SimpleNamespace(optimization="optimization"), boundary=Boundary(),
+    )
+    assert result["outcome"] == dispatch.dispatch_id
+    assert native_calls == [mode, mode]
+
+
+@pytest.mark.parametrize(
+    "failure", ["tampered", "substituted", "refused-link", "identity", "pending-marker"]
+)
+def test_reused_dispatch_refusal_prevents_any_native_call(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, failure: str,
+) -> None:
+    candidate, campaign, dispatch = _objects()
+    _admit(monkeypatch, dispatch)
+    monkeypatch.setattr(
+        staged_execution, "_restore_reused_magic_for_reconstruction",
+        lambda _conn, _candidate, parameters: parameters,
+    )
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    staged = tmp_path / "staged.ex5"
+    staged.write_bytes(b"authenticated-binary")
+    substitute = tmp_path / "substitute.ex5"
+    substitute.write_bytes(b"different-binary")
+    artifacts = CandidateArtifacts(staged, "EURUSD", "H1", "a" * 64)
+    design_record = SimpleNamespace(design_id="design-linked")
+    monkeypatch.setattr(
+        staged_execution, "StrategyDesignRepository",
+        lambda _conn: SimpleNamespace(get_by_candidate=lambda _candidate_id: design_record),
+    )
+
+    class Authority:
+        def __init__(self, _conn):
+            pass
+
+        def dispatch_binding(self, **_kwargs):
+            if failure == "pending-marker":
+                raise staged_execution.StrategyMagicBindingRefusedError(
+                    "unresolved pending library-reuse marker"
+                )
+            return object()
+
+        def require_candidate_link(self, **_kwargs):
+            if failure == "refused-link":
+                raise staged_execution.StrategyMagicBindingRefusedError("refused link")
+
+    monkeypatch.setattr(staged_execution, "StrategyReuseMagicAuthority", Authority)
+    import rtb.strategy_library.service as library_service
+
+    def verify(_conn, **kwargs):
+        if Path(kwargs["staged_ex5_path"]).read_bytes() != b"authenticated-binary":
+            raise library_service.ProvenanceMismatchError("binary digest mismatch")
+
+    monkeypatch.setattr(library_service, "verify_reuse_dispatch_provenance", verify)
+    native_calls = []
+
+    class Boundary:
+        def execute_exploratory(self, **kwargs):
+            kwargs["before_dispatch"]()
+            native_calls.append("model1")
+
+        def __call__(self, **kwargs):
+            kwargs["before_dispatch"]()
+            native_calls.append("model4")
+
+    def producer(boundary, *, dispatch_id):
+        def run(**_kwargs):
+            if failure == "tampered":
+                staged.write_bytes(b"tampered-binary")
+                current = artifacts
+            elif failure == "substituted":
+                current = CandidateArtifacts(substitute, "EURUSD", "H1", "b" * 64)
+            elif failure == "identity":
+                # Producer staging has completed; change the persisted candidate
+                # link before the guarded Model4 callback reaches the tester.
+                design_record.design_id = "substituted-design"
+                current = artifacts
+            else:
+                current = artifacts
+            boundary(artifacts=current)
+            return dispatch_id
+        return run
+
+    monkeypatch.setattr(staged_execution, "build_optimization_producer", producer)
+    config = tmp_path / "config" / "pipeline.json"
+    config.parent.mkdir()
+    config.write_text(json.dumps(_valid_config()), encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    args = _args(config=str(config))
+    args.workspace_root = workspace
+    with pytest.raises(staged_execution.StagedExecutionRefusal):
+        execute_exact_dispatch(
+            sqlite3.connect(":memory:"), args=args, approved="approved",
+            campaign=campaign, candidate=candidate, artifacts=artifacts,
+            configs=SimpleNamespace(optimization="optimization"), boundary=Boundary(),
+        )
+    assert native_calls == []
 
 
 def test_pipeline_jobs_root_refuses_symlinked_config_identity(tmp_path: Path) -> None:

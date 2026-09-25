@@ -126,6 +126,7 @@ def drive_candidate(
                 conn,
                 deps=tester_deps_fn() if tester_deps_fn is not None else drive.deps,
                 approved=approved,
+                workspace_root=drive.workspace_root,
                 campaign=campaign,
                 candidate=candidate,
                 strategy=strategy,

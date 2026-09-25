@@ -308,6 +308,7 @@ from rtb.mcp.requests import ResearchRequestContext
 from rtb.mcp.research_workflow import ResearchWorkflowContext
 from rtb.mcp.server import RtbMcpServer
 from rtb.mcp.session import (
+    DEFAULT_STRATEGY_LIBRARY_ROOT,
     LiveResearchSessionRef,
     ResearchBindingValues,
     ResearchSessionInfrastructure,
@@ -1597,6 +1598,11 @@ def _bootstrap(
             report_base_url=args.report_base_url,
             reports_enabled=not args.no_report,
             now_fn=_now_utc_iso,
+            # The library's managed blob root is APPLICATION state under
+            # `backend/var/`, named HERE rather than defaulted invisibly: the
+            # library tools accept no path argument at all, so this is the one
+            # place the location is decided.
+            library_artifact_root=DEFAULT_STRATEGY_LIBRARY_ROOT,
             compile_factory=make_real_compile_fn,
             smoke_factory=make_real_smoke_fn,
             diagnostic_factory=make_real_diagnostic_fn,

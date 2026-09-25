@@ -11,7 +11,7 @@ def test_085_adds_immutable_incident_bound_technical_recovery_authority() -> Non
     try:
         apply_migrations(conn)
 
-        assert current_version(conn) == latest_version() == 85
+        assert current_version(conn) == latest_version() == 90
         table = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='table' "
             "AND name='unattended_mission_technical_recovery_authorities'"

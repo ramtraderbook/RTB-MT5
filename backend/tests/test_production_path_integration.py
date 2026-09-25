@@ -157,6 +157,7 @@ from rtb.storage.evidence import ProfessionalAttemptRepository, StagedOptimizati
 from rtb.storage.funnel import ExecutionFidelityRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.storage.strategy_library import LIBRARY_CHECK_KINDS, LIBRARY_CHECK_STATES
 from rtb.tester.attestation import (
     _MT5_PERIOD_CODES,
     DependencyObservation,
@@ -267,6 +268,7 @@ _LIMITS = {
 # positive number instead of "however long ago 2020 was".
 _CAMPAIGN_CREATED_AT = "2020-01-25T00:00:00Z"
 _MCP_NOW = "2020-02-02T00:00:00+00:00"  # mint time:  elapsed 691_200 s
+_MCP_NOW_CANONICAL = "2020-02-02T00:00:00Z"  # the SAME instant, in the clock's own form
 _ORCHESTRATOR_NOW_BASE = "2020-02-03T00:00:00Z"  # drive:  elapsed 777_60x s
 
 # `mint_generated_candidate()` persists `params_json` as
@@ -350,7 +352,8 @@ def _fake_compile_fn(mq5_path: Path) -> Path:
     verify pipeline (the compile receipt, the mint's own re-hash, and
     stage 2's `.ex5` artifact) actually reads."""
     ex5_path = mq5_path.with_suffix(".ex5")
-    ex5_path.write_bytes(b"fake-compiled-ex5-bytes")
+    source_digest = hashlib.sha256(mq5_path.read_bytes()).digest()
+    ex5_path.write_bytes(b"fake-compiled-ex5-bytes:" + source_digest)
     return ex5_path
 
 
@@ -397,7 +400,7 @@ class FakeTester:
         self.calls.append(
             SimpleNamespace(
                 symbol=symbol, period=period, from_date=from_date, to_date=to_date,
-                inputs=dict(inputs or {}), cwd=cwd,
+                inputs=dict(inputs or {}), cwd=cwd, model=kwargs.get("model"),
             )
         )
         entry = self._entry_for(call_number)
@@ -412,7 +415,9 @@ class FakeTester:
         return entry
 
 
-def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestReport:
+def _make_report(
+    n_trades: int = 40, max_drawdown: float = 0.0, *, symbol: str = _SYMBOL
+) -> BacktestReport:
     """`n_trades` ROUND-TURN trades (each an `in`+`out` deal pair) --
     duplicated from `test_orchestrator_driver_front.py::_make_report()`:
     a one-leg-per-trade report would starve `extract_pnl_series()`'s
@@ -429,7 +434,7 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
     for i in range(n_trades):
         deals.append(
             _TesterDeal(
-                time=base_time + timedelta(hours=2 * i), deal=ticket, symbol=_SYMBOL,
+                time=base_time + timedelta(hours=2 * i), deal=ticket, symbol=symbol,
                 type="buy", direction="in", volume=1.0, price=1.1000, order=ticket,
                 commission=0.0, swap=0.0, profit=0.0, balance=10000.0, comment="",
             )
@@ -438,7 +443,7 @@ def _make_report(n_trades: int = 40, max_drawdown: float = 0.0) -> BacktestRepor
         balance += profits[i]
         deals.append(
             _TesterDeal(
-                time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol=_SYMBOL,
+                time=base_time + timedelta(hours=2 * i + 1), deal=ticket, symbol=symbol,
                 type="sell", direction="out", volume=1.0, price=1.1025, order=ticket,
                 commission=0.0, swap=0.0, profit=profits[i], balance=balance,
                 comment="",
@@ -487,7 +492,9 @@ def _optimization_probe_report(n_trades: int = 40) -> BacktestReport:
     return _make_report(n_trades=n_trades, max_drawdown=10.0)
 
 
-def _full_chain_tester(*, professional: bool = False) -> FakeTester:
+def _full_chain_tester(
+    *, professional: bool = False, symbol: str = _SYMBOL
+) -> FakeTester:
     """call 0: smoke; call 1: the SMOKE_TEST_PASSED -> BACKTESTED
     in-sample backtest; calls 2..4: the BACKTESTED -> OPTIMIZED grid;
     everything after: the zero-drawdown report, repeated forever (OOS,
@@ -497,7 +504,11 @@ def _full_chain_tester(*, professional: bool = False) -> FakeTester:
     optimization = [] if professional else [
         _optimization_probe_report()
     ] * _OPTIMIZATION_GRID_SIZE
-    return FakeTester([_make_report(), _make_report()] + optimization + [_make_report()])
+    return FakeTester(
+        [_make_report(symbol=symbol), _make_report(symbol=symbol)]
+        + optimization
+        + [_make_report(symbol=symbol)]
+    )
 
 
 @contextmanager
@@ -746,6 +757,7 @@ def _capture_professional_campaign(
     config_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     symbol: str = _SYMBOL,
+    period: str = _PERIOD,
     scope_year: int = 2020,
     refusal: str | None = None,
 ) -> Campaign:
@@ -812,7 +824,7 @@ def _capture_professional_campaign(
                     f"{scope_year + 1}-06-01T00:00:00Z",
                     f"{scope_year + 2}-01-01T00:00:00Z",
                     symbol,
-                    _PERIOD,
+                    period,
                     "real-ticks-only",
                     5.0,
                 ),
@@ -854,7 +866,7 @@ def _capture_professional_campaign(
             campaign.id,
             terminal_id="research_01",
             symbol=symbol,
-            period=_PERIOD,
+            period=period,
             windows=windows,
         )
         return campaign
@@ -1215,7 +1227,8 @@ def _install_owned_mt5_edges(
         actual_inputs = {key: value for key, value in inputs.items()
                          if not key.startswith("InpAttestation")}
         start = {**common, "event": "START", "actual": {
-            "account_margin_mode": 2, "inputs": actual_inputs, "period": 15,
+            "account_margin_mode": 2, "inputs": actual_inputs,
+            "period": _MT5_PERIOD_CODES[kwargs["period"]],
             "sessions": [[1, 0, 86400]], "symbol": kwargs["symbol"],
             "terminal_build": 5999 if state["mode"] == "identity" else 6000,
         }}
@@ -1521,7 +1534,10 @@ def _professional_process_boundary(
     return execute
 
 
-def _mcp_argv(*, db_path: Path, workspace_root: Path, campaign_id: str) -> list[str]:
+def _mcp_argv(
+    *, db_path: Path, workspace_root: Path, campaign_id: str,
+    symbol: str = _SYMBOL, period: str = _PERIOD,
+) -> list[str]:
     """The real `python -m rtb.mcp` research invocation, every flag
     supplied exactly as an operator must supply them.
 
@@ -1540,8 +1556,8 @@ def _mcp_argv(*, db_path: Path, workspace_root: Path, campaign_id: str) -> list[
         "--db", str(db_path),
         "--registry", "unused.yaml",
         "--campaign-id", campaign_id,
-        "--symbol", _SYMBOL,
-        "--period", _PERIOD,
+        "--symbol", symbol,
+        "--period", period,
         "--from-date", "2024-01-01",
         "--to-date", "2024-01-02",
         "--min-trades", "1",
@@ -1557,29 +1573,49 @@ def _bootstrap_research_server(
     workspace_root: Path,
     fake_mt5,
     campaign_id: str,
+    smoke_inputs: list[dict[str, object]] | None = None,
+    semantic_inputs: list[dict[str, object]] | None = None,
+    symbol: str = _SYMBOL,
+    period: str = _PERIOD,
 ):
     """Compose the server through the REAL `_bootstrap()`. The only
     substitutions are the three adapter FACTORIES (each of which would
     otherwise spawn MetaEditor or `terminal64.exe`) and the wall clock;
     `usage_fn`, both workspaces, the toolset derivation and the MT5
-    connection construction are all the production ones."""
+    connection construction are all the production ones.
+
+    The pinned clock is the same INSTANT as before, spelled the way production
+    spells it: `_now_utc_iso()` returns canonical `...Z` (it replaces the
+offset), and an append-only library timestamp is refused in any other form, so
+    a fixture clock carrying `+00:00` made the library write path unreachable
+    here for a reason no operator could ever hit.
+    """
     monkeypatch.setattr(mcp_main, "_load_registry_or_exit", lambda path: _registry(
         _terminal_config()
     ))
-    monkeypatch.setattr(mcp_main, "_now_utc_iso", lambda: _MCP_NOW)
+    monkeypatch.setattr(mcp_main, "_now_utc_iso", lambda: _MCP_NOW_CANONICAL)
     monkeypatch.setattr(mcp_main, "make_real_compile_fn", lambda *a, **k: _fake_compile_fn)
-    monkeypatch.setattr(
-        mcp_main,
-        "make_real_smoke_fn",
-        lambda *a, **k: (lambda ex5_path, inputs: SmokeReport(passed=True, trades=5)),
-    )
-    monkeypatch.setattr(
-        mcp_main,
-        "make_real_diagnostic_fn",
-        lambda *a, **k: (lambda ex5_path, inputs: _verifying_diagnostic_log()),
-    )
+    def fake_smoke_factory(*_args, **_kwargs):
+        def fake_smoke(_ex5_path, inputs):
+            if smoke_inputs is not None:
+                smoke_inputs.append(dict(inputs))
+            return SmokeReport(passed=True, trades=5)
+        return fake_smoke
+
+    def fake_semantic_factory(*_args, **_kwargs):
+        def fake_semantic(_ex5_path, inputs):
+            if semantic_inputs is not None:
+                semantic_inputs.append(dict(inputs))
+            return _verifying_diagnostic_log()
+        return fake_semantic
+
+    monkeypatch.setattr(mcp_main, "make_real_smoke_fn", fake_smoke_factory)
+    monkeypatch.setattr(mcp_main, "make_real_diagnostic_fn", fake_semantic_factory)
     return mcp_main._bootstrap(
-        _mcp_argv(db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id),
+        _mcp_argv(
+            db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id,
+            symbol=symbol, period=period,
+        ),
         mt5_api_factory=lambda: fake_mt5,
     )
 
@@ -1629,6 +1665,220 @@ def _bind_profile_to_campaign(db_path: Path, campaign: Campaign) -> None:
 
 def _assert_no_error(name: str, payload: dict[str, object]) -> None:
     assert payload.get("status") != "error", f"tool {name!r} dispatched to an error: {payload}"
+
+
+# ---------------------------------------------------------------------------
+# The reusable-strategy-library surface (feature reusable-strategy-library, T2/T3)
+# ---------------------------------------------------------------------------
+#
+# FIVE tools joined the research toolset after this file was written, and the
+# sweep below proves a class of defect rather than a list: a tool can be
+# registered, listed and documented while being impossible to complete in
+# production. `{}` was never a completion for a WRITE tool whose required inputs
+# are native identities, so the library surface is driven with the fixture's own
+# design/campaign/candidate and user-confirmed metadata, and then read back.
+#
+# NO VERDICT IS EVER SUPPLIED, and none is fabricated here: `register_strategy_
+# version` accepts no check result at all, so whatever qualification these
+# helpers return is what the durable native sources recorded. The confined
+# `materialize_strategy_version` (T4b) is a WRITE tool as well, and it is
+# dispatched here with the identity this chain actually holds -- see its own
+# note below for why this chain's expected outcome is a refusal.
+
+_LIBRARY_INPUT_KINDS_BY_PARAMETER_TYPE = {
+    ParameterType.INT: "integer",
+    ParameterType.DOUBLE: "float",
+}
+
+
+def _library_metadata_arguments(
+    design: StrategyDesign,
+    *,
+    name: str,
+    version_description: str,
+    supported_inputs: tuple[dict[str, object], ...] | None = None,
+) -> dict[str, object]:
+    """User-confirmed publication metadata, derived from the FROZEN DESIGN.
+
+    The supported-input contract is read out of the design's own
+    `ParameterDefinition`s rather than restated here: publication refuses a
+    contract that disagrees with the design it would describe, so a hand-kept
+    copy would fail for the wrong reason the day the fixture's design changes --
+    and would look like a library defect instead of a stale literal.
+    """
+    return {
+        "name": name,
+        "strategy_description": (
+            "Integration fixture published from a real authoring run; retained per exact "
+            "source version, not as an approval for any other market."
+        ),
+        "version_description": version_description,
+        "supported_inputs": (
+            list(supported_inputs)
+            if supported_inputs is not None
+            else [
+                {
+                    "name": parameter.name,
+                    "kind": _LIBRARY_INPUT_KINDS_BY_PARAMETER_TYPE[parameter.type],
+                    "required": True,
+                    "minimum": parameter.minimum,
+                    "maximum": parameter.maximum,
+                }
+                for parameter in design.parameters
+            ]
+        ),
+    }
+
+
+def _walk_library_projection(
+    server: RtbMcpServer,
+    *,
+    design: StrategyDesign,
+    design_id: str,
+    campaign: Campaign,
+    candidate_id: str,
+    name: str,
+    version_description: str,
+    profile_id: int | None = None,
+    evaluation_windows: tuple[tuple[str, str], ...] | None = None,
+    supported_inputs: tuple[dict[str, object], ...] | None = None,
+) -> dict[str, dict[str, object]]:
+    """Register the authorship THIS chain minted, then read it back by dispatch.
+
+    Four dispatches, real identity, no `{}` and no verdict. The preview then
+    measures the published version against an evaluation the caller declares:
+    with `profile_id` and the campaign's own required window set it reaches a
+    real `compatible` profile verdict, and without them it reports the account
+    criteria `unknown` -- both are honest outcomes and the callers assert the one
+    they set up.
+    """
+    results: dict[str, dict[str, object]] = {}
+    results["register_strategy_version"] = _payload(
+        server.dispatch(
+            "register_strategy_version",
+            {
+                "design_id": design_id,
+                "campaign_id": campaign.campaign_id,
+                "candidate_id": candidate_id,
+                **_library_metadata_arguments(
+                    design,
+                    name=name,
+                    version_description=version_description,
+                    supported_inputs=supported_inputs,
+                ),
+            },
+        )
+    )
+    published = results["register_strategy_version"]
+    assert published["status"] == "ok", published
+    version_id = str(published["version_id"])
+    results["list_strategy_versions"] = _payload(
+        server.dispatch("list_strategy_versions", {})
+    )
+    results["get_strategy_version"] = _payload(
+        server.dispatch("get_strategy_version", {"version_id": version_id})
+    )
+    dossier = results["get_strategy_version"]
+    assert dossier["status"] == "ok", dossier
+    preview_arguments: dict[str, object] = {
+        "version_id": version_id,
+        "expected_manifest_sha256": dossier["version"]["version"]["manifest_sha256"],
+        "symbol": design.market.symbol,
+        "timeframe": design.market.timeframe,
+        # The inputs a later evaluation would configure, taken from the design's
+        # own declared defaults: the published contract declares at least one
+        # input REQUIRED, and a preview that supplies none is (correctly) an
+        # incomplete evaluation rather than a property of the tool.
+        "requested_inputs": {
+            parameter.name: parameter.default for parameter in design.parameters
+        },
+    }
+    if profile_id is not None:
+        preview_arguments["profile_id"] = profile_id
+    if evaluation_windows is not None:
+        preview_arguments["evaluation_windows"] = [
+            list(window) for window in evaluation_windows
+        ]
+    results["preview_strategy_reuse"] = _payload(
+        server.dispatch("preview_strategy_reuse", preview_arguments)
+    )
+    # The confined MATERIALIZATION (work unit T4b, part 1), dispatched with this
+    # chain's OWN identity. Its outcome here is a REFUSAL, and that is the
+    # correct production behavior rather than a gap in the fixture: the target
+    # design this chain drove is MINTED by the time the library projection runs,
+    # and materialization writes only into a DRAFTED design -- and where this
+    # campaign bound no admissible profile, the account declaration cannot be
+    # completed either. What matters for the sweep is that the tool REACHES its
+    # own handler with real arguments and refuses without writing; the
+    # successful path, which needs a freshly DRAFTED target and an executable
+    # version, is proved in `test_mcp_strategy_library.py` and
+    # `test_strategy_library_materialization.py`.
+    results["materialize_strategy_version"] = _payload(
+        server.dispatch(
+            "materialize_strategy_version",
+            {
+                **preview_arguments,
+                "design_id": design_id,
+                "campaign_id": campaign.campaign_id,
+                "direction": "LONG",
+                "requested_capital": None,
+            },
+        )
+    )
+    assert results["materialize_strategy_version"]["status"] == "error", results[
+        "materialize_strategy_version"
+    ]
+    return results
+
+
+def _assert_qualification_is_derived_from_native_evidence(
+    payload: dict[str, object],
+) -> dict[str, str]:
+    """`qualified` must be DERIVED from the checks this chain actually observed.
+
+    This replaced an assertion that hard-coded "smoke can never pass", which was
+    true before work unit T3.1 and is false now: migration 089 persists a
+    subject-bound native smoke receipt, so a smoke run that observed EXACTLY the
+    source, the binary and the compile receipt this version pins DOES qualify
+    the version. Nothing caller-supplied can produce that state -- `run_smoke`
+    builds the observation from the `SmokeReport` its own injected seam returned
+    and hashes both artifacts on each side of the run, and no tool argument
+    carries a verdict, a digest or a path -- so the qualification is a fact
+    about a native run rather than a claim.
+
+    What holds in EVERY chain, and is therefore what is asserted here, is the
+    derivation: each of the FOUR native check kinds (`LIBRARY_CHECK_KINDS`,
+    never a list copied into this test) reports a state drawn from the library's
+    closed `LIBRARY_CHECK_STATES` vocabulary, and `qualified` is true exactly
+    when all four of them reported `passed`. Whether they DID differs by chain --
+    a profile-bound mint rewrites the workspace source with the instrumented
+    text, which turns a PRE-mint smoke receipt `stale` -- and each caller asserts
+    the outcome its own chain produced instead of assuming one.
+
+    Returns the observed states, so a caller can pin its own chain's reading.
+    """
+    qualification = payload["technical_qualification"]
+    assert isinstance(qualification, dict)
+    checks = qualification["checks"]
+    assert isinstance(checks, dict)
+    assert set(checks) == set(LIBRARY_CHECK_KINDS)
+    states = {kind: str(checks[kind]["state"]) for kind in LIBRARY_CHECK_KINDS}
+    assert set(states.values()) <= set(LIBRARY_CHECK_STATES), states
+    assert qualification["qualified"] is all(
+        state == "passed" for state in states.values()
+    ), states
+    assert qualification["eligible_for_compatibility_execution"] is qualification[
+        "qualified"
+    ], states
+    return states
+
+
+def _criterion_statuses(payload: dict[str, object]) -> dict[str, str]:
+    preview = payload["preview"]
+    assert isinstance(preview, dict)
+    criteria = preview["criteria"]
+    assert isinstance(criteria, list)
+    return {str(item["name"]): str(item["status"]) for item in criteria}
 
 
 # ---------------------------------------------------------------------------
@@ -4351,6 +4601,11 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
     from rtb.storage.screening import ScreeningRepository
 
     config_path = _write_config_file(tmp_path, professional=True)
+    # Loaded from the file the capture path itself reads, BEFORE this test
+    # rewrites the exec-evidence keys below: the walk-forward and true
+    # walk-forward sections are what the evaluation window set derives from, and
+    # they are not what the rewrite touches.
+    library_configs = load_pipeline_config_file(config_path)
     seed = _capture_professional_campaign(
         rtb_db_path, campaign_id=f"20180101-seed-{decision}", config_path=config_path,
         monkeypatch=monkeypatch, scope_year=2018,
@@ -4418,6 +4673,62 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
             source="// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20\n" + _GOOD_SOURCE,
         ))
         candidate_id = str(results["freeze_and_mint"]["candidate_id"])
+        # The library surface, dispatched with THIS chain's identity and user
+        # metadata while its minted workspace is still the one the native
+        # observations describe. The evaluation windows are the campaign's OWN
+        # required set, derived from its configs by the production function the
+        # campaign-creation admission uses -- not copied from the stored profile.
+        results.update(_walk_library_projection(
+            server,
+            design=_design(strategy_id=f"one-session-{decision}"),
+            design_id=f"20200101-design-{decision}", campaign=campaign,
+            candidate_id=candidate_id,
+            name=f"One-session acceptance {decision}",
+            version_description=(
+                "Retained once from the one-session acceptance chain's own minted authoring."
+            ),
+            profile_id=int(profile_id),
+            evaluation_windows=required_evaluation_windows(campaign, library_configs),
+        ))
+        observed_states = _assert_qualification_is_derived_from_native_evidence(
+            results["register_strategy_version"]
+        )
+        assert observed_states["smoke"] == "stale", observed_states
+        assert observed_states["compile"] == "passed", observed_states
+        assert observed_states["static"] == "passed", observed_states
+        assert observed_states["semantic"] == "passed", observed_states
+        assert results["register_strategy_version"]["technical_qualification"][
+            "qualified"
+        ] is False, observed_states
+        library_preview = results["preview_strategy_reuse"]
+        library_statuses = _criterion_statuses(library_preview)
+        assert library_statuses["selection"] == "compatible", library_statuses
+        assert library_statuses["source_integrity"] == "compatible", library_statuses
+        assert library_statuses["kernel_dependencies"] == "compatible", library_statuses
+        assert library_statuses["supported_inputs"] == "compatible", library_statuses
+        # The scope really was admitted: the campaign's own required window set
+        # and its bound professional profile are what the criterion compared.
+        assert library_statuses["profile"] == "compatible", library_statuses
+        assert library_statuses["risk_currency"] == "compatible", library_statuses
+        assert library_statuses["capital"] == "compatible", library_statuses
+        # ONE criterion is not compatible, and it says so honestly: this fixture
+        # design is FIXED_LOT and its published contract exposes only the design
+        # parameter, so there is no lot bound to compare against the broker's
+        # volume contract. `unknown` is the aggregate for that reason alone.
+        assert {
+            name: status
+            for name, status in library_statuses.items()
+            if status != "compatible"
+        } == {"volume_prerequisites": "unknown"}, library_statuses
+        assert library_preview["outcome"] == "unknown", library_statuses
+        # Retained and compatible, still NOT executable, and the reason is
+        # precisely observed rather than assumed: this is a PROFILE-BOUND chain,
+        # so the mint instrumented the workspace source and the pre-mint smoke
+        # receipt now describes bytes this version no longer pins -- `stale`,
+        # asserted above, not `missing`. The qualification gate is the LAST
+        # blocker the preview reports.
+        assert library_preview["executable"] is False
+        assert library_preview["blockers"][-1].startswith("technical_qualification")
         results["drive_candidate"] = _payload(server.dispatch("drive_candidate", {
             "candidate_id": candidate_id, "terminal_id": "research_01", "profile": profile.name,
             "oos_spend_confirmed": True,
@@ -4504,7 +4815,6 @@ def test_mission_persisted_job_drives_real_launcher_and_replays(
 ) -> None:
     """The public mission protocol persists one exact job consumed by real `_drive()`."""
     import rtb.campaign_creation as campaign_creation
-    import rtb.mcp.research_workflow as workflow
     import rtb.operator_jobs.admission as admission
     from rtb.fidelity import ExecutionFidelityPolicy
 
@@ -4533,7 +4843,7 @@ def test_mission_persisted_job_drives_real_launcher_and_replays(
     object.__setattr__(context, "pipeline_profile_root", config_path.parent)
     object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
     launches: list[tuple[object, ...]] = []
-    monkeypatch.setattr(workflow, "launch_job", lambda *args: launches.append(args))
+    object.__setattr__(context, "launch_fn", lambda *args: launches.append(args))
     monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
     monkeypatch.setattr(admission, "_validate", lambda _arguments: None)
     validations: list[str] = []
@@ -4579,6 +4889,7 @@ def test_mission_persisted_job_drives_real_launcher_and_replays(
         assert _payload(server.dispatch("pull_unattended_mission_action", {"mission_id": mission_id}))["pending"]["action"] == "PIPELINE_ADMITTED"
         drive = {"candidate_id": candidate_id, "terminal_id": "research_01", "profile": config_path.name, "oos_spend_confirmed": True, "mission_id": mission_id, "idempotency_key": "mission-drive-persisted-001"}
         admitted = _payload(server.dispatch("drive_candidate", drive))
+        assert len(launches) == 1
         with db.connect(rtb_db_path) as conn:
             job_id, arguments_json, state, owner_name = conn.execute("SELECT id,arguments_json,state,owner_name FROM operator_jobs WHERE id=?", (admitted["job_id"],)).fetchone()
             if state == "queued":
@@ -4613,9 +4924,783 @@ def test_mission_persisted_job_drives_real_launcher_and_replays(
             assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM unattended_mission_drive_bindings WHERE mission_id=?", (mission_id,)).fetchone()[0] == 1
             assert conn.execute("SELECT COUNT(*) FROM unattended_mission_budget_reservations WHERE mission_id=? AND kind='DRIVE_ADMISSION'", (mission_id,)).fetchone()[0] == 1
-        # The bound admission launch callback is outside the public server closure;
-        # durable job identity proves replay did not admit or launch a second drive.
-        assert launches == []
+        # The captured launch callback runs only for the first admission.
+        assert len(launches) == 1
+    finally:
+        connection.disconnect()
+
+
+def test_unattended_client_materializes_and_mints_library_version_through_real_dispatch(
+    fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Qualify first-authored XAUUSD/H1 source, then reuse it on AUDCAD/H1.
+
+    Both the source library version and target candidate travel through real MCP,
+    mint/publication and mission handlers. Only external compiler, tester,
+    terminal and owned-process boundaries are faked; final OOS is not dispatched.
+    """
+    import asyncio
+
+    from mcp import types
+
+    import rtb.campaign_creation as campaign_creation
+    import rtb.mcp.verification as mcp_verification
+    import rtb.operator_jobs.admission as admission
+    from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+    from rtb.mcp.unattended_client import (
+        MissionRunConfig,
+        UnattendedMissionClient,
+    )
+    from rtb.storage.campaigns import CampaignRepository, CandidateRepository
+    from tests.test_api_campaign_create import _ROBUSTNESS_CONFIG
+    from tests.test_mcp_strategy_library import _RETAINED_EMA_SOURCE
+    from tests.test_strategy_library_materialization import (
+        _COMPLETE_CONTRACT,
+        _target_design,
+    )
+
+    source_symbol = "XAUUSD"
+    target_symbol = "AUDCAD"
+    database_errors: list[str] = []
+    database_error_result = mcp_verification._database_error_result
+    monkeypatch.setattr(
+        mcp_verification,
+        "_database_error_result",
+        lambda error: database_errors.append(str(error)) or database_error_result(error),
+    )
+    config_path = _write_config_file(tmp_path, professional=True)
+    source_campaign = _capture_professional_campaign(
+        rtb_db_path,
+        campaign_id="20260925-xauusd-h1-library-source-001",
+        config_path=config_path,
+        monkeypatch=monkeypatch,
+        symbol=source_symbol,
+        period="H1",
+        scope_year=2020,
+    )
+    source_design = _target_design(
+        strategy_id="xau-library-ema-source",
+        symbol=source_symbol,
+        timeframe="H1",
+    )
+    source_design_id = "20260925-xauusd-h1-library-design-001"
+    source_candidate_id = "20260925-xauusd-h1-library-candidate-001"
+    source_smoke_inputs: list[dict[str, object]] = []
+    source_semantic_inputs: list[dict[str, object]] = []
+    source_server, source_connection = _bootstrap_research_server(
+        monkeypatch,
+        db_path=rtb_db_path,
+        workspace_root=tmp_path / "generation",
+        fake_mt5=fake_mt5,
+        campaign_id=source_campaign.campaign_id,
+        smoke_inputs=source_smoke_inputs,
+        semantic_inputs=source_semantic_inputs,
+        symbol=source_symbol,
+        period="H1",
+    )
+    source_bytes = _RETAINED_EMA_SOURCE.encode("utf-8")
+    with db.connect(rtb_db_path) as conn:
+        source_profile_id = ExecutionProfileRepository(conn).project_for_campaign(
+            source_campaign.id
+        ).profile_id
+    try:
+        source_results = _walk_authoring_to_mint(
+            source_server,
+            design=source_design,
+            design_id=source_design_id,
+            campaign=source_campaign,
+            candidate_id=source_candidate_id,
+            source=_RETAINED_EMA_SOURCE,
+        )
+        assert source_results["run_static_checks"]["passed"] is True
+        assert source_results["run_smoke"]["passed"] is True
+        assert source_results["run_semantic"]["outcome"] == "VERIFIED"
+        assert source_results["freeze_and_mint"]["status"] == "minted"
+        assert source_smoke_inputs and source_semantic_inputs
+        # Profile-bound mint instruments the source after the first smoke. Re-run
+        # the supported native handlers against the committed source/binary so
+        # publication qualifies only the current subject, without reminting.
+        source_compile = _payload(
+            source_server.dispatch("compile_project", {"design_id": source_design_id})
+        )
+        assert source_compile["status"] == "ok", source_compile
+        source_post_mint_smoke = _payload(
+            source_server.dispatch("run_smoke", {"design_id": source_design_id})
+        )
+        assert source_post_mint_smoke["passed"] is True, source_post_mint_smoke
+        source_publication = _walk_library_projection(
+            source_server,
+            design=source_design,
+            design_id=source_design_id,
+            campaign=source_campaign,
+            candidate_id=source_candidate_id,
+            name="XAUUSD H1 EMA source",
+            version_description="Native XAUUSD/H1 authoring, verification and mint evidence.",
+            profile_id=source_profile_id,
+            evaluation_windows=required_evaluation_windows(
+                source_campaign, load_pipeline_config_file(config_path)
+            ),
+            supported_inputs=tuple(
+                {
+                    "name": item.name,
+                    "kind": item.kind,
+                    "required": item.required,
+                    **({"minimum": item.minimum} if item.minimum is not None else {}),
+                    **(
+                        {
+                            "maximum": min(
+                                item.maximum,
+                                {
+                                    "InpFixedLot": source_design.risk.fixed_lot,
+                                    "InpRiskPerTrade": source_design.risk.risk_per_trade or 0.0,
+                                }.get(item.name, item.maximum),
+                            )
+                            if item.name in {"InpFixedLot", "InpRiskPerTrade"}
+                            and item.maximum is not None
+                            else item.maximum
+                        }
+                        if item.maximum is not None
+                        else {}
+                    ),
+                }
+                for item in _COMPLETE_CONTRACT
+            ),
+        )["register_strategy_version"]
+        source_qualification = _assert_qualification_is_derived_from_native_evidence(
+            source_publication
+        )
+        assert source_publication["technical_qualification"]["qualified"] is True
+        assert set(source_qualification.values()) == {"passed"}, source_qualification
+        version_id = str(source_publication["version_id"])
+        assert source_publication["authored_source_sha256"] == hashlib.sha256(
+            source_bytes
+        ).hexdigest()
+        with db.connect(rtb_db_path) as conn:
+            assert conn.execute(
+                "SELECT COUNT(*) FROM strategy_library_versions "
+                "WHERE library_strategy_id = ?",
+                (source_publication["library_strategy_id"],),
+            ).fetchone() == (1,), "the first source publication must persist exactly one version"
+            assert conn.execute(
+                "SELECT COUNT(*) FROM strategy_library_versions WHERE version_id = ?",
+                (version_id,),
+            ).fetchone() == (1,), "the published version identity must be unique in storage"
+            assert conn.execute(
+                "SELECT COUNT(*) FROM strategies WHERE strategy_id IN (?, ?)",
+                (source_design.strategy_id, source_publication["library_strategy_id"]),
+            ).fetchone() == (0,), "source publication must not provision a target magic row"
+
+        # Exercise the GET-only operator projections against this exact native
+        # registration and temporary database, not the service-level fixture.
+        from fastapi.testclient import TestClient
+
+        from rtb.api.app import create_app
+        from rtb.api.deps import ApiSettings
+
+        api = TestClient(create_app(ApiSettings(
+            db_path=rtb_db_path,
+            registry_path=tmp_path / "terminals.yaml",
+            generation_root=tmp_path / "generation",
+        )), base_url="http://127.0.0.1")
+        listed = api.get("/strategy-library")
+        assert listed.status_code == 200, listed.text
+        native_entry = next(
+            entry for entry in listed.json()
+            if entry["library_strategy_id"] == source_publication["library_strategy_id"]
+        )
+        assert any(
+            item["version_id"] == version_id
+            and item["qualified"] is True
+            for item in native_entry["versions"]
+        ), native_entry
+        detail = api.get(
+            f"/strategy-library/{source_publication['library_strategy_id']}"
+            f"/versions/{version_id}"
+        )
+        assert detail.status_code == 200, detail.text
+        assert detail.json()["version"]["version_id"] == version_id
+        assert detail.json()["version"]["source_sha256"] == source_publication[
+            "authored_source_sha256"
+        ]
+    finally:
+        source_connection.disconnect()
+
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+    mission_robustness = {
+        **_ROBUSTNESS_CONFIG,
+        "sensitivity": {"perturbations": [{"name": "FastPeriod", "step": 1, "n_steps": 2}]},
+        "optimization": {
+            "axes": [{"name": "FastPeriod", "step": 1, "n_steps": 3}],
+            "promotion_shortlist_k": 2,
+        },
+    }
+    raw = json.loads(config_path.read_text())
+    raw["execution_fidelity"] = json.loads(ExecutionFidelityPolicy().canonical_json())
+    raw["oos_promotion_policy"] = "professional"
+    raw.update(mission_robustness)
+    config_path.write_text(json.dumps(raw), encoding="utf-8")
+
+    # Capture a separate READY v3 real-tick profile for the AUDCAD mission's
+    # declared windows; the source profile remains bound only to XAUUSD.
+    profile_seed = _capture_professional_campaign(
+        rtb_db_path,
+        campaign_id="20200101-library-mission-profile-seed-001",
+        config_path=config_path,
+        monkeypatch=monkeypatch,
+        symbol=target_symbol,
+        period="H1",
+        scope_year=2020,
+    )
+    with db.connect(rtb_db_path) as conn:
+        target_profile_id = ExecutionProfileRepository(conn).project_for_campaign(
+            profile_seed.id
+        ).profile_id
+
+    target_smoke_inputs: list[dict[str, object]] = []
+    target_semantic_inputs: list[dict[str, object]] = []
+    server, connection = _bootstrap_research_server(
+        monkeypatch,
+        db_path=rtb_db_path,
+        workspace_root=tmp_path / "generation",
+        fake_mt5=fake_mt5,
+        campaign_id=profile_seed.campaign_id,
+        smoke_inputs=target_smoke_inputs,
+        semantic_inputs=target_semantic_inputs,
+        symbol=target_symbol,
+        period="H1",
+    )
+    class _Clock(datetime):
+        @classmethod
+        def now(cls, _tz=None):
+            return cls.fromisoformat(_CAMPAIGN_CREATED_AT.replace("Z", "+00:00"))
+    monkeypatch.setattr(campaign_creation, "datetime", _Clock)
+
+    context = next(
+        cell.cell_contents
+        for cell in server._tool_definitions["drive_candidate"].handler.__closure__  # type: ignore[attr-defined]
+        if type(cell.cell_contents).__name__ == "ResearchWorkflowContext"
+    )
+    object.__setattr__(context, "pipeline_profile_root", config_path.parent)
+    object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
+
+    monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
+    tester = _full_chain_tester(professional=True, symbol=target_symbol)
+    professional_calls = _patch_orchestrator_boundaries(
+        monkeypatch,
+        tester=tester,
+        compiler=FakeCompiler([Path("fake.ex5")]),
+        professional_tmp_path=tmp_path,
+        preserve_runtime_reserver=True,
+    )
+    import rtb.tester.backtest as tester_backtest
+
+    owned_run_backtest = tester_backtest.run_backtest
+    owned_runner_calls: list[dict[str, object]] = []
+
+    def record_owned_runner(*args, **kwargs):
+        owned_runner_calls.append({
+            "symbol": kwargs["symbol"], "period": kwargs["period"],
+            "from_date": kwargs["from_date"], "to_date": kwargs["to_date"],
+            "inputs": dict(kwargs["inputs"]),
+        })
+        return owned_run_backtest(*args, **kwargs)
+
+    monkeypatch.setattr(tester_backtest, "run_backtest", record_owned_runner)
+    launches: list[tuple[object, ...]] = []
+    object.__setattr__(context, "launch_fn", lambda *args: launches.append(args))
+
+    campaign_body: dict[str, object] = {
+        "symbol": target_symbol,
+        "timeframe": "H1",
+        "limits": _LIMITS,
+        "train_start_utc": "2020-01-01T00:00:00Z",
+        "train_end_utc": "2021-01-01T00:00:00Z",
+        "validation_start_utc": "2021-01-01T00:00:00Z",
+        "validation_end_utc": "2021-06-01T00:00:00Z",
+        "oos_start_utc": "2021-06-01T00:00:00Z",
+        "oos_end_utc": "2022-01-01T00:00:00Z",
+        "robustness_config": mission_robustness,
+    }
+    target_windows = required_evaluation_windows(
+        profile_seed, load_pipeline_config_file(config_path)
+    )
+    with db.connect(rtb_db_path) as conn:
+        try:
+            ExecutionProfileRepository(conn).get_selectable(
+                target_profile_id, symbol=target_symbol, period="H1", windows=target_windows
+            )
+        except ValueError as exc:
+            pytest.fail(f"captured target profile does not match target evaluation scope: {exc}")
+    profiles = _payload(server.dispatch("list_selectable_execution_profiles", campaign_body))
+    assert any(item["id"] == target_profile_id for item in profiles), {
+        "target_profile_id": target_profile_id, "selectable_profiles": profiles,
+    }
+    target_campaign_id = "20260925-audcad-h1-library-mission-001"
+    design_id = "20260925-audcad-h1-library-design-001"
+    candidate_id = "20260925-audcad-h1-library-candidate-001"
+    design = _target_design(
+        strategy_id="audcad-library-target-strategy", symbol=target_symbol,
+        timeframe="H1",
+    )
+    request = StrategyRequest(
+        symbol=target_symbol,
+        timeframe="H1",
+        directions=frozenset({Direction.LONG}),
+        reference_capital=10_000,
+        position_sizing=design.risk,
+        execution=design.execution,
+        logic="Use the retained EMA strategy logic without changing its rules.",
+    )
+    bundle = {
+        "campaign": {
+            **campaign_body,
+            "campaign_id": target_campaign_id,
+            "spec": {"symbol": target_symbol, "timeframe": "H1"},
+            "execution_profile_id": target_profile_id,
+            "screening_opt_in": False,
+            "real_tick_admission_policy": "real-ticks-only",
+            "oos_promotion_policy": "professional",
+            "execution_fidelity": raw["execution_fidelity"],
+        },
+        "strategy_request": request.model_dump(mode="json"),
+        "strategy_design": design.model_dump(mode="json"),
+        "instruction": "Reuse the retained strategy unchanged.",
+        "assumptions": [],
+        "ambiguities": [],
+        "idempotency_key": "library-mission-001",
+        "mode": "AUTOMATIC",
+    }
+    from rtb.strategy_library.preview import StrategyLibraryPreviewService
+
+    with db.connect(rtb_db_path) as conn:
+        version_record = StrategyLibraryPreviewService(
+            conn,
+            artifact_root=tmp_path / "library-artifacts",
+            kernel_root=DEFAULT_KERNEL_ROOT,
+        ).get_version(version_id).version
+    assert version_record.source_sha256 == hashlib.sha256(source_bytes).hexdigest()
+    declaration = {
+        "version_id": version_id,
+        "expected_manifest_sha256": version_record.manifest_sha256,
+        "symbol": target_symbol,
+        "timeframe": "H1",
+        "direction": "LONG",
+        "profile_id": target_profile_id,
+        "requested_capital": 10_000.0,
+        "requested_inputs": {
+            parameter.name: parameter.default for parameter in design.parameters
+        },
+        "evaluation_windows": [list(window) for window in target_windows],
+    }
+    events: list[dict[str, object]] = []
+    owner_outcomes: list[tuple[dict[str, object], int]] = []
+    target_materialized_source: bytes | None = None
+
+    class DispatchSession:
+        completed_job_ids: set[str] = set()
+
+        def _run_owned_job(self, job_id: str) -> None:
+            from rtb.operator_jobs.supervisor import _terminal_outcome
+            from rtb.storage.operator_jobs import OperatorJobRepository
+
+            with db.connect(rtb_db_path) as conn:
+                job_id, arguments_json, state, owner_name = conn.execute(
+                    "SELECT id,arguments_json,state,owner_name FROM operator_jobs WHERE id=?",
+                    (job_id,),
+                ).fetchone()
+                if state == "queued":
+                    OperatorJobRepository(conn).mark_running(
+                        job_id, pid=1234, process_started_at_utc=_MCP_NOW,
+                        executable="C:/fake/python.exe", fingerprint="library-mission-owner",
+                    )
+                    owner_name = conn.execute(
+                        "SELECT owner_name FROM operator_jobs WHERE id=?", (job_id,)
+                    ).fetchone()[0]
+                assert owner_name is not None
+            argv = json.loads(arguments_json)
+            assert argv[-2] == "--mission-id"
+            monkeypatch.setenv(JOB_ID_ENV, str(job_id))
+            monkeypatch.setenv(JOB_OWNER_ENV, owner_name)
+            document, exit_code = orchestrator_main._drive(argv[3:])
+            owner_outcomes.append((document, exit_code))
+            owner_stdout = json.dumps({**document, "exit_code": exit_code})
+            state, result_path = _terminal_outcome(tuple(argv), exit_code, owner_stdout)
+            with db.connect(rtb_db_path) as conn:
+                OperatorJobRepository(conn).finish(
+                    job_id, state=state, exit_code=exit_code, stdout=owner_stdout,
+                    stderr="", result_path=result_path,
+                )
+            self.completed_job_ids.add(job_id)
+
+        async def call_tool(self, name: str, arguments: dict[str, object]) -> types.CallToolResult:
+            nonlocal target_materialized_source
+            if name == "get_operator_job_progress":
+                self._run_owned_job(str(arguments["job_id"]))
+            content = server.dispatch(name, arguments)
+            if name == "materialize_strategy_version":
+                target_source_path = (
+                    tmp_path / "generation" / design_id / "Experts"
+                    / f"{design.strategy_id}.mq5"
+                )
+                target_materialized_source = target_source_path.read_bytes()
+            return types.CallToolResult(content=content, isError=False)
+
+    config = MissionRunConfig(
+        bundle=bundle,
+        authorization={
+            "expires_at_utc": "2030-01-01T00:00:00Z",
+            "allow_final_oos": False,
+            "execution_budget": {
+                "model1_dispatches": 100,
+                "model4_revalidation_dispatches": 2,
+                "final_oos_dispatches": 1,
+                "drive_admissions": 1,
+                "global_transient_retries": 1,
+                "wall_clock_seconds": 86_400,
+            },
+        },
+        design=bundle["strategy_design"],
+        source="",
+        design_id=design_id,
+        candidate_id=candidate_id,
+        bind_arguments={"min_trades": 1, "staging_root": f"{_RESEARCH_TREE}/staging"},
+        profile=config_path.name,
+        drive_arguments={"terminal_id": "research_01", "oos_spend_confirmed": False},
+        idempotency_prefix="library-mission-001",
+        max_polls=2,
+        source_relpath="",
+        source_mode="library",
+        library_declaration=declaration,
+    )
+    client = UnattendedMissionClient(
+        DispatchSession(), sleep_fn=lambda _seconds: asyncio.sleep(0), evidence_sink=events.append
+    )
+    try:
+        result = asyncio.run(client.run(config))
+        assert result["candidate_id"] == candidate_id
+        assert result["job_state"] in {"succeeded", "refused", "failed"}
+        assert result["mission_state"] == "INSUFFICIENT_EVIDENCE"
+        assert len(launches) == 1
+        assert professional_calls
+        assert len(tester.calls) >= 2
+        assert any(
+            call.model == 1
+            and call.symbol == target_symbol
+            and call.period == "H1"
+            and call.from_date.isoformat() == "2020-01-01"
+            and call.to_date.isoformat() == "2021-01-01"
+            for call in tester.calls
+        ), tester.calls
+        assert len(owned_runner_calls) == 1
+        assert owned_runner_calls[0]["period"] == "H1"
+        assert owned_runner_calls[0]["symbol"] == target_symbol
+        assert owned_runner_calls[0]["from_date"].isoformat() == "2020-01-01"
+        assert owned_runner_calls[0]["to_date"].isoformat() == "2021-06-01"
+        assert "FastPeriod" in owned_runner_calls[0]["inputs"]
+        assert "InpAttestationAttemptId" in owned_runner_calls[0]["inputs"]
+        assert "InpAttestationReservationSha256" in owned_runner_calls[0]["inputs"]
+        assert professional_calls == ["winner-revalidation"]
+        assert owner_outcomes[0][0]["kind"] == "OPERATOR_DECISION_REQUIRED"
+        assert owner_outcomes[0][0]["final_state"] == CandidateState.OPTIMIZED.value
+        assert any(
+            event.get("stage") == "materialize"
+            and event.get("event") == "response"
+            and isinstance(event.get("payload"), dict)
+            and event["payload"].get("outcome") == "materialized"
+            for event in events
+        )
+        materialize_request = next(
+            event for event in events
+            if event.get("event") == "request"
+            and event.get("tool") == "materialize_strategy_version"
+        )
+        assert materialize_request["arguments"]["profile_id"] == target_profile_id
+        assert materialize_request["arguments"]["evaluation_windows"] == [
+            list(window) for window in target_windows
+        ]
+        called_tools = [event["tool"] for event in events if event.get("event") == "request"]
+        assert "write_project_file" not in called_tools
+        assert called_tools.index("materialize_strategy_version") < called_tools.index("freeze_and_mint")
+        with db.connect(rtb_db_path) as conn:
+            target_campaign = CampaignRepository(conn).get(target_campaign_id)
+            candidate = CandidateRepository(conn).get(candidate_id)
+            assert target_campaign is not None
+            assert ExecutionProfileRepository(conn).project_for_campaign(
+                target_campaign.id
+            ).profile_id == target_profile_id
+            assert candidate is not None
+            assert candidate.state == owner_outcomes[0][0]["final_state"]
+            assert candidate.state != CandidateState.APPROVED_FOR_DEMO
+            assert candidate.lineage_strategy_id == design.strategy_id
+            link = conn.execute(
+                "SELECT l.design_id, l.version_id, c.candidate_id, l.effective_inputs_json "
+                "FROM strategy_library_evaluation_links AS l "
+                "JOIN candidates AS c ON c.id = l.candidate_id "
+                "WHERE c.id = ?",
+                (candidate.id,),
+            ).fetchone()
+            assert link[:3] == (design_id, version_id, candidate_id)
+            bound_inputs = json.loads(link[3])
+            target_magic = bound_inputs["InpMagicNumber"]
+            assert type(target_magic) is int and target_magic > 0
+            assert design.strategy_id != source_design.strategy_id
+            assert candidate.params_json is not None
+            candidate_params = json.loads(candidate.params_json)
+            optimization_row = conn.execute(
+                "SELECT best_params_json, grid_points_json FROM optimization_results "
+                "WHERE candidate_id=? ORDER BY pass_number DESC LIMIT 1",
+                (candidate.id,),
+            ).fetchone()
+            assert optimization_row is not None
+            best_params = json.loads(optimization_row[0])
+            grid_points = json.loads(optimization_row[1])
+            declared_parameter_names = {parameter.name for parameter in design.parameters}
+            assert set(candidate_params) == declared_parameter_names, candidate_params
+            assert set(best_params) == declared_parameter_names, best_params
+            assert grid_points
+            attempts = conn.execute(
+                "SELECT state,identity_json,receipt_json,receipt_sha256 FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage='winner-revalidation'",
+                (candidate.id,),
+            ).fetchall()
+            assert attempts
+            assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone() == (1,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind='DRIVE_ADMISSION'",
+                (result["mission_id"],),
+            ).fetchone() == (1,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind='FINAL_OOS'",
+                (result["mission_id"],),
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind='MODEL1'",
+                (result["mission_id"],),
+            ).fetchone()[0] >= 1
+            assert conn.execute(
+                "SELECT COUNT(*) FROM unattended_mission_budget_reservations "
+                "WHERE mission_id=? AND kind='MODEL4_REVALIDATION'",
+                (result["mission_id"],),
+            ).fetchone()[0] >= 1
+            assert conn.execute(
+                "SELECT COUNT(*) FROM professional_stage_attempts "
+                "WHERE candidate_id=? AND stage='final-oos'", (candidate.id,),
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM operator_job_oos_bindings",
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM final_oos_owners",
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM oos_dispatch_owners",
+            ).fetchone() == (0,)
+            committed = [row for row in attempts if row[0] == "COMMITTED" and row[2] and row[3]]
+            assert committed
+        def without_attestation(inputs: dict[str, object]) -> dict[str, object]:
+            return {
+                name: value for name, value in inputs.items()
+                if not name.startswith("InpAttestation")
+            }
+
+        expected_authoring = {
+            name: value for name, value in bound_inputs.items()
+            if name != "InpDiagnosticMode"
+        }
+        assert source_smoke_inputs and source_semantic_inputs
+        assert len(target_smoke_inputs) == 1, target_smoke_inputs
+        assert target_semantic_inputs
+        assert without_attestation(source_smoke_inputs[0]) != without_attestation(
+            target_smoke_inputs[0]
+        )
+        assert without_attestation(target_smoke_inputs[0]) == {
+            **expected_authoring, "InpDiagnosticMode": False,
+        }
+        for semantic_inputs in target_semantic_inputs:
+            assert without_attestation(semantic_inputs) == {
+                **expected_authoring, "InpDiagnosticMode": True,
+            }
+
+        model1_calls = [call for call in tester.calls if call.model == 1]
+        assert len(model1_calls) > len(grid_points), tester.calls
+        expected_base = dict(bound_inputs)
+        parameter_default = next(
+            parameter.default for parameter in design.parameters
+            if parameter.name == "FastPeriod"
+        )
+        axis_config = mission_robustness["optimization"]["axes"][0]
+        legal_grid_values = {
+            parameter_default + offset * axis_config["step"]
+            for offset in range(-axis_config["n_steps"], axis_config["n_steps"] + 1)
+        }
+        assert any(
+            call.inputs.get("FastPeriod") != parameter_default for call in model1_calls
+        ), "Model1 tester capture must include actual internal grid-point dispatches"
+        for call in model1_calls:
+            expected_call_inputs = {
+                **expected_base, "FastPeriod": call.inputs["FastPeriod"],
+            }
+            assert call.inputs["FastPeriod"] in legal_grid_values, call.inputs
+            assert without_attestation(call.inputs) == expected_call_inputs, call.inputs
+
+        committed_attempt = next(
+            row for row in attempts if row[0] == "COMMITTED" and row[2] and row[3]
+        )
+        reservation = json.loads(committed_attempt[1])
+        requested_model4_inputs = json.loads(reservation["requested_parameters_json"])
+        sealed_receipt = json.loads(committed_attempt[2])
+        receipt_model4_inputs = json.loads(
+            sealed_receipt["post_run_evidence"]["effective_parameters_json"]
+        )
+        observed_model4_inputs = without_attestation(owned_runner_calls[0]["inputs"])
+        authenticated_model4_inputs = without_attestation(requested_model4_inputs)
+        assert observed_model4_inputs == authenticated_model4_inputs
+        assert without_attestation(receipt_model4_inputs) == authenticated_model4_inputs
+        assert observed_model4_inputs["FastPeriod"] in legal_grid_values
+        assert candidate_params == {
+            name: authenticated_model4_inputs[name] for name in declared_parameter_names
+        }
+        assert set(candidate_params) == declared_parameter_names
+        assert set(best_params) == declared_parameter_names
+        assert "InpMagicNumber" not in best_params
+        assert committed_attempt[3] == hashlib.sha256(
+            committed_attempt[2].encode("utf-8")
+        ).hexdigest()
+
+        with db.connect(rtb_db_path) as conn:
+            (target_seed_source, target_seed_sha256) = conn.execute(
+                "SELECT gs.source_text, gs.source_sha256 "
+                "FROM candidates AS c "
+                "JOIN generation_attempts AS ga "
+                "ON ga.candidate_key = c.candidate_id AND ga.design_id = ? "
+                "JOIN generation_seeds AS gs ON gs.attempt_id = ga.attempt_id "
+                "WHERE c.id = ?",
+                (design_id, candidate.id),
+            ).fetchone()
+        target_seed_bytes = target_seed_source.encode("utf-8")
+        assert "RTB_GENERATION_INPUT_SHA256=" in target_seed_source
+        assert hashlib.sha256(target_seed_bytes).hexdigest() == target_seed_sha256
+
+        assert target_materialized_source == source_bytes
+        assert hashlib.sha256(target_materialized_source).hexdigest() == (
+            version_record.source_sha256
+        )
+        materialized_path = (
+            tmp_path / "generation" / design_id / "Experts" / f"{design.strategy_id}.mq5"
+        )
+        native_source = materialized_path.read_text(encoding="utf-8")
+        materialized = next(
+            event["payload"]
+            for event in events
+            if event.get("event") == "response" and event.get("stage") == "materialize"
+        )
+        assert isinstance(materialized, dict)
+        assert materialized["source_sha256"] == version_record.source_sha256
+        assert "RTB_GENERATION_INPUT_SHA256=" in native_source
+        assert "// RTB_DEPENDENCY EMA PERIOD_H1 g_ma_handle 0 1 20" in native_source
+        assert "void OnTick()" in native_source
+        assert result["job_id"] in DispatchSession.completed_job_ids
+        assert "final-oos" not in professional_calls
+
+        # A valid linked native candidate above is the control. This second
+        # target reaches native materialization with a compatible evaluation,
+        # but an already-registered conflicting strategy identity blocks its
+        # identity binding. No candidate can legitimately exist for this refused
+        # materialization, so do not fabricate one or pretend a drive occurred.
+        from rtb.orchestrator.errors import IdentityMismatchError
+        from rtb.storage.repositories import StrategyRepository
+        from rtb.strategy_library.materialization import DEFAULT_STRATEGY_VERSION
+
+        negative_design = _target_design(
+            strategy_id="audcad-conflicting-identity-target",
+            symbol=target_symbol,
+            timeframe="H1",
+        )
+        negative_design_id = "20260925-audcad-h1-library-negative-001"
+        drafted = _payload(server.dispatch("register_strategy_design", {
+            "campaign_id": target_campaign.id,
+            "design_id": negative_design_id,
+            "design": negative_design.model_dump(mode="json"),
+        }))
+        assert drafted["status"] == "DRAFTED", drafted
+        negative_source_path = (
+            tmp_path / "generation" / negative_design_id / "Experts"
+            / f"{negative_design.strategy_id}.mq5"
+        )
+        assert not negative_source_path.exists()
+        negative_arguments = {
+            "version_id": version_id,
+            "expected_manifest_sha256": version_record.manifest_sha256,
+            "symbol": target_symbol,
+            "timeframe": "H1",
+            "direction": "LONG",
+            "profile_id": target_profile_id,
+            "requested_capital": 10_000.0,
+            "requested_inputs": {
+                parameter.name: parameter.default
+                for parameter in negative_design.parameters
+            },
+            "evaluation_windows": [list(window) for window in target_windows],
+        }
+        negative_preview = _payload(server.dispatch(
+            "preview_strategy_reuse", negative_arguments
+        ))
+        assert negative_preview["outcome"] == "compatible", negative_preview
+        assert negative_preview["executable"] is True, negative_preview
+        with db.connect(rtb_db_path) as conn:
+            StrategyRepository(conn).register(
+                strategy_id=negative_design.strategy_id,
+                version=DEFAULT_STRATEGY_VERSION,
+                magic_number=9_876_543,
+                symbol="XAUUSD",
+                timeframe="H1",
+                created_at_utc=_MCP_NOW,
+            )
+        calls_before_refusal = len(tester.calls)
+        target_smoke_before_refusal = len(target_smoke_inputs)
+        target_semantic_before_refusal = len(target_semantic_inputs)
+        owned_runs_before_refusal = len(owned_runner_calls)
+        with pytest.raises(IdentityMismatchError, match="symbol"):
+            server.dispatch("materialize_strategy_version", {
+                **negative_arguments,
+                "design_id": negative_design_id,
+                "campaign_id": target_campaign.campaign_id,
+            })
+        assert negative_source_path.read_bytes() == source_bytes
+        with db.connect(rtb_db_path) as conn:
+            pending_marker = conn.execute(
+                "SELECT version_id,manifest_sha256,source_sha256 "
+                "FROM strategy_library_pending_reuses WHERE design_id=?",
+                (negative_design_id,),
+            ).fetchone()
+            assert pending_marker == (
+                version_id, version_record.manifest_sha256, version_record.source_sha256,
+            )
+            assert conn.execute(
+                "SELECT COUNT(*) FROM strategy_library_evaluation_links WHERE design_id=?",
+                (negative_design_id,),
+            ).fetchone() == (0,)
+            assert conn.execute(
+                "SELECT COUNT(*) FROM candidates WHERE candidate_id=?",
+                ("20260925-audcad-h1-library-negative-candidate-001",),
+            ).fetchone() == (0,)
+        # The refusal is terminal for this attempted native authoring sequence:
+        # no compile/smoke/semantic/mint/drive dispatch follows it, and the
+        # simulated tester and owned pipeline callbacks remain untouched.
+        assert len(tester.calls) == calls_before_refusal, tester.calls
+        assert len(target_smoke_inputs) == target_smoke_before_refusal
+        assert len(target_semantic_inputs) == target_semantic_before_refusal
+        assert len(owned_runner_calls) == owned_runs_before_refusal, owned_runner_calls
+        assert database_errors == [], database_errors
+    except Exception as exc:
+        pytest.fail(
+            f"{exc}; database_errors={database_errors}; "
+            f"events={json.dumps(events, default=str)}"
+        )
     finally:
         connection.disconnect()
 
@@ -4648,6 +5733,60 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
                 campaign=campaign,
                 candidate_id="20260804-cand-tool-surface",
             )
+            # The library surface is driven with THIS chain's own identity and
+            # user metadata before the sweep, so the sweep's `{}` is never asked
+            # to stand in for a completion it cannot express.
+            results.update(
+                _walk_library_projection(
+                    server,
+                    design=design,
+                    design_id="20260804-design-tool-surface",
+                    campaign=campaign,
+                    candidate_id="20260804-cand-tool-surface",
+                    name="Tool surface library fixture",
+                    version_description=(
+                        "Retained once from the structural dispatch sweep's own authoring run."
+                    ),
+                )
+            )
+            registered = results["register_strategy_version"]
+            observed_states = _assert_qualification_is_derived_from_native_evidence(
+                registered
+            )
+            listed = results["list_strategy_versions"]
+            assert listed["strategy_count"] == 1, listed
+            (strategy,) = listed["strategies"]
+            assert strategy["library_strategy_id"] == registered["library_strategy_id"]
+            (version,) = strategy["versions"]
+            assert version["version_id"] == registered["version_id"]
+            # The listing and the publication report the SAME derivation for the
+            # same version: this chain's smoke really did observe the artifacts
+            # it pins, so both surfaces read `qualified` from the four native
+            # states rather than from an assumed one.
+            assert version["qualified"] is all(
+                state == "passed" for state in observed_states.values()
+            ), observed_states
+            dossier = results["get_strategy_version"]
+            assert dossier["version"]["version"]["source_sha256"] == (
+                registered["authored_source_sha256"]
+            )
+            # The preview resolved the REAL version and verified its retained
+            # bytes. The account criteria stay unknown here because this fixture
+            # campaign never bound an admissible schema-v2 profile, and that is
+            # an honest verdict rather than a missing check: an evaluation whose
+            # account cannot be established is not executable.
+            preview = results["preview_strategy_reuse"]
+            statuses = _criterion_statuses(preview)
+            assert preview["status"] == "ok"
+            assert preview["outcome"] == "unknown", statuses
+            assert preview["executable"] is False
+            assert statuses["selection"] == "compatible"
+            assert statuses["source_integrity"] == "compatible"
+            assert statuses["kernel_dependencies"] == "compatible"
+            assert statuses["profile"] == "unknown"
+            assert statuses["capital"] == "unknown"
+            assert statuses["risk_currency"] == "unknown"
+            assert statuses["volume_prerequisites"] == "unknown"
             # Derive the full sweep from the composed server, never from a
             # copied registration list.  The known read and declaration-only
             # contracts still receive their stronger payload assertions.
@@ -4678,6 +5817,12 @@ class TestNoRegisteredToolIsStructurallyUnreachable:
                 "get_unattended_mission_progress",
                 "pull_unattended_mission_action",
                 "submit_unattended_mission_result",
+                # A MUTATING library tool whose success condition depends on the
+                # chain's own state: it writes only into a DRAFTED design, and
+                # the sweep's `{}` is not a completion of its declaration. The
+                # real dispatch and its asserted refusal happen beside the
+                # library projection above.
+                "materialize_strategy_version",
             }:
                 # Empty arguments must reach each production handler.  Some
                 # read projections are valid when empty; mutations refuse via

@@ -326,6 +326,11 @@ def verify_robustness_config_usable(
     over a config it would never have reached. That is deliberate -- the
     refusal costs nothing (it happens before any write) and the config
     was going to be unusable for the campaign either way."""
+    if any(axis.name == "InpMagicNumber" for axis in configs.optimization.axes):
+        raise UnusableRobustnessConfigError(
+            "the optimization axes cannot contain InpMagicNumber: it is a native tester identity, "
+            "not a declared strategy parameter"
+        )
     entry_state = CandidateState(candidate.state)
     checks_optimization = entry_state in _OPTIMIZATION_TRAVERSING_ENTRY_STATES
     checks_sensitivity = entry_state in _SENSITIVITY_TRAVERSING_ENTRY_STATES

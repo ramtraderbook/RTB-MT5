@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -37,11 +38,17 @@ from rtb.flow.models import (
     SignalSpec,
     StrategyDesign,
 )
-from rtb.flow.verification import VerificationDeps, VerificationWorkspace, verify_compile
+from rtb.flow.verification import (
+    SmokeEvidenceObservation,
+    VerificationDeps,
+    VerificationWorkspace,
+    verify_compile,
+)
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.research_workflow import build_research_workflow_tool_definitions
 from rtb.mcp.server import RtbMcpServer, VerificationContextMissingError
+from rtb.mcp.strategy_library import StrategyLibraryContext
 from rtb.mcp.verification import VerificationContext
 from rtb.mission import (
     MissionAuthorization,
@@ -57,6 +64,9 @@ from rtb.storage.campaigns import Campaign, CampaignRepository
 from rtb.storage.errors import StrategyDesignStateError
 from rtb.storage.missions import MissionRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.storage.strategy_library import LibrarySupportedInput
+from rtb.strategy_library import PublicationMetadata
+from rtb.strategy_library.materialization import StrategyMagicBindingRefusedError
 from rtb.tester.errors import (
     BacktestError,
     BacktestLaunchError,
@@ -240,6 +250,8 @@ def _verification_context(
     diagnostic_fn=None,
     usage_fn=None,
     campaign: BoundCampaign = _BOUND_CAMPAIGN,
+    publication_sink=None,
+    smoke_evidence_sink=None,
 ) -> VerificationContext:
     workspace = VerificationWorkspace(
         conn=conn, workspace_root=tmp_path / "generation", kernel_root=DEFAULT_KERNEL_ROOT
@@ -261,6 +273,8 @@ def _verification_context(
         now_fn=lambda: "2020-02-02T00:00:00Z",
         usage_fn=usage_fn or _usage_fn,
         campaign=campaign,
+        publication_sink=publication_sink,
+        smoke_evidence_sink=smoke_evidence_sink,
     )
 
 
@@ -1356,6 +1370,663 @@ class TestVerifyMintHandlersNeverTouchMT5Connection:
         assert spy.call_count == calls_after_connect
 
 
+class TestDispatchPublishesToTheStrategyLibrary:
+    """The REAL server, the REAL mint handler, a REAL library service.
+
+    These are the wiring tests, not the library's own unit tests: they dispatch
+    `freeze_and_mint` through `RtbMcpServer` and prove that a committed mint is
+    projected into the library, that a projection FAULT cannot turn it into a
+    failed mint, and that the retry completes the registration WITHOUT minting
+    again -- carrying no caller-declared verdict, because the tool surface has
+    none to carry.
+    """
+
+    def test_a_successful_mint_publishes_beside_its_native_result(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-library-publish-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-library-publish-01"
+        )
+        library = _library_service(conn, tmp_path)
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_library_01")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(
+                conn, tmp_path, campaign=_bind(campaign)
+            ),
+            verification_context=_verification_context(
+                conn,
+                tmp_path,
+                campaign=_bind(campaign),
+                diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
+                publication_sink=library.mint_publication_sink(metadata=_library_metadata()),
+            ),
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-library-publish-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        assert freeze["candidate_state"] == "GENERATED"
+        publication = freeze["publication"]
+        assert publication["status"] == "published"
+        assert publication["design_id"] == design_id_of(design)
+        # The MINT's own semantic verdict is the observation: minting does not
+        # gate on smoke, so the smoke row is honestly `missing` and the version
+        # is retained WITHOUT being eligible for reuse.
+        checks = publication["technical_qualification"]["checks"]
+        assert checks["semantic"]["state"] == "passed"
+        assert checks["smoke"]["state"] == "missing"
+        assert publication["technical_qualification"]["qualified"] is False
+        assert conn.execute("SELECT count(*) FROM strategy_library_versions").fetchone() == (1,)
+
+    def test_a_publication_fault_leaves_the_mint_successful_and_retryable(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-library-retry-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-library-retry-01"
+        )
+        library = _library_service(conn, tmp_path)
+        binding = _bind(campaign)
+        broken = PublicationMetadata(
+            name="broken",
+            strategy_description="broken",
+            version_description="broken",
+            supported_inputs=(
+                LibrarySupportedInput(name="NotAParameter", kind="float", required=False),
+            ),
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_library_02")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path, campaign=binding),
+            verification_context=_verification_context(
+                conn,
+                tmp_path,
+                campaign=binding,
+                diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
+                publication_sink=library.mint_publication_sink(metadata=broken),
+            ),
+            strategy_library_context=StrategyLibraryContext(
+                conn=conn,
+                service=library,
+                now_fn=lambda: "2020-02-02T00:00:00Z",
+                campaign=binding,
+            ),
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-library-retry-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        # The NATIVE outcome is reported as what it is, and the catalog fault
+        # travels beside it rather than replacing it. The bare error KIND is what
+        # travels -- the sink's own message never does, because an arbitrary
+        # exception can carry a path or a credential into a tool result.
+        assert freeze["status"] == "minted"
+        assert freeze["candidate_state"] == "GENERATED"
+        assert freeze["publication"]["status"] == "failed"
+        assert freeze["publication"]["error"] == "PublicationContractError"
+        assert "not declared by design" not in freeze["publication"]["message"]
+        assert conn.execute("SELECT count(*) FROM strategy_library_versions").fetchone() == (0,)
+        # The mint's OWN semantic verdict survived the catalog fault, because the
+        # projection persists the attestation before it validates any metadata.
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_semantic_attestations"
+        ).fetchone() == (1,)
+        candidates = conn.execute("SELECT count(*) FROM candidates").fetchone()[0]
+        attempts = conn.execute("SELECT count(*) FROM generation_attempts").fetchone()[0]
+
+        # The retry is publication ALONE -- one dispatch, no mint, no backtest,
+        # and no caller-declared verdict of any kind.
+        registered = _result_payload(
+            server.dispatch(
+                "register_strategy_version",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-library-retry-01",
+                    "name": "Retried version",
+                    "strategy_description": "Retried after a catalog fault.",
+                    "version_description": "Retry of the failed projection.",
+                    "supported_inputs": [],
+                },
+            )
+        )
+        assert registered["status"] == "ok"
+        assert registered["authored_source_sha256"]
+        assert registered["created"] is True
+        # The semantic verdict is REPLAYED from the durable attestation the
+        # native mint wrote; nothing in this dispatch carried one.
+        assert registered["attested_evidence"] == ["semantic"]
+        checks = registered["technical_qualification"]["checks"]
+        assert checks["semantic"]["state"] == "passed"
+        assert checks["smoke"]["state"] == "missing"
+        assert registered["technical_qualification"]["qualified"] is False
+        assert conn.execute("SELECT count(*) FROM candidates").fetchone()[0] == candidates
+        assert conn.execute("SELECT count(*) FROM generation_attempts").fetchone()[0] == attempts
+        assert conn.execute("SELECT count(*) FROM strategy_library_versions").fetchone() == (1,)
+
+    def test_a_smoke_pass_returned_by_the_tool_is_not_evidence_on_its_own(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The verdict a TOOL returns is data; only the RUN's receipt is evidence.
+
+        `run_smoke` really runs here and really reports `passed: true`, and this
+        composition wires NO smoke-evidence producer -- which is what a server
+        without a library context is. The version published afterwards is still
+        `smoke: missing`, and that is the finding-1 contract stated directly: a
+        caller holding a genuine PASS has no way to deposit it, because nothing
+        on the tool surface accepts one. The verdict becomes evidence only when
+        the RUN itself records it, which is what
+        `test_a_native_smoke_run_through_dispatch_qualifies_the_version` proves.
+        """
+        design = _structured_design(strategy_id="mcp-library-smoke-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-library-smoke-01"
+        )
+        library = _library_service(conn, tmp_path)
+        binding = _bind(campaign)
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "research_verify_library_04"),
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path, campaign=binding),
+            verification_context=_verification_context(
+                conn,
+                tmp_path,
+                campaign=binding,
+                diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
+                publication_sink=library.mint_publication_sink(metadata=_library_metadata()),
+            ),
+            strategy_library_context=StrategyLibraryContext(
+                conn=conn,
+                service=library,
+                now_fn=lambda: "2020-02-02T00:00:00Z",
+                campaign=binding,
+            ),
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+        smoke = _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )
+        assert smoke["passed"] is True
+        assert smoke["trades"] == 5
+        assert "smoke_evidence" not in smoke
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-library-smoke-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        publication = freeze["publication"]
+        assert publication["status"] == "published"
+        checks = publication["technical_qualification"]["checks"]
+        assert checks["smoke"]["state"] == "missing"
+        assert publication["technical_qualification"]["qualified"] is False
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts"
+        ).fetchone() == (0,)
+
+    def test_a_sink_is_absent_by_default_and_nothing_is_published(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """A non-live composition keeps the pre-hook payload exactly."""
+        design = _structured_design(strategy_id="mcp-library-absent-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-library-absent-01"
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_library_03")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path, campaign=_bind(campaign)),
+            verification_context=_verification_context(
+                conn,
+                tmp_path,
+                campaign=_bind(campaign),
+                diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
+            ),
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-library-absent-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        assert "publication" not in freeze
+        assert conn.execute("SELECT count(*) FROM strategy_library_versions").fetchone() == (0,)
+
+
+def _advancing_now_fn(*, start_second: int = 0):
+    """A clock that MOVES on every read, for the run-order tests.
+
+    The production sink stamps each phase with whatever its clock says, so a
+    frozen clock would collapse distinct runs onto one moment and hide the
+    ordering this test exists to assert.
+    """
+    state = {"second": start_second}
+
+    def _now() -> str:
+        state["second"] += 1
+        return (
+            datetime(2020, 2, 2, tzinfo=UTC) + timedelta(seconds=state["second"])
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    return _now
+
+
+def _library_server(
+    fake_mt5,
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    campaign: Campaign,
+    library,
+    terminal_id: str,
+    smoke_fn=None,
+    smoke_sink: bool = True,
+    smoke_sink_callable=None,
+    smoke_now_fn=None,
+    publication_sink: bool = True,
+) -> RtbMcpServer:
+    """A REAL research server wired the way the live session wires one.
+
+The smoke-evidence producer is the SAME service as the publication sink,
+    exactly as `rtb.mcp.session.build_live_research_session()` builds both --
+    so this is the production wiring under test, not a parallel one.
+    """
+    binding = _bind(campaign)
+    smoke_clock = smoke_now_fn or (lambda: "2020-02-02T00:00:00Z")
+    return RtbMcpServer(
+        _terminal_config(Mode.RESEARCH, terminal_id),
+        _connected(fake_mt5),
+        authoring_context=_authoring_context(conn, tmp_path, campaign=binding),
+        verification_context=_verification_context(
+            conn,
+            tmp_path,
+            campaign=binding,
+            smoke_fn=smoke_fn,
+            diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log(),
+            publication_sink=(
+                library.mint_publication_sink(metadata=_library_metadata())
+                if publication_sink
+                else None
+            ),
+            smoke_evidence_sink=(
+                (
+                    smoke_sink_callable
+                    or (
+                        lambda request: library.record_native_smoke_evidence(
+                            request, now_utc=smoke_clock()
+                        )
+                    )
+                )
+                if smoke_sink
+                else None
+            ),
+        ),
+        strategy_library_context=StrategyLibraryContext(
+            conn=conn,
+            service=library,
+            now_fn=lambda: "2020-02-02T00:00:00Z",
+            campaign=binding,
+        ),
+    )
+
+
+class TestDispatchRecordsSubjectBoundSmokeEvidence:
+    """Work unit T3.1 through the REAL MCP adapter, on the REAL dispatch path.
+
+    These are wiring tests: `run_smoke` is dispatched through `RtbMcpServer`, the
+    producer is the production service method, and the version projection is the
+    one the mint boundary writes. Only the terminal backtest is faked.
+    """
+
+    def test_a_native_smoke_run_through_dispatch_qualifies_the_version(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-t31-qualify-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-t31-qualify-01"
+        )
+        library = _library_service(conn, tmp_path)
+        server = _library_server(
+            fake_mt5, conn, tmp_path, campaign=campaign, library=library,
+            terminal_id="research_t31_qualify_01",
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+        smoke = _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )
+        assert smoke["passed"] is True
+        assert smoke["smoke_evidence"]["status"] == "recorded"
+        assert smoke["smoke_evidence"]["created"] is True
+        assert smoke["smoke_evidence"]["passed"] is True
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-t31-qualify-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        publication = freeze["publication"]
+        assert publication["status"] == "published"
+        qualification = publication["technical_qualification"]
+        assert {
+            kind: check["state"] for kind, check in qualification["checks"].items()
+        } == {"compile": "passed", "static": "passed", "smoke": "passed", "semantic": "passed"}
+        assert qualification["qualified"] is True
+        assert qualification["eligible_for_compatibility_execution"] is True
+
+        receipt = conn.execute(
+            "SELECT subject_source_sha256, subject_ex5_sha256, observed_at_utc "
+            "FROM strategy_library_native_smoke_receipts WHERE phase='observed'"
+        ).fetchone()
+        smoke_evidence = publication["technical_qualification"]["checks"]["smoke"]
+        assert smoke_evidence["detail"]["trades"] == 5
+        assert smoke_evidence["observed_at_utc"] == receipt[2]
+        subject = conn.execute(
+            "SELECT subject_source_sha256, subject_ex5_sha256 FROM "
+            "strategy_library_technical_evidence WHERE check_kind='smoke'"
+        ).fetchone()
+        assert subject == (receipt[0], receipt[1])
+
+    def test_a_client_supplied_verdict_or_digest_is_refused_by_name(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-t31-forged-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-t31-forged-01"
+        )
+        library = _library_service(conn, tmp_path)
+        server = _library_server(
+            fake_mt5, conn, tmp_path, campaign=campaign, library=library,
+            terminal_id="research_t31_forged_01",
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        for name, value in (
+            ("passed", True),
+            ("subject_ex5_sha256", "a" * 64),
+            ("smoke_receipt_id", "smoke-forged"),
+            ("source_sha256", "b" * 64),
+            ("ex5_path", "C:/somewhere/else.ex5"),
+        ):
+            payload = _result_payload(
+                server.dispatch(
+                    "run_smoke", {"design_id": design_id_of(design), name: value}
+                )
+            )
+            assert payload["status"] == "error"
+            assert payload["error"] == "UnexpectedArgumentError"
+            assert name in payload["message"]
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts"
+        ).fetchone() == (0,)
+
+        # The same tool still runs when it is called honestly.
+        assert _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )["passed"] is True
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts"
+        ).fetchone() == (2,)
+
+    def test_a_failed_smoke_run_through_dispatch_is_recorded_and_not_qualified(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-t31-failed-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-t31-failed-01"
+        )
+        library = _library_service(conn, tmp_path)
+        server = _library_server(
+            fake_mt5, conn, tmp_path, campaign=campaign, library=library,
+            terminal_id="research_t31_failed_01",
+            smoke_fn=lambda ex5_path, inputs: SmokeReport(passed=False, trades=0),
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+        smoke = _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )
+        assert smoke["passed"] is False
+        assert smoke["smoke_evidence"]["status"] == "recorded"
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-t31-failed-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        checks = freeze["publication"]["technical_qualification"]["checks"]
+        assert checks["smoke"]["state"] == "failed"
+        assert freeze["publication"]["technical_qualification"]["qualified"] is False
+        assert conn.execute(
+            "SELECT passed, trades FROM strategy_library_native_smoke_receipts "
+            "WHERE phase='observed'"
+        ).fetchone() == (0, 0)
+
+    def test_a_source_changed_after_the_smoke_run_leaves_the_receipt_stale(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        from rtb.flow.authoring import AuthoringWorkspace, write_project_file
+
+        design = _structured_design(strategy_id="mcp-t31-restale-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-t31-restale-01"
+        )
+        library = _library_service(conn, tmp_path)
+        server = _library_server(
+            fake_mt5, conn, tmp_path, campaign=campaign, library=library,
+            terminal_id="research_t31_restale_01",
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+        assert _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )["smoke_evidence"]["created"] is True
+
+        # The source is edited and recompiled AFTER the observation, so the
+        # receipt names bytes this version no longer has.
+        write_project_file(
+            AuthoringWorkspace(
+                conn=conn,
+                workspace_root=tmp_path / "generation",
+                kernel_root=DEFAULT_KERNEL_ROOT,
+            ),
+            design_id=design_id_of(design),
+            relpath=f"{design.strategy_id}.mq5",
+            content=_GOOD_SOURCE + "\n// recompiled after the smoke observation\n",
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-t31-restale-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        checks = freeze["publication"]["technical_qualification"]["checks"]
+        assert checks["smoke"]["state"] == "stale"
+        assert freeze["publication"]["technical_qualification"]["qualified"] is False
+
+    def test_the_retry_links_a_matching_receipt_without_re_running_anything(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-t31-later-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="20260804-design-mcp-t31-later-01"
+        )
+        library = _library_service(conn, tmp_path)
+        server = _library_server(
+            fake_mt5, conn, tmp_path, campaign=campaign, library=library,
+            terminal_id="research_t31_later_01",
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-t31-later-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+        assert freeze["status"] == "minted"
+        assert (
+            freeze["publication"]["technical_qualification"]["checks"]["smoke"]["state"]
+            == "missing"
+        )
+        candidates = conn.execute("SELECT count(*) FROM candidates").fetchone()[0]
+
+        # The qualifying observation arrives after the mint, and the RETRY links
+        # it: no second mint, no second backtest.
+        assert _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )["smoke_evidence"]["created"] is True
+        registered = _result_payload(
+            server.dispatch(
+                "register_strategy_version",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-t31-later-01",
+                    "name": "Linked after a later smoke run",
+                    "strategy_description": "Same authorship, observed once more.",
+                    "version_description": "First retained version for this authorship.",
+                    "supported_inputs": [],
+                },
+            )
+        )
+
+        assert registered["status"] == "ok"
+        assert registered["created"] is False
+        assert registered["technical_qualification"]["checks"]["smoke"]["state"] == "passed"
+        assert registered["technical_qualification"]["qualified"] is True
+        assert conn.execute("SELECT count(*) FROM candidates").fetchone()[0] == candidates
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_versions"
+        ).fetchone() == (1,)
+
+
+def design_id_of(design: StrategyDesign) -> str:
+    return f"20260804-design-{design.strategy_id}"
+
+
+def _library_service(conn: sqlite3.Connection, tmp_path: Path):
+    from rtb.storage.strategy_library import StrategyLibraryArtifactStore
+    from rtb.strategy_library import StrategyLibraryPublicationService
+
+    return StrategyLibraryPublicationService(
+        conn=conn,
+        artifacts=StrategyLibraryArtifactStore(tmp_path / "library-artifacts"),
+        workspace_root=tmp_path / "generation",
+        kernel_root=DEFAULT_KERNEL_ROOT,
+    )
+
+
+def _library_metadata() -> PublicationMetadata:
+    return PublicationMetadata(
+        name="MCP dispatched version",
+        strategy_description="Published through the real mint handler.",
+        version_description="First retained version for this authorship.",
+        supported_inputs=(),
+    )
+
+
 class TestDatabaseErrorBoundary:
     def test_database_error_is_sanitized_at_the_mcp_boundary(
         self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -2117,3 +2788,511 @@ class TestTheCandidateIdMustSortChronologically:
         )
 
         assert payload["error"] == "InvalidIdentifierError"
+
+
+class TestDispatchSmokeRunCausality:
+    """The T3.1 correction through the REAL adapter, on the REAL dispatch path.
+
+    The smoke producer is the production service, wired exactly as the live
+    session wires it, and the clock ADVANCES because the order of the runs is
+    part of what is asserted. Only the terminal backtest is faked.
+    """
+
+    def test_the_latest_actual_run_through_dispatch_decides(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """FAIL -> PASS -> FAIL over UNCHANGED artifacts, one `run_smoke` each.
+
+        The third run repeats the FIRST run's verdict. Deriving the row identity
+        from the subject and the verdict alone made that a conflict against the
+        first row, so the third result never became durable and the PASS in the
+        middle stayed the current reading -- qualifying the version on a
+        measurement the factory had already replaced. Every actual run now
+        carries its own identity, so all three persist and the newest decides.
+        """
+        design = _structured_design(strategy_id="mcp-t31-causality-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="20260804-design-mcp-t31-causality-01",
+        )
+        library = _library_service(conn, tmp_path)
+        measurements = [(False, 2), (True, 5), (False, 7)]
+
+        def _next_smoke(ex5_path, inputs):
+            del ex5_path, inputs
+            passed, trades = measurements.pop(0)
+            return SmokeReport(passed=passed, trades=trades)
+
+        server = _library_server(
+            fake_mt5,
+            conn,
+            tmp_path,
+            campaign=campaign,
+            library=library,
+            terminal_id="research_t31_causality_01",
+            smoke_fn=_next_smoke,
+            smoke_now_fn=_advancing_now_fn(),
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        runs = [
+            _result_payload(server.dispatch("run_smoke", {"design_id": design_id_of(design)}))
+            for _ in range(3)
+        ]
+
+        assert [run["passed"] for run in runs] == [False, True, False]
+        assert [run["smoke_evidence"]["created"] for run in runs] == [True, True, True]
+        assert len({run["smoke_evidence"]["run_identity"] for run in runs}) == 3
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts WHERE phase='observed'"
+        ).fetchone() == (3,)
+
+        freeze = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id_of(design),
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-t31-causality-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert freeze["status"] == "minted"
+        qualification = freeze["publication"]["technical_qualification"]
+        assert qualification["checks"]["smoke"]["state"] == "failed"
+        assert qualification["checks"]["smoke"]["detail"]["trades"] == 7
+        assert qualification["qualified"] is False
+
+
+class TestDispatchRefusesASmokeItCannotClaim:
+    """The claim/observation asymmetry, through the REAL adapter (T3.1).
+
+    `run_smoke` is dispatched through `RtbMcpServer`, the sink is the seam the
+    live session wires, and only the terminal backtest is faked. What the two
+    tests here separate is which seam fault stops the tool and which one does
+    not: a claim that cannot be persisted must cost NO backtest, while an
+    observation fault must not destroy a measurement already taken.
+    """
+
+    def test_a_claim_fault_is_reported_and_no_backtest_is_dispatched(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-t31-claimfail-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="20260804-design-mcp-t31-claimfail-01",
+        )
+        library = _library_service(conn, tmp_path)
+        dispatched: list[Path] = []
+
+        def _smoke(ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
+            dispatched.append(ex5_path)
+            return SmokeReport(passed=True, trades=5)
+
+        def _broken(_request: object) -> dict[str, object]:
+            raise RuntimeError("C:/a/path/that must never travel into a tool result")
+
+        server = _library_server(
+            fake_mt5,
+            conn,
+            tmp_path,
+            campaign=campaign,
+            library=library,
+            terminal_id="research_t31_claimfail_01",
+            smoke_fn=_smoke,
+            smoke_sink_callable=_broken,
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        payload = _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )
+
+        # The refusal is its own typed error, the operator is told, and the run
+        # never reached the terminal: no backtest was spent on an unfilable run.
+        assert payload["status"] == "error"
+        assert payload["error"] == "SmokeEvidenceClaimError"
+        assert "C:/a/path" not in payload["message"]
+        assert dispatched == []
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts"
+        ).fetchone() == (0,)
+
+    def test_an_observation_fault_is_isolated_and_the_claim_stays_durable(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="mcp-t31-obsfault-01")
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="20260804-design-mcp-t31-obsfault-01",
+        )
+        library = _library_service(conn, tmp_path)
+
+        def _failing_smoke(ex5_path, inputs):
+            del ex5_path, inputs
+            return SmokeReport(passed=False, trades=3)
+
+        def _sink(request: object) -> dict[str, object]:
+            if isinstance(request.evidence, SmokeEvidenceObservation):
+                raise RuntimeError("the durable store refused the run's result")
+            # The CLAIM goes to the production writer, so the durable half of the
+            # run exists and the outstanding run is nameable afterwards.
+            return library.record_native_smoke_evidence(
+                request, now_utc="2020-02-02T00:00:00Z"
+            )
+
+        server = _library_server(
+            fake_mt5,
+            conn,
+            tmp_path,
+            campaign=campaign,
+            library=library,
+            terminal_id="research_t31_obsfault_01",
+            smoke_fn=_failing_smoke,
+            smoke_sink_callable=_sink,
+        )
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id_of(design)})
+        )["ok"] is True
+
+        payload = _result_payload(
+            server.dispatch("run_smoke", {"design_id": design_id_of(design)})
+        )
+
+        # The measurement is real and is reported; only the RESULT could not be
+        # filed, which is exactly what the durable claim makes visible.
+        assert payload["passed"] is False
+        assert payload["trades"] == 3
+        assert payload["smoke_evidence_claim"]["created"] is True
+        assert payload["smoke_evidence"]["status"] == "failed"
+        assert payload["smoke_evidence"]["error"] == "RuntimeError"
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts "
+            "WHERE phase='claimed'"
+        ).fetchone() == (1,)
+        assert conn.execute(
+            "SELECT count(*) FROM strategy_library_native_smoke_receipts "
+            "WHERE phase='observed'"
+        ).fetchone() == (0,)
+
+
+class TestTheAuthoringDispatchesCarryTheTargetOwnedMagic:
+    """Every authoring dispatch asks the TARGET's own identity what to run under.
+
+    The adapter's half of work unit T4b, part 2 is the WIRING: it builds the
+    target-owned magic authority from the SESSION's own database and hands it to
+    `run_smoke`, `run_semantic` and `freeze_and_mint`, where a design that is not
+    a provisioned reuse answers `None` and the dispatch stays exactly what it
+    was. The authority's own criteria are covered where it lives
+    (`test_strategy_library_materialization.py`); asserted here is that the
+    adapter really installs it, on the session's connection, and that a refusal
+    becomes an error envelope with NO dispatch.
+    """
+
+    @staticmethod
+    def _spy(
+        monkeypatch: pytest.MonkeyPatch, answers: dict[str, object]
+    ) -> list[object]:
+        """Replace the authority with a recorder answering from `answers`."""
+        connections: list[object] = []
+
+        class _Spy:
+            def __init__(self, conn: sqlite3.Connection) -> None:
+                connections.append(conn)
+
+            def __call__(self, design_id: str) -> int | None:
+                answer = answers[design_id]
+                if isinstance(answer, Exception):
+                    raise answer
+                return answer  # type: ignore[return-value]
+
+        monkeypatch.setattr(
+            mcp_verification_module, "StrategyReuseMagicAuthority", _Spy
+        )
+        return connections
+
+    def test_run_smoke_carries_the_magic_the_authority_answers(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        design_id = "20260804-design-mcp-magic-smoke-01"
+        design = _design(strategy_id="mcp-magic-smoke-01")
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id)
+        captured: list[dict[str, object]] = []
+        connections = self._spy(monkeypatch, {design_id: 4242})
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            smoke_fn=lambda ex5_path, inputs: (
+                captured.append(dict(inputs)) or SmokeReport(passed=True, trades=5)
+            ),
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_magic_01")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=vctx,
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id})
+        )["ok"] is True
+        smoke_result = _result_payload(server.dispatch("run_smoke", {"design_id": design_id}))
+
+        assert smoke_result["passed"] is True
+        assert connections == [conn]
+        assert captured[0]["InpMagicNumber"] == 4242
+
+    def test_run_semantic_carries_the_magic_the_authority_answers(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        design_id = "20260804-design-mcp-magic-sem-01"
+        design = _structured_design(strategy_id="mcp-magic-sem-01")
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id)
+        captured: list[dict[str, object]] = []
+        self._spy(monkeypatch, {design_id: 4242})
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            diagnostic_fn=lambda ex5_path, inputs: (
+                captured.append(dict(inputs)) or _verifying_diagnostic_log()
+            ),
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_magic_02")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=vctx,
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id})
+        )["ok"] is True
+        semantic = _result_payload(
+            server.dispatch("run_semantic", {"design_id": design_id})
+        )
+
+        assert semantic["outcome"] == "VERIFIED"
+        assert captured[0]["InpMagicNumber"] == 4242
+
+    def test_a_refused_binding_dispatches_no_smoke_run(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        design_id = "20260804-design-mcp-magic-refused-01"
+        design = _design(strategy_id="mcp-magic-refused-01")
+        _register_and_author(conn, tmp_path, design=design, design_id=design_id)
+        dispatched: list[object] = []
+        self._spy(
+            monkeypatch,
+            {
+                design_id: StrategyMagicBindingRefusedError(
+                    "the reuse link records no InpMagicNumber"
+                )
+            },
+        )
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            smoke_fn=lambda ex5_path, inputs: (
+                dispatched.append(ex5_path) or SmokeReport(passed=True, trades=5)
+            ),
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_magic_03")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=vctx,
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id})
+        )["ok"] is True
+        payload = _result_payload(server.dispatch("run_smoke", {"design_id": design_id}))
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "StrategyMagicBindingRefusedError"
+        assert "records no InpMagicNumber" in payload["message"]
+        assert dispatched == []
+
+    def test_the_mint_re_run_carries_the_same_target_owned_magic(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        design_id = "20260804-design-mcp-magic-mint-01"
+        design = _structured_design(strategy_id="mcp-magic-mint-01")
+        campaign = _register_and_author(conn, tmp_path, design=design, design_id=design_id)
+        captured: list[dict[str, object]] = []
+        self._spy(monkeypatch, {design_id: 4242})
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            diagnostic_fn=lambda ex5_path, inputs: (
+                captured.append(dict(inputs)) or _verifying_diagnostic_log()
+            ),
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_magic_04")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=vctx,
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id})
+        )["ok"] is True
+        minted = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id,
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-magic-mint-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert minted["status"] == "minted"
+        assert captured[0]["InpMagicNumber"] == 4242
+
+    def test_a_refused_binding_mints_nothing(
+        self, fake_mt5, conn: sqlite3.Connection, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        design_id = "20260804-design-mcp-magic-nomint-01"
+        design = _structured_design(strategy_id="mcp-magic-nomint-01")
+        campaign = _register_and_author(conn, tmp_path, design=design, design_id=design_id)
+        dispatched: list[object] = []
+        self._spy(
+            monkeypatch,
+            {design_id: StrategyMagicBindingRefusedError("the strategy row owns another magic")},
+        )
+        vctx = _verification_context(
+            conn,
+            tmp_path,
+            diagnostic_fn=lambda ex5_path, inputs: (
+                dispatched.append(ex5_path) or _verifying_diagnostic_log()
+            ),
+        )
+        cfg = _terminal_config(Mode.RESEARCH, "research_verify_magic_05")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(conn, tmp_path),
+            verification_context=vctx,
+        )
+
+        assert _result_payload(
+            server.dispatch("compile_project", {"design_id": design_id})
+        )["ok"] is True
+        payload = _result_payload(
+            server.dispatch(
+                "freeze_and_mint",
+                {
+                    "design_id": design_id,
+                    "campaign_id": campaign.campaign_id,
+                    "candidate_id": "20260804-cand-mcp-magic-nomint-01",
+                    "generation": 1,
+                    "complexity_score": 1.0,
+                },
+            )
+        )
+
+        assert payload["status"] == "error"
+        assert payload["error"] == "StrategyMagicBindingRefusedError"
+        assert dispatched == []
+        assert conn.execute("SELECT count(*) FROM candidates").fetchone() == (0,)
+
+
+class TestPendingLibraryReuseBlocksNativeMcpDispatch:
+    def test_pending_marker_blocks_authoring_and_every_verify_or_mint_dispatch(
+        self, fake_mt5, tmp_path: Path
+    ) -> None:
+        from tests.test_strategy_library_materialization import (
+            _TARGET_DESIGN_ID,
+            _library_repository,
+            _prepare,
+        )
+        env = _prepare(tmp_path)
+        version = _library_repository(env).get_version(env.version_id)
+        assert version is not None
+        _library_repository(env).register_pending_reuse_marker(
+            design_id=_TARGET_DESIGN_ID,
+            version_id=version.version_id,
+            manifest_sha256=version.manifest_sha256,
+            source_sha256=version.source_sha256,
+            created_at_utc="2026-09-24T00:00:00Z",
+        )
+        external: list[str] = []
+        context = _verification_context(
+            env.conn,
+            tmp_path,
+            campaign=_bind(env.campaign),
+            compile_fn=lambda _path: external.append("compile") or pytest.fail(
+                "pending reuse must refuse before compiler callback"
+            ),
+            smoke_fn=lambda *_args: external.append("smoke") or pytest.fail(
+                "pending reuse must refuse before smoke callback"
+            ),
+            diagnostic_fn=lambda *_args: external.append("semantic") or pytest.fail(
+                "pending reuse must refuse before semantic callback"
+            ),
+        )
+        server = RtbMcpServer(
+            _terminal_config(Mode.RESEARCH, "research_pending_library_reuse"),
+            _connected(fake_mt5),
+            authoring_context=_authoring_context(
+                env.conn, tmp_path, campaign=_bind(env.campaign)
+            ),
+            verification_context=context,
+        )
+        design_key = _TARGET_DESIGN_ID
+        for tool in ("compile_project", "run_static_checks", "run_smoke", "run_semantic"):
+            payload = _result_payload(server.dispatch(tool, {"design_id": design_key}))
+            assert payload["ok"] is False, (tool, payload)
+            assert payload["error"] == "StrategyMagicBindingRefusedError", (tool, payload)
+        minted = _result_payload(server.dispatch("freeze_and_mint", {
+            "design_id": design_key,
+            "campaign_id": env.campaign.campaign_id,
+            "candidate_id": "20260924-eurusd-m15-pending-reuse-001",
+            "generation": 1,
+            "complexity_score": 1.0,
+        }))
+        assert minted["ok"] is False
+        assert minted["error"] == "StrategyMagicBindingRefusedError"
+        authored = _result_payload(server.dispatch("write_project_file", {
+            "design_id": design_key,
+            "relpath": "reuse-target-h1.mq5",
+            "content": "// ordinary authoring must remain blocked\\n",
+        }))
+        assert authored["ok"] is False
+        assert "DesignRegistrationError" in authored["error"]
+        assert external == []
+        assert not (
+            tmp_path / "generation" / design_key / "Experts" / "reuse-target-h1.mq5"
+        ).exists()
+        assert env.conn.execute(
+            "SELECT COUNT(*) FROM strategy_library_pending_reuses WHERE design_id=?",
+            (design_key,),
+        ).fetchone() == (1,)
+        assert env.conn.execute("SELECT COUNT(*) FROM candidates").fetchone() == (0,)

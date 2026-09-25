@@ -63,9 +63,10 @@ import re
 import sqlite3
 import stat
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.campaign.manifest import hash_ea_source, validate_code_sha256
@@ -84,6 +85,7 @@ from rtb.flow.errors import (
     KernelIntegrityError,
     SourceArtifactMissingError,
     StaleCompiledArtifactError,
+    VerificationError,
     WorkspacePathError,
 )
 from rtb.flow.generation import (
@@ -117,6 +119,15 @@ from rtb.tester.attestation import instrument_mql_lifecycle, parse_mql_dependenc
 from rtb.tester.errors import CompileError, CompileLaunchError
 
 __all__ = [
+    "MintPublicationRequest",
+    "MintSemanticObservation",
+    "PublicationSink",
+    "SmokeEvidenceClaim",
+    "SmokeEvidenceClaimError",
+    "SmokeEvidenceObservation",
+    "SmokeEvidenceRequest",
+    "SmokeEvidenceSink",
+    "TARGET_MAGIC_INPUT_NAME",
     "VerificationDeps",
     "VerificationWorkspace",
     "build_authoring_input_map",
@@ -169,13 +180,208 @@ class VerificationDeps:
     diagnostic_backtest_fn: VerificationDiagnosticBacktestFn
 
 
+@dataclass(frozen=True, slots=True)
+class MintSemanticObservation:
+    """The authoritative semantic re-run's OWN verdict, at the mint boundary.
+
+    `cleared_evidence_floor` is carried explicitly because the mint gate applies
+    a strictly stronger predicate than `evaluate_semantics()`'s outcome lattice
+    (at least one VERIFIED example resting on two or more distinct bars). A
+    projection that re-derived the floor would be reporting a verdict nobody
+    took.
+    """
+
+    outcome: str
+    records_observed: int
+    cleared_evidence_floor: bool
+    example_verdicts: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class MintPublicationRequest:
+    """Everything a post-mint publication projection may learn from a mint.
+
+    Deliberately small, and deliberately carries no path and no source bytes: a
+    projection resolves the authority it needs from the native identities named
+    here. The SEMANTIC verdict is present because it cannot be re-obtained
+    without another terminal backtest; static evidence is absent because a pure
+    static re-run over the retained source is reproducible at any time.
+    """
+
+    design_id: str
+    campaign_id: str
+    candidate_id: str
+    now_utc: str
+    semantic: MintSemanticObservation
+
+
+class PublicationSink(Protocol):
+    """The injected post-mint projection seam.
+
+    A `Protocol` rather than an import of the library package, so the dependency
+    points one way: `rtb.strategy_library` imports this module, `rtb.flow` never
+    imports it. A sink returns the JSON-safe payload `freeze_and_mint()` embeds
+    verbatim under `publication`.
+    """
+
+    def __call__(self, request: MintPublicationRequest) -> Mapping[str, object]:
+        """Project one successful mint into the strategy library."""
+        ...
+
+
+@dataclass(frozen=True, slots=True)
+class SmokeEvidenceObservation:
+    """One native smoke run's ACTUAL observed result, with its exact subject.
+
+    Built by `verify_smoke()` from the `SmokeReport` its OWN injected seam
+    returned, plus the digests it took on both sides of that call. There is
+    deliberately no caller-facing shape for this value: no MCP argument, no
+    service parameter and no HTTP body carries one, so a declared verdict has
+    no representation to travel through.
+
+    WHAT IS NOT HERE. No path, no report text and no message from the seam.
+    A message is produced by an injected callable -- it is not this codebase's
+    text -- and an immutable evidence row is the worst place to discover that a
+    third-party string contained a location. The verdict and the trade count
+    ARE the observed result; the prose stays in the process that produced it.
+    """
+
+    passed: bool
+    trades: int
+    subject_source_sha256: str
+    subject_ex5_sha256: str
+    receipt_source_sha256: str
+    receipt_ex5_sha256: str
+    generation_attempt_id: str | None
+    symbol: str
+    timeframe: str
+    kernel_version: str
+
+
+@dataclass(frozen=True, slots=True)
+class SmokeEvidenceClaim:
+    """One smoke run's identity and exact subject, stated BEFORE it executes.
+
+    This is the write-ahead half of the evidence seam, and it exists for a
+    causality reason. A run whose result never reaches durable storage used to
+    leave NO trace at all, so a later reader found the PREVIOUS reading still at
+    the head of the history and presented it as the current one: a FAIL whose
+    persistence failed was read as the older PASS, qualifying a version on a
+    superseded measurement. Recording the claim before the run makes the gap
+    visible and fail-closed -- the newest row for an artifact pair is then a
+    claim with no result, which is not a qualification.
+
+    It states NO verdict, because a run that has not returned has not failed.
+    Like the observation, it carries no path and no message text.
+    """
+
+    subject_source_sha256: str
+    subject_ex5_sha256: str
+    receipt_source_sha256: str
+    receipt_ex5_sha256: str
+    generation_attempt_id: str | None
+    symbol: str
+    timeframe: str
+    kernel_version: str
+
+
+@dataclass(frozen=True, slots=True)
+class SmokeEvidenceRequest:
+    """Everything an evidence sink may learn from ONE PHASE of one smoke run.
+
+    The native IDENTITY is carried as data rather than re-derived by the sink,
+    because the run and the identity must describe the SAME moment: a sink that
+    resolved the design again could file the observation against a row that had
+    changed in between.
+
+    `candidate_row_id` is absent on purpose. The qualifying smoke run happens
+    BEFORE the mint (`run_smoke` is an authoring tool), so a candidate does not
+    exist yet and naming one would mean inventing it. The link to a library
+    version is made later, on the publication path, by matching the subject
+    digests this request carries.
+
+    `run_identity` is the ACTUAL EXECUTION's identity, and both phases of one
+    run carry the SAME value. It is minted by `verify_smoke()` -- deliberately
+    not derived from the artifacts, the result or the clock, and not accepted
+    from any tool argument -- so two runs that share a subject, a verdict AND a
+    timestamp are still two measurements that take two rows. `evidence` is the
+    phase: a `SmokeEvidenceClaim` before the run, a `SmokeEvidenceObservation`
+    with its result after it.
+    """
+
+    design_id: str
+    campaign_id: str
+    campaign_row_id: int
+    strategy_id: str
+    run_identity: str
+    evidence: SmokeEvidenceClaim | SmokeEvidenceObservation
+
+
+class SmokeEvidenceSink(Protocol):
+    """The injected native-smoke evidence seam.
+
+    A `Protocol` for the same one-way-dependency reason `PublicationSink` is
+    one: `rtb.strategy_library` implements it, `rtb.flow` never imports it. A
+    sink returns the JSON-safe payload `verify_smoke()` embeds verbatim under
+    `smoke_evidence_claim` (the pre-run claim) or `smoke_evidence` (the
+    observed result).
+
+    A sink must already carry whatever clock it needs. This module owns no wall
+    clock by contract, so the composition root closes over one -- and the same
+    closure is what makes the OBSERVED moment the moment the run finished rather
+    than the moment the caller started typing.
+    """
+
+    def __call__(self, request: SmokeEvidenceRequest) -> Mapping[str, object]:
+        """Persist one phase of ONE observed smoke run and report the outcome."""
+        ...
+
+
+class SmokeEvidenceClaimError(VerificationError):
+    """A smoke run was NOT dispatched because its pre-run claim is not durable.
+
+    Raised by `verify_smoke()` when an `evidence_sink` is installed and the CLAIM
+    phase could not be persisted, and raised BEFORE `deps.smoke_fn` is ever
+    called. This is the one seam failure that may not be isolated.
+
+    WHY THIS ONE AND NOT THE OBSERVATION. The claim is what keeps a lost result
+    from being read as an older verdict: without it, a run whose result never
+    reached storage left the PREVIOUS reading at the head of the durable history
+    and a later reader presented a superseded PASS as the current one --
+    qualifying a version on a measurement it had already replaced. A run that
+    starts without its claim reproduces exactly that state, so the only way not
+    to create it is not to run. The OBSERVATION is different: by the time it is
+    projected the terminal backtest has already been spent and its verdict is
+    real, so failing the call there could not un-take the measurement -- it would
+    only replace a truthful reading with a failure nobody can act on.
+
+    DEFINED HERE RATHER THAN IN `rtb.flow.errors` because the claim/observation
+    split is this seam's own vocabulary and `errors.py` lies outside this
+    change's edit surface. It subclasses `VerificationError`, so every existing
+    `except FlowError` handler -- the MCP adapter included -- keeps mapping it to
+    a structured error result with no widening.
+
+    The message carries the sink's bounded error KIND and never a raw exception
+    message: an application-supplied string could disclose a path or a token.
+    """
+
+
 def build_authoring_input_map(
-    design: StrategyDesign, *, diagnostic: bool
+    design: StrategyDesign, *, diagnostic: bool, magic_number: int | None = None
 ) -> AuthoringInputMap:
     """Build the complete MT5 input map owned by a registered design.
 
     The map deliberately excludes terminal and account settings. Passing it on
     every authoring backtest prevents MT5 from reusing cached tester inputs.
+
+    `magic_number` is the TARGET-OWNED strategy magic (work unit T4b, part 2),
+    resolved by the caller from the target's own native identity and NEVER from
+    the retained source's compiled default. `None` -- the default -- leaves the
+    map exactly what it was before this parameter existed, which is what an
+    ordinary authored design gets: `InpMagicNumber` is the one input the design's
+    own declaration cannot derive (it is allocated per target, at the native
+    identity), so it is supplied rather than inferred, and a value that is not a
+    positive integer is refused instead of being passed through.
     """
     inputs: AuthoringInputMap = {
         parameter.name: parameter.default for parameter in design.parameters
@@ -188,7 +394,53 @@ def build_authoring_input_map(
         inputs["InpFixedLot"] = design.risk.fixed_lot
         inputs["InpRiskPerTrade"] = 0.0
     inputs["InpDiagnosticMode"] = diagnostic
+    if magic_number is not None:
+        inputs = with_target_owned_magic(inputs, magic_number)
     return inputs
+
+
+TARGET_MAGIC_INPUT_NAME = "InpMagicNumber"
+"""The kernel input that carries a design's own NATIVE strategy identity.
+
+The ONE spelling of it in this module, so the map builder and the adapter seam
+that injects it into an already-built map cannot drift apart.
+"""
+
+
+def _require_target_owned_magic(value: object) -> int:
+    """A positive, real integer magic, or a refusal.
+
+    `bool` is an `int` in Python and a zero or negative magic is the shape a
+    defaulted or placeholder value takes, so either would otherwise enter a
+    dispatch as a plausible-looking identity.
+    """
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise VerificationError(
+            f"the target-owned strategy magic {value!r} is not a positive integer; an "
+            "authoring dispatch configures the native identity its own strategy row owns "
+            "or no identity input at all"
+        )
+    return value
+
+
+def with_target_owned_magic(
+    inputs: AuthoringInputMap, magic_number: int
+) -> AuthoringInputMap:
+    """The same input map, with the TARGET-OWNED native identity added (T4b/2).
+
+    `InpMagicNumber` is the ONE input a design's own declaration cannot derive:
+    it is allocated per target, at the native `strategies` row a reuse
+    provisions, and it must NOT be the retained source's own compiled default.
+    It is supplied here rather than inferred, and a value that is not a positive
+    integer is refused instead of being passed through.
+
+    Applied to an already-built map as well as from
+    `build_authoring_input_map()`, because the adapter seam that carries the
+    identity receives the map the flow built -- see
+    `rtb.mcp.verification._with_target_owned_magic()`.
+    """
+    magic = _require_target_owned_magic(magic_number)
+    return {**inputs, TARGET_MAGIC_INPUT_NAME: magic}
 
 
 def _ensure_mcp_generation_authority(
@@ -294,6 +546,184 @@ def _ensure_mcp_generation_authority(
         attempt_id=attempt.attempt_id, ex5_path=ex5_path, recorded_at_utc=now_utc
     )
     return attempt.attempt_id, authored_source
+
+
+_SAFE_ERROR_KIND = re.compile(r"[A-Za-z][A-Za-z0-9_]{0,63}")
+"""The bounded shape of the error kind a mint payload may report.
+
+Not a style rule: `_project_publication()` catches an ARBITRARY exception from
+an application-supplied sink, and an exception message can carry anything -- an
+absolute path, an environment value, a token interpolated by whatever failed.
+The exception's TYPE NAME is bounded by construction (a class name), and this
+regex is what makes even that bounded: a dynamically created class could be
+named after its own payload.
+"""
+
+
+def _bounded_error_kind(error_type: object) -> str:
+    """A bounded, non-arbitrary error kind for a type an exception carried."""
+    name = getattr(error_type, "__name__", "")
+    if not isinstance(name, str) or _SAFE_ERROR_KIND.fullmatch(name) is None:
+        return "PublicationProjectionError"
+    return name
+
+
+def _project_publication(
+    sink: PublicationSink, request: MintPublicationRequest
+) -> Mapping[str, object]:
+    """Run the injected post-mint projection WITHOUT letting it fail the mint.
+
+    The candidate row is already committed by the time this runs, so raising
+    here could not undo anything -- it would only replace a truthful "a candidate
+    was minted" with a failure the caller cannot act on, and hide the mint that
+    actually happened. The projection's outcome is therefore RETURNED as data,
+    next to the native result, and a retry calls the projection alone.
+
+    `Exception` is caught, not `FlowError`: the sink is application-supplied, and
+    no library failure may turn a successful mint into a reported failure.
+
+    WHAT TRAVELS OUT IS THE ERROR'S KIND AND NOTHING ELSE, and that is a
+    deliberate restriction rather than an oversight. This payload reaches an
+    MCP tool result, so whatever it carries is handed to a client: an arbitrary
+    exception message could disclose an absolute path, a credential an adapter
+    embedded, or the content of a record the sink was reading. The KIND is
+    enough to act on -- it names the failure class -- and the message stays in
+    the process that produced it. The same rule applies to a non-mapping return,
+    where only the returned type's own name is echoed.
+    """
+    try:
+        payload = sink(request)
+    except Exception as exc:  # noqa: BLE001 -- see the docstring: isolation is the contract
+        return {
+            "status": "failed",
+            "error": _bounded_error_kind(type(exc)),
+            "message": (
+                "the post-mint publication projection failed; the native mint is unaffected "
+                "and the projection can be retried without minting again"
+            ),
+        }
+    if not isinstance(payload, Mapping):
+        return {
+            "status": "failed",
+            "error": "PublicationPayloadError",
+            "message": (
+                "the publication sink returned "
+                f"{_bounded_error_kind(type(payload))}, not a mapping payload"
+            ),
+        }
+    return payload
+
+
+def _project_smoke_evidence(
+    sink: SmokeEvidenceSink, request: SmokeEvidenceRequest
+) -> Mapping[str, object]:
+    """Run one smoke-evidence phase as DATA, for the phase that may be isolated.
+
+    THIS IS THE OBSERVATION PROJECTION. By the time it runs the smoke backtest has
+    already happened and its verdict is already computed, so raising here could
+    not un-take the measurement -- it would only replace a truthful "the smoke run
+    returned this" with a failure the caller cannot act on. The seam's outcome is
+    RETURNED as data beside the verdict and the next call retries the seam alone.
+
+    IT DELIBERATELY NO LONGER COVERS THE PRE-RUN CLAIM, and that reversal is the
+    T3.1 correction. Isolating the claim meant a run still executed without a
+    durable claim, which reproduces exactly the state the claim exists to prevent:
+    a result that never reaches storage leaves the PREVIOUS reading at the head of
+    the history and a later reader presents a superseded PASS as the current one.
+    `verify_smoke()` therefore routes the claim through
+    `_require_persisted_smoke_claim()` and refuses to dispatch the run when the
+    claim is not durable. The projection function itself is still the ONE place a
+    sink is called, so both phases keep the same bounded-error discipline.
+
+    `Exception` is caught, not `FlowError`: the sink is application-supplied, and
+    no persistence failure may replace a truthful reading with a failure the
+    caller cannot act on.
+
+    WHAT TRAVELS OUT IS THE ERROR'S KIND AND NOTHING ELSE, for the same reason
+    `_project_publication()` restricts it: this payload reaches an MCP tool
+    result, so an arbitrary exception message could disclose a path or a token.
+    """
+    try:
+        payload = sink(request)
+    except Exception as exc:  # noqa: BLE001 -- see the docstring: isolation is the contract
+        return {
+            "status": "failed",
+            "error": _bounded_error_kind(type(exc)),
+            "message": (
+                "the native smoke observation could not be recorded; the smoke run itself "
+                "completed and its verdict is reported beside this outcome"
+            ),
+        }
+    if not isinstance(payload, Mapping):
+        return {
+            "status": "failed",
+            "error": "SmokeEvidencePayloadError",
+            "message": (
+                "the smoke evidence sink returned "
+                f"{_bounded_error_kind(type(payload))}, not a mapping payload"
+            ),
+        }
+    return payload
+
+
+def _require_persisted_smoke_claim(
+    payload: Mapping[str, object],
+) -> dict[str, object]:
+    """A durable claim outcome, or a REFUSAL that stops the run before it starts.
+
+    "Durable" is the sink's own reported vocabulary: `status == "recorded"` is
+    the contract's statement that the phase was persisted. A sink that raised, or
+    that returned something which is not a mapping, produces `status == "failed"`
+    from `_project_smoke_evidence`, and ANYTHING that is not `recorded` is
+    treated as no claim -- deliberately, because "the store probably took it" is
+    not a fact a fail-closed seam may assume.
+
+    The refusal happens HERE, before `deps.smoke_fn` is reached, so a claim that
+    could not be made durable costs no terminal backtest. Compare the observation
+    phase, which is projected as data because the measurement behind it is
+    already taken.
+
+    The message carries the sink's bounded error KIND and never a raw exception
+    message: this error reaches an MCP tool result, and an application-supplied
+    string could disclose a path or a token.
+    """
+    if payload.get("status") != "recorded":
+        kind = payload.get("error")
+        raise SmokeEvidenceClaimError(
+            "the native smoke run's pre-run claim could not be persisted "
+            f"({kind if isinstance(kind, str) else 'unknown sink outcome'}), so this run was "
+            "NOT dispatched: without a durable claim a result that never reaches storage "
+            "would be read as the PREVIOUS verdict, silently qualifying a version on a "
+            "measurement it had already replaced"
+        )
+    return dict(payload)
+
+
+def _smoke_generation_attempt_id(
+    workspace: VerificationWorkspace, *, design_id: str, ex5_sha256: str
+) -> str | None:
+    """The generation attempt whose recorded code authority is THIS `.ex5`.
+
+    CONSERVATIVE BY CONSTRUCTION, and the reason is the ordering the feature
+    depends on: the qualifying smoke run happens BEFORE the mint, so for a first
+    authorship no attempt exists yet and this returns `None`. That `None` means
+    "no generation lineage was recorded when the run happened", which the
+    library treats as the ordinary pre-mint case -- never as a mismatch, and
+    never as authority to borrow another chain's attempt.
+
+    When an attempt DOES exist for this design, it is named only if its recorded
+    code authority is the digest of the artifact being smoked. An attempt that
+    authorized a DIFFERENT binary is not this run's lineage, so it is not
+    reported; the `receipt`/provenance resolution refuses that disagreeing state
+    on its own, and understating lineage is the safe direction here.
+    """
+    repository = GenerationAttemptRepository(workspace.conn)
+    latest = repository.latest(design_id)
+    if latest is None or latest.state != "SUCCEEDED":
+        return None
+    if repository.code_sha256(latest.attempt_id) != ex5_sha256:
+        return None
+    return latest.attempt_id
 
 
 def _load_design(
@@ -872,7 +1302,11 @@ def verify_static(workspace: VerificationWorkspace, *, design_id: str) -> dict[s
 
 
 def verify_smoke(
-    workspace: VerificationWorkspace, deps: VerificationDeps, *, design_id: str
+    workspace: VerificationWorkspace,
+    deps: VerificationDeps,
+    *,
+    design_id: str,
+    evidence_sink: SmokeEvidenceSink | None = None,
 ) -> dict[str, object]:
     """Run one sanity smoke backtest over the design's compiled `.ex5`
     (terminal-backed, faked in default tests). Requires the `.ex5`
@@ -882,8 +1316,74 @@ def verify_smoke(
     Re-verifies the workspace's copied kernel-hash pins before running
     the backtest (audit finding G3.1 -- previously only `verify_compile`/
     `freeze_and_mint` did). Returns `{passed, trades, messages}` as
-    data."""
-    _record, design = _load_design(workspace.conn, design_id)
+    data.
+
+    `evidence_sink` (work unit T3.1) is the OPTIONAL native-evidence seam. It
+    is injected rather than imported because `rtb.flow` must never import
+    `rtb.strategy_library`: the `Protocol` above is the seam, and the library
+    package implements it. `None` -- the default -- leaves the returned payload
+    exactly what it was before the seam existed, so no existing caller changes
+    behaviour by omission.
+
+    THE SUBJECT IS CHECKED ON BOTH SIDES OF THE RUN, and a run that cannot be
+    bound to ONE pair of artifacts is REFUSED (a `StaleCompiledArtifactError`)
+    rather than reported. This is the whole soundness of the seam: the smoke
+    seam is an injected callable that may take minutes, and the `.mq5`/`.ex5`
+    under it can be replaced while it runs. A verdict that provably belongs to
+    neither the before nor the after state is not evidence about anything, and
+    persisting it would be worse than persisting nothing -- a later reader
+    cannot tell a substituted artifact from a genuine one once the digests have
+    been filed. So the failure mode is closed by the same discipline
+    `freeze_and_mint()` already applies to its own window: hash, run, hash
+    again, refuse on disagreement.
+
+    The compile RECEIPT is re-checked after the run too, not only before it.
+    `_require_fresh_receipt()` proves the receipt bound the artifacts the run
+    STARTED with; the artifacts could have been replaced -- source and binary
+    together, with a fresh receipt -- while the run was in flight, and the
+    post-run check is what makes the observation a statement about the
+    receipted pair rather than about whichever pair happened to be on disk at
+    some point.
+
+    THE SEAM IS TWO-PHASE, AND THE ORDER IS THE MECHANISM. With a sink
+    installed, this function records a `SmokeEvidenceClaim` BEFORE the run and
+    the `SmokeEvidenceObservation` after it, both carrying ONE run identity
+    minted here (never accepted from a caller or a tool argument). The claim is
+    what keeps a lost result from being silently replaced by an older verdict:
+    without it, a run whose persistence failed left the PREVIOUS reading at the
+    head of the durable history, and a later reader presented a superseded PASS
+    as the current one. A refused run -- the subject changed underneath it --
+    therefore leaves an unresolved claim rather than nothing, which is a
+    truthful "a run happened here and its result is not durable" and can be
+    settled by a later successful run over the same artifacts.
+
+    THE TWO PHASES FAIL DIFFERENTLY, AND THAT ASYMMETRY IS DELIBERATE. A claim
+    that cannot be made durable means the run MUST NOT START: dispatch without a
+    durable claim reproduces the very state the claim exists to prevent, so this
+    raises `SmokeEvidenceClaimError` and no backtest is spent. The OBSERVATION is
+    projected as data instead and never fails the call: by then the measurement
+    is already taken, and replacing a truthful verdict with a failure would
+    destroy the only fact the run produced. An absent sink keeps the payload
+    exactly as it was before the seam existed.
+    """
+    record, design = _load_design(workspace.conn, design_id)
+    # Resolved BEFORE the run when an evidence sink is present: a design whose
+    # campaign row cannot be read must fail before a backtest is spent, not
+    # after. `KeyError` is converted because the MCP adapter maps that type to
+    # "missing required argument" -- a true statement about nothing the operator
+    # could fix by passing another key.
+    campaign_public_id: str | None = None
+    if evidence_sink is not None:
+        try:
+            campaign_public_id = CampaignRepository(workspace.conn).get_by_row_id(
+                record.campaign_id
+            ).campaign_id
+        except KeyError as exc:
+            raise CampaignNotFoundError(
+                f"design {design_id!r} names campaign row {record.campaign_id!r}, which has "
+                "no campaigns row; a smoke observation cannot be filed against an "
+                "authorship with no campaign"
+            ) from exc
     mq5_path, ex5_path, design_root = _resolve_artifact_paths(
         workspace.workspace_root, design_id, design.strategy_id
     )
@@ -907,13 +1407,135 @@ def verify_smoke(
     kernel_hashes = _kernel_hashes(kernel_root_path)
     _verify_kernel_integrity(design_root, kernel_root_path, kernel_hashes)
 
+    # The PRE-run subject. `_require_fresh_receipt()` above already proved this
+    # receipt describes the current pair, so this read is the same authority
+    # re-stated as values the observation can carry.
+    pre_receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+    pre_source_sha256 = hash_ea_source(mq5_path)
+    pre_ex5_sha256 = _hash_ex5(ex5_path)
+    if (
+        pre_receipt["source_sha256"] != pre_source_sha256
+        or pre_receipt["ex5_sha256"] != pre_ex5_sha256
+    ):
+        raise _stale_receipt(
+            "trusted compile receipt does not describe the artifacts this smoke run is "
+            "about to observe"
+        )
+    attempt_id = _smoke_generation_attempt_id(
+        workspace, design_id=design_id, ex5_sha256=pre_ex5_sha256
+    )
+
+    # The run's OWN identity, minted here and nowhere else: not derived from
+    # the artifacts, the verdict or the clock, and -- deliberately -- not a
+    # parameter of this function, so no client, tool argument or adapter can
+    # choose it. Two runs that agree on every observable fact are still two
+    # measurements, and only an identity minted per execution keeps them apart.
+    run_identity = uuid.uuid4().hex
+    subject_source_sha256 = pre_source_sha256
+    subject_ex5_sha256 = pre_ex5_sha256
+    receipt_source_sha256 = str(pre_receipt["source_sha256"])
+    receipt_ex5_sha256 = str(pre_receipt["ex5_sha256"])
+    kernel_version = _read_kernel_version_from_workspace(design_root)
+
+    # The WRITE-AHEAD half of the seam, recorded BEFORE the run starts -- and the
+    # one seam fault that STOPS the run. If the result never reaches durable
+    # storage, this claim is what keeps the PREVIOUS reading from being presented
+    # as the current one: the run's claim is then the newest durable fact about
+    # these artifacts and no verdict, so the check reads unqualified rather than
+    # passing on a superseded measurement. A claim that could NOT be stored stops
+    # the run here, before `deps.smoke_fn` is reached: dispatching without a
+    # durable claim would create exactly the unnameable state this ordering
+    # exists to prevent, and it would spend a real backtest doing it.
+    claim_payload: dict[str, object] | None = None
+    if evidence_sink is not None and campaign_public_id is not None:
+        claim_payload = _require_persisted_smoke_claim(
+            _project_smoke_evidence(
+                evidence_sink,
+                SmokeEvidenceRequest(
+                    design_id=design_id,
+                    campaign_id=campaign_public_id,
+                    campaign_row_id=record.campaign_id,
+                    strategy_id=design.strategy_id,
+                    run_identity=run_identity,
+                    evidence=SmokeEvidenceClaim(
+                        subject_source_sha256=subject_source_sha256,
+                        subject_ex5_sha256=subject_ex5_sha256,
+                        receipt_source_sha256=receipt_source_sha256,
+                        receipt_ex5_sha256=receipt_ex5_sha256,
+                        generation_attempt_id=attempt_id,
+                        symbol=design.market.symbol,
+                        timeframe=design.market.timeframe,
+                        kernel_version=kernel_version,
+                    ),
+                ),
+            )
+        )
+
     report = deps.smoke_fn(ex5_path, build_authoring_input_map(design, diagnostic=False))
-    return {
+
+    # The POST-run subject, and the point of the pair. A run whose artifacts
+    # changed underneath it is evidence about neither state.
+    post_source_sha256 = hash_ea_source(mq5_path)
+    post_ex5_sha256 = _hash_ex5(ex5_path)
+    if post_source_sha256 != pre_source_sha256 or post_ex5_sha256 != pre_ex5_sha256:
+        raise _stale_receipt(
+            "the authored source and/or compiled binary changed while this smoke run was "
+            f"executing (source {pre_source_sha256!r} -> {post_source_sha256!r}, ex5 "
+            f"{pre_ex5_sha256!r} -> {post_ex5_sha256!r}); the observed verdict belongs to "
+            "neither state with certainty, so no evidence can be bound to it -- run "
+            "run_smoke again"
+        )
+    post_receipt = _read_compile_receipt(design_root, design_id, design.strategy_id)
+    if (
+        post_receipt["source_sha256"] != post_source_sha256
+        or post_receipt["ex5_sha256"] != post_ex5_sha256
+    ):
+        raise _stale_receipt(
+            "the trusted compile receipt no longer describes the artifacts this smoke run "
+            "observed; refusing to report a verdict that cannot be bound to a receipted "
+            "pair -- run compile_project and run_smoke again"
+        )
+
+    result: dict[str, object] = {
         "status": "ok",
         "passed": report.passed,
         "trades": report.trades,
         "messages": list(report.messages),
     }
+    if evidence_sink is not None and campaign_public_id is not None:
+        # Both phases are reported BESIDE the verdict rather than instead of it,
+        # with one asymmetry: the CLAIM already had to be durable for the run to
+        # have started at all (`_require_persisted_smoke_claim`), while the
+        # OBSERVATION is isolated here because the measurement behind it is
+        # already taken. The claim key is present exactly when a claim was
+        # attempted, so a caller can tell "this run has a durable pre-run claim"
+        # from "the seam is not wired".
+        result["smoke_evidence_claim"] = claim_payload
+        result["smoke_evidence"] = dict(
+            _project_smoke_evidence(
+                evidence_sink,
+                SmokeEvidenceRequest(
+                    design_id=design_id,
+                    campaign_id=campaign_public_id,
+                    campaign_row_id=record.campaign_id,
+                    strategy_id=design.strategy_id,
+                    run_identity=run_identity,
+                    evidence=SmokeEvidenceObservation(
+                        passed=report.passed,
+                        trades=report.trades,
+                        subject_source_sha256=subject_source_sha256,
+                        subject_ex5_sha256=subject_ex5_sha256,
+                        receipt_source_sha256=receipt_source_sha256,
+                        receipt_ex5_sha256=receipt_ex5_sha256,
+                        generation_attempt_id=attempt_id,
+                        symbol=design.market.symbol,
+                        timeframe=design.market.timeframe,
+                        kernel_version=kernel_version,
+                    ),
+                ),
+            )
+        )
+    return result
 
 
 def verify_semantic(
@@ -1003,6 +1625,7 @@ def freeze_and_mint(
     usage_fn: Callable[[Campaign, StrategyDesign, CampaignUsageInputs], CampaignUsage],
     generation: int | None = None,
     complexity_score: float | None = None,
+    publication_sink: PublicationSink | None = None,
 ) -> dict[str, object]:
     """THE closing gate -- re-validates the design's currently-authored
     source AUTHORITATIVELY (never trusting a prior `verify_static`/
@@ -1208,7 +1831,8 @@ def freeze_and_mint(
     # never trusts a prior `verify_semantic` tool call.
     expected_kernel_version = _read_kernel_version_from_workspace(design_root)
     raw_log = deps.diagnostic_backtest_fn(
-        ex5_path, build_authoring_input_map(design, diagnostic=True)
+        ex5_path,
+        build_authoring_input_map(design, diagnostic=True),
     )
     records = parse_diagnostic_log(raw_log, expected_kernel_version=expected_kernel_version)
     signal_evals = extract_signal_evals(records)
@@ -1374,7 +1998,7 @@ def freeze_and_mint(
             recorded_at_utc=now_utc,
         )
 
-    return {
+    payload: dict[str, object] = {
         "status": "minted",
         "design_id": design_id,
         "candidate_id": candidate.candidate_id,
@@ -1387,3 +2011,37 @@ def freeze_and_mint(
         # Change `rtb-flow-exit-verification` -- ADDITIVE, same reason.
         "example_exit_evidence_counts": example_exit_evidence_counts(evaluation),
     }
+    # The optional post-mint projection runs LAST: after the mint's own
+    # transaction committed and after the generation authority was
+    # selected, so it resolves the SAME durable state a later retry will
+    # resolve. It is failure-isolated -- `publication` reports its outcome
+    # BESIDE the native result rather than replacing it -- and an absent
+    # sink leaves this payload exactly what it was before the hook existed.
+    #
+    # `cleared_evidence_floor=True` is OBSERVED, not inferred: control only
+    # reaches here after `reaches_the_evidence_floor()` passed above, so the
+    # projection is told what this mint proved and never asked to guess it.
+    if publication_sink is not None:
+        payload["publication"] = dict(
+            _project_publication(
+                publication_sink,
+                MintPublicationRequest(
+                    design_id=design_id,
+                    campaign_id=campaign_id,
+                    candidate_id=candidate.candidate_id,
+                    now_utc=now_utc,
+                    semantic=MintSemanticObservation(
+                        outcome=evaluation.outcome.value,
+                        records_observed=evaluation.records_observed,
+                        cleared_evidence_floor=True,
+                        example_verdicts=tuple(
+                            sorted(
+                                (example_id, verdict.value)
+                                for example_id, verdict in evaluation.example_verdicts.items()
+                            )
+                        ),
+                    ),
+                ),
+            )
+        )
+    return payload

@@ -51,10 +51,11 @@ _TOP_LEVEL = frozenset({"server", "mission", "output"})
 _COMPACT_TOP_LEVEL = frozenset({"prepare"})
 _PREPARE = frozenset({
     "local_root", "terminal_id", "registry", "pipeline_profile", "bundle_path",
-    "authorization_path", "source_path", "candidate_id", "bind_arguments",
-    "drive_arguments", "max_polls", "poll_interval_seconds", "paths",
+    "authorization_path", "source_path", "source_mode", "library_declaration",
+    "candidate_id", "bind_arguments", "drive_arguments", "max_polls",
+    "poll_interval_seconds", "paths",
 })
-_PREPARE_REQUIRED = _PREPARE - {"paths"}
+_PREPARE_REQUIRED = _PREPARE - {"paths", "source_path", "source_mode", "library_declaration"}
 _PREPARE_PATHS = frozenset({
     "db", "active_binding", "workspace_root", "kernel_root", "evidence_path", "stderr_path",
 })
@@ -72,8 +73,12 @@ _SERVER = frozenset(
 )
 _MISSION = frozenset({
     "bundle", "authorization", "design", "source", "design_id", "candidate_id", "source_relpath",
-    "bind_arguments", "drive_arguments", "idempotency_prefix", "max_polls", "poll_interval_seconds",
+    "source_mode", "library_declaration", "bind_arguments", "drive_arguments",
+    "idempotency_prefix", "max_polls", "poll_interval_seconds",
 })
+_MISSION_REQUIRED = _MISSION - {
+    "source", "source_relpath", "source_mode", "library_declaration"
+}
 _OUTPUT = frozenset({"evidence_path", "stderr_path"})
 _PROTECTED = frozenset(
     {"campaign_id", "candidate_id", "design_id", "mission_id", "profile", "idempotency_key"}
@@ -208,16 +213,30 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
         raise ConfigError(f"invalid pipeline_profile: {exc}") from exc
     bundle_path = _path(base, prepare, "bundle_path")
     authorization_path = _path(base, prepare, "authorization_path")
-    source_path = _path(base, prepare, "source_path")
+    source_mode = prepare.get("source_mode", "authored")
+    if not isinstance(source_mode, str) or source_mode not in {"authored", "library"}:
+        raise ConfigError("prepare.source_mode must be authored or library")
     bundle, design = _validate_compact_bundle(_read_json_object(bundle_path, "bundle"))
     authorization = _read_json_object(authorization_path, "authorization")
     _validate_authorization_for_client(authorization)
-    try:
-        source = source_path.read_text(encoding="utf-8")
-    except OSError as exc:
-        raise ConfigError(f"cannot read source: {exc}") from exc
-    if not source_path.name.endswith(".mq5"):
-        raise ConfigError("source_path must name a bare .mq5 file")
+    library_declaration = prepare.get("library_declaration")
+    source = ""
+    source_relpath = ""
+    if source_mode == "authored":
+        if library_declaration is not None or "source_path" not in prepare:
+            raise ConfigError("authored mode requires source_path and forbids library_declaration")
+        source_path = _path(base, prepare, "source_path")
+        try:
+            source = source_path.read_text(encoding="utf-8")
+        except OSError as exc:
+            raise ConfigError(f"cannot read source: {exc}") from exc
+        if not source_path.name.endswith(".mq5"):
+            raise ConfigError("source_path must name a bare .mq5 file")
+        source_relpath = source_path.name
+    else:
+        if "source_path" in prepare or not isinstance(library_declaration, dict):
+            raise ConfigError("library mode requires library_declaration and forbids source_path")
+        source_relpath = f"{design.strategy_id}.mq5"
     def path_value(name: str, default: Path) -> str:
         return str(_compact_path(local_root, paths, name, default))
     drive_arguments = dict(_arguments(prepare, "drive_arguments"))
@@ -241,10 +260,14 @@ def _load_compact_config(root: dict[str, object], config_path: Path) -> RunnerCo
             "bundle": bundle,
             "authorization": authorization,
             "design": bundle["strategy_design"],
-            "source": source,
             "design_id": design.strategy_id,
             "candidate_id": _string(prepare, "candidate_id"),
-            "source_relpath": source_path.name,
+            "source_mode": source_mode,
+            **(
+                {"source": source, "source_relpath": source_relpath}
+                if source_mode == "authored"
+                else {"library_declaration": library_declaration}
+            ),
             "bind_arguments": _arguments(prepare, "bind_arguments"),
             "drive_arguments": drive_arguments,
             "idempotency_prefix": CampaignCreateRequest.model_validate(
@@ -272,7 +295,7 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
     mission_body = _object(root["mission"], "mission")
     output_body = _object(root["output"], "output")
     _closed(server_body, _SERVER, "server")
-    _closed(mission_body, _MISSION, "mission")
+    _closed(mission_body, _MISSION, "mission", required=_MISSION_REQUIRED)
     _closed(output_body, _OUTPUT, "output")
     base = config_path.parent.resolve()
     local_root = _path(base, server_body, "local_root")
@@ -317,6 +340,22 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
         profile=str(_path(base, server_body, "profile")),
     )
     design_id = _string(mission_body, "design_id")
+    source_mode = mission_body.get("source_mode", "authored")
+    if not isinstance(source_mode, str) or source_mode not in {"authored", "library"}:
+        raise ConfigError("mission.source_mode must be authored or library")
+    library_declaration = mission_body.get("library_declaration")
+    if source_mode == "authored":
+        if library_declaration is not None:
+            raise ConfigError("authored mode cannot include library_declaration")
+        source = _string(mission_body, "source")
+        source_relpath = _string(mission_body, "source_relpath")
+    else:
+        if "source" in mission_body or "source_relpath" in mission_body:
+            raise ConfigError("library mode forbids source text and source_relpath")
+        if not isinstance(library_declaration, dict):
+            raise ConfigError("library mode requires library_declaration")
+        source = ""
+        source_relpath = ""
     bundle = _object(mission_body["bundle"], "bundle")
     if "strategy_design" in bundle:
         bundled_design = bundle["strategy_design"]
@@ -361,10 +400,10 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
         bundle=_object(mission_body["bundle"], "bundle"),
         authorization=_object(mission_body["authorization"], "authorization"),
         design=_object(mission_body["design"], "design"),
-        source=_string(mission_body, "source"),
+        source=source,
         design_id=design_id,
         candidate_id=_string(mission_body, "candidate_id"),
-        source_relpath=_string(mission_body, "source_relpath"),
+        source_relpath=source_relpath,
         bind_arguments=bind_arguments,
         drive_arguments=drive_arguments,
         profile=server.profile,
@@ -372,6 +411,8 @@ def _parse_full_config(root: dict[str, object], config_path: Path) -> RunnerConf
         max_polls=mission_body["max_polls"],
         poll_interval_seconds=mission_body["poll_interval_seconds"],
         expected_workspace_dir=str(server.workspace_root / design_id),
+        source_mode=source_mode,
+        library_declaration=library_declaration,
     )
     return RunnerConfig(server, mission, evidence_path, stderr_path)
 

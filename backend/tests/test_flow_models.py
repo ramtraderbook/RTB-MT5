@@ -1372,3 +1372,104 @@ class TestAnUnreachableExampleIsAllowedOnPurpose:
             acceptance_examples=(self._unreachable(),),
         )
         assert len(design.acceptance_examples) == 1
+
+
+class TestDesignLevelDirectionDeclaration:
+    """Feature `reusable-strategy-library`, work unit T4a.
+
+    `StrategyDesign.declared_directions` is the OPTIONAL, immutable declaration
+    that gives the reusable library a direction authority to consult at all.
+    What is pinned here is the SHAPE contract: absent means unknown (never "no
+    direction"), a declaration is canonicalized so the persisted bytes are a
+    function of the declared SET rather than of the author's casing or ordering
+    (`design_json` is write-once and `mint_generated_candidate()` byte-compares a
+    fresh dump against the stored text), and read-back stays constructible
+    forever. The VERDICT rules -- which direction a published version may
+    actually be reused for -- belong to `rtb.strategy_library` and are pinned in
+    `test_strategy_library_preview.py`.
+    """
+
+    def test_absent_means_unknown_and_is_not_a_claim(self) -> None:
+        assert _valid_design().declared_directions is None
+
+    def test_a_declared_direction_is_kept_and_survives_a_json_round_trip(self) -> None:
+        design = _valid_design(declared_directions=["LONG"])
+
+        assert design.declared_directions == (Direction.LONG,)
+        restored = StrategyDesign.model_validate_json(design.model_dump_json())
+        assert restored.declared_directions == (Direction.LONG,)
+
+    def test_the_declaration_is_canonicalized_regardless_of_case_and_order(self) -> None:
+        """`long`/`LONG`/`Long` are one declaration, and the order is the enum's.
+
+        Both halves matter for the same reason: the design document is hashed
+        into the library provenance chain and byte-compared at mint, so two
+        spellings of one declaration must not be two different designs.
+        """
+        declared = _valid_design(declared_directions=["short", "LONG", "Long"])
+
+        assert declared.declared_directions == (Direction.LONG, Direction.SHORT)
+        assert declared.model_dump_json() == _valid_design(
+            declared_directions=["LONG", "SHORT"]
+        ).model_dump_json()
+
+    def test_an_empty_declaration_is_refused_because_absence_already_says_unknown(self) -> None:
+        with pytest.raises(ValidationError):
+            _valid_design(declared_directions=[])
+
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            ["BOTH"],
+            ["LONG", "SIDEWAYS"],
+            ["long_signal"],
+            [1],
+            [None],
+            "LONG",
+            "long",
+            {"LONG": True},
+        ],
+    )
+    def test_anything_that_is_not_a_closed_direction_name_is_refused(
+        self, declared: object
+    ) -> None:
+        """A bare string is refused as well: `"LONG"` is a sequence of
+        characters, so accepting it would silently declare `L`, `O`, `N`, `G`."""
+        with pytest.raises(ValidationError):
+            _valid_design(declared_directions=declared)
+
+    def test_the_other_direction_may_be_declared_without_any_evidence(self) -> None:
+        """The DECLARATION is not evidence, and the shape layer does not pretend
+        otherwise: a `SHORT` declaration with no `expected_short_signal` example
+        is a legal design. The library reports it `unknown` for reuse rather than
+        refusing the author, because a declaration is what the human confirmed
+        and its verification is a separate, later question."""
+        design = _valid_design(declared_directions=["SHORT"])
+
+        assert design.declared_directions == (Direction.SHORT,)
+        assert all(
+            example.expected_short_signal is None for example in design.acceptance_examples
+        )
+
+    def test_a_design_minted_before_the_field_existed_reads_back_unchanged(self) -> None:
+        """A stored document with NO `declared_directions` key is the legacy case
+        and must stay constructible -- the R2-B rule every additive field here
+        follows, since `design_json` is write-once and read-back IS construction."""
+        legacy = _valid_design().model_dump_json().replace(
+            '"declared_directions":null,', "", 1
+        )
+        assert '"declared_directions"' not in legacy
+
+        restored = StrategyDesign.model_validate_json(legacy)
+
+        assert restored.declared_directions is None
+        assert restored.strategy_id == "rsi-cross-01"
+
+    def test_the_request_directions_do_not_become_the_design_declaration(self) -> None:
+        """`StrategyRequest.directions` is authoring INTENT and is not persisted
+        into the design. The two must stay separable, or the library would read a
+        direction out of a request nobody confirmed as a design fact."""
+        request = _valid_request(directions=frozenset({Direction.LONG, Direction.SHORT}))
+
+        assert request.directions == frozenset({Direction.LONG, Direction.SHORT})
+        assert _valid_design().declared_directions is None

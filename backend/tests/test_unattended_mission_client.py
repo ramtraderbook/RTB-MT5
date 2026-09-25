@@ -618,6 +618,190 @@ def test_hashes_bind_exact_provider_text_and_deterministic_author_evidence_docum
     )
 
 
+def _library_changes() -> dict[str, object]:
+    design = {
+        "schema_version": 2,
+        "strategy_id": "20260101-eurusd-h1-client-design-001",
+        "market": {"symbol": "EURUSD", "timeframe": "H1"},
+        "declared_directions": ["long"],
+        "parameters": [],
+    }
+    bundle = {
+        "campaign": {
+            "campaign_id": CAMPAIGN_ID,
+            "execution_profile_id": 7,
+            "train_start_utc": "2020-01-01T00:00:00Z",
+            "oos_end_utc": "2023-01-01T00:00:00Z",
+            "limits": {"max_strategy_complexity_score": 2.0},
+        },
+        "strategy_design": design,
+        "strategy_request": {"reference_capital": 10_000.0},
+    }
+    return {
+        "bundle": bundle,
+        "design": design,
+        "source": "",
+        "source_relpath": "",
+        "source_mode": "library",
+        "library_declaration": {
+            "version_id": "version-immutable-001",
+            "expected_manifest_sha256": "c" * 64,
+            "symbol": "EURUSD",
+            "timeframe": "H1",
+            "direction": "LONG",
+            "profile_id": 7,
+            "requested_capital": 10_000.0,
+            "requested_inputs": {},
+            "evaluation_windows": [["2020-01-01T00:00:00Z", "2021-01-01T00:00:00Z"]],
+        },
+    }
+
+
+def test_library_mode_materializes_after_drafted_registration_without_source_write() -> None:
+    replies = _success()
+    replies.pop("write_project_file")
+    replies["freeze_and_mint"] = [
+        _result({
+            "ok": True,
+            "design_id": DESIGN_ID,
+            "candidate_id": CANDIDATE_ID,
+            "candidate_state": "GENERATED",
+            "publication": {
+                "status": "linked",
+                "design_id": DESIGN_ID,
+                "candidate_id": CANDIDATE_ID,
+                "version_id": "version-immutable-001",
+                "manifest_sha256": "c" * 64,
+                "evaluation_link_id": f"reuse-{DESIGN_ID}-candidate-{CANDIDATE_ID}",
+            },
+        })
+    ]
+    replies["materialize_strategy_version"] = [
+        _result({
+            "ok": True,
+            "status": "ok",
+            "outcome": "materialized",
+            "version_id": "version-immutable-001",
+            "manifest_sha256": "c" * 64,
+            "campaign_id": CAMPAIGN_ID,
+            "design_id": DESIGN_ID,
+            "relpath": f"{DESIGN_ID}.mq5",
+            "target_strategy_id": DESIGN_ID,
+            "target_strategy_version": 1,
+            "target_magic_number": 987654,
+            "bytes_written": 10,
+            "source_sha256": "d" * 64,
+            "library_strategy_id": "library-strategy-001",
+            "evaluation_link_id": f"reuse-{DESIGN_ID}",
+        })
+    ]
+    # Library target strategy_id is bound to the already registered design ID.
+    changes = _library_changes()
+    changes["design"]["strategy_id"] = DESIGN_ID  # type: ignore[index]
+    changes["bundle"]["strategy_design"] = changes["design"]  # type: ignore[index]
+    session = FakeSession(replies)
+
+    outcome = _run(session, **changes)
+
+    names = [name for name, _ in session.calls]
+    assert names.index("register_strategy_design") < names.index("materialize_strategy_version")
+    assert names.index("materialize_strategy_version") < names.index("compile_project")
+    assert "write_project_file" not in names
+    assert "generate_strategy" not in names
+    assert "create_campaign" not in names
+    assert _args(session, "materialize_strategy_version") == {
+        **changes["library_declaration"],
+        "design_id": DESIGN_ID,
+        "campaign_id": CAMPAIGN_ID,
+    }
+    evidence = json.loads(outcome["author_hash_inputs"]["evidence_document"])
+    assert evidence[0]["stage"] == "materialize"
+    assert evidence[0]["response_text"] == session.result_texts[
+        "materialize_strategy_version"
+    ][0]
+
+
+def test_library_mode_failed_or_unlinked_mint_stops_before_author_submission_or_drive() -> None:
+    for publication in (
+        {"status": "failed"},
+        {"status": "published", "version_id": "version-immutable-001"},
+        None,
+    ):
+        replies = _success()
+        replies.pop("write_project_file")
+        replies["materialize_strategy_version"] = [
+            _result({
+                "ok": True,
+                "status": "ok",
+                "outcome": "materialized",
+                "version_id": "version-immutable-001",
+                "manifest_sha256": "c" * 64,
+                "campaign_id": CAMPAIGN_ID,
+                "design_id": DESIGN_ID,
+                "relpath": f"{DESIGN_ID}.mq5",
+                "target_strategy_id": DESIGN_ID,
+                "target_strategy_version": 1,
+                "target_magic_number": 987654,
+                "bytes_written": 10,
+                "source_sha256": "d" * 64,
+                "library_strategy_id": "library-strategy-001",
+                "evaluation_link_id": f"reuse-{DESIGN_ID}",
+            })
+        ]
+        replies["freeze_and_mint"] = [
+            _result({
+                "ok": True,
+                "design_id": DESIGN_ID,
+                "candidate_id": CANDIDATE_ID,
+                "candidate_state": "GENERATED",
+                "publication": publication,
+            })
+        ]
+        changes = _library_changes()
+        changes["design"]["strategy_id"] = DESIGN_ID  # type: ignore[index]
+        changes["bundle"]["strategy_design"] = changes["design"]  # type: ignore[index]
+        session = FakeSession(replies)
+
+        with pytest.raises(MissionClientError) as raised:
+            _run(session, **changes)
+
+        _error(raised, "mint", "freeze_and_mint")
+        names = [name for name, _ in session.calls]
+        assert "drive_candidate" not in names
+        assert "submit_unattended_mission_result" not in names
+
+
+def test_library_materialization_identity_failure_stops_before_compile() -> None:
+    replies = _success()
+    replies.pop("write_project_file")
+    replies["materialize_strategy_version"] = [
+        _result({"ok": True, "outcome": "materialized", "manifest_sha256": "f" * 64})
+    ]
+    changes = _library_changes()
+    changes["design"]["strategy_id"] = DESIGN_ID  # type: ignore[index]
+    changes["bundle"]["strategy_design"] = changes["design"]  # type: ignore[index]
+    session = FakeSession(replies)
+
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+
+    _error(raised, "materialize", "materialize_strategy_version")
+    assert "compile_project" not in [name for name, _ in session.calls]
+    assert "write_project_file" not in [name for name, _ in session.calls]
+
+
+def test_library_declaration_must_match_bundle_before_preview() -> None:
+    changes = _library_changes()
+    changes["library_declaration"]["profile_id"] = 8  # type: ignore[index]
+    session = FakeSession(_success())
+
+    with pytest.raises(MissionClientError) as raised:
+        _run(session, **changes)
+
+    _error(raised, "config", "run")
+    assert not session.calls
+
+
 def test_write_receipt_and_mission_digest_are_required() -> None:
     replies = _success()
     replies["write_project_file"] = [_result({"ok": True, "relpath": "wrong", "bytes_written": 9})]

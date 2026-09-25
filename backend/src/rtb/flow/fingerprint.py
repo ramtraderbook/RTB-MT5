@@ -14,7 +14,8 @@ The fingerprint is a *structural* identity, not a semantic/prose one:
 identical structure (same symbol/timeframe/evaluation timing/sizing
 mode/capability names/parameter name+type shape) hashes identically
 regardless of `behavior`/`signals` prose, `acceptance_examples`,
-`assumptions`, `strategy_id`, or any parameter/risk/execution VALUE
+`assumptions`, `strategy_id`, `declared_directions` (see the direction
+note below), or any parameter/risk/execution VALUE
 (`default`/`minimum`/`maximum`/`step`/`optimizable`, `risk_per_trade`/
 `fixed_lot`/`min_lot`/`max_lot`, `max_positions`) or capability
 `tier`/`rationale`. This makes the fingerprint robust to rewording and
@@ -22,15 +23,28 @@ range/value tuning while staying conservative for anti-repetition
 (design-slice5.md § "Structural inputs").
 
 DEVIATION FROM decision #3, RESOLVED (design-slice5.md § 3.3, resolution
-A, confirmed by the user before apply): `StrategyDesign` carries no
-structured trade-direction field (`behavior`/`signals` are free prose;
-`Direction`/`directions` exist only on `StrategyRequest`, never on the
-design this function reads) -- so direction is OMITTED from the six
-structural inputs below, keeping the fingerprint prose-free and
-requiring no change to the frozen Slice-1 `StrategyDesign` shape. Two
-designs identical in structure but opposite intended direction collapse
-to the same fingerprint -- accepted, because the mechanism is advisory
-only (a false "already tried this" is a soft nudge, never a block)."""
+A, confirmed by the user before apply). PREMISE CORRECTED, DECISION
+UNCHANGED (feature `reusable-strategy-library`, work unit T4a): the
+premise this paragraph originally rested on -- "`StrategyDesign` carries
+no structured trade-direction field" -- is no longer literally true.
+`StrategyDesign.declared_directions` is exactly such a field now: an
+OPTIONAL, immutable declaration of `LONG`/`SHORT` that
+`rtb.strategy_library` reads when deciding whether a previously published
+version may serve a proposed direction, and the ONLY structured direction
+fact a design has ever carried. The DECISION is identical and deliberate:
+direction is still OMITTED from the six structural inputs below, keeping
+the fingerprint prose-free and requiring no change to the frozen Slice-1
+`StrategyDesign` shape. Counting the declaration would split one strategy
+family's history in two -- every design registered before the field
+existed reads `None`, so a pre-T4a design and its declared-direction twin
+would stop matching -- which is precisely the anti-repetition blindness
+this function exists to prevent. Reversing that choice is a
+`FINGERPRINT_VERSION` bump, never a silent widening of v1's inputs (rows
+fingerprinted under different versions simply never cross-match, by
+design). Two designs identical in structure therefore still collapse to
+the same fingerprint whether their declared directions are opposite,
+equal or undeclared -- accepted, because the mechanism is advisory only
+(a false "already tried this" is a soft nudge, never a block)."""
 
 from __future__ import annotations
 
@@ -58,6 +72,12 @@ def strategy_fingerprint(design: StrategyDesign) -> str:
     capability NAMES, and sorted (parameter name, parameter type) pairs)
     yields an identical fingerprint; reworded prose or changed parameter
     values/ranges do NOT change it (design-slice5.md § 3.2-3.4).
+
+    `declared_directions` is DELIBERATELY absent from that input set,
+    even though `StrategyDesign` now carries it (work unit T4a): see the
+    module docstring's corrected-premise note for why counting it would
+    split one family's history in two, and why reversing that is a
+    `FINGERPRINT_VERSION` bump rather than a change to v1's inputs.
 
     Canonicalization mirrors `rtb.campaign.manifest.
     canonical_manifest_json()`'s recipe verbatim: `json.dumps(payload,

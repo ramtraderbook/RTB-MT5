@@ -108,9 +108,11 @@ from rtb.api.routes.campaigns import router as campaigns_router
 from rtb.api.routes.final_results import router as final_results_router
 from rtb.api.routes.jobs import router as jobs_router
 from rtb.api.routes.packages import router as packages_router
+from rtb.api.routes.pipeline_map import router as pipeline_map_router
 from rtb.api.routes.reports import router as reports_router
 from rtb.api.routes.research import router as research_router
 from rtb.api.routes.results_source import router as results_source_router
+from rtb.api.routes.strategy_library import router as strategy_library_router
 from rtb.api.routes.workflow import router as workflow_router
 from rtb.audit.errors import ApprovedPackageNotFoundError
 from rtb.mt5client.account import AccountInfoUnavailableError
@@ -274,6 +276,15 @@ def create_app(settings: ApiSettings) -> FastAPI:
     app.include_router(packages_router)
     app.include_router(audits_router)
     app.include_router(reports_router)
+    app.include_router(pipeline_map_router)
+    # Feature `reusable-strategy-library` (T3): the read-only library catalog,
+    # dossier and compatibility preview. Included HERE, at module level, because
+    # the router itself imports only storage-level modules -- the domain preview
+    # evaluator, whose package pulls the generation graph, is imported inside
+    # the handlers. See that module's docstring for why, and
+    # `test_permissions.py` for the proof that `import rtb.api.app` still leaves
+    # `rtb.tester` out of `sys.modules`.
+    app.include_router(strategy_library_router)
     app.include_router(research_router)
     app.include_router(requests_router)
     app.include_router(jobs_router)

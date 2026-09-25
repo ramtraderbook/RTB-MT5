@@ -260,6 +260,17 @@ __all__ = [
     "SensitivityConfigRequest",
     "SensitivityResultResponse",
     "StoredExecutionProfileResponse",
+    "StrategyLibraryDependenciesResponse",
+    "StrategyLibraryDependencyResponse",
+    "StrategyLibraryEvaluationLinkResponse",
+    "StrategyLibraryEvidenceResponse",
+    "StrategyLibraryPendingResponse",
+    "StrategyLibraryPreviewCriterionResponse",
+    "StrategyLibraryReusePreviewResponse",
+    "StrategyLibraryStrategyResponse",
+    "StrategyLibrarySupportedInputResponse",
+    "StrategyLibraryVersionDetailResponse",
+    "StrategyLibraryVersionSummaryResponse",
     "ExecutionProfileCompatibilityResponse",
     "FinalResultArtifactResponse",
     "FinalResultAssetCountResponse",
@@ -1646,3 +1657,203 @@ class ResearchBindingResponse(BaseModel):
     to_date: str | None = None
     min_trades: int | None = None
     staging_root: str | None = None
+
+
+# --- Reusable strategy library projections -------------------------------
+#
+# EVERY model below is `extra="forbid"`, and the reason is stronger than the
+# request models' (a malformed body must be a 422): these are RESPONSE
+# projections of documents `rtb.strategy_library.preview` builds, and a drift
+# between the two is the failure mode this feature exists to prevent -- a
+# projection that silently DROPS the criterion it does not understand would
+# report "compatible" for a check nobody performed. Forbidding extra keys turns
+# that drift into a failing response (and a failing test) instead of a quiet
+# omission.
+#
+# The nested JSON columns (`context`, `detail`, `effective_inputs`,
+# `requested`) stay `dict[str, Any]` for the same reason the module docstring
+# gives for the robustness evidence: their shape is owned by the storage
+# contract that wrote them, and re-typing them here would duplicate and drift.
+
+
+class StrategyLibrarySupportedInputResponse(BaseModel):
+    """One input a library version's published contract exposes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr
+    kind: StrictStr
+    required: bool
+    minimum: int | float | None = None
+    maximum: int | float | None = None
+
+
+class StrategyLibraryDependencyResponse(BaseModel):
+    """One audited kernel file a version was built against."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: StrictStr
+    sha256: StrictStr
+
+
+class StrategyLibraryDependenciesResponse(BaseModel):
+    """The complete dependency set a version pins, with its kernel version."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kernel_version: StrictStr
+    dependencies: list[StrategyLibraryDependencyResponse]
+
+
+class StrategyLibraryVersionSummaryResponse(BaseModel):
+    """One immutable version and its CURRENT technical qualification.
+
+    `qualified` is a TECHNICAL statement about observed native checks: it is
+    never profitability and never an approval, and `checks` reports each of the
+    four states so a reader can see WHICH one is missing rather than trusting a
+    single boolean. `checks` is `None` only for a version that records no
+    provenance digest, where no observation can be attributed at all.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: StrictStr
+    library_strategy_id: StrictStr
+    description: StrictStr
+    created_at_utc: StrictStr
+    source_sha256: StrictStr
+    manifest_sha256: StrictStr
+    provenance_sha256: StrictStr | None = None
+    dependencies: StrategyLibraryDependenciesResponse
+    supported_inputs: list[StrategyLibrarySupportedInputResponse]
+    checks: dict[str, StrictStr] | None = None
+    qualified: bool
+    eligible_for_compatibility_execution: bool
+    technical_qualification: dict[str, Any] | None = None
+    subject_symbol: StrictStr | None = None
+    subject_timeframe: StrictStr | None = None
+
+
+class StrategyLibraryPendingResponse(BaseModel):
+    """An authorship retained with incomplete human publication metadata.
+
+    `resolved_version_id` is derived, never stored: completion is the existence
+    of a version carrying this provenance digest.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    pending_id: StrictStr
+    library_strategy_id: StrictStr
+    design_id: StrictStr
+    campaign_id: StrictStr
+    candidate_id: StrictStr
+    provenance_sha256: StrictStr
+    authored_source_sha256: StrictStr
+    missing_metadata: list[StrictStr]
+    reason: StrictStr
+    created_at_utc: StrictStr
+    resolved_version_id: StrictStr | None = None
+
+
+class StrategyLibraryStrategyResponse(BaseModel):
+    """One library strategy grouping: identity, versions and pending items."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    library_strategy_id: StrictStr
+    name: StrictStr | None = None
+    description: StrictStr | None = None
+    created_at_utc: StrictStr | None = None
+    versions: list[StrategyLibraryVersionSummaryResponse]
+    pending_registrations: list[StrategyLibraryPendingResponse]
+
+
+class StrategyLibraryEvidenceResponse(BaseModel):
+    """One observed native check, exactly as it was persisted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    evidence_id: StrictStr
+    check_kind: StrictStr
+    state: StrictStr
+    observed_at_utc: StrictStr
+    recorded_at_utc: StrictStr
+    subject_source_sha256: StrictStr | None = None
+    subject_ex5_sha256: StrictStr | None = None
+    design_id: StrictStr
+    campaign_id: StrictStr
+    candidate_id: StrictStr
+    context: dict[str, Any]
+    detail: dict[str, Any]
+
+
+class StrategyLibraryEvaluationLinkResponse(BaseModel):
+    """One recorded reuse of one version in one market evaluation.
+
+    A link records WHICH immutable version an evaluation resolved, never that
+    the evaluation passed; the native result stays the native result.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    evaluation_link_id: StrictStr
+    version_id: StrictStr
+    manifest_sha256: StrictStr
+    campaign_id: StrictStr | None = None
+    design_id: StrictStr | None = None
+    candidate_id: StrictStr | None = None
+    symbol: StrictStr | None = None
+    timeframe: StrictStr | None = None
+    effective_inputs: dict[str, Any]
+    native_result_reference: StrictStr | None = None
+    created_at_utc: StrictStr
+
+
+class StrategyLibraryVersionDetailResponse(BaseModel):
+    """One version's full read-only dossier."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    strategy: StrategyLibraryStrategyResponse
+    version: StrategyLibraryVersionSummaryResponse
+    evidence: list[StrategyLibraryEvidenceResponse]
+    evaluation_links: list[StrategyLibraryEvaluationLinkResponse]
+
+
+class StrategyLibraryPreviewCriterionResponse(BaseModel):
+    """One answered preview question: `compatible` / `incompatible` / `unknown`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: StrictStr
+    status: StrictStr
+    reason: StrictStr
+    evidence: dict[str, Any]
+
+
+class StrategyLibraryReusePreviewResponse(BaseModel):
+    """The read-only compatibility verdict for one proposed reuse.
+
+    `executable` is `status == "compatible"` AND `qualified`; an `unknown`
+    criterion is never executable, and neither is a version whose native checks
+    are incomplete. Nothing in this projection creates a campaign, a request or
+    a job -- it is preparation evidence, not authorization.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    version_id: StrictStr | None = None
+    library_strategy_id: StrictStr | None = None
+    manifest_sha256: StrictStr | None = None
+    provenance_sha256: StrictStr | None = None
+    source_sha256: StrictStr | None = None
+    status: StrictStr
+    qualified: bool
+    executable: bool
+    blocked_reason: StrictStr | None = None
+    blockers: list[StrictStr]
+    criteria: list[StrategyLibraryPreviewCriterionResponse]
+    technical_qualification: dict[str, Any] | None = None
+    requested: dict[str, Any]

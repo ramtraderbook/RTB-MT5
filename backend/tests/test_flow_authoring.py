@@ -13,6 +13,7 @@ like `test_flow_generation.py`."""
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import sqlite3
 import subprocess
@@ -24,11 +25,13 @@ import pytest
 import rtb.flow.authoring as authoring_module
 from rtb.flow.authoring import (
     AuthoringWorkspace,
+    ProjectSourceConflictError,
     check_prior_attempts,
     list_project_files,
     read_project_file,
     register_strategy_design,
     write_project_file,
+    write_project_file_exclusive,
 )
 from rtb.flow.errors import (
     CapabilityPolicyError,
@@ -1622,3 +1625,569 @@ class TestWriteRelpathMustBeBareFilename:
             "Experts/design-bare-05.mq5"
             in list_project_files(workspace, design_id="design-bare-05")["files"]
         )
+
+
+class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
+    """Feature `reusable-strategy-library`, work unit T4a, at the AUTHORING boundary.
+
+    The declaration has to be a fact about the FROZEN design, not about a later
+    caller's memory of it: `register_strategy_design()` writes
+    `design.model_dump_json()` into the write-once `strategy_designs.design_json`
+    (migration 016), and every later reader -- the publication service, the reuse
+    preview, the mint -- reads it back from there. What is pinned here is that
+    the declaration really lands in that document and that nothing can rewrite it
+    afterwards, because a direction that could be edited after minting would let
+    a verified example be attached to an authorship that never carried it.
+    """
+
+    def test_the_declaration_is_persisted_into_the_write_once_design_document(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        _workspace_used, _campaign, design, result = _register(
+            conn,
+            tmp_path,
+            design=_design(strategy_id="design-directions-01").model_copy(
+                update={"declared_directions": (Direction.LONG,)}
+            ),
+            design_id="design-directions-01",
+        )
+
+        record = StrategyDesignRepository(conn).get(str(result["design_id"]))
+        assert record is not None
+        assert json.loads(record.design_json)["declared_directions"] == ["long"]
+        restored = StrategyDesign.model_validate_json(record.design_json)
+        assert restored.declared_directions == (Direction.LONG,)
+        assert restored == design
+
+    def test_the_persisted_document_records_the_absence_as_null(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """A design that declares nothing persists `"declared_directions": null`.
+
+        `null` here means UNKNOWN, exactly like the key's absence in a document
+        written before this field existed -- and that legacy shape is pinned
+        below, because those rows must stay constructible forever. The
+        provenance DOCUMENT, which is what a library version hashes into its
+        identity, is where the key is omitted entirely for an undeclared chain
+        (`NativeAuthorshipProvenance.to_document()`, pinned in
+        `test_strategy_library_publication.py`).
+        """
+        _workspace_used, _campaign, _design_used, result = _register(
+            conn, tmp_path, design_id="design-directions-02"
+        )
+
+        record = StrategyDesignRepository(conn).get(str(result["design_id"]))
+        assert record is not None
+        assert json.loads(record.design_json)["declared_directions"] is None
+        assert StrategyDesign.model_validate_json(
+            record.design_json
+        ).declared_directions is None
+
+    def test_a_document_written_before_the_field_existed_still_reads_back(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Read-back IS construction (R2-B). A stored design with no
+        `declared_directions` key at all -- every row registered before T4a --
+        must construct, and must read as UNKNOWN rather than as a claim."""
+        _workspace_used, _campaign, _design_used, result = _register(
+            conn, tmp_path, design_id="design-directions-06"
+        )
+        record = StrategyDesignRepository(conn).get(str(result["design_id"]))
+        assert record is not None
+        legacy = record.design_json.replace('"declared_directions":null,', "", 1)
+        assert '"declared_directions"' not in legacy
+
+        restored = StrategyDesign.model_validate_json(legacy)
+
+        assert restored.declared_directions is None
+        assert restored.strategy_id == "design-directions-06"
+
+    def test_the_persisted_declaration_cannot_be_rewritten_by_raw_sql(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Migration 016's `strategy_designs_design_json_immutable` trigger is the
+        structural half of "no caller-supplied direction override": even a writer
+        with SQL access cannot turn a declared LONG design into a SHORT one."""
+        _workspace_used, _campaign, design, result = _register(
+            conn,
+            tmp_path,
+            design=_design(strategy_id="design-directions-03").model_copy(
+                update={"declared_directions": (Direction.LONG,)}
+            ),
+            design_id="design-directions-03",
+        )
+        tampered = design.model_copy(update={"declared_directions": (Direction.SHORT,)})
+
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE strategy_designs SET design_json = ? WHERE design_id = ?",
+                (tampered.model_dump_json(), str(result["design_id"])),
+            )
+
+        record = StrategyDesignRepository(conn).get(str(result["design_id"]))
+        assert record is not None
+        assert StrategyDesign.model_validate_json(
+            record.design_json
+        ).declared_directions == (Direction.LONG,)
+
+    def test_the_declaration_does_not_change_the_structural_fingerprint(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`rtb.flow.fingerprint` deliberately omits direction and documents the
+        resulting collision as accepted for an ADVISORY mechanism. T4a does not
+        change that: adding a declaration must not silently re-fingerprint
+        already-registered designs, which would split one family's history in two."""
+        plain = _design(strategy_id="design-directions-04")
+        declared = plain.model_copy(update={"declared_directions": (Direction.LONG,)})
+
+        assert strategy_fingerprint(plain) == strategy_fingerprint(declared)
+
+    def test_the_prior_attempt_memory_still_reports_the_family(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """A declaration is not a new family: `check_prior_attempts` keeps
+        answering by structural fingerprint, so re-declaring the same structure
+        cannot reset what the factory already measured."""
+        _workspace_used, _campaign, design, _result = _register(
+            conn, tmp_path, design_id="design-directions-05"
+        )
+        declared = design.model_copy(update={"declared_directions": (Direction.LONG,)})
+        workspace = _workspace(conn, tmp_path)
+
+        first = check_prior_attempts(workspace, design=design)
+        second = check_prior_attempts(workspace, design=declared)
+
+        assert second["fingerprint"] == first["fingerprint"]
+        assert second["family_memory"] == first["family_memory"]
+        assert second["prior_attempts"] == first["prior_attempts"]
+
+
+# --- the non-replacing exclusive create (feature `reusable-strategy-library`,
+# work unit T4b) ------------------------------------------------------------
+
+
+def _junction_or_skip(link: Path, target: Path) -> None:
+    """A real Windows directory junction, or a skip where unavailable."""
+    if os.name != "nt":
+        pytest.skip("directory junctions are a Windows-only construct")
+    completed = subprocess.run(
+        ["cmd", "/c", "mklink", "/J", str(link), str(target)],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if completed.returncode != 0:
+        pytest.skip(f"junction creation unavailable: {completed.stderr or completed.stdout}")
+    assert not os.path.islink(str(link))
+
+
+def _experts_dir(result: dict[str, object]) -> Path:
+    return Path(str(result["workspace_dir"])) / "Experts"
+
+
+def _files_hashes(root: Path) -> dict[str, str]:
+    """Every file under `root` by relative path, with its digest.
+
+    A WHOLE-TREE snapshot, so a test can assert "nothing else moved" without
+    enumerating what it expects to be there: a deleted, added or rewritten file
+    all show up as a difference.
+    """
+    return {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+class TestWriteProjectFileExclusive:
+    """`write_project_file_exclusive` -- the create that cannot replace.
+
+    `write_project_file()` keeps its REPLACE semantics, because the ordinary
+    LLM-authored path asks for them ("write my content at this name") and its
+    callers' RED matrix already describes exactly that. This sibling exists for
+    confined library materialization, where the destination is DERIVED from the
+    design's own persisted row and a file that already exists is either exactly
+    the source being materialized -- a verified no-op, which is what makes a
+    retry idempotent -- or a refusal. Nothing here may delete, truncate or
+    replace a file it did not create.
+    """
+
+    def test_an_absent_destination_is_created_exclusively(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-01"
+        )
+        content = "// the only bytes this call may create\n"
+
+        outcome = write_project_file_exclusive(
+            workspace, design_id="design-excl-01", content=content
+        )
+
+        written = _experts_dir(result) / "design-excl-01.mq5"
+        assert outcome.created is True
+        assert outcome.relpath == "design-excl-01.mq5"
+        assert outcome.bytes_written == len(content.encode("utf-8"))
+        assert outcome.content_sha256 == hashlib.sha256(content.encode("utf-8")).hexdigest()
+        assert written.read_bytes() == content.encode("utf-8")
+
+    def test_the_destination_comes_from_the_strategy_id_not_the_design_id(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The native pipeline reads `Experts/<strategy_id>.mq5`.
+
+        A destination built from the design_id would land beside it, where
+        `compile_project`/`freeze_and_mint` never look, and the create would
+        report success for a file nothing reads.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn,
+            tmp_path,
+            design=_design(strategy_id="strategy-own-name-01"),
+            design_id="design-excl-02",
+        )
+
+        outcome = write_project_file_exclusive(
+            workspace, design_id="design-excl-02", content="// ok\n"
+        )
+
+        assert outcome.relpath == "strategy-own-name-01.mq5"
+        assert (_experts_dir(result) / "strategy-own-name-01.mq5").read_bytes() == b"// ok\n"
+        assert not (_experts_dir(result) / "design-excl-02.mq5").exists()
+
+    def test_an_identical_destination_is_a_verified_no_op_that_writes_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Byte equality is what decides, not which route wrote the file first.
+
+        The destination's modification time is pinned to a fixed past instant
+        BEFORE the call: any write, even one of byte-identical content, moves it
+        to the present, so an unchanged stamp is evidence that the no-op really
+        only compared.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-03"
+        )
+        content = "// identical\n"
+        write_project_file(
+            workspace,
+            design_id="design-excl-03",
+            relpath="design-excl-03.mq5",
+            content=content,
+        )
+        written = _experts_dir(result) / "design-excl-03.mq5"
+        stamp = 1_000_000_000_000_000_000
+        os.utime(written, ns=(stamp, stamp))
+
+        outcome = write_project_file_exclusive(
+            workspace, design_id="design-excl-03", content=content
+        )
+
+        assert outcome.created is False
+        assert outcome.bytes_written == 0
+        assert outcome.relpath == "design-excl-03.mq5"
+        assert outcome.content_sha256 == hashlib.sha256(content.encode("utf-8")).hexdigest()
+        assert written.read_bytes() == content.encode("utf-8")
+        assert written.stat().st_mtime_ns == stamp
+
+    def test_a_read_only_identical_destination_still_reports_the_no_op(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The no-op path cannot be a write: the OS would refuse one.
+
+        A read-only file can be read and cannot be opened for writing, so a
+        successful call against one is proof that this path only READ it. It is
+        the second, independent form of the evidence above -- and it holds on
+        every platform, unlike a timestamp comparison.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-04"
+        )
+        content = "// read only\n"
+        write_project_file(
+            workspace,
+            design_id="design-excl-04",
+            relpath="design-excl-04.mq5",
+            content=content,
+        )
+        written = _experts_dir(result) / "design-excl-04.mq5"
+        os.chmod(written, 0o444)
+        try:
+            outcome = write_project_file_exclusive(
+                workspace, design_id="design-excl-04", content=content
+            )
+        finally:
+            os.chmod(written, 0o666)
+
+        assert outcome.created is False
+        assert written.read_bytes() == content.encode("utf-8")
+
+    def test_a_differing_destination_is_refused_and_left_untouched(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The collision this rule exists for: the LLM-authored path.
+
+        `write_project_file` writes the same `Experts/<strategy_id>.mq5` this
+        helper targets, so the realistic conflict is a design whose source was
+        authored by hand. It survives the refusal byte for byte.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-05"
+        )
+        authored = "// authored by hand for a different strategy\n"
+        write_project_file(
+            workspace,
+            design_id="design-excl-05",
+            relpath="design-excl-05.mq5",
+            content=authored,
+        )
+        written = _experts_dir(result) / "design-excl-05.mq5"
+        before = _files_hashes(Path(str(result["workspace_dir"])))
+
+        with pytest.raises(ProjectSourceConflictError) as refused:
+            write_project_file_exclusive(
+                workspace, design_id="design-excl-05", content="// the library's source\n"
+            )
+
+        assert "design-excl-05.mq5" in str(refused.value)
+        assert written.read_bytes() == authored.encode("utf-8")
+        assert _files_hashes(Path(str(result["workspace_dir"]))) == before
+
+    def test_the_helper_accepts_no_caller_supplied_path(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """There is no `relpath` parameter, so there is nothing to get wrong.
+
+        `write_project_file()`'s step 4b exists because callers kept passing the
+        read surface's `Experts/<name>.mq5` string into a writer that resolves
+        under `Experts/`. A destination DERIVED from the design's own row cannot
+        express that mistake at all, and this pins the absence rather than the
+        refusal.
+        """
+        workspace, _campaign, _design_obj, _result = _register(
+            conn, tmp_path, design_id="design-excl-06"
+        )
+        before = list_project_files(workspace, design_id="design-excl-06")["files"]
+
+        with pytest.raises(TypeError):
+            write_project_file_exclusive(  # type: ignore[call-arg]
+                workspace,
+                design_id="design-excl-06",
+                relpath="Experts/design-excl-06.mq5",
+                content="// x",
+            )
+
+        assert list_project_files(workspace, design_id="design-excl-06")["files"] == before
+        assert not any(name.endswith(".mq5") for name in before)
+
+    def test_different_bytes_created_between_the_row_read_and_the_create_are_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """THE RACE. A writer gets there after every check and before the open.
+
+        `StrategyDesignRepository.get()` is the read this helper performs to
+        derive the destination and to prove the row is DRAFTED, and the exclusive
+        create happens after it. Planting a file from inside that read is exactly
+        the interval a plain `write_bytes` could not defend -- the create must
+        fail, the planted bytes must be compared, and the refusal must leave them
+        alone.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-07"
+        )
+        planted = b"// planted after the checks, before the open\n"
+        written = _experts_dir(result) / "design-excl-07.mq5"
+        original_get = StrategyDesignRepository.get
+
+        def plant_after_read(self: StrategyDesignRepository, design_id: str):
+            record = original_get(self, design_id)
+            written.write_bytes(planted)
+            return record
+
+        monkeypatch.setattr(StrategyDesignRepository, "get", plant_after_read)
+
+        with pytest.raises(ProjectSourceConflictError):
+            write_project_file_exclusive(
+                workspace, design_id="design-excl-07", content="// the library's source\n"
+            )
+
+        assert written.read_bytes() == planted
+
+    def test_identical_bytes_created_between_the_row_read_and_the_create_are_a_no_op(
+        self, conn: sqlite3.Connection, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same race with the SAME bytes is a verified no-op, not a refusal.
+
+        A concurrent writer landing the very content this call would have created
+        is a legitimate outcome, and the destination must not be rewritten to say
+        so. The proof is the file's READ-ONLY attribute: the injected writer
+        lands the identical bytes and then makes them unwritable, so a helper
+        that tried to create or rewrite would fail instead of returning.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-08"
+        )
+        content = "// the library's own source\n"
+        written = _experts_dir(result) / "design-excl-08.mq5"
+        original_get = StrategyDesignRepository.get
+
+        def plant_after_read(self: StrategyDesignRepository, design_id: str):
+            record = original_get(self, design_id)
+            written.write_bytes(content.encode("utf-8"))
+            os.chmod(written, 0o444)
+            return record
+
+        monkeypatch.setattr(StrategyDesignRepository, "get", plant_after_read)
+        try:
+            outcome = write_project_file_exclusive(
+                workspace, design_id="design-excl-08", content=content
+            )
+        finally:
+            os.chmod(written, 0o666)
+
+        assert outcome.created is False
+        assert outcome.bytes_written == 0
+        assert outcome.relpath == "design-excl-08.mq5"
+        assert written.read_bytes() == content.encode("utf-8")
+
+    def test_a_junctioned_experts_directory_refuses_and_creates_nothing_outside(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The namespace guard: `Experts/` redirected away from the design.
+
+        A junction needs no elevated privilege on Windows and is invisible to
+        `os.path.islink`, so the create must be stopped by the same shared
+        ancestor guard the ordinary writer uses -- and nothing may land in the
+        redirected directory.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-09"
+        )
+        experts = _experts_dir(result)
+        outside = tmp_path / "exclusive-outside"
+        outside.mkdir()
+        experts.rmdir()
+        _junction_or_skip(experts, outside)
+
+        with pytest.raises(WorkspacePathError) as refused:
+            write_project_file_exclusive(
+                workspace, design_id="design-excl-09", content="// escaped\n"
+            )
+
+        assert "symlink" in str(refused.value)
+        assert list(outside.iterdir()) == []
+
+    def test_a_symlinked_destination_is_refused_and_its_target_untouched(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The exclusive create is not the only guard: the leaf is refused too.
+
+        `O_CREAT|O_EXCL` would already refuse a symlink (POSIX fails it by
+        construction, Windows' `CREATE_NEW` sees something present), but the
+        refusal must come from this module's own sandbox and must name the
+        symlink -- so the case is pinned rather than left to the OS.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-10"
+        )
+        target = tmp_path / "symlinked-destination.txt"
+        target.write_bytes(b"// untouched\n")
+        written = _experts_dir(result) / "design-excl-10.mq5"
+        try:
+            written.symlink_to(target)
+        except (OSError, NotImplementedError) as exc:
+            pytest.skip(f"symlink creation unavailable on this host: {exc}")
+
+        with pytest.raises(WorkspacePathError) as refused:
+            write_project_file_exclusive(
+                workspace, design_id="design-excl-10", content="// through the link\n"
+            )
+
+        assert "symlink" in str(refused.value)
+        assert target.read_bytes() == b"// untouched\n"
+
+    def test_a_generated_design_is_refused_and_nothing_is_created(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Lifecycle coupling: a finalized design can never receive source.
+
+        The same DRAFTED-only rule `write_project_file()` enforces, re-read
+        inside the shared write lock -- so a concurrent finalizer cannot be raced
+        either.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-11"
+        )
+        StrategyDesignRepository(conn).finalize_failed(
+            design_id="design-excl-11",
+            failure_stage="compile",
+            finalized_at_utc="2020-02-02T00:00:00Z",
+        )
+
+        with pytest.raises(DesignRegistrationError):
+            write_project_file_exclusive(
+                workspace, design_id="design-excl-11", content="// too late\n"
+            )
+
+        assert not (_experts_dir(result) / "design-excl-11.mq5").exists()
+
+    def test_the_kernel_and_unrelated_artifacts_survive_the_exclusive_create(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """Creating one file touches nothing else in the workspace.
+
+        The compiled binary, a peer design's source and the scaffolded metadata
+        are all files this call did not create, so the operation may neither
+        delete nor rewrite them -- and the audited kernel copy stays hash-pinned.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-12"
+        )
+        design_root = Path(str(result["workspace_dir"]))
+        experts = _experts_dir(result)
+        compiled = experts / "design-excl-12.ex5"
+        compiled.write_bytes(b"\x00not-a-real-binary")
+        peer = experts / "another-design.mq5"
+        peer.write_bytes(b"// another design's source\n")
+        before_kernel = _project_kernel_hashes(design_root)
+        before_files = _files_hashes(design_root)
+
+        write_project_file_exclusive(
+            workspace, design_id="design-excl-12", content="// the new source\n"
+        )
+
+        after_files = _files_hashes(design_root)
+        assert compiled.read_bytes() == b"\x00not-a-real-binary"
+        assert peer.read_bytes() == b"// another design's source\n"
+        assert all(after_files[name] == digest for name, digest in before_files.items())
+        assert set(after_files) - set(before_files) == {"Experts/design-excl-12.mq5"}
+        assert _project_kernel_hashes(design_root) == before_kernel == _kernel_hashes()
+
+    def test_the_ordinary_writer_keeps_replacing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """`write_project_file` is UNCHANGED: it still replaces its target.
+
+        The narrowing must not leak into the LLM-authored path, whose callers ask
+        for exactly those semantics (an authoring session fixes its own source by
+        writing it again). Two functions, two contracts, pinned side by side.
+        """
+        workspace, _campaign, _design_obj, result = _register(
+            conn, tmp_path, design_id="design-excl-13"
+        )
+        written = _experts_dir(result) / "design-excl-13.mq5"
+        write_project_file(
+            workspace,
+            design_id="design-excl-13",
+            relpath="design-excl-13.mq5",
+            content="// first draft\n",
+        )
+
+        write_project_file(
+            workspace,
+            design_id="design-excl-13",
+            relpath="design-excl-13.mq5",
+            content="// corrected draft\n",
+        )
+
+        assert written.read_bytes() == b"// corrected draft\n"

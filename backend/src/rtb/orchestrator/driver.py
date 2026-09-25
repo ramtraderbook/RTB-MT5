@@ -169,6 +169,7 @@ from rtb.causality import CausalityPreconditionError
 from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import RevalidationOutcome
+from rtb.flow.verification import TARGET_MAGIC_INPUT_NAME
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import FunnelSelectionResult, StagedOptimizationResult
@@ -256,6 +257,12 @@ from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.screening import ScreeningRepository
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.strategy_library.materialization import (
+    StrategyMagicBinding,
+    StrategyMagicBindingRefusedError,
+    StrategyMagicBindingUnknownDesignError,
+    StrategyReuseMagicAuthority,
+)
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import ApprovedTarget
 from rtb.tester.professional_profile import require_professional_profile
@@ -3666,10 +3673,308 @@ def _step_monte_carlo_passed(
         )
 
 
+# --- Target-owned strategy magic (feature `reusable-strategy-library`, T4b/2) ---
+#
+# THE INPUT EVERY NATIVE DISPATCH OF ONE CANDIDATE CARRIES, AND WHERE IT COMES
+# FROM. A candidate minted from a library reuse was provisioned a TARGET-OWNED
+# native strategy identity at materialization time (see
+# `rtb.strategy_library.materialization.StrategyReuseMagicAuthority`), and its
+# dispatches must run under that identity's `magic_number` -- never under the
+# retained source's own compiled default, which belongs to the design the
+# version was published FROM.
+#
+# THE MAGIC IS NOT PART OF THE CANDIDATE'S DECLARED PARAMETERS, deliberately.
+# The gates in `rtb.campaign` compare an optimization/sensitivity result's
+# `base_params` against `candidates.params_json`, so a magic folded into the
+# declared parameter map would either break those guards or have to be written
+# into `params_json` itself -- and `params_json` is the DESIGN's declared
+# parameter set, not a native identity. It is therefore overlaid at the
+# DISPATCH boundary: on `run_backtest_fn`'s `inputs`, and on the `parameters` a
+# Model4 professional producer turns into its reservation and its tester run.
+
+
+def _dispatch_parameters(
+    parameters: Mapping[str, object],
+    magic_number: int,
+    effective_inputs: Mapping[str, object] | None = None,
+    declared_parameter_names: frozenset[str] = frozenset(),
+) -> dict[str, object]:
+    """`parameters` with the target-owned magic overlaid, or a refusal.
+
+    A `parameters` map that already names a DIFFERENT `InpMagicNumber` is
+    refused rather than overwritten: nothing legitimate puts one there (the
+    kernel reserves the name and no design may declare it as a parameter), so a
+    value present and different means something upstream already decided an
+    identity, and silently replacing it would hide that.
+    """
+    existing = parameters.get(TARGET_MAGIC_INPUT_NAME)
+    if existing is not None and existing != magic_number:
+        raise InputBindingError(
+            f"a dispatch of this candidate declares {TARGET_MAGIC_INPUT_NAME}={existing!r} "
+            f"while the target-owned strategy identity it was provisioned owns "
+            f"{magic_number!r}; the magic is native identity, resolved from the target's own "
+            "`strategies` row, and a disagreeing value is refused rather than replaced"
+        )
+    if effective_inputs is None:
+        return {**parameters, TARGET_MAGIC_INPUT_NAME: magic_number}
+    linked = dict(effective_inputs)
+    for name, value in parameters.items():
+        if name not in linked or (
+            name not in declared_parameter_names and linked[name] != value
+        ):
+            raise InputBindingError(
+                f"native dispatch input {name!r} is not authorized by the immutable linked "
+                "input contract"
+            )
+    return {
+        **linked,
+        **parameters,
+        TARGET_MAGIC_INPUT_NAME: magic_number,
+    }
+
+
+def _with_target_owned_magic(
+    run_backtest_fn, magic_number: int, verify_dispatch_fn=None, *,
+    effective_inputs=None,
+    declared_parameter_names: frozenset[str] = frozenset(),
+):
+    """Wrap ONE tester seam so every dispatch it makes carries the magic.
+
+    Wrapping the seam (rather than editing every call site) is what makes the
+    coverage complete rather than enumerated: the driver's own Model1 runs AND
+    the optimization / sensitivity / walk-forward runners all dispatch through
+    this one callable.
+    """
+
+    def dispatch(approved, ex5_path, **kwargs):
+        if verify_dispatch_fn is not None:
+            verify_dispatch_fn(ex5_path)
+        inputs = kwargs.get("inputs")
+        kwargs["inputs"] = _dispatch_parameters(
+            dict(inputs or {}), magic_number, effective_inputs, declared_parameter_names
+        )
+        return run_backtest_fn(approved, ex5_path, **kwargs)
+
+    return dispatch
+
+
+def _with_target_owned_magic_producer(
+    producer, magic_number: int, verify_dispatch_fn=None, *,
+    effective_inputs=None,
+    declared_parameter_names: frozenset[str] = frozenset(),
+):
+    """Wrap ONE producer seam so its reservation and its run share the magic.
+
+    `parameters` is what a producer turns into BOTH its reservation identity and
+    the inputs it dispatches, so overlaying it there is what keeps a Model4
+    attempt's requested parameters equal to the ones the tester actually
+    observed -- the equality `rtb.tester.backtest` itself refuses to break.
+    """
+    if producer is None:
+        return None
+
+    def produce(**kwargs):
+        if verify_dispatch_fn is not None:
+            artifacts = kwargs.get("artifacts")
+            ex5_path = getattr(artifacts, "ex5_path", None)
+            if ex5_path is None:
+                raise InputBindingError(
+                    "linked reuse producer has no staged EX5 path to authenticate"
+                )
+            verify_dispatch_fn(ex5_path)
+        parameters = kwargs.get("parameters")
+        if parameters is not None:
+            kwargs["parameters"] = _dispatch_parameters(
+                dict(parameters), magic_number, effective_inputs, declared_parameter_names
+            )
+        return producer(**kwargs)
+
+    return produce
+
+
+def _target_owned_dispatch_deps(
+    deps: TesterDeps, *, magic_number: int, effective_inputs=None,
+    declared_parameter_names: frozenset[str] = frozenset(), verify_dispatch_fn=None
+) -> TesterDeps:
+    """The same deps, with the target-owned magic bound to every dispatch seam.
+
+    Only the two families that reach a tester are wrapped -- the Model1
+    `run_backtest_fn` and the producers that own their own reservation -- and
+    every other field is carried through untouched, so reservation accounting,
+    report parsing, compilation and reporting are unaffected.
+    """
+    return dataclasses.replace(
+        deps,
+        run_backtest_fn=_with_target_owned_magic(
+            deps.run_backtest_fn,
+            magic_number,
+            verify_dispatch_fn,
+            effective_inputs=effective_inputs,
+            declared_parameter_names=declared_parameter_names,
+        ),
+        optimization_fn=_with_target_owned_magic_producer(
+            deps.optimization_fn,
+            magic_number,
+            verify_dispatch_fn,
+            effective_inputs=effective_inputs,
+            declared_parameter_names=declared_parameter_names,
+        ),
+        causal_producer_fn=_with_target_owned_magic_producer(
+            deps.causal_producer_fn,
+            magic_number,
+            verify_dispatch_fn,
+            effective_inputs=effective_inputs,
+            declared_parameter_names=declared_parameter_names,
+        ),
+        revalidation_producer_fn=_with_target_owned_magic_producer(
+            deps.revalidation_producer_fn,
+            magic_number,
+            verify_dispatch_fn,
+            effective_inputs=effective_inputs,
+            declared_parameter_names=declared_parameter_names,
+        ),
+        true_walk_forward_fn=_with_target_owned_magic_producer(
+            deps.true_walk_forward_fn,
+            magic_number,
+            verify_dispatch_fn,
+            effective_inputs=effective_inputs,
+            declared_parameter_names=declared_parameter_names,
+        ),
+        final_oos_fn=_with_target_owned_magic_producer(
+            deps.final_oos_fn,
+            magic_number,
+            verify_dispatch_fn,
+            effective_inputs=effective_inputs,
+            declared_parameter_names=declared_parameter_names,
+        ),
+    )
+
+
+def _verify_reused_target_source(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    workspace_root: Path | None,
+    staged_ex5_path: Path | None = None,
+) -> None:
+    """Re-authenticate linked source/build artifacts from native authorities."""
+    design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    if design_record is None:
+        return
+    authority = StrategyReuseMagicAuthority(conn)
+    try:
+        binding = authority.dispatch_binding(
+            design_id=design_record.design_id, campaign_row_id=candidate.campaign_id
+        )
+    except StrategyMagicBindingRefusedError as exc:
+        raise InputBindingError(str(exc)) from exc
+    if binding is None:
+        return
+    # Deferred import avoids coupling the strategy-library publication layer to
+    # orchestrator composition during ordinary, non-reuse drives.
+    from rtb.strategy_library.service import (
+        ProvenanceMismatchError,
+        ProvenanceUnavailableError,
+        verify_reuse_dispatch_provenance,
+    )
+
+    try:
+        verify_reuse_dispatch_provenance(
+            conn,
+            workspace_root=workspace_root,
+            design_id=design_record.design_id,
+            candidate_id=candidate.candidate_id,
+            staged_ex5_path=staged_ex5_path,
+        )
+    except (ProvenanceMismatchError, ProvenanceUnavailableError) as exc:
+        raise InputBindingError(str(exc)) from exc
+
+
+def _reused_target_magic(
+    conn: sqlite3.Connection,
+    *,
+    artifacts: CandidateArtifacts,
+    candidate: Candidate,
+    binding: StrategyBinding,
+) -> StrategyMagicBinding | None:
+    """The reused design's provisioned identity, or `None` for an authored one.
+
+    `None` is every ordinary candidate: the design holds no reuse link, so there
+    is nothing to bind and the drive is byte-identical to what it was before
+    this seam existed. For a REUSE the answer is either a verified binding or a
+    refusal, and the binding must agree with the identity this drive is being
+    run under -- a different strategy, version, magic, symbol or timeframe is
+    refused BEFORE any dispatch.
+
+    `candidate.campaign_id` is the campaign the DISPATCH belongs to; the
+    authority compares it with the campaign the design itself belongs to, so a
+    candidate driven in another campaign cannot borrow a reuse's identity.
+    """
+    design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    design_id = artifacts.design_id
+    if design_record is not None:
+        if design_id != design_record.design_id:
+            raise InputBindingError(
+                f"candidate {candidate.candidate_id!r} is authoritatively linked to design "
+                f"{design_record.design_id!r}, but CandidateArtifacts.design_id is "
+                f"{design_id!r}; refusing a missing or mismatched design label before dispatch"
+            )
+        # The candidate->design row is the authority. The artifact field is only
+        # an input label and must agree before it can route a reuse lookup.
+        design_id = design_record.design_id
+    elif design_id is None:
+        # Pre-library legacy candidates may have no design row or label. They
+        # remain supported because there is no reuse link to consult.
+        return None
+
+    authority = StrategyReuseMagicAuthority(conn)
+    try:
+        target = authority.dispatch_binding(
+            design_id=design_id, campaign_row_id=candidate.campaign_id
+        )
+    except StrategyMagicBindingUnknownDesignError:
+        # A LABEL THAT NAMES NO ROW IS NOT A REUSE. `CandidateArtifacts.
+        # design_id` is documented as informational -- it is carried so a
+        # generated report can name the design -- so a manually composed drive
+        # may legitimately hand this function a design id whose row this
+        # database does not hold. There is nothing to bind, and the drive is not
+        # stopped over a reporting label.
+        return None
+    except StrategyMagicBindingRefusedError as exc:
+        raise InputBindingError(str(exc)) from exc
+    if target is None:
+        return None
+    if design_record is None:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} has no persisted candidate-to-design "
+            f"binding, but design {design_id!r} is linked to a library reuse; refusing to "
+            "borrow another design's reuse identity"
+        )
+    try:
+        authority.require_candidate_link(
+            design_id=design_id,
+            candidate_id=candidate.candidate_id,
+            campaign_row_id=candidate.campaign_id,
+        )
+        target.require_matches(
+            StrategyMagicBinding(
+                strategy_id=binding.strategy_id,
+                version=binding.version,
+                magic_number=binding.magic_number,
+                symbol=binding.symbol,
+                timeframe=binding.timeframe,
+            )
+        )
+    except StrategyMagicBindingRefusedError as exc:
+        raise InputBindingError(str(exc)) from exc
+    return target
+
+
 def run_candidate_pipeline(
     conn: sqlite3.Connection,
     *,
     approved: ApprovedTarget,
+    workspace_root: Path | None = None,
     campaign: Campaign,
     candidate: Candidate,
     strategy: Strategy,
@@ -3815,6 +4120,62 @@ def run_candidate_pipeline(
         symbol=artifacts.symbol,
         timeframe=artifacts.period,
     )
+    # THE TARGET-OWNED MAGIC, RESOLVED BEFORE ANY DISPATCH (feature
+    # `reusable-strategy-library`, work unit T4b, part 2) -- and before the
+    # campaign-invariant writes below, for the same reason every other
+    # knowable refusal in this function is placed before a write: a drive that
+    # cannot run under the identity its design was provisioned with must say so
+    # while nothing has been committed. `None` means this design is not a
+    # reused library version (no reuse link is recorded for it), so the whole
+    # seam stays disengaged and an ordinary drive is unchanged.
+    target_magic = _reused_target_magic(
+        conn, artifacts=artifacts, candidate=candidate, binding=binding
+    )
+    if target_magic is not None:
+        _verify_reused_target_source(
+            conn,
+            candidate=candidate,
+            workspace_root=workspace_root,
+        )
+        def verify_dispatch(ex5_path: Path) -> None:
+            _verify_reused_target_source(
+                conn,
+                candidate=candidate,
+                workspace_root=workspace_root,
+                staged_ex5_path=Path(ex5_path),
+            )
+
+        try:
+            bound_inputs = StrategyReuseMagicAuthority(conn).dispatch_effective_inputs(
+                design_id=artifacts.design_id,
+                campaign_row_id=candidate.campaign_id,
+                candidate_id=candidate.candidate_id,
+            )
+        except StrategyMagicBindingRefusedError as exc:
+            raise InputBindingError(str(exc)) from exc
+        if bound_inputs is None:
+            raise InputBindingError("linked reuse has no authenticated effective inputs")
+        design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+        if design_record is None or artifacts.design_id != design_record.design_id:
+            raise InputBindingError("linked reuse design binding changed before dispatch")
+        try:
+            from rtb.flow.models import StrategyDesign
+
+            declared_parameter_names = frozenset(
+                parameter.name
+                for parameter in StrategyDesign.model_validate_json(
+                    design_record.design_json
+                ).parameters
+            )
+        except (TypeError, ValueError) as exc:
+            raise InputBindingError("linked reuse design declaration is invalid") from exc
+        deps = _target_owned_dispatch_deps(
+            deps,
+            magic_number=target_magic.magic_number,
+            effective_inputs=bound_inputs,
+            declared_parameter_names=declared_parameter_names,
+            verify_dispatch_fn=verify_dispatch,
+        )
     # Refuse an unusable robustness config BEFORE `put_once()` below
     # binds it to the campaign write-once (change
     # `campaign-robustness-config-preflight`). Placed here, between the
@@ -3944,6 +4305,12 @@ def run_candidate_pipeline(
         while True:
             current = candidate_repo.get(candidate.candidate_id)
             state = CandidateState(current.state)
+            if target_magic is not None:
+                _verify_reused_target_source(
+                    conn,
+                    candidate=current,
+                    workspace_root=workspace_root,
+                )
 
             profile_bound = (
                 conn.execute(

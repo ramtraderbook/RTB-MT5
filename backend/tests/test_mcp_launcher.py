@@ -118,6 +118,21 @@ def _assert_research_toolset_is_authoritative(server: RtbMcpServer) -> None:
 
 
 
+def _closure_value(handler: object, type_name: str) -> object | None:
+    """One captured value from a handler's closure, found by runtime type name.
+
+    `RtbMcpServer` wraps every campaign-dependent handler, so the live-session
+    reference the composition root injected is only observable through that
+    closure -- which is exactly the fact under test. Returns `None` when the
+    composition did not supply such a value.
+    """
+    for cell in getattr(handler, "__closure__", None) or ():
+        if type(cell.cell_contents).__name__ == type_name:
+            return cell.cell_contents
+    return None
+
+
+
 def _terminal_config(
     mode: Mode, terminal_id: str, *, path: str | None = None, installed: bool = False
 ) -> TerminalConfig:
@@ -1045,6 +1060,47 @@ class TestBootstrapResearch:
             # Declaration-only tools remain registered and inert.
             for declared in ("compile", "backtest", "optimize"):
                 assert declared in server.tool_names
+        finally:
+            connection.disconnect()
+
+    def test_bootstrap_wires_the_strategy_library_authority_into_the_live_session(
+        self, fake_mt5, rtb_db_path: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The library tool's authority comes from the COMPOSITION ROOT.
+
+        `_bootstrap` is the only place the managed artifact root is chosen and
+        the only place the post-mint sink is built, so this pins both: the live
+        bundle carries a library context for the bound campaign, its service
+        writes under the application-owned default root, and the verification
+        context that drives `freeze_and_mint` carries the sink. A hand-built
+        `VerificationContext` elsewhere would satisfy every other test in this
+        file while leaving publication unspawnable in production.
+        """
+        from rtb.mcp.session import DEFAULT_STRATEGY_LIBRARY_ROOT
+
+        cfg = _terminal_config(
+            Mode.RESEARCH, "research_01", path="C:/MT5/Research-01/terminal64.exe", installed=True
+        )
+        _patch_registry(monkeypatch, _registry(cfg))
+        argv = _research_argv(db_path=rtb_db_path, workspace_root=tmp_path / "generation")
+
+        server, connection = mcp_main._bootstrap(argv, mt5_api_factory=lambda: fake_mt5)
+        try:
+            assert "register_strategy_version" in server.tool_names
+            ref = _closure_value(
+                server._tool_definitions["register_strategy_version"].handler,
+                "LiveResearchSessionRef",
+            )
+            assert ref is not None, "the library tool must read the live session bundle"
+            bundle = ref.current()
+            context = bundle.strategy_library_context
+            assert context is not None
+            assert context.campaign.public_id == _LAUNCHER_CAMPAIGN_ID
+            assert bundle.binding.public_id == _LAUNCHER_CAMPAIGN_ID
+            # Application-owned, under `backend/var/`: never a caller's path.
+            assert context.service.artifact_root == DEFAULT_STRATEGY_LIBRARY_ROOT
+            assert context.service.artifact_root.parent.name == "var"
+            assert bundle.verification_context.publication_sink is not None
         finally:
             connection.disconnect()
 

@@ -13,14 +13,28 @@ from rtb.campaign.usage import make_usage_fn
 from rtb.flow.adapters import make_real_compile_fn, make_real_diagnostic_fn, make_real_smoke_fn
 from rtb.flow.authoring import AuthoringWorkspace
 from rtb.flow.deps import CompileProjectFn, DiagnosticBacktestFn, SmokeBacktestFn
+from rtb.flow.generation import DEFAULT_WORKSPACE_ROOT
 from rtb.flow.verification import VerificationDeps, VerificationWorkspace
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
 from rtb.mcp.requests import ResearchRequestContext
+from rtb.mcp.strategy_library import StrategyLibraryContext
 from rtb.mcp.verification import VerificationContext
 from rtb.research_binding import binding_for_campaign
 from rtb.storage.campaigns import Campaign, ExecutionProfileRepository
+from rtb.storage.strategy_library import StrategyLibraryArtifactStore
+from rtb.strategy_library import StrategyLibraryPublicationService
 from rtb.tester.guard import ApprovedTarget
+
+DEFAULT_STRATEGY_LIBRARY_ROOT = DEFAULT_WORKSPACE_ROOT.parent / "strategy-library"
+"""Where the library's content-addressed source blobs live by default.
+
+APPLICATION state, under `backend/var/`, exactly like the generation root it
+sits beside -- never a caller's argument (the library tool accepts no path at
+all) and never a user-configured location. `ResearchSessionInfrastructure`
+carries it so a composition root can choose another application-owned root;
+the default is resolved here, once, rather than in the handler that writes.
+"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -35,6 +49,7 @@ class ResearchSessionInfrastructure:
     report_base_url: str
     reports_enabled: bool
     now_fn: Callable[[], str]
+    library_artifact_root: Path = DEFAULT_STRATEGY_LIBRARY_ROOT
     compile_factory: Callable[..., CompileProjectFn] = make_real_compile_fn
     smoke_factory: Callable[..., SmokeBacktestFn] = make_real_smoke_fn
     diagnostic_factory: Callable[..., DiagnosticBacktestFn] = make_real_diagnostic_fn
@@ -79,6 +94,18 @@ class LiveResearchSession:
     verification_deps: VerificationDeps
     report_sink: object | None
     run_identity: object | None
+    strategy_library_context: StrategyLibraryContext | None = None
+    """This campaign's library publication authority. `None` only for a bundle
+    assembled by a composition that supplied none; `rtb.mcp.server` then refuses
+    the library tool with `StrategyLibraryContextMissingError` instead of
+    writing through an absent context. `build_live_research_session()`
+    always fills it, so every rebind re-points it at the new campaign.
+
+    The same bundle's `verification_context` carries a `smoke_evidence_sink`
+    built from the SAME service (work unit T3.1), so a rebind re-points the
+    smoke-evidence seam too: a `run_smoke` dispatched after a `bind_campaign`
+    records its observation against the campaign the design actually belongs to.
+    """
 
 
 T = TypeVar("T")
@@ -189,6 +216,25 @@ def build_live_research_session(
     deps = VerificationDeps(
         compile_fn=compile_fn, smoke_fn=smoke_fn, diagnostic_backtest_fn=diagnostic_fn
     )
+    # ONE service per session bundle, built from the APPLICATION's artifact root
+    # and this bundle's campaign. The post-mint sink is failure-isolated inside
+    # `freeze_and_mint`, so a publication fault can never turn a committed mint
+    # into a reported failure, and the same service backs the explicit
+    # `register_strategy_version` retry that completes the registration without
+    # minting anything again.
+    #
+    # The SAME service backs the native smoke seam (work unit T3.1), on the same
+    # terms: `run_smoke` persists what it OBSERVED, and a fault there never turns
+    # a completed smoke run into a failed tool call. The clock is closed over at
+    # THIS boundary rather than carried into `rtb.flow`, which owns no wall clock
+    # by contract -- and closing it over here is what makes the recorded moment
+    # the moment the run finished.
+    library = StrategyLibraryPublicationService(
+        conn=infrastructure.conn,
+        artifacts=StrategyLibraryArtifactStore(infrastructure.library_artifact_root),
+        workspace_root=infrastructure.workspace_root,
+        kernel_root=infrastructure.kernel_root,
+    )
     return LiveResearchSession(
         binding=binding,
         values=values,
@@ -213,6 +259,16 @@ def build_live_research_session(
             deps=deps,
             now_fn=infrastructure.now_fn,
             usage_fn=make_usage_fn(infrastructure.conn),
+            campaign=binding,
+            publication_sink=library.mint_publication_sink(),
+            smoke_evidence_sink=lambda request: library.record_native_smoke_evidence(
+                request, now_utc=infrastructure.now_fn()
+            ),
+        ),
+        strategy_library_context=StrategyLibraryContext(
+            conn=infrastructure.conn,
+            service=library,
+            now_fn=infrastructure.now_fn,
             campaign=binding,
         ),
         compile_fn=compile_fn,

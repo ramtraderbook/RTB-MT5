@@ -41,6 +41,7 @@ from rtb.mcp.server import (
     ToolNotFoundError,
 )
 from rtb.mcp.sqlite_errors import is_expected_sqlite_error
+from rtb.mcp.strategy_library import StrategyLibraryContext
 from rtb.mcp.verification import VerificationContext
 from rtb.mt5client.connection import MT5Connection, TerminalConnectFailedError
 from rtb.mt5client.types import TerminalConnectionConfig
@@ -49,6 +50,8 @@ from rtb.registry.models import Mode, TerminalConfig
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
+from rtb.storage.strategy_library import StrategyLibraryArtifactStore
+from rtb.strategy_library import StrategyLibraryPublicationService
 from tests.conftest import FakeMT5
 from tests.test_api_operator_workflow import _campaign_body, _seed_ready_execution_profile
 
@@ -240,6 +243,22 @@ def _unused_verify_fn(*args: object, **kwargs: object) -> object:
     raise NotImplementedError("not exercised by these pre-existing tests")
 
 
+def _strategy_library_context(tmp_path: Path) -> StrategyLibraryContext:
+    """A real library authority: the server's registration seam, nothing faked."""
+    conn = db.connect(":memory:")
+    return StrategyLibraryContext(
+        conn=conn,
+        service=StrategyLibraryPublicationService(
+            conn=conn,
+            artifacts=StrategyLibraryArtifactStore(tmp_path / "library-artifacts"),
+            workspace_root=tmp_path / "generation",
+            kernel_root=DEFAULT_KERNEL_ROOT,
+        ),
+        now_fn=lambda: "2020-01-01T00:00:00Z",
+        campaign=_BOUND_CAMPAIGN,
+    )
+
+
 @pytest.fixture
 def verification_context(tmp_path: Path) -> VerificationContext:
     """A minimal, unused-unless-invoked `VerificationContext` -- change
@@ -407,6 +426,69 @@ class TestNoGenericDispatchEntryPoint:
             "read a parsed CLI flag through `_parsed_flag_values()` "
             "instead.\n" + "\n".join(offending)
         )
+
+
+class TestResearchServerRegistersLibraryRegistrationAbility:
+    """The library surface is CAPABILITY-bound, never ambient.
+
+    All five library tools -- the two WRITERS (`register_strategy_version` and
+    the confined `materialize_strategy_version`, work unit T4b) plus the three
+    READ-ONLY projections (`list_strategy_versions`, `get_strategy_version`,
+    `preview_strategy_reuse`, work unit T3) -- ride the EXISTING
+    `AUTHOR_STRATEGY` grant, so they appear exactly when a research server has a
+    library authority and never for `audit_readonly` (which is not granted that
+    capability, and therefore cannot represent them at all). With no authority
+    they are simply ABSENT -- a stated, visible state rather than a silently
+    inert handler. The read tools were deliberately NOT given a separate
+    capability or an `audit_readonly` reach: System B's read-only audit mode
+    does not acquire a research catalog by inference.
+    """
+
+    _LIBRARY_TOOL_NAMES = frozenset(
+        {
+            "register_strategy_version",
+            "materialize_strategy_version",
+            "list_strategy_versions",
+            "get_strategy_version",
+            "preview_strategy_reuse",
+        }
+    )
+
+    def test_a_supplied_library_context_adds_exactly_the_library_tools(
+        self, fake_mt5, authoring_context, verification_context, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.RESEARCH, "research_library_seam_01")
+        without = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+        )
+        with_library = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            authoring_context=authoring_context,
+            verification_context=verification_context,
+            strategy_library_context=_strategy_library_context(tmp_path),
+        )
+
+        assert not (self._LIBRARY_TOOL_NAMES & without.tool_names)
+        assert with_library.tool_names == without.tool_names | self._LIBRARY_TOOL_NAMES
+
+    def test_an_audit_readonly_server_never_registers_a_library_tool(
+        self, fake_mt5, tmp_path: Path
+    ) -> None:
+        cfg = _terminal_config(Mode.AUDIT_READONLY, "darwinex_library_seam")
+        server = RtbMcpServer(
+            cfg,
+            _connected(fake_mt5),
+            strategy_library_context=_strategy_library_context(tmp_path),
+        )
+
+        assert server.tool_names == {"read_account", "read_history", "read_market"}
+        for name in sorted(self._LIBRARY_TOOL_NAMES):
+            with pytest.raises(ToolNotFoundError):
+                server.dispatch(name, {})
 
 
 class TestResearchServerRegistersDeclarationOnlyToolsButNoTrade:

@@ -128,6 +128,22 @@ __all__ = ["mint_generated_candidate", "record_generation_failure"]
 
 _CODE_SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
+_DECLARED_DIRECTIONS_FIELD = "declared_directions"
+"""The ONE additive `StrategyDesign` field the mint's document-binding guard
+accommodates -- see `_stored_design_document_binds()`. Spelled once, here, so
+the field's name cannot drift between the key-presence check and the canonical
+segment below."""
+
+_DECLARED_DIRECTIONS_ABSENT_SEGMENT = '"declared_directions":null,'
+"""The EXACT canonical-JSON segment `StrategyDesign.model_dump_json()` emits
+for an undeclared (`None`) direction declaration, trailing comma included.
+
+`declared_directions` is declared between `market` and `behavior`, so its
+serialized entry is never the LAST key of the document and always carries a
+trailing comma. That position is what makes the byte-level removal in
+`_stored_design_document_binds()` a surgical single-field edit rather than a
+re-serialization: every other byte of the document is compared unchanged."""
+
 
 def _require_code_sha256_shape(code_sha256: str) -> None:
     """SHAPE CHECK ONLY -- raises `ValueError` unless `code_sha256` is
@@ -183,6 +199,66 @@ def _selected_params_json(design: StrategyDesign) -> str:
         {parameter.name: parameter.default for parameter in design.parameters},
         sort_keys=True,
         separators=(",", ":"),
+    )
+
+
+def _stored_design_document_binds(stored_design_json: str, fresh_design_json: str) -> bool:
+    """True iff the stored `strategy_designs.design_json` text binds
+    `fresh_design_json` strongly enough for a mint to proceed.
+
+    STRICT BYTE EQUALITY IS THE RULE, and it stays the rule for every field
+    that has ever existed on a `StrategyDesign`: two bytes differ anywhere
+    outside the one accommodation below and this returns `False`. That
+    strictness is the whole point of the guard -- `design_json` is write-once,
+    so a mint is bound to the exact frozen design TEXT and never to a
+    re-serialization that merely looks equivalent.
+
+    THE ONE ACCOMMODATION (feature `reusable-strategy-library`, work unit T4a).
+    `StrategyDesign.declared_directions` is an ADDITIVE optional field whose
+    canonical serialization is `"declared_directions":null` when nothing is
+    declared. A design registered BEFORE the field existed has a stored
+    document with no such key at all, while the same design re-validated today
+    -- `StrategyDesign.model_validate_json(stored)` followed by
+    `model_dump_json()`, which is exactly how `freeze_and_mint()` obtains the
+    `design` it hands to `mint_generated_candidate()` -- emits the key as
+    `null`. Under plain byte equality every such row was refused with
+    `StrategyDesignBindingError`, which made every pre-T4a `DRAFTED` design
+    structurally unmintable.
+
+    So the stored text is also accepted when it is byte-identical to the fresh
+    text with THAT ONE segment deleted. The assertion stays exact and narrow:
+
+    - every other byte of the document must match literally, so a changed
+      `behavior`, parameter, example or any other field is still refused;
+    - the stored document must carry NO `declared_directions` key at all, so
+      the accommodation can never rewrite a declaration that already exists.
+      A stored `"declared_directions":null` is compared as a key like every
+      other, and a stored `"declared_directions":["long"]` likewise.
+
+    That last property is what makes DECLARED-DIRECTION SUBSTITUTION
+    impossible in both directions. A fresh design that declares `long` where
+    the row declared nothing serializes a JSON array, not the `null` segment,
+    so nothing is removed and the comparison fails; a fresh design that
+    declares nothing where the row declared `long` fails against the row's own
+    bytes. The declaration recorded in the row is the only one a mint can ever
+    confirm.
+
+    Key presence is read from the PARSED document, never from a substring scan,
+    so prose that merely contains those characters cannot be mistaken for the
+    field. A stored document that is not a JSON object (unparseable, or a bare
+    scalar) binds nothing and is refused."""
+    if stored_design_json == fresh_design_json:
+        return True
+    try:
+        stored_document = json.loads(stored_design_json)
+    except json.JSONDecodeError:
+        return False
+    if not isinstance(stored_document, dict):
+        return False
+    if _DECLARED_DIRECTIONS_FIELD in stored_document:
+        return False
+    return stored_design_json == fresh_design_json.replace(
+        _DECLARED_DIRECTIONS_ABSENT_SEGMENT, "", 1
     )
 
 
@@ -244,8 +320,11 @@ def mint_generated_candidate(
     Then ONE `with transaction(conn):` block: re-reads the
     `strategy_designs` row for `design_id` FRESH and requires
     `status == 'DRAFTED'`, `campaign_id == campaign.id`, `candidate_id is
-    None`, and `design_json == design.model_dump_json()` (binds the mint
-    to the exact frozen design) -- else `StrategyDesignBindingError`, no
+    None`, and `_stored_design_document_binds(fresh_design.design_json,
+    design.model_dump_json())` (binds the mint to the exact frozen design
+    text -- byte-literal for every pre-existing field, with the ONE narrow
+    legacy accommodation `declared_directions` needs; see that helper's own
+    docstring) -- else `StrategyDesignBindingError`, no
     mutation; creates the candidate at `IDEA` with `lineage_strategy_id
     = design.strategy_id` (change `flow-minting-lineage-strategy-id` --
     see the `create()` call site for why INSERT is the only moment that
@@ -326,7 +405,11 @@ def mint_generated_candidate(
             or fresh_design.status != "DRAFTED"
             or fresh_design.campaign_id != campaign.id
             or fresh_design.candidate_id is not None
-            or fresh_design.design_json != design_json
+            # Byte-literal equality of the whole stored document, plus the
+            # one narrow `declared_directions` legacy accommodation -- see
+            # `_stored_design_document_binds()` for why the accommodation
+            # cannot widen to any other field or to a direction substitution.
+            or not _stored_design_document_binds(fresh_design.design_json, design_json)
         ):
             raise StrategyDesignBindingError(
                 f"strategy_designs row for design_id {design_id!r} does not match the "

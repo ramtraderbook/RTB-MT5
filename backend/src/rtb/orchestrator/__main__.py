@@ -1861,6 +1861,7 @@ def _build_tester_deps(
     conn: sqlite3.Connection | None = None,
     professional_boundary: object | None = None,
     reserve_execution_fn: Callable[[str, str], None] | None = None,
+    candidate: Candidate | None = None,
 ) -> TesterDeps:
     """The tester seam, with operator reporting ON unless `--no-report`.
 
@@ -1889,6 +1890,28 @@ def _build_tester_deps(
     boundary = professional_boundary or OwnedMt5ProfessionalBoundary(
         terminal_data_dir=Path(args.tick_pin_terminal_dir), progress=progress
     )
+    if conn is not None and candidate is not None:
+        from rtb.orchestrator.reuse_dispatch_guard import (
+            ReuseGuardedBoundary,
+            candidate_has_linked_reuse,
+            verify_linked_reuse_dispatch,
+        )
+
+        if candidate_has_linked_reuse(conn, candidate.candidate_id):
+            workspace_root = (
+                DEFAULT_WORKSPACE_ROOT
+                if getattr(args, "workspace_root", None) is None
+                else Path(args.workspace_root)
+            )
+            boundary = ReuseGuardedBoundary(
+                boundary,
+                lambda call_kwargs: verify_linked_reuse_dispatch(
+                    conn,
+                    workspace_root=workspace_root,
+                    call_kwargs=call_kwargs,
+                    expected_candidate_id=candidate.candidate_id,
+                ),
+            )
     validate_before_prepare = getattr(reserve_execution_fn, "validate_before_prepare", None)
     professional = {
         "causal_producer_fn": build_causal_producer(
@@ -1950,8 +1973,10 @@ def _compose_tester_deps(
         now_utc=_now_utc_iso(),
     )
     if reserve_execution_fn is None:
-        return _build_tester_deps(args, conn)
-    return _build_tester_deps(args, conn, reserve_execution_fn=reserve_execution_fn)
+        return _build_tester_deps(args, conn, candidate=candidate)
+    return _build_tester_deps(
+        args, conn, reserve_execution_fn=reserve_execution_fn, candidate=candidate,
+    )
 
 
 def main(argv: list[str] | None = None) -> None:

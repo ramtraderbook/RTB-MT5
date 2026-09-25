@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from rtb.api import deps
 from rtb.api.routes.campaigns import router as campaigns_router
 from rtb.api.routes.final_results import router as final_results_router
+from rtb.api.routes.pipeline_map import router as pipeline_map_router
 from rtb.api.routes.reports import router as reports_router
 from rtb.storage.schema import latest_version
 
@@ -42,6 +43,7 @@ _ALLOWED_PATHS = frozenset(
         "/final-results-report",
         "/final-results-report/{candidate_id}",
         "/final-results-report/sources/{source_id}/{candidate_id}",
+        "/pipeline-map/{name}",
         "/reports",
         "/reports/final-results.html",
         "/reports/final-results/{asset}",
@@ -159,6 +161,7 @@ def create_results_viewer(
     api = APIRouter(prefix="/api")
     _copy_get_allowlist(api, campaigns_router)
     _copy_get_allowlist(api, final_results_router)
+    _copy_get_allowlist(api, pipeline_map_router)
     _copy_get_allowlist(api, reports_router)
 
     @api.get("/results-source")

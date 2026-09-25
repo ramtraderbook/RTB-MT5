@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 from pathlib import Path
+from urllib.parse import urljoin
 
 from fastapi.testclient import TestClient
 
@@ -76,6 +77,27 @@ def test_results_viewer_is_read_only_and_exposes_only_get_routes(tmp_path: Path)
             assert client.get(path).status_code == 404
     assert hashlib.sha256(db.read_bytes()).digest() == before
     assert not list(tmp_path.glob("fixture.db-*"))
+
+
+def test_results_viewer_report_links_to_read_only_pipeline_atlas(tmp_path: Path) -> None:
+    app, db, _, before = _app(tmp_path)
+    report_url = "/api/reports/final-results.html?verdict=approved"
+    with TestClient(app, headers={"host": "127.0.0.1"}) as client:
+        report = client.get(report_url)
+        assert report.status_code == 200
+        assert 'href="../pipeline-map/pipeline-atlas.html"' in report.text
+        atlas_path = urljoin(report_url, "../pipeline-map/pipeline-atlas.html")
+        assert atlas_path == "/api/pipeline-map/pipeline-atlas.html"
+        atlas = client.get(atlas_path)
+        assert atlas.status_code == 200
+        assert atlas.headers["content-type"].startswith("text/html")
+        assert client.post(atlas_path).status_code == 405
+        for path in (
+            "/api/pipeline-map/campaign-complete.json",
+            "/api/pipeline-map/%2e%2e%2fsecret.html",
+        ):
+            assert client.get(path).status_code == 404
+    assert hashlib.sha256(db.read_bytes()).digest() == before
 
 
 def test_results_viewer_exposes_final_results_without_mutating_database(tmp_path: Path) -> None:

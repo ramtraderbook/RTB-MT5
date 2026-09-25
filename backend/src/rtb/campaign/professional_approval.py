@@ -45,11 +45,31 @@ def require_funnel_approval_authority(
     fresh = conn.execute(
         "SELECT campaign_id,params_json FROM candidates WHERE id=?", (candidate.id,)
     ).fetchone()
-    if row != (campaign.id, policy.canonical_sha256()) or fresh != (
-        campaign.id,
-        result.selected_parameters_json,
-    ):
+    if row != (campaign.id, policy.canonical_sha256()) or fresh is None or fresh[0] != campaign.id:
         raise ValueError("professional funnel calibration ownership or parameters differ")
+    from rtb.strategy_library.materialization import (
+        StrategyMagicBindingRefusedError,
+        StrategyReuseMagicAuthority,
+    )
+
+    try:
+        selected_parameters = json.loads(result.selected_parameters_json or "")
+        if not isinstance(selected_parameters, dict):
+            raise ValueError("selected parameters are not an object")
+        projected_parameters = StrategyReuseMagicAuthority(conn).project_selected_parameters(
+            candidate_id=candidate.id,
+            campaign_row_id=campaign.id,
+            selected_parameters=selected_parameters,
+        )
+    except (StrategyMagicBindingRefusedError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "professional funnel selected parameters disagree with their authenticated authority"
+        ) from exc
+    projected_json = json.dumps(
+        projected_parameters, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    if fresh[1] != projected_json:
+        raise ValueError("professional funnel candidate parameters differ from selected projection")
     promotion = json.loads(
         conn.execute(
             "SELECT shortlist_json FROM staged_promotions WHERE candidate_id=?",

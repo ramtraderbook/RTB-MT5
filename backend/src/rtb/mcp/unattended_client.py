@@ -73,6 +73,8 @@ class MissionRunConfig:
     source_relpath: str
     poll_interval_seconds: float = 0.0
     expected_workspace_dir: str | None = None
+    source_mode: str = "authored"
+    library_declaration: JsonObject | None = None
 
 
 class MissionClientError(RuntimeError):
@@ -198,23 +200,41 @@ class UnattendedMissionClient:
             if _portable_path(actual) != _portable_path(config.expected_workspace_dir):
                 self._fail("register", "register_strategy_design", "workspace directory mismatch")
 
-        written = await self._call(
-            "write",
-            "write_project_file",
-            {
-                "design_id": config.design_id,
-                "relpath": config.source_relpath,
-                "content": config.source,
-            },
-        )
-        self._expect(written, "relpath", config.source_relpath, "write", "write_project_file")
-        self._expect(
-            written,
-            "bytes_written",
-            len(config.source.encode("utf-8")),
-            "write",
-            "write_project_file",
-        )
+        if config.source_mode == "library":
+            declaration = config.library_declaration
+            assert declaration is not None  # validated before the first MCP call
+            materialized = await self._call(
+                "materialize",
+                "materialize_strategy_version",
+                {
+                    **declaration,
+                    "design_id": config.design_id,
+                    "campaign_id": campaign_id,
+                },
+            )
+            self._verify_materialization(materialized, config, campaign_id)
+            author_source_stage = "materialize"
+            author_source_tool = "materialize_strategy_version"
+        else:
+            written = await self._call(
+                "write",
+                "write_project_file",
+                {
+                    "design_id": config.design_id,
+                    "relpath": config.source_relpath,
+                    "content": config.source,
+                },
+            )
+            self._expect(written, "relpath", config.source_relpath, "write", "write_project_file")
+            self._expect(
+                written,
+                "bytes_written",
+                len(config.source.encode("utf-8")),
+                "write",
+                "write_project_file",
+            )
+            author_source_stage = "write"
+            author_source_tool = "write_project_file"
         compiled = await self._call("compile", "compile_project", {"design_id": config.design_id})
         self._string(compiled, "ex5_path", "compile", "compile_project")
         static = await self._call("static", "run_static_checks", {"design_id": config.design_id})
@@ -253,10 +273,36 @@ class UnattendedMissionClient:
         self._expect(minted, "design_id", config.design_id, "mint", "freeze_and_mint")
         self._expect(minted, "candidate_id", config.candidate_id, "mint", "freeze_and_mint")
         self._expect(minted, "candidate_state", "GENERATED", "mint", "freeze_and_mint")
+        if config.source_mode == "library":
+            publication = minted.get("publication")
+            declaration = config.library_declaration
+            assert declaration is not None
+            expected_link_id = (
+                f"reuse-{config.design_id}-candidate-{config.candidate_id}"
+            )
+            if (
+                not isinstance(publication, dict)
+                or publication.get("status") != "linked"
+                or publication.get("design_id") != config.design_id
+                or publication.get("candidate_id") != config.candidate_id
+                or publication.get("version_id") != declaration.get("version_id")
+                or publication.get("manifest_sha256")
+                != declaration.get("expected_manifest_sha256")
+                or publication.get("evaluation_link_id") != expected_link_id
+            ):
+                self._fail(
+                    "mint",
+                    "freeze_and_mint",
+                    "library reuse mint did not report its exact "
+                    "candidate-bound linked publication",
+                )
 
         mint_result_text = self._result_text("mint", "freeze_and_mint")
         author_evidence_document = _author_evidence_document(
-            ("write", self._result_text("write", "write_project_file")),
+            (
+                author_source_stage,
+                self._result_text(author_source_stage, author_source_tool),
+            ),
             ("compile", self._result_text("compile", "compile_project")),
             ("static", self._result_text("static", "run_static_checks")),
             ("smoke", self._result_text("smoke", "run_smoke")),
@@ -483,17 +529,31 @@ class UnattendedMissionClient:
             self._fail("config", "run", "design must exactly match bundle strategy_design")
         self._config_string(config.design_id, "design_id")
         self._config_string(config.candidate_id, "candidate_id")
-        self._config_string(config.source, "source")
+        if not isinstance(config.source_mode, str) or config.source_mode not in {
+            "authored", "library"
+        }:
+            self._fail("config", "run", "source_mode must be authored or library")
+        if config.source_mode == "authored":
+            self._config_string(config.source, "source")
+            if config.library_declaration is not None:
+                self._fail("config", "run", "authored mode cannot include a library declaration")
+        else:
+            if config.source or config.source_relpath:
+                self._fail(
+                    "config", "run", "library mode cannot include source text or a source path"
+                )
+            self._validate_library_declaration(config.library_declaration, config)
         self._config_string(config.profile, "profile")
         self._config_string(config.idempotency_prefix, "idempotency_prefix")
-        source_relpath = self._config_string(config.source_relpath, "source_relpath")
-        if (
-            source_relpath in {".", ".."}
-            or "/" in source_relpath
-            or "\\" in source_relpath
-            or ":" in source_relpath
-        ):
-            self._fail("config", "run", "source_relpath must be a bare filename")
+        if config.source_mode == "authored":
+            source_relpath = self._config_string(config.source_relpath, "source_relpath")
+            if (
+                source_relpath in {".", ".."}
+                or "/" in source_relpath
+                or "\\" in source_relpath
+                or ":" in source_relpath
+            ):
+                self._fail("config", "run", "source_relpath must be a bare filename")
 
         self._validate_authorization(config.authorization)
 
@@ -509,6 +569,115 @@ class UnattendedMissionClient:
             self._fail("config", "run", "max_polls must be positive")
         if not _finite(config.poll_interval_seconds) or config.poll_interval_seconds < 0:
             self._fail("config", "run", "poll interval must be finite and non-negative")
+
+    def _validate_library_declaration(
+        self, declaration: object, config: MissionRunConfig
+    ) -> None:
+        fields = {
+            "version_id", "expected_manifest_sha256", "symbol", "timeframe", "direction",
+            "profile_id", "requested_capital", "requested_inputs", "evaluation_windows",
+        }
+        if not isinstance(declaration, dict) or set(declaration) != fields:
+            self._fail("config", "run", "library_declaration must be complete and exact")
+        for field in ("version_id", "symbol", "timeframe", "direction"):
+            self._config_string(declaration[field], f"library_declaration.{field}")
+        digest = declaration["expected_manifest_sha256"]
+        if not isinstance(digest, str) or len(digest) != 64 or any(
+            char not in "0123456789abcdef" for char in digest
+        ):
+            self._fail("config", "run", "library manifest must be lowercase SHA-256")
+        if not isinstance(declaration["profile_id"], int) or isinstance(
+            declaration["profile_id"], bool
+        ) or declaration["profile_id"] < 1:
+            self._fail("config", "run", "library profile_id must be a positive integer")
+        if (
+            not _finite(declaration["requested_capital"])
+            or declaration["requested_capital"] <= 0
+        ):
+            self._fail("config", "run", "library requested_capital must be finite and positive")
+        if not isinstance(declaration["requested_inputs"], dict):
+            self._fail("config", "run", "library requested_inputs must be an object")
+        windows = declaration["evaluation_windows"]
+        if not isinstance(windows, list) or not windows or any(
+            not isinstance(pair, list) or len(pair) != 2 or
+            not all(isinstance(value, str) and value for value in pair)
+            for pair in windows
+        ):
+            self._fail("config", "run", "library evaluation_windows must be non-empty pairs")
+        design = config.design
+        market = design.get("market")
+        if (
+            not isinstance(market, dict)
+            or declaration["symbol"] != market.get("symbol")
+            or declaration["timeframe"] != market.get("timeframe")
+        ):
+            self._fail("config", "run", "library market must match the registered target design")
+        campaign = config.bundle.get("campaign")
+        request = config.bundle.get("strategy_request")
+        if not isinstance(campaign, dict) or not isinstance(request, dict):
+            self._fail("config", "run", "library mode requires campaign and strategy request")
+        if declaration["profile_id"] != campaign.get("execution_profile_id"):
+            self._fail("config", "run", "library profile_id must match the campaign profile")
+        if declaration["requested_capital"] != request.get("reference_capital"):
+            self._fail("config", "run", "library capital must match the strategy request")
+        parameters = design.get("parameters")
+        if not isinstance(parameters, list):
+            self._fail("config", "run", "target design parameters must be an array")
+        parameter_by_name = {
+            item.get("name"): item for item in parameters if isinstance(item, dict)
+        }
+        inputs = declaration["requested_inputs"]
+        if set(inputs) != set(parameter_by_name):
+            self._fail("config", "run", "library inputs must exactly match target design inputs")
+        for name, value in inputs.items():
+            parameter = parameter_by_name[name]
+            if not _finite(value):
+                self._fail("config", "run", f"library input {name} must be finite numeric")
+            minimum, maximum = parameter.get("minimum"), parameter.get("maximum")
+            if (minimum is not None and value < minimum) or (
+                maximum is not None and value > maximum
+            ):
+                self._fail("config", "run", f"library input {name} is outside design bounds")
+        campaign_start = campaign.get("train_start_utc")
+        campaign_end = campaign.get("oos_end_utc")
+        if not isinstance(campaign_start, str) or not isinstance(campaign_end, str):
+            self._fail("config", "run", "campaign must declare its evaluation horizon")
+        for start, end in windows:
+            if start < campaign_start or end > campaign_end or end <= start:
+                self._fail("config", "run", "library evaluation window is outside campaign horizon")
+        directions = design.get("declared_directions")
+        normalized = declaration["direction"].upper()
+        if not isinstance(directions, list) or normalized not in {
+            item.upper() for item in directions if isinstance(item, str)
+        }:
+            self._fail("config", "run", "library direction must be declared by the target design")
+
+    def _verify_materialization(
+        self, payload: JsonObject, config: MissionRunConfig, campaign_id: str
+    ) -> None:
+        declaration = config.library_declaration
+        assert declaration is not None
+        expected = {
+            "outcome": "materialized",
+            "campaign_id": campaign_id,
+            "design_id": config.design_id,
+            "version_id": declaration["version_id"],
+            "manifest_sha256": declaration["expected_manifest_sha256"],
+            "relpath": f"{config.design['strategy_id']}.mq5",
+            "target_strategy_id": config.design["strategy_id"],
+        }
+        for field, value in expected.items():
+            self._expect(payload, field, value, "materialize", "materialize_strategy_version")
+        for field in ("library_strategy_id", "evaluation_link_id", "source_sha256"):
+            self._config_string(payload.get(field), f"materialize.{field}")
+        if len(payload["source_sha256"]) != 64 or any(
+            char not in "0123456789abcdef" for char in payload["source_sha256"]
+        ):
+            self._fail("materialize", "materialize_strategy_version", "invalid source digest")
+        for field in ("target_strategy_version", "target_magic_number", "bytes_written"):
+            value = payload.get(field)
+            if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+                self._fail("materialize", "materialize_strategy_version", f"invalid {field}")
 
     def _validate_authorization(self, authorization: object) -> None:
         if not isinstance(authorization, dict) or set(authorization) - _AUTHORIZATION_FIELDS:

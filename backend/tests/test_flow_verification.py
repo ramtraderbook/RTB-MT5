@@ -13,6 +13,7 @@ sharing the same `conn`/`workspace_root`/`kernel_root`."""
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -35,11 +36,13 @@ from rtb.flow.errors import (
     KernelIntegrityError,
     SourceArtifactMissingError,
     StaleCompiledArtifactError,
+    VerificationError,
     WorkspacePathError,
 )
-from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT, scaffold_project
 from rtb.flow.models import (
     AcceptanceExample,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -51,6 +54,9 @@ from rtb.flow.models import (
     StrategyDesign,
 )
 from rtb.flow.verification import (
+    SmokeEvidenceClaim,
+    SmokeEvidenceClaimError,
+    SmokeEvidenceObservation,
     VerificationDeps,
     VerificationWorkspace,
     build_authoring_input_map,
@@ -59,6 +65,7 @@ from rtb.flow.verification import (
     verify_semantic,
     verify_smoke,
     verify_static,
+    with_target_owned_magic,
 )
 from rtb.storage import db
 from rtb.storage.campaigns import Campaign, CampaignRepository, CandidateRepository
@@ -337,6 +344,44 @@ def _register_and_author(
 
 def _ex5_path_for(tmp_path: Path, design_id: str, strategy_id: str) -> Path:
     return tmp_path / "generation" / design_id / "Experts" / f"{strategy_id}.ex5"
+
+
+def _draft_legacy_design_row(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    campaign: Campaign,
+    design: StrategyDesign,
+    design_id: str,
+) -> None:
+    """Draft a genuinely PRE-T4a `DRAFTED` row beside its real scaffolded workspace.
+
+    `register_strategy_design()` can only ever write today's canonical
+    document, and `strategy_designs.design_json` is write-once once the row
+    exists, so a legacy row can neither be produced by it nor produced and
+    then edited into that shape. It is produced the way the pre-T4a code
+    produced one: the real, idempotent `scaffold_project()` kernel/Include copy
+    first, then `StrategyDesignRepository.draft()` with the exact document that
+    version wrote -- today's canonical text with the ADDITIVE
+    `declared_directions` entry absent entirely. Every later step of the test
+    (sandboxed source write, real mint) is the ordinary production one.
+    """
+    scaffold_project(
+        design,
+        candidate_id=design_id,
+        workspace_root=tmp_path / "generation",
+        kernel_root=DEFAULT_KERNEL_ROOT,
+    )
+    canonical = design.model_dump_json()
+    legacy = canonical.replace('"declared_directions":null,', "", 1)
+    assert legacy != canonical
+    assert '"declared_directions"' not in legacy
+    StrategyDesignRepository(conn).draft(
+        campaign_id=campaign.id,
+        design_id=design_id,
+        design_json=legacy,
+        created_at_utc="2020-02-01T00:00:00Z",
+    )
 
 
 def _write_fake_ex5(
@@ -864,6 +909,91 @@ class TestFreezeAndMintSuccess:
             (record.candidate_id,),
         ).fetchall()
         assert log_rows == [("IDEA", "GENERATED")]
+
+
+class TestFreezeAndMintLegacyDeclaredDirections:
+    """Feature `reusable-strategy-library`, work unit T4a -- `freeze_and_mint`
+    must still mint a `DRAFTED` row written before `declared_directions` existed.
+
+    This is the surface where the regression was reachable in production:
+    `freeze_and_mint()` re-reads the row, reconstructs the design from the
+    row's own text, and hands both to `mint_generated_candidate()`, whose guard
+    byte-compares a fresh `design.model_dump_json()` against that text. The
+    reconstructed design emits `"declared_directions":null` while the legacy
+    row has no such key at all, so plain byte equality refused every pre-T4a
+    `DRAFTED` design. These tests drive the whole path -- real scaffold, real
+    draft, real mint -- with only the native boundaries faked, exactly as every
+    other test in this file does.
+    """
+
+    def test_a_pre_t4a_drafted_row_reaches_minted(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _structured_design(strategy_id="freeze-legacy-directions-01")
+        campaign = _make_campaign(conn)
+        design_id = "design-freeze-legacy-directions-01"
+        _draft_legacy_design_row(
+            conn, tmp_path, campaign=campaign, design=design, design_id=design_id
+        )
+        write_project_file(
+            _authoring_workspace(conn, tmp_path),
+            design_id=design_id,
+            relpath=f"{design.strategy_id}.mq5",
+            content=_GOOD_SOURCE,
+        )
+        _write_fake_ex5(tmp_path, design_id, design.strategy_id)
+
+        result = freeze_and_mint(
+            _verification_workspace(conn, tmp_path),
+            _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log()),
+            design_id=design_id,
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-legacy-directions-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        assert result["candidate_state"] == "GENERATED"
+        record = StrategyDesignRepository(conn).get(design_id)
+        assert record.status == "GENERATED"
+        # The row still holds the ORIGINAL pre-T4a text, verbatim: the
+        # accommodation read the legacy shape, it never rewrote it.
+        assert '"declared_directions"' not in record.design_json
+
+    def test_a_new_declared_design_still_reaches_minted(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The non-legacy half of the same guard: a design that DOES declare
+        its directions still mints, and its declaration is persisted verbatim."""
+        design = _structured_design(strategy_id="freeze-declared-directions-01").model_copy(
+            update={"declared_directions": (Direction.LONG,)}
+        )
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id="design-freeze-declared-directions-01",
+        )
+        _write_fake_ex5(tmp_path, "design-freeze-declared-directions-01", design.strategy_id)
+
+        result = freeze_and_mint(
+            _verification_workspace(conn, tmp_path),
+            _make_deps(diagnostic_fn=lambda ex5_path, inputs: _verifying_diagnostic_log()),
+            design_id="design-freeze-declared-directions-01",
+            campaign_id=campaign.campaign_id,
+            candidate_id="cand-freeze-declared-directions-01",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "minted"
+        record = StrategyDesignRepository(conn).get("design-freeze-declared-directions-01")
+        assert json.loads(record.design_json)["declared_directions"] == ["long"]
 
 
 class TestFreezeAndMintFailPathsMintNothing:
@@ -2936,3 +3066,348 @@ class TestSymlinkedAncestorDirectoryRefused:
                 now_utc="2020-02-02T00:00:00Z",
                 usage_fn=_usage_fn,
             )
+
+
+class TestVerifySmokeEvidenceSeam:
+    """Work unit T3.1 at the PURE layer: the seam `verify_smoke()` calls.
+
+    What this class pins is the boundary rather than the library: the sink
+    receives the run's pre-run CLAIM and then its OBSERVED result -- both under
+    one run identity the run itself minted -- together with the digests of the
+    exact artifacts the run executed against. The two phases fail DIFFERENTLY and
+    that is the correction: a claim that cannot be made durable stops the run
+    before a backtest is spent, while an observation fault is still isolated
+    because by then the measurement is already taken. A run whose artifacts
+    changed underneath it is REFUSED: it leaves its claim and NO observation,
+    because a verdict that belongs to neither state is never persisted. Nothing
+    here touches MT5 or a production database -- the smoke seam is the default
+    fake.
+    """
+
+    def _sink(self, captured: list[object]):
+        def _record(request: object) -> dict[str, object]:
+            captured.append(request)
+            return {"status": "recorded", "smoke_receipt_id": "smoke-test"}
+
+        return _record
+
+    def test_the_seam_receives_the_observed_result_and_both_subject_digests(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-seam-01")
+        campaign = _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsm-seam-01"
+        )
+        ex5_path = _write_fake_ex5(tmp_path, "design-vsm-seam-01", design.strategy_id)
+        mq5_path = ex5_path.with_suffix(".mq5")
+        workspace = _verification_workspace(conn, tmp_path)
+        captured: list[object] = []
+
+        result = verify_smoke(
+            workspace,
+            _make_deps(smoke_fn=lambda ex5_path, inputs: SmokeReport(passed=False, trades=3)),
+            design_id="design-vsm-seam-01",
+            evidence_sink=self._sink(captured),
+        )
+
+        assert result["passed"] is False
+        assert result["trades"] == 3
+        assert result["smoke_evidence"] == {
+            "status": "recorded",
+            "smoke_receipt_id": "smoke-test",
+        }
+        # TWO phases, in causal order: the claim before the run and the
+        # observation after it, both under the SAME run identity.
+        assert len(captured) == 2
+        claim_request, request = captured
+        assert isinstance(claim_request.evidence, SmokeEvidenceClaim)
+        assert isinstance(request.evidence, SmokeEvidenceObservation)
+        assert claim_request.run_identity == request.run_identity
+        assert len(request.run_identity) == 32
+        assert result["smoke_evidence_claim"] == {
+            "status": "recorded",
+            "smoke_receipt_id": "smoke-test",
+        }
+        assert request.design_id == "design-vsm-seam-01"
+        assert request.campaign_id == campaign.campaign_id
+        assert request.campaign_row_id == campaign.id
+        assert request.strategy_id == design.strategy_id
+        claim = claim_request.evidence
+        assert claim.subject_source_sha256 == hash_ea_source(mq5_path)
+        assert claim.subject_ex5_sha256 == verification_module._hash_ex5(ex5_path)
+        assert claim.symbol == "EURUSD"
+        assert claim.timeframe == "M15"
+        assert claim.kernel_version == _KERNEL_VERSION
+        observation = request.evidence
+        assert observation.passed is False
+        assert observation.trades == 3
+        assert observation.subject_source_sha256 == hash_ea_source(mq5_path)
+        assert observation.subject_ex5_sha256 == verification_module._hash_ex5(ex5_path)
+        assert observation.receipt_source_sha256 == observation.subject_source_sha256
+        assert observation.receipt_ex5_sha256 == observation.subject_ex5_sha256
+        assert observation.generation_attempt_id is None
+        assert observation.symbol == "EURUSD"
+        assert observation.timeframe == "M15"
+        assert observation.kernel_version == _KERNEL_VERSION
+
+    def test_an_absent_seam_leaves_the_payload_unchanged(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-noseam-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-noseam-01")
+        _write_fake_ex5(tmp_path, "design-vsm-noseam-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+
+        result = verify_smoke(workspace, _make_deps(), design_id="design-vsm-noseam-01")
+
+        assert result == {
+            "status": "ok",
+            "passed": True,
+            "trades": 5,
+            "messages": [],
+        }
+
+    def test_a_claim_that_cannot_be_persisted_stops_the_run_before_it_starts(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """THE ONE SEAM FAULT THAT MAY NOT BE ISOLATED (T3.1 correction).
+
+        The claim is what keeps a lost result from being read as an older
+        verdict. Isolating a failed claim let the run proceed anyway, so a result
+        that never reached storage left the PREVIOUS reading at the head of the
+        durable history -- the exact state the claim exists to rule out. So the
+        refusal happens BEFORE the terminal backtest is dispatched: the seam is
+        never reached, and no measurement is spent on a run whose outcome could
+        not be made visible.
+        """
+        design = _design(strategy_id="vsm-claimfail-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsm-claimfail-01"
+        )
+        _write_fake_ex5(tmp_path, "design-vsm-claimfail-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        dispatched: list[Path] = []
+
+        def _broken(_request: object) -> dict[str, object]:
+            raise RuntimeError("C:/a/path/that must never travel into a tool result")
+
+        def _smoke(ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
+            dispatched.append(ex5_path)
+            return SmokeReport(passed=True, trades=5)
+
+        with pytest.raises(SmokeEvidenceClaimError) as refusal:
+            verify_smoke(
+                workspace,
+                _make_deps(smoke_fn=_smoke),
+                design_id="design-vsm-claimfail-01",
+                evidence_sink=_broken,
+            )
+
+        # No backtest, no verdict, no claim: the run never started.
+        assert dispatched == []
+        assert "RuntimeError" in str(refusal.value)
+        assert "C:/a/path" not in str(refusal.value)
+
+    def test_a_non_mapping_claim_return_stops_the_run_before_it_starts(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """A sink that returns no mapping states no outcome, so it is no claim.
+
+        "The store probably took it" is not a durable claim. A non-mapping return
+        reports nothing at all, so the seam must treat it exactly like a raised
+        fault rather than assume persistence. The bounded error name travels; the
+        run does not.
+        """
+        design = _design(strategy_id="vsm-claimshape-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsm-claimshape-01"
+        )
+        _write_fake_ex5(tmp_path, "design-vsm-claimshape-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        dispatched: list[Path] = []
+
+        def _smoke(ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
+            dispatched.append(ex5_path)
+            return SmokeReport(passed=True, trades=5)
+
+        with pytest.raises(SmokeEvidenceClaimError) as refusal:
+            verify_smoke(
+                workspace,
+                _make_deps(smoke_fn=_smoke),
+                design_id="design-vsm-claimshape-01",
+                evidence_sink=lambda _request: "not-a-mapping",
+            )
+
+        assert dispatched == []
+        assert "SmokeEvidencePayloadError" in str(refusal.value)
+
+    def test_an_observation_fault_after_the_run_is_still_isolated(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The OTHER phase keeps its isolation, and the asymmetry is the point.
+
+        By the time the observation is projected the backtest has been spent and
+        its verdict is real, so failing the call could not un-take the
+        measurement -- it would only destroy the one fact the run produced. The
+        claim is still durable, so the outstanding run stays nameable.
+        """
+        design = _design(strategy_id="vsm-obsfault-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsm-obsfault-01"
+        )
+        _write_fake_ex5(tmp_path, "design-vsm-obsfault-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        captured: list[object] = []
+
+        def _sink(request: object) -> dict[str, object]:
+            captured.append(request)
+            if isinstance(request.evidence, SmokeEvidenceObservation):
+                raise RuntimeError("C:/a/path/that must never travel into a tool result")
+            return {"status": "recorded", "smoke_receipt_id": "smoke-test"}
+
+        result = verify_smoke(
+            workspace,
+            _make_deps(),
+            design_id="design-vsm-obsfault-01",
+            evidence_sink=_sink,
+        )
+
+        assert result["status"] == "ok"
+        assert result["passed"] is True
+        assert result["trades"] == 5
+        evidence = result["smoke_evidence"]
+        assert evidence["status"] == "failed"
+        assert evidence["error"] == "RuntimeError"
+        assert "C:/a/path" not in evidence["message"]
+        # The CLAIM was made durable first, and both phases were attempted.
+        assert result["smoke_evidence_claim"] == {
+            "status": "recorded",
+            "smoke_receipt_id": "smoke-test",
+        }
+        assert len(captured) == 2
+        assert isinstance(captured[0].evidence, SmokeEvidenceClaim)
+        assert captured[0].run_identity == captured[1].run_identity
+
+    def test_a_binary_replaced_during_the_run_is_refused_and_observes_nothing(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-swap-01")
+        _register_and_author(conn, tmp_path, design=design, design_id="design-vsm-swap-01")
+        ex5_path = _write_fake_ex5(tmp_path, "design-vsm-swap-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        captured: list[object] = []
+
+        def _smoke(_ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
+            ex5_path.write_bytes(b"a-different-binary")
+            return SmokeReport(passed=True, trades=5)
+
+        with pytest.raises(StaleCompiledArtifactError):
+            verify_smoke(
+                workspace,
+                _make_deps(smoke_fn=_smoke),
+                design_id="design-vsm-swap-01",
+                evidence_sink=self._sink(captured),
+            )
+
+        # The claim is recorded BEFORE the run -- that is the write-ahead half --
+        # and NO observation follows it. A verdict that belongs to neither state
+        # is never persisted, so the run stays visibly unresolved rather than
+        # disappearing and leaving an older reading at the head of the history.
+        assert len(captured) == 1
+        assert isinstance(captured[0].evidence, SmokeEvidenceClaim)
+
+    def test_a_receipt_swapped_during_the_run_is_refused(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        design = _design(strategy_id="vsm-receiptswap-01")
+        _register_and_author(
+            conn, tmp_path, design=design, design_id="design-vsm-receiptswap-01"
+        )
+        ex5_path = _write_fake_ex5(tmp_path, "design-vsm-receiptswap-01", design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        captured: list[object] = []
+
+        def _smoke(_ex5_path: Path, inputs: dict[str, int | float | bool]) -> SmokeReport:
+            verification_module._write_compile_receipt(
+                ex5_path.parent.parent,
+                "design-vsm-receiptswap-01",
+                design.strategy_id,
+                "b" * 64,
+                "c" * 64,
+            )
+            return SmokeReport(passed=True, trades=5)
+
+        with pytest.raises(StaleCompiledArtifactError):
+            verify_smoke(
+                workspace,
+                _make_deps(smoke_fn=_smoke),
+                design_id="design-vsm-receiptswap-01",
+                evidence_sink=self._sink(captured),
+            )
+
+        # Same shape as the binary-swap case: the claim, and no observation.
+        assert len(captured) == 1
+        assert isinstance(captured[0].evidence, SmokeEvidenceClaim)
+
+
+# --- the target-owned magic input (work unit T4b, part 2) -----------------
+
+
+class TestTheTargetOwnedMagicInput:
+    """`InpMagicNumber` is the TARGET's identity, supplied and never inferred.
+
+    A reused library version's target design owns a native `strategies` row, and
+    the magic that row allocates is what every dispatch of that candidate must
+    run under. The design's own declaration cannot derive it (it is per TARGET),
+    so it is ADDED to the input map by one documented rule -- used both by the
+    map builder and by the adapter seam that carries the identity into an
+    already-built map -- and a value that is not a positive integer is refused
+    rather than passed through.
+    """
+
+    def test_an_explicitly_resolved_magic_joins_the_input_map(self) -> None:
+        design = _design(strategy_id="magic-map-01")
+
+        inputs = build_authoring_input_map(design, diagnostic=False, magic_number=4242)
+
+        assert inputs["InpMagicNumber"] == 4242
+        assert "InpMagicNumber" not in build_authoring_input_map(design, diagnostic=False)
+        assert "InpMagicNumber" in build_authoring_input_map(
+            design, diagnostic=True, magic_number=4242
+        )
+
+    @pytest.mark.parametrize("value", [0, -1, True, "4242", 4242.0])
+    def test_a_magic_that_is_not_a_positive_integer_is_refused(self, value: object) -> None:
+        design = _design(strategy_id="magic-map-bad-01")
+
+        with pytest.raises(VerificationError):
+            build_authoring_input_map(
+                design, diagnostic=True, magic_number=value  # type: ignore[arg-type]
+            )
+
+    def test_the_adapter_facing_rule_adds_the_identity_to_a_built_map(self) -> None:
+        """The map the tester receives is the flow's map PLUS the identity."""
+        built = build_authoring_input_map(_design(strategy_id="magic-map-02"), diagnostic=False)
+
+        effective = with_target_owned_magic(built, 4242)
+
+        assert effective == {**built, "InpMagicNumber": 4242}
+        assert "InpMagicNumber" not in built
+
+    @pytest.mark.parametrize("value", [0, -1, True, "4242", 4242.0])
+    def test_the_adapter_facing_rule_refuses_a_non_magic_value(self, value: object) -> None:
+        built = build_authoring_input_map(_design(strategy_id="magic-map-bad-02"), diagnostic=False)
+
+        with pytest.raises(VerificationError):
+            with_target_owned_magic(built, value)  # type: ignore[arg-type]
+
+    def test_an_authored_designs_map_is_unchanged_without_a_magic(self) -> None:
+        design = _design(strategy_id="magic-map-03")
+
+        assert build_authoring_input_map(design, diagnostic=False) == {
+            "FastPeriod": 10,
+            "InpMaxPositions": 1,
+            "InpFixedLot": 0.1,
+            "InpRiskPerTrade": 0.0,
+            "InpDiagnosticMode": False,
+        }

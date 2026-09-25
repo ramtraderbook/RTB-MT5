@@ -31,7 +31,7 @@ covered by the existing whole-tree structural source-scan in
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from enum import StrEnum
 from typing import Literal
 
@@ -145,10 +145,31 @@ _MODEL_CONFIG = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
 
 class Direction(StrEnum):
-    """A trade direction a strategy may take."""
+    """A trade direction a strategy may take.
+
+    The MEMBER NAMES (`LONG`/`SHORT`) are the closed vocabulary the reusable
+    strategy library declares and reports directions in
+    (`rtb.strategy_library.models.LIBRARY_DIRECTIONS` is derived from them);
+    the VALUES stay lowercase because they are the tokens this module has
+    always validated."""
 
     LONG = "long"
     SHORT = "short"
+
+
+def _direction_member(value: str) -> Direction | None:
+    """The `Direction` member a declared direction token names, or `None`.
+
+    Case-insensitive on purpose (a JSON declaration may legitimately arrive as
+    `LONG`, `long` or `Long`), and anchored to the enum's own MEMBER NAMES so
+    the accepted tokens cannot drift from the closed set: a new member becomes
+    representable without an edit here, and an unknown token is still refused.
+    """
+    normalized = value.strip().upper()
+    for member in Direction:
+        if member.name == normalized:
+            return member
+    return None
 
 
 class ParameterType(StrEnum):
@@ -1000,6 +1021,46 @@ class StrategyDesign(BaseModel):
     schema_version: Literal[1, 2]
     strategy_id: str
     market: MarketSpec
+    # `declared_directions` (feature `reusable-strategy-library`, work unit
+    # T4a). OPTIONAL, immutable, and the ONLY structured direction fact a
+    # `StrategyDesign` has ever carried -- `StrategyRequest.directions`
+    # describes an authoring INTENT and is deliberately not persisted into the
+    # design, so nothing downstream can read a direction out of a design
+    # before this field exists.
+    #
+    # ABSENT MEANS UNKNOWN, NEVER "NEITHER". Every design registered before
+    # this field existed carries `None`, and read-back through
+    # `StrategyDesign.model_validate_json()` must stay constructible forever
+    # (R2-B): so `None` is reported by every consumer as "this version has no
+    # direction declaration" (the reusable library's `unknown`), never as a
+    # claim that the strategy trades no direction at all.
+    #
+    # DECLARED, NEVER INFERRED, AND CONFIRMED BY THE AUTHOR. This is a
+    # DECLARATION the author makes -- the human confirms the exact interpreted
+    # strategy at the existing preparation boundary
+    # (`docs/AUTHOR_INTENT_CONFIRMATION.md`), and the declaration is part of
+    # that interpretation. Nothing in this codebase derives it from
+    # `StrategyRequest.directions`, from the `logic` prose, from the accepted
+    # `acceptance_examples`, from the authored source, or from a lifecycle
+    # state, and this shape layer does not claim to enforce the human
+    # approval: it records what the author declared. A server that guessed a
+    # direction here would be minting a support claim nobody made.
+    #
+    # IT IS A DECLARATION, NOT EVIDENCE, AND NOT AN APPROVAL. Declaring a
+    # direction grants nothing: the library treats a declared direction as
+    # usable for a proposed evaluation ONLY when this same immutable design
+    # carries a matching `AcceptanceExample` that a native semantic run
+    # actually VERIFIED (`expected_long_signal=True` /
+    # `expected_short_signal=True` on the same example id), bound to the exact
+    # published version. It scopes nothing else: no mint gate, no campaign
+    # policy, no OOS permission and no profitability claim reads it.
+    #
+    # CANONICALIZED, because `strategy_designs.design_json` is write-once and
+    # `mint_generated_candidate()` byte-compares the fresh design against
+    # stored text (apart from the exact legacy omission of this field). A case-insensitive,
+    # deduplicated, enum-ordered tuple makes the persisted bytes a function of
+    # the declared SET rather than of the author's casing or ordering.
+    declared_directions: tuple[Direction, ...] | None = None
     behavior: str
     signals: SignalSpec
     risk: PositionSizing
@@ -1018,6 +1079,50 @@ class StrategyDesign(BaseModel):
                 f"{_STRATEGY_ID_PATTERN.pattern!r}"
             )
         return value
+
+    @field_validator("declared_directions", mode="before")
+    @classmethod
+    def _canonical_declared_directions(cls, value: object) -> object:
+        """Canonicalize the declared directions, or refuse the declaration.
+
+        `mode="before"` so a raw JSON array of strings is normalized before
+        pydantic's own enum coercion sees it, which is what makes `LONG`,
+        `long` and `Long` one declaration instead of three.
+
+        AN EMPTY LIST IS REFUSED rather than treated as "no directions": the
+        field's ABSENCE is the representation of "unknown", and an explicitly
+        empty declaration would be a positive claim that the strategy trades
+        nothing -- a statement no strategy in this codebase can honour and one
+        a reader would have no way to tell apart from a satisfied condition.
+        Omitting the field is the honest way to say nothing.
+        """
+        if value is None:
+            return None
+        if isinstance(value, (str, bytes)) or not isinstance(value, Sequence):
+            raise ValueError(
+                "declared_directions must be a list of direction values (LONG/SHORT) or null"
+            )
+        declared: set[Direction] = set()
+        for item in value:
+            if not isinstance(item, str):
+                raise ValueError(
+                    f"declared_directions entries must be strings, got {item!r} -- a "
+                    "direction is declared by name and nothing else"
+                )
+            member = _direction_member(item)
+            if member is None:
+                raise ValueError(
+                    f"declared direction {item!r} is not one of "
+                    f"{[candidate.name for candidate in Direction]!r}"
+                )
+            declared.add(member)
+        if not declared:
+            raise ValueError(
+                "declared_directions must declare at least one direction when it is present; "
+                "an empty declaration asserts that the strategy trades no direction at all. "
+                "Omit the field to leave the directions unknown"
+            )
+        return tuple(member for member in Direction if member in declared)
 
     @field_validator("acceptance_examples")
     @classmethod

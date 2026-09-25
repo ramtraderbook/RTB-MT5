@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
+from urllib.parse import urljoin
 
 import pytest
 from fastapi.testclient import TestClient
@@ -36,6 +37,19 @@ def test_visual_report_html_and_each_closed_asset_route_are_servable(tmp_path: P
         assert response.status_code == 200
         assert response.headers["x-content-type-options"] == "nosniff"
     assert client.get("/reports/final-results/unexpected.js").status_code == 404
+
+
+def test_visual_report_links_to_pipeline_atlas_without_losing_filter_context(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+    report_url = "/reports/final-results.html?verdict=approved"
+    report = client.get(report_url)
+
+    assert report.status_code == 200
+    assert 'href="../pipeline-map/pipeline-atlas.html"' in report.text
+    assert 'target="_blank" rel="noopener noreferrer"' in report.text
+    assert client.get(urljoin(report_url, "../pipeline-map/pipeline-atlas.html")).status_code == 200
 
 
 def test_visual_catalogue_uses_only_complete_final_evaluations(tmp_path: Path) -> None:

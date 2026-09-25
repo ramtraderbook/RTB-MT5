@@ -101,6 +101,8 @@ from rtb.campaign.manifest import hash_ea_source
 from rtb.flow.errors import FlowError
 from rtb.flow.models import StrategyDesign
 from rtb.flow.verification import (
+    PublicationSink,
+    SmokeEvidenceSink,
     VerificationDeps,
     VerificationWorkspace,
     _hash_ex5,
@@ -111,6 +113,7 @@ from rtb.flow.verification import (
     verify_semantic,
     verify_smoke,
     verify_static,
+    with_target_owned_magic,
 )
 from rtb.identifiers import validate_identifier
 from rtb.mcp.campaign_binding import (
@@ -124,6 +127,16 @@ from rtb.mt5client.connection import MT5Connection
 from rtb.storage.campaigns import Campaign
 from rtb.storage.errors import StorageError
 from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.storage.strategy_library import (
+    StrategyLibraryConflictError,
+    StrategyLibraryIntegrityError,
+    StrategyLibraryPendingReuseRepository,
+)
+from rtb.strategy_library.materialization import (
+    StrategyMagicBindingRefusedError,
+    StrategyMagicBindingUnknownDesignError,
+    StrategyReuseMagicAuthority,
+)
 from rtb.tester.errors import (
     BacktestError,
     CompileLaunchError,
@@ -169,13 +182,38 @@ class VerificationContext:
     each resolves its `design_id`'s own stored campaign and refuses when
     it is not this one. (That sentence used to read "nothing in this
     field's presence changes their behaviour", which was true then and
-    is not now.)"""
+    is not now.)
+
+    `publication_sink` (feature `reusable-strategy-library`, work unit
+    T2) is the OPTIONAL post-mint projection `freeze_and_mint()` calls
+    once its candidate row has committed. It is injected rather than
+    imported because `rtb.flow` must never import
+    `rtb.strategy_library` -- the dependency points one way, and the
+    `Protocol` in `rtb.flow.verification` is the seam. `None` (the
+    default) leaves the mint payload byte-for-byte what it was before
+    the hook existed; the research composition root supplies a real one
+    through `rtb.mcp.session.build_live_research_session()`. A sink that
+    fails does NOT fail the mint: `freeze_and_mint()` returns the
+    projection's outcome BESIDE the native result.
+
+    `smoke_evidence_sink` (work unit T3.1) is the OPTIONAL native
+    smoke-evidence seam, on the same terms and for the same one-way
+    dependency: `verify_smoke()` builds the observation from the
+    `SmokeReport` its own injected seam returned plus the digests it took
+    on both sides of the run and hands it here. THERE IS NO ARGUMENT ON
+    ANY TOOL THAT CAN CARRY ONE -- no verdict, no digest, no path -- so a
+    caller-declared smoke PASS has no representation. With `None` the
+    `run_smoke` payload is exactly what it was before this seam existed,
+    which is what a composition that has no library context gets.
+    """
 
     workspace: VerificationWorkspace
     deps: VerificationDeps
     now_fn: Callable[[], str]
     usage_fn: Callable[[Campaign, StrategyDesign, CampaignUsageInputs], CampaignUsage]
     campaign: BoundCampaign
+    publication_sink: PublicationSink | None = None
+    smoke_evidence_sink: SmokeEvidenceSink | None = None
 
 
 def _text_result(payload: object) -> list[types.TextContent]:
@@ -253,6 +291,22 @@ def _require_bound_design(ctx: VerificationContext, design_id: object) -> None:
     per module for the same reason `_text_result`/`_error_result`/
     `_require_arguments` already are."""
     require_bound_design(ctx.workspace.conn, ctx.campaign, design_id)
+
+
+def _require_no_pending_library_reuse(ctx: VerificationContext, design_id: object) -> None:
+    """Refuse every verify/mint tool while a reuse write-ahead marker is pending."""
+    if not isinstance(design_id, str):
+        raise ValueError("design_id must be a string")
+    row = ctx.workspace.conn.execute(
+        "SELECT 1 FROM strategy_designs WHERE design_id=?", (design_id,)
+    ).fetchone()
+    if row is not None:
+        try:
+            StrategyLibraryPendingReuseRepository(
+                ctx.workspace.conn
+            ).require_no_unresolved_reuse_marker(design_id)
+        except (StrategyLibraryConflictError, StrategyLibraryIntegrityError) as exc:
+            raise StrategyMagicBindingRefusedError(str(exc)) from exc
 
 
 def _reserve_mission_model1_dispatch(
@@ -356,6 +410,100 @@ def _with_mission_model1_reservation(
     return replace(ctx.deps, diagnostic_backtest_fn=diagnostic)
 
 
+def _publication_sink(ctx: VerificationContext) -> PublicationSink | None:
+    """The optional post-mint projection this bundle carries, if any.
+
+    An ordinary attribute read in production -- `VerificationContext` declares
+    the field. The `except AttributeError` is narrow and deliberate: this field
+    was added to a context that some compositions supply as an
+    attribute-compatible STAND-IN rather than as the dataclass itself (a host
+    embedding the adapter, or a test double modelling rebind routing). For those,
+    "no sink" is the truthful answer, because the projection is optional by
+    contract and an absent one is a supported state rather than a fault. Nothing
+    else about the context is read this way: every other field is required, and a
+    missing one SHOULD raise.
+    """
+    try:
+        return ctx.publication_sink
+    except AttributeError:
+        return None
+
+
+def _with_target_owned_magic(
+    ctx: VerificationContext, deps: VerificationDeps, design_id: object
+) -> VerificationDeps:
+    """Bind the TARGET's own strategy magic to every authoring dispatch (T4b/2).
+
+    WHERE THE IDENTITY COMES FROM. A reused library version's target design owns
+    a native `strategies` row -- its `(strategy_id, version)` identity and the
+    globally unique `magic_number` that row allocates -- provisioned at
+    materialization time, BEFORE any of these dispatches. This is the boundary
+    that makes that identity the one that actually runs: the map every tester
+    seam receives gains `InpMagicNumber`, so a reused candidate never spends an
+    authoring evaluation under the retained source's own compiled default.
+
+    RESOLVED BEFORE ANYTHING RUNS, deliberately: the authority is asked here, in
+    the handler, rather than from inside a seam. A design this database does not
+    treat as a reuse answers `None` and `deps` is returned UNCHANGED, so the
+    ordinary authored path is byte-identical to what it was. A provisioned reuse
+    whose identity row is missing, whose recorded magic differs, or whose
+    symbol/timeframe is not the one its reuse link was recorded against RAISES --
+    and because that happens before `verify_smoke`/`verify_semantic`/
+    `freeze_and_mint` is even called, no backtest is spent and no evidence claim
+    or candidate is written.
+
+    BUILT FROM THE SESSION'S OWN DATABASE -- the store the reuse link rows live
+    in -- so no tool argument can name anything about it.
+    """
+    if not isinstance(design_id, str) or not design_id:
+        raise ValueError("design_id must be a string")
+    connection = ctx.workspace.conn
+    if not isinstance(connection, sqlite3.Connection):
+        # A composition that supplies an attribute-compatible STAND-IN context
+        # rather than the dataclass itself (a host embedding the adapter, or a
+        # test double modelling rebind routing) has no reusable library to
+        # consult, and "no binding" is the truthful answer for it -- the same
+        # narrow tolerance `_publication_sink()` and `_smoke_evidence_sink()`
+        # apply, and for the same reason. A REAL connection is always a
+        # `sqlite3.Connection`, so the only thing this can skip is a stand-in.
+        return deps
+    try:
+        magic = StrategyReuseMagicAuthority(connection)(design_id)
+    except StrategyMagicBindingUnknownDesignError:
+        # A DESIGN THIS DATABASE DOES NOT HOLD HAS NO REUSE TO BIND, and the
+        # sharper answer for it belongs to the design-keyed tool that is about
+        # to run -- `DesignNotFoundError`, or the bind refusal. Answering here
+        # with this library's own vocabulary would replace that diagnostic.
+        return deps
+    if magic is None:
+        return deps
+
+    def smoke(ex5_path, input_map):
+        return deps.smoke_fn(ex5_path, with_target_owned_magic(input_map, magic))
+
+    def diagnostic(ex5_path, input_map):
+        return deps.diagnostic_backtest_fn(ex5_path, with_target_owned_magic(input_map, magic))
+
+    return replace(deps, smoke_fn=smoke, diagnostic_backtest_fn=diagnostic)
+
+
+def _smoke_evidence_sink(ctx: VerificationContext) -> SmokeEvidenceSink | None:
+    """The optional native smoke-evidence seam this bundle carries, if any.
+
+    An ordinary attribute read in production -- `VerificationContext` declares
+    the field. The narrow `except AttributeError` mirrors `_publication_sink()`
+    and exists for the identical case: a composition that supplies an
+    attribute-compatible STAND-IN context rather than the dataclass itself. For
+    those, "no sink" is the truthful answer, because the seam is optional by
+    contract -- a server with no library context records no evidence and changes
+    nothing about the smoke run it still performs.
+    """
+    try:
+        return ctx.smoke_evidence_sink
+    except AttributeError:
+        return None
+
+
 def _map_database_error(handler: _VerificationToolHandler) -> _VerificationToolHandler:
     def wrapped(connection: MT5Connection, arguments: dict[str, object]) -> list[types.TextContent]:
         try:
@@ -392,10 +540,13 @@ def _make_compile_handler(
             # of there being only one key today.
             _require_arguments(arguments, ("design_id",))
             _require_bound_design(ctx, arguments["design_id"])
+            _require_no_pending_library_reuse(ctx, arguments["design_id"])
             result = verify_compile(ctx.workspace, ctx.deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
+            return _error_result(exc)
+        except StrategyMagicBindingRefusedError as exc:
             return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
@@ -424,10 +575,13 @@ def _make_static_handler(
             # of there being only one key today.
             _require_arguments(arguments, ("design_id",))
             _require_bound_design(ctx, arguments["design_id"])
+            _require_no_pending_library_reuse(ctx, arguments["design_id"])
             result = verify_static(ctx.workspace, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
+            return _error_result(exc)
+        except StrategyMagicBindingRefusedError as exc:
             return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
@@ -436,6 +590,33 @@ def _make_static_handler(
         return _text_result(result)
 
     return _handler
+
+
+_SMOKE_ARGUMENTS: tuple[str, ...] = ("design_id", "mission_id", "idempotency_key")
+"""Every key `run_smoke` accepts, and therefore every key a caller may send.
+
+CLOSED ON PURPOSE. The tool observes a smoke run and persists what it observed;
+its result is not an input. A caller that sends `passed`, `trades`,
+`smoke_receipt_id`, `subject_ex5_sha256`, `source_sha256`, `evidence` or a path
+is refused by NAME rather than silently ignored -- an ignored key would let a
+caller believe its declared verdict had been recorded, which is exactly the
+fabricated-qualification shape this feature exists to make unrepresentable.
+"""
+
+
+def _unexpected_smoke_argument_result(name: str) -> list[types.TextContent]:
+    return _text_result(
+        {
+            "status": "error",
+            "error": "UnexpectedArgumentError",
+            "message": (
+                f"unexpected argument {name!r}: run_smoke accepts "
+                + ", ".join(_SMOKE_ARGUMENTS)
+                + " -- never a declared verdict, a source or binary digest, or a path; the "
+                "observed result is produced by the run itself"
+            ),
+        }
+    )
 
 
 def _make_smoke_handler(
@@ -456,11 +637,26 @@ def _make_smoke_handler(
             # of there being only one key today.
             _require_arguments(arguments, ("design_id",))
             _require_bound_design(ctx, arguments["design_id"])
-            deps = _with_mission_model1_reservation(ctx, arguments, operation="run_smoke")
-            result = verify_smoke(ctx.workspace, deps, design_id=arguments["design_id"])
+            _require_no_pending_library_reuse(ctx, arguments["design_id"])
+            for name in arguments:
+                if name not in _SMOKE_ARGUMENTS:
+                    return _unexpected_smoke_argument_result(name)
+            deps = _with_target_owned_magic(
+                ctx,
+                _with_mission_model1_reservation(ctx, arguments, operation="run_smoke"),
+                arguments["design_id"],
+            )
+            result = verify_smoke(
+                ctx.workspace,
+                deps,
+                design_id=arguments["design_id"],
+                evidence_sink=_smoke_evidence_sink(ctx),
+            )
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
+            return _error_result(exc)
+        except StrategyMagicBindingRefusedError as exc:
             return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
@@ -489,11 +685,18 @@ def _make_semantic_handler(
             # of there being only one key today.
             _require_arguments(arguments, ("design_id",))
             _require_bound_design(ctx, arguments["design_id"])
-            deps = _with_mission_model1_reservation(ctx, arguments, operation="run_semantic")
+            _require_no_pending_library_reuse(ctx, arguments["design_id"])
+            deps = _with_target_owned_magic(
+                ctx,
+                _with_mission_model1_reservation(ctx, arguments, operation="run_semantic"),
+                arguments["design_id"],
+            )
             result = verify_semantic(ctx.workspace, deps, design_id=arguments["design_id"])
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
+            return _error_result(exc)
+        except StrategyMagicBindingRefusedError as exc:
             return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
@@ -566,7 +769,14 @@ def _make_freeze_and_mint_handler(
             # argument check cannot see that: the argument is honest.
             # The refusal has to key on the design.
             _require_bound_design(ctx, arguments["design_id"])
-            deps = _with_mission_model1_reservation(ctx, arguments, operation="freeze_and_mint")
+            _require_no_pending_library_reuse(ctx, arguments["design_id"])
+            deps = _with_target_owned_magic(
+                ctx,
+                _with_mission_model1_reservation(
+                    ctx, arguments, operation="freeze_and_mint"
+                ),
+                arguments["design_id"],
+            )
             result = freeze_and_mint(
                 ctx.workspace,
                 deps,
@@ -579,10 +789,13 @@ def _make_freeze_and_mint_handler(
                 # tool schema and ignored by the production usage function.
                 generation=arguments.get("generation"),
                 complexity_score=arguments.get("complexity_score"),
+                publication_sink=_publication_sink(ctx),
             )
         except KeyError as exc:
             return _missing_argument_result(exc)
         except CampaignBindingError as exc:
+            return _error_result(exc)
+        except StrategyMagicBindingRefusedError as exc:
             return _error_result(exc)
         except (FlowError, ValidationError) as exc:
             return _error_result(exc)
@@ -637,7 +850,11 @@ _SMOKE_TOOL = types.Tool(
         "Run one sanity smoke backtest (research backtest computation) over a registered "
         "design's compiled artifact -- requires compile_project to have run first. "
         "Advisory triage, not a minting gate: a failing smoke run is ok:true with "
-        "passed:false, because reporting the verdict IS this tool's job. Refused for a "
+        "passed:false, because reporting the verdict IS this tool's job. The observed "
+        "result is recorded by the run itself, bound to the source, the compiled binary "
+        "and the fresh compile receipt it actually executed against -- no argument of "
+        "this tool can declare a verdict, a digest or a path, and an unexpected argument "
+        "is refused by name rather than ignored. Refused for a "
         "design registered under a campaign other than the one this server was launched "
         "against (--campaign-id) -- this run uses that campaign's evidence window."
         + OK_CONTRACT_NOTE

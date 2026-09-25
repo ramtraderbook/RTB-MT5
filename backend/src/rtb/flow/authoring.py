@@ -17,7 +17,8 @@ blocks in a strict, atomicity-preserving order -- validate (pure) ->
 see this module's own function docstring for why that order is the one
 that can never leave an orphaned authoritative row.
 
-`list_project_files()`/`read_project_file()`/`write_project_file()` all
+`list_project_files()`/`read_project_file()`/`read_project_file_bytes()`/
+`write_project_file()` all
 resolve a design's own workspace directory
 (`workspace_root/<design_id>/`) via the SAME two-layer discipline
 `rtb.flow.generation.scaffold_project()` and `rtb.flow.adapters.
@@ -40,6 +41,36 @@ write can ever land under `Include/` -- the audited, sha256-pinned
 kernel copy `scaffold_project()` wrote is structurally unreachable by a
 `write_project_file()` call (design-slice4b-i.md § "Threat Matrix").
 
+`write_project_file_exclusive()` (feature `reusable-strategy-library`,
+work unit T4b) is the SIBLING that cannot replace an existing
+destination, added next to `write_project_file()` rather than by
+changing it, because the ordinary LLM-authoring semantics -- "write my
+content at this name" -- are exactly what confined library
+materialization must not have. It reuses this module's whole write
+sandbox (safe `design_id` slug, realpath containment under the design's
+own `Experts/`, no symlink/junction component, no `Include/`, `.mq5`
+only, DRAFTED-only, inside the shared write lock) and differs in
+exactly two respects, both deliberate:
+
+- the destination is DERIVED from the design's own persisted row
+  (`<StrategyDesign.strategy_id>.mq5`) and is therefore not a parameter:
+  no caller can name a location, so the base asymmetry documented above
+  cannot be got wrong by one;
+- the file is created with the OS's EXCLUSIVE create (`O_CREAT|O_EXCL`),
+  so a destination that appears between any read this codebase performs
+  and the create itself is a REFUSAL, never a silent replacement. An
+existing destination is read back through the confined reader and
+compared BYTE for byte: identical bytes are a verified no-op (that is
+what makes a retry idempotent), and anything else -- different bytes, an
+unreadable destination, or a destination that vanished between the
+failed exclusive create and the read -- raises
+`ProjectSourceConflictError` and writes nothing.
+
+`write_project_file()` is deliberately NOT rebuilt on top of that
+sibling: its overwrite semantics are the ones its own MCP callers and
+its pinned RED matrix already describe, and silently narrowing them
+would be a behaviour change to every authored byte in this codebase.
+
 `content` passed to `write_project_file()` is a caller-supplied runtime
 argument -- entry/exit logic text a human/LLM authoring session drafts
 for the candidate's own `Experts/*.mq5`. Nothing in this module ever
@@ -49,6 +80,7 @@ covers this file like every other file under `backend/src/rtb`."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import sqlite3
@@ -60,6 +92,7 @@ from rtb.campaign.limits import CampaignLimits
 from rtb.campaign.usage import strategy_complexity
 from rtb.flow.errors import (
     DesignRegistrationError,
+    FlowError,
     ProjectFileNotFoundError,
     WorkspacePathError,
 )
@@ -76,16 +109,28 @@ from rtb.flow.workspace_paths import (
 from rtb.storage.attempt_memory import AttemptMemoryRepository, FamilyMemory, PriorAttempt
 from rtb.storage.campaigns import Campaign
 from rtb.storage.db import transaction
-from rtb.storage.strategy_designs import PriorAttemptRecord, StrategyDesignRepository
+from rtb.storage.strategy_designs import (
+    PriorAttemptRecord,
+    StrategyDesignRecord,
+    StrategyDesignRepository,
+)
+from rtb.storage.strategy_library import (
+    StrategyLibraryConflictError,
+    StrategyLibraryPendingReuseRepository,
+)
 
 __all__ = [
     "AuthoringWorkspace",
     "check_prior_attempts",
     "pre_mint_structural_complexity_preview",
     "list_project_files",
+    "ProjectSourceConflictError",
+    "ProjectSourceWrite",
     "read_project_file",
+    "read_project_file_bytes",
     "register_strategy_design",
     "write_project_file",
+    "write_project_file_exclusive",
 ]
 
 # A safe path segment -- IDENTICAL shape to `rtb.flow.generation.
@@ -586,13 +631,18 @@ def list_project_files(workspace: AuthoringWorkspace, *, design_id: str) -> dict
     return {"files": files}
 
 
-def read_project_file(
+def _resolve_read_target(
     workspace: AuthoringWorkspace, *, design_id: str, relpath: str
-) -> dict[str, object]:
-    """Read one file's UTF-8 text from the design's own (confined)
-    workspace. Same shape-check + realpath-containment discipline as
-    `write_project_file()`'s steps 4-5, but resolved under the WHOLE
-    `design_root` rather than only `Experts/`."""
+) -> Path:
+    """Resolve one confined READ target: the file `relpath` names inside
+    the design's own workspace, already shape-checked and
+    realpath-contained under `design_root`.
+
+    Shared by `read_project_file()` and `read_project_file_bytes()` so the
+    two readers cannot disagree about WHAT a permitted read is -- the text
+    reader and the byte reader exist because they decode differently, not
+    because their confinement differs. The messages are the ones the text
+    reader has always raised, so every pinned diagnostic is unchanged."""
     design_root, resolved_design_root = _resolve_design_root_for_read(workspace, design_id)
 
     _validate_relpath_shape(relpath)
@@ -608,8 +658,43 @@ def read_project_file(
         raise ProjectFileNotFoundError(
             f"no file found at relpath {relpath!r} under design_id {design_id!r}'s workspace"
         )
+    return target
+
+
+def read_project_file(
+    workspace: AuthoringWorkspace, *, design_id: str, relpath: str
+) -> dict[str, object]:
+    """Read one file's UTF-8 text from the design's own (confined)
+    workspace. Same shape-check + realpath-containment discipline as
+    `write_project_file()`'s steps 4-5, but resolved under the WHOLE
+    `design_root` rather than only `Experts/`."""
+    target = _resolve_read_target(workspace, design_id=design_id, relpath=relpath)
 
     return {"relpath": relpath, "content": target.read_text(encoding="utf-8")}
+
+
+def read_project_file_bytes(
+    workspace: AuthoringWorkspace, *, design_id: str, relpath: str
+) -> dict[str, object]:
+    """Read one file's RAW BYTES from the design's own (confined) workspace.
+
+    The BYTE-exact sibling of `read_project_file()`, and the difference is
+    the whole reason it exists rather than being a convenience wrapper:
+    `Path.read_text()` applies UNIVERSAL NEWLINE translation, so a file on
+    disk holding `\r\n` reads back as `\n` and a text comparison against the
+    bytes that were written reports "identical" for content that is not.
+    A caller comparing a confined workspace read against a digest of exact
+    bytes -- which is what confined library materialization does, to decide
+    whether a retry is a verified no-op -- must therefore compare BYTES.
+
+    Confinement is NOT re-implemented here: the same
+    `_resolve_read_target()` the text reader uses owns the shape check, the
+    realpath containment and the not-a-file refusal. This function adds no
+    path construction of its own, so it cannot admit a location the text
+    reader would refuse."""
+    target = _resolve_read_target(workspace, design_id=design_id, relpath=relpath)
+
+    return {"relpath": relpath, "content": target.read_bytes()}
 
 
 def write_project_file(
@@ -796,7 +881,322 @@ def write_project_file(
                 f"design_id {design_id!r} has no DRAFTED strategy_designs row -- writes are only "
                 "allowed while a design is DRAFTED"
             )
+        try:
+            StrategyLibraryPendingReuseRepository(workspace.conn).require_no_reuse_source_write(
+                design_id
+            )
+        except StrategyLibraryConflictError as exc:
+            raise DesignRegistrationError(str(exc)) from exc
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content_bytes)
 
     return {"relpath": relpath, "bytes_written": len(content_bytes)}
+
+
+class ProjectSourceConflictError(WorkspacePathError):
+    """The exclusive create found the design's own source OCCUPIED.
+
+    Raised by `write_project_file_exclusive()` when `O_CREAT|O_EXCL` refused the
+    create AND the confined read did not return exactly the bytes this call was
+    asked to write -- either because the destination holds different bytes, or
+    because it could not be read at all (it vanished, or resolves through a
+    component the confined reader refuses). Both cases are the same decision:
+    this call may not write, and may not claim the destination is its content.
+
+    A SUBCLASS OF `WorkspacePathError`, and the type is the whole reason it
+    exists rather than a bare `WorkspacePathError`: a calling service must
+    report "the destination already holds different bytes and was not
+    overwritten" -- a fact about the DESIGN's own file -- differently from the
+    path-shape and containment refusals its siblings raise, and both are
+    `FlowError`s that must never cross a tool boundary as an `OSError`. Byte
+    equality is deliberately NOT an error: identical bytes are a verified no-op
+    and return normally, which is what makes a retry idempotent."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProjectSourceWrite:
+    """What `write_project_file_exclusive()` did, field by field.
+
+    `created` is whether THIS call created the file; a verified no-op reports
+    `False` with `bytes_written == 0`, so "nothing was written" is readable
+    directly instead of being inferred from a byte count that a caller could
+    mistake for a successful write of identical content. `content_sha256` is the
+    digest of the bytes the call VERIFIED at the destination -- the bytes it
+    created, or the identical pre-existing bytes it compared against -- so a
+    caller can bind its own report to exactly what is on disk.
+    """
+
+    relpath: str
+    created: bool
+    bytes_written: int
+    content_sha256: str
+
+
+# The OS's EXCLUSIVE create, spelled explicitly rather than through
+# `Path.open("xb")` so the two properties that matter are visible:
+#
+# - `O_CREAT|O_EXCL` is the whole guard. POSIX requires the open to FAIL when
+#   the path names a symlink (even a dangling one) rather than following it,
+#   and Windows' `CREATE_NEW` fails against anything already present, reparse
+#   points included -- so a destination that appears between the checks above
+#   and this open is a refusal, never a silent replacement.
+# - the mode is BINARY. Without it, a `\n`-only source would be written as
+#   `\r\n` on Windows and the byte-exact digest a caller verifies against would
+#   disagree with the bytes on disk.
+#
+# `O_NOFOLLOW` is added where the platform defines it (it does not on Windows,
+# where `O_EXCL` already covers the same case): belt-and-braces on a POSIX host,
+# no-op on the deployment platform.
+_EXCLUSIVE_CREATE_FLAGS = (
+    os.O_WRONLY
+    | os.O_CREAT
+    | os.O_EXCL
+    | getattr(os, "O_BINARY", 0)
+    | getattr(os, "O_NOFOLLOW", 0)
+)
+
+
+def _derived_source_relpath(record: StrategyDesignRecord) -> str:
+    """`<strategy_id>.mq5` -- the ONE filename a design's own row names.
+
+    Derived from the row's persisted document rather than taken from a caller,
+    which is what makes "no caller path" structural instead of promised: there
+    is no parameter to get wrong and no base asymmetry to resolve. A row whose
+    document is not constructible cannot yield a name, and answering that with
+    a guess (or with the `design_id`) would write a file no design declares, so
+    it is refused.
+
+    The bare-filename and `.mq5` re-checks below hold even though
+    `StrategyDesign.strategy_id`'s own slug admits neither a separator nor
+    another extension: they keep those two properties of THIS module's contract,
+    so a later relaxation of the model's pattern cannot turn them into an
+    escape."""
+    try:
+        design = StrategyDesign.model_validate_json(record.design_json)
+    except (ValueError, TypeError) as exc:
+        raise WorkspacePathError(
+            f"the DRAFTED strategy_designs row for {record.design_id!r} does not hold a "
+            f"constructible design document ({type(exc).__name__}), so the source filename "
+            "that design owns cannot be derived; refusing rather than writing a name no "
+            "design declares"
+        ) from exc
+    relpath = f"{design.strategy_id}{_WRITABLE_SUFFIX}"
+    if PurePosixPath(relpath).parent != PurePosixPath(".") or PureWindowsPath(
+        relpath
+    ).parent != PureWindowsPath("."):
+        raise WorkspacePathError(
+            f"design {record.design_id!r} derives source name {relpath!r}, which is not a bare "
+            "filename; an authored source is exactly one translation unit under the design's "
+            "own Experts/ directory"
+        )
+    if PurePosixPath(relpath).suffix != _WRITABLE_SUFFIX:
+        raise WorkspacePathError(
+            f"design {record.design_id!r} derives source name {relpath!r}, which does not end "
+            f"in {_WRITABLE_SUFFIX}: generated projects are one single statically-analysed "
+            "translation unit, so no other file may be authored"
+        )
+    return relpath
+
+
+def _confined_destination_bytes(
+    workspace: AuthoringWorkspace, *, design_id: str, relpath: str
+) -> bytes:
+    """The bytes ALREADY at the derived destination, through the confined reader.
+
+    `ProjectSourceConflictError` rather than a propagated read error: the caller
+    already knows the destination is occupied (the exclusive create said so), and
+    what it needs to learn is that the content could NOT be confirmed as its own
+    -- a vanished file, an unreadable one and an escaping one are the same
+    decision here, and none of them may be answered with a write.
+
+    The design-root-relative `Experts/<name>` spelling is the READ surface's own
+    convention (`list_project_files`/`read_project_file`), not a second path join
+    with its own containment rules; this prefix is the only reason the two
+    surfaces can be spoken to in one function."""
+    try:
+        document = read_project_file_bytes(
+            workspace, design_id=design_id, relpath=f"Experts/{relpath}"
+        )
+    except FlowError as exc:
+        raise ProjectSourceConflictError(
+            f"the destination {relpath!r} of design_id {design_id!r} could not be read back "
+            f"through the confined reader ({type(exc).__name__}), so it cannot be confirmed "
+            "as the content this call was asked to write; no write was performed"
+        ) from exc
+    except (OSError, UnicodeError, ValueError, TypeError) as exc:
+        raise ProjectSourceConflictError(
+            f"the destination {relpath!r} of design_id {design_id!r} could not be read back "
+            f"({type(exc).__name__}), so it cannot be confirmed as the content this call was "
+            "asked to write; no write was performed"
+        ) from exc
+    existing = document.get("content")
+    if not isinstance(existing, bytes):
+        raise ProjectSourceConflictError(
+            f"the confined read of {relpath!r} under design_id {design_id!r} did not return "
+            "file bytes, so the destination cannot be compared with the content this call was "
+            "asked to write; no write was performed"
+        )
+    return existing
+
+
+def write_project_file_exclusive(
+    workspace: AuthoringWorkspace,
+    *,
+    design_id: str,
+    content: str,
+    pending_reuse: tuple[str, str, str] | None = None,
+) -> ProjectSourceWrite:
+    """Create the design's OWN `Experts/<strategy_id>.mq5`, or write nothing.
+
+    The bounded, confined, NON-REPLACING sibling of `write_project_file()` -- see
+    this module's docstring for why the two are separate functions and why
+    `write_project_file()` is unchanged. "Bounded" is literal: exactly ONE
+    exclusive create is attempted, there is no retry loop, and no code path in
+    this function removes, truncates or replaces a file that already exists.
+
+    IT TAKES NO PATH. The destination is `<strategy_id>.mq5` derived from the
+    `strategy_designs` row this call re-reads inside the shared write lock (the
+    same DRAFTED re-read `write_project_file()`'s step 9 performs, and for the
+    same reason: a concurrent finalizer must not be able to finalize between the
+    lifecycle check and the create). A caller cannot name a location, a
+    subdirectory or an extension, so the `Experts/`-prefix asymmetry that
+    `write_project_file()`'s step 4b exists to catch is not expressible here.
+
+    Runtime order, and the two places it deliberately differs from
+    `write_project_file()` are marked:
+
+    1. `design_id` safe-slug check + `design_root` realpath-contained under
+       `workspace_root` and already scaffolded -- the same shared guard.
+    2. `write_base = design_root / "Experts"`, realpath'd -- the same namespace
+       every authored byte lives in.
+    3. Inside the write lock: the `strategy_designs` row must exist and be
+       `DRAFTED` -- else `DesignRegistrationError`, exactly as the ordinary
+       writer refuses it.
+    4. (DIFFERENCE) `relpath` is DERIVED from that row, not accepted, and is
+       shape-checked, bare-filename-checked and `.mq5`-checked.
+    5. The same write-sandbox path guards the ordinary writer applies: realpath
+       containment under the resolved write base, no symlink/junction at the
+       target, no symlink/junction on any existing ancestor between the write
+       base and the target, never under `Include/`, and never a directory.
+    6. (DIFFERENCE) The OS is asked to CREATE the file exclusively. If it
+       already exists, the destination is read back through the confined reader
+       and compared BYTE for byte: identical bytes return a verified no-op with
+       `created=False`, and anything else raises `ProjectSourceConflictError`
+       having written nothing.
+
+    A residual, disclosed rather than papered over: a write that fails midway
+    (a full disk, say) can leave a PARTIAL file, and this function does not
+    delete it -- deleting is not this module's job and the next call must never
+    treat a partial file as replaceable. The next call therefore refuses that
+    destination by the same byte comparison, and removing the file is a
+    deliberate operator act. That is strictly better than the alternative where
+    the retry silently overwrites whatever it finds."""
+    design_root, _ = _resolve_design_root_for_write(workspace, design_id)
+
+    write_base = design_root / "Experts"
+    resolved_write_base = Path(os.path.realpath(str(write_base)))
+    content_bytes = content.encode("utf-8")
+
+    with transaction(workspace.conn):
+        # Re-read while owning the shared write lock, exactly as
+        # `write_project_file()` does: a concurrent finalizer cannot change
+        # DRAFTED status between this validation and the create. The row is also
+        # what NAMES the destination, so it is read before any path is built.
+        record = StrategyDesignRepository(workspace.conn).get(design_id)
+        if record is None or record.status != "DRAFTED":
+            raise DesignRegistrationError(
+                f"design_id {design_id!r} has no DRAFTED strategy_designs row -- writes are only "
+                "allowed while a design is DRAFTED"
+            )
+        relpath = _derived_source_relpath(record)
+        library = StrategyLibraryPendingReuseRepository(workspace.conn)
+        try:
+            if pending_reuse is None:
+                library.require_no_reuse_source_write(design_id)
+            else:
+                version_id, manifest_sha256, source_sha256 = pending_reuse
+                if hashlib.sha256(content_bytes).hexdigest() != source_sha256:
+                    raise StrategyLibraryConflictError(
+                        "exclusive materialization bytes do not match the pending source digest"
+                    )
+                library.require_reuse_marker_write_authority(
+                    design_id=design_id,
+                    version_id=version_id,
+                    manifest_sha256=manifest_sha256,
+                    source_sha256=source_sha256,
+                )
+        except StrategyLibraryConflictError as exc:
+            raise DesignRegistrationError(str(exc)) from exc
+
+        _validate_relpath_shape(relpath)
+        if PurePosixPath(relpath).suffix != _WRITABLE_SUFFIX:
+            raise WorkspacePathError(
+                f"derived source name {relpath!r} must name a {_WRITABLE_SUFFIX} file: "
+                "generated projects are one single statically-analysed translation unit, so no "
+                "other file may be authored"
+            )
+
+        target = write_base / relpath
+        resolved_target = Path(os.path.realpath(str(target)))
+        if not resolved_target.is_relative_to(resolved_write_base):
+            raise WorkspacePathError(
+                f"derived source name {relpath!r} resolves to {resolved_target}, outside the "
+                f"design's own write base {resolved_write_base}; refusing"
+            )
+
+        if _is_symlink_or_junction(target):
+            raise WorkspacePathError(f"refusing to write through symlink target {target}")
+        _check_no_symlink_ancestor(target, base=write_base, error_type=WorkspacePathError)
+
+        resolved_include_dir = Path(os.path.realpath(str(design_root / "Include")))
+        if resolved_target.is_relative_to(resolved_include_dir):
+            raise WorkspacePathError(
+                f"refusing to write {resolved_target} -- resolves under the audited kernel "
+                f"directory {resolved_include_dir}"
+            )
+
+        if resolved_target == resolved_write_base or target.is_dir():
+            raise WorkspacePathError(
+                f"derived source name {relpath!r} resolves to a directory ({resolved_target}); "
+                "write_project_file_exclusive requires a file target"
+            )
+
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            descriptor = os.open(str(target), _EXCLUSIVE_CREATE_FLAGS, 0o600)
+        except FileExistsError:
+            # The destination is occupied. It may be byte-identical content
+            # written by an earlier sanctioned route -- a retry, or the same
+            # bytes authored by hand -- and only a BYTE comparison may decide,
+            # never the identity of whichever writer got there first.
+            existing = _confined_destination_bytes(
+                workspace, design_id=design_id, relpath=relpath
+            )
+            if existing != content_bytes:
+                raise ProjectSourceConflictError(
+                    f"design_id {design_id!r} already holds {relpath!r} with bytes that are not "
+                    "the content this call was asked to write, and the exclusive create refused "
+                    "to replace them; no write was performed"
+                ) from None
+            return ProjectSourceWrite(
+                relpath=relpath,
+                created=False,
+                bytes_written=0,
+                content_sha256=hashlib.sha256(existing).hexdigest(),
+            )
+        try:
+            handle = os.fdopen(descriptor, "wb")
+        except BaseException:
+            # `os.fdopen` failing would otherwise leak an open descriptor for a
+            # file this call just created.
+            os.close(descriptor)
+            raise
+        with handle:
+            handle.write(content_bytes)
+
+    return ProjectSourceWrite(
+        relpath=relpath,
+        created=True,
+        bytes_written=len(content_bytes),
+        content_sha256=hashlib.sha256(content_bytes).hexdigest(),
+    )
