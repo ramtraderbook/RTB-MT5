@@ -1,0 +1,59 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: Model 4 y OOS final",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "authority", "label": "Parámetros y autorización" },
+    { "id": "decisive", "label": "Revalidación y rechazo pre-OOS" },
+    { "id": "holdout", "label": "Controles y única evaluación OOS" }
+  ],
+  "mainPath": ["shortlist", "consent", "revalidation", "causality", "preflight", "oos", "gate"],
+  "nodes": [
+    { "id": "shortlist", "lane": "authority", "col": 0, "type": "database", "label": "Shortlist fijada", "sublabel": "1.º; 2.º solo si falla", "width": 150 },
+    { "id": "consent", "lane": "authority", "col": 1, "type": "external", "label": "Autorizar OOS", "sublabel": "antes del drive", "width": 150 },
+    { "id": "revalidation", "lane": "decisive", "col": 2, "type": "backend", "label": "Backtest Model 4", "sublabel": "ticks reales; por orden", "width": 160 },
+    { "id": "causality", "lane": "decisive", "col": 3, "type": "security", "label": "Causalidad", "sublabel": "mismo intento PASS", "width": 150 },
+    { "id": "rejected", "lane": "decisive", "col": 4, "type": "security", "label": "Rechazo pre-OOS", "sublabel": "ambos puntos fallan", "width": 150 },
+    { "id": "preflight", "lane": "holdout", "col": 3, "type": "security", "label": "Guard OOS", "sublabel": "identidad + evidencia", "width": 150 },
+    { "id": "oos", "lane": "holdout", "col": 4, "type": "backend", "label": "Backtest OOS", "sublabel": "Model 4; ticks reales", "width": 150 },
+    { "id": "gate", "lane": "holdout", "col": 5, "type": "security", "label": "Gate final", "sublabel": "PASS / FAIL", "width": 150 }
+  ],
+  "edges": [
+    { "id": "shortlist_consent", "from": "shortlist", "to": "consent", "role": "main" },
+    { "id": "consent_revalidation", "from": "consent", "to": "revalidation", "label": "drive autorizado", "role": "main" },
+    { "id": "revalidation_causality", "from": "revalidation", "to": "causality", "label": "primer PASS", "role": "main" },
+    { "id": "revalidation_rejected", "from": "revalidation", "to": "rejected", "label": "ningún PASS", "role": "error", "variant": "security" },
+    { "id": "causality_preflight", "from": "causality", "to": "preflight", "role": "main" },
+    { "id": "preflight_oos", "from": "preflight", "to": "oos", "label": "OOS intacto", "role": "main" },
+    { "id": "oos_gate", "from": "oos", "to": "gate", "label": "evidencia única", "role": "main" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Revalidación, no otra búsqueda",
+      "items": [
+        "Model 4 reevalúa el primer punto con ticks reales; usa el segundo predeclarado solo si el primero falla.",
+        "El intento aceptado aporta rendimiento y causalidad; no se repite el backtest para causalidad."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "La única mirada OOS",
+      "items": [
+        "La ruta operativa pide autorización antes de un drive que pueda gastar OOS; sin ella, el driver pausa después de la evidencia pre-OOS y antes de reservar o despachar OOS.",
+        "El backtest OOS también usa Model 4 con ticks reales y queda bloqueado write-once por campaña."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Qué pasa si falla",
+      "items": [
+        "Dos revalidaciones fallidas rechazan sin gastar OOS; un FAIL en OOS consume la mirada de la campaña.",
+        "INCONCLUSIVE es un resultado operativo ante prueba insuficiente o error, no un tercer resultado del gate; se revisan failure y retry_hint."
+      ]
+    }
+  ]
+}

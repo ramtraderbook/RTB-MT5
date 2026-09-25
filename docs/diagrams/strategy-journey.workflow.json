@@ -1,0 +1,62 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: de la campaña a los resultados",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "operator", "label": "Operador y React" },
+    { "id": "authoring", "label": "Investigación mediante MCP" },
+    { "id": "research", "label": "Pipeline de investigación" },
+    { "id": "inspection", "label": "Consulta de evidencia" }
+  ],
+  "mainPath": [
+    "campaign", "binding", "author", "mint", "readiness", "drive", "verdict", "inspect"
+  ],
+  "nodes": [
+    { "id": "campaign", "lane": "operator", "col": 0, "type": "frontend", "label": "Preparar campaña", "sublabel": "perfil, límites y datos", "width": 166 },
+    { "id": "binding", "lane": "authoring", "col": 1, "type": "backend", "label": "Vincular campaña", "sublabel": "sesión MCP activa", "width": 166 },
+    { "id": "author", "lane": "authoring", "col": 2, "type": "backend", "label": "Crear y verificar", "sublabel": "compile, smoke, semantic", "width": 174 },
+    { "id": "mint", "lane": "authoring", "col": 3, "type": "backend", "label": "Crear candidato", "sublabel": "GENERATED", "width": 166 },
+    { "id": "readiness", "lane": "operator", "col": 3, "type": "security", "label": "Readiness", "sublabel": "terminal y evidencia", "width": 166 },
+    { "id": "drive", "lane": "research", "col": 4, "type": "backend", "label": "Investigar", "sublabel": "Model 1, Model 4, OOS", "width": 156 },
+    { "id": "verdict", "lane": "research", "col": 5, "type": "security", "label": "Resultado", "sublabel": "3 posibles desenlaces", "width": 156 },
+    { "id": "inspect", "lane": "inspection", "col": 5, "type": "frontend", "label": "Ver evidencia", "sublabel": "expediente; lista si se completó", "width": 178 }
+  ],
+  "edges": [
+    { "id": "campaign_binding", "from": "campaign", "to": "binding", "label": "ID de campaña", "role": "main" },
+    { "id": "binding_author", "from": "binding", "to": "author", "role": "main" },
+    { "id": "author_mint", "from": "author", "to": "mint", "label": "diseño verificado", "role": "main" },
+    { "id": "mint_readiness", "from": "mint", "to": "readiness", "role": "main" },
+    { "id": "readiness_drive", "from": "readiness", "to": "drive", "label": "drive persistente", "role": "main" },
+    { "id": "drive_verdict", "from": "drive", "to": "verdict", "role": "main" },
+    { "id": "verdict_inspect", "from": "verdict", "to": "inspect", "label": "evidencia guardada", "role": "main" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Dónde ver el resultado",
+      "items": [
+        "El expediente muestra el resultado y la evidencia: aprobado, rechazado o inconcluso.",
+        "Final results muestra solo evaluaciones finales completas: aprobadas o rechazadas."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Solo después de la aprobación",
+      "items": [
+        "Se exporta el paquete, se copia manualmente a demo y se ejecutan auditorías de solo lectura cuando se necesiten.",
+        "RTB-MT5 no realiza operaciones ni despliega estrategias automáticamente."
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Contrastado con el repositorio",
+      "items": [
+        "README.md y docs/ARCHITECTURE.md describen el recorrido del operador.",
+        "La creación mediante MCP, los resultados del orquestador y Final results confirman los límites."
+      ]
+    }
+  ]
+}

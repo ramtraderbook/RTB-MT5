@@ -1,0 +1,44 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": { "title": "RTB-MT5: crear el candidato", "quality_profile": "showcase" },
+  "lanes": [
+    { "id": "request", "label": "Solicitud e intención" },
+    { "id": "project", "label": "Diseño, código y verificación MCP" },
+    { "id": "candidate", "label": "Candidato persistido" }
+  ],
+  "mainPath": ["prior", "submit", "clarify", "advance", "intent", "write", "verify", "mint"],
+  "nodes": [
+    { "id": "prior", "lane": "request", "col": 0, "type": "security", "label": "Revisar intentos", "sublabel": "check_prior_attempts", "width": 134 },
+    { "id": "submit", "lane": "request", "col": 1, "type": "backend", "label": "Registrar solicitud", "sublabel": "submit_research_request", "width": 140 },
+    { "id": "clarify", "lane": "request", "col": 2, "type": "external", "label": "Resolver dudas", "sublabel": "decisiones humanas", "width": 134 },
+    { "id": "advance", "lane": "request", "col": 3, "type": "backend", "label": "Avanzar solicitud", "sublabel": "advance_research_request", "width": 140 },
+    { "id": "intent", "lane": "request", "col": 4, "type": "external", "label": "Confirmar intención", "sublabel": "revisión + ejemplos", "width": 138 },
+    { "id": "write", "lane": "project", "col": 4, "type": "backend", "label": "Diseñar y escribir", "sublabel": "MQL5 + archivos", "width": 138 },
+    { "id": "verify", "lane": "project", "col": 5, "type": "security", "label": "Verificar proyecto", "sublabel": "compile / static / tests", "width": 140 },
+    { "id": "mint", "lane": "candidate", "col": 5, "type": "database", "label": "Freeze and mint", "sublabel": "GENERATED", "width": 134 }
+  ],
+  "edges": [
+    { "id": "prior_submit", "from": "prior", "to": "submit", "label": "primer acto", "role": "main" },
+    { "id": "submit_clarify", "from": "submit", "to": "clarify", "label": "ambigüedades", "role": "main" },
+    { "id": "clarify_advance", "from": "clarify", "to": "advance", "role": "main" },
+    { "id": "advance_intent", "from": "advance", "to": "intent", "label": "checkpoint", "role": "main" },
+    { "id": "intent_write", "from": "intent", "to": "write", "label": "aprobación explícita", "role": "main" },
+    { "id": "write_verify", "from": "write", "to": "verify", "label": "proyecto", "role": "main" },
+    { "id": "verify_mint", "from": "verify", "to": "mint", "label": "PASS", "role": "main" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Secuencia de autoría", "items": [
+      "check_prior_attempts es consultivo y ocurre antes de registrar la solicitud cuando esta ruta lo permite.",
+      "submit_research_request, ambigüedades y advance_research_request conservan el diseño inmutable."
+    ] },
+    { "dot": "amber", "title": "Qué confirma la persona", "items": [
+      "Antes de escribir MQL5, revisa la interpretación exacta, identificador, revisión y ejemplos de acción y no operación.",
+      "Es un protocolo humano documentado; advance_research_request no registra esa aprobación y el backend no la exige."
+    ] },
+    { "dot": "slate", "title": "Herramientas y límite", "items": [
+      "register_strategy_design y write_project_file escriben; compile_project, run_static_checks, run_smoke y run_semantic verifican.",
+      "freeze_and_mint crea GENERATED, no prueba rentabilidad ni consume OOS."
+    ] }
+  ]
+}

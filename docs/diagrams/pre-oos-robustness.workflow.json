@@ -1,0 +1,56 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: robustez antes de OOS",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "tests", "label": "Mediciones Model 1" },
+    { "id": "screening", "label": "Decisión opcional" },
+    { "id": "handoff", "label": "Salida pre-OOS" }
+  ],
+  "mainPath": ["shortlist", "sensitivity", "walkForward", "monteCarlo", "screen", "model4"],
+  "nodes": [
+    { "id": "shortlist", "lane": "tests", "col": 0, "type": "database", "label": "Shortlist Model 1", "sublabel": "parámetros fijados", "width": 150 },
+    { "id": "sensitivity", "lane": "tests", "col": 1, "type": "security", "label": "Sensibilidad", "sublabel": "parámetros vecinos", "width": 150 },
+    { "id": "walkForward", "lane": "tests", "col": 2, "type": "security", "label": "Walk-forward", "sublabel": "folds de entrenamiento", "width": 150 },
+    { "id": "monteCarlo", "lane": "tests", "col": 3, "type": "security", "label": "Monte Carlo", "sublabel": "remuestrea operaciones", "width": 150 },
+    { "id": "screen", "lane": "screening", "col": 4, "type": "external", "label": "Pre-Model4 screening", "sublabel": "continue / reject", "width": 160 },
+    { "id": "model4", "lane": "handoff", "col": 4, "type": "backend", "label": "Hacia Model 4", "sublabel": "OOS aún intacto", "width": 150 }
+  ],
+  "edges": [
+    { "id": "shortlist_sensitivity", "from": "shortlist", "to": "sensitivity", "role": "main" },
+    { "id": "sensitivity_walkforward", "from": "sensitivity", "to": "walkForward", "role": "main" },
+    { "id": "walkforward_montecarlo", "from": "walkForward", "to": "monteCarlo", "role": "main" },
+    { "id": "montecarlo_screen", "from": "monteCarlo", "to": "screen", "label": "si activado", "role": "main" },
+    { "id": "screen_model4", "from": "screen", "to": "model4", "label": "continue", "role": "main" },
+    { "id": "montecarlo_model4", "from": "monteCarlo", "to": "model4", "label": "si apagado", "role": "branch", "variant": "dashed" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Qué prueba cada etapa",
+      "items": [
+        "Sensibilidad altera parámetros; walk-forward clásico usa varios tramos in-sample.",
+        "Monte Carlo remuestrea operaciones persistidas; no ejecuta otro backtest de MT5."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Screening es opcional",
+      "items": [
+        "Está apagado por defecto y aparece después de las tres pruebas de robustez.",
+        "continue habilita Model 4 en el siguiente drive autorizado; reject descarta sin ejecutar Model 4 ni consumir OOS."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Por qué OOS sigue intacto",
+      "items": [
+        "Un gate fallido antes de OOS rechaza al candidato sin gastar la única mirada de la campaña.",
+        "La evidencia de robustez se persiste y se reutiliza al reanudar el drive."
+      ]
+    }
+  ]
+}

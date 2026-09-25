@@ -1,0 +1,66 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: veredicto y entrega",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "replay", "label": "Estados posteriores a OOS" },
+    { "id": "verdict", "label": "Veredicto del candidato" },
+    { "id": "reading", "label": "Consulta de evidencia" },
+    { "id": "systemB", "label": "Sistema B: acción humana" }
+  ],
+  "mainPath": ["oosGate", "wfReplay", "sensitivityReplay", "mcReplay", "freeze", "approved", "inspect"],
+  "nodes": [
+    { "id": "oosGate", "lane": "replay", "col": 0, "type": "security", "label": "Gate OOS", "sublabel": "PASS / FAIL", "width": 150 },
+    { "id": "wfReplay", "lane": "replay", "col": 1, "type": "database", "label": "Estado WF", "sublabel": "relee evidencia", "width": 150 },
+    { "id": "sensitivityReplay", "lane": "replay", "col": 2, "type": "database", "label": "Estado sensibilidad", "sublabel": "relee evidencia", "width": 150 },
+    { "id": "mcReplay", "lane": "replay", "col": 3, "type": "database", "label": "Estado Monte Carlo", "sublabel": "relee evidencia", "width": 150 },
+    { "id": "freeze", "lane": "replay", "col": 4, "type": "security", "label": "Congelar paquete", "sublabel": "código + configuración", "width": 150 },
+    { "id": "rejected", "lane": "verdict", "col": 1, "type": "security", "label": "Rechazado en OOS", "sublabel": "campaña cerrada", "width": 150 },
+    { "id": "approved", "lane": "verdict", "col": 4, "type": "backend", "label": "APPROVED_FOR_DEMO", "sublabel": "solo para demo", "width": 175 },
+    { "id": "inconclusive", "lane": "reading", "col": 1, "type": "security", "label": "INCONCLUSIVE", "sublabel": "sin veredicto final", "width": 150 },
+    { "id": "inspect", "lane": "reading", "col": 4, "type": "frontend", "label": "Ver expediente", "sublabel": "Final results si completo", "width": 160 },
+    { "id": "handoff", "lane": "systemB", "col": 4, "type": "external", "label": "Demo y auditoría", "sublabel": "manual / audit_readonly", "width": 160 }
+  ],
+  "edges": [
+    { "id": "gate_wf", "from": "oosGate", "to": "wfReplay", "label": "PASS", "role": "main" },
+    { "id": "wf_sensitivity", "from": "wfReplay", "to": "sensitivityReplay", "role": "main" },
+    { "id": "sensitivity_mc", "from": "sensitivityReplay", "to": "mcReplay", "role": "main" },
+    { "id": "mc_freeze", "from": "mcReplay", "to": "freeze", "role": "main" },
+    { "id": "freeze_approved", "from": "freeze", "to": "approved", "role": "main" },
+    { "id": "approved_inspect", "from": "approved", "to": "inspect", "role": "main" },
+    { "id": "gate_rejected", "from": "oosGate", "to": "rejected", "label": "FAIL", "role": "error", "variant": "security" },
+    { "id": "rejected_inspect", "from": "rejected", "to": "inspect", "role": "branch" },
+    { "id": "gate_inconclusive", "from": "oosGate", "to": "inconclusive", "label": "ejecución inconclusa", "role": "error", "variant": "security" },
+    { "id": "inconclusive_inspect", "from": "inconclusive", "to": "inspect", "role": "branch" },
+    { "id": "approved_handoff", "from": "approved", "to": "handoff", "label": "solo aprobado", "role": "branch" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "No se repiten mediciones",
+      "items": [
+        "WALK_FORWARD_PASSED, SENSITIVITY_PASSED y MONTE_CARLO_PASSED releen evidencia medida antes de OOS.",
+        "Después del PASS se congela el paquete y se alcanza APPROVED_FOR_DEMO."
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Tres salidas diferentes",
+      "items": [
+        "FAIL OOS consume la mirada. INCONCLUSIVE no es un veredicto y puede surgir antes.",
+        "Final results lista solo finales completas; el expediente conserva los demás intentos."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Sistema B no opera por sí solo",
+      "items": [
+        "Solo un paquete aprobado se exporta y se copia manualmente a demo.",
+        "audit_readonly inspecciona bajo demanda y nunca envía órdenes."
+      ]
+    }
+  ]
+}

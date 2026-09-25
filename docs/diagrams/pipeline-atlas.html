@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>RTB-MT5 · Atlas visual de la campaña</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background: #020617; color: #e2e8f0; }
+    * { box-sizing: border-box; }
+    body { max-width: 1050px; margin: 0 auto; padding: 36px 22px 64px; }
+    h1 { margin: 0 0 10px; font-size: clamp(1.9rem, 4vw, 2.6rem); letter-spacing: -.03em; }
+    h2 { margin: 34px 0 14px; font-size: 1.25rem; }
+    p { line-height: 1.55; color: #94a3b8; }
+    .intro { max-width: 72ch; margin: 0 0 26px; }
+    .featured, .phase, .summary { display: block; text-decoration: none; color: inherit; background: #0f172a; border: 1px solid #334155; border-radius: 14px; box-shadow: 0 5px 22px #0003; transition: border-color .15s ease, background-color .15s ease; }
+    .featured { padding: 24px 26px; border-color: #22d3ee; background: #122238; }
+    .featured strong { display: block; font-size: 1.25rem; }
+    .featured span, .phase small, .summary small { display: block; margin-top: 7px; color: #94a3b8; line-height: 1.4; }
+    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+    .phase, .summary { padding: 17px 19px; }
+    .phase strong, .summary strong { font-size: 1rem; }
+    a:hover { border-color: #22d3ee; background: #1e293b; }
+    a:focus-visible { border-color: #22d3ee; outline: 3px solid #22d3ee; outline-offset: 3px; }
+    .number { display: inline-block; min-width: 2.2em; font-weight: 700; color: #22d3ee; }
+    .note { margin-top: 28px; font-size: .92rem; }
+    @media (max-width: 700px) { body { padding: 24px 15px 48px; } .grid { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Atlas visual de la campaña</h1>
+    <p class="intro">Abra primero el recorrido completo y después la fase que quiera explorar. Cada enlace abre el diagrama interactivo en otra pestaña. Esta página funciona como archivo local, sin instalar ni iniciar RTB-MT5.</p>
+
+    <a class="featured" href="campaign-complete.html" target="_blank" rel="noopener">
+      <strong>Ver la campaña completa ↗</strong>
+      <span>Preparación → candidato → Model 1 → robustez → Model 4 → OOS → veredicto → entrega. Se lee por filas en zigzag.</span>
+    </a>
+
+    <h2>Las seis fases, paso a paso</h2>
+    <div class="grid">
+      <a class="phase" href="campaign-setup.html" target="_blank" rel="noopener"><strong><span class="number">01</span>Preparar la campaña ↗</strong><small>Hipótesis, ventanas, límites, Doctor y binding MCP.</small></a>
+      <a class="phase" href="candidate-authoring.html" target="_blank" rel="noopener"><strong><span class="number">02</span>Crear el candidato ↗</strong><small>Intentos previos, solicitud, confirmación humana, MQL5 y <code>GENERATED</code>.</small></a>
+      <a class="phase" href="model1-exploration.html" target="_blank" rel="noopener"><strong><span class="number">03</span>Explorar con Model 1 ↗</strong><small>Readiness, compile, smoke, backtest in-sample, grilla y shortlist.</small></a>
+      <a class="phase" href="pre-oos-robustness.html" target="_blank" rel="noopener"><strong><span class="number">04</span>Comprobar robustez ↗</strong><small>Sensibilidad, walk-forward clásico, Monte Carlo y screening opcional.</small></a>
+      <a class="phase" href="model4-oos.html" target="_blank" rel="noopener"><strong><span class="number">05</span>Revalidar y evaluar OOS ↗</strong><small>Model 4 con ticks reales, causalidad y evaluación OOS única.</small></a>
+      <a class="phase" href="outcomes-handoff.html" target="_blank" rel="noopener"><strong><span class="number">06</span>Veredicto y entrega ↗</strong><small>Evidencia, expediente, aprobación o rechazo, demo manual y auditoría.</small></a>
+    </div>
+
+    <h2>Vistas introductorias anteriores</h2>
+    <div class="grid">
+      <a class="summary" href="strategy-journey.html" target="_blank" rel="noopener"><strong>Resumen inicial ↗</strong><small>Una explicación breve para empezar.</small></a>
+      <a class="summary" href="strategy-journey-detailed.html" target="_blank" rel="noopener"><strong>Vista intermedia ↗</strong><small>Más contexto que el resumen, menos detalle que las fases.</small></a>
+    </div>
+    <p class="note">Alcance: ruta profesional estándar <code>funnel-v1</code>. Los diagramas explican el flujo; no afirman que una campaña concreta haya aprobado sus pruebas.</p>
+  </main>
+</body>
+</html>

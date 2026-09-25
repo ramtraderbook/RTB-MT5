@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: preparar la campaña",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "plan", "label": "Persona y planificación" },
+    { "id": "doctor", "label": "Doctor y autoridad" },
+    { "id": "binding", "label": "React y sesión MCP: bindings distintos" }
+  ],
+  "mainPath": ["idea", "declarations", "authorize", "capture", "select", "bind"],
+  "nodes": [
+    { "id": "idea", "lane": "plan", "col": 0, "type": "external", "label": "Hipótesis", "sublabel": "estrategia y objetivo", "width": 150 },
+    { "id": "declarations", "lane": "plan", "col": 1, "type": "security", "label": "Definir campaña", "sublabel": "ventanas, límites, riesgo", "width": 150 },
+    { "id": "authorize", "lane": "plan", "col": 2, "type": "external", "label": "Autorizar creación", "sublabel": "decisión humana", "width": 150 },
+    { "id": "capture", "lane": "doctor", "col": 3, "type": "backend", "label": "Doctor captura", "sublabel": "perfil, ticks, campaña", "width": 150 },
+    { "id": "select", "lane": "binding", "col": 4, "type": "frontend", "label": "Revisar y elegir", "sublabel": "Work on this campaign", "width": 160 },
+    { "id": "bind", "lane": "binding", "col": 5, "type": "backend", "label": "Vincular sesión", "sublabel": "bind_campaign", "width": 150 }
+  ],
+  "edges": [
+    { "id": "idea_declarations", "from": "idea", "to": "declarations", "role": "main" },
+    { "id": "declarations_authorize", "from": "declarations", "to": "authorize", "label": "revisar alcance", "role": "main" },
+    { "id": "authorize_capture", "from": "authorize", "to": "capture", "role": "main" },
+    { "id": "capture_select", "from": "capture", "to": "select", "label": "campaign_id", "role": "main" },
+    { "id": "select_bind", "from": "select", "to": "bind", "label": "sesión abierta", "role": "main" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Qué queda fijado",
+      "items": [
+        "Doctor valida el perfil profesional y los ticks reales; la campaña fija ventanas y límites.",
+        "El período OOS es reservado y solo puede consumirse una vez por campaña."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Dos bindings diferentes",
+      "items": [
+        "React publica el binding para el próximo inicio.",
+        "bind_campaign cambia de inmediato la sesión MCP que ya está abierta."
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Límite de responsabilidad",
+      "items": [
+        "La persona autoriza la campaña; React no escribe el EA ni consume OOS.",
+        "El siguiente tramo registra y verifica el candidato mediante MCP."
+      ]
+    }
+  ]
+}

@@ -1,0 +1,68 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: recorrido detallado",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "mcp", "label": "Creación mediante MCP" },
+    { "id": "operator", "label": "Operador y React" },
+    { "id": "research", "label": "Investigación y robustez" },
+    { "id": "final", "label": "Evaluación final" },
+    { "id": "reading", "label": "Consulta de resultados" }
+  ],
+  "mainPath": [
+    "campaign", "bind", "design", "checks", "mint", "readiness",
+    "model1", "model4", "finalOos", "review"
+  ],
+  "nodes": [
+    { "id": "campaign", "lane": "operator", "col": 0, "type": "frontend", "label": "Campaña y perfil", "sublabel": "límites, período, ticks", "width": 150 },
+    { "id": "bind", "lane": "mcp", "col": 0, "type": "backend", "label": "Vincular campaña", "sublabel": "MCP activo", "width": 150 },
+    { "id": "design", "lane": "mcp", "col": 1, "type": "backend", "label": "Diseño y MQL5", "sublabel": "estrategia + código", "width": 150 },
+    { "id": "checks", "lane": "mcp", "col": 2, "type": "security", "label": "Verificación", "sublabel": "compile, smoke, semantic", "width": 160 },
+    { "id": "mint", "lane": "mcp", "col": 3, "type": "backend", "label": "Crear candidato", "sublabel": "GENERATED", "width": 150 },
+    { "id": "readiness", "lane": "operator", "col": 3, "type": "security", "label": "Readiness", "sublabel": "terminal + evidencia", "width": 150 },
+    { "id": "model1", "lane": "research", "col": 3, "type": "backend", "label": "Model 1", "sublabel": "robustez + shortlist", "width": 150 },
+    { "id": "model4", "lane": "research", "col": 4, "type": "backend", "label": "Model 4", "sublabel": "revalidación", "width": 150 },
+    { "id": "finalOos", "lane": "final", "col": 4, "type": "security", "label": "OOS final", "sublabel": "decisión y evidencia", "width": 150 },
+    { "id": "review", "lane": "reading", "col": 4, "type": "frontend", "label": "Ver resultado", "sublabel": "expediente / Final results", "width": 160 }
+  ],
+  "edges": [
+    { "id": "campaign_bind", "from": "campaign", "to": "bind", "label": "ID de campaña", "role": "main" },
+    { "id": "bind_design", "from": "bind", "to": "design", "role": "main" },
+    { "id": "design_checks", "from": "design", "to": "checks", "label": "código MQL5", "role": "main" },
+    { "id": "checks_mint", "from": "checks", "to": "mint", "label": "diseño verificado", "role": "main" },
+    { "id": "mint_readiness", "from": "mint", "to": "readiness", "label": "GENERATED", "role": "main" },
+    { "id": "readiness_model1", "from": "readiness", "to": "model1", "label": "drive persistente", "role": "main" },
+    { "id": "model1_model4", "from": "model1", "to": "model4", "label": "shortlist fijada", "role": "main" },
+    { "id": "model4_oos", "from": "model4", "to": "finalOos", "label": "solo si supera", "role": "main" },
+    { "id": "oos_review", "from": "finalOos", "to": "review", "label": "evidencia guardada", "role": "main" }
+  ],
+  "cards": [
+    {
+      "dot": "amber",
+      "title": "Cómo leer el recorrido",
+      "items": [
+        "Cada etapa exige controles; el OOS final no está garantizado.",
+        "Un fallo rechaza o detiene sin conclusión. OOS solo tras superar Model 4."
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "Dónde ver los resultados",
+      "items": [
+        "El expediente muestra el resultado y la evidencia.",
+        "Final results solo muestra evaluaciones completas aprobadas o rechazadas."
+      ]
+    },
+    {
+      "dot": "emerald",
+      "title": "Solo después de la aprobación",
+      "items": [
+        "El paquete se copia a demo manualmente; la auditoría es de solo lectura.",
+        "RTB-MT5 no despliega ni opera automáticamente."
+      ]
+    }
+  ]
+}

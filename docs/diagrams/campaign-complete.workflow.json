@@ -1,0 +1,55 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": { "title": "RTB-MT5: campaña profesional completa", "quality_profile": "showcase" },
+  "lanes": [
+    { "id": "setup", "label": "01-02 / Preparación y creación" },
+    { "id": "research", "label": "03-05 / Investigación y evaluación" },
+    { "id": "outcome", "label": "06 / Veredicto y entrega" }
+  ],
+  "nodes": [
+    { "id": "plan", "lane": "setup", "col": 0, "type": "external", "label": "Plan de campaña", "sublabel": "hipótesis + ventanas", "width": 140 },
+    { "id": "doctor", "lane": "setup", "col": 1, "type": "security", "label": "Doctor + perfil", "sublabel": "ticks + límites", "width": 140 },
+    { "id": "binding", "lane": "setup", "col": 2, "type": "frontend", "label": "Vincular campaña", "sublabel": "React / MCP", "width": 140 },
+    { "id": "author", "lane": "setup", "col": 3, "type": "backend", "label": "Autoría MCP", "sublabel": "intención + MQL5", "width": 140 },
+    { "id": "generated", "lane": "setup", "col": 4, "type": "database", "label": "Freeze and mint", "sublabel": "GENERATED", "width": 140 },
+    { "id": "readiness", "lane": "research", "col": 4, "type": "security", "label": "Readiness + IS", "sublabel": "compile / smoke", "width": 140 },
+    { "id": "model1", "lane": "research", "col": 3, "type": "backend", "label": "Model 1", "sublabel": "grilla + shortlist", "width": 140 },
+    { "id": "robustness", "lane": "research", "col": 2, "type": "security", "label": "Robustez M1", "sublabel": "sens. / WF / MC", "width": 140 },
+    { "id": "model4", "lane": "research", "col": 1, "type": "backend", "label": "Model 4", "sublabel": "revalidar + causal", "width": 140 },
+    { "id": "oos", "lane": "research", "col": 0, "type": "security", "label": "OOS final", "sublabel": "Model 4; una mirada", "width": 140 },
+    { "id": "replay", "lane": "outcome", "col": 0, "type": "database", "label": "Releer evidencia", "sublabel": "WF / sens. / MC", "width": 140 },
+    { "id": "verdict", "lane": "outcome", "col": 1, "type": "security", "label": "APPROVED_FOR_DEMO", "sublabel": "paquete congelado", "width": 150 },
+    { "id": "results", "lane": "outcome", "col": 2, "type": "frontend", "label": "Expediente", "sublabel": "Final results si final", "width": 140 },
+    { "id": "handoff", "lane": "outcome", "col": 3, "type": "external", "label": "Demo + auditoría", "sublabel": "manual / read-only", "width": 140 }
+  ],
+  "edges": [
+    { "id": "plan_doctor", "from": "plan", "to": "doctor", "label": "autorizar", "role": "main" },
+    { "id": "doctor_binding", "from": "doctor", "to": "binding", "label": "campaign_id", "role": "main" },
+    { "id": "binding_author", "from": "binding", "to": "author", "role": "main" },
+    { "id": "author_generated", "from": "author", "to": "generated", "label": "verificar", "role": "main" },
+    { "id": "generated_readiness", "from": "generated", "to": "readiness", "role": "main" },
+    { "id": "readiness_model1", "from": "readiness", "to": "model1", "label": "in-sample", "role": "main" },
+    { "id": "model1_robustness", "from": "model1", "to": "robustness", "label": "puntos fijados", "role": "main" },
+    { "id": "robustness_model4", "from": "robustness", "to": "model4", "label": "si pasa", "role": "main" },
+    { "id": "model4_oos", "from": "model4", "to": "oos", "label": "PASS; OOS autorizado", "role": "main" },
+    { "id": "oos_replay", "from": "oos", "to": "replay", "label": "PASS", "role": "main" },
+    { "id": "replay_verdict", "from": "replay", "to": "verdict", "label": "congelar paquete", "role": "main" },
+    { "id": "verdict_results", "from": "verdict", "to": "results", "role": "main" },
+    { "id": "results_handoff", "from": "results", "to": "handoff", "label": "solo aprobado", "role": "main" }
+  ],
+  "cards": [
+    { "dot": "cyan", "title": "Antes de ejecutar", "items": [
+      "Doctor fija perfil, ventanas, datos y campaña. React prepara el próximo inicio; bind_campaign cambia la sesión MCP abierta.",
+      "check_prior_attempts precede a solicitud, dudas y avance; la persona confirma la interpretación antes de escribir MQL5. Compile, static, smoke y semantic preceden a GENERATED."
+    ] },
+    { "dot": "amber", "title": "Orden real de las pruebas", "items": [
+      "Model 1 usa M1 OHLC: IS, grilla y shortlist. Sensibilidad, walk-forward clásico y Monte Carlo se miden ANTES de Model 4 y OOS; screening es opcional.",
+      "Model 4 revalida con ticks reales: segundo punto solo si falla el primero. Un PASS aporta causalidad. OOS final usa otra corrida Model 4 y solo una mirada por campaña."
+    ] },
+    { "dot": "rose", "title": "Ramas y límites", "items": [
+      "FAIL antes de OOS rechaza sin gastarlo; FAIL final lo consume. El driver exige oos_spend_confirmed antes de reservar o despachar OOS. INCONCLUSIVE puede surgir en cualquier etapa.",
+      "Los estados posteriores a OOS releen robustez, no la ejecutan otra vez. Solo APPROVED_FOR_DEMO permite exportación y copia MANUAL a demo; audit_readonly no envía órdenes."
+    ] }
+  ]
+}

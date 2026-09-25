@@ -1,0 +1,57 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "RTB-MT5: exploración Model 1",
+    "quality_profile": "showcase"
+  },
+  "lanes": [
+    { "id": "driver", "label": "Driver y backtests in-sample" },
+    { "id": "selection", "label": "Optimización Model 1" },
+    { "id": "handoff", "label": "Parámetros fijados" }
+  ],
+  "mainPath": ["generated", "readiness", "compile", "smoke", "backtest", "grid", "shortlist"],
+  "nodes": [
+    { "id": "generated", "lane": "driver", "col": 0, "type": "database", "label": "GENERATED", "sublabel": "candidato persistido", "width": 150 },
+    { "id": "readiness", "lane": "driver", "col": 1, "type": "security", "label": "Readiness", "sublabel": "perfil, terminal, pin", "width": 150 },
+    { "id": "compile", "lane": "driver", "col": 2, "type": "backend", "label": "Compile", "sublabel": "driver autorizado", "width": 150 },
+    { "id": "smoke", "lane": "driver", "col": 3, "type": "backend", "label": "Smoke test", "sublabel": "M1 OHLC", "width": 150 },
+    { "id": "backtest", "lane": "driver", "col": 4, "type": "backend", "label": "Backtest IS", "sublabel": "ventana de entrenamiento", "width": 150 },
+    { "id": "grid", "lane": "selection", "col": 4, "type": "backend", "label": "Grilla Model 1", "sublabel": "backtests M1 OHLC", "width": 150 },
+    { "id": "shortlist", "lane": "handoff", "col": 4, "type": "database", "label": "Shortlist fijada", "sublabel": "hasta 2 puntos", "width": 150 }
+  ],
+  "edges": [
+    { "id": "generated_readiness", "from": "generated", "to": "readiness", "role": "main" },
+    { "id": "readiness_compile", "from": "readiness", "to": "compile", "role": "main" },
+    { "id": "compile_smoke", "from": "compile", "to": "smoke", "role": "main" },
+    { "id": "smoke_backtest", "from": "smoke", "to": "backtest", "role": "main" },
+    { "id": "backtest_grid", "from": "backtest", "to": "grid", "label": "optimizar", "role": "main" },
+    { "id": "grid_shortlist", "from": "grid", "to": "shortlist", "label": "selección", "role": "main" }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Qué miden estos backtests",
+      "items": [
+        "Smoke confirma ejecución básica; BACKTESTED confirma comportamiento medible, no rentabilidad.",
+        "La grilla completa explora parámetros en el entrenamiento con M1 OHLC."
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Model 1 no aprueba",
+      "items": [
+        "Model 1 sirve para explorar y descartar; la evidencia decisiva exige Model 4.",
+        "La shortlist ordenada fija hasta dos puntos antes de cualquier revalidación Model 4."
+      ]
+    },
+    {
+      "dot": "slate",
+      "title": "Evidencia antes de ejecutar",
+      "items": [
+        "Readiness valida terminal y perfil; el dataset de ticks se fija o se compara antes del drive.",
+        "Los límites y reservas de la campaña se comprueban antes de cada etapa."
+      ]
+    }
+  ]
+}

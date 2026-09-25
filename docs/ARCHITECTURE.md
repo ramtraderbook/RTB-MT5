@@ -1,5 +1,12 @@
 # Architecture
 
+For the full professional campaign and pipeline, start with the
+[single-view diagram](diagrams/campaign-complete.html), then follow the
+[visual atlas](diagrams/pipeline-atlas.html). The
+[overview](diagrams/strategy-journey.html) and
+[intermediate view](diagrams/strategy-journey-detailed.html) remain available
+for a faster introduction. Each Archify HTML has an editable JSON source beside it.
+
 ## Two-system model
 
 RTB-MT5 is greenfield and built around two systems that share MT5 as
