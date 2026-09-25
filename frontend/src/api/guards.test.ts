@@ -12,6 +12,7 @@ import {
   isJsonObject,
   isReportResponse,
   isResearchBindingResponse,
+  isStrategyLibraryVersionDetailResponse,
 } from "./guards";
 import {
   approvedPackageResponse,
@@ -21,6 +22,7 @@ import {
   candidateResponse,
   reportResponse,
   researchBindingResponse,
+  strategyVersionDetailResponse,
 } from "../test/fixtures";
 
 /** Drops one key from a contract-complete fixture, producing exactly the
@@ -296,6 +298,26 @@ describe("response contract guards", () => {
         oos_result: { not: "an OOSResultResponse" },
       }),
     ).toBe(true);
+  });
+});
+
+describe("isStrategyLibraryVersionDetailResponse evaluation-link identity", () => {
+  it.each([
+    { label: "version ID", field: "version_id", value: "version-foreign" },
+    { label: "manifest digest", field: "manifest_sha256", value: "f".repeat(64) },
+  ])("rejects the whole response when an evaluation link has a mismatched $label", ({ field, value }) => {
+    const detail = strategyVersionDetailResponse();
+    const firstLink = detail.evaluation_links[0];
+    expect(isStrategyLibraryVersionDetailResponse({
+      ...detail,
+      evaluation_links: [firstLink, { ...firstLink, evaluation_link_id: "evaluation-foreign", [field]: value }],
+    })).toBe(false);
+  });
+
+  it("accepts an empty evaluation-link list and links matching the returned version", () => {
+    const detail = strategyVersionDetailResponse();
+    expect(isStrategyLibraryVersionDetailResponse(detail)).toBe(true);
+    expect(isStrategyLibraryVersionDetailResponse({ ...detail, evaluation_links: [] })).toBe(true);
   });
 });
 

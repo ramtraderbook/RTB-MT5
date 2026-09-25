@@ -22,6 +22,9 @@ import type {
   CandidateResponse,
   ReportResponse,
   ResearchBindingResponse,
+  StrategyLibraryStrategyResponse,
+  StrategyLibraryVersionDetailResponse,
+  StrategyLibraryReusePreviewResponse,
 } from "../api/types";
 
 export function campaignResponse(overrides: Partial<CampaignResponse> = {}): CampaignResponse {
@@ -147,6 +150,77 @@ export function researchBindingResponse(
     to_date: "2025-01-01",
     min_trades: 30,
     staging_root: "C:/MT5/Research-01/MQL5/Experts",
+    ...overrides,
+  };
+}
+
+export function strategyLibraryResponse(
+  overrides: Partial<StrategyLibraryStrategyResponse> = {},
+): StrategyLibraryStrategyResponse {
+  return {
+    library_strategy_id: "library-turtle",
+    name: "Turtle",
+    description: "Donchian breakout strategy",
+    created_at_utc: "2026-09-23T00:00:00Z",
+    versions: [{
+      version_id: "version-1",
+      library_strategy_id: "library-turtle",
+      description: "Original H1 release",
+      created_at_utc: "2026-09-23T00:00:00Z",
+      source_sha256: "a".repeat(64),
+      manifest_sha256: "b".repeat(64),
+      provenance_sha256: "c".repeat(64),
+      dependencies: { kernel_version: "1.0", dependencies: [{ path: "Include/RTB/StrategyContext.mqh", sha256: "d".repeat(64) }] },
+      supported_inputs: [{ name: "InpRiskPerTrade", kind: "number", required: true, minimum: 1, maximum: 50 }],
+      checks: { compile: "passed", static: "passed", smoke: "passed", semantic: "passed" },
+      qualified: true,
+      eligible_for_compatibility_execution: true,
+      technical_qualification: { qualified: true },
+      subject_symbol: "XAUUSD",
+      subject_timeframe: "H1",
+    }],
+    pending_registrations: [],
+    ...overrides,
+  };
+}
+
+export function strategyVersionDetailResponse(
+  overrides: Partial<StrategyLibraryVersionDetailResponse> = {},
+): StrategyLibraryVersionDetailResponse {
+  const strategy = strategyLibraryResponse();
+  const version = strategy.versions[0];
+  return {
+    strategy,
+    version,
+    evidence: [{
+      evidence_id: "evidence-compile", check_kind: "compile", state: "passed",
+      observed_at_utc: "2026-09-23T00:00:00Z", recorded_at_utc: "2026-09-23T00:00:01Z",
+      subject_source_sha256: version.source_sha256, subject_ex5_sha256: "e".repeat(64),
+      design_id: "design-1", campaign_id: "campaign-1", candidate_id: "candidate-1",
+      context: { symbol: "XAUUSD", timeframe: "H1", kernel_version: "1.0" },
+      detail: { passed: true },
+    }],
+    evaluation_links: [{
+      evaluation_link_id: "evaluation-1", version_id: version.version_id,
+      manifest_sha256: version.manifest_sha256, campaign_id: "campaign-2",
+      design_id: "design-2", candidate_id: "candidate-2", symbol: "EURUSD", timeframe: "H1",
+      effective_inputs: { InpRiskPerTrade: 25 }, native_result_reference: "final-oos-2",
+      created_at_utc: "2026-09-24T00:00:00Z",
+    }],
+    ...overrides,
+  };
+}
+
+export function strategyReusePreviewResponse(
+  overrides: Partial<StrategyLibraryReusePreviewResponse> = {},
+): StrategyLibraryReusePreviewResponse {
+  return {
+    version_id: "version-1", library_strategy_id: "library-turtle",
+    manifest_sha256: "b".repeat(64), provenance_sha256: "c".repeat(64), source_sha256: "a".repeat(64),
+    status: "compatible", qualified: true, executable: true, blocked_reason: null,
+    blockers: [], criteria: [{ name: "profile", status: "compatible", reason: "Profile covers the requested evaluation.", evidence: { profile_id: 7 } }],
+    technical_qualification: { qualified: true },
+    requested: { symbol: "EURUSD", timeframe: "H1", direction: "LONG", profile_id: 7, requested_capital: 10000, requested_inputs: { InpRiskPerTrade: 25 }, evaluation_windows: [["2024-01-01T00:00:00Z", "2025-01-01T00:00:00Z"]] },
     ...overrides,
   };
 }

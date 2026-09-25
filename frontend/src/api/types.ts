@@ -581,6 +581,142 @@ export interface ApprovedPackageResponse {
   recorded_at_utc: string;
 }
 
+export interface StrategyLibrarySupportedInputResponse {
+  name: string;
+  kind: string;
+  required: boolean;
+  minimum: number | null;
+  maximum: number | null;
+}
+
+export interface StrategyLibraryDependencyResponse {
+  path: string;
+  sha256: string;
+}
+
+export interface StrategyLibraryVersionResponse {
+  version_id: string;
+  library_strategy_id: string;
+  description: string;
+  created_at_utc: string;
+  source_sha256: string;
+  manifest_sha256: string;
+  provenance_sha256: string | null;
+  dependencies: { kernel_version: string; dependencies: StrategyLibraryDependencyResponse[] };
+  supported_inputs: StrategyLibrarySupportedInputResponse[];
+  checks: Record<string, string> | null;
+  qualified: boolean;
+  eligible_for_compatibility_execution: boolean;
+  technical_qualification: Record<string, unknown> | null;
+  subject_symbol: string | null;
+  subject_timeframe: string | null;
+}
+
+export interface StrategyLibraryPendingResponse {
+  pending_id: string;
+  library_strategy_id: string;
+  design_id: string;
+  campaign_id: string;
+  candidate_id: string;
+  provenance_sha256: string;
+  authored_source_sha256: string;
+  missing_metadata: string[];
+  reason: string;
+  created_at_utc: string;
+  resolved_version_id: string | null;
+}
+
+export interface StrategyLibraryStrategyResponse {
+  library_strategy_id: string;
+  name: string | null;
+  description: string | null;
+  created_at_utc: string | null;
+  versions: StrategyLibraryVersionResponse[];
+  pending_registrations: StrategyLibraryPendingResponse[];
+}
+
+export interface StrategyLibraryEvidenceResponse {
+  evidence_id: string;
+  check_kind: string;
+  state: string;
+  observed_at_utc: string;
+  recorded_at_utc: string;
+  subject_source_sha256: string | null;
+  subject_ex5_sha256: string | null;
+  design_id: string;
+  campaign_id: string;
+  candidate_id: string;
+  context: Record<string, unknown>;
+  detail: Record<string, unknown>;
+}
+
+export interface StrategyLibraryEvaluationLinkResponse {
+  evaluation_link_id: string;
+  version_id: string;
+  manifest_sha256: string;
+  campaign_id: string | null;
+  design_id: string | null;
+  candidate_id: string | null;
+  symbol: string | null;
+  timeframe: string | null;
+  effective_inputs: Record<string, unknown>;
+  native_result_reference: string | null;
+  created_at_utc: string;
+}
+
+export interface StrategyLibraryVersionDetailResponse {
+  strategy: StrategyLibraryStrategyResponse;
+  version: StrategyLibraryVersionResponse;
+  evidence: StrategyLibraryEvidenceResponse[];
+  evaluation_links: StrategyLibraryEvaluationLinkResponse[];
+}
+
+export interface StrategyLibraryPreviewCriterionResponse {
+  name: string;
+  status: string;
+  reason: string;
+  evidence: Record<string, unknown>;
+}
+
+export interface StrategyLibraryReusePreviewRequested {
+  version_id: string | null;
+  library_strategy_id: string | null;
+  expected_manifest_sha256: string | null;
+  symbol: string | null;
+  timeframe: string | null;
+  direction: string | null;
+  profile_id: number | null;
+  requested_capital: number | null;
+  requested_inputs: Record<string, unknown> | null;
+  evaluation_windows: { start_utc: string; end_utc: string }[] | null;
+}
+
+export interface StrategyLibraryReusePreviewResponse {
+  version_id: string | null;
+  library_strategy_id: string | null;
+  manifest_sha256: string | null;
+  provenance_sha256: string | null;
+  source_sha256: string | null;
+  status: string;
+  qualified: boolean;
+  executable: boolean;
+  blocked_reason: string | null;
+  blockers: string[];
+  criteria: StrategyLibraryPreviewCriterionResponse[];
+  technical_qualification: Record<string, unknown> | null;
+  requested: Record<string, unknown>;
+}
+
+export interface StrategyLibraryReusePreviewRequest {
+  symbol: string;
+  timeframe: string;
+  direction: string;
+  profile_id: number;
+  requested_capital: number;
+  inputs_json: string;
+  evaluation_windows_json: string;
+}
+
 export interface AuditResultResponse {
   id: number;
   approved_package_id: number;

@@ -1,7 +1,9 @@
 import { render, screen } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { App } from "./App";
+import { strategyLibraryResponse, strategyVersionDetailResponse } from "./test/fixtures";
 import { mockFetchByPath, mockFetchPending } from "./test/mockFetch";
 
 function renderAt(path: string) {
@@ -120,6 +122,55 @@ describe("the reports entry in the navigation", () => {
   });
 });
 
+describe("the pipeline map entry in the navigation", () => {
+  it("opens the backend-served atlas separately from Reports", async () => {
+    mockFetchByPath({ "/api/results-source": operatorMode });
+    renderAt("/");
+
+    const mapLink = await screen.findByRole("link", { name: "Mapa del pipeline" });
+    expect(mapLink).toHaveAttribute("href", "/api/pipeline-map/pipeline-atlas.html");
+    expect(mapLink).toHaveAttribute("target", "_blank");
+    expect(mapLink).toHaveAttribute("rel", "noreferrer");
+    expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute(
+      "href", "/api/reports/index.html",
+    );
+  });
+});
+
+describe("the approved results report entry in the navigation", () => {
+  it("opens the backend HTML directly, separately from the app and other reports", async () => {
+    mockFetchByPath({ "/api/results-source": operatorMode });
+    renderAt("/");
+
+    const link = await screen.findByRole("link", { name: "Approved results report" });
+    expect(link).toHaveAttribute("href", "/api/reports/final-results.html?verdict=approved");
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(link).toHaveAttribute("rel", "noreferrer");
+    expect(screen.getByRole("link", { name: "Final results" })).toHaveAttribute("href", "/final-results");
+    expect(screen.getByRole("link", { name: "Reports" })).toHaveAttribute("href", "/api/reports/index.html");
+    expect(screen.getByRole("link", { name: "Mapa del pipeline" })).toHaveAttribute(
+      "href", "/api/pipeline-map/pipeline-atlas.html",
+    );
+  });
+});
+
+describe("strategy library navigation", () => {
+  it("opens a version dossier by clicking a published version from the catalogue", async () => {
+    mockFetchByPath({
+      "/api/results-source": operatorMode,
+      "/api/strategy-library": { status: 200, body: [strategyLibraryResponse()] },
+      "/api/strategy-library/library-turtle/versions/version-1": {
+        status: 200,
+        body: strategyVersionDetailResponse(),
+      },
+    });
+    const user = userEvent.setup();
+    renderAt("/strategies");
+    await user.click(await screen.findByRole("link", { name: "Version version-1" }));
+    expect(await screen.findByRole("heading", { name: "Turtle · version-1" })).toBeInTheDocument();
+  });
+});
+
 describe("professional workflow shell", () => {
   it("preserves normal navigation after an explicit operator mode", async () => {
     mockFetchByPath({ "/api/results-source": operatorMode });
@@ -135,6 +186,7 @@ describe("professional workflow shell", () => {
       Authoring: "/create-campaign",
       "Approved for demo": "/packages",
       Audits: "/audit-results",
+      "Strategy library": "/strategies",
     };
     for (const [name, href] of Object.entries(routes)) {
       expect(screen.getByRole("link", { name })).toHaveAttribute("href", href);

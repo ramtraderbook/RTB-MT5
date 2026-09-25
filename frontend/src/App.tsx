@@ -17,6 +17,8 @@ import { ResearchRequestsPage } from "./pages/ResearchRequestsPage";
 import { ResultsViewerPage } from "./pages/ResultsViewerPage";
 import { FinalResultsPage } from "./pages/FinalResultsPage";
 import { FinalResultDetailPage } from "./pages/FinalResultDetailPage";
+import { StrategyLibraryPage } from "./pages/StrategyLibraryPage";
+import { StrategyVersionDetailPage } from "./pages/StrategyVersionDetailPage";
 
 export function App() {
   const [resultsSource, setResultsSource] = useState<ResultsSource | null | undefined>(undefined);
@@ -63,6 +65,13 @@ export function App() {
         <Link to="/packages">Approved for demo</Link>
         <Link to="/audit-results">Audits</Link>
         <Link to="/final-results">Final results</Link>
+        <Link to="/strategies">Strategy library</Link>
+        <a href={apiHref("/reports/final-results.html?verdict=approved")} target="_blank" rel="noreferrer">
+          Approved results report
+        </a>
+        <a href={apiHref("/pipeline-map/pipeline-atlas.html")} target="_blank" rel="noreferrer">
+          Mapa del pipeline
+        </a>
         {/* THE WHOLE REPORT TREE, reachable from the menu.
             The per-candidate links reach a candidate's own reports; this
             reaches the index, which is the only place a run whose
@@ -99,6 +108,8 @@ export function App() {
           <Route path="/research-requests" element={<ResearchRequestsPage />} />
           <Route path="/operator-jobs" element={<OperatorJobsPage />} />
           <Route path="/final-results" element={<FinalResultsPage />} />
+          <Route path="/strategies" element={<StrategyLibraryPage />} />
+          <Route path="/strategies/:strategyId/versions/:versionId" element={<StrategyVersionDetailPage />} />
           {/* Source AND candidate in the path: two sources can hold the same
               business candidate id. The one-segment route below keeps every
               existing direct URL valid and resolves to the operational

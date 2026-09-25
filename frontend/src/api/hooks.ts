@@ -12,6 +12,7 @@ import { getAuditResults } from "./audits";
 import { getCandidate, getCandidateDossier, getMonteCarloVisualization } from "./candidates";
 import { getReports } from "./reports";
 import { getResearchBinding } from "./research";
+import { getStrategyLibrary, getStrategyLibraryVersion } from "./strategyLibrary";
 import {
   getFinalResult,
   getFinalResultSourceDetail,
@@ -34,6 +35,8 @@ import type {
   FinalResultDetailResponse,
   FinalResultListResponse,
   FinalResultReportResponse,
+  StrategyLibraryStrategyResponse,
+  StrategyLibraryVersionDetailResponse,
 } from "./types";
 
 /** `loading: true` while the fetch is in flight; once resolved, the
@@ -166,6 +169,17 @@ export function useReports(): ApiState<ReportResponse[]> {
 
 export function useResearchBinding(): ApiState<ResearchBindingResponse> {
   return useApi(() => getResearchBinding(), []);
+}
+
+export function useStrategyLibrary(): ApiState<StrategyLibraryStrategyResponse[]> {
+  return useApi(() => getStrategyLibrary(), []);
+}
+
+export function useStrategyLibraryVersion(
+  strategyId: string,
+  versionId: string,
+): ApiState<StrategyLibraryVersionDetailResponse> {
+  return useApi(() => getStrategyLibraryVersion(strategyId, versionId), [strategyId, versionId]);
 }
 
 export function useAuditResults(): ApiState<AuditResultResponse[]> {

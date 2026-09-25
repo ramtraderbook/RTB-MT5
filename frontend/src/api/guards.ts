@@ -57,6 +57,9 @@ import type {
   FinalResultReportResponse,
   FinalResultResponse,
   FinalResultSourceCoverageItem,
+  StrategyLibraryReusePreviewResponse,
+  StrategyLibraryStrategyResponse,
+  StrategyLibraryVersionDetailResponse,
 } from "./types";
 
 /** True for a JSON object (`{...}`) — explicitly NOT for `null` (whose
@@ -681,4 +684,119 @@ export function isResearchBindingResponse(value: unknown): value is ResearchBind
 export function isArrayOf<T>(isElement: BodyGuard<T>): BodyGuard<T[]> {
   return (value: unknown): value is T[] =>
     Array.isArray(value) && value.every((item) => isElement(item));
+}
+
+const nullableFinite: FieldCheck = nullable(finiteNum);
+const supportedInput: FieldCheck = (value) => matchesSpec(value, {
+  name: nonEmptyStr, kind: nonEmptyStr, required: bool,
+  minimum: nullableFinite, maximum: nullableFinite,
+});
+const libraryDependency: FieldCheck = (value) => matchesSpec(value, {
+  path: nonEmptyStr, sha256: nonEmptyStr,
+});
+const libraryVersion: FieldCheck = (value) => matchesSpec(value, {
+  version_id: nonEmptyStr, library_strategy_id: nonEmptyStr, description: str,
+  created_at_utc: str, source_sha256: nonEmptyStr, manifest_sha256: nonEmptyStr,
+  provenance_sha256: nullable(str),
+  dependencies: (item) => matchesSpec(item, {
+    kernel_version: nonEmptyStr, dependencies: arrayOf(libraryDependency),
+  }),
+  supported_inputs: arrayOf(supportedInput),
+  checks: nullable(jsonObject), qualified: bool,
+  eligible_for_compatibility_execution: bool,
+  technical_qualification: nullable(jsonObject),
+  subject_symbol: nullable(str), subject_timeframe: nullable(str),
+});
+const libraryPending: FieldCheck = (value) => matchesSpec(value, {
+  pending_id: nonEmptyStr, library_strategy_id: nonEmptyStr, design_id: nonEmptyStr,
+  campaign_id: nonEmptyStr, candidate_id: nonEmptyStr, provenance_sha256: nonEmptyStr,
+  authored_source_sha256: nonEmptyStr, missing_metadata: stringArray, reason: nonEmptyStr,
+  created_at_utc: str, resolved_version_id: nullable(str),
+});
+const libraryStrategy: FieldCheck = (value) => matchesSpec(value, {
+  library_strategy_id: nonEmptyStr, name: nullable(str), description: nullable(str),
+  created_at_utc: nullable(str), versions: arrayOf(libraryVersion),
+  pending_registrations: arrayOf(libraryPending),
+});
+const libraryEvidence: FieldCheck = (value) => matchesSpec(value, {
+  evidence_id: nonEmptyStr, check_kind: nonEmptyStr, state: nonEmptyStr,
+  observed_at_utc: str, recorded_at_utc: str, subject_source_sha256: nullable(str),
+  subject_ex5_sha256: nullable(str), design_id: nonEmptyStr, campaign_id: nonEmptyStr,
+  candidate_id: nonEmptyStr, context: jsonObject, detail: jsonObject,
+});
+const libraryEvaluationLink: FieldCheck = (value) => matchesSpec(value, {
+  evaluation_link_id: nonEmptyStr, version_id: nonEmptyStr, manifest_sha256: nonEmptyStr,
+  campaign_id: nullable(str), design_id: nullable(str), candidate_id: nullable(str),
+  symbol: nullable(str), timeframe: nullable(str), effective_inputs: jsonObject,
+  native_result_reference: nullable(str), created_at_utc: str,
+});
+const libraryPreviewCriterion: FieldCheck = (value) => matchesSpec(value, {
+  name: nonEmptyStr, status: (item) => item === "compatible" || item === "incompatible" || item === "unknown",
+  reason: nonEmptyStr, evidence: jsonObject,
+});
+const libraryPreviewWindow: FieldCheck = (value) => matchesSpec(value, {
+  start_utc: str, end_utc: str,
+});
+const libraryPreviewRequested: FieldCheck = (value) => isJsonObject(value) &&
+  hasExactKeys(value, [
+    "direction", "expected_manifest_sha256", "library_strategy_id", "profile_id",
+    "requested_capital", "requested_inputs", "symbol", "timeframe", "version_id",
+    "evaluation_windows",
+  ]) && matchesSpec(value, {
+    version_id: nullable(str), library_strategy_id: nullable(str),
+    expected_manifest_sha256: nullable(str), symbol: nullable(str), timeframe: nullable(str),
+    direction: nullable(str), profile_id: nullable(integer), requested_capital: nullable(finiteNum),
+    requested_inputs: nullable(jsonObject), evaluation_windows: nullable(arrayOf(libraryPreviewWindow)),
+  });
+const libraryPreview: FieldCheck = (value) => matchesSpec(value, {
+  version_id: nullable(str), library_strategy_id: nullable(str), manifest_sha256: nullable(str),
+  provenance_sha256: nullable(str), source_sha256: nullable(str),
+  status: (item) => item === "compatible" || item === "incompatible" || item === "unknown",
+  qualified: bool, executable: bool, blocked_reason: nullable(str), blockers: stringArray,
+  criteria: arrayOf(libraryPreviewCriterion), technical_qualification: nullable(jsonObject),
+  requested: libraryPreviewRequested,
+});
+
+function hasExactKeys(value: Record<string, unknown>, expected: string[]): boolean {
+  const actualKeys = Object.keys(value).sort();
+  const expectedKeys = [...expected].sort();
+  return actualKeys.length === expectedKeys.length &&
+    actualKeys.every((key, index) => key === expectedKeys[index]);
+}
+
+export function isStrategyLibraryStrategyResponse(value: unknown): value is StrategyLibraryStrategyResponse {
+  return libraryStrategy(value);
+}
+
+const STRATEGY_LIBRARY_VERSION_DETAIL_FIELDS: FieldSpec = {
+  strategy: libraryStrategy, version: libraryVersion,
+  evidence: arrayOf(libraryEvidence), evaluation_links: arrayOf(libraryEvaluationLink),
+};
+
+export function hasStrategyLibraryEvaluationLinkIdentityMismatch(value: unknown): boolean {
+  if (!matchesSpec(value, STRATEGY_LIBRARY_VERSION_DETAIL_FIELDS) || !isJsonObject(value) ||
+    !isJsonObject(value.version) || !Array.isArray(value.evaluation_links)) return false;
+  const version = value.version;
+  return value.evaluation_links.some((link) => isJsonObject(link) &&
+    (link.version_id !== version.version_id ||
+      link.manifest_sha256 !== version.manifest_sha256));
+}
+
+export function isStrategyLibraryVersionDetailResponse(value: unknown): value is StrategyLibraryVersionDetailResponse {
+  return matchesSpec(value, STRATEGY_LIBRARY_VERSION_DETAIL_FIELDS) &&
+    !hasStrategyLibraryEvaluationLinkIdentityMismatch(value);
+}
+
+export function isStrategyLibraryReusePreviewResponse(value: unknown): value is StrategyLibraryReusePreviewResponse {
+  if (!libraryPreview(value) || !isJsonObject(value) || !Array.isArray(value.criteria) || value.criteria.length === 0) return false;
+  const criteria = value.criteria;
+  const expectedStatus = criteria.some((criterion) => isJsonObject(criterion) && criterion.status === "incompatible")
+    ? "incompatible"
+    : criteria.some((criterion) => isJsonObject(criterion) && criterion.status === "unknown")
+      ? "unknown"
+      : "compatible";
+  const executable = expectedStatus === "compatible" && value.qualified === true;
+  const hasNoBlockers = Array.isArray(value.blockers) && value.blockers.length === 0;
+  return value.status === expectedStatus && value.executable === executable &&
+    (!executable || (hasNoBlockers && value.blocked_reason === null));
 }
