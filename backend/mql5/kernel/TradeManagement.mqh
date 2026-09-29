@@ -80,7 +80,9 @@ bool Trade_NormalizeLongTpDown(const double raw_tp, const double tick_size, doub
    if(!MathIsValidNumber(raw_tp) || !MathIsValidNumber(tick_size) || tick_size <= 0.0)
       return false;
    tp = MathFloor(raw_tp / tick_size + 1e-8) * tick_size;
-   return MathIsValidNumber(tp) && tp > 0.0 && tp <= raw_tp;
+   // Allow only the snap's own 1e-8-tick representation gap. Prices farther
+   // below a grid point still round down; invalid or non-positive TP refuses.
+   return MathIsValidNumber(tp) && tp > 0.0 && tp <= raw_tp + tick_size * 1e-8;
   }
 
 // A broker can retain a tick-valid bracket with only binary representation

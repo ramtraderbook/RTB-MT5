@@ -93,7 +93,22 @@
 // Provisional, fill, final, and finalized events now emit semicolon-delimited
 // fields. This is a diagnostic wire-format correction only: event names and
 // trading behavior are unchanged.
-#define RTB_KERNEL_VERSION "1.8.0"
+// 1.9.0 -- Trade_NormalizeLongTpDown's acceptance bound is now the snap's own
+// travel: `tp <= raw_tp + tick_size * 1e-8` instead of the bare `tp <= raw_tp`.
+// The floor snap adds up to 1e-8 TICK before rounding, so a raw target that
+// binary representation placed a few ulp below the grid point this same
+// arithmetic selects (measured AUDCAD: +3.33e-16, ~3 ulp) was snapped onto the
+// correct tick and then refused. The recorded AUDCAD refusal is the PRE-ORDER
+// provisional TP that Trade_OpenLongPostFillBracket derives from `quote.ask`
+// and passes to this function: its input guard returns
+// TRADE_BRACKET_REFUSED_INPUT BEFORE any Buy, so the intended entry was never
+// sent. The same helper also normalizes the post-fill final TP through this
+// function, but a failure there blocks and closes with
+// `reason=final_tp_invalid`, never REFUSED_INPUT. This changes trading
+// behavior, so existing workspace pins remain stale. The validity guards, the
+// tick-grid output and the downward economic contract are unchanged; no flat
+// or broader tolerance is introduced.
+#define RTB_KERNEL_VERSION "1.9.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

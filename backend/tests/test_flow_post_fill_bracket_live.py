@@ -28,7 +28,7 @@ from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, approve
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _REGISTRY_PATH = _REPO_ROOT / "config" / "terminals.yaml"
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mql5" / "post_fill_bracket_probe.mq5"
-_KERNEL_VERSION = "1.8.0"
+_KERNEL_VERSION = "1.9.0"
 _SYMBOL = "XAUUSD"
 _PERIOD = "H1"
 _FROM_DATE = date(2023, 6, 1)
@@ -131,7 +131,7 @@ class TestPostFillBracketProbeEvidenceStatus:
 
 
 class TestPostFillBracketProbeSource:
-    def test_fixture_is_a_single_call_development_probe_for_kernel_1_8_0(self) -> None:
+    def test_fixture_is_a_single_call_development_probe_for_current_kernel(self) -> None:
         assert _FIXTURE.is_file(), f"missing required live probe fixture: {_FIXTURE}"
         source = _FIXTURE.read_text(encoding="utf-8")
 
@@ -180,7 +180,7 @@ class TestPostFillBracketProbeLive:
         current_kernel_hashes = _kernel_hashes(DEFAULT_KERNEL_ROOT)
         copied_kernel_hashes = _kernel_hashes(copied_kernel)
         kernel_copy_matches = copied_kernel_hashes == current_kernel_hashes
-        kernel_version_matches = 'RTB_KERNEL_VERSION "1.8.0"' in (
+        kernel_version_matches = 'RTB_KERNEL_VERSION "1.9.0"' in (
             copied_kernel / "StrategyContext.mqh"
         ).read_text(encoding="utf-8")
 
