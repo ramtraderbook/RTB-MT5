@@ -83,6 +83,11 @@ def _diagnostic(record: Path | None = None, *_args, **_kwargs):
     return run
 
 
+def _now_utc_iso() -> str:
+    # Match the production clock accepted by persisted smoke evidence.
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+
 def _initial_live(conn, generation_root: Path, kernel_root: Path, diagnostic_record: Path | None = None) -> LiveResearchSession:
     binding = BoundCampaign(row_id=0, public_id="stdio-unbound")
     workspace = AuthoringWorkspace(conn, generation_root, kernel_root)
@@ -91,9 +96,9 @@ def _initial_live(conn, generation_root: Path, kernel_root: Path, diagnostic_rec
     deps = VerificationDeps(compile_fn=_compile, smoke_fn=_smoke(), diagnostic_backtest_fn=_diagnostic(diagnostic_record))
     return LiveResearchSession(
         binding=binding, values=values,
-        authoring_context=AuthoringContext(workspace=workspace, now_fn=lambda: datetime.now(UTC).isoformat(), campaign=binding),
+        authoring_context=AuthoringContext(workspace=workspace, now_fn=_now_utc_iso, campaign=binding),
         request_context=None,  # type: ignore[arg-type]
-        verification_context=VerificationContext(workspace=verification_workspace, deps=deps, now_fn=lambda: datetime.now(UTC).isoformat(), usage_fn=lambda *_args: None, campaign=binding),
+        verification_context=VerificationContext(workspace=verification_workspace, deps=deps, now_fn=_now_utc_iso, usage_fn=lambda *_args: None, campaign=binding),
         compile_fn=_compile, smoke_fn=deps.smoke_fn, diagnostic_fn=deps.diagnostic_backtest_fn,
         verification_deps=deps, report_sink=None, run_identity=None,
     )
@@ -130,13 +135,13 @@ def _server(database: Path, generation_root: Path, registry_path: Path, profile_
     infrastructure = ResearchSessionInfrastructure(
         conn=conn, approved=object(), binding_path=generation_root / "active-research.json",
         workspace_root=generation_root, kernel_root=kernel_root, report_base_url="", reports_enabled=False,
-        now_fn=lambda: datetime.now(UTC).isoformat(), compile_factory=lambda *_args, **_kwargs: _compile,
+        now_fn=_now_utc_iso, compile_factory=lambda *_args, **_kwargs: _compile,
         smoke_factory=_smoke, diagnostic_factory=lambda *_args, **_kwargs: _diagnostic(diagnostic_record),
     )
     live = LiveResearchSessionRef(_initial_live(conn, generation_root, kernel_root, diagnostic_record))
     cfg = TerminalConfig(id="research_01", path="C:/test-only/terminal64.exe", mode=Mode.RESEARCH, installed=False)
     workflow = ResearchWorkflowContext(
-        conn=conn, now_fn=lambda: datetime.now(UTC).isoformat(), live_session=live,
+        conn=conn, now_fn=_now_utc_iso, live_session=live,
         session_infrastructure=infrastructure, binding_path=infrastructure.binding_path,
         registry=load_registry(registry_path), db_path=database, registry_path=registry_path,
         pipeline_profile_root=profile_root, launch_fn=_recording_launch(database, launch_record),

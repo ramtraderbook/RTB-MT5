@@ -286,7 +286,24 @@ _OPTIMIZATION_GRID_SIZE = 3
 # ---------------------------------------------------------------------------
 
 
-def _design(*, strategy_id: str) -> StrategyDesign:
+def _design(
+    *,
+    strategy_id: str,
+    # DEFAULT `(Direction.LONG,)`, and that is a fact about THIS fixture rather
+    # than a convenience: it states a LONG-ONLY strategy in its own fields.
+    # `signals.entry_description` is "Fast MA crosses above the prior bar's
+    # value" (a long ENTRY and nothing else), its single `acceptance_examples`
+    # entry reads `expect="opens long"` with `expected_long_signal=True`, and
+    # `_verifying_diagnostic_log()` -- the fake authoring-semantic evidence the
+    # real verifier is fed here -- reports `signal=long` on both bars. Every
+    # request built around this design (`_walk_authoring_to_mint()`,
+    # `test_unattended_mission_stdio._bundle()`/`_legacy_bundle()`) declares
+    # `directions=frozenset({Direction.LONG})` as well, so the declaration names
+    # a direction those fields already state rather than inventing one.
+    # `None` stays accepted and builds the undeclared/historical shape for a
+    # caller that means to test it; SHORT or BOTH would be explicit overrides.
+    declared_directions: tuple[Direction, ...] | None = (Direction.LONG,),
+) -> StrategyDesign:
     """A model-valid design whose ONE acceptance example is
     machine-checkable (`conditions` + `expected_long_signal`), so the
     real semantic evaluator has something to verify rather than
@@ -297,6 +314,7 @@ def _design(*, strategy_id: str) -> StrategyDesign:
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol=_SYMBOL, timeframe=_PERIOD),
+        declared_directions=declared_directions,
         behavior="Moving-average crossover; the production-path integration fixture.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",
@@ -873,11 +891,19 @@ def _capture_professional_campaign(
 
 
 def _live_design(*, strategy_id: str) -> StrategyDesign:
-    """Frozen user-authorized EURUSD ICT Silver Bullet authority."""
+    """Frozen user-authorized EURUSD ICT Silver Bullet authority.
+
+    Declares BOTH directions because both are STATED here -- the behavior says
+    "Symmetric ... execution", and its two acceptance examples are the explicit
+    pair (`ex-ict-silver-bullet-long` expects a long signal and NO short one,
+    `ex-ict-silver-bullet-short` the reverse). This is the one fixture in this
+    module that may declare BOTH, and it does so from those examples rather
+    than from a general default."""
     return StrategyDesign(
         schema_version=2,
         strategy_id=strategy_id,
         market=MarketSpec(symbol=_LIVE_SYMBOL, timeframe=_LIVE_PERIOD),
+        declared_directions=(Direction.LONG, Direction.SHORT),
         behavior=(
             "Symmetric M5 Silver Bullet execution under confirmed H1 fractal/BOS bias, "
             "DST-safe New York killzones, liquidity sweep, displacement, three-candle "
@@ -1031,11 +1057,19 @@ def test_ict_geometry_and_time_authority_are_frozen_before_untouched_oos(
 
 
 def _technical_control_design(*, strategy_id: str) -> StrategyDesign:
-    """Frequent deterministic control for infrastructure, never edge evidence."""
+    """Frequent deterministic control for infrastructure, never edge evidence.
+
+    Declares LONG because its own single acceptance example states it: "a long
+    control signal and no short control signal", with `expected_long_signal=True`
+    and `expected_short_signal=False`; the fake semantic evidence it is verified
+    against (`_technical_control_semantic_diagnostic_log()`) reports
+    `signal=long` on both bars, and `professional_operational_harness.
+    operational_design()` describes the same control as "long/flat"."""
     return StrategyDesign(
         schema_version=2,
         strategy_id=strategy_id,
         market=MarketSpec(symbol=_SYMBOL, timeframe=_PERIOD),
+        declared_directions=(Direction.LONG,),
         behavior="Non-edge moving-average direction control for infrastructure proof.",
         signals=SignalSpec(
             entry_description="Compare the two latest closed-bar moving averages.",

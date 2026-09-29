@@ -12,6 +12,7 @@ import pytest
 import rtb.orchestrator.autonomous as autonomous
 from rtb.flow.deps import GenerationDeps, SmokeReport
 from rtb.flow.errors import SourceArtifactMissingError, StaleCompiledArtifactError
+from rtb.flow.models import Direction
 from rtb.flow.verification import VerificationDeps
 from rtb.orchestrator.models import AutonomousDeps, OutcomeKind, PipelineOutcome
 from rtb.storage.campaigns import ExecutionProfileRepository
@@ -53,7 +54,21 @@ def test_native_generation_mints_exact_certified_binary_without_recompile(
         profile=_v2_binding(_v2_payload(_profile())),
         recorded_at_utc="2026-08-11T00:00:00Z",
     )
-    design = _structured_design()
+    # This module is the only one that REGISTERS the imported structural
+    # fixture, and `register_strategy_design` now refuses an absent
+    # `declared_directions` (`None` means UNKNOWN, never "trades nothing"),
+    # so the support claim is stated here rather than inherited. It is
+    # declared from this handoff's own subject: the MQL5 being compiled and
+    # certified is `_GOOD_SOURCE` (`good.mq5`), whose `OnTick` opens LONG when
+    # the fast MA is above the prior bar and SHORT when it is below. The
+    # fixture's structured acceptance example observes only the long side, and
+    # its absent `expected_short_signal` is UNOBSERVED, never "unsupported" --
+    # so the example narrows the EVIDENCE, not the support claim. The
+    # imported loop fixture itself is deliberately left untouched: it never
+    # registers a design, so its `None` is correct where it lives.
+    design = _structured_design().model_copy(
+        update={"declared_directions": (Direction.LONG, Direction.SHORT)}
+    )
     request = _runtime_request(tmp_path, campaign)
     request = replace(
         request,

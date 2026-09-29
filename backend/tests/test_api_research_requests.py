@@ -50,6 +50,12 @@ def _typed_design() -> StrategyDesign:
         schema_version=1,
         strategy_id="api-projection-request",
         market=MarketSpec(symbol=request.symbol, timeframe=request.timeframe),
+        # T4b: the new-registration direction gate refuses an undeclared design,
+        # so this fixture declares the direction it already states. The grounding
+        # is `_typed_request()`'s own `directions=frozenset({Direction.LONG})`
+        # plus this design's own closed-bar trend entry -- LONG is named from
+        # what the fixture already says, never as a universal default.
+        declared_directions=(Direction.LONG,),
         behavior="Closed-bar trend following.",
         signals=SignalSpec(
             entry_description="Enter on trend confirmation.",

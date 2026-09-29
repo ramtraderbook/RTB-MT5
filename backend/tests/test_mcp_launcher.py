@@ -46,6 +46,7 @@ from rtb.flow.deps import SmokeReport
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.models import (
     AcceptanceExample,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -2099,6 +2100,13 @@ def _structured_design(*, strategy_id: str) -> StrategyDesign:
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the direction it already states. LONG is named from this
+        # fixture's OWN structured example -- `expect="opens long"` with
+        # `expected_long_signal=True`, driven by the launcher's own
+        # `_verifying_diagnostic_log()` records that report `signal=long` --
+        # never a universal default for every design.
+        declared_directions=(Direction.LONG,),
         behavior="Moving-average crossover fixture used only by launcher tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",

@@ -22,6 +22,7 @@ from rtb.flow.generation import (
 )
 from rtb.flow.models import (
     AcceptanceExample,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -167,8 +168,13 @@ def _runtime_design() -> StrategyDesign:
         schema_version=1,
         strategy_id="strategy-autonomous",
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
-        behavior="A deterministic autonomous-service integration fixture.",
-        signals=SignalSpec(entry_description="fixture entry", exit_description="fixture exit"),
+        # This isolated plumbing fixture explicitly supports both entry sides;
+        # fake generation/drive dependencies do not interpret the signal.
+        declared_directions=(Direction.LONG, Direction.SHORT),
+        behavior="A deterministic long-or-short autonomous-service fixture.",
+        signals=SignalSpec(
+            entry_description="long or short fixture entry", exit_description="fixture exit"
+        ),
         risk=PositionSizing(mode=PositionSizingMode.FIXED_LOT, fixed_lot=0.1),
         execution=ExecutionSettings(
             evaluate_on=EvaluationTiming.CLOSED_BAR, max_positions=1
@@ -177,7 +183,11 @@ def _runtime_design() -> StrategyDesign:
         parameters=(),
         assumptions=(),
         acceptance_examples=(
-            AcceptanceExample(example_id="fixture", given="fixture", expect="fixture"),
+            AcceptanceExample(
+                example_id="fixture",
+                given="long or short fixture signal",
+                expect="long or short fixture entry",
+            ),
         ),
     )
 

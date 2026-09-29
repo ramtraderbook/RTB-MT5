@@ -650,7 +650,13 @@ class TestAdapterOutcomes:
                 "strategy_description": _METADATA.strategy_description,
                 "version_description": _METADATA.version_description,
                 "supported_inputs": [
-                    {"name": "FastPeriod", "kind": "integer", "required": True}
+                    {
+                        "name": "FastPeriod",
+                        "kind": "integer",
+                        "required": True,
+                        "minimum": 2,
+                        "maximum": 50,
+                    }
                 ],
             },
         )
@@ -1641,6 +1647,27 @@ class TestAReadToolNeverReturnsAFilesystemLocation:
         assert "MQL5" not in rendered
 
 
+def _library_row_counts(conn: sqlite3.Connection) -> tuple[tuple[int, ...], ...]:
+    """The library tables a refused register call must leave exactly as found.
+
+    A direct row count rather than a declaration-shaped assertion: what a
+    REFUSED call proves about itself is that it wrote nothing, and that is a
+    fact about rows. The one table a smuggled key could plausibly have moved is
+    the append-only technical evidence, so it is counted here too rather than
+    inferred from a fixture's shape.
+    """
+    return tuple(
+        conn.execute(f"SELECT count(*) FROM {table}").fetchone()
+        for table in (
+            "strategy_library_strategies",
+            "strategy_library_versions",
+            "strategy_library_registration_pending",
+            "strategy_library_technical_evidence",
+            "strategy_library_evaluation_links",
+        )
+    )
+
+
 class TestNoDirectionArgumentReachesTheRegisterTool:
     """Feature `reusable-strategy-library`, work unit T4a.
 
@@ -1660,6 +1687,7 @@ class TestNoDirectionArgumentReachesTheRegisterTool:
         self, conn: sqlite3.Connection, tmp_path: Path, smuggled: str
     ) -> None:
         _service_instance, published = _published(conn, tmp_path, candidate_id=_CANDIDATE)
+        before = _library_row_counts(conn)
 
         payload = _execute(
             conn,
@@ -1676,14 +1704,17 @@ class TestNoDirectionArgumentReachesTheRegisterTool:
         assert payload["error"] == "UnexpectedArgumentError"
         assert smuggled in payload["message"]
         assert payload["ok"] is False
-        # The refused call wrote nothing: one version exists, and its own records
-        # still say the design declared nothing.
+        # The refused call wrote nothing: one version exists and every library
+        # row count is untouched.
         assert conn.execute("SELECT count(*) FROM strategy_library_versions").fetchone() == (1,)
+        assert _library_row_counts(conn) == before
+        # And the recorded declaration is still the one the IMMUTABLE design
+        # states -- the caller's key never reached it.
         service = _service(conn, tmp_path)
         rows = service.list_technical_evidence(published.version_id)
         assert rows
         assert all(
-            "declared_directions" not in json.loads(row.context_json) for row in rows
+            json.loads(row.context_json)["declared_directions"] == ["LONG"] for row in rows
         )
 
     def test_the_tool_description_says_where_the_declaration_comes_from(self) -> None:
@@ -1793,7 +1824,14 @@ class TestTheDeclaredDirectionOverTheMcpSurface:
     ) -> None:
         """No declaration was ever recorded for this design, so the tool reports
         `unknown` -- `outcome` carries that verdict, and `ok` stays true because
-        the TOOL ran."""
+        the TOOL ran.
+
+        The undeclared chain is asked for BY NAME: the shared fixture design now
+        states its own long-only intent (T4b), and admission since T4a refuses a
+        design that declares nothing, so an absent declaration is a fact only a
+        test requesting it can observe. Its row is drafted through the
+        sanctioned repository write rather than registered.
+        """
         env = _build_env(
             tmp_path,
             checks={
@@ -1802,6 +1840,7 @@ class TestTheDeclaredDirectionOverTheMcpSurface:
                 "smoke": "passed",
                 "semantic": "passed",
             },
+            declared_directions=None,
         )
 
         payload = _execute(

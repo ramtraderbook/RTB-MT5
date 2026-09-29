@@ -48,7 +48,8 @@ import rtb.flow.verification as verification_module
 from rtb.campaign.limits import CampaignUsage, CampaignUsageInputs
 from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design, write_project_file
 from rtb.flow.deps import SmokeReport
-from rtb.flow.generation import DEFAULT_KERNEL_ROOT
+from rtb.flow.fingerprint import strategy_fingerprint
+from rtb.flow.generation import DEFAULT_KERNEL_ROOT, scaffold_project
 from rtb.flow.models import (
     AcceptanceExample,
     Direction,
@@ -167,16 +168,44 @@ def _campaign(conn: sqlite3.Connection, *, campaign_id: str = "camp_lib_pub") ->
     )
 
 
+_FIXTURE_DECLARED_DIRECTIONS: tuple[Direction, ...] = (Direction.LONG,)
+"""The direction(s) the fixture design below ACTUALLY STATES (T4b).
+
+Named from this fixture's own text and from nothing else: `_METADATA` calls the
+strategy "Turtle Donchian H1 Long" and describes it as a "Long-only Donchian
+breakout family" whose first version is a "long-only H1 breakout"; its single
+acceptance example reads `expect="opens long"` with
+`expected_long_signal=True`; `_verifying_diagnostic_log()` reports
+`signal=long` on every bar; and `good.mq5` -- which the fixture is registered
+and compiled against -- buys and closes on its own kernel-managed rules.
+
+It is the DEFAULT for `_design()` and `_published()` so that the fixture keeps
+saying what it has always said now that registration REQUIRES a declaration
+(T4a), rather than silently acquiring one. It is deliberately NOT a universal
+default: `declared_directions=None` stays expressible and still means the
+historical UNDECLARED shape, which is a fact only a test that asks for it can
+observe -- `_admit_or_draft_design()` below produces those rows through the
+sanctioned repository write, exactly as the pre-T4a code did.
+"""
+
+
 def _design(
     *,
     strategy_id: str = "lib-pub-01",
-    declared_directions: tuple[Direction, ...] | None = None,
+    declared_directions: tuple[Direction, ...] | None = _FIXTURE_DECLARED_DIRECTIONS,
 ) -> StrategyDesign:
-    """The publication fixture design.
+    """The publication fixture design, declaring the direction it states.
 
-    `declared_directions` is OPTIONAL and defaults to `None`, which is the
-    legacy/unknown state every existing caller of this helper exercises (work
-    unit T4a).
+    `declared_directions` defaults to `_FIXTURE_DECLARED_DIRECTIONS` -- what this
+    fixture's own name, description and example already say. Passing `None`
+    EXPLICITLY still builds the legacy/unknown shape, and that is what the
+    historical tests do: `test_an_undeclared_chain_keeps_the_exact_historical_
+    provenance_document` and `test_the_declaration_is_never_inferred_from_the_
+    acceptance_examples` both need an undeclared design whose example asserts
+    LONG anyway, so the absence has to be an input rather than the default.
+
+    `strategy_fingerprint()` ignores declared directions, so the default below
+    does not move any prior-attempt identity this fixture is read back through.
     """
     return StrategyDesign(
         schema_version=1,
@@ -336,6 +365,64 @@ def _write_receipt(tmp_path: Path, design_id: str, strategy_id: str) -> None:
     )
 
 
+def _admit_or_draft_design(
+    conn: sqlite3.Connection,
+    tmp_path: Path,
+    *,
+    design: StrategyDesign,
+    design_id: str,
+    campaign_id: int,
+) -> None:
+    """Create the fixture design row the way its OWN declaration allows (T4b).
+
+    A design that DECLARES its directions is created through the real admission
+    route, `register_strategy_design()`.
+
+    A design that declares NOTHING is the pre-T4a HISTORICAL shape, and that is
+    exactly the shape T4a made a refusal at admission -- so it cannot be
+    produced by that route any more, and the tests that need it must still be
+    able to build the row real databases already hold (R2-B read-back safety).
+    It is produced the way the pre-T4a code produced it: the real, idempotent
+    `scaffold_project()` kernel copy first, then the sanctioned
+    `StrategyDesignRepository.draft()` write -- the very same write
+    `register_strategy_design()` performs, reached directly because the LEGACY
+    shape it persists is now precisely what the ADMISSION path must refuse.
+
+    This is neither raw SQL nor a second production path: the design is
+    serialized exactly as constructed, so an undeclared design persists
+    `"declared_directions": null` and every reader sees the absence it actually
+    has. No fallback direction is inferred for it here or anywhere else, and no
+    non-test caller ever reaches this helper.
+    """
+    workspace = AuthoringWorkspace(
+        conn=conn,
+        workspace_root=_workspace_root(tmp_path),
+        kernel_root=DEFAULT_KERNEL_ROOT,
+    )
+    if design.declared_directions is not None:
+        register_strategy_design(
+            workspace,
+            design=design,
+            design_id=design_id,
+            campaign_id=campaign_id,
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+        return
+    scaffold_project(
+        design,
+        candidate_id=design_id,
+        workspace_root=_workspace_root(tmp_path),
+        kernel_root=DEFAULT_KERNEL_ROOT,
+    )
+    StrategyDesignRepository(conn).draft(
+        campaign_id=campaign_id,
+        design_id=design_id,
+        design_json=design.model_dump_json(),
+        created_at_utc="2020-02-01T00:00:00Z",
+        fingerprint=strategy_fingerprint(design),
+    )
+
+
 def _register(
     conn: sqlite3.Connection,
     tmp_path: Path,
@@ -345,16 +432,8 @@ def _register(
     campaign: Campaign,
     source: str = _GOOD_SOURCE,
 ) -> None:
-    register_strategy_design(
-        AuthoringWorkspace(
-            conn=conn,
-            workspace_root=_workspace_root(tmp_path),
-            kernel_root=DEFAULT_KERNEL_ROOT,
-        ),
-        design=design,
-        design_id=design_id,
-        campaign_id=campaign.id,
-        created_at_utc="2020-02-01T00:00:00Z",
+    _admit_or_draft_design(
+        conn, tmp_path, design=design, design_id=design_id, campaign_id=campaign.id
     )
     write_project_file(
         AuthoringWorkspace(
@@ -410,7 +489,7 @@ def _published(
     candidate_id: str = "cand-lib-pub-01",
     strategy_id: str = "lib-pub-01",
     metadata: PublicationMetadata | None = _METADATA,
-    declared_directions: tuple[Direction, ...] | None = None,
+    declared_directions: tuple[Direction, ...] | None = _FIXTURE_DECLARED_DIRECTIONS,
     design: StrategyDesign | None = None,
     semantic_example_verdicts: tuple[tuple[str, str], ...] = (),
 ) -> tuple[StrategyLibraryPublicationService, PublicationResult]:
@@ -420,11 +499,14 @@ def _published(
     sink the composition root wires into `freeze_and_mint()` -- which is the
     only producer of a semantic attestation anywhere in this codebase.
 
-    `declared_directions` and `semantic_example_verdicts` exist for work unit
-    T4a and default to the pre-T4a shapes, so every existing caller is
-    unaffected. The verdicts still arrive ONLY through the mint boundary's own
-    request value: a test may choose what the native run observed, and no
-    caller-facing surface gains that ability.
+    `declared_directions` defaults to what the fixture design says about itself
+    (T4b) and `semantic_example_verdicts` defaults to none observed, so a
+    caller that names neither gets the fixture's own stated intent and no
+    native verdict. Passing `declared_directions=None` EXPLICITLY is how a test
+    asks for the historical undeclared chain, and those rows are drafted rather
+    than registered (`_admit_or_draft_design()`). The verdicts still arrive ONLY
+    through the mint boundary's own request value: a test may choose what the
+    native run observed, and no caller-facing surface gains that ability.
     """
     design = (
         _design(strategy_id=strategy_id, declared_directions=declared_directions)
@@ -4484,6 +4566,38 @@ def _canonical_digest(document: dict[str, object]) -> str:
     )
 
 
+def test_the_fixture_declaration_matches_the_direction_its_own_example_asserts() -> None:
+    """T4b drift guard: the fixture's declaration and the fixture's own example
+    must keep meaning the same thing.
+
+    The declaration is derived here FROM the example rather than restated beside
+    it, because the failure this guards is exactly the two drifting apart: a
+    future edit that flips the example to `expected_short_signal=True`, or that
+    widens the declaration to BOTH, would otherwise leave a fixture whose
+    declared scope no longer matches what it demonstrates -- and every direction
+    verdict in this module and in `test_strategy_library_preview.py` is measured
+    against both.
+    """
+    design = _design()
+
+    asserted = {
+        direction
+        for example in design.acceptance_examples
+        for direction, signal in (
+            (Direction.LONG, example.expected_long_signal),
+            (Direction.SHORT, example.expected_short_signal),
+        )
+        if signal is True
+    }
+
+    assert asserted == {Direction.LONG}, (
+        "the fixture design's acceptance examples no longer assert exactly LONG, "
+        "so the declaration below is no longer the one its own evidence supports"
+    )
+    assert design.declared_directions == _FIXTURE_DECLARED_DIRECTIONS
+    assert set(design.declared_directions) == asserted
+
+
 class TestDeclaredDirectionsEnterTheVersionIdentity:
     """Feature `reusable-strategy-library`, work unit T4a, on the PUBLICATION path.
 
@@ -4505,10 +4619,14 @@ class TestDeclaredDirectionsEnterTheVersionIdentity:
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         campaign = _campaign(conn)
+        # `None` is written EXPLICITLY: this test's subject is the historical
+        # undeclared chain, which is not the fixture's default any more, and
+        # `_admit_or_draft_design()` produces that row through the sanctioned
+        # repository write because admission refuses it.
         _native_mint(
             conn,
             tmp_path,
-            design=_design(),
+            design=_design(declared_directions=None),
             design_id="design-lib-pub-01",
             candidate_id="cand-lib-pub-01",
             campaign=campaign,
@@ -4532,9 +4650,15 @@ class TestDeclaredDirectionsEnterTheVersionIdentity:
         """The fixture design's one example asserts `expected_long_signal=True`,
         and the chain still records NO declaration. An example proves a signal on
         matching bars; only the author's declaration says which directions the
-        version is for, and the two must not be conflated."""
+        version is for, and the two must not be conflated.
+
+        The `None` is written EXPLICITLY for the same reason: the fixture now
+        declares the LONG its example already asserts, so an undeclared design
+        whose example asserts LONG is the only shape that can show the inference
+        does not happen -- and it is drafted, never registered.
+        """
         campaign = _campaign(conn)
-        design = _design()
+        design = _design(declared_directions=None)
         assert design.acceptance_examples[0].expected_long_signal is True
         _native_mint(
             conn,
@@ -4617,7 +4741,10 @@ class TestDeclaredDirectionsEnterTheVersionIdentity:
     def test_an_undeclared_version_records_no_declaration_key_in_its_context(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
-        service, result = _published(conn, tmp_path)
+        # The historical undeclared chain, asked for EXPLICITLY: the fixture's
+        # own declaration now says LONG, so the absent shape has to be an input
+        # and the row is drafted through the repository rather than registered.
+        service, result = _published(conn, tmp_path, declared_directions=None)
         assert result.version_id is not None
 
         rows = service.list_technical_evidence(result.version_id)

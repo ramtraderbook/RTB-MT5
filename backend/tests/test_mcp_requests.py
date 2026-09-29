@@ -84,6 +84,12 @@ def _design(*, strategy_id: str = "mcp-request-strategy") -> StrategyDesign:
         required_capabilities=(),
         parameters=(),
         assumptions=("Signals use closed bars only.",),
+        # T4b: this fixture's `_request()` declares
+        # `directions=frozenset({Direction.LONG})` and the design's own behavior
+        # and entry example are that declared closed-bar entry, so the direction
+        # is named LONG from this fixture's own declaration -- never as a
+        # universal default for every design.
+        declared_directions=(Direction.LONG,),
         acceptance_examples=(
             AcceptanceExample(
                 example_id="entry",
@@ -126,6 +132,193 @@ def _submit(tools, campaign, *, key: str = "submit-1", mode: str = "STAGED"):
             },
         )
     )
+
+
+def _undeclared_design() -> StrategyDesign:
+    """`_design()` with the direction declaration removed (T4b).
+
+    `declared_directions=None` means UNKNOWN and is model-valid, so the MCP
+    surface can still receive it. Derived from `_design()`'s own model so the
+    missing declaration is the ONLY difference under test.
+    """
+    return _design().model_copy(update={"declared_directions": None})
+
+
+def test_undeclared_direction_design_is_a_structured_error_and_the_key_retries() -> None:
+    """T4b: `DirectionDeclarationError` is a `FlowError`, not a `ValueError`.
+
+    Unmapped it escapes `_guarded` and the tool never returns a payload at all.
+    Mapped it becomes the structured `ResearchRequestValidationError` the MCP
+    contract already documents, mutating nothing, and the SAME idempotency key
+    admits the corrected submission.
+    """
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    tools = _tools(conn, campaign)
+
+    refused = _payload(
+        tools["submit_research_request"](
+            None,
+            {
+                "campaign_id": campaign.id,
+                "instruction": "Build a closed-bar strategy",
+                "request": _request().model_dump(mode="json"),
+                "design": _undeclared_design().model_dump(mode="json"),
+                "assumptions": ["Signals use closed bars only."],
+                "ambiguities": [],
+                "mode": "STAGED",
+                "idempotency_key": "submit-undeclared",
+            },
+        )
+    )
+
+    assert refused["ok"] is False
+    assert refused["error"] == "ResearchRequestValidationError"
+    assert "declared_directions" in refused["message"]
+    assert conn.execute("SELECT COUNT(*) FROM research_requests").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM research_request_actions").fetchone()[0] == 0
+
+    corrected = _payload(
+        tools["submit_research_request"](
+            None,
+            {
+                "campaign_id": campaign.id,
+                "instruction": "Build a closed-bar strategy",
+                "request": _request().model_dump(mode="json"),
+                "design": _design().model_dump(mode="json"),
+                "assumptions": ["Signals use closed bars only."],
+                "ambiguities": [],
+                "mode": "STAGED",
+                "idempotency_key": "submit-undeclared",
+            },
+        )
+    )
+
+    assert corrected["ok"] is True
+    assert corrected["request"]["stage"] == "REQUEST_VALIDATED"
+
+
+def test_advance_refuses_an_undeclared_direction_design_without_a_checkpoint() -> None:
+    """T4b: the same mapping at the advance tool, with no partial checkpoint."""
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    tools = _tools(conn, campaign)
+    request_id = _submit(tools, campaign)["request"]["request_id"]
+
+    refused = _payload(
+        tools["advance_research_request"](
+            None,
+            {
+                "campaign_id": campaign.id,
+                "request_id": request_id,
+                "design": _undeclared_design().model_dump(mode="json"),
+                "idempotency_key": "advance-undeclared",
+            },
+        )
+    )
+
+    assert refused["ok"] is False
+    assert refused["error"] == "ResearchRequestValidationError"
+    assert "declared_directions" in refused["message"]
+    repository = ResearchRequestRepository(conn)
+    assert repository.checkpoints(request_id) == (ResearchRequestStage.REQUEST_VALIDATED,)
+    assert repository.find_action("advance-undeclared") is None
+
+    corrected = _payload(
+        tools["advance_research_request"](
+            None,
+            {
+                "campaign_id": campaign.id,
+                "request_id": request_id,
+                "design": _design().model_dump(mode="json"),
+                "idempotency_key": "advance-undeclared",
+            },
+        )
+    )
+
+    assert corrected["ok"] is True
+    assert corrected["request"]["stage"] == "READY_FOR_AUTHORING"
+    assert repository.checkpoints(request_id) == (
+        ResearchRequestStage.REQUEST_VALIDATED,
+        ResearchRequestStage.READY_FOR_AUTHORING,
+    )
+
+
+def _historical_committed_advance(monkeypatch) -> tuple[object, object, object]:
+    """Commit a `READY_FOR_AUTHORING` request as the PRE-gate boundary did.
+
+    Same simulation as the service-level regression: the immutable stored
+    design is the one an older boundary admitted (`declared_directions=None`),
+    and only the flow admission seam is patched, only while that historical
+    state is created. `monkeypatch.context()` restores it before the tool call
+    under test. The database is a private `:memory:` one.
+    """
+    conn = db.connect(":memory:")
+    campaign = _campaign(conn)
+    repository = ResearchRequestRepository(conn)
+    historical = _undeclared_design()
+    with monkeypatch.context() as pre_gate:
+        pre_gate.setattr(
+            "rtb.requests.service.validate_strategy_design_for_registration",
+            lambda design: None,
+        )
+        created = submit_research_request(
+            repository,
+            campaign_id=campaign.id,
+            instruction="Build a closed-bar strategy",
+            mode=ResearchExecutionMode.STAGED,
+            request=_request(),
+            design=historical,
+            assumptions=("Signals use closed bars only.",),
+            ambiguities=(),
+            idempotency_key="historical-submit",
+            now_utc="2026-08-14T00:00:00Z",
+        )
+        advance_research_request(
+            repository,
+            request_id=created.request_id,
+            idempotency_key="historical-advance",
+            now_utc="2026-08-14T00:00:01Z",
+        )
+    return conn, campaign, created
+
+
+def test_advance_tool_replays_a_commit_whose_design_predates_the_gate(
+    monkeypatch,
+) -> None:
+    """T4b replay regression at the MCP surface, where the retries originate."""
+    conn, campaign, created = _historical_committed_advance(monkeypatch)
+    tools = _tools(conn, campaign)
+    arguments = {
+        "campaign_id": campaign.id,
+        "request_id": created.request_id,
+        "design": _undeclared_design().model_dump(mode="json"),
+        "idempotency_key": "historical-advance",
+    }
+
+    replayed = _payload(tools["advance_research_request"](None, arguments))
+
+    assert replayed["ok"] is True
+    assert replayed["request"]["stage"] == "READY_FOR_AUTHORING"
+    assert replayed["request"]["checkpoints"] == [
+        "REQUEST_VALIDATED",
+        "READY_FOR_AUTHORING",
+    ]
+    assert conn.execute("SELECT COUNT(*) FROM strategy_designs").fetchone()[0] == 0
+    assert conn.execute(
+        "SELECT COUNT(*) FROM research_request_actions WHERE action='ADVANCE'"
+    ).fetchone()[0] == 1
+
+    # A NEW advance on the same historical record is still the gate's call.
+    refused = _payload(
+        tools["advance_research_request"](
+            None, {**arguments, "idempotency_key": "historical-advance-new"}
+        )
+    )
+    assert refused["ok"] is False
+    assert refused["error"] == "ResearchRequestValidationError"
+    assert "declared_directions" in refused["message"]
+    assert ResearchRequestRepository(conn).find_action("historical-advance-new") is None
 
 
 def test_submit_get_list_and_advance_are_deterministic_and_agent_driven() -> None:

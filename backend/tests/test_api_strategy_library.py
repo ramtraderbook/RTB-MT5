@@ -287,8 +287,28 @@ class TestThePreviewVerdicts:
         assert preview["executable"] is False
         assert preview["blocked_reason"].startswith("selection: incompatible")
 
-    def test_a_declared_direction_cannot_be_established(self, published) -> None:
-        env, client = published
+    def test_a_declared_direction_cannot_be_established(self, tmp_path: Path) -> None:
+        """The HISTORICAL undeclared chain, constructed explicitly.
+
+        The shared `published` fixture now publishes a version whose design and
+        whose own evidence both state LONG (T4b), so a request naming a
+        direction is measured against a STORED declaration. This test is about
+        the other fact -- a version that declares nothing establishes nothing --
+        and it therefore asks for that chain by name: the design row is drafted
+        through the sanctioned repository write (`_admit_or_draft_design()`)
+        rather than registered, exactly as a database holding a pre-T4a design
+        does, because admission since T4a refuses an undeclared design.
+        """
+        generation_root = tmp_path / "var" / "generation"
+        env = _build_env(
+            tmp_path,
+            checks={"compile": "passed", "static": "passed"},
+            declared_directions=None,
+            artifact_root=generation_root.parent / "strategy-library",
+        )
+        client = TestClient(
+            create_app(_settings(env, generation_root)), base_url="http://127.0.0.1"
+        )
 
         preview = _preview(env, client, direction="LONG")
 
@@ -299,6 +319,7 @@ class TestThePreviewVerdicts:
         )
         assert criterion["status"] == "unknown"
         assert "no stored authority" in criterion["reason"]
+        assert criterion["evidence"]["authority"]["declared_directions"] is None
 
     def test_a_profile_for_another_symbol_is_incompatible(self, published) -> None:
         env, client = published

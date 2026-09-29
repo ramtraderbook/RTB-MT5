@@ -91,9 +91,18 @@ def _bundle(
         symbol=body.symbol, timeframe=body.timeframe,
     )
     design = _design(strategy_id=f"mission-plan-{suffix}").model_copy(
-        update={"market": _design(strategy_id=f"mission-market-{suffix}").market.model_copy(
-            update={"symbol": "EURUSD", "timeframe": "H1"}
-        )}
+        update={
+            "market": _design(strategy_id=f"mission-market-{suffix}").market.model_copy(
+                update={"symbol": "EURUSD", "timeframe": "H1"}
+            ),
+            # T4b: `test_production_path_integration._design()`'s one acceptance
+            # example is `expect="opens long"` with `expected_long_signal=True`,
+            # and this bundle's own request below declares
+            # `directions=frozenset({Direction.LONG})`. The direction is named
+            # LONG from THOSE declarations -- never inferred, and never a
+            # universal default applied to every design.
+            "declared_directions": (Direction.LONG,),
+        }
     )
     request = StrategyRequest(
         symbol="EURUSD", timeframe="H1", directions=frozenset({Direction.LONG}),
@@ -255,6 +264,143 @@ def test_bundle_preview_refuses_capital_that_disagrees_with_stored_profile(tmp_p
     preview = MissionCoordinator(db.connect(database)).preview_bundle(changed)
     assert preview.state is MissionState.NEEDS_DECISION
     assert {item.field for item in preview.conflicts} == {"strategy_request.reference_capital"}
+
+
+def _undeclared_bundle(bundle: MissionBundle) -> MissionBundle:
+    """`bundle` with the design's direction declaration removed (T4b).
+
+    `declared_directions=None` means UNKNOWN and is model-valid, so a caller
+    that never stated a direction can still reach this preview. Derived by
+    `model_copy` so the missing declaration is the ONLY difference under test.
+    """
+    return MissionBundle(
+        bundle.campaign,
+        bundle.strategy_request,
+        bundle.strategy_design.model_copy(update={"declared_directions": None}),
+        bundle.instruction,
+        bundle.assumptions,
+        bundle.ambiguities,
+        bundle.idempotency_key,
+        bundle.mode,
+    )
+
+
+def test_preview_reports_an_undeclared_direction_as_a_conflict_and_cannot_authorize(
+    tmp_path,
+) -> None:
+    """T4b: `DirectionDeclarationError` is a `FlowError`, not a `ValueError`.
+
+    `preview_bundle` caught only `ValueError`, so the refusal escaped as an
+    untyped exception instead of the persisted conflict list this preview exists
+    to produce, and `admit_bundle` could never be reached with a refusal it could
+    report. The refusal must be a `strategy_design` conflict, written nowhere,
+    and admission must then refuse the conflicted preview without a partial write.
+    """
+    database, bundle = _bundle(tmp_path, suffix="undeclared")
+    conn = db.connect(database)
+    try:
+        now = datetime.now(UTC)
+        coordinator = MissionCoordinator(conn, now_fn=lambda: now)
+        undeclared = _undeclared_bundle(bundle)
+
+        preview = coordinator.preview_bundle(undeclared)
+
+        assert preview.state is MissionState.NEEDS_DECISION
+        assert {item.field for item in preview.conflicts} == {"strategy_design"}
+        assert "declared_directions" in preview.conflicts[0].message
+        for table in ("campaigns", "research_requests", "unattended_missions"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+
+        with pytest.raises(ValueError, match="unresolved conflicts"):
+            coordinator.admit_bundle(
+                undeclared,
+                preview,
+                MissionAuthorization(
+                    mission_digest=preview.digest,
+                    expires_at_utc=(now + timedelta(days=1)).isoformat(),
+                ),
+            )
+
+        for table in ("campaigns", "research_requests", "unattended_missions"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_corrected_direction_previews_cleanly_and_replays_the_same_authority(tmp_path) -> None:
+    """T4b: the declaration is the AUTHOR's, so correcting it admits normally.
+
+    The corrected preview carries no direction conflict, its digest is stable
+    across repeated previews and differs from the refused one's, and admitting
+    the same corrected bundle twice replays ONE mission/request identity.
+    """
+    database, bundle = _bundle(tmp_path, suffix="corrected")
+    conn = db.connect(database)
+    try:
+        now = datetime.now(UTC)
+        coordinator = MissionCoordinator(conn, now_fn=lambda: now)
+        refused = coordinator.preview_bundle(_undeclared_bundle(bundle))
+
+        corrected = coordinator.preview_bundle(bundle)
+        repeated = coordinator.preview_bundle(bundle)
+
+        assert corrected.state is MissionState.PREVIEWED
+        assert corrected.conflicts == ()
+        assert repeated.digest == corrected.digest
+        assert corrected.digest != refused.digest
+
+        authorization = MissionAuthorization(
+            mission_digest=corrected.digest,
+            expires_at_utc=(now + timedelta(days=1)).isoformat(),
+        )
+        first = coordinator.admit_bundle(bundle, corrected, authorization)
+        replay = coordinator.admit_bundle(bundle, coordinator.preview_bundle(bundle), authorization)
+
+        assert replay[0].mission_id == first[0].mission_id
+        assert replay[0].state is MissionState.AUTHORIZED
+        assert replay[2].request_id == first[2].request_id
+        for table in ("campaigns", "research_requests", "unattended_missions"):
+            assert conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_preview_reports_the_direction_refusal_alongside_its_other_conflicts(tmp_path) -> None:
+    """TRIANGULATE: mapping the refusal must not short-circuit the preview.
+
+    A preview whose design is undeclared AND whose capital disagrees with the
+    stored profile still reports BOTH conflicts. A patch that returned early on
+    the flow refusal would silently drop every other admission check.
+    """
+    database, bundle = _bundle(tmp_path, suffix="undeclared-capital")
+    conn = db.connect(database)
+    try:
+        coordinator = MissionCoordinator(conn, now_fn=lambda: datetime.now(UTC))
+        changed = MissionBundle(
+            bundle.campaign,
+            bundle.strategy_request.model_copy(update={"reference_capital": 9_000.0}),
+            bundle.strategy_design.model_copy(update={"declared_directions": None}),
+            bundle.instruction,
+            bundle.assumptions,
+            bundle.ambiguities,
+            bundle.idempotency_key,
+            bundle.mode,
+        )
+
+        preview = coordinator.preview_bundle(changed)
+
+        assert preview.state is MissionState.NEEDS_DECISION
+        assert {item.field for item in preview.conflicts} == {
+            "strategy_design",
+            "strategy_request.reference_capital",
+        }
+        direction = next(
+            item for item in preview.conflicts if item.field == "strategy_design"
+        )
+        assert "declared_directions" in direction.message
+        assert conn.execute("SELECT count(*) FROM campaigns").fetchone()[0] == 0
+    finally:
+        conn.close()
 
 
 @pytest.mark.parametrize(
@@ -1395,6 +1541,7 @@ def _matrix_bundle(
         signals=SignalSpec(entry_description=case.entry, exit_description=case.exit),
         risk=sizing, execution=execution, required_capabilities=(), parameters=(parameter,),
         assumptions=(),
+        declared_directions=(Direction.LONG,),
         acceptance_examples=(AcceptanceExample(
             example_id="entry-shape", given=case.entry, expect="opens long",
             conditions={case.indicator: 14.0}, expected_long_signal=True,

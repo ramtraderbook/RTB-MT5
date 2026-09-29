@@ -184,6 +184,13 @@ def _design(*, strategy_id: str = "verify-design-01") -> StrategyDesign:
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the directions it already states. BOTH is named from this
+        # fixture's OWN text -- the entry is a crossover "above/below the prior
+        # bar's value", the example expects the direction-agnostic "a market
+        # order", and `_GOOD_SOURCE` (the `good.mq5` fixture it is registered
+        # against) opens BOTH long and short -- never a universal default.
+        declared_directions=(Direction.LONG, Direction.SHORT),
         behavior="Moving-average crossover fixture used only by verification tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above/below the prior bar's value.",
@@ -211,6 +218,12 @@ def _structured_design(*, strategy_id: str = "verify-structured-design-01") -> S
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the direction it already states. LONG is named from this
+        # fixture's OWN structured example -- `expect="opens long"` with
+        # `expected_long_signal=True`, driven by diagnostic logs that all report
+        # `signal=long` -- never a universal default for every design.
+        declared_directions=(Direction.LONG,),
         behavior="Moving-average crossover fixture used only by semantic-outcome tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",
@@ -365,6 +378,12 @@ def _draft_legacy_design_row(
     version wrote -- today's canonical text with the ADDITIVE
     `declared_directions` entry absent entirely. Every later step of the test
     (sandboxed source write, real mint) is the ordinary production one.
+
+    T4a/T4b: the fixture `design` this helper receives is an ordinary ADMITTED
+    one, so its declaration is removed HERE rather than expected to be missing
+    -- `model_copy(update={"declared_directions": None})` is the explicit
+    override that builds the pre-T4a shape, and the draft below is the
+    sanctioned repository write rather than a bypass of admission.
     """
     scaffold_project(
         design,
@@ -372,7 +391,7 @@ def _draft_legacy_design_row(
         workspace_root=tmp_path / "generation",
         kernel_root=DEFAULT_KERNEL_ROOT,
     )
-    canonical = design.model_dump_json()
+    canonical = design.model_copy(update={"declared_directions": None}).model_dump_json()
     legacy = canonical.replace('"declared_directions":null,', "", 1)
     assert legacy != canonical
     assert '"declared_directions"' not in legacy
@@ -2083,6 +2102,11 @@ def _structured_design_two_examples(
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the direction it already states. LONG is named from BOTH of
+        # this fixture's OWN structured examples -- each reads `expect="opens
+        # long"` with `expected_long_signal=True` -- never a universal default.
+        declared_directions=(Direction.LONG,),
         behavior="Two-signal fixture used only by evidence-floor tests.",
         signals=SignalSpec(
             entry_description="Fast MA or slow MA crosses the prior bar's value.",
@@ -2293,6 +2317,12 @@ def _structured_design_tick(*, strategy_id: str = "verify-tick-design-01") -> St
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the direction it already states. LONG is named from this
+        # fixture's OWN structured example -- `expect="opens long"` with
+        # `expected_long_signal=True`, driven by logs that all report
+        # `signal=long` -- never a universal default for every design.
+        declared_directions=(Direction.LONG,),
         behavior="Tick-mode fixture used only by the distinct-bar evidence-floor tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",
@@ -2430,6 +2460,13 @@ def _exit_structured_design(
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the direction it already states. LONG is named from this
+        # fixture's OWN structured example -- `expect="opens long, and later
+        # reports an exit"` with `expected_long_signal=True`; its
+        # `expected_exit=True` is an EXIT claim and names no direction -- never
+        # a universal default for every design.
+        declared_directions=(Direction.LONG,),
         behavior="Moving-average crossover fixture used only by exit-evidence-count tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",
@@ -2640,6 +2677,13 @@ def _exit_and_entry_design(
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: registration now refuses an undeclared design, so this fixture
+        # declares the direction it already states. LONG is named from its
+        # OWN direction-bearing example alone (`ex-entry`: `expect="opens
+        # long"` with `expected_long_signal=True`); `ex-exit` is exit-ONLY and
+        # carries no direction claim, so it names nothing here -- never a
+        # universal default for every design.
+        declared_directions=(Direction.LONG,),
         behavior="Two-example fixture: one ordinary entry example, one exit-only example.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",

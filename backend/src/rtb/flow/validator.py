@@ -74,17 +74,32 @@ grouping it with B1/B3/B5 -- see `models.py`'s own `_conditions_values_
 not_bool` docstring for why B4 does not share the read-back-bricking
 failure mode those three do, and why moving it would silently disable
 it instead of merely relocating it.
+
+T4a (feature `rtbmt5-001-pivot-r2-verification`) adds ONE more ADMISSION
+rule to that same list: a new design must DECLARE its supported
+directions, so `validate_strategy_design_for_registration()` refuses an
+absent/`null` `declared_directions` (`DirectionDeclarationError`). The
+same gate also re-checks the declaration's SHAPE -- an EMPTY declaration
+and a member that is not a `Direction` are refused there too, because
+`model_copy(update=...)` re-runs no field validator and therefore carries
+shapes past `models.py`'s construction-time
+`_canonical_declared_directions`. It is appended LAST so every rule above
+keeps its existing precedence, and it
+lives here rather than in `models.py` for exactly the R2-B reason: the
+field's ABSENCE is what every pre-field stored design carries, so a
+shape-layer or structural refusal would brick it on the next read-back.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from fractions import Fraction
 
 from rtb.flow.errors import (
     AcceptanceExamplePolicyError,
     CapabilityPolicyError,
     ContradictionError,
+    DirectionDeclarationError,
     ParameterBoundsError,
     ParameterPolicyError,
 )
@@ -92,6 +107,7 @@ from rtb.flow.models import (
     _RESERVED_EXIT_CONDITION_KEY,
     CapabilityTier,
     ConditionScale,
+    Direction,
     ParameterDefinition,
     PositionSizingMode,
     StrategyDesign,
@@ -921,6 +937,96 @@ def _check_exit_condition_key_not_used_as_condition_name(design: StrategyDesign)
         )
 
 
+def _check_declared_directions_declared(design: StrategyDesign) -> None:
+    """T4a (feature `rtbmt5-001-pivot-r2-verification`) -- ADMISSION
+    policy: a NEW design must DECLARE the directions it supports.
+
+    `StrategyDesign.declared_directions is None` means UNKNOWN -- never
+    "trades nothing" -- and every design registered before that field
+    existed carries exactly that, which is why this rule is admission-only
+    (R2-B): `minting.py`'s defensive re-check re-reads an already-
+    registered `design_json` and must keep accepting them, so this runs
+    ONLY from `validate_strategy_design_for_registration()`.
+
+    DECLARED, NEVER INFERRED. The check reads the field and nothing else.
+    It does not consult `StrategyRequest.directions` (an authoring
+    INTENT, never persisted into a design), the `logic` prose, the
+    acceptance examples, the authored source, or the market, because none
+    of those is the author stating which directions the strategy
+    supports -- and a codebase that guessed one would be recording a
+    support claim nobody made. The refusal is retryable and side-effect
+    free: it raises before scaffold/DB draft, so a corrected declaration
+    registers on the next ordinary attempt.
+
+    `[]` and an unknown token are refused by `models.py`'s own
+    `_canonical_declared_directions` at construction time, for every
+    ordinary consumer of the model -- but that refusal is NOT sufficient
+    here, and the paragraph this one replaces claimed it was. A
+    `model_copy(update=...)` splice re-runs no field validator, so `()`,
+    `('SIDEWAYS',)`, `(1,)` and a bare `"LONG"` all reached this gate and
+    were ADMITTED: the only thing standing between the record and an
+    empty or invented direction declaration was the shape layer's own
+    validation, which an anonymous splice never triggers. So the gate
+    re-checks the declaration's own shape and refuses each case itself,
+    mirroring the construction-time validator's refusals without widening
+    its vocabulary: `Direction` members only, at least one of them.
+
+    STILL ADMISSION-only and STILL read-back safe (R2-B): a stored
+    `design_json` is read back through `model_validate_json()`, which
+    canonicalizes the field on the way in, so no design that could ever
+    have been persisted is newly refused by this re-check, and
+    `validate_strategy_design()` (the function `minting.py` re-runs
+    defensively) never reads the field at all.
+
+    The container guard (`str`/`bytes`/non-`Sequence`) is the SAME one
+    `rtb.strategy_library.models.declared_direction_labels()` applies
+    before it looks a direction up by MEMBER -- an uncanonical raw token
+    like `"long"` is unusable downstream, and refusing it at the earliest
+    boundary is the point rather than a duplicate of that later refusal.
+    """
+    declared = design.declared_directions
+    if declared is None:
+        raise DirectionDeclarationError(
+            f"declared_directions is absent on strategy design "
+            f"{design.strategy_id!r} -- a design registered from here on must DECLARE the "
+            "direction(s) it supports: LONG, SHORT, or both. `null`/omitted means UNKNOWN "
+            "and is refused at admission, because a published version whose supported "
+            "direction nobody stated cannot be checked against a later reuse request; "
+            "declaring a direction is a statement by the author about the strategy and is "
+            "never inferred here from the request, the description, the acceptance "
+            "examples or the source. Add `declared_directions` (e.g. [\"LONG\"] or "
+            "[\"LONG\", \"SHORT\"]) and register again"
+        )
+    if isinstance(declared, (str, bytes)) or not isinstance(declared, Sequence):
+        raise DirectionDeclarationError(
+            f"declared_directions on strategy design {design.strategy_id!r} is "
+            f"{declared!r}, not a sequence of direction values (LONG/SHORT) -- a bare "
+            "value is not a declaration, and iterating a bare STRING would yield its "
+            "own characters, none of them a direction. Declare a list/tuple such as "
+            "[\"LONG\"] or [\"LONG\", \"SHORT\"], or omit the field to leave the "
+            "direction UNKNOWN"
+        )
+    if not declared:
+        raise DirectionDeclarationError(
+            f"declared_directions on strategy design {design.strategy_id!r} is an EMPTY "
+            "declaration -- an empty declaration asserts that the strategy trades no "
+            "direction at all, which is never the support claim of a verifiable design "
+            "(it is a positive statement about the strategy, not an absent one). Declare "
+            "at least one direction (LONG, SHORT, or both), or omit the field to leave "
+            "the direction UNKNOWN"
+        )
+    not_a_direction = [member for member in declared if not isinstance(member, Direction)]
+    if not_a_direction:
+        raise DirectionDeclarationError(
+            f"declared_directions on strategy design {design.strategy_id!r} contains "
+            f"member(s) {not_a_direction!r} that are not "
+            f"{[member.name for member in Direction]!r} direction values -- a direction "
+            "is declared by name and nothing else, and no unknown token may be recorded "
+            "as a supported direction. Declare a `Direction` member, or omit the field to "
+            "leave the direction UNKNOWN"
+        )
+
+
 def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     """R2-B (CRITICAL, design-round2.md § R2-B): the FULL admission gate
     for a design's FIRST registration -- `validate_strategy_design()`'s
@@ -938,6 +1044,16 @@ def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     never from `minting.py`'s defensive re-check, which stays on the
     structural `validate_strategy_design()` alone.
 
+    T4a (feature `rtbmt5-001-pivot-r2-verification`) adds the
+    direction-declaration rule, and it is appended LAST on purpose: the
+    rules above keep their existing first-violation-wins precedence, so a
+    design that is BOTH undeclared and, say, missing its risk envelope
+    still reports B3's error rather than the newer, more general one. That
+    rule re-checks the declaration's SHAPE (presence, non-empty, members
+    only) as well as its presence -- see `_check_declared_directions_
+    declared()` for why the shape layer's own refusal is not sufficient
+    once `model_copy(update=...)` can splice a field past it.
+
     The legacy-indicator and out-of-domain checks run BEFORE the
     tolerance-ceiling check: a design declaring `indicator`, or a
     bounded-domain reading outside its own domain, is a more fundamental
@@ -952,3 +1068,4 @@ def validate_strategy_design_for_registration(design: StrategyDesign) -> None:
     _check_structured_expectation_contradiction(design)
     _check_schema_version_when_condition_scales_declared(design)
     _check_exit_condition_key_not_used_as_condition_name(design)
+    _check_declared_directions_declared(design)

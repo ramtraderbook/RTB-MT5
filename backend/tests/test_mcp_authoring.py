@@ -212,6 +212,12 @@ def _design_payload(strategy_id: str = "mcp-authoring-design-01") -> dict[str, o
         "schema_version": 1,
         "strategy_id": strategy_id,
         "market": {"symbol": "EURUSD", "timeframe": "M15"},
+        # T4b: the new-registration direction gate refuses an undeclared
+        # design, so this payload declares the direction it already states.
+        # LONG is named from this fixture's OWN text -- the behavior is a
+        # long RSI entry and its acceptance example expects "opens long" --
+        # never as a universal default for every design.
+        "declared_directions": ["LONG"],
         "behavior": "Buys on RSI oversold cross.",
         "signals": {"entry_description": "RSI(14) < 30", "exit_description": "RSI(14) > 70"},
         # B3 (cross-agent Judgment Day round 1, design.md § "B3",

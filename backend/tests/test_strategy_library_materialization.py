@@ -99,7 +99,7 @@ from tests.test_strategy_library_preview import (
     _Env,
     _request,
 )
-from tests.test_strategy_library_publication import _design
+from tests.test_strategy_library_publication import _admit_or_draft_design, _design
 
 _TARGET_DESIGN_ID = "20260924-eurusd-h1-reuse-target-001"
 _TARGET_STRATEGY_ID = "reuse-target-h1"
@@ -208,18 +208,38 @@ def _register_target(
     design_id: str = _TARGET_DESIGN_ID,
     campaign_row_id: int | None = None,
 ) -> StrategyDesign:
+    """Create the target design row the way its OWN declaration allows.
+
+    A design that DECLARES its directions is created through the real admission
+    route, `register_strategy_design()`. A design that declares NOTHING is the
+    pre-T4a HISTORICAL shape, and admission now REFUSES exactly that shape -- so
+    the tests that need an undeclared target ask for the row through the same
+    sanctioned repository draft write a database holding a pre-T4a design
+    already contains (`_admit_or_draft_design()`), never through a fallback
+    declaration invented here.
+    """
     target = _target_design() if design is None else design
-    register_strategy_design(
-        AuthoringWorkspace(
-            conn=env.conn,
-            workspace_root=_workspace_root(env),
-            kernel_root=DEFAULT_KERNEL_ROOT,
-        ),
-        design=target,
-        design_id=design_id,
-        campaign_id=env.campaign.id if campaign_row_id is None else campaign_row_id,
-        created_at_utc=_NOW,
-    )
+    campaign = env.campaign.id if campaign_row_id is None else campaign_row_id
+    if target.declared_directions is None:
+        _admit_or_draft_design(
+            env.conn,
+            env.tmp_path,
+            design=target,
+            design_id=design_id,
+            campaign_id=campaign,
+        )
+    else:
+        register_strategy_design(
+            AuthoringWorkspace(
+                conn=env.conn,
+                workspace_root=_workspace_root(env),
+                kernel_root=DEFAULT_KERNEL_ROOT,
+            ),
+            design=target,
+            design_id=design_id,
+            campaign_id=campaign,
+            created_at_utc=_NOW,
+        )
     env.conn.commit()
     return target
 

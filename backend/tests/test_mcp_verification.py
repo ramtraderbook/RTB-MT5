@@ -28,6 +28,7 @@ from rtb.flow.deps import SmokeReport
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT
 from rtb.flow.models import (
     AcceptanceExample,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -297,6 +298,14 @@ def _design(*, strategy_id: str = "mcp-verify-design-01") -> StrategyDesign:
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: the new-registration direction gate refuses an undeclared
+        # design, so this fixture declares the direction it already states.
+        # BOTH is named from this fixture's OWN text -- its entry is a
+        # crossover "above/below the prior bar's value" and its example expects
+        # the direction-agnostic "a market order", matching the both-way
+        # `good.mq5` source this fixture is registered against -- never as a
+        # universal default for every design.
+        declared_directions=(Direction.LONG, Direction.SHORT),
         behavior="Moving-average crossover fixture used only by MCP verification tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above/below the prior bar's value.",
@@ -326,6 +335,12 @@ def _structured_design(*, strategy_id: str = "mcp-verify-structured-01") -> Stra
         schema_version=1,
         strategy_id=strategy_id,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
+        # T4b: the new-registration direction gate refuses an undeclared
+        # design, so this fixture declares the direction it already states.
+        # LONG is named from this fixture's OWN structured example --
+        # `expect="opens long"` with `expected_long_signal=True` -- never as a
+        # universal default for every design.
+        declared_directions=(Direction.LONG,),
         behavior="Moving-average crossover fixture used only by MCP verification tests.",
         signals=SignalSpec(
             entry_description="Fast MA crosses above the prior bar's value.",

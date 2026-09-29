@@ -276,13 +276,20 @@ class MissionCoordinator:
     def preview_bundle(self, bundle: MissionBundle) -> MissionPreview:
         """Pure typed preview using the stored profile, never caller capital."""
         from rtb.campaign_scope import required_evaluation_windows_for_configs
+        from rtb.flow.errors import DesignValidationError
         from rtb.flow.validator import validate_strategy_design_for_registration
         from rtb.storage.campaigns import ExecutionProfileRepository
 
         conflicts: list[MissionConflict] = []
+        # T4b: the admission gate's refusals are `FlowError`s, NOT `ValueError`s
+        # (`DirectionDeclarationError` -> `DesignValidationError` -> `FlowError`
+        # -> `Exception`). Catching `ValueError` alone let the newest admission
+        # rule escape as an untyped exception instead of the conflict this
+        # preview exists to report, so preview and authorization stay a
+        # zero-write refusal instead of a crash.
         try:
             validate_strategy_design_for_registration(bundle.strategy_design)
-        except ValueError as exc:
+        except (DesignValidationError, ValueError) as exc:
             conflicts.append(MissionConflict("strategy_design", str(exc)))
         if bundle.strategy_design.market.symbol != bundle.strategy_request.symbol:
             conflicts.append(

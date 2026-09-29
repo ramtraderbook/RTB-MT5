@@ -37,6 +37,13 @@ machine and the storage layer.
   reading's scale-proportional ceiling (finding B1), or mutually
   contradictory/discrimination-free `expected_long_signal`/`expected_
   short_signal` values (finding B5).
+- `DirectionDeclarationError` (feature `rtbmt5-001-pivot-r2-
+  verification`, work unit T4a): raised ONLY by `validate_strategy_
+  design_for_registration()` when a NEW design's `declared_directions`
+  is absent/`null` — the same ADMISSION-only discipline as the rule
+  above, and for the same reason: every design registered before that
+  field existed carries `None`, so re-running the rule against a stored
+  design would brick its next verification or mint.
 
 Pydantic's own `ValidationError` remains the SHAPE/type layer's error —
 `validate_strategy_design()` never raises it; it only ever raises one of
@@ -191,6 +198,7 @@ __all__ = [
     "DesignRegistrationError",
     "DesignValidationError",
     "DiagnosticParseError",
+    "DirectionDeclarationError",
     "FlowError",
     "GenerationConfigError",
     "GenerationError",
@@ -258,6 +266,25 @@ class AcceptanceExamplePolicyError(DesignValidationError):
     structural `validate_strategy_design()`, since both rules could
     otherwise re-fire against an already-registered design read back
     from storage."""
+
+
+class DirectionDeclarationError(DesignValidationError):
+    """A NEW design admission declared no supported direction.
+
+    Raised ONLY by `validate_strategy_design_for_registration()` (feature
+    `rtbmt5-001-pivot-r2-verification`, work unit T4a) when
+    `StrategyDesign.declared_directions` is absent/`null` or an
+    in-process model copy bypasses shape validation with an empty or
+    noncanonical declaration. Deliberately never raised by the structural
+    `validate_strategy_design()`, since every design registered before
+    that field existed carries `None` and would otherwise brick the next
+    read-back, verification or mint (R2-B).
+
+    The declaration is the AUTHOR's, never an inference: this error is
+    the refusal that keeps the codebase from inventing one. Ordinary
+    input with `[]` or an unknown token is refused earlier by the shape
+    layer's `ValidationError`; the admission gate additionally refuses
+    invalid values supplied through `model_copy(update=...)`."""
 
 
 class GenerationError(FlowError):

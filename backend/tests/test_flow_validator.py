@@ -9,12 +9,17 @@ grid-count vs float-drift case (min=0, max=0.3, step=0.1 -> 4 values).
 
 from __future__ import annotations
 
+import json
+
 import pytest
+from pydantic import ValidationError
 
 from rtb.flow.errors import (
     AcceptanceExamplePolicyError,
     CapabilityPolicyError,
     ContradictionError,
+    DesignValidationError,
+    DirectionDeclarationError,
     ParameterBoundsError,
     ParameterPolicyError,
 )
@@ -23,6 +28,7 @@ from rtb.flow.models import (
     CapabilityDefinition,
     CapabilityTier,
     ConditionScale,
+    Direction,
     EvaluationTiming,
     ExecutionSettings,
     MarketSpec,
@@ -64,6 +70,15 @@ def _design(
     parameters: tuple[ParameterDefinition, ...] = (),
     required_capabilities: tuple[CapabilityDefinition, ...] = (),
     schema_version: int = 1,
+    # DEFAULT `(Direction.LONG,)`, and that is a fact about THIS fixture
+    # rather than a convenience: it is a LONG-ONLY strategy stated in its
+    # own fields -- `behavior="Buys on RSI oversold cross."`, and the
+    # single `acceptance_examples` entry below reads `expect="opens long"`.
+    # Only because both say LONG may a design built from this fixture be
+    # admitted as LONG. `None` stays accepted and is passed EXPLICITLY by
+    # the historical/null read-back tests below: an absent declaration is
+    # UNKNOWN (R2-B), never a direction this fixture may invent.
+    declared_directions: tuple[Direction, ...] | None = (Direction.LONG,),
 ) -> StrategyDesign:
     """Builds a `StrategyDesign` through ordinary (validating)
     construction. `risk` here MUST already be a model-valid
@@ -76,6 +91,12 @@ def _design(
     return StrategyDesign(
         schema_version=schema_version,
         strategy_id="rsi-cross-01",
+        # Defaults to LONG because this fixture's own fields declare LONG
+        # (see the parameter comment above). An explicit `None` still
+        # builds the historical/undeclared shape (R2-B read-back safety),
+        # and a test that needs SHORT or BOTH passes its own override
+        # instead of inheriting this one.
+        declared_directions=declared_directions,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Buys on RSI oversold cross.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
@@ -1313,3 +1334,197 @@ class TestStructuredExpectationContradictionStructuralIsUnaffected:
         )
         design = _design_with_acceptance_examples((example,))
         assert validate_strategy_design(design) is None
+
+
+class TestDeclaredDirectionsRequiredAtRegistration:
+    """Feature `rtbmt5-001-pivot-r2-verification`, work unit T4a: a NEW
+    design admission must DECLARE the directions it supports.
+
+    The refusal is ADMISSION-only (R2-B): `validate_strategy_design()` --
+    the structural function `minting.py` re-runs defensively against an
+    already-registered, write-once `design_json` -- keeps accepting a
+    design whose `declared_directions` is `None`, so every design
+    registered before this field existed still reads back. Only the FIRST
+    registration boundary refuses the omission.
+
+    DECLARED, NEVER INFERRED: the gate reads `StrategyDesign.
+    declared_directions` and nothing else. It does not consult
+    `StrategyRequest.directions`, the `logic` prose, the accepted
+    examples, the authored source or the market, because none of those is
+    an author's declaration of supported direction.
+    """
+
+    def test_the_refusal_is_a_typed_design_validation_error(self) -> None:
+        """The MCP authoring adapter maps `FlowError` to a structured
+        failure, so the refusal must stay inside that hierarchy rather
+        than escaping as a bare `Exception`."""
+        assert issubclass(DirectionDeclarationError, DesignValidationError)
+
+    def test_missing_declaration_is_refused(self) -> None:
+        document = _design(declared_directions=None).model_dump(
+            mode="json", exclude={"declared_directions"}
+        )
+        assert "declared_directions" not in document
+        with pytest.raises(DirectionDeclarationError, match="declared_directions"):
+            validate_strategy_design_for_registration(StrategyDesign.model_validate(document))
+
+    def test_explicit_null_declaration_is_refused(self) -> None:
+        """Canonical serialization writes `"declared_directions": null`,
+        so the explicit null and the absent key are the same refusal."""
+        with pytest.raises(DirectionDeclarationError, match="declared_directions"):
+            validate_strategy_design_for_registration(_design(declared_directions=None))
+
+    def test_long_alone_is_admitted(self) -> None:
+        assert (
+            validate_strategy_design_for_registration(
+                _design(declared_directions=(Direction.LONG,))
+            )
+            is None
+        )
+
+    def test_short_alone_is_admitted(self) -> None:
+        assert (
+            validate_strategy_design_for_registration(
+                _design(declared_directions=(Direction.SHORT,))
+            )
+            is None
+        )
+
+    def test_both_directions_are_admitted(self) -> None:
+        assert (
+            validate_strategy_design_for_registration(
+                _design(declared_directions=(Direction.LONG, Direction.SHORT))
+            )
+            is None
+        )
+
+    def test_an_empty_declaration_is_refused_by_the_shape_layer(self) -> None:
+        """`[]` is a POSITIVE claim ("this strategy trades no direction"),
+        never a synonym for absent -- refused before any admission check
+        runs, and refused for every consumer of the model rather than only
+        at registration."""
+        with pytest.raises(ValidationError, match="at least one direction"):
+            _design(declared_directions=())
+
+    def test_an_invalid_token_is_refused_by_the_shape_layer(self) -> None:
+        with pytest.raises(ValidationError, match="not one of"):
+            _design(declared_directions=("SIDEWAYS",))
+
+    # `model_copy(update=...)` never re-runs a model's FIELD validators, so
+    # the shapes below reach this gate with `models.py`'s `_canonical_
+    # declared_directions` never having seen them. The gate therefore
+    # re-checks the declaration's own SHAPE instead of trusting that the
+    # shape layer already did -- the same defense-in-depth `_design_with_
+    # raw_risk()` above exercises for `risk`. Splitting "the shape layer
+    # refuses this" from "this gate refuses this" is exactly the bypass
+    # that let an empty or unknown declaration be admitted.
+    def test_an_empty_tuple_spliced_past_the_shape_layer_is_refused(self) -> None:
+        design = _design().model_copy(update={"declared_directions": ()})
+        assert design.declared_directions == ()
+        with pytest.raises(DirectionDeclarationError, match="at least one direction"):
+            validate_strategy_design_for_registration(design)
+
+    def test_an_unknown_token_spliced_past_the_shape_layer_is_refused(self) -> None:
+        design = _design().model_copy(update={"declared_directions": ("SIDEWAYS",)})
+        with pytest.raises(DirectionDeclarationError, match="SIDEWAYS"):
+            validate_strategy_design_for_registration(design)
+
+    def test_a_non_direction_member_spliced_past_the_shape_layer_is_refused(self) -> None:
+        design = _design().model_copy(update={"declared_directions": (1,)})
+        with pytest.raises(DirectionDeclarationError, match="declared_directions"):
+            validate_strategy_design_for_registration(design)
+
+    def test_a_bare_string_spliced_past_the_shape_layer_is_refused(self) -> None:
+        """A lone `"LONG"` is not a declaration at all -- iterating it
+        would yield four characters, none of them a direction -- so the
+        gate refuses the CONTAINER rather than reading a direction out of
+        its letters."""
+        design = _design().model_copy(update={"declared_directions": "LONG"})
+        with pytest.raises(DirectionDeclarationError, match="declared_directions"):
+            validate_strategy_design_for_registration(design)
+
+    @pytest.mark.parametrize(
+        "declared",
+        [
+            (Direction.LONG,),
+            (Direction.SHORT,),
+            (Direction.LONG, Direction.SHORT),
+        ],
+    )
+    def test_a_valid_splice_stays_admitted(
+        self, declared: tuple[Direction, ...]
+    ) -> None:
+        """The re-check must not cost a legitimately spliced, fully
+        explicit declaration anything: LONG alone, SHORT alone and both
+        together are all admissible, exactly as they are through ordinary
+        construction."""
+        design = _design().model_copy(update={"declared_directions": declared})
+        assert validate_strategy_design_for_registration(design) is None
+
+    @pytest.mark.parametrize("declared", [(), ("SIDEWAYS",), (1,), "LONG"])
+    def test_the_structural_function_still_accepts_the_spliced_shapes(
+        self, declared: object
+    ) -> None:
+        """ADMISSION-only, R2-B: `minting.py`'s defensive re-check calls
+        ONLY `validate_strategy_design()`, so the new shape re-check must
+        not reach it. A stored document is read back through
+        `model_validate_json()` (which canonicalizes the field anyway),
+        so nothing the structural function can be handed may newly fail
+        there."""
+        design = _design().model_copy(update={"declared_directions": declared})
+        assert validate_strategy_design(design) is None
+
+    def test_structural_validate_still_admits_a_design_with_no_declaration(self) -> None:
+        """R2-B read-back safety: the structural function must NOT refuse
+        an undeclared design, or every pre-field design would brick the
+        moment it was next verified or minted."""
+        assert validate_strategy_design(_design(declared_directions=None)) is None
+
+    def test_a_legacy_stored_document_reads_back_as_unknown(self) -> None:
+        """The exact legacy bytes -- a v1 document with no
+        `declared_directions` key at all -- stay constructible, report
+        `None` (unknown, never "trades nothing"), and still register-
+        refuse, which is the one thing that must NOT have been true of
+        them before this change."""
+        document = json.loads(_design(declared_directions=None).model_dump_json())
+        assert document["declared_directions"] is None
+        del document["declared_directions"]
+
+        read_back = StrategyDesign.model_validate_json(json.dumps(document))
+
+        assert read_back.declared_directions is None
+        assert validate_strategy_design(read_back) is None
+        with pytest.raises(DirectionDeclarationError, match="declared_directions"):
+            validate_strategy_design_for_registration(read_back)
+
+    def test_an_earlier_admission_rule_still_wins(self) -> None:
+        """The guard is appended LAST so existing policy precedence is
+        unchanged: an undeclared design that also violates B3's risk
+        envelope still reports B3's error."""
+        risk = PositionSizing(mode=PositionSizingMode.FIXED_CASH_RISK, risk_per_trade=100.0)
+        with pytest.raises(ContradictionError, match="must declare min_lot, max_lot, or both"):
+            validate_strategy_design_for_registration(
+                _design(risk=risk, declared_directions=None)
+            )
+
+    def test_an_earlier_structural_rule_still_wins(self) -> None:
+        design = _design(parameters=(_parameter(step=0),))
+        with pytest.raises(ParameterBoundsError):
+            validate_strategy_design_for_registration(design)
+
+    def test_a_declared_design_tripping_a_later_policy_rule_reports_that_rule(self) -> None:
+        """And the reverse: declaring a direction does NOT mask the
+        admission rules that already ran before the new guard."""
+        example = AcceptanceExample(
+            example_id="ex1",
+            given="g",
+            expect="e",
+            conditions={"rsi": 27.0},
+            expected_long_signal=True,
+            condition_tolerances={"rsi": 1000.0},
+        )
+        design = _design_with_acceptance_examples(
+            (example,), declared_directions=(Direction.LONG,)
+        )
+        with pytest.raises(AcceptanceExamplePolicyError, match="must not exceed"):
+            validate_strategy_design_for_registration(design)

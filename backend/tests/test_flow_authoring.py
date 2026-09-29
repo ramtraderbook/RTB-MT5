@@ -36,6 +36,7 @@ from rtb.flow.authoring import (
 from rtb.flow.errors import (
     CapabilityPolicyError,
     DesignRegistrationError,
+    DirectionDeclarationError,
     KernelIntegrityError,
     ProjectFileNotFoundError,
     ProjectLayoutError,
@@ -69,7 +70,7 @@ from rtb.requests import (
 )
 from rtb.storage import db
 from rtb.storage.campaigns import CampaignRepository, CandidateRepository
-from rtb.storage.strategy_designs import StrategyDesignRepository
+from rtb.storage.strategy_designs import StrategyDesignRecord, StrategyDesignRepository
 
 
 def _ready_request_for_design(
@@ -158,7 +159,22 @@ def _parameter(name: str = "FastPeriod", **overrides: object) -> ParameterDefini
     return ParameterDefinition(**fields)
 
 
-def _design(*, strategy_id: str = "authoring-design-01", sensitive: bool = False) -> StrategyDesign:
+def _design(
+    *,
+    strategy_id: str = "authoring-design-01",
+    sensitive: bool = False,
+    # DEFAULT `(Direction.LONG,)`, and that is a fact about THIS fixture
+    # rather than a convenience: it states a LONG-ONLY strategy in its own
+    # fields -- `behavior="Buys on RSI oversold cross."`, its single
+    # `acceptance_examples` entry reads `expect="opens long"`, and the
+    # authoring intent this module registers against
+    # (`_ready_request_for_design()`) declares
+    # `directions=frozenset({Direction.LONG})`. Only because all three say
+    # LONG may a design built from this fixture be admitted as LONG.
+    # `None` stays accepted and is passed EXPLICITLY by the legacy/null
+    # tests below; SHORT or BOTH are explicit overrides.
+    declared_directions: tuple[Direction, ...] | None = (Direction.LONG,),
+) -> StrategyDesign:
     capabilities = (
         (CapabilityDefinition(name="WebRequest", tier=CapabilityTier.SENSITIVE, rationale="x"),)
         if sensitive
@@ -167,6 +183,12 @@ def _design(*, strategy_id: str = "authoring-design-01", sensitive: bool = False
     return StrategyDesign(
         schema_version=1,
         strategy_id=strategy_id,
+        # Defaults to LONG because this fixture's own fields -- and the
+        # authoring request it is registered with -- declare LONG (see the
+        # parameter comment above). An explicit `None` still builds the
+        # historical/undeclared shape, and SHORT/BOTH are passed as
+        # overrides rather than inherited from here.
+        declared_directions=declared_directions,
         market=MarketSpec(symbol="EURUSD", timeframe="M15"),
         behavior="Buys on RSI oversold cross.",
         signals=SignalSpec(entry_description="RSI(14) < 30", exit_description="RSI(14) > 70"),
@@ -218,6 +240,43 @@ def _register(
         created_at_utc=created_at_utc,
     )
     return workspace, campaign, design, result
+
+
+def _draft_legacy_design_row(
+    conn: sqlite3.Connection,
+    *,
+    campaign_id: int,
+    design_id: str,
+    design: StrategyDesign | None = None,
+    created_at_utc: str = "2020-02-01T00:00:00Z",
+) -> StrategyDesignRecord:
+    """Draft a `strategy_designs` row EXACTLY as a pre-T4a registration did.
+
+    T4a (feature `rtbmt5-001-pivot-r2-verification`) turned an absent
+    `declared_directions` into a REFUSAL at `register_strategy_design()`,
+    so that entry point can no longer produce the undeclared rows every
+    existing database already holds. Those rows must stay constructible
+    and readable forever (R2-B), and pinning that is what this helper is
+    for.
+
+    It is neither raw SQL nor a bypass of the repository layer:
+    `StrategyDesignRepository.draft()` is the very same sanctioned write
+    `register_strategy_design()` performs -- reached directly because the
+    LEGACY shape it writes is now exactly what the ADMISSION path must
+    refuse. The design is serialized exactly as constructed, so an
+    undeclared `None` persists as `"declared_directions": null` (the
+    shape `test_a_document_written_before_the_field_existed_still_reads_
+    back` rewrites into the even older key-absent bytes).
+    """
+    if design is None:
+        design = _design(strategy_id=design_id, declared_directions=None)
+    return StrategyDesignRepository(conn).draft(
+        campaign_id=campaign_id,
+        design_id=design_id,
+        design_json=design.model_dump_json(),
+        created_at_utc=created_at_utc,
+        fingerprint=strategy_fingerprint(design),
+    )
 
 
 def _kernel_hashes() -> dict[str, str]:
@@ -1660,7 +1719,7 @@ class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
         assert restored == design
 
     def test_the_persisted_document_records_the_absence_as_null(
-        self, conn: sqlite3.Connection, tmp_path: Path
+        self, conn: sqlite3.Connection
     ) -> None:
         """A design that declares nothing persists `"declared_directions": null`.
 
@@ -1671,12 +1730,19 @@ class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
         identity, is where the key is omitted entirely for an undeclared chain
         (`NativeAuthorshipProvenance.to_document()`, pinned in
         `test_strategy_library_publication.py`).
+
+        The row is written through `_draft_legacy_design_row()` rather than
+        `register_strategy_design()` precisely because T4a now REFUSES an
+        undeclared registration: what is pinned here is the bytes such a row
+        already carries in every database written before T4a, not a way to
+        create a new one.
         """
-        _workspace_used, _campaign, _design_used, result = _register(
-            conn, tmp_path, design_id="design-directions-02"
+        campaign = _make_campaign(conn, campaign_id="camp-design-directions-02")
+        _draft_legacy_design_row(
+            conn, campaign_id=campaign.id, design_id="design-directions-02"
         )
 
-        record = StrategyDesignRepository(conn).get(str(result["design_id"]))
+        record = StrategyDesignRepository(conn).get("design-directions-02")
         assert record is not None
         assert json.loads(record.design_json)["declared_directions"] is None
         assert StrategyDesign.model_validate_json(
@@ -1684,15 +1750,16 @@ class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
         ).declared_directions is None
 
     def test_a_document_written_before_the_field_existed_still_reads_back(
-        self, conn: sqlite3.Connection, tmp_path: Path
+        self, conn: sqlite3.Connection
     ) -> None:
         """Read-back IS construction (R2-B). A stored design with no
         `declared_directions` key at all -- every row registered before T4a --
         must construct, and must read as UNKNOWN rather than as a claim."""
-        _workspace_used, _campaign, _design_used, result = _register(
-            conn, tmp_path, design_id="design-directions-06"
+        campaign = _make_campaign(conn, campaign_id="camp-design-directions-06")
+        _draft_legacy_design_row(
+            conn, campaign_id=campaign.id, design_id="design-directions-06"
         )
-        record = StrategyDesignRepository(conn).get(str(result["design_id"]))
+        record = StrategyDesignRepository(conn).get("design-directions-06")
         assert record is not None
         legacy = record.design_json.replace('"declared_directions":null,', "", 1)
         assert '"declared_directions"' not in legacy
@@ -1737,7 +1804,7 @@ class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
         resulting collision as accepted for an ADVISORY mechanism. T4a does not
         change that: adding a declaration must not silently re-fingerprint
         already-registered designs, which would split one family's history in two."""
-        plain = _design(strategy_id="design-directions-04")
+        plain = _design(strategy_id="design-directions-04", declared_directions=None)
         declared = plain.model_copy(update={"declared_directions": (Direction.LONG,)})
 
         assert strategy_fingerprint(plain) == strategy_fingerprint(declared)
@@ -1747,9 +1814,18 @@ class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
     ) -> None:
         """A declaration is not a new family: `check_prior_attempts` keeps
         answering by structural fingerprint, so re-declaring the same structure
-        cannot reset what the factory already measured."""
-        _workspace_used, _campaign, design, _result = _register(
-            conn, tmp_path, design_id="design-directions-05"
+        cannot reset what the factory already measured. The undeclared row is
+        drafted directly (`_draft_legacy_design_row()`) because T4a refuses an
+        undeclared registration; the DECLARED design is compared without being
+        registered at all, so this still asserts the read-side claim and
+        nothing about the new admission rule."""
+        campaign = _make_campaign(conn, campaign_id="camp-design-directions-05")
+        design = _design(strategy_id="design-directions-05", declared_directions=None)
+        _draft_legacy_design_row(
+            conn,
+            campaign_id=campaign.id,
+            design_id="design-directions-05",
+            design=design,
         )
         declared = design.model_copy(update={"declared_directions": (Direction.LONG,)})
         workspace = _workspace(conn, tmp_path)
@@ -1757,6 +1833,7 @@ class TestDesignDirectionDeclarationPersistsAndStaysWriteOnce:
         first = check_prior_attempts(workspace, design=design)
         second = check_prior_attempts(workspace, design=declared)
 
+        assert first["prior_attempts"]  # The legacy row is actually in the family.
         assert second["fingerprint"] == first["fingerprint"]
         assert second["family_memory"] == first["family_memory"]
         assert second["prior_attempts"] == first["prior_attempts"]
@@ -2191,3 +2268,126 @@ class TestWriteProjectFileExclusive:
         )
 
         assert written.read_bytes() == b"// corrected draft\n"
+
+
+class TestDeclaredDirectionsRequiredAtRegistration:
+    """Feature `rtbmt5-001-pivot-r2-verification`, work unit T4a, at the
+    AUTHORING boundary `register_strategy_design()` composes
+    (validate -> get-precheck -> scaffold -> draft).
+
+    A missing declaration must be refused by the FIRST step, so no
+    workspace directory is scaffolded and no `strategy_designs` row is
+    drafted: the refusal leaves no partial durable work to clean up, and
+    the corrected retry is an ordinary first registration rather than a
+    recovery.
+    """
+
+    def test_a_missing_declaration_is_refused_before_scaffolding(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        campaign = _make_campaign(conn)
+        workspace = _workspace(conn, tmp_path)
+
+        with pytest.raises(DirectionDeclarationError, match="declared_directions"):
+            register_strategy_design(
+                workspace,
+                design=_design(
+                    strategy_id="design-direction-01", declared_directions=None
+                ),
+                design_id="design-direction-01",
+                campaign_id=campaign.id,
+                created_at_utc="2020-02-01T00:00:00Z",
+            )
+
+        assert StrategyDesignRepository(conn).get("design-direction-01") is None
+        assert not (tmp_path / "generation" / "design-direction-01").exists()
+
+    @pytest.mark.parametrize(
+        ("label", "declared_directions"),
+        [
+            ("long", (Direction.LONG,)),
+            ("short", (Direction.SHORT,)),
+            ("both", (Direction.LONG, Direction.SHORT)),
+        ],
+    )
+    def test_a_declared_direction_set_registers_and_persists_exactly(
+        self,
+        conn: sqlite3.Connection,
+        tmp_path: Path,
+        label: str,
+        declared_directions: tuple[Direction, ...],
+    ) -> None:
+        campaign = _make_campaign(conn, campaign_id=f"camp-direction-{label}")
+        design_id = f"design-direction-{label}"
+        design = _design(strategy_id=design_id, declared_directions=declared_directions)
+
+        result = register_strategy_design(
+            _workspace(conn, tmp_path),
+            design=design,
+            design_id=design_id,
+            campaign_id=campaign.id,
+            created_at_utc="2020-02-01T00:00:00Z",
+        )
+
+        assert result["status"] == "DRAFTED"
+        record = StrategyDesignRepository(conn).get(design_id)
+        assert record is not None
+        assert StrategyDesign.model_validate_json(record.design_json).declared_directions == (
+            declared_directions
+        )
+
+    def test_a_corrected_retry_registers_once_and_a_duplicate_retry_preserves_authored_content(
+        self, conn: sqlite3.Connection, tmp_path: Path
+    ) -> None:
+        """The refusal is retryable and idempotent: the corrected
+        declaration registers on the next attempt, and the later duplicate
+        attempt is refused by the pre-scaffold get-precheck, which is what
+        preserves content written after the successful registration."""
+        campaign = _make_campaign(conn, campaign_id="camp-direction-retry")
+        design_id = "design-direction-retry-01"
+        workspace = _workspace(conn, tmp_path)
+
+        with pytest.raises(DirectionDeclarationError):
+            register_strategy_design(
+                workspace,
+                design=_design(strategy_id=design_id, declared_directions=None),
+                design_id=design_id,
+                campaign_id=campaign.id,
+                created_at_utc="2020-02-01T00:00:00Z",
+            )
+
+        declared = _design(strategy_id=design_id, declared_directions=(Direction.LONG,))
+        result = register_strategy_design(
+            workspace,
+            design=declared,
+            design_id=design_id,
+            campaign_id=campaign.id,
+            created_at_utc="2020-02-01T00:00:01Z",
+        )
+        assert result["status"] == "DRAFTED"
+
+        write_project_file(
+            workspace,
+            design_id=design_id,
+            relpath="d1.mq5",
+            content="// authored content, must survive a duplicate retry",
+        )
+        authored_file = Path(result["workspace_dir"]) / "Experts" / "d1.mq5"
+        assert authored_file.is_file()
+
+        with pytest.raises(DesignRegistrationError):
+            register_strategy_design(
+                workspace,
+                design=declared,
+                design_id=design_id,
+                campaign_id=campaign.id,
+                created_at_utc="2020-02-01T00:00:02Z",
+            )
+
+        row_count = conn.execute(
+            "SELECT COUNT(*) FROM strategy_designs WHERE design_id = ?", (design_id,)
+        ).fetchone()[0]
+        assert row_count == 1
+        assert authored_file.read_text(encoding="utf-8") == (
+            "// authored content, must survive a duplicate retry"
+        )

@@ -45,7 +45,6 @@ from pathlib import Path
 import pytest
 
 from rtb.evaluation_dataset import parse_evaluation_dataset_manifest
-from rtb.flow.authoring import AuthoringWorkspace, register_strategy_design
 from rtb.flow.generation import DEFAULT_KERNEL_ROOT, DEFAULT_WORKSPACE_ROOT
 from rtb.flow.models import StrategyDesign
 from rtb.storage import db
@@ -85,7 +84,11 @@ from rtb.tester.tickdata import (
 )
 from tests.conftest import read_kernel_version
 from tests.test_api_campaign_create import _LIMITS, _professional_profile_values
-from tests.test_strategy_library_publication import _GOOD_SOURCE, _design
+from tests.test_strategy_library_publication import (
+    _GOOD_SOURCE,
+    _admit_or_draft_design,
+    _design,
+)
 
 _DESIGN_ID = "20260923-preview-design-001"
 _CAMPAIGN_ID = "20260923-preview-campaign-001"
@@ -102,6 +105,23 @@ _NOW = "2026-09-24T00:00:00Z"
 _TIMEFRAME = "H1"
 _SYMBOL = "EURUSD"
 _DEPOSIT = 10_000.0
+
+_DECLARED_DIRECTIONS = ("LONG",)
+"""The direction the shared fixture design states, as the CLOSED LABEL strings.
+
+This is `test_strategy_library_publication._design()`'s own declaration written
+in the vocabulary a version's published evidence context records
+(`LIBRARY_DIRECTIONS`), and it is the default for `_build_env()` so the fixture
+keeps saying what its design already says now that registration REQUIRES a
+declaration (T4a).
+
+Both halves move together or the criterion below fails: a declaration the design
+carries and a declaration its own evidence context does not record is exactly
+the `disagreement` source, which is why `test_the_fixture_declaration_and_its_
+recorded_evidence_agree` pins them against each other rather than trusting the
+two constants to stay in step. `None` stays expressible and means the historical
+UNDECLARED chain -- an explicit input, never the default.
+"""
 
 _PROFILE_MANIFEST = parse_evaluation_dataset_manifest(
     _professional_profile_values()["dataset_snapshot_json"], decisive=True
@@ -432,7 +452,7 @@ def _build_env(
     version_suffix: str = "",
     publish: bool = True,
     artifact_root: Path | None = None,
-    declared_directions: tuple[str, ...] | None = None,
+    declared_directions: tuple[str, ...] | None = _DECLARED_DIRECTIONS,
     semantic_verdicts: tuple[tuple[str, str], ...] | None = None,
     attestation_design_id: str | None = None,
     design_id: str = _DESIGN_ID,
@@ -443,10 +463,17 @@ def _build_env(
 ) -> _Env:
     """One published version on a temporary database with a stored profile.
 
-    `declared_directions` and `semantic_verdicts` are the T4a knobs and both
-    default to the pre-T4a shapes: no declaration, no native attestation. When
-    `semantic_verdicts` is supplied an attestation row is written for this
-    version's own provenance chain, optionally naming ANOTHER design through
+    `declared_directions` defaults to the direction the shared fixture design
+    states about itself (T4b) and is threaded into BOTH the design the version is
+    published from and the declaration this version's own evidence context
+    records, because a version whose two records disagree establishes no
+    direction at all. Passing `None` EXPLICITLY asks for the historical
+    undeclared chain: that design is drafted through the sanctioned repository
+    write rather than registered, and its context records no declaration key.
+
+    `semantic_verdicts` is the other T4a knob and defaults to no observation.
+    When it is supplied an attestation row is written for this version's own
+    provenance chain, optionally naming ANOTHER design through
     `attestation_design_id` -- which is how the borrowing guard is exercised.
 
     `design` replaces the design the VERSION is published from, which is the one
@@ -467,34 +494,30 @@ def _build_env(
         oos_end_utc="2022-01-01T00:00:00Z",
         created_at_utc="2020-01-01T00:00:00Z",
     )
-    register_strategy_design(
-        AuthoringWorkspace(
-            conn=conn,
-            workspace_root=tmp_path / "generation",
-            kernel_root=DEFAULT_KERNEL_ROOT,
-        ),
-        design=(
-            _design(
-                strategy_id="preview-fixture-strategy", declared_directions=declared_directions
-            )
-            if design is None
-            else design
-        ),
+    design_value = (
+        _design(
+            strategy_id="preview-fixture-strategy", declared_directions=declared_directions
+        )
+        if design is None
+        else design
+    )
+    _admit_or_draft_design(
+        conn,
+        tmp_path,
+        design=design_value,
         design_id=design_id,
         campaign_id=campaign.id,
-        created_at_utc="2020-02-01T00:00:00Z",
     )
     for extra_design_id in extra_design_ids:
-        register_strategy_design(
-            AuthoringWorkspace(
-                conn=conn,
-                workspace_root=tmp_path / "generation",
-                kernel_root=DEFAULT_KERNEL_ROOT,
+        _admit_or_draft_design(
+            conn,
+            tmp_path,
+            design=_design(
+                strategy_id=f"preview-extra-{extra_design_id}",
+                declared_directions=declared_directions,
             ),
-            design=_design(strategy_id=f"preview-extra-{extra_design_id}"),
             design_id=extra_design_id,
             campaign_id=campaign.id,
-            created_at_utc="2020-02-01T00:00:00Z",
         )
     if not publish:
         conn.commit()
@@ -551,6 +574,45 @@ def _build_env(
 def env(tmp_path: Path) -> _Env:
     """The honest chain: compile/static observed, smoke/semantic not."""
     return _build_env(tmp_path, checks={"compile": "passed", "static": "passed"})
+
+
+@pytest.fixture
+def undeclared_env(tmp_path: Path) -> _Env:
+    """The HISTORICAL chain: nothing declares which directions the version is for.
+
+    An explicit fixture rather than the module default, because the shared
+    fixture design now states its own long-only intent (T4b) and admission since
+    T4a REFUSES a design that declares nothing. An absent declaration is
+    therefore a fact only a test that asks for it can observe -- and the row is
+    drafted through the sanctioned repository write
+    (`_admit_or_draft_design()`), exactly as the pre-T4a code produced it, never
+    through a fallback direction. The two T4a tests that need the `absent` source
+    request this fixture by name so their legacy assertions keep meaning what
+    they have always meant.
+    """
+    return _build_env(
+        tmp_path,
+        checks={"compile": "passed", "static": "passed"},
+        declared_directions=None,
+    )
+
+
+def test_the_fixture_declaration_and_its_recorded_evidence_agree(env: _Env) -> None:
+    """T4b drift guard: the two halves of the fixture's declaration agree.
+
+    A version establishes a direction only when the design it was published from
+    AND the declaration its own published evidence context recorded agree, so the
+    fixture's design default and the labels `_record_checks()` writes must move
+    together. A silent edit to either one alone lands on the `disagreement`
+    source -- every direction verdict in this file and in
+    `test_mcp_strategy_library.py` would then be measured against a version that
+    establishes nothing -- and this fails HERE instead.
+    """
+    preview = env.service().preview_reuse(_request(env, direction="LONG"))
+
+    authority = preview.criterion("direction").evidence["authority"]
+    assert authority["source"] == "declared"
+    assert authority["declared_directions"] == list(_DECLARED_DIRECTIONS)
 
 
 def test_build_env_accepts_an_optional_full_lifecycle_source(
@@ -989,14 +1051,15 @@ class TestTimeframeAndDirectionCriteria:
         assert _status(preview, "timeframe") == "compatible"
 
     def test_a_declared_direction_cannot_be_established_from_any_stored_authority(
-        self, env: _Env
+        self, undeclared_env: _Env
     ) -> None:
-        preview = env.service().preview_reuse(_request(env, direction="LONG"))
+        preview = undeclared_env.service().preview_reuse(_request(undeclared_env, direction="LONG"))
 
         criterion = preview.criterion("direction")
         assert criterion.status == "unknown"
         assert criterion.status != "compatible"
         assert "no stored authority" in criterion.reason
+        assert criterion.evidence["authority"]["source"] == "absent"
         assert preview.status == "unknown"
         assert preview.executable is False
 
@@ -1602,11 +1665,15 @@ class TestTheDeclaredDirectionAuthority:
         assert preview.qualified is True
         assert preview.executable is True
 
-    def test_no_declaration_stays_unknown_for_a_declared_direction(self, env: _Env) -> None:
+    def test_no_declaration_stays_unknown_for_a_declared_direction(
+        self, undeclared_env: _Env
+    ) -> None:
         """The historical fixture: nothing declares a direction, so a request that
         declares one cannot be established -- and `unknown` is not a licence to
         execute."""
-        preview = env.service().preview_reuse(_request(env, direction="LONG"))
+        preview = undeclared_env.service().preview_reuse(
+            _request(undeclared_env, direction="LONG")
+        )
 
         criterion = preview.criterion("direction")
         assert criterion.status == "unknown"
