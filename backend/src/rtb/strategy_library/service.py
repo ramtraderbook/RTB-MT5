@@ -249,7 +249,9 @@ def _frozen_input_contract(design: StrategyDesign) -> dict[str, _FrozenInput]:
 
     A declared parameter's range is its own `minimum`/`maximum`. A kernel-owned
     input's range is the design field it populates: `execution.max_positions`,
-    `PositionSizing`'s lot clamps, and the design's frozen `risk_per_trade` (so a
+    `PositionSizing`'s lot clamps for a FIXED_LOT design (below, the frozen
+    `InpFixedLot` contract is exactly the 0.0 sentinel a non-FIXED_LOT mode
+    dispatches on every run), and the design's frozen `risk_per_trade` (so a
     fixed-lot design exposes a zero-width risk range rather than a range it does
     not permit).
     """
@@ -274,15 +276,25 @@ def _frozen_input_contract(design: StrategyDesign) -> dict[str, _FrozenInput]:
     contract["InpDiagnosticMode"] = _FrozenInput(kind=_kernel_input_kind("InpDiagnosticMode"))
     risk = design.risk
     fixed_lot_is_the_mode = risk.mode is PositionSizingMode.FIXED_LOT
-    contract["InpFixedLot"] = _FrozenInput(
-        kind=_kernel_input_kind("InpFixedLot"),
-        minimum=0.0 if risk.min_lot is None else float(risk.min_lot),
-        maximum=float(
-            (risk.fixed_lot if fixed_lot_is_the_mode else 0.0)
-            if risk.max_lot is None
-            else risk.max_lot
-        ),
-    )
+    if fixed_lot_is_the_mode:
+        contract["InpFixedLot"] = _FrozenInput(
+            kind=_kernel_input_kind("InpFixedLot"),
+            minimum=0.0 if risk.min_lot is None else float(risk.min_lot),
+            maximum=float(risk.fixed_lot if risk.max_lot is None else risk.max_lot),
+        )
+    else:
+        # A non-FIXED_LOT mode never configures a lot: the dispatched value is
+        # the 0.0 sentinel on every run (`_kernel_input_values` in
+        # `rtb.strategy_library.materialization` and
+        # `build_authoring_input_map` agree). The min_lot/max_lot clamps bound
+        # the LOTS THE SIZER MAY CHOOSE, not this input, so publishing them as
+        # the input's own range would refuse the sentinel the design actually
+        # dispatches. The frozen contract is therefore exactly the sentinel.
+        contract["InpFixedLot"] = _FrozenInput(
+            kind=_kernel_input_kind("InpFixedLot"),
+            minimum=0.0,
+            maximum=0.0,
+        )
     contract["InpRiskPerTrade"] = _FrozenInput(
         kind=_kernel_input_kind("InpRiskPerTrade"),
         minimum=0.0,

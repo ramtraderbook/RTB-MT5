@@ -77,6 +77,7 @@ from rtb.strategy_library.materialization import (
     StrategyMaterializationRequest,
     StrategyReuseMagicAuthority,
     _effective_inputs,
+    _kernel_input_values,
 )
 from rtb.strategy_library.preview import (
     StrategyLibraryPreviewContractError,
@@ -84,7 +85,7 @@ from rtb.strategy_library.preview import (
     StrategyLibraryPreviewService,
     StrategyReuseRequest,
 )
-from rtb.strategy_library.service import AUTHORING_INPUT_NAMES
+from rtb.strategy_library.service import AUTHORING_INPUT_NAMES, _frozen_input_contract
 from tests.test_api_campaign_create import _LIMITS
 from tests.test_strategy_library_preview import (
     _CAMPAIGN_ID,
@@ -2349,4 +2350,127 @@ class TestAProvisionedReuseIsRefusedBeforeAnyDispatch:
             )
 
         assert "positive integer" in str(refused.value)
+
+
+# --- the frozen lot contract of a non-FIXED_LOT design -------------------
+
+
+def _cash_risk_design(*, strategy_id: str = _TARGET_STRATEGY_ID) -> StrategyDesign:
+    """A c002-shaped immutable fixed_cash_risk design: min_lot 0.01 / max_lot 100."""
+    return _target_design(strategy_id=strategy_id).model_copy(
+        update={
+            "risk": PositionSizing(
+                mode=PositionSizingMode.FIXED_CASH_RISK,
+                risk_per_trade=50.0,
+                min_lot=0.01,
+                max_lot=100.0,
+            )
+        }
+    )
+
+
+def _clamped_fixed_lot_design() -> StrategyDesign:
+    """A FIXED_LOT design whose own min_lot/max_lot clamps are declared."""
+    return _target_design().model_copy(
+        update={
+            "risk": PositionSizing(
+                mode=PositionSizingMode.FIXED_LOT,
+                fixed_lot=0.10,
+                min_lot=0.05,
+                max_lot=2.0,
+            )
+        }
+    )
+
+
+_CASH_RISK_CONTRACT: tuple[LibrarySupportedInput, ...] = (
+    LibrarySupportedInput(
+        name="FastPeriod", kind="integer", required=True, minimum=2, maximum=50
+    ),
+    LibrarySupportedInput(
+        name="InpFixedLot", kind="float", required=False, minimum=0.0, maximum=0.0
+    ),
+    LibrarySupportedInput(
+        name="InpRiskPerTrade", kind="float", required=False, minimum=0.0, maximum=50.0
+    ),
+    LibrarySupportedInput(
+        name="InpMaxPositions", kind="integer", required=False, minimum=1, maximum=1
+    ),
+    LibrarySupportedInput(name="InpDiagnosticMode", kind="boolean", required=False),
+)
+"""The COMPLETE contract for the cash-risk design's effective inputs.
+
+A non-FIXED_LOT design dispatches `InpFixedLot` as the 0.0 sentinel on every
+run (`_kernel_input_values` and `build_authoring_input_map` agree), so an
+honest contract for it is the zero-width range at exactly that sentinel.
+"""
+
+
+def _prepare_cash_risk(tmp_path: Path) -> _Env:
+    """A qualified version published FROM a cash-risk design AND a cash-risk target."""
+    return _materialization_env(
+        tmp_path,
+        design=_cash_risk_design(strategy_id="cash-risk-source-h1"),
+        supported_inputs=_CASH_RISK_CONTRACT,
+        target_design=_cash_risk_design(),
+    )
+
+
+class TestANonFixedLotDesignsFrozenLotContractIsTheSentinel:
+    def test_the_frozen_contract_is_exactly_the_sentinel(self) -> None:
+        """A cash-risk design's frozen `InpFixedLot` range is [0.0, 0.0].
+
+        The design dispatches the 0.0 sentinel on every run; publishing its
+        min_lot/max_lot clamps as the input's own bounds states a range the
+        design can never configure and refuses the sentinel itself.
+        """
+        contract = _frozen_input_contract(_cash_risk_design())
+
+        assert contract["InpFixedLot"].minimum == 0.0
+        assert contract["InpFixedLot"].maximum == 0.0
+
+    def test_the_effective_value_is_the_same_sentinel(self) -> None:
+        """The frozen contract and the dispatched value are the SAME number."""
+        assert _kernel_input_values(_cash_risk_design())["InpFixedLot"] == 0.0
+
+    def test_a_fixed_lot_design_keeps_its_own_bounds(self) -> None:
+        """FIXED_LOT bounds are preserved exactly as they were."""
+        contract = _frozen_input_contract(_clamped_fixed_lot_design())
+
+        assert contract["InpFixedLot"].minimum == 0.05
+        assert contract["InpFixedLot"].maximum == 2.0
+
+    def test_a_fixed_lot_design_without_clamps_keeps_the_fixture_bounds(self) -> None:
+        contract = _frozen_input_contract(_target_design())
+
+        assert contract["InpFixedLot"].minimum == 0.0
+        assert contract["InpFixedLot"].maximum == 0.10
+
+
+class TestACashRiskReuseMaterializesOnItsSentinelContract:
+    def test_baseline_materialization_succeeds_with_complete_effective_inputs(
+        self, tmp_path: Path
+    ) -> None:
+        """A c002-shaped reuse materializes: the effective sentinel fits."""
+        env = _prepare_cash_risk(tmp_path)
+
+        result = _materialize(env, requested_inputs={"FastPeriod": 10})
+
+        assert _source_path(env).read_bytes() == _MATERIALIZED_SOURCE
+        (link,) = _library_repository(env).list_evaluation_links(env.version_id)
+        effective = json.loads(link.effective_inputs_json)
+        assert effective["InpFixedLot"] == 0.0
+        assert result.version_id == env.version_id
+
+    def test_a_nonzero_fixed_lot_override_refuses(self, tmp_path: Path) -> None:
+        """A non-FIXED_LOT design cannot configure a lot; the sentinel says so."""
+        env = _prepare_cash_risk(tmp_path)
+
+        with pytest.raises(
+            StrategyLibraryMaterializationRefusedError, match="above the declared maximum"
+        ):
+            _materialize(env, requested_inputs={"FastPeriod": 10, "InpFixedLot": 0.5})
+
+        assert not _source_path(env).exists()
+        assert _library_repository(env).list_evaluation_links(env.version_id) == ()
 
