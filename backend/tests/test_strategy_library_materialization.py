@@ -2473,4 +2473,3 @@ class TestACashRiskReuseMaterializesOnItsSentinelContract:
 
         assert not _source_path(env).exists()
         assert _library_repository(env).list_evaluation_links(env.version_id) == ()
-

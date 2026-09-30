@@ -2403,5 +2403,3 @@ def _supported_input_document(item: LibrarySupportedInput) -> dict[str, object]:
         "name": item.name,
         "required": item.required,
     }
-
-

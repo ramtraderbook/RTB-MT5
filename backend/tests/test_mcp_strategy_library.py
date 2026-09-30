@@ -2462,5 +2462,3 @@ def test_the_materialize_tool_refuses_a_caller_supplied_magic(
     assert payload["error"] == "UnexpectedArgumentError"
     assert "magic_number" in payload["message"]
     assert not _source_path(env).exists()
-
-
