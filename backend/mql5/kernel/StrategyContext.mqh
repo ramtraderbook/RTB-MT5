@@ -108,7 +108,25 @@
 // behavior, so existing workspace pins remain stale. The validity guards, the
 // tick-grid output and the downward economic contract are unchanged; no flat
 // or broader tolerance is introduced.
-#define RTB_KERNEL_VERSION "1.9.0"
+// 1.10.0 -- Trade_OpenLongPostFillBracket no longer latches EVERY non-DONE
+// retcode as an unconfirmed fill. `TRADE_RETCODE_INVALID_STOPS` (10016), which
+// the official return-code reference defines as the server refusing the REQUEST,
+// is now classified as a definitive request rejection -- and only when it is
+// ALSO proven position-free: `trade.ResultDeal() == 0` AND `Ownership_CountOwn`
+// unchanged against the count recorded immediately before the request was sent.
+// That outcome returns the new APPENDED `TRADE_BRACKET_REQUEST_REJECTED`, emits
+// one bounded `trade_bracket_request_rejected` diagnostic (`operation`, `retcode`)
+// and does NOT set the permanent block, so a later eligible bar may attempt its
+// own entry instead of being refused forever. Every uncertain outcome is
+// unchanged and still latches with `reason=fill_unconfirmed` and
+// `TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED`: TIMEOUT, ERROR, a zero/local
+// failure, PLACED, any other non-DONE retcode, and an INVALID_STOPS whose
+// no-deal/unchanged-ownership proof is absent or contradictory. No retry is
+// added inside the call, no existing block is ever cleared, and the bracket
+// arithmetic, SL/TP selection, sizing and risk path are untouched. This changes
+// the kernel behaviour surface (one new enum member plus a diagnostic event), so
+// workspace copies pinned before it remain stale.
+#define RTB_KERNEL_VERSION "1.10.0"
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

@@ -11,6 +11,13 @@ import pytest
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _TRADE_KERNEL = _REPO_ROOT / "backend" / "mql5" / "kernel" / "TradeManagement.mqh"
 
+# The one retcode the kernel may treat as a DEFINITIVE request rejection. The
+# official MT5 return-code reference defines TRADE_RETCODE_INVALID_STOPS (10016)
+# as "Invalid stops in the request" -- the server refused the request itself, so
+# nothing was executed. Every other non-fill retcode (10012 TIMEOUT, 10011
+# ERROR, 0/local failure, 10008 PLACED, ...) leaves execution uncertain.
+_DEFINITIVE_REQUEST_REJECTION_RETCODE = "INVALID_STOPS"
+
 
 @dataclass
 class _Book:
@@ -40,6 +47,8 @@ def _model_open_bracket(
     result_price: float,
     result_volume: float,
     open_positions: list[tuple[int, int, bool]],
+    own_count_before: int = 0,
+    own_count_after: int | None = None,
     deal_position_identifier: int | None = None,
     modify_ok: bool = True,
     modify_retcode: str = "DONE",
@@ -48,13 +57,26 @@ def _model_open_bracket(
     close_ok: bool = True,
     recount: int | None = None,
 ) -> str:
-    """Mirror the intended single-attempt safety state machine only."""
+    """Mirror the intended single-attempt safety state machine only.
+
+    `own_count_before` is the owned-position count recorded immediately before
+    the request was sent and `own_count_after` the count observed once it
+    returned (`None` means "unchanged"), which together are half of the
+    definitive-rejection proof.
+    """
     if book.blocked:
         return "REFUSED_BLOCKED"
     provisional = _floor_tick(ask + reward * (ask - sl), tick)
     if lot <= 0 or sl <= 0 or ask <= 0 or reward <= 0 or provisional is None:
         return "REFUSED_INPUT"
     if retcode not in {"DONE", "DONE_PARTIAL"}:
+        observed_own_after = own_count_before if own_count_after is None else own_count_after
+        if (
+            retcode == _DEFINITIVE_REQUEST_REJECTION_RETCODE
+            and result_deal == 0
+            and observed_own_after == own_count_before
+        ):
+            return "REQUEST_REJECTED"
         book.blocked = True
         return "CLOSE_UNCONFIRMED_ESCALATED"
     if result_deal == 0 or not math.isfinite(result_price) or result_price <= 0:
@@ -235,6 +257,88 @@ class TestPostFillBracketStateMachine:
         assert book.modify_calls == 0 and book.close_calls == 0
 
 
+class TestDefinitiveRequestRejection:
+    """Measured AUDCAD Model1 case (2024.06.04 00:04:30): a market Buy whose
+    server answer was 10016 with no deal and no ownership change is a rejected
+    REQUEST, not an unconfirmed fill. Latching it permanently is what made 89
+    later eligible bars unreachable."""
+
+    def test_invalid_stops_without_deal_or_ownership_change_does_not_latch(self) -> None:
+        book = _Book({})
+        assert _model_open_bracket(
+            book, lot=0.30, sl=0.91019, ask=0.91242, reward=3.0, tick=0.00001,
+            retcode="INVALID_STOPS", result_deal=0, result_price=0.0,
+            result_volume=0.0, open_positions=[],
+        ) == "REQUEST_REJECTED"
+        assert book.blocked is False
+        assert book.own == {}
+        assert book.modify_calls == 0 and book.close_calls == 0
+
+    def test_a_later_eligible_bar_is_still_allowed_after_a_rejection(self) -> None:
+        book = _Book({})
+        assert _model_open_bracket(
+            book, lot=0.30, sl=0.91019, ask=0.91242, reward=3.0, tick=0.00001,
+            retcode="INVALID_STOPS", result_deal=0, result_price=0.0,
+            result_volume=0.0, open_positions=[],
+        ) == "REQUEST_REJECTED"
+        assert _model_open_bracket(
+            book, lot=0.30, sl=0.91019, ask=0.91242, reward=3.0, tick=0.00001,
+            retcode="DONE", result_deal=7101, deal_position_identifier=7101,
+            result_price=0.91250, result_volume=0.30, open_positions=[(21, 7101, True)],
+        ) == "FINALIZED"
+        assert book.blocked is False
+
+    def test_an_unchanged_but_nonzero_ownership_count_still_proves_rejection(self) -> None:
+        """The proof is *unchanged*, never *zero*: unrelated own positions may
+        already exist when the request is refused."""
+        book = _Book({})
+        assert _model_open_bracket(
+            book, lot=0.30, sl=0.91019, ask=0.91242, reward=3.0, tick=0.00001,
+            retcode="INVALID_STOPS", result_deal=0, result_price=0.0,
+            result_volume=0.0, open_positions=[], own_count_before=2, own_count_after=2,
+        ) == "REQUEST_REJECTED"
+        assert book.blocked is False
+
+    @pytest.mark.parametrize(
+        ("retcode", "result_deal", "own_count_before", "own_count_after"),
+        (
+            ("INVALID_STOPS", 7100, 0, 0),  # a deal exists: not a rejection
+            ("INVALID_STOPS", 0, 0, 1),  # ownership changed across the request
+            ("INVALID_STOPS", 0, 1, 0),  # ownership changed the other way
+            ("TIMEOUT", 0, 0, 0),
+            ("ERROR", 0, 0, 0),
+            ("NO_RESULT", 0, 0, 0),  # retcode 0 / local request failure
+            ("PLACED", 0, 0, 0),
+            ("REQUOTE", 0, 0, 0),
+        ),
+    )
+    def test_every_other_non_fill_outcome_keeps_the_permanent_block(
+        self,
+        retcode: str,
+        result_deal: int,
+        own_count_before: int,
+        own_count_after: int,
+    ) -> None:
+        book = _Book({})
+        assert _model_open_bracket(
+            book, lot=0.30, sl=0.91019, ask=0.91242, reward=3.0, tick=0.00001,
+            retcode=retcode, result_deal=result_deal, result_price=0.0,
+            result_volume=0.0, open_positions=[],
+            own_count_before=own_count_before, own_count_after=own_count_after,
+        ) == "CLOSE_UNCONFIRMED_ESCALATED"
+        assert book.blocked is True
+        assert book.modify_calls == 0 and book.close_calls == 0
+
+    def test_an_existing_latch_is_never_cleared(self) -> None:
+        book = _Book({}, blocked=True)
+        assert _model_open_bracket(
+            book, lot=0.30, sl=0.91019, ask=0.91242, reward=3.0, tick=0.00001,
+            retcode="INVALID_STOPS", result_deal=0, result_price=0.0,
+            result_volume=0.0, open_positions=[],
+        ) == "REFUSED_BLOCKED"
+        assert book.blocked is True
+
+
 class TestPostFillBracketSourceContract:
     def test_kernel_contains_the_audited_one_modify_transaction_bound_flow(self) -> None:
         text = _TRADE_KERNEL.read_text(encoding="utf-8")
@@ -245,6 +349,9 @@ class TestPostFillBracketSourceContract:
             "Trade_LastBracketResult()",
             "TRADE_RETCODE_DONE_PARTIAL",
             "trade.ResultDeal()",
+            "TRADE_RETCODE_INVALID_STOPS",
+            "TRADE_BRACKET_REQUEST_REJECTED",
+            "trade_bracket_request_rejected",
             "trade.ResultPrice()",
             "trade.ResultVolume()",
             "HistoryDealSelect(deal)",
@@ -283,3 +390,61 @@ class TestPostFillBracketSourceContract:
         short_body = text[text.index("bool Trade_OpenShort(") : text.index("bool Trade_CloseOwn(")]
         assert "if(g_trade_blocked)" in long_body
         assert "if(g_trade_blocked)" in short_body
+
+    def test_only_definitive_invalid_stops_with_proof_reaches_the_new_branch(self) -> None:
+        """The MQL5 branch must be the conjunction the Python model asserts:
+        one named retcode, zero result deal, and an unchanged own-position count
+        against the count recorded immediately before the request."""
+        text = _TRADE_KERNEL.read_text(encoding="utf-8")
+        body = text[text.index("ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket") :]
+        assert body.count("retcode == TRADE_RETCODE_INVALID_STOPS") == 1
+        assert body.count("TRADE_BRACKET_REQUEST_REJECTED") == 1
+        assert "if(retcode == TRADE_RETCODE_INVALID_STOPS" in body
+        assert "trade.ResultDeal() == 0" in body
+        assert "const int own_before_request = Ownership_CountOwn(ctx);" in body
+        assert "Ownership_CountOwn(ctx) == own_before_request" in body
+
+    def test_the_rejection_branch_notifies_without_blocking_or_retrying(self) -> None:
+        text = _TRADE_KERNEL.read_text(encoding="utf-8")
+        # Scoped to the bracket wrapper itself: `Trade_OpenLong` below it also
+        # calls `trade.Buy(`, and counting across both would say nothing about
+        # this function's own single-attempt discipline.
+        function_body = text[
+            text.index("ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket") :
+            text.index("bool Trade_OpenLong(")
+        ]
+        rejection_start = function_body.index("if(retcode == TRADE_RETCODE_INVALID_STOPS")
+        fallback_start = function_body.index("retcode != TRADE_RETCODE_DONE", rejection_start)
+        assert rejection_start < fallback_start
+        rejection_region = function_body[rejection_start:fallback_start]
+        assert "TRADE_BRACKET_REQUEST_REJECTED" in rejection_region
+        assert "trade_bracket_request_rejected" in rejection_region
+        assert "Trade_Block(" not in rejection_region
+        assert "trade.Buy(" not in rejection_region
+        # One attempt per call: no same-bar retry, and no unlatch path anywhere.
+        assert function_body.count("trade.Buy(") == 1
+        # The only `g_trade_blocked = false` in the kernel is the global's own
+        # initializer; this function only ever reads the latch.
+        assert "g_trade_blocked =" not in function_body
+        assert text.count("g_trade_blocked = false") == 1
+        assert "bool g_trade_blocked = false;" in text
+
+    def test_the_new_member_is_appended_after_every_existing_member(self) -> None:
+        """Enum members are ordinal and `(int)result` is what the probe writes
+        into its own evidence, so a new member is appended, never inserted."""
+        text = _TRADE_KERNEL.read_text(encoding="utf-8")
+        enum_start = text.index("enum ENUM_TRADE_BRACKET_RESULT")
+        declaration = text[enum_start : text.index("}", enum_start)]
+        members = [
+            item.strip()
+            for item in declaration.split("{", 1)[1].split(",")
+            if item.strip()
+        ]
+        assert members == [
+            "TRADE_BRACKET_FINALIZED",
+            "TRADE_BRACKET_CLOSED_VERIFIED",
+            "TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED",
+            "TRADE_BRACKET_REFUSED_BLOCKED",
+            "TRADE_BRACKET_REFUSED_INPUT",
+            "TRADE_BRACKET_REQUEST_REJECTED",
+        ]

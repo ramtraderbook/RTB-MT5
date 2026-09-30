@@ -77,8 +77,8 @@ def _diagnostic(record: Path | None = None, *_args, **_kwargs):
             count = int(record.read_text(encoding="utf-8")) if record.exists() else 0
             record.write_text(str(count + 1), encoding="utf-8")
         return "\n".join((
-            "RTB|1.9.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
-            "RTB|1.9.0|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            "RTB|1.10.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            "RTB|1.10.0|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
         ))
     return run
 

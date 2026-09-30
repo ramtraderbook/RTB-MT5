@@ -1003,7 +1003,7 @@ def diagnostic_factory(
     report_sink=None,
     report_identity=None,
 ):
-    prefix = 'RTB|1.9.0|SIGNAL_EVAL|'
+    prefix = 'RTB|1.10.0|SIGNAL_EVAL|'
     fields = (
         'shift=1;signal=long;own_count=0;max_positions=1;'
         'lot=0.10;fast_ma=1.2345;end=1'

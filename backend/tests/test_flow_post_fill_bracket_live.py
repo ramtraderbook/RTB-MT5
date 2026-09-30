@@ -28,7 +28,7 @@ from rtb.tester.guard import DEFAULT_RESEARCH_PREFIX, approve
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _REGISTRY_PATH = _REPO_ROOT / "config" / "terminals.yaml"
 _FIXTURE = Path(__file__).resolve().parent / "fixtures" / "mql5" / "post_fill_bracket_probe.mq5"
-_KERNEL_VERSION = "1.9.0"
+_KERNEL_VERSION = "1.10.0"
 _SYMBOL = "XAUUSD"
 _PERIOD = "H1"
 _FROM_DATE = date(2023, 6, 1)
@@ -43,6 +43,7 @@ _BRACKET_EVENTS = (
     "trade_bracket_blocked",
     "trade_bracket_escalated",
     "trade_bracket_closed",
+    "trade_bracket_request_rejected",
 )
 _SUCCESSFUL_CHAIN = (
     "trade_bracket_provisional",
@@ -180,7 +181,7 @@ class TestPostFillBracketProbeLive:
         current_kernel_hashes = _kernel_hashes(DEFAULT_KERNEL_ROOT)
         copied_kernel_hashes = _kernel_hashes(copied_kernel)
         kernel_copy_matches = copied_kernel_hashes == current_kernel_hashes
-        kernel_version_matches = 'RTB_KERNEL_VERSION "1.9.0"' in (
+        kernel_version_matches = 'RTB_KERNEL_VERSION "1.10.0"' in (
             copied_kernel / "StrategyContext.mqh"
         ).read_text(encoding="utf-8")
 

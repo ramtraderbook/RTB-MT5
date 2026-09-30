@@ -40,6 +40,17 @@ bool Trade_ResultIsSuccess(const uint retcode)
 //+------------------------------------------------------------------+
 //| Post-fill bracket state is kernel-owned: generated code can read  |
 //| it, but cannot clear it, mutate CTrade, or select a ticket.       |
+//|                                                                    |
+//| `TRADE_BRACKET_REQUEST_REJECTED` is APPENDED, never inserted: the  |
+//| members are ordinals and `(int)result` is what a caller writes     |
+//| into its own diagnostic payload, so renumbering the list would     |
+//| silently relabel already-recorded outcomes. It is returned ONLY for |
+//| a request the server DEFINITIVELY rejected -- named INVALID_STOPS   |
+//| retcode, zero result deal, and an own-position count unchanged      |
+//| against the count recorded immediately before the request was sent. |
+//| That is not a success and not an unconfirmed fill: nothing was       |
+//| executed, no close is attempted, `g_trade_blocked` is left false,    |
+//| and the next eligible bar may attempt its own entry.                 |
 //+------------------------------------------------------------------+
 enum ENUM_TRADE_BRACKET_RESULT
   {
@@ -47,7 +58,8 @@ enum ENUM_TRADE_BRACKET_RESULT
    TRADE_BRACKET_CLOSED_VERIFIED,
    TRADE_BRACKET_CLOSE_UNCONFIRMED_ESCALATED,
    TRADE_BRACKET_REFUSED_BLOCKED,
-   TRADE_BRACKET_REFUSED_INPUT
+   TRADE_BRACKET_REFUSED_INPUT,
+   TRADE_BRACKET_REQUEST_REJECTED
   };
 
 bool g_trade_blocked = false;
@@ -192,6 +204,13 @@ ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket(const SStrategyContext &
    if(Ownership_CountOwn(ctx) >= ctx.max_positions)
       return Trade_SetBracketResult(TRADE_BRACKET_REFUSED_INPUT);
 
+   // The owned-position count immediately BEFORE the request is sent is the
+   // reference the definitive-rejection proof below compares against once the
+   // request returns. It is a separate read from the max_positions guard above
+   // on purpose: that guard is a pre-trade refusal and must keep its own
+   // meaning, while this snapshot is evidence about THIS request.
+   const int own_before_request = Ownership_CountOwn(ctx);
+
    Signal_Log(ctx, "trade_bracket_provisional",
               StringFormat("ask=%.10f;raw_tp=%.10f;provisional_tp=%.10f;provisional_rounding=%.10f",
                            quote.ask, quote.ask + reward_multiple * (quote.ask - sl), provisional_tp,
@@ -201,6 +220,27 @@ ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket(const SStrategyContext &
    trade.SetExpertMagicNumber(ctx.magic);
    trade.Buy(lot, ctx.symbol, 0.0, sl, provisional_tp);
    const uint retcode = trade.ResultRetcode();
+   // TRADE_RETCODE_INVALID_STOPS (10016) is the server refusing the REQUEST
+   // ITSELF -- the official return-code reference defines it as "invalid stops
+   // in the request", so nothing was executed. It only counts as a definitive
+   // rejection when the request is ALSO proven position-free: no result deal
+   // exists, and the own-position count is unchanged against the count taken
+   // immediately before the send. Absent or contradictory proof (a deal exists,
+   // or ownership moved -- including a position closed by something else during
+   // the request) falls through to the permanent block below, unchanged. Every
+   // other non-DONE retcode -- TIMEOUT, ERROR, PLACED, a zero/local failure,
+   // anything else -- is execution-uncertain and keeps that same permanent
+   // block. Nothing here retries the order, and an already-latched
+   // `g_trade_blocked` is never cleared: the function's own entry guard above
+   // has already returned for that case.
+   if(retcode == TRADE_RETCODE_INVALID_STOPS
+      && trade.ResultDeal() == 0
+      && Ownership_CountOwn(ctx) == own_before_request)
+     {
+      Signal_Log(ctx, "trade_bracket_request_rejected",
+                 StringFormat("operation=buy;retcode=%u", retcode));
+      return Trade_SetBracketResult(TRADE_BRACKET_REQUEST_REJECTED);
+     }
    if(retcode != TRADE_RETCODE_DONE && retcode != TRADE_RETCODE_DONE_PARTIAL)
      {
       Trade_Block(ctx, StringFormat("reason=fill_unconfirmed;retcode=%u", retcode));
