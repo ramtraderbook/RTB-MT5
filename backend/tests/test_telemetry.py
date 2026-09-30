@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -85,7 +86,7 @@ def test_sink_failure_never_changes_the_domain_result() -> None:
     emit_safely(BrokenSink(), event)
 
 
-def test_drive_candidate_emits_typed_refusal_without_raw_failure() -> None:
+def test_drive_candidate_emits_typed_refusal_without_raw_failure(tmp_path: Path) -> None:
     sink = RecordingTelemetrySink()
     clock_values = iter((1_000_000_000, 1_025_000_000))
     drive = SimpleNamespace(
@@ -93,6 +94,7 @@ def test_drive_candidate_emits_typed_refusal_without_raw_failure() -> None:
         campaign=SimpleNamespace(campaign_id="campaign-1"),
         approved=object(),
         design_id="design-1",
+        workspace_root=tmp_path,
         deps=object(),
         configs=object(),
         now_fn=lambda: "2026-08-14T00:00:00Z",

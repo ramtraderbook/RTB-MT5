@@ -5,6 +5,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
@@ -742,12 +743,12 @@ def test_driver_honors_divergence_pause_without_pre_oos_confirmation(monkeypatch
 
 
 def test_real_server_rebind_resolves_b_for_verification_and_refuses_stale_a(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_session_conn: sqlite3.Connection
 ) -> None:
     """A real server holds its fixed table while every bound handler resolves B."""
     observed: list[tuple[str, str]] = []
-    live_a = _live_session("campaign-a", 1, "EURUSD", "2024-01-31")
-    live_b = _live_session("campaign-b", 2, "GBPUSD", "2024-02-28")
+    live_a = _live_session("campaign-a", 1, "EURUSD", "2024-01-31", live_session_conn)
+    live_b = _live_session("campaign-b", 2, "GBPUSD", "2024-02-28", live_session_conn)
     ref = LiveResearchSessionRef(live_a)
     binding_path = tmp_path / "active.json"
     binding_path.write_text(json.dumps(live_a.values.as_file_values()), encoding="utf-8")
@@ -791,11 +792,11 @@ def test_real_server_rebind_resolves_b_for_verification_and_refuses_stale_a(
 
 
 def test_real_server_rebind_routes_every_design_keyed_handler_through_b(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_session_conn: sqlite3.Connection
 ) -> None:
     """The stable table delegates each design operation to the current complete bundle."""
-    live_a = _live_session("campaign-a", 1, "EURUSD", "2024-01-31")
-    live_b = _live_session("campaign-b", 2, "GBPUSD", "2024-02-28")
+    live_a = _live_session("campaign-a", 1, "EURUSD", "2024-01-31", live_session_conn)
+    live_b = _live_session("campaign-b", 2, "GBPUSD", "2024-02-28", live_session_conn)
     ref = LiveResearchSessionRef(live_a)
     binding_path = tmp_path / "active.json"
     binding_path.write_text(json.dumps(live_a.values.as_file_values()), encoding="utf-8")
@@ -843,11 +844,11 @@ def test_real_server_rebind_routes_every_design_keyed_handler_through_b(
 
 
 def test_real_server_rebind_serializes_dispatch_and_keeps_prior_attempts_cross_campaign(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, live_session_conn: sqlite3.Connection
 ) -> None:
     """The dispatch lock makes a concurrent call observe a whole B bundle only."""
-    live_a = _live_session("campaign-a", 1, "EURUSD", "2024-01-31")
-    live_b = _live_session("campaign-b", 2, "GBPUSD", "2024-02-28")
+    live_a = _live_session("campaign-a", 1, "EURUSD", "2024-01-31", live_session_conn)
+    live_b = _live_session("campaign-b", 2, "GBPUSD", "2024-02-28", live_session_conn)
     ref = LiveResearchSessionRef(live_a)
     binding_path = tmp_path / "active.json"
     binding_path.write_text(json.dumps(live_a.values.as_file_values()), encoding="utf-8")
@@ -922,16 +923,41 @@ class _RoutingVerificationDeps:
     diagnostic_backtest_fn: object = None
 
 
-def _live_session(campaign_id: str, row_id: int, symbol: str, to_date: str) -> object:
+@pytest.fixture
+def live_session_conn() -> Iterator[sqlite3.Connection]:
+    """One REAL session database for the rebind-routing doubles.
+
+    Those doubles model a live session a host assembled, and the design-keyed
+    verify tools now run a real SQL read against `workspace.conn` before they
+    delegate (the pending-library-reuse guard). An `object()` stand-in cannot
+    answer that read at all, so this fixture supplies exactly what production
+    supplies: a connection migrated to the latest schema, closed on teardown.
+    In-memory, so it can never name or reach `research.db`.
+
+    `check_same_thread=False` for the same reason the MCP composition root uses
+    it: one routing case dispatches from a worker thread (the server owns the
+    required lock), and a thread-affine connection would refuse there rather
+    than exercise the guard.
+    """
+    conn = db.connect(":memory:", check_same_thread=False)
+    try:
+        yield conn
+    finally:
+        conn.close()
+
+
+def _live_session(
+    campaign_id: str, row_id: int, symbol: str, to_date: str, conn: sqlite3.Connection
+) -> object:
     binding = BoundCampaign(row_id=row_id, public_id=campaign_id)
     values = ResearchBindingValues(campaign_id, symbol, "H1", "2024-02-01", to_date, 30, "C:/staging")  # noqa: E501
     deps = _RoutingVerificationDeps(tag=campaign_id)
-    workspace = SimpleNamespace(conn=object(), workspace_root=Path("."), kernel_root=Path("."))
+    workspace = SimpleNamespace(conn=conn, workspace_root=Path("."), kernel_root=Path("."))
     return SimpleNamespace(
         binding=binding,
         values=values,
         authoring_context=SimpleNamespace(workspace=workspace, now_fn=lambda: "now", campaign=binding),  # noqa: E501
-        request_context=SimpleNamespace(conn=object(), now_fn=lambda: "now", campaign=binding),
+        request_context=SimpleNamespace(conn=conn, now_fn=lambda: "now", campaign=binding),
         verification_context=SimpleNamespace(workspace=workspace, deps=deps, now_fn=lambda: "now", usage_fn=lambda *_args: None, campaign=binding),  # noqa: E501
     )
 

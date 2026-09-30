@@ -3909,20 +3909,24 @@ def _reused_target_magic(
     `candidate.campaign_id` is the campaign the DISPATCH belongs to; the
     authority compares it with the campaign the design itself belongs to, so a
     candidate driven in another campaign cannot borrow a reuse's identity.
+
+    THE SUBJECT IS THE PERSISTED NATIVE ROW WHEN THERE IS ONE, because a minted
+    candidate ALWAYS carries a candidate->design row and that row alone cannot
+    mean "this candidate belongs to a reuse". The drive is ordinary exactly when
+    no reuse link records that design as a library reuse, and only the
+    authority's own answer -- the absence of a preliminary link, of a
+    candidate-bound link and of an unresolved marker -- can say that. So the
+    ordinary answer is reached BEFORE the report label is ever compared, and
+    `CandidateArtifacts.design_id` is consulted as a SUBJECT only as the
+    fallback for a candidate whose native row is absent (a legacy, pre-library
+    candidate). Once the design IS a reuse, the label is checked strictly: it
+    may not be missing, and it may not name a different design.
     """
     design_record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
-    design_id = artifacts.design_id
-    if design_record is not None:
-        if design_id != design_record.design_id:
-            raise InputBindingError(
-                f"candidate {candidate.candidate_id!r} is authoritatively linked to design "
-                f"{design_record.design_id!r}, but CandidateArtifacts.design_id is "
-                f"{design_id!r}; refusing a missing or mismatched design label before dispatch"
-            )
-        # The candidate->design row is the authority. The artifact field is only
-        # an input label and must agree before it can route a reuse lookup.
-        design_id = design_record.design_id
-    elif design_id is None:
+    design_id = (
+        design_record.design_id if design_record is not None else artifacts.design_id
+    )
+    if design_id is None:
         # Pre-library legacy candidates may have no design row or label. They
         # remain supported because there is no reuse link to consult.
         return None
@@ -3943,12 +3947,25 @@ def _reused_target_magic(
     except StrategyMagicBindingRefusedError as exc:
         raise InputBindingError(str(exc)) from exc
     if target is None:
+        # `None` is the authority's own honest-absence proof for the subject it
+        # was given, so the drive is ordinary and the report label has nothing to
+        # bind: a missing one, or one naming a different design, must not stop a
+        # drive whose subject holds no reuse link at all.
         return None
     if design_record is None:
         raise InputBindingError(
             f"candidate {candidate.candidate_id!r} has no persisted candidate-to-design "
             f"binding, but design {design_id!r} is linked to a library reuse; refusing to "
             "borrow another design's reuse identity"
+        )
+    # The design IS a reuse, so the report label is no longer advisory: it must
+    # agree with the native row, and a missing label cannot bypass the link.
+    if artifacts.design_id != design_record.design_id:
+        raise InputBindingError(
+            f"candidate {candidate.candidate_id!r} is authoritatively linked to design "
+            f"{design_record.design_id!r}, but CandidateArtifacts.design_id is "
+            f"{artifacts.design_id!r}; refusing a missing or mismatched design label "
+            "before dispatch"
         )
     try:
         authority.require_candidate_link(

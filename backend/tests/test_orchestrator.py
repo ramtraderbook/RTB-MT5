@@ -13,6 +13,10 @@ WHAT THIS FILE PINS, and why each item is worth a test:
   upstream already decided an identity;
 - a design that is NOT a reused library version stays byte-identical: no link,
   no magic, and `deps` is the same object the caller passed;
+- that includes an ORDINARY candidate that HAS a persisted candidate->design
+  row: the row alone is not a reuse, so its drive continues on the authority's
+  own absence proof whether or not `CandidateArtifacts.design_id` is present,
+  while a real reuse still refuses a missing or mismatched report label;
 - a candidate whose provisioned identity disagrees with the identity the drive
   is being run under is refused BEFORE any dispatch, with an
   `InputBindingError` and an empty dispatch record.
@@ -76,7 +80,7 @@ from tests.test_strategy_library_materialization import (
     _register_target,
     _target_design,
 )
-from tests.test_strategy_library_preview import _CAMPAIGN_ID
+from tests.test_strategy_library_preview import _CAMPAIGN_ID, _DESIGN_ID
 
 _MAGIC = 9_100_001
 
@@ -1012,6 +1016,79 @@ class TestTheReusedDesignsProvisionedIdentityIsResolved:
         resolved = _reused_target_magic(
             env.conn,
             artifacts=dataclasses.replace(_artifacts(), design_id=None),
+            candidate=candidate,
+            binding=StrategyBinding(
+                strategy.strategy_id,
+                strategy.version,
+                strategy.magic_number,
+                _SYMBOL,
+                _TIMEFRAME,
+            ),
+        )
+
+        assert resolved is None
+
+    @pytest.mark.parametrize(
+        "reported_label",
+        [
+            pytest.param(None, id="no-report-label"),
+            pytest.param(_DESIGN_ID, id="mismatched-report-label"),
+        ],
+    )
+    def test_an_ordinary_candidate_with_a_design_row_and_no_reuse_link_ignores_the_label(
+        self, tmp_path: Path, reported_label: str | None
+    ) -> None:
+        """A minted candidate ALWAYS has a candidate->design row, so that row
+        alone cannot mean "this candidate belongs to a reuse" -- the drive is
+        ordinary exactly when NO reuse link records that design as a library
+        reuse. And `CandidateArtifacts.design_id` is documented as an
+        informational report label, so an ABSENT one, or one naming a
+        DIFFERENT real design of the same campaign, must not stop a drive that
+        has no reuse link to consult: there is nothing to bind, so `None`.
+
+        `_DESIGN_ID` is the published fixture's own design row -- a real,
+        different design in the same campaign, which is the adversarial reading
+        of "mismatched": if any label could route a drive, this one would.
+        """
+        env = _qualified_env(tmp_path)
+        _register_target(env)
+        strategy = StrategyRepository(env.conn).register(
+            strategy_id="ordinary-linked-h1",
+            version=1,
+            magic_number=_MAGIC,
+            symbol=_SYMBOL,
+            timeframe=_TIMEFRAME,
+            created_at_utc=_NOW,
+        )
+        candidate = _make_candidate(
+            env.conn,
+            campaign=env.campaign,
+            candidate_id="cand_ordinary_linked",
+            strategy=strategy,
+        )
+
+        # The honest-absence proof, ASSERTED rather than assumed: the persisted
+        # native candidate->design row exists (this is `finalize_generated()`'s
+        # own mint binding, not a fixture shortcut) and NOTHING records that
+        # design as a library reuse -- no evaluation link for the design or for
+        # the candidate, and no unresolved pending-reuse marker. The drive under
+        # test is therefore an ordinary authored one, by construction.
+        design_record = StrategyDesignRepository(env.conn).get_by_candidate(candidate.id)
+        assert design_record is not None
+        assert design_record.design_id == _TARGET_DESIGN_ID
+        assert env.conn.execute(
+            "SELECT COUNT(*) FROM strategy_library_evaluation_links "
+            "WHERE design_id=? OR candidate_id=?",
+            (_TARGET_DESIGN_ID, candidate.id),
+        ).fetchone() == (0,)
+        assert env.conn.execute(
+            "SELECT COUNT(*) FROM strategy_library_pending_reuses WHERE design_id=?",
+            (_TARGET_DESIGN_ID,),
+        ).fetchone() == (0,)
+
+        resolved = _reused_target_magic(
+            env.conn,
+            artifacts=dataclasses.replace(_artifacts(), design_id=reported_label),
             candidate=candidate,
             binding=StrategyBinding(
                 strategy.strategy_id,
