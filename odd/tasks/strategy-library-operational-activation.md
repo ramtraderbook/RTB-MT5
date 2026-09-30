@@ -2,6 +2,30 @@
 
 Status: the reusable-library delivery is accepted **only for the demonstrated authoring → publication → cross-market reuse → real API job and native outcome path**. A1–A3 and A5's library publication, technical reuse and real catalog/reload scope are complete. AUDCAD candidate 30 in campaign 27 reached a legitimate optimization rejection through the direct native CLI. **A6 is complete:** the real API admitted and ran existing XAUUSD candidate 29 in campaign 25, persisted its legitimate sensitivity-gate rejection and displayed it in the real frontend after reload. **A4 full-path acceptance remains open:** neither candidate reached walk-forward, Monte Carlo, Model4 revalidation, final OOS or approval, and AUDCAD did not reach sensitivity. The isolated native N1/N2 probes are complete, but exact historical AUDCAD entry-time USD 50 risk and the published EA's same-bar stop/channel-exit scenario remain unverified. The API service recovered after an owned restart; its earlier inventory failure's root cause was neither established nor fixed. The original whole-batch deadline remains **2026-09-26T21:37:28Z**; no replacement or follow-up resets it or grants AUDCAD OOS/trading authority. This record is the operational follow-up to `odd/tasks/reusable-strategy-library.md`; it does not reopen T1–T7 or D1–D5.
 
+## Boundary reconciliation and current evidence (2026-09-29)
+
+The status paragraph above keeps its A1–A6/A4 reading. This section only restates the workflow boundary, separates what is currently proven from what is not, and records the updated delivery authorization. Nothing here reopens T1–T7, changes any checkbox, or grants economics/OOS/trading.
+
+**The path, with each link's real owner.** natural-language idea → **explicitly confirmed exact interpretation** → AI-authored MQL5 → source/kernel-bound EX5 with the target's **own** compile/static/semantic/smoke receipts → published immutable version visible in the React catalogue → reuse of the **identical authored bytes** on a compatible target with target-owned magic and profile/risk controls, **no borrowed EX5 and no borrowed PASS**.
+
+The confirmed-interpretation link is a **human/agent workflow boundary** (`docs/AUTHOR_INTENT_CONFIRMATION.md`), not a backend behaviour: the program does not translate natural language into a design and does not verify that a human confirmed the interpretation. It stores and consumes immutable declarations (`declared_directions`, the design/version contract) but creates no confirmation field, token or automatic gate.
+
+**Current evidence labels — do not merge.**
+
+| Item | Proven | Limit |
+| --- | --- | --- |
+| XAUUSD Turtle version `v-9d986529e66002e50b30382e028ba819` → AUDCAD H1 target c001 | Same-version reuse with materialized identical authored bytes and the target's **own** authoring smoke PASS 278 | A verification-window count; not profitability and not a transferable verdict |
+| XTIUSD Pivot version `v-27e7338496a6d737c5e4a25041d3845e` (manifest `f6271e8f…`) → AUDCAD Pivot `design-001`/`c001` | Own compile/static/**semantic** PASS, own instrumented source/EX5, native mint, byte-identical authored source `f17300a3…` | Authoring smoke **FAIL 27 < 30**: no AUDCAD smoke qualification, no economic result, and no published 1.9.0 library version |
+| Kernel 1.9.0 (commit `98a909e3`) | Native **arithmetic-only** probe CONFIRMED 16/16, no trade tool called | Historical 1.8.0 EX5/receipts remain unchanged; the existing AUDCAD version stays 1.8.0 / FAIL 27/30 |
+
+Simulated (focused pytest/Vitest, fake external boundaries), native (tester reports/journals/hashes) and UI (React pages) evidence stay separate: presentation never authenticates bytes and never upgrades a native verdict.
+
+**A4 stays `[ ]`, for the two named reasons.** No candidate reached walk-forward, Monte Carlo, decisive Model4 revalidation, final OOS or approval for a reused version, and the recorded presentation gaps remain: the version page resolves “Final outcome” from the **first page** of final-results only, while the candidate dossier renders the pipeline stage `Smoke test: unavailable` and does **not** display the separate authoring-smoke receipt. N1/N2 remain controlled probes, not the published EA's simultaneous stop/channel case. Candidates 29/30 stay terminally rejected and cannot be reopened to satisfy the checklist.
+
+**Baseline failures.** Nine direction-unrelated backend failures and two stdio-helper clean-base failures remain; no full-suite GREEN is claimed.
+
+**Delivery authorization update (supersedes the absolute no-commit/no-push wording for these units only; earlier sections remain history).** Two **selective** Conventional Commit units are authorized — direction admission with exact historical CREATE/ADVANCE replay, and the cash-risk `InpFixedLot` sentinel — with exact path/hunk selection, no AI attribution, and a review of everything outgoing before each commit. Push is **non-force** to the configured GCM remote (`origin`, `https://github.com/ramtraderbook/RTB-MT5.git`), only to the exact URL/ref named at push time, and only after confirming no foreign commits in the outgoing range. Documentation stays outside the code commits unless separately staged. Unit-level staging/commit/push detail lives in `odd/tasks/rtbmt5-001-pivot-r2-verification.md`; this record keeps the operational/library view. D1–D5 remain deferred, the original whole-batch deadline is unchanged, and no universal profitability or demo/live authority follows.
+
 ## Scoped delivery closure (2026-09-26)
 
 The operator accepts the library improvement at the measured boundary below. This closes the **library delivery**, not the extended A4 pipeline validation and not a trading approval.
@@ -137,3 +161,55 @@ N1 proves two controlled USD 50 *kernel* sizing outcomes, not each historical AU
 - API lifespan acquires a DB mutex and calls `start_accepting_jobs` then `reconcile_running_jobs`, which calls a migrating DB connection and may persist lost/error for active jobs. The selected DB presently has 47 operator jobs, all terminal (`failed=35`, `lost=6`, `refused=1`, `succeeded=5`), zero queued/running; reconciliation would have no active job to resume or mark, and does not launch work. Nevertheless no habitual API has been started while there is no registered version to inspect; recheck job state before any future start. Do not claim an operational UI on an empty catalog.
 
 After each stage, update this canonical file and its Engram task-state mirror `odd/strategy-library-operational-activation/tasks`, then retrieve/read the mirror back. A checkbox requires observed evidence, not a plan. Preserve all other working-tree and runtime artifacts. The 2026-09-26 scoped delivery decision authorizes Conventional Commits for the demonstrated library slice despite open A4; any push still requires the operator's concrete remote, branch and authentication authority. Record the scoped commit identity in the task-state mirror after it is created, without claiming the commit authorizes its own remote delivery.
+
+## Kernel 1.9 technical continuation — one library version published, AUDCAD target blocked at semantic (2026-09-29 local; evidence stamped 2026-09-30T01:51Z–02:16Z UTC)
+
+Appended continuation only. A1–A6, the A4 checkbox and the N1/N2 record above are unchanged, no checkbox is added or re-scored, and nothing above is reinterpreted. RDD is `off (decided by clone_local)`, the previously authorized one-time push is already consumed, and this run took **no** Git action.
+
+- **Published, technical only.** Library version `v-353e84f59881c43536d398d510f6c671`, manifest SHA-256 `16bf8176c41be7cee1b14aabddf182a744ca58be4f3029738fd351f7bcef4515`, qualified on its own kernel 1.9.0 compile/static/smoke/semantic evidence under XTIUSD campaign `20260929-xtiusd-h1-pivot-r2-technical-001` / design `20260929-xtiusd-h1-pivot-r2-design-001` / candidate `c001`. The 15,094-byte authored source SHA-256 `f17300a3…` was recovered, not re-authored. Pre-mint smoke PASS 89 (`smoke-7daf327a368a0e962c6ea250dc656a0f`); post-mint smoke PASS 89 (`smoke-d78c7b6c454c699572c489c3bcc28a3b`) on subject source `222c8b9a…` / EX5 `4ac688aa…`. Real Chromium read-only navigation plus reload returned HTTP 200 and rendered the catalogue and version detail, including kernel 1.9 — presentation evidence only, authenticating no bytes and upgrading no native verdict.
+- **The operational flow ran and then stopped at a native gate.** Campaign row **33**, design `20260929-audcad-h1-pivot-r2-design-001` `DRAFTED`, mission `mission-728a4bca78ec4ecf88595abb806f7f03`, shared deadline `2026-09-30T04:58:32Z`, four Model1 authoring dispatches per mission and **zero** drive/Model4/final-OOS dispatches. Full ten-window profile-9 / capital-10,000 compatibility was remeasured; the exact authored bytes materialized with no re-authoring and no copied EX5 or receipt, with target-owned magic **24** and evaluation link `reuse-20260929-audcad-h1-pivot-r2-design-001` carrying **no native result**. The first incomplete-input materialization was refused **before writing**; the explicit `InpStopLookbackBars=6` / `InpRewardRisk=3.0` declaration then succeeded, the target compiled its own EX5 and native static passed. Pre-mint smoke PASS **68** (`smoke-b7c9606e7b739033c9c16ac829999f2b`); semantic then returned **REFUTED** on the entry example (158 matching distinct bars, 24,891 records, two no-trade examples VERIFIED, zero structural violations), so no candidate was minted and no second version exists.
+- **The journal records a real broker refusal whose cause is NOT proved.** UTF-16LE `C:/MT5/Research-01/Tester/Agent-127.0.0.1-3000/logs/20260929.log` shows one `2024.06.04 00:04:30` simulated tester buy rejected as `[Invalid stops]`, retcode `10016`, ask 0.91242 / SL 0.91019 / TP 0.91911; the kernel reported `fill_unconfirmed`, then 89 matching distinct later bars carried `reason=11`. Do **not** assert TP rounding, a minimum-stop constraint or any other broker-specific root cause. The earlier 1.8.0 AUDCAD `c001` **FAIL 27/30** stays immutable, and the new pre-mint PASS 68 is not a repair of it.
+- **Boundary.** A4 stays `[ ]`; the version page's first-page final-outcome lookup and the absent authoring-smoke rendering remain presentation gaps; the N1/N2 probes remain non-simultaneous controlled evidence and the published EA's simultaneous stop/channel case stays unproved. This is a technical acceptance attempt **blocked at the AUDCAD semantic gate**, not global completion: the AUDCAD design stays `DRAFTED`, with no candidate, no parameter/SL/TP/window/threshold change and no automatic retry or new campaign.
+- Because the blocking result means the conditional selective delivery of these three ODD files was **not** triggered, nothing was staged, committed or pushed. Evidence: `backend/var/rtbmt5-001-20260928/technical-acceptance-20260929/{xtiusd,audcad}-*.result.json`, the raw journal above, and `backend/var/reports/20260929-audcad-h1-pivot-r2-technical-001/diagnostic-20260929-211605.html` — a technical verification window, not an economic estimate.
+- **Verification of this append:** passive documentation has no meaningful RED. The named evidence artifacts and journal lines were read back and matched every identifier, hash and verdict quoted here; `git diff --check` scoped to this file passed and its pre-existing modified content was left untouched.
+
+## Current fact — one more real authoring → publication → UI instance (2026-09-30)
+
+Dated pointer only: the A1-A6 / A4 reading at the top stands unchanged, and **A4 remains `[ ]`**.
+
+A later, separately authorized route exercised the same path an additional time on the **current** kernel:
+retained source `f17300a3…` → campaign row 34 `20260930-audcad-h1-pivot-r2-technical-001` / design row 44
+`20260930-audcad-h1-pivot-r2-design-001` → its own 4/4 checks (2 compiles `0 errors / 0 warnings`, static
+clean, pre- and post-mint smokes PASS 81 trades, semantic 3/3 `VERIFIED` over 24,891 records) → candidate row
+36 `GENERATED` → published version `v-f51749e20f9da32842e08ba52e8fc91c` (`qualified: true`, kernel `1.10.0`)
+→ confirmed in the real React library after catalogue and detail reload (HTTP 200, two screenshots).
+
+Two things this pointer keeps sharp: no EX5, PASS or verdict was borrowed (the 1.9.0-pinned version's reuse
+preview returned incompatible, `evaluation_link_id: null`, and the source went through the ordinary authored
+path), and the closure is **technical only** — no economics, no Model4/OOS/approval, no mission finalization,
+no Git action, and the historical 10016 cause remains unknown. Full record:
+`odd/tasks/audcad-definitive-rejection.md`, section "Integrated native closure".
+
+## Current fact — mission acknowledgement recorded (2026-09-30, 14:35 UTC)
+
+Dated pointer only; A1-A6, **A4 `[ ]`** and every boundary above stay as written.
+
+At **14:35 UTC** the existing `AUTHOR_VERIFIED` effect was submitted **once** through
+`submit_unattended_mission_result` using the production helper: document SHA-256
+`5e31c6901f3acbfa21116052c8e13660f00fce7900a55d3ed1cdce673b00e226`, mint/result SHA-256
+`b78f8b83261ec03781cf864982d0874d21709b3cb2a6c39bd9102065c7520a66`, effect `9220b3…`
+`ACKNOWLEDGED`, mission still effectively `ACTIVE`, readiness `authoring_verified`, pending and measured
+`null`. That acknowledges **existing** authoring evidence only: **no** terminal mission approval, **no**
+economic or `APPROVED_FOR_DEMO` verdict, **no** next `PIPELINE_ADMITTED` pull, and an unchanged budget
+(4 Model1 dispatches, 2 compiles, zero other stages — no new job, compile, smoke, semantic run, probe or
+native regeneration).
+
+Provenance limit: the recorded values are **existing captured MCP response text** with one wrapper and a
+printed newline stripped — not an independent raw canonical capture, and no server cross-verification of the
+six digests was performed. Read the acknowledgement as its own status class; it does not broaden into
+approval, economics or authorization.
+
+The "no Git action" sentences above were true when written and remain prior history. The two selective
+commits and the single non-force HTTPS push are **pending**, not performed: no document here may claim a
+future push, and the remote branch hash is reported only after the operation. A4 full-path acceptance, the
+presentation gaps and the unresolved inventory incident all remain open, exactly as recorded above.

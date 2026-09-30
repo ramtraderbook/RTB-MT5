@@ -434,3 +434,67 @@ Reviewable work-unit commits already created on `feat/auto-register-final-result
 | `9a6b794f` | Author intent confirmation, operator/library handoff documentation and relevant atlas/intent ODD records. |
 
 Fresh pre-delivery checks on the combined source tree passed: backend Ruff; API/atlas/clean migration tests `51 passed`, publication `97 passed`, materialization `93 passed`; selected frontend Vitest `113 passed` and build passed. These are focused checks, not a claim of a complete real-terminal suite. The original frozen judgment report and isolated databases were not staged. This ODD record itself forms a separate final documentation commit after the four source/doc units, before the authorized push. The deliberately project-local `.pi/settings.json`, detached `HEAD/` worktree, operational backups and unique UI test evidence remain locally preserved, not classified as disposable noise or published assets.
+
+### Current operational state and boundary (2026-09-29)
+
+- **Boundary restated, because it is this feature's core:** the confirmed exact interpretation is a documented **human/agent workflow** step (T4a; `docs/AUTHOR_INTENT_CONFIRMATION.md`). The server stores and consumes an immutable `declared_directions` declaration and a version-bound input contract, but it neither translates natural language nor verifies that a human confirmed it — no confirmation field, token or automatic gate exists.
+- **Proven today:** two real published versions — `v-9d986529e66002e50b30382e028ba819` (XAUUSD Turtle) and `v-27e7338496a6d737c5e4a25041d3845e` (XTIUSD Pivot) — with byte-identical authored source materialized on AUDCAD H1 in both families. The Turtle reuse target's own authoring smoke PASSed (278 verification-window trades); the Pivot reuse target's own authoring smoke FAILed **27 < 30**. Kernel 1.9.0 (`98a909e3`) has a native arithmetic-only 16/16 receipt and **no published library version**; historical 1.8.0 EX5/receipts stay unchanged.
+- **Not proven:** profitability, universal or cross-asset support, or any reuse that skips the target's own compile/static/semantic/smoke. The JD-A correction is approved only for its local correction/rehearsal scope and is exercised with simulated external boundaries — no real-MT5 end-to-end reuse drive proves it. The version page's first-page final-outcome lookup plus the absent authoring-smoke rendering are **presentation gaps** tracked in `odd/tasks/strategy-library-operational-activation.md` and `odd/tasks/rtbmt5-001-pivot-r2-verification.md`.
+- **Delivery:** two selective code commits (direction admission with exact CREATE/ADVANCE replay; cash-risk `InpFixedLot` sentinel) are authorized and tracked unit-by-unit in `odd/tasks/rtbmt5-001-pivot-r2-verification.md`. Documentation stays outside those code commits unless separately staged, and any push is non-force to the exact remote URL/ref after confirming no foreign commits. T1–T7 and the recorded controlled-evidence limits are unaffected; D1–D5 remain deferred.
+
+### Kernel 1.9 native qualification continuation — one target published, one target blocked (2026-09-29 local; evidence stamped 2026-09-30T01:51Z–02:16Z UTC)
+
+Appended continuation only; no section, checkbox or claim above is altered or reopened. RDD is `off (decided by clone_local)`, and the already-consumed one-time push authorization is **not** renewed here — this run performed no staging, commit or push.
+
+- **A second real, qualified library version now exists:** `v-353e84f59881c43536d398d510f6c671`, manifest SHA-256 `16bf8176c41be7cee1b14aabddf182a744ca58be4f3029738fd351f7bcef4515`, published under this reusable-library path by the XTIUSD campaign `20260929-xtiusd-h1-pivot-r2-technical-001` / design `20260929-xtiusd-h1-pivot-r2-design-001` / candidate `c001`. It qualified on its **own** kernel 1.9.0 compile, native static, smoke and semantic evidence — pre-mint smoke PASS 89 (`smoke-7daf327a368a0e962c6ea250dc656a0f`) and post-mint smoke PASS 89 (`smoke-d78c7b6c454c699572c489c3bcc28a3b`, subject source `222c8b9a…`, subject EX5 `4ac688aa…`) — with the 15,094-byte authored source SHA-256 `f17300a3…` retained rather than re-authored.
+- **Real UI readback:** a real Chromium read-only navigation plus reload returned HTTP 200 and rendered both the strategy catalogue and the version detail, including **kernel 1.9**. This is presentation evidence only; it authenticates no bytes and upgrades no native verdict.
+- **No economic certification.** Those are verification-window trade counts (89) and technical checks. No robustness, decisive Model4, final OOS, profit or approval claim is added, and the T1–T7 state above is unchanged.
+- **Same-source reuse was exercised on a second target and stopped at that target's own gate.** The AUDCAD `20260929-audcad-h1-pivot-r2-design-001` target (campaign row 33) materialized the identical authored bytes with target-owned magic 24 and evaluation link `reuse-20260929-audcad-h1-pivot-r2-design-001`, then its semantic verification returned **REFUTED** for the entry example (158 matching distinct bars, 24,891 records, two no-trade examples VERIFIED, zero structural violations), so the mission **blocked before mint**: no AUDCAD candidate, no publication, no second version. An incomplete-input materialization was refused **before writing** (missing `InpRewardRisk`), which is the contract working as designed rather than a defect. The earlier 1.8.0 AUDCAD `c001` FAIL 27/30 stays immutable, and the new pre-mint PASS 68 belongs to a different binary and does not repair it.
+- Because that blocking result means the conditional selective delivery of these three ODD files was **not** triggered, no Git action was taken. The behavior, evidence and rollback boundaries recorded for T1–T7 remain exactly as written; this continuation adds no completed checkbox.
+- **Verification of this append:** passive documentation has no meaningful RED. The named evidence artifacts were read back and matched every identifier, hash and verdict quoted here; `git diff --check` scoped to this file passed and its pre-existing modified content was left untouched.
+
+## Current fact — reuse-refusal contract exercised again, T1-T7 unchanged (2026-09-30)
+
+Dated pointer only; T1-T7, the delivery reading and every boundary above stay as written.
+
+A later, separately authorized route published **its own** library version from this same retained source (the
+XTIUSD versions above are the earlier ones):
+`v-f51749e20f9da32842e08ba52e8fc91c` (manifest `0d6c63ef…`), strategy
+`strategy-20260930-audcad-h1-pivot-r2-design-001`, `qualified: true`, kernel `1.10.0`, with 4/4 of its own
+checks passed (2 compiles `0 errors / 0 warnings`, static clean, pre- and post-mint smokes PASS 81 trades,
+semantic 3/3 `VERIFIED` over 24,891 records) and confirmed visible in the real React library.
+
+What it adds to this feature is the **refusal half** of the reuse contract, observed rather than assumed:
+the reuse preview of the previously published pinned version (`v-353e84f59881c43536d398d510f6c671`, kernel
+1.9.0 dependencies) returned **incompatible**, so the route did **not** materialize, upgrade or link it
+(`evaluation_link_id: null`) and instead wrote the exact 15,094-byte authored source `f17300a3…` through the
+ordinary authored-source path. That is source reuse without borrowed EX5, PASS or verdict — and explicitly
+not executable reuse of the pinned version.
+
+Limits: technical qualification only. No economic or performance metric, no Model4/OOS/`APPROVED_FOR_DEMO`,
+no mission finalization and no Git action; the historical 10016 cause remains unknown. Full record:
+`odd/tasks/audcad-definitive-rejection.md`, section "Integrated native closure".
+
+## Current fact — mission acknowledgement recorded (2026-09-30, 14:35 UTC)
+
+Dated pointer only; T1-T7, the delivery reading and every boundary above stay as written.
+
+At **14:35 UTC** the existing `AUTHOR_VERIFIED` effect was submitted **once** through
+`submit_unattended_mission_result` using the production helper: document SHA-256
+`5e31c6901f3acbfa21116052c8e13660f00fce7900a55d3ed1cdce673b00e226`, mint/result SHA-256
+`b78f8b83261ec03781cf864982d0874d21709b3cb2a6c39bd9102065c7520a66`, effect `9220b3…`
+`ACKNOWLEDGED`, mission still effectively `ACTIVE`, readiness `authoring_verified`, pending and measured
+`null`. That acknowledges **existing** authoring evidence only: **no** terminal mission approval, **no**
+economic or `APPROVED_FOR_DEMO` verdict, **no** next `PIPELINE_ADMITTED` pull, and an unchanged budget
+(4 Model1 dispatches, 2 compiles, zero other stages — no new job, compile, smoke, semantic run, probe or
+native regeneration).
+
+Provenance limit: the recorded values are **existing captured MCP response text** with one wrapper and a
+printed newline stripped — not an independent raw canonical capture, and no server cross-verification of the
+six digests was performed. Read the acknowledgement as its own status class; it does not broaden into
+approval, economics or authorization.
+
+The "no Git action" sentences above were true when written and remain prior history. The two selective
+commits and the single non-force HTTPS push are **pending**, not performed: no document here may claim a
+future push, and the remote branch hash is reported only after the operation. No T1-T7 item, no library
+version and no economic/robustness/Model4/OOS result changes because the mission acknowledgement exists.
