@@ -12,7 +12,7 @@ Branch: `fix/frontend-security-closure`, clean from live main `488323848612b2e1e
 - [x] T2 — Apply minimum compatible dependency patches and verify lockfile consistency without broad or forced upgrades.
 - [x] T3 — Remove the seven warnings through minimal source/test changes, preserving assertion strength and lint rules.
 - [x] T4 — Record post-change frontend gates and the operator-accepted segmented backend evidence: complete run exit 1, mixed-checkout diagnosis and coherent single-case exit 0. No further complete run is authorized or claimed.
-- [ ] T5 — Record limitations and before/after vulnerability counts; selectively commit and integrate/publish only after acceptance, then read back the live remote hash.
+- [x] T5 — Record limitations and before/after vulnerability counts; selectively commit, fast-forward integrate and publish after explicit segmented-evidence acceptance, then read back the live remote hash. Verified work-unit checkpoint: `82c6480002fef0d3fbc8138f43877a0a87bbcf59`.
 
 ## Routes and review workload
 
@@ -55,3 +55,20 @@ The operator explicitly authorized one corrected complete invocation after this 
 The corrected direct CLI invocation completed naturally with exit 1: **9195 passed, 1 failed, 14 deselected, 1634 warnings in 2424 seconds**. Supervisor elapsed time was 2441.67 seconds. This was the sole full run launched under the corrected authorization; no timeout caused a relaunch. Git preflight ambiguity and CRLF/LF source checks were resolved before admission, without editing project files. Imports and package asset roots were verified; native raw kernel hashes and all original evidence remained preserved.
 
 The sole failure is `backend/tests/test_tracking.py::TestRepoRootAnchoring::test_default_root_is_the_real_repo_backend_var_mlruns`: the canonical test file derives the canonical checkout path, while the intentionally imported candidate tracking module derives the candidate checkout path. Evidence is retained in `gates/final-corrected-approved/`, including the natural exit record and unchanged preservation comparison. The full-suite gate remains failed. The sole failed case was independently executed once with the candidate test and module both sourced from the candidate checkout: **1 passed in 1.70 seconds, exit 0**, with no warnings reported. Fresh import verification confirmed Python 3.14.4 and both file locations. Both expected and actual paths were the candidate checkout's `backend/var/mlruns`. The authorized before/after statuses and file hashes matched; logs and exact arguments are retained in `gates/tracking-diagnostic/`. This confirms a mixed-checkout verification-environment mismatch, not a required program correction. The targeted pass does not supersede the complete run's exit 1. The operator subsequently accepted this segmented evidence and explicitly authorized selective publication without another complete run. The complete run's exit 1 remains part of the delivery record.
+
+## Accepted publication checkpoint
+
+Work-unit commit: `82c6480002fef0d3fbc8138f43877a0a87bbcf59` — `fix(frontend): patch dependency risks and clear lint warnings`. Exactly the four checked frontend files and this feature's evidence document were committed. Main was integrated with `git merge --ff-only`; the normal atomic push used the existing `manager` credential helper and unchanged authorized origin. Fresh live readback confirmed both remote main and `fix/frontend-security-closure` at this commit.
+
+The four source raw hashes matched the complete-run and diagnostic preservation snapshots before staging. The source Git blobs were independently qualified:
+
+| Path | Qualified Git blob |
+| --- | --- |
+| `frontend/package-lock.json` | `713bab4f277c84fe2b226aa29ee11a7ccf9dbe25` |
+| `frontend/src/pages/CandidateDetailPage.test.tsx` | `fab65fb18eef0fcb33f49e6562c43ba53811bb34` |
+| `frontend/report/final-results/refinement.test.mjs` | `b54dc0f547a1064a062dce51d7a68e7f6df846e9` |
+| `frontend/report/final-results/page.js` | `575e8c50f41480fea00d71409a5d709889b65c36` |
+
+Full dependency audit: **3 to 0 vulnerable packages**; production audit remains zero. Frontend lint: **7 to 0 warnings**. Frontend tests: **761 passed in 55 files**; build passed. The complete backend record remains **9195 passed, 1 failed, exit 1**, with **14 native exclusions and 1634 warnings**; its coherent single-case diagnostic is **1 passed, exit 0**, without a program change. No complete green backend run is claimed or scheduled. RDD remains disabled/unmanaged; no native MT5, campaign or OOS operation was performed.
+
+The original checkout retains its feature branch, unrelated document changes and private/untracked files; none was included in publication. This closure document records the already-read-back work-unit checkpoint rather than attempting a self-referential final commit hash. A documentation-only closure commit and its final remote readback follow without repeating any suite.
