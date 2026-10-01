@@ -1,9 +1,9 @@
 import { runInNewContext } from "node:vm";
 import { bindCardNavigation } from "./catalogue.mjs";
 import { translatedRules } from "./narrative.mjs";
-﻿import { readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { journeyPresentation, strategyPresentation } from "./presentation.mjs";
+import { journeyPresentation } from "./presentation.mjs";
 
 const node = (html) => { const host = document.createElement("div"); host.innerHTML = html; return host; };
 const field = (value) => ({ available: true, value });

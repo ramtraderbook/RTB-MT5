@@ -105,10 +105,6 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     "Missing evidence is unavailable and is not replaced with zero.": "La evidencia ausente no está disponible y no se reemplaza por cero.",
     "report files are not database-bound evidence in this projection": "Los archivos de informe no son evidencia vinculada a la base de datos en esta proyección.",
   }[value] || value || "Limitación no disponible");
-  const localizedKnownValue = (value) => ({
-    VERIFIED: "Verificado",
-    persisted_strategy_design: "Diseño de estrategia persistido",
-  }[value] || value || "No disponible");
   const authenticatedM4 = (run) => run?.authentication?.status === "authenticated" && run?.receipt_context?.available === true && run.receipt_context.model === "M4";
   const runTitle = (base, run) => authenticatedM4(run) ? `${base} M4 autenticado` : `${base} · modelo no autenticado`;
   const selectedTitle = (run) => run?.kind === "historical_reported_is" ? "IS histórico documentado" : run?.curve_authentication?.status === "authenticated" ? "IS revalidado M4 autenticado" : "IS seleccionado · curva de etapa";

@@ -185,9 +185,11 @@ describe("CandidateDetailPage", () => {
     await user.click(screen.getByRole("button", { name: "Continue screening" }));
     expect(await screen.findByText(/next authorized drive resumes the frozen Model4 work/)).toBeInTheDocument();
     const post = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.find((call) => (call[1] as RequestInit | undefined)?.method === "POST");
-    expect(post?.[0]).toBe("/api/candidates/cand-5/screening/decision");
-    expect(JSON.parse((post?.[1] as RequestInit).body as string)).toEqual({ decision: "continue" });
-    expect((post?.[1] as RequestInit).headers).toEqual({ "Content-Type": "application/json", "Authorization": "Bearer operator-token" });
+    if (!post) throw new Error("expected the screening decision POST call to have been made");
+    const init = post[1] as RequestInit;
+    expect(post[0]).toBe("/api/candidates/cand-5/screening/decision");
+    expect(JSON.parse(init.body as string)).toEqual({ decision: "continue" });
+    expect(init.headers).toEqual({ "Content-Type": "application/json", "Authorization": "Bearer operator-token" });
   });
 
   it("warns in drive authorization when screening was not enabled", async () => {
@@ -725,11 +727,13 @@ describe("CandidateDetailPage", () => {
         const post = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls.find(
           (call) => (call[1] as RequestInit | undefined)?.method === "POST",
         );
-        expect(post?.[0]).toBe("/api/candidates/cand-5/tick-divergences/17/decision");
-        expect(JSON.parse((post?.[1] as RequestInit).body as string)).toEqual({
+        if (!post) throw new Error("expected the tick-divergence decision POST call to have been made");
+        const init = post[1] as RequestInit;
+        expect(post[0]).toBe("/api/candidates/cand-5/tick-divergences/17/decision");
+        expect(JSON.parse(init.body as string)).toEqual({
           decision: "reject", justification: "Unsafe divergence",
         });
-        expect((post?.[1] as RequestInit).headers).toEqual({
+        expect(init.headers).toEqual({
           "Content-Type": "application/json", "Authorization": "Bearer operator-token",
         });
       });
