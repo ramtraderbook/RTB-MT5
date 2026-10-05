@@ -2502,3 +2502,52 @@ authentication is invented and no assertion is bypassed.
 **Delivery gates read here:** `openspec/config.yaml` → `strict_tdd: false` (line 53). Installed runners:
 `./.venv/Scripts/python.exe -m pytest` for backend, `npm`/node test scripts under `frontend/` for the
 report and React surfaces. RDD mode: checked read-only, reported below, never toggled.
+
+### Packaging outcome and commit evidence (this dispatch, 2026-10-05)
+
+`53959df4aed54e260c7b5681d73e518d0753a903 feat(backtest-snapshot): retain and present the three run
+roles with reproducible proof` — 69 files, +73,659 / −185, 0 deletions, 0 renames, conventional
+message, no AI attribution. Committed on `feat/auto-register-final-results` at parent `48832384`.
+
+**Why one implementation commit instead of the ten proposed units.** The inventory's grouping was
+tested, not trusted, and two dependencies forced the merge:
+
+1. `rtb.reporting.assets` inlines `frontend/report/shared/snapshot-renderer.js` at composition-root
+   startup. An isolated checkout of a backend-only commit failed 12 accepted tests with 38
+   `No such file or directory: ...snapshot-renderer.js` errors. The standalone report and the backend
+   that emits it are therefore one surface, not two.
+2. `scripts/reopen_proof_fixture.py` derives its key set by reading all three consumers, including
+   `frontend/src/components/RoleSnapshot.test.tsx`; a commit holding that script without the React
+   consumer is a tool that refuses to run. The report pages, the React dossier and the reproducibility
+   tooling consequently travel together.
+
+Docs stay separate. `config/pipeline.json` appears as a staged-path literal but is an identity string
+resolved under `pipeline_profile_root=tmp_path`, and it already exists at HEAD — not a missing file.
+
+**Review workload, stated plainly.** 38,527 of those inserted lines are the generated
+`backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json` (1,223,467 bytes), which is data, not
+hand-written code, and is reproducible only by `scripts/reopen_proof_fixture.py` from a complete
+capture. Read its README instead of the blob. The remainder is the delivery's own source and test
+bytes. This is disclosed rather than hidden behind arbitrary slicing.
+
+**Verification performed for this commit.** `ruff check` on the two new scripts and the modified
+producer: exit 0. In an isolated `git checkout-index` tree holding only the committed bytes:
+`375 passed, 2 failed, 1 skipped` in 159s — and both failures are copy artifacts, not delivery defects:
+`test_pure_read_contract_does_not_load_parser_reporting_or_tester` and
+`test_the_read_path_module_graph_excludes_the_builder_reporting_and_tester` assert that an imported
+module's `__file__` equals `Path(__file__).parents[2]/backend/src/...`, while `rtb` is installed
+editable into `./.venv`, so a copy cannot satisfy that equality. Both pass in the real repository
+(`2 passed`, exit 0, 2.04s). **Limitation, not a claim:** that same editable install means the isolated
+tree did not redirect `rtb` *imports* to the candidate bytes (a meta-path finder outranks
+`PYTHONPATH`, and building a second venv is out of scope here), so the isolated run proves filesystem
+and asset completeness — which is what caught finding (1) — and not import-level isolation. Static
+reference checking over the staged index closed the remaining gap: 66 staged code files, 9 path
+literals, 0 missing paths.
+
+**What tier 1 and tier 2 mean for a reviewer.** Bare `npm test` / `pytest` on a fresh clone: backend
+`13 passed, 1 skipped`; report + React suites green with 7 labels skipped (84/3, 56/3, 17/1 — 157
+passed, 7 skipped of 164). `./.venv/Scripts/python.exe scripts/reopen_proof_run.py`: complete capture,
+164 labels, 0 skipped, exit 0. The skipped seven are `capture.pages` (2), `capture.narrative_blocks`
+(2) and `capture.lifecycle_cases` (3); the four AC21 populations `partial_exit`, `open_at_end`,
+`ambiguous`, `zero_completed` are only exercised on tier 2. This is a stated coverage difference
+between the two tiers, not a claim of equivalence.
