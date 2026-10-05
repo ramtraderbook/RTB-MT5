@@ -296,12 +296,21 @@ capture produced minutes after the committed core was extracted, from the same s
   that really exists, so the suite now creates its own `gate-selftest-*` directory under the owned
   root with `mkdtempSync`, writes its own sentinel inside it, and removes that directory in
   `afterAll`. Three guard cases pin the property: the fixture is self-written, the fixture path is
-  the suite's own, and this file's own source (above the guard block) contains no reference to
-  `verify-round-`, `fix-round-`, `gate-capture-<n>`, `delivery-commits-<n>`, `candidate-<n>` or
-  `round-<n>-`. That scan is a class guard, not a general reproducibility proof — it cannot see a
+  the suite's own, and **this file's entire source** contains no reference to `verify-round-`,
+  `fix-round-`, `gate-capture-<n>`, `delivery-commits-<n>`, `candidate-<n>` or `round-<n>-`. The
+  scan used to stop at a marker before the guard block, and a verifier measured that a case
+  appended after that marker escaped it; it now covers the whole file, with the tokens assembled
+  from fragments so the scan cannot match its own definitions, and comment lines excluded so the
+  prose naming the rule does not trip it. Proven both ways on extracted copies of HEAD: the same
+  injected after-guard case that passed cleanly (34 passed, exit 0) against the marker-slice scan
+  is refused by the whole-file scan, which names `line 418` with the offending string. That scan is a class guard, not a general reproducibility proof — it cannot see a
   dependency expressed through an imported constant, and it does not certify that the whole
   repository runs on a fresh checkout, which needs `node_modules` and therefore a link to installed
-  dependencies.
+  dependencies. That first limit was attacked and it held honestly: a verifier injected a smuggled
+  sentinel path behind an imported constant into an extracted copy, the scan did not see it, and the
+  suite still refused (31 passed, 2 failed, exit 1) because the provisioning and existence cases
+  check the artifact itself - the scan is not the only thing standing between a committed test and
+  missing evidence.
 * **The destination narrowing is exercised at two levels, and its build-time half stops at config
   resolution.** Nine committed control cases pin the decision as a pure function (the three
   leftover-variable combinations x non-gate modes, plus the enforcing branch that must still

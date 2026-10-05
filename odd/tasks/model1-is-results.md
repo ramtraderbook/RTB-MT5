@@ -3519,10 +3519,17 @@ disambiguating `--`. Nothing was renamed or removed, per the no-cleanup rule.
 `git archive HEAD` + a dependencies-only junction is now the mechanism I use to ask "could a fresh
 checkout run this?". Run against `67c95972` - the commit that closed the round-4 finding - it answered
 **no**: `ENOENT: mkdtemp '...\delivery-commits-01\gate-selftest-'`, because `mkdtempSync` requires its
-parent to exist and a fresh checkout has no owned scratch tree yet. Two things follow. `repositoryRoot()`
-resolved to the REAL repository root even when the suite ran from the candidate (the candidate lives
-inside the working tree, so `git rev-parse` answers the enclosing repository), which means the candidate
-probe exercises the module's behavior but not its path discovery. And the fix needed a second half:
+parent to exist and a fresh checkout has no owned scratch tree yet. Two things follow, and the first of them was MY error rather than a finding. I wrote here that
+`repositoryRoot()` resolves through `git rev-parse` to the enclosing repository and that the probe
+therefore left path discovery untested. That is false on both halves, and the fifth verifier refuted it
+with the implementation in hand: `repositoryRoot(cwd)` probes `resolve(cwd)` and `resolve(cwd, "..")` for
+the two markers `backend/src/rtb` and `frontend/vite.config.ts`, and never shells out to git — so an
+extracted candidate resolves to ITSELF, which is exactly what my own logs showed and I did not read.
+The ENOENT line I quoted was truncated at 130 characters by my own bounded read, and I asserted a
+mechanism for the part I had cut off. The full line reads
+`...\round5-01\candidate2\.rtb-oos-visual-check\delivery-commits-01\gate-selftest-XXXXXX`, and
+`candidate3` likewise created `.rtb-oos-visual-check\delivery-commits-01` inside the extracted copy. The
+transferable rule: a truncation is a licence to re-read, never a licence to explain.
 `mkdirSync(OWNED_ROOT, { recursive: true })` before provisioning, plus an assertion that the parent the
 suite creates really exists afterwards. Measured after that: control suite 33 passed, exit 0;
 `tsc -b` exit 0; oxlint exit 0 with the eight pre-existing warnings; no `gate-selftest-*` directory left

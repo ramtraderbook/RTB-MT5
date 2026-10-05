@@ -435,7 +435,6 @@ describe("the gate's destinations are reserved only for an invocation that produ
 });
 
 // ---------------------------------------- this suite must not need another round's leftovers
-const GUARD_BLOCK_MARK = "// ---------------------------------------- this suite must not need another round's leftovers";
 
 describe("the committed control suite is self-provisioning, and pins that fact", () => {
   const source = readFileSync(new URL(import.meta.url), "utf8");
@@ -444,25 +443,36 @@ describe("the committed control suite is self-provisioning, and pins that fact",
     // The scan below is worthless if the path resolves to nothing; assert the bytes arrived.
     expect(source.length).toBeGreaterThan(2000);
     expect(source).toContain("gate-selftest-");
+    // The whole file is scanned, so a case appended AFTER this guard block is covered too - the
+    // property the fifth verifier measured as missing when the scan stopped at a marker.
+    expect(source.lastIndexOf("gate-selftest-")).toBeGreaterThan(source.indexOf("FIXTURE_ROOT"));
   });
 
   it("names no directory or artifact that another round of this delivery left behind", () => {
     // This is the class of defect, not one instance of it: a committed test that consumes
     // verification scratch passes in the working tree it was written in and cannot run on a
     // fresh checkout. A previous revision of this very file did exactly that, pointing at a
-    // sentinel another round had written and a capture another round had produced, so the rule
-    // is now checked against this source. The scan stops before this guard's own block because
-    // the patterns below would otherwise match their own definition.
-    const scanTarget = source.slice(0, source.indexOf(GUARD_BLOCK_MARK));
-    expect(scanTarget.length).toBeGreaterThan(1000);
-    const forbidden = [/verify-round-/, /fix-round-/, /gate-capture-\d/, /delivery-commits-\d/,
-      /candidate-\d/, /round-\d+-/];
-    const offenders = forbidden
-      .map((pattern) => scanTarget.split("\n").map((line, i) => ({ line, n: i + 1 }))
-        .filter(({ line }) => !line.trimStart().startsWith("//") && pattern.test(line))
-        .map(({ n, line }) => `line ${n}: ${line.trim()}`))
-      .filter((hits) => hits.length > 0)
-      .flat();
+    // sentinel another round had written and a capture another round had produced.
+    //
+    // The scan covers the WHOLE file. An earlier revision stopped at a marker placed before this
+    // block, and the fifth verifier measured that a case appended after the marker escaped it.
+    // The tokens below are assembled from fragments because a contiguous spelling would match
+    // its own definition line; comment lines are excluded so the prose that names the rule (this
+    // comment, and the docstring above the fixture) does not trip the guard it describes.
+    const lines = source.split("\n").filter((line) => !/^\s*(\/\/|\/\*|\*)/.test(line));
+    const forbidden = [
+      new RegExp(["verify", "-round-"].join("")),
+      new RegExp(["fix", "-round-"].join("")),
+      new RegExp(["gate", "-capture-\\d"].join("")),
+      new RegExp(["delivery", "-commits-\\d"].join("")),
+      new RegExp(["candidate", "-\\d"].join("")),
+      new RegExp(["round", "-\\d+-"].join("")),
+    ];
+    const offenders = lines
+      .map((line, i) => ({ line, n: i + 1 }))
+      .flatMap(({ line, n }) =>
+        forbidden.filter((pattern) => pattern.test(line)).map(() => `line ${n}: ${line.trim()}`),
+      );
     expect(offenders).toEqual([]);
   });
 
