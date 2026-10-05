@@ -8,16 +8,23 @@ the real HTTP surface answers. Nothing here is invented, hand-built or re-measur
 |---|---|---|
 | Artifact | `u4b-reopen-proof-core.json` in this directory | a complete capture the runner writes in its own directory |
 | Producer | extracted from a real capture by `scripts/reopen_proof_fixture.py` | `scripts/reopen_proof_run.py` runs the producer itself |
-| Coverage | 157 of 164 labels pass; **7 skip** (they read a section the core does not carry) | 164 of 164 pass; **0 skips** |
-| Command | bare `npm run test -- …` / `pytest` | `./.venv/Scripts/python.exe scripts/reopen_proof_run.py` |
+| Coverage | 162 of 169 labels pass, **7 skip**, on the **offline path only** (they read a section the core does not carry) | all 164 proof labels run, **0 skips** — and `npm test` now executes them |
+| Command | `RTB_U4B_REOPEN_PROOF_CORE=<this file> npx vitest run <suites>` | `npm test` (vitest global setup), or `./.venv/Scripts/python.exe scripts/reopen_proof_run.py` directly |
 | Reproducible from the repo | yes | yes — one command, one owned directory |
 | Committed size | 1,223,467 B | nothing is committed (14,422,001 B capture stays in the run directory) |
 
 **Tier 1 is not equivalent to tier 2, and nothing here claims it is.** The committed core
 is a strict subset: three multi-megabyte sections and every machine-local absolute path are
-not carried, so seven labels do not run on a bare checkout. What makes that acceptable is
-tier 2: the command that runs all 164 labels is committed, reproducible, and needs no
-external evidence root. The seven skips say so themselves, in the reason each one carries.
+not carried, so seven labels cannot run from it. **Those seven are required checks, and the
+normal gate no longer lets them pass quietly:** `npm test` provisions a complete capture
+through the committed producer step and runs all of them, and a missing section in gate mode
+is a REFUSAL, never a skip. Tier 1 survives only as the explicit offline path — you ask for
+it by naming the core fixture — and there the skips carry their own reason.
+
+The one cost of a fail-closed guard is worth stating: a **filtered** vitest invocation
+(one file, or `-t`) in gate mode exits non-zero, because a subset cannot prove that all
+seven required labels ran. Its message names the labels that were not scheduled and tells
+you to run the subset with `RTB_U4B_REOPEN_PROOF` or `RTB_U4B_REOPEN_PROOF_CORE` set.
 
 ## Tier 1 — the committed core
 
@@ -35,21 +42,26 @@ one drive.
 | The real measured zero and the real unavailable value, with their own bases | The other AC21 populations (`capture.lifecycle_cases`: `partial_exit`, `open_at_end`, `ambiguous`, `zero_completed`) |
 | The absence shape of a legacy candidate (`absent_case`) | Every machine-local `evidence_locator`, and anything the capture never measured: no approval, no OOS spend, no gate verdict |
 
-### The seven labels that do NOT run here
+### The seven required labels tier 1 cannot run
 
 Derived by the extractor from the consumers' own reads (`--from` prints this list), not kept
-beside it:
+beside it — the gate's guard derives the same list, so a label added to a consumer is
+required by the guard without editing a second place:
 
-| Section | Labels that skip on tier 1 |
+| Section | Labels refused in gate mode, skipped on the offline path |
 |---|---|
 | `capture.pages` | backtest `renders the genuinely captured chain's own entries`; backtest `never reads an absence as a zero, and keeps a measured zero a zero` |
 | `capture.narrative_blocks` | final-results `renders each captured role's real narrative block from its own payload`; final-results `keeps every captured role's narrative block free of a sibling's evidence` |
 | `capture.lifecycle_cases` | backtest `renders each captured AC21 population with its own visible counts`; final-results `renders each captured AC21 population from its own endpoint output`; React `renders each captured AC21 population with its visible counts` |
 
-Each skip carries the reason `the committed core fixture omits capture.<section>; that
-section is only in the complete capture. Run it with: ./.venv/Scripts/python.exe
-scripts/reopen_proof_run.py`. A skip is never silent, and it never replaces a required
-assertion with nothing: tier 2 is the committed answer, and it runs every one of them.
+On the offline path each skip carries the reason `the committed core fixture omits
+capture.<section>; that section is only in the complete capture. Run it with:
+./.venv/Scripts/python.exe scripts/reopen_proof_run.py`. In **gate mode the same absence
+refuses** — `the gate's capture omits capture.<section>, which this label requires … A skip
+on this path is never the answer.` Being new does not make a required check optional, and a
+skip is never an acceptable substitute for running it: the gate runs all seven, and the
+teardown re-reads the machine-readable report and fails the invocation unless every one of
+them was present and passed.
 
 Note which labels this leaves: on the two report pages, EVERY captured-entry label reads
 one of the excluded sections, so the dropped evidence locator is never observed by a tier-1
@@ -112,6 +124,13 @@ One invocation, in this order:
    present and non-empty — reusing the extractor's own derivation instead of restating it,
 4. runs the three frontend suites against that artifact, and **fails** if any label reports
    skipped, printing each subprocess's real exit code and a per-suite summary.
+
+The same step is what the normal gate calls: `npm test` runs
+`scripts/reopen_proof_run.py --gate-capture`, which produces ONE complete capture per
+vitest invocation into the owned gate directory, **reuses** an existing complete capture
+whose input digest still matches (so one `npm test` never pays the producer twice), and
+verifies completeness by the extractor's own derivation rather than a restated list. A
+stale capture is moved aside under a `.stale-<stamp>` name, never deleted.
 
 Measured in this dispatch: producer exit 0; `backtest: 87 passed, 0 failed, 0 skipped`;
 `final-results: 59 passed, 0 failed, 0 skipped`; `role-snapshot: 18 passed, 0 failed, 0

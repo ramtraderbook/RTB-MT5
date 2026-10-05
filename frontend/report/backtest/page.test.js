@@ -19,8 +19,9 @@
  */
 
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { evaluateGateReport, provisionGateCapture } from "../../test/u4b-proof-global-setup";
 
 const REPORT = join(process.cwd(), "report");
 const FORMAT_JS = readFileSync(join(REPORT, "shared", "format.js"), "utf-8");
@@ -1731,10 +1732,12 @@ function pageWithRole(entry, identity = {}, block = null) {
  *   2. `RTB_U4B_REOPEN_PROOF_CORE`: names the CORE the fallback reads, so a control can
  *      make the fallback unreachable without deleting anything. A missing file FAILS
  *      here for the same reason.
- *   3. Otherwise the COMMITTED core, which is a strict SUBSET of a real after-reopen
- *      capture: the three multi-megabyte sections (`lifecycle_cases`, `pages`,
- *      `narrative_blocks`) and every machine-local absolute path are not carried, so the
- *      labels that read one SKIP on a bare checkout instead of failing -- see
+ *   3. Otherwise the vitest global setup PROVISIONS a complete capture through the committed
+ *      producer step and hands it to this suite (`frontend/test/u4b-proof-global-setup.ts`),
+ *      so gate mode is on: an absent heavy section is REFUSED, never skipped. The committed
+ *      core is the OFFLINE path, selected by `RTB_U4B_REOPEN_PROOF_CORE`; there the three
+ *      multi-megabyte sections (`lifecycle_cases`, `pages`, `narrative_blocks`) and every
+ *      machine-local absolute path are absent, so the labels that read one SKIP -- see
  *      `requireSection`, whose reason names the command that restores them.
  * No third observation enters by either route: every byte of both artifacts came from
  * that one real drive. */
@@ -1797,15 +1800,114 @@ function capturedProof() {
  * A label that reads an ABSENT section SKIPS here, naming the command that runs the complete
  * capture, instead of failing on data a checkout deliberately does not ship. The skip is not
  * a silent gap: `scripts/reopen_proof_run.py` runs this whole suite against a complete
- * capture with zero skips, and that is what the reason tells the reader to run. */
+ * capture with zero skips, and that is what the reason tells the reader to run.
+ *
+ * GATE MODE IS THE OPPOSITE ANSWER, on purpose. When the vitest global setup provisioned the
+ * capture for this run (`frontend/test/u4b-proof-global-setup.ts`), the artifact was verified
+ * COMPLETE before any suite started, so an absent section means the artifact the labels were
+ * handed is not the one that was verified -- and a skip there would be the hole `npm test`
+ * exists to close. It REFUSES instead: never a skip, never a weakened assertion. */
+function gateMode() {
+  return process.env.RTB_U4B_REOPEN_PROOF_GATE === "1";
+}
+
 function requireSection(context, capture, section) {
   if (capture[section] === undefined) {
+    if (gateMode()) {
+      throw new Error(
+        `the gate's capture omits capture.${section}, which this label requires. In gate `
+        + "mode the artifact is verified COMPLETE before the suites run, so a missing section "
+        + "here means the artifact the labels were handed is not that capture: "
+        + `${process.env.RTB_U4B_REOPEN_PROOF}. A skip on this path is never the answer.`,
+      );
+    }
     context.skip(
       `the committed core fixture omits capture.${section}; that section is only in the `
       + `complete capture. Run it with: ${RUN_REOPEN_PROOF}`,
     );
   }
 }
+
+/* THE GATE'S OWN REFUSALS, PROVED HERE BESIDE THE SUITE THAT DEPENDS ON THEM.
+ *
+ * `npm test` is the normal applicable gate, and this suite's three captured-entry labels read a
+ * heavy section the committed core omits. The gate therefore provisions a complete capture and
+ * refuses to skip -- and these are its three refusal branches: an absent required section, a
+ * producer step that failed, and a required label reported skipped. Each one injects its own
+ * input (a fake context, a fake command result, a fabricated report) and runs in milliseconds.
+ * No real producer is spawned per control, and no control stands in for the executed end-to-end
+ * refusals recorded in `odd/tasks/model1-is-results.md`. */
+describe("the gate handoff that hands this suite its capture", () => {
+  it("refuses a section this label requires, and still skips it on the offline core", () => {
+    const skipped = [];
+    const context = { skip: (why) => skipped.push(why) };
+    const previous = process.env.RTB_U4B_REOPEN_PROOF_GATE;
+    try {
+      process.env.RTB_U4B_REOPEN_PROOF_GATE = "1";
+      expect(() => requireSection(context, {}, "pages")).toThrow(/the gate's capture omits/);
+      expect(skipped).toEqual([]);
+      /* The documented offline tier is unchanged by gate mode being available: a run that
+       * deliberately reads the committed core still SKIPS the section it does not carry. */
+      process.env.RTB_U4B_REOPEN_PROOF_GATE = "0";
+      requireSection(context, {}, "pages");
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]).toContain("committed core fixture omits");
+      expect(skipped[0]).toContain("pages");
+    } finally {
+      if (previous === undefined) delete process.env.RTB_U4B_REOPEN_PROOF_GATE;
+      else process.env.RTB_U4B_REOPEN_PROOF_GATE = previous;
+    }
+  });
+
+  it("refuses to hand this suite a capture the producer step did not produce", () => {
+    const calls = [];
+    const refusing = {
+      status: 3,
+      stdout: "",
+      stderr: "synthetic producer refusal",
+    };
+    expect(
+      () => provisionGateCapture({
+        repoRoot: resolve(process.cwd(), ".."),
+        gateDir: join(process.cwd(), "..", ".rtb-oos-visual-check", "gate-capture-01"),
+        python: "python.exe",
+        runner: (argv, cwd) => {
+          calls.push({ argv: [...argv], cwd });
+          return refusing;
+        },
+        reuse: null,
+      }),
+    ).toThrow(/exited 3/);
+    expect(calls).toHaveLength(1);
+    expect(calls[0].cwd).toBe(resolve(process.cwd(), ".."));
+    expect(calls[0].argv.join(" ")).toContain("reopen_proof_run.py --gate-capture");
+  });
+
+  it("fails when a label the gate requires was reported skipped", () => {
+    /* The verdict is a pure function of the machine-readable report and the derived list, so a
+     * skipped required label is refused without running a suite or a producer. */
+    const repoRoot = resolve(process.cwd(), "..");
+    const suite = "frontend/report/backtest/page.test.js";
+    const required = [
+      { section: "pages", suite, label: "renders the genuinely captured chain's own entries" },
+      { section: "pages", suite, label: "never reads an absence as a zero, and keeps a measured zero a zero" },
+    ];
+    const report = {
+      testResults: [{
+        name: join(repoRoot, "frontend", "report", "backtest", "page.test.js"),
+        assertionResults: [
+          { title: required[0].label, status: "passed" },
+          { title: required[1].label, status: "skipped" },
+        ],
+      }],
+    };
+    const verdict = evaluateGateReport(report, required, repoRoot);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.offenders.map((entry) => `${entry.status} ${entry.label}`)).toEqual([
+      `skipped ${required[1].label}`,
+    ]);
+  });
+});
 
 /* The CALLER-declared context facts the contract itself enumerates.
  *

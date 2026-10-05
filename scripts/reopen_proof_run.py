@@ -44,6 +44,44 @@ EXIT CODES
     2  the invocation or the environment cannot run it (usage, missing interpreter or
        vitest, an artifact already present at the target path)
 
+GATE MODE (`--gate-capture`)
+----------------------------
+`npm test` is the normal applicable frontend gate, and seven of its labels read one of the
+three heavy sections. A skip on that path is a hole in the gate, so the gate cannot lean on
+a fixture that deliberately omits them: the vitest global setup
+(`frontend/test/u4b-proof-global-setup.ts`) runs THIS script's producer step once, before any
+suite starts, and hands the resulting complete capture to the workers through
+`RTB_U4B_REOPEN_PROOF`.
+
+    ./.venv/Scripts/python.exe scripts/reopen_proof_run.py --gate-capture \
+        --out C:/<checkout>/.rtb-oos-visual-check/delivery-commits-01/gate-capture-01
+    ./.venv/Scripts/python.exe scripts/reopen_proof_run.py --gate-capture --reuse <artifact>
+
+Two rules make that safe to do on every gate run:
+
+* **At most one capture per invocation, and none when one is already usable.** A complete
+  artifact in `--out` whose stamp matches the bytes that produce it (the backend sources, the
+  report assets, the producer test and this script) is REUSED; otherwise exactly one is
+  produced and verified. A capture that no longer verifies, or whose stamp records different
+  inputs, is moved aside INSIDE the owned directory (never deleted) and replaced. `--reuse`
+  never produces: it verifies an artifact someone else already made, and REFUSES an absent or
+  incomplete one. No path here re-enters vitest.
+* **The required labels are DERIVED, not restated.** The labels whose reads are refused
+  rather than skipped in gate mode are computed from the consumers' own sources by the
+  extractor this script already loads (`derive_references()`) and printed for the setup that
+  enforces them. A hand-kept list beside them would be the rule stated twice.
+
+The machine-readable lines this mode prints (`RTB-GATE-CAPTURE=`, `RTB-GATE-CAPTURE-SOURCE=`,
+`RTB-GATE-REQUIRED-LABELS=`) are its interface to the vitest setup: one line each, so no path
+is guessed on the JavaScript side and the label list has exactly one authority.
+
+`RTB_U4B_PRODUCER_CMD` overrides the producer command with a JSON argv array. It exists so
+the refusal branch -- "the producer exits non-zero, so the gate fails" -- has a measured
+control that does not spend a real drive. It is honored ONLY by `--gate-capture`, it BYPASSES
+the cache (a control asks for the producer to actually run, so the cached artifact is moved
+aside rather than reused behind it), and what it produces must still pass the SAME completeness
+verification as a real producer run.
+
 SIDE EFFECTS, BOUNDED
 ---------------------
 One directory is created (and its `tmp/` and `suites/` subdirectories). `TEMP`/`TMP`/`TMPDIR`
@@ -65,12 +103,14 @@ RUN (cwd = repository root)
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
 import shutil
 import subprocess
 import sys
+from datetime import UTC, datetime
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,6 +136,15 @@ SUITES: tuple[tuple[str, str], ...] = (
 DEFAULT_BASE = ROOT / ".rtb-oos-visual-check"
 RUN_DIR_NAME = "reopen-proof-run"
 ARTIFACT_NAME = "u4b-reopen-proof.json"
+
+# `--gate-capture`: the ONE directory the frontend gate's capture is produced into or reused
+# from, and the stamp that records which producer sources produced it.
+DEFAULT_GATE_DIR = DEFAULT_BASE / "delivery-commits-01" / "gate-capture-01"
+STAMP_NAME = "gate-stamp.json"
+PRODUCER_CMD_ENV = "RTB_U4B_PRODUCER_CMD"
+GATE_CAPTURE_LINE = "RTB-GATE-CAPTURE="
+GATE_SOURCE_LINE = "RTB-GATE-CAPTURE-SOURCE="
+GATE_LABELS_LINE = "RTB-GATE-REQUIRED-LABELS="
 
 
 class Refused(Exception):
@@ -130,6 +179,114 @@ def _run_dir(explicit: str | None) -> Path:
         return Path(explicit).expanduser().resolve()
     base = os.environ.get("RTB_REOPEN_PROOF_OUT") or str(DEFAULT_BASE)
     return (Path(base).expanduser().resolve() / RUN_DIR_NAME)
+
+
+def producer_argv() -> list[str]:
+    """The ONE producer command, shared by the run mode and by `--gate-capture`."""
+    return [
+        str(VENV_PYTHON), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+        PRODUCER_TEST, "-k", PRODUCER_LABEL,
+    ]
+
+
+def producer_env(artifact: Path, temp_dir: Path) -> dict[str, str]:
+    """The child environment the producer runs under: its destination, and nothing ambient.
+
+    `TEMP`/`TMP`/`TMPDIR` are pointed at the run directory so the temporary database, the
+    report pages and pytest's own scratch space land inside it. A child pytest does not read
+    them for its caches, so `-p no:cacheprovider` and `PYTHONDONTWRITEBYTECODE=1` are set too
+    rather than trusted to .gitignore.
+    """
+    env = dict(os.environ)
+    env["RTB_U4B_REOPEN_PROOF"] = str(artifact)
+    env.pop("RTB_U4B_REOPEN_PROOF_CORE", None)
+    for name in ("TEMP", "TMP", "TMPDIR"):
+        env[name] = str(temp_dir)
+    env["PYTHONDONTWRITEBYTECODE"] = "1"
+    return env
+
+
+def required_labels(extractor) -> list[dict[str, str]]:
+    """The labels that must RUN in gate mode, derived from the consumers' own sources.
+
+    A heavy section whose derivation yields no label is a REFUSAL: it means the extractor
+    stopped recognising a consumer, and a gate that enforces an empty list would pass by
+    enforcing nothing.
+    """
+    references = extractor.derive_references()
+    labels: list[dict[str, str]] = []
+    for section in extractor.HEAVY_SECTIONS:
+        locations = references.capture.get(section, [])
+        if not locations:
+            raise Refused(
+                f"no consumer read of capture.{section} could be derived from the suite "
+                "sources, so the gate cannot know which labels it must require; the derivation "
+                "in scripts/reopen_proof_fixture.py is the authority and has stopped "
+                "recognising a consumer"
+            )
+        for location in locations:
+            labels.append({"section": section, "suite": location.path, "label": location.label})
+    return sorted(labels, key=lambda item: (item["suite"], item["section"], item["label"]))
+
+
+# The bytes that PRODUCE the capture. It is INPUT to the frontend labels -- the published
+# role/narrative payloads and the inlined page bytes all come from here -- so a capture
+# produced by different bytes is a different observation and must be re-measured rather than
+# reused. Everything generated inside a checkout is excluded by `_gate_input_paths`.
+GATE_INPUT_PATTERNS: tuple[str, ...] = (
+    "backend/src/**/*.py",
+    "frontend/report/**/*",
+    "backend/tests/test_api_candidate_role_snapshots.py",
+    "scripts/reopen_proof_run.py",
+)
+GATE_INPUT_EXCLUDED_PARTS = frozenset({"node_modules", "__pycache__", "test-results", "_assets"})
+
+
+def _gate_input_paths() -> list[Path]:
+    """Every file the digest covers, sorted, so the digest is path-order independent."""
+    paths: set[Path] = set()
+    for pattern in GATE_INPUT_PATTERNS:
+        for path in ROOT.glob(pattern):
+            if not path.is_file():
+                continue
+            if GATE_INPUT_EXCLUDED_PARTS.intersection(path.parts):
+                continue
+            paths.add(path)
+    return sorted(paths)
+
+
+def _producer_source_digest() -> str:
+    """The digest that decides whether a cached gate capture is still the right one."""
+    digest = hashlib.sha256()
+    for path in _gate_input_paths():
+        digest.update(path.relative_to(ROOT).as_posix().encode("utf-8"))
+        digest.update(b"\0")
+        digest.update(path.read_bytes())
+        digest.update(b"\0")
+    return digest.hexdigest()
+
+
+def _require_inside(path: Path, root: Path) -> None:
+    """Refuse an output directory this run does not own."""
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root.resolve()):
+        raise Refused(
+            f"the gate's output directory {resolved} is outside the repository at {root}; every "
+            "artifact this mode writes stays inside the checkout that runs it"
+        )
+
+
+def _set_aside(path: Path) -> Path:
+    """Move a file aside INSIDE its own directory. Nothing is ever deleted."""
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    target = path.with_name(f"{path.name}.stale-{stamp}")
+    suffix = 1
+    while target.exists():
+        target = path.with_name(f"{path.name}.stale-{stamp}-{suffix}")
+        suffix += 1
+    path.rename(target)
+    print(f"   moved aside: {path} -> {target}")
+    return target
 
 
 def _command_text(argv: list[str], cwd: Path, env_extra: dict[str, str]) -> str:
@@ -240,6 +397,132 @@ def _verify_capture(artifact: Path, extractor) -> dict[str, int]:
     return sizes
 
 
+def _read_stamp(path: Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _write_stamp(path: Path, digest: str, artifact: Path) -> None:
+    raw = artifact.read_bytes()
+    path.write_text(
+        json.dumps(
+            {
+                "artifact": str(artifact),
+                "artifact_bytes": len(raw),
+                "artifact_sha256": hashlib.sha256(raw).hexdigest(),
+                "producer_source_sha256": digest,
+            },
+            indent=1,
+            sort_keys=True,
+        )
+        + "\n",
+        encoding="utf-8",
+        newline="\n",
+    )
+
+
+def _print_gate_lines(artifact: Path, source: str, labels: list[dict[str, str]]) -> None:
+    """The one-line interface the vitest setup reads: path, provenance, required labels."""
+    print(f"\n{GATE_CAPTURE_LINE}{artifact}")
+    print(f"{GATE_SOURCE_LINE}{source}")
+    print(f"{GATE_LABELS_LINE}{json.dumps(labels, separators=(',', ':'))}")
+    print(f"   gate capture: {source}; {len(labels)} label(s) required in gate mode")
+
+
+def _gate_producer(artifact: Path, out_dir: Path, temp_dir: Path) -> int:
+    """Run the producer command for the gate, honoring the documented control override."""
+    argv = producer_argv()
+    override = os.environ.get(PRODUCER_CMD_ENV)
+    if override:
+        try:
+            parsed = json.loads(override)
+        except ValueError as error:
+            raise Refused(f"{PRODUCER_CMD_ENV} is not JSON: {error}") from error
+        if not isinstance(parsed, list) or not parsed or not all(
+            isinstance(item, str) and item for item in parsed
+        ):
+            raise Refused(
+                f"{PRODUCER_CMD_ENV} must be a JSON array of non-empty strings naming a command"
+            )
+        argv = parsed
+        print(f"   producer command OVERRIDDEN by {PRODUCER_CMD_ENV}: {' '.join(argv)}")
+    return _stage(
+        "producer (writes the gate capture)",
+        argv,
+        ROOT,
+        producer_env(artifact, temp_dir),
+        out_dir / "gate-producer.log",
+        False,
+        {"RTB_U4B_REOPEN_PROOF": str(artifact), "TEMP": str(temp_dir)},
+    )
+
+
+def provision_gate_capture(out_dir: Path, extractor, reuse: Path | None) -> tuple[Path, str]:
+    """Produce-or-reuse the gate capture, verify it, and print the setup's machine lines.
+
+    Returns `(artifact, source)`. `source` is `produced`, `reused` (the cached complete
+    artifact in `--out`) or `reused-explicit` (`--reuse`), and the gate log says which: "the
+    capture was measured for this run" and "a verified capture was already here" are
+    different statements about the same green result.
+    """
+    labels = required_labels(extractor)
+    if reuse is not None:
+        artifact = Path(reuse).expanduser().resolve()
+        if not artifact.is_file():
+            raise Refused(
+                f"the gate was told to reuse {artifact}, which is not a file; an artifact the "
+                "gate did not verify is never handed to its labels"
+            )
+        _verify_capture(artifact, extractor)
+        source = "reused-explicit"
+    else:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        artifact = out_dir / ARTIFACT_NAME
+        stamp = out_dir / STAMP_NAME
+        digest = _producer_source_digest()
+        # The override seam is a CONTROL: it asks for the producer to actually run, so it never
+        # short-circuits on a cache the control did not produce. The cached artifact is moved
+        # aside rather than reused behind the control's back.
+        forced = os.environ.get(PRODUCER_CMD_ENV) is not None
+        if artifact.is_file():
+            cached = _read_stamp(stamp)
+            if not forced and cached is not None and cached.get("producer_source_sha256") == digest:
+                try:
+                    _verify_capture(artifact, extractor)
+                except Refused as refusal:
+                    print(f"   the cached capture no longer verifies: {refusal}")
+                else:
+                    _print_gate_lines(artifact, "reused", labels)
+                    return artifact, "reused"
+            else:
+                print(
+                    "   the cached capture was produced by different bytes than the ones here "
+                    "now, or a control asked for the producer to run; producing a fresh one"
+                )
+            _set_aside(artifact)
+            if stamp.is_file():
+                _set_aside(stamp)
+        temp_dir = out_dir / "tmp"
+        temp_dir.mkdir(parents=True, exist_ok=True)
+        code = _gate_producer(artifact, out_dir, temp_dir)
+        if code != 0:
+            raise Refused(
+                f"the producer exited {code}; a capture that cannot be produced leaves no "
+                "partial proof behind, and the gate does not hand an unmeasured artifact to "
+                "the labels that require one"
+            )
+        _verify_capture(artifact, extractor)
+        _write_stamp(stamp, digest, artifact)
+        source = "produced"
+    _print_gate_lines(artifact, source, labels)
+    return artifact, source
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=(
@@ -261,6 +544,23 @@ def main(argv: list[str] | None = None) -> int:
         help="produce and verify the capture, then stop before the frontend suites",
     )
     parser.add_argument(
+        "--gate-capture",
+        action="store_true",
+        help=(
+            "the frontend gate's provisioning step: produce the capture into --out when none "
+            "usable is there, or verify and reuse one already there; print the "
+            "machine-readable lines the vitest setup reads, and run no suite"
+        ),
+    )
+    parser.add_argument(
+        "--reuse",
+        default=None,
+        help=(
+            "with --gate-capture: verify and reuse this artifact instead of producing one; an "
+            "absent or incomplete artifact is refused"
+        ),
+    )
+    parser.add_argument(
         "--dry-run",
         action="store_true",
         help="print the exact commands and paths without executing anything",
@@ -269,6 +569,28 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         extractor = _load_extractor()
+        if arguments.gate_capture:
+            if arguments.backend_only or arguments.dry_run:
+                raise Refused("--gate-capture is a whole run; it takes no --backend-only/--dry-run")
+            if not VENV_PYTHON.is_file():
+                raise Refused(
+                    f"the pinned interpreter {VENV_PYTHON} is missing, so the gate's producer "
+                    "step cannot run; the gate does not fall back to a fixture that SKIPS its "
+                    "own required labels"
+                )
+            out_dir = (
+                Path(arguments.out).expanduser().resolve()
+                if arguments.out
+                else DEFAULT_GATE_DIR.resolve()
+            )
+            _require_inside(out_dir, ROOT)
+            print("gate capture")
+            print(f"  directory: {out_dir}")
+            artifact, _source = provision_gate_capture(
+                out_dir, extractor, Path(arguments.reuse) if arguments.reuse else None
+            )
+            print(f"\ngate capture ready at {artifact}")
+            return 0
         run_dir = _run_dir(arguments.out)
         artifact = run_dir / ARTIFACT_NAME
         temp_dir = run_dir / "tmp"
@@ -290,15 +612,9 @@ def main(argv: list[str] | None = None) -> int:
                 "this script never deletes evidence. Pass --out <fresh-directory> for a new run."
             )
 
-        producer_env = dict(os.environ)
-        producer_env["RTB_U4B_REOPEN_PROOF"] = str(artifact)
-        producer_env.pop("RTB_U4B_REOPEN_PROOF_CORE", None)
-        for name in ("TEMP", "TMP", "TMPDIR"):
-            producer_env[name] = str(temp_dir)
-        # A child pytest writes .pytest_cache beside its rootdir and bytecode beside its sources;
-        # neither is bounded by TEMP/TMP/TMPDIR, so both are switched off rather than trusted to
-        # .gitignore. The repository gate is `ruff check`, which does not read caches either way.
-        producer_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        # The producer's child environment (destination, temp, caches) is built in ONE place,
+        # `producer_env`, because `--gate-capture` uses the same rule.
+        producer_child_env = producer_env(artifact, temp_dir)
         env_extra = {
             "RTB_U4B_REOPEN_PROOF": str(artifact),
             "TEMP": str(temp_dir),
@@ -318,15 +634,11 @@ def main(argv: list[str] | None = None) -> int:
             temp_dir.mkdir(parents=True, exist_ok=True)
             suites_dir.mkdir(parents=True, exist_ok=True)
 
-        producer_argv = [
-            str(VENV_PYTHON), "-m", "pytest", "-q", "-p", "no:cacheprovider",
-            PRODUCER_TEST, "-k", PRODUCER_LABEL,
-        ]
         code = _stage(
             "producer (writes the complete capture)",
-            producer_argv,
+            producer_argv(),
             ROOT,
-            producer_env,
+            producer_child_env,
             run_dir / "producer.log",
             arguments.dry_run,
             env_extra,
@@ -367,7 +679,7 @@ def main(argv: list[str] | None = None) -> int:
                 f"frontend suite: {path}",
                 suite_argv,
                 FRONTEND,
-                producer_env,
+                producer_child_env,
                 suites_dir / f"{name}.log",
                 arguments.dry_run,
                 {"RTB_U4B_REOPEN_PROOF": str(artifact)},

@@ -1293,10 +1293,12 @@ describe("retained extension detail for every declared run role", () => {
 //   2. `RTB_U4B_REOPEN_PROOF_CORE`: names the CORE the fallback reads, so a control can
 //      make the fallback unreachable without deleting anything. A missing file FAILS here
 //      for the same reason.
-//   3. Otherwise the COMMITTED core, which is a strict SUBSET of a real after-reopen
-//      capture: the three multi-megabyte sections (`lifecycle_cases`, `pages`,
-//      `narrative_blocks`) and every machine-local absolute path are not carried, so the
-//      labels that read one SKIP on a bare checkout instead of failing -- see
+//   3. Otherwise the vitest global setup PROVISIONS a complete capture through the committed
+//      producer step and hands it to this suite (`frontend/test/u4b-proof-global-setup.ts`),
+//      so gate mode is on: an absent heavy section is REFUSED, never skipped. The committed
+//      core is the OFFLINE path, selected by `RTB_U4B_REOPEN_PROOF_CORE`; there the three
+//      multi-megabyte sections (`lifecycle_cases`, `pages`, `narrative_blocks`) and every
+//      machine-local absolute path are absent, so the labels that read one SKIP -- see
 //      `requireSection`, whose reason names the command that restores them.
 // No third observation enters by either route: every byte of both artifacts came from
 // that one real drive.
@@ -1355,15 +1357,60 @@ function capturedProof() {
  * A label that reads an ABSENT section SKIPS here, naming the command that runs the complete
  * capture, instead of failing on data a checkout deliberately does not ship. The skip is not
  * a silent gap: `scripts/reopen_proof_run.py` runs this whole suite against a complete
- * capture with zero skips, and that is what the reason tells the reader to run. */
+ * capture with zero skips, and that is what the reason tells the reader to run.
+ *
+ * GATE MODE IS THE OPPOSITE ANSWER, on purpose. When the vitest global setup provisioned the
+ * capture for this run (`frontend/test/u4b-proof-global-setup.ts`), the artifact was verified
+ * COMPLETE before any suite started, so an absent section means the artifact the labels were
+ * handed is not the one that was verified -- and a skip there would be the hole `npm test`
+ * exists to close. It REFUSES instead: never a skip, never a weakened assertion. */
+function gateMode() {
+  return process.env.RTB_U4B_REOPEN_PROOF_GATE === "1";
+}
+
 function requireSection(context, capture, section) {
   if (capture[section] === undefined) {
+    if (gateMode()) {
+      throw new Error(
+        `the gate's capture omits capture.${section}, which this label requires. In gate `
+        + "mode the artifact is verified COMPLETE before the suites run, so a missing section "
+        + "here means the artifact the labels were handed is not that capture: "
+        + `${process.env.RTB_U4B_REOPEN_PROOF}. A skip on this path is never the answer.`,
+      );
+    }
     context.skip(
       `the committed core fixture omits capture.${section}; that section is only in the `
       + `complete capture. Run it with: ${RUN_REOPEN_PROOF}`,
     );
   }
 }
+
+/* THE NARRATIVE SURFACE'S OWN HALF OF THE GATE'S REFUSAL.
+ *
+ * Its two `capture.narrative_blocks` labels read a section the committed core omits, so with
+ * the gate's capture in hand an absent section is REFUSED here rather than skipped: the
+ * artifact was verified complete before this suite ran. A fake context and a fake capture keep
+ * the control to milliseconds, and the offline tier (the committed core) still skips. */
+describe("the gate handoff that hands the narrative labels their capture", () => {
+  it("refuses a required narrative section the gate's capture omits, and still skips it offline", () => {
+    const skipped = [];
+    const context = { skip: (why) => skipped.push(why) };
+    const previous = process.env.RTB_U4B_REOPEN_PROOF_GATE;
+    try {
+      process.env.RTB_U4B_REOPEN_PROOF_GATE = "1";
+      expect(() => requireSection(context, {}, "narrative_blocks")).toThrow(/the gate's capture omits/);
+      expect(skipped).toEqual([]);
+      process.env.RTB_U4B_REOPEN_PROOF_GATE = "0";
+      requireSection(context, {}, "narrative_blocks");
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]).toContain("committed core fixture omits");
+      expect(skipped[0]).toContain("narrative_blocks");
+    } finally {
+      if (previous === undefined) delete process.env.RTB_U4B_REOPEN_PROOF_GATE;
+      else process.env.RTB_U4B_REOPEN_PROOF_GATE = previous;
+    }
+  });
+});
 
 /** The CALLER-declared context facts the contract itself enumerates.
  *

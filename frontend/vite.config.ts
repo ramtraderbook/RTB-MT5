@@ -2,6 +2,8 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
+import { GATE_REPORT_PATH } from "./test/u4b-proof-global-setup.ts";
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [react()],
@@ -46,5 +48,18 @@ export default defineConfig({
     environment: "jsdom",
     setupFiles: "./src/test/setup.ts",
     globals: true,
+    // THE GATE PROVISIONS THE PROOF BEFORE ANY SUITE STARTS. Seven labels read one of the
+    // three heavy sections the committed core deliberately omits, so on this path they must
+    // RUN rather than skip; `test/u4b-proof-global-setup.ts` produces or reuses one complete
+    // after-reopen capture through the committed producer step and refuses (exit non-zero,
+    // naming them) if any of them skipped or never ran. See that module for the two override
+    // variables that take a run out of gate mode (the documented offline core, and the
+    // explicit capture the tier-2 runner passes to its per-suite reporters).
+    globalSetup: ["./test/u4b-proof-global-setup.ts"],
+    // The guard reads this file, so the machine-readable report is the gate's own evidence
+    // rather than something a run may or may not have asked for. `outputFile` is the owned
+    // gate directory: `npm test` still prints its usual reporter output, and one extra line
+    // states where the JSON went.
+    reporters: ["default", ["json", { outputFile: GATE_REPORT_PATH }]],
   },
 });
