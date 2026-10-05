@@ -41,7 +41,11 @@ h1, h2, h3 { color: var(--heading); font-family: var(--serif); font-weight: 400;
 h1 { margin: 7px 0 12px; font-size: clamp(38px, 4vw, 54px); letter-spacing: -1.4px; } h2 { margin: 0; font-size: 29px; letter-spacing: -.45px; } h3 { margin: 7px 0; font-size: 20px; }
 .deck { max-width: 55ch; margin: 0; color: var(--muted); } .kicker { margin: 0; }
 #catalogue > .kicker { padding-top: 40px; }
-.counters { display: flex; gap: 30px; margin: -78px 0 68px auto; width: fit-content; padding-left: 32px; border-left: 1px solid var(--line); }
+/* The counters carry no negative offset: an offset can pull the block below them
+ * up into the intro whenever they are EMPTY, which is exactly the state a waiting
+ * or failing catalogue produces. They stay in flow in every state and the spacing
+ * they need is declared as positive margins. */
+.counters { display: flex; gap: 30px; margin: 0 auto; width: fit-content; padding-left: 32px; border-left: 1px solid var(--line); }
 .counters div { display: grid; gap: 2px; } .counters b { color: var(--heading); font: 34px/1.1 var(--serif); } .counters span, .muted, .unavailable, .chart-note, .card-sub { color: var(--muted); font-size: 12px; }
 .coverage { margin: 20px 0; padding: 16px 20px; border: 1px solid var(--line); border-left: 3px solid var(--link); background: var(--paper); } .coverage h2 { font-size: 19px; } #coverage-note { margin: 4px 0 10px; color: var(--muted); font-size: 12px; } #coverage { display: flex; flex-wrap: wrap; gap: 10px; } .coverage-item { display: grid; gap: 2px; min-width: 190px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; font-size: 12px; } .coverage-item span { color: var(--muted); } .coverage-item.unavailable { border-color: var(--warning); background: var(--negative-ground); }
 .pipeline-map-note { display: flex; flex-wrap: wrap; align-items: baseline; gap: 3px 9px; margin: 0 0 18px; padding-left: 14px; border-left: 2px solid var(--link); color: var(--muted); font-size: 12px; }
@@ -243,3 +247,95 @@ button:hover:not(:disabled), input:hover, select:hover { border-color: var(--foc
 input::placeholder { color: var(--muted); opacity: 1; }
 .quantile-plot[data-measure="drawdown"] circle { fill: var(--drawdown); }
 .percentile-row[data-measure="drawdown"] > div { border-left-color: var(--drawdown); }
+
+/* Retained initial-IS extension detail: one organized block per evidence group.
+   Kept inside the exploratory phase card, so nothing here may impose a fixed
+   width or a horizontally clipped table. */
+.snapshot-block { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 12px; }
+.snapshot-head h4 { margin: 0; color: var(--heading); font-size: 14px; }
+.snapshot-subhead { margin: 14px 0 6px; color: var(--heading); font-size: 12px; letter-spacing: .4px; text-transform: uppercase; }
+.snapshot-absent { color: var(--muted); }
+.snapshot-reason { display: block; margin: 3px 0 0; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.snapshot-id { display: block; color: var(--muted); font: 10px/1.5 Consolas, monospace; overflow-wrap: anywhere; }
+.snapshot-identity, .snapshot-evidence, .snapshot-context { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 8px 0 0; }
+.snapshot-identity div, .snapshot-evidence div, .snapshot-context div { display: grid; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.snapshot-identity dt, .snapshot-evidence dt, .snapshot-context dt { color: var(--muted); font-size: 10px; }
+.snapshot-identity dd, .snapshot-evidence dd, .snapshot-context dd { margin: 0; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+.snapshot-status { margin-left: 6px; color: var(--muted); font-size: 10px; }
+.snapshot-groups, .snapshot-panels { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 6px; }
+.snapshot-group h5, .snapshot-panel h5 { margin: 0 0 6px; color: var(--heading); font-size: 12px; }
+.snapshot-group h5 small, .snapshot-panel h5 small { color: var(--muted); font-size: 10px; font-weight: 400; }
+.snapshot-metrics { display: grid; grid-template-columns: 1fr; gap: 6px; }
+.snapshot-metric { padding: 7px 9px; border: 1px solid var(--line); border-radius: 4px; background: var(--paper); }
+.snapshot-metric-head { display: flex; flex-wrap: wrap; gap: 6px; justify-content: space-between; align-items: baseline; }
+.snapshot-metric-meaning { color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+.snapshot-metric-value { color: var(--heading); font: 14px var(--serif); white-space: nowrap; }
+.snapshot-unit { display: block; color: var(--muted); font: 9px/1.4 "Segoe UI", sans-serif; text-align: right; }
+.snapshot-metric-meta { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; margin: 4px 0 0; }
+.snapshot-badge { padding: 1px 6px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); font-size: 9px; white-space: nowrap; }
+.snapshot-badge.available { border-color: var(--score); color: var(--score); }
+.snapshot-rows, .snapshot-flags, .snapshot-notes { display: grid; gap: 4px; margin: 4px 0 0; padding-left: 18px; color: var(--muted); font-size: 11px; }
+.snapshot-measure { margin-right: 6px; color: var(--text); font-size: 11px; }
+.snapshot-unit, .snapshot-measure, .snapshot-rows strong { overflow-wrap: anywhere; }
+.snapshot-summary { display: grid; gap: 6px; margin-top: 6px; }
+.snapshot-summary h6 { margin: 10px 0 4px; color: var(--heading); font-size: 11px; letter-spacing: .3px; text-transform: uppercase; }
+.snapshot-summary-values, .snapshot-summary-times, .snapshot-time-context { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 4px 0 0; }
+.snapshot-summary-row { display: grid; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.snapshot-summary-row dt { color: var(--muted); font-size: 10px; }
+.snapshot-summary-row dd { margin: 0; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+.snapshot-summary-value { color: var(--heading); font: 14px var(--serif); overflow-wrap: anywhere; }
+.snapshot-time-context div { display: grid; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.snapshot-time-context dt { color: var(--muted); font-size: 10px; }
+.snapshot-time-context dd { margin: 0; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+
+/* The role contract of the three existing narrative phases: ONE block serves the
+   initial exploratory run, the selected/revalidated run and the final run, so every
+   role-local rule is written against the DECLARED role instead of against one role's
+   content. The accents reuse the tokens the chart legend already uses, and nothing
+   here fixes a width, so no phase card is pushed into horizontal overflow. */
+.snapshot-block[data-snapshot-role] { border-left: 2px solid var(--line); padding-left: 12px; }
+.snapshot-block[data-snapshot-role="initial_is"] { border-left-color: var(--balance); }
+.snapshot-block[data-snapshot-role="selected_is"] { border-left-color: var(--comparison); }
+.snapshot-block[data-snapshot-role="final_oos"] { border-left-color: var(--drawdown); }
+.snapshot-block[data-snapshot-available="false"] { border-left-color: var(--line); }
+.snapshot-block.snapshot-mismatch, .snapshot-block.snapshot-unsupported { border-left-color: var(--warning); }
+.snapshot-role-note { margin: 4px 0 0; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+
+/* Descriptive selected-IS versus final-OOS comparison: a grouped Metric | Selected IS |
+   Final OOS | Difference table beside the two UNCHANGED separate curves. The table is a
+   local, labeled scroll region with keyboard access, so a wide row scrolls inside its own
+   panel instead of pushing the page into horizontal overflow; no fixed width is declared. */
+.comparison-panel { margin-bottom: 22px; }
+.comparison-context { display: grid; gap: 8px; margin: 12px 0 14px; padding-left: 18px; }
+.comparison-context li { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.comparison-context strong { display: block; color: var(--heading); font-size: 12px; }
+.comparison-context span { display: block; }
+.comparison-caveats { margin-top: 4px; }
+.comparison-caveats summary { font-size: 12px; }
+.comparison-note, .comparison-detail-id { margin: 8px 0 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.comparison-provenance { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.comparison-provenance ul { display: grid; grid-template-columns: 1fr; gap: 4px; margin: 6px 0 0; padding-left: 0; list-style: none; }
+.comparison-provenance li { display: flex; flex-wrap: wrap; gap: 6px; align-items: baseline; padding: 3px 0; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 11px; }
+.comparison-provenance strong { color: var(--text); font-weight: 600; font-size: 11px; }
+.comparison-fact-value { color: var(--heading); overflow-wrap: anywhere; }
+.comparison-reason-label { display: block; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
+.comparison-own-evidence { border-top-style: dotted; }
+.comparison-table-region { margin-top: 16px; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 5px; }
+.comparison-table-region:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+/* Four columns at 390px leave each one too narrow to hold a word, which broke
+ * labels into fragments and stacked the rows. The table keeps a readable width of
+ * its own and the region that owns it scrolls locally under keyboard control;
+ * nothing is hidden, shortened or spilled onto the page. */
+.comparison-table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 11px; }
+.comparison-table caption { padding: 10px 12px 0; text-align: left; color: var(--muted); font-size: 11px; }
+.comparison-table th, .comparison-table td { padding: 7px 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.comparison-table thead th { color: var(--muted); font-size: 10px; letter-spacing: .4px; text-transform: uppercase; }
+.comparison-table tbody th[scope="row"] { color: var(--text); font-weight: 600; font-size: 11px; }
+.comparison-group-row th { color: var(--heading); font-size: 12px; letter-spacing: 0; text-transform: none; background: var(--surface); }
+.comparison-value { display: block; color: var(--heading); font: 14px var(--serif); }
+.comparison-table .snapshot-unit, .comparison-table .snapshot-id, .comparison-table .snapshot-reason, .comparison-table .snapshot-badge { display: block; }
+.comparison-table .snapshot-badge { width: fit-content; margin-top: 3px; }
+.comparison-delta[data-comparison-status="comparable"] { border-left: 2px solid var(--comparison); }
+.comparison-delta[data-comparison-status="not_comparable"] { border-left: 2px solid var(--line); }
+.comparison-side-label { display: none; }
+@media (max-width: 760px) { .comparison-table { font-size: 11px; } .comparison-table th, .comparison-table td { padding: 6px 7px; } .comparison-table caption { padding-inline: 8px; } }

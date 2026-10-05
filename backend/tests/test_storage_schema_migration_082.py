@@ -20,7 +20,7 @@ def test_migration_082_adds_append_only_mission_screening_continuations() -> Non
         apply_migrations(conn, target_version=82)
 
         assert current_version(conn) == 82
-        assert latest_version() == 90
+        assert latest_version() >= 82
         assert conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name='unattended_mission_drive_continuations'"

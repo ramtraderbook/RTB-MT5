@@ -127,6 +127,7 @@ from rtb.flow.models import (
 )
 from rtb.flow.staticcheck import run_static_checks
 from rtb.mcp.server import RtbMcpServer
+from rtb.native_report import parse_report_bytes
 from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
 from rtb.orchestrator.bootstrap import load_pipeline_config_file
 from rtb.orchestrator.models import CandidateArtifacts
@@ -197,6 +198,7 @@ from rtb.tester.tickdata import (
 )
 from rtb.walkforward.professional import build_forward_windows
 from tests.conftest import read_kernel_version
+from tests.test_backtest_snapshot import write_native_report
 from tests.test_professional_evidence import _profile
 
 _KERNEL_VERSION = read_kernel_version()
@@ -424,13 +426,15 @@ class FakeTester:
         entry = self._entry_for(call_number)
         if isinstance(entry, BaseException):
             raise entry
-        return Path(f"fake-report-{call_number}.htm")
+        # A REAL file with a FAITHFUL rendering of the scripted report, exactly as
+        # every other initial-driver fake now does: the durable extension retains
+        # this dispatch's own bytes and refuses a run whose retained bytes do not
+        # parse to the report being ingested, so a path to nothing could never be
+        # honest under that rule.
+        return write_native_report(entry, f"fake-report-{call_number}.htm")
 
     def parse_report_fn(self, path: Path) -> BacktestReport:
-        call_number = int(path.stem.rsplit("-", 1)[-1])
-        entry = self._entry_for(call_number)
-        assert isinstance(entry, BacktestReport)
-        return entry
+        return parse_report_bytes(Path(path).read_bytes())
 
 
 def _make_report(

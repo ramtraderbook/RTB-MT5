@@ -12,6 +12,7 @@ import { Loading } from "./Loading";
 import { MonteCarloDrawdownChart } from "./MonteCarloDrawdownChart";
 import { MonteCarloVisualizationState } from "./MonteCarloFanChart";
 import { MetricValue } from "./MetricValue";
+import { RoleSnapshot } from "./RoleSnapshot";
 import {
   displayEnum,
   displayMetricLabel,
@@ -21,7 +22,10 @@ import {
 export function MetricTable({ metrics }: { metrics: MetricProjection[] }) {
   if (metrics.length === 0) return <p>No scalar measurements were persisted for this stage.</p>;
   return (
-    <div className="metric-table-wrap" tabIndex={0} aria-label="Persisted metric values">
+    /* The same named focusable scroll region as the role tables: `role="group"`
+     * because `aria-label` on a generic `div` is not exposed, and because this
+     * wrapper repeats per timeline stage and per optimization attempt. */
+    <div className="metric-table-wrap" role="group" tabIndex={0} aria-label="Persisted metric values">
       <table className="metric-table">
         <thead><tr><th>Measurement</th><th>Value</th><th>Source</th></tr></thead>
         <tbody>
@@ -180,6 +184,10 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
 
       <EvidenceOverview dossier={dossier} />
 
+      {/* Additive: a dossier served without the retained-extension read model renders
+          exactly as it did before, and never invents a role table. */}
+      {dossier.role_snapshots && <RoleSnapshot snapshots={dossier.role_snapshots} />}
+
       <section>
         <h3>Evaluation timeline</h3>
         <ol>
@@ -232,7 +240,7 @@ export function EvaluationDossier({ dossier }: { dossier: CandidateDossierRespon
           <p aria-live="polite">
             Showing {trialStart + 1}{visibleTrials.length > 1 ? `-${trialStart + visibleTrials.length}` : ""} of {dossier.optimization_trials.length} optimization trials.
           </p>
-          <div className="optimization-trials-wrap" tabIndex={0} aria-label="Optimization trials">
+          <div className="optimization-trials-wrap" role="group" tabIndex={0} aria-label="Optimization trials">
             <table className="optimization-trials-table">
               <thead><tr><th>Pass</th><th>Ordinal</th><th>Verdict</th><th>Parameters</th><th>Receipt</th></tr></thead>
               <tbody>{visibleTrials.map((trial) => <tr key={`${trial.pass_number}-${trial.ordinal}`}>

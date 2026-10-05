@@ -40,8 +40,16 @@ button:disabled { opacity: .6; cursor: wait; }
 .job-table th { color: #52667a; font-size: .85rem; white-space: nowrap; }
 .job-table .last-progress { color: #0c4a6e; font-weight: 800; }
 .decision-summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: .7rem; }
-.decision-summary dl div { padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
-.decision-summary dt { color: #52667a; font-size: .85rem; }.decision-summary dd { margin: .2rem 0 0; font-weight: 800; }
+.decision-summary dl div { min-width: 0; padding: .7rem; background: #f4f7fb; border-radius: .35rem; }
+/* The identity block IS a `.decision-summary`, so its single column is created
+ * implicitly by the `display: grid` above -- and an implicit auto track grows to
+ * the widest thing it holds. A retained run or attempt identity is one long
+ * unbroken token, so the document grew with it. The track is bounded here and
+ * the items and values follow below: the same cure `.evidence-overview dd`
+ * already carries. Values keep their FULL text; nothing is clipped or ellipsed. */
+.decision-summary { grid-auto-columns: minmax(0, 1fr); }
+.decision-summary > div { min-width: 0; }
+.decision-summary dt { color: #52667a; font-size: .85rem; }.decision-summary dd { margin: .2rem 0 0; font-weight: 800; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .app-header { align-items: flex-start; flex-direction: column; }.form-grid { grid-template-columns: 1fr; }.form-grid .wide { grid-column: auto; }.request-card-heading { flex-direction: column; } }
 @media (prefers-reduced-motion: no-preference) { button, a { transition: opacity .15s ease, background-color .15s ease; } }
 
@@ -73,10 +81,30 @@ button:disabled { opacity: .6; cursor: wait; }
 .technical-evidence summary:focus-visible { outline: 3px solid #fbbf24; outline-offset: 3px; }
 .technical-evidence > section { display: grid; gap: .75rem; margin-top: 1rem; }
 .technical-evidence code { overflow-wrap: anywhere; }
+/* The authenticated-attempt and checkpoint lists print their own identifiers as
+ * plain text, and those are long and unbroken too -- the `code` rule above only
+ * covers the digests beside them. */
+.technical-evidence li { overflow-wrap: anywhere; }
+/* The time-context line carries a clock name and up to two underscore reasons
+ * with no break opportunity in them, and its own `<small>` is inline, so the
+ * wrapping is local to that line rather than a page-wide overflow rule. */
+.role-snapshot-time-context { overflow-wrap: anywhere; }
+/* The availability line states its own reason and detail the same way, and the
+ * measured 320px overflow (scrollWidth 370 against clientWidth 320) came from this
+ * one: `<reason> (<detail>)` is two underscore tokens with no break opportunity
+ * between them. Local to the line, as above. */
+.role-availability { overflow-wrap: anywhere; }
 
 .monte-carlo-fan-chart { margin: 0; }
 .monte-carlo-fan-chart svg { display: block; min-width: 38rem; color: #52667a; }
 .monte-carlo-fan-chart { overflow-x: auto; }
+/* The retained drawdown percentile chart keeps its own readable width and scrolls
+ * locally, exactly as the fan chart above already does: at 390px the chart would
+ * otherwise be scaled down with its container and its label text shrinks with it.
+ * Values, marker positions and the projection are untouched. */
+.monte-carlo-drawdown-scroll { overflow-x: auto; max-width: 100%; }
+.monte-carlo-drawdown-scroll svg { display: block; min-width: 38rem; }
+.monte-carlo-drawdown-scroll:focus-visible { outline: 3px solid #fbbf24; outline-offset: 3px; }
 .monte-carlo-fan-chart:focus-visible, .monte-carlo-values-wrap:focus-visible { outline: 3px solid #fbbf24; outline-offset: 3px; }
 .monte-carlo-values-wrap { overflow-x: auto; max-width: 100%; }
 .monte-carlo-values-wrap table { min-width: 38rem; }

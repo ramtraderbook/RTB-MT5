@@ -28,6 +28,7 @@ from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
 from rtb.campaign_scope import required_evaluation_windows
 from rtb.fidelity import ExecutionFidelityPolicy
+from rtb.native_report import parse_report_bytes
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.driver import run_candidate_pipeline
 from rtb.orchestrator.errors import InputBindingError, UnusableRobustnessConfigError
@@ -69,6 +70,7 @@ from rtb.tester.tickdata import (
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForwardMode
+from tests.test_backtest_snapshot import write_native_report
 
 _DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
@@ -295,13 +297,12 @@ class FakeTester:
         entry = self._entry_for(call_number)
         if isinstance(entry, BaseException):
             raise entry
-        return Path(f"fake-report-{call_number}.htm")
+        # A REAL file with a FAITHFUL rendering of the scripted report: the retained
+        # extension refuses a run whose bytes do not parse to the report ingested.
+        return write_native_report(entry, f"fake-report-{call_number}.htm")
 
     def parse_report_fn(self, path: Path) -> BacktestReport:
-        call_number = int(path.stem.rsplit("-", 1)[-1])
-        entry = self._entry_for(call_number)
-        assert isinstance(entry, BacktestReport)
-        return entry
+        return parse_report_bytes(Path(path).read_bytes())
 
 
 def _bind_professional_profile(

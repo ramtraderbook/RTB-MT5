@@ -58,6 +58,7 @@ from rtb.reports_root import (
 from rtb.tester.performance import summarize_backtest_report
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
+from tests.test_reporting import proof_for_session
 
 CLOCK = datetime(2026, 8, 3, 12, 0, 0)
 
@@ -954,3 +955,85 @@ class TestProvenanceSaysWhoEmittedTheReport:
         payload[PROVENANCE_KEY] = "whatever"
         path.write_text(json.dumps(payload), encoding="utf-8")
         assert read_report_provenance(outcome.page_path) is None
+
+
+# --------------------------------------------------------------------------
+# the retained-extension role entry never moves the sidecar
+# --------------------------------------------------------------------------
+
+# The ACTUAL after-reopen artifact -- the same evidence the API and the report
+# boundary are checked against. A hand-built projection here could agree with the
+# sidecar and disagree with what the read service actually publishes, so nothing
+# is built here either: the resolution rule (an explicit `RTB_ROLE_SNAPSHOT_PROOF`
+# artifact, else the harness's `RTB_U4B_REOPEN_PROOF`, else one generated per
+# session from real after-reopen HTTP reads) belongs to the report boundary and
+# is SHARED rather than restated, so the two consumer modules cannot drift about
+# where the evidence comes from, nor about what shape counts as evidence.
+_SESSION_PROOF: dict | None = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _session_reopen_proof(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Publish this session's after-reopen proof before any test reads it."""
+    global _SESSION_PROOF
+    _SESSION_PROOF = proof_for_session(tmp_path_factory)
+
+
+def _role_entry() -> dict:
+    """One published role entry: the initial in-sample run's own."""
+    assert _SESSION_PROOF is not None, (
+        "the module fixture publishes the proof before anything reads it"
+    )
+    return next(
+        entry
+        for entry in _SESSION_PROOF["role_snapshots"]["roles"]
+        if entry["role"] == "initial_is"
+    )
+
+
+def _page_payload(page: Path) -> dict:
+    match = re.search(
+        r'<script id="report-data" type="application/json">(.*?)</script>',
+        page.read_text(encoding="utf-8"),
+        re.DOTALL,
+    )
+    assert match is not None, "the page carries no report-data block"
+    return json.loads(match.group(1))
+
+
+class TestTheRoleEntryNeverMovesTheSidecar:
+    """The four index numbers are copied from `PerformanceSummary`.
+
+    A role extension is a PAGE block about ONE execution, and the sidecar is
+    about the backtest's own measurement. Letting the extension reach it
+    would put either a second candidate's numbers or a differently-based
+    derivation on the index row an operator sorts by.
+    """
+
+    def test_the_index_numbers_are_identical_with_and_without_the_entry(
+        self, tmp_path: Path
+    ) -> None:
+        report = _report()
+        identity = _identity(candidate_id="cand_approved")
+        with_entry = _writer(tmp_path / "with").emit_backtest(
+            report, identity, role_snapshot=_role_entry()
+        )
+        without = _writer(tmp_path / "without").emit_backtest(report, identity)
+
+        carried = json.loads(metrics_path_for(with_entry.page_path).read_text(encoding="utf-8"))
+        bare = json.loads(metrics_path_for(without.page_path).read_text(encoding="utf-8"))
+        assert carried == bare
+        # ...and they are still the CANONICAL numbers, not merely equal to
+        # each other: two identically wrong sidecars would pass the line above.
+        canonical = summarize_backtest_report(report)
+        for field in METRIC_FIELDS:
+            assert carried[field] == getattr(canonical, field), field
+
+    def test_the_page_keeps_the_entry_the_sidecar_ignores(self, tmp_path: Path) -> None:
+        entry = _role_entry()
+        outcome = _writer(tmp_path).emit_backtest(
+            _report(), _identity(candidate_id="cand_approved"), role_snapshot=entry
+        )
+        assert _page_payload(outcome.page_path)["role_snapshot"]["entry"] == entry
+        sidecar = json.loads(metrics_path_for(outcome.page_path).read_text(encoding="utf-8"))
+        assert "role_snapshot" not in sidecar

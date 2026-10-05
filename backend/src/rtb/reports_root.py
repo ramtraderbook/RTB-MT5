@@ -231,6 +231,7 @@ PIPELINE_STAGES = frozenset(
         "smoke",
         "in-sample",
         "optimization",
+        "winner-revalidation",
         "out-of-sample",
         "walk-forward",
         "true-walk-forward",

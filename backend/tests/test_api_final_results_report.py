@@ -2,6 +2,7 @@ from __future__ import annotations
 
 # ruff: noqa: E501
 import json
+import re
 import sqlite3
 from pathlib import Path
 from urllib.parse import urljoin
@@ -30,13 +31,132 @@ def test_visual_report_html_and_each_closed_asset_route_are_servable(tmp_path: P
     html = client.get("/reports/final-results.html")
     assert html.status_code == 200
     assert html.headers["content-security-policy"].startswith("default-src 'self'")
-    for asset in (
-        "page.css", "page.js", "helpers.mjs", "charts.mjs", "catalogue.mjs", "format.mjs", "presentation.mjs", "theme.js", "narrative.mjs"
-    ):
+    # Read off the route's own allowlist rather than a second hand-kept list, so this
+    # cannot drift into a fixture that misses an asset the page really needs. What the
+    # page needs is checked by walking the served entry, in the test below.
+    for asset in sorted(final_results_report.FINAL_RESULTS_ASSETS):
         response = client.get(f"/reports/final-results/{asset}")
         assert response.status_code == 200
         assert response.headers["x-content-type-options"] == "nosniff"
     assert client.get("/reports/final-results/unexpected.js").status_code == 404
+
+
+#: The document a browser is handed, and the flat route its assets come from.
+_ENTRY_URL = "/reports/final-results.html"
+_ASSET_ROUTE = "/reports/final-results/"
+
+#: A `<script src="...">` the served entry declares, and a relative module
+#: specifier inside any JavaScript it reaches. Both are deliberately shape matches
+#: over the served text: this walks what the page actually ships instead of owning a
+#: parser framework or a list of names somebody has to keep in step with it.
+_SCRIPT_SRC = re.compile(r"""<script\b[^>]*\bsrc=["']([^"']+)["']""", re.IGNORECASE)
+_MODULE_SPECIFIER = re.compile(r"""(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s+)["']([^"']+)["']""")
+
+
+def _served_script_closure(
+    client: TestClient, entry: str
+) -> dict[str, tuple[int, str, str]]:
+    """Every script the served entry can reach, as `url -> (status, type, body)`.
+
+    The walk is the point. Each hop is resolved the way a browser resolves it --
+    relative to the document or module that declared it -- so a module this API
+    refuses to serve is discovered by following the page, never by consulting a list
+    a human maintains beside it. Two confinements keep the walk honest: only relative
+    `.js`/`.mjs` specifiers are followed (this route serves a flat list of JavaScript
+    names, so a browser could load nothing else from here), and a specifier that
+    leaves that flat route fails rather than being skipped.
+    """
+    pending = [urljoin(entry, src) for src in _SCRIPT_SRC.findall(client.get(entry).text)]
+    served: dict[str, tuple[int, str, str]] = {}
+    while pending:
+        url = pending.pop()
+        if url in served:
+            continue
+        response = client.get(url)
+        served[url] = (
+            response.status_code,
+            response.headers.get("content-type", ""),
+            response.text,
+        )
+        if response.status_code != 200:
+            continue
+        for specifier in _MODULE_SPECIFIER.findall(response.text):
+            if not specifier.startswith(("./", "../")):
+                continue
+            if not specifier.endswith((".js", ".mjs")):
+                continue
+            target = urljoin(url, specifier)
+            assert target.startswith(_ASSET_ROUTE), (
+                f"{url} imports {specifier!r}, which leaves the closed asset route"
+            )
+            pending.append(target)
+    return served
+
+
+def test_every_script_the_served_report_entry_reaches_is_registered_and_servable(
+    tmp_path: Path,
+) -> None:
+    """The asset closure is walked from the page, not restated by hand.
+
+    The failure this closes was invisible to a hand-kept list: the entry and
+    `page.js` both served, and `comparability.mjs` -- which `page.js` imports -- was
+    refused by the closed route, so the browser got a 404 for a module the page
+    cannot start without. Nothing below restates the asset names: the walk reads the
+    entry's own script URLs, follows every relative module specifier it finds, and
+    the route's registration is then checked against what the walk found.
+    """
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+
+    served = _served_script_closure(client, _ENTRY_URL)
+    reachable = {url.rpartition("/")[2] for url in served}
+    assert len(reachable) > 1, f"the served entry declared no script closure: {served}"
+
+    for url, (status, content_type, body) in served.items():
+        assert status == 200, f"{url} is reachable from the entry but not servable"
+        assert content_type.startswith("text/javascript"), (url, content_type)
+        name = url.rpartition("/")[2]
+        source, packaged = final_results_report._asset_paths(name)
+        path = source if source.is_file() else packaged
+        assert path.is_file(), f"no file backs the served asset {name}"
+        # The bytes the browser is handed are the bytes on disk. `read_text` is a
+        # universal-newline read and the route serves text, so a CRLF checkout
+        # compares equal to its LF-normalised response -- that is the rule the
+        # browser sees, and it is not a licence for a route to serve another copy.
+        assert body == path.read_text(encoding="utf-8"), name
+
+    # The module the live probe found refused, and the module graph the page cannot
+    # run without, both reach this route now.
+    assert "page.js" in reachable
+    assert "comparability.mjs" in reachable
+    unregistered = sorted(reachable - final_results_report.FINAL_RESULTS_ASSETS)
+    assert unregistered == [], unregistered
+
+
+def test_the_closed_asset_route_refuses_names_it_does_not_own(tmp_path: Path) -> None:
+    """Registration is an allowlist, not a directory listing.
+
+    Every probe reaches the single-segment asset route, so what is under test is the
+    route's own refusal: a name nobody registered, two names that exist on disk but
+    are not part of the page, the entry asked for under the asset route, a case
+    variant, and two traversal spellings that must not resolve to a sibling file.
+    """
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    client = _client(database, tmp_path)
+
+    for probe in (
+        "unexpected.js",
+        "page.test.mjs",
+        "comparability.test.mjs",
+        "index.html",
+        "PAGE.js",
+        "..%2Fpage.js",
+        "%2e%2e%2fpage.js",
+    ):
+        response = client.get(f"{_ASSET_ROUTE}{probe}")
+        assert response.status_code == 404, probe
 
 
 def test_visual_report_links_to_pipeline_atlas_without_losing_filter_context(tmp_path: Path) -> None:

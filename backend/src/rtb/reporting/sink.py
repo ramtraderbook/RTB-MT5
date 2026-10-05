@@ -48,7 +48,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
@@ -184,6 +184,7 @@ class ReportSink(Protocol):
         orphan_policy: OrphanPolicy | None = ...,
         cost_model: CostModel | None = ...,
         trial_count: int | None = ...,
+        role_snapshot: dict[str, Any] | None = ...,
     ) -> ReportOutcome: ...
 
     def emit_grid(self, summary: GridSummary) -> ReportOutcome: ...
@@ -378,6 +379,7 @@ class ReportWriter:
         orphan_policy: OrphanPolicy | None = None,
         cost_model: CostModel | None = None,
         trial_count: int | None = None,
+        role_snapshot: dict[str, Any] | None = None,
     ) -> ReportOutcome:
         """`trial_count` is how many designs sharing this candidate's
         structural fingerprint were already registered when the report
@@ -395,6 +397,18 @@ class ReportWriter:
         parses reports that belong to no campaign. The page and the
         terminal both then say the search context is unknown rather than
         assuming one look, which would be the flattering assumption.
+
+        `role_snapshot` is ONE retained-extension role entry for this
+        exact execution, or `None`. It is DATA and stays data: this class
+        does not query `rtb.storage`, does not regenerate an extension and
+        does not recalculate a single figure inside it. It is verified
+        against this run's own stage and public candidate and then copied
+        into the page's payload verbatim; a `None` renders the ordinary
+        page with the extension declared absent, which is what every
+        pre-existing caller keeps getting. A supplied entry that is not
+        this run's own role raises `rtb.reporting.html.
+        RoleSnapshotScopeError` rather than being rendered, so a foreign
+        measurement can never be attributed to this candidate.
         """
         generated_at = self._stamp()
         analysis = analyze_backtest_report(
@@ -413,6 +427,7 @@ class ReportWriter:
                 cost_model=cost_model,
                 trial_count=trial_count,
                 search_cost=search_cost,
+                role_snapshot=role_snapshot,
             ),
         )
         self._write_metrics(

@@ -935,6 +935,263 @@ class FunnelCalibrationProjection(BaseModel):
     status: Literal["CALIBRATING", "REVIEW_REQUIRED", "ACCEPTABLE"]
 
 
+class RoleSnapshotFactProjection(BaseModel):
+    """One persisted context fact of a retained extension, exactly as written.
+
+    `status` and `reason` are the contract's own availability vocabulary: a fact the
+    producer could not establish is reported by name, never filled from another
+    role's context and never defaulted to a plausible value.
+    """
+
+    value: Any = None
+    status: str
+    reason: str | None = None
+    source_ref: str | None = None
+
+
+class RoleSnapshotMetricTraceProjection(BaseModel):
+    """One native row/cell trace retained beside a metric's value."""
+
+    source_label: str | None = None
+    raw_value: Any = None
+    row_index: int | None = None
+    cell_index: int | None = None
+
+
+class RoleSnapshotMetricProjection(BaseModel):
+    """One persisted metric, with the basis and unit it was measured under.
+
+    TYPED ON PURPOSE, unlike this module's nested robustness shapes: `basis`, `unit`,
+    `curve_basis`, `count_basis` and `window_basis` are the facts that make two
+    metrics with the same name non-comparable, so a consumer must be able to read
+    them without decoding an opaque payload. The producing authority is
+    `rtb.storage.backtest_snapshots.snapshot_projection`, which this module mirrors;
+    the mirror is pinned by `test_api_candidate_role_snapshots.py` so an added or
+    renamed key cannot silently vanish from the API.
+
+    `value` is a union WITH `None`, and that is the point: an unavailable measurement
+    is reported by its `status` and `reason` and is NEVER rendered as a zero this
+    layer invented. A genuine measured `0` stays `0`.
+    """
+
+    registry: Literal["native_snapshot", "rich"]
+    identifier: str
+    meaning: str
+    unit: str
+    source: str
+    basis: str
+    formula_version: str | None = None
+    curve_basis: str | None = None
+    count_basis: str | None = None
+    window_basis: str | None = None
+    value: Any = None
+    status: str
+    reason: str | None = None
+    currency: str | None = None
+    sample_size: int | None = None
+    sample_basis: str | None = None
+    quality_flags: list[str] = []
+    native_traces: list[RoleSnapshotMetricTraceProjection] = []
+
+
+class RoleSnapshotGroupProjection(BaseModel):
+    """One display group of a retained extension, in the contract's own order."""
+
+    key: str
+    label: str
+    metrics: list[RoleSnapshotMetricProjection]
+
+
+class RoleSnapshotSummaryValueProjection(BaseModel):
+    """One field of the persisted 19-field performance summary."""
+
+    field: str
+    value: Any = None
+    status: str
+    reason: str | None = None
+    unit: str
+    basis: str
+    population: str
+    currency: str | None = None
+
+
+class RoleSnapshotSummaryTimestampProjection(BaseModel):
+    """One datetime field of the summary, verbatim with the clock it was read on.
+
+    `clock` is nullable because the contract itself allows a timestamp whose clock
+    could not be established; the clock is never assumed to be UTC here.
+    """
+
+    field: str
+    value: Any = None
+    status: str
+    reason: str | None = None
+    clock: str | None = None
+
+
+class RoleSnapshotTimeContextProjection(BaseModel):
+    """The clock and window the summary's timestamps were read against."""
+
+    clock: str | None = None
+    clock_reason: str | None = None
+    window_from: Any = None
+    window_to: Any = None
+    window_status: str
+    window_reason: str | None = None
+
+
+class RoleSnapshotSummaryProjection(BaseModel):
+    """The persisted 19-field summary section, or its explicit absence.
+
+    `absent` is reported BY NAME with its reason and never recomputed on read: a run
+    whose extension predates the section says so instead of showing arithmetic this
+    layer derived.
+    """
+
+    available: bool
+    unavailable_reason: str | None = None
+    values: list[RoleSnapshotSummaryValueProjection] = []
+    timestamps: list[RoleSnapshotSummaryTimestampProjection] = []
+    time_context: RoleSnapshotTimeContextProjection | None = None
+
+
+class RoleSnapshotPanelMeasureProjection(BaseModel):
+    name: str
+    unit: str
+    value: Any = None
+    status: str
+    reason: str | None = None
+
+
+class RoleSnapshotPanelRowProjection(BaseModel):
+    key: str
+    label: str
+    is_empty: bool
+    measures: list[RoleSnapshotPanelMeasureProjection] = []
+
+
+class RoleSnapshotPanelFlagProjection(BaseModel):
+    identifier: str
+    meaning: str
+    value: Any = None
+    status: str
+    reason: str | None = None
+
+
+class RoleSnapshotPanelProjection(BaseModel):
+    key: str
+    label: str
+    kind: str
+    status: str
+    reason: str | None = None
+    references: list[Any] = []
+    flags: list[RoleSnapshotPanelFlagProjection] = []
+    rows: list[RoleSnapshotPanelRowProjection] = []
+
+
+class RoleSnapshotEvidenceProjection(BaseModel):
+    """The retained evidence of ONE extension: digests, locator and generation count."""
+
+    report_sha256: str | None = None
+    retained_raw_report: bool | None = None
+    raw_report_byte_length: int | None = None
+    raw_report_sha256: str | None = None
+    evidence_locator: str | None = None
+    snapshot_content_sha256: str | None = None
+    rich_content_sha256: str | None = None
+    snapshot_created_at_utc: str | None = None
+    recorded_at_utc: str | None = None
+    persisted_generations: int | None = None
+
+
+class RoleSnapshotIdentityProjection(BaseModel):
+    """The identity the RETAINED PAYLOAD declares, as persisted beside its row."""
+
+    candidate_id: str
+    run_identity: str
+    stage: str
+    role: str
+    attempt_identity: str | None = None
+    schema_version: int
+    calculation_version: str
+    rich_calculation_version: str
+
+
+class RoleSnapshotProjection(BaseModel):
+    """One run role's retained extension, or its explicit, reasoned absence.
+
+    `context`, `identity` and `evidence` are `None` exactly when the extension could
+    not be read, and `groups`, `panels` and `summary` then report their own absence
+    rather than an empty measurement. Nothing about this shape is synthesized: it is
+    the `snapshot_projection` read model, carried through unchanged.
+    """
+
+    available: bool
+    unavailable_reason: str | None = None
+    unavailable_detail: str | None = None
+    identity: RoleSnapshotIdentityProjection | None = None
+    evidence: RoleSnapshotEvidenceProjection | None = None
+    context: dict[str, RoleSnapshotFactProjection] | None = None
+    groups: list[RoleSnapshotGroupProjection] = []
+    panels: list[RoleSnapshotPanelProjection] = []
+    summary: RoleSnapshotSummaryProjection
+    notes: list[str] = []
+
+
+class RoleSnapshotAuthenticationProjection(BaseModel):
+    """The role's authentication, copied from persisted evidence and never guessed."""
+
+    available: bool
+    status: str
+    limitation: str | None = None
+
+
+class RoleSnapshotRoleEntryProjection(BaseModel):
+    """ONE role: its declared scope, its authenticated attempt and its extension.
+
+    `run_identity` and `attempt_identity` describe the extension actually returned
+    and are `None` when nothing matched, so a matched identity can never be read out
+    of an absence. `scoped_attempt_identity` is the authenticated attempt this reader
+    resolved for the role -- the fact the association was matched against -- and is
+    reported even when the extension is absent. `availability` plus
+    `unavailable_reason`/`unavailable_detail` state the absence explicitly rather
+    than letting a consumer infer it from an empty list.
+    """
+
+    role: str
+    label: str
+    stage: str | None = None
+    scoped_candidate_db_id: int
+    scoped_candidate_id: str
+    backtest_id: int | None = None
+    run_identity: str | None = None
+    attempt_identity: str | None = None
+    scoped_attempt_identity: str | None = None
+    availability: Literal["available", "unavailable"]
+    unavailable_reason: str | None = None
+    unavailable_detail: str | None = None
+    authentication: RoleSnapshotAuthenticationProjection
+    snapshot: RoleSnapshotProjection
+
+
+class RoleSnapshotsProjection(BaseModel):
+    """The three run roles of one candidate, in the contract's declared order.
+
+    `roles` is an ORDERED LIST rather than a mapping so no surface depends on JSON
+    object key order to keep its own order, and the label maps are carried as data
+    because the React dossier and the standalone report render the SAME block: one
+    definition is what makes the two agree about the label as well as the number.
+    """
+
+    available: bool
+    label: str
+    note: str
+    columns: dict[str, str]
+    identity_labels: dict[str, str]
+    context_labels: dict[str, str]
+    roles: list[RoleSnapshotRoleEntryProjection]
+
+
 class CandidateDossierResponse(BaseModel):
     candidate: CandidateResponse
     outcome: str
@@ -949,6 +1206,9 @@ class CandidateDossierResponse(BaseModel):
     professional_summary: ProfessionalDecisionSummary | None = None
     professional_evidence: ProfessionalEvidenceProjection | None = None
     optimization_trials: list[OptimizationTrialProjection] = []
+    # Additive and nullable: a dossier served by a build without the retained-extension
+    # read model omits it, and the view renders unchanged rather than failing closed.
+    role_snapshots: RoleSnapshotsProjection | None = None
 
 
 class ProfessionalDecisionSummary(BaseModel):

@@ -26,6 +26,7 @@ from rtb.api.models import (
     OptimizationTrialProjection,
     ProfessionalDecisionSummary,
     ProfessionalEvidenceProjection,
+    RoleSnapshotsProjection,
     ScreeningProjection,
     StageProjection,
     ThresholdProjection,
@@ -490,6 +491,7 @@ def candidate_dossier(
     screening: object | None = None,
     screening_opt_in: bool = False,
     funnel_calibration: object | None = None,
+    role_snapshots: RoleSnapshotsProjection | None = None,
 ) -> CandidateDossierResponse:
     thresholds_by_stage = thresholds_by_stage or {}
     evidence: dict[str, tuple[bool, str, str, list[MetricProjection]]] = {}
@@ -918,6 +920,7 @@ def candidate_dossier(
         funnel_calibration=calibration_projection,
         professional_summary=professional_summary,
         professional_evidence=professional_evidence,
+        role_snapshots=role_snapshots,
         optimization_trials=[
             OptimizationTrialProjection(
                 pass_number=row.pass_number,

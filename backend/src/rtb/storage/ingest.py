@@ -83,6 +83,7 @@ import json
 import sqlite3
 from dataclasses import dataclass
 
+from rtb.storage.backtest_snapshots import SnapshotWrite, record_snapshot
 from rtb.storage.campaigns import CandidateBacktestRepository
 from rtb.storage.db import transaction
 from rtb.storage.errors import CandidateBacktestConflictError, StrategyBindingMismatchError
@@ -184,6 +185,33 @@ def _bind_candidate_stage(
             f"is already bound to backtest/context {existing!r}/{existing_context!r}, "
             f"not {backtest_id!r}/{context!r}"
         )
+
+
+def _record_retained_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    backtest_id: int,
+    candidate_stage: CandidateStageBinding,
+    recorded_at_utc: str,
+    snapshot: SnapshotWrite | None,
+) -> None:
+    """Append the retained extension, inside the caller's own transaction.
+
+    A no-op without a snapshot, so every stage that has no extension behaves
+    exactly as before. With one, the row commits together with the `backtests`
+    row it describes: a refusal here rolls the whole ingestion back rather than
+    leaving a run whose evidence is missing from the extension layer.
+    """
+    if snapshot is None:
+        return
+    record_snapshot(
+        conn,
+        backtest_id=backtest_id,
+        candidate_db_id=candidate_stage.candidate_id,
+        recorded_at_utc=recorded_at_utc,
+        write=snapshot,
+        expected_stage=candidate_stage.stage,
+    )
 
 
 def _deal_to_jsonable(deal: TesterDeal) -> dict[str, object]:
@@ -308,6 +336,7 @@ def ingest_report(
     *,
     ingested_at_utc: str,
     candidate_stage: CandidateStageBinding | None = None,
+    snapshot: SnapshotWrite | None = None,
 ) -> IngestResult:
     """Persist `report` linked to `binding` into `backtests` + `deals`.
 
@@ -330,6 +359,17 @@ def ingest_report(
     `(binding.strategy_id, binding.version)` — the `backtests` table's
     own composite foreign key rejects an unregistered binding; ingestion
     never creates or mutates `strategies`.
+
+    `snapshot` (change `model1-is-results`, unit U2) is the ADDITIVE
+    retained-evidence extension for this run, and it is written INSIDE the
+    same transaction as the run it describes — created runs, idempotent
+    replays and the run-hash race path alike. It requires
+    `candidate_stage`, because the extension is associated with the exact
+    candidate row and stage the run was ingested for. A refusal from the
+    extension (missing/conflicting evidence) rolls back this call's own
+    writes and propagates, so the original run never reaches a committed
+    state whose extension was silently dropped, and nothing here can
+    approve a candidate.
 
     Atomic (change `phase-4b-resilience-hardening`, WU-1, spec
     `storage-transactions`, requirement "Ingestion is atomic"): the
@@ -355,6 +395,11 @@ def ingest_report(
     openings_repo = BacktestOpeningRepository(conn)
     strategies = StrategyRepository(conn)
 
+    if snapshot is not None and candidate_stage is None:
+        raise ValueError(
+            "a retained snapshot requires the candidate stage association it describes"
+        )
+
     hash_value = run_hash(report, binding, candidate_stage)
 
     existing = backtests.get_by_run_hash(hash_value)
@@ -363,6 +408,10 @@ def ingest_report(
             with transaction(conn):
                 _bind_candidate_stage(
                     conn, backtest_id=existing.id, binding=candidate_stage
+                )
+                _record_retained_snapshot(
+                    conn, backtest_id=existing.id, candidate_stage=candidate_stage,
+                    recorded_at_utc=ingested_at_utc, snapshot=snapshot,
                 )
         return IngestResult(backtest_id=existing.id, created=False, run_hash=hash_value)
 
@@ -477,7 +526,15 @@ def ingest_report(
                 _bind_candidate_stage(
                     conn, backtest_id=backtest.id, binding=candidate_stage
                 )
+                _record_retained_snapshot(
+                    conn, backtest_id=backtest.id, candidate_stage=candidate_stage,
+                    recorded_at_utc=ingested_at_utc, snapshot=snapshot,
+                )
     except sqlite3.IntegrityError:
+        # A joined transaction still contains this call's partial writes. They
+        # cannot be a concurrent winner; let the owning transaction roll back.
+        if conn.in_transaction:
+            raise
         # The check above (`get_by_run_hash`) and the `create()` inside
         # the transaction are check-then-act, not atomic: a concurrent
         # ingest of the SAME run identity can win the race and insert its
@@ -498,6 +555,10 @@ def ingest_report(
             with transaction(conn):
                 _bind_candidate_stage(
                     conn, backtest_id=raced_existing.id, binding=candidate_stage
+                )
+                _record_retained_snapshot(
+                    conn, backtest_id=raced_existing.id, candidate_stage=candidate_stage,
+                    recorded_at_utc=ingested_at_utc, snapshot=snapshot,
                 )
         return IngestResult(backtest_id=raced_existing.id, created=False, run_hash=hash_value)
 

@@ -99,6 +99,15 @@ h1 em {
   gap: 0.25rem;
 }
 
+/* The page's ONE <main>, which holds the panels as one column. The panels used
+ * to be direct flex children of `.wrap` and took that column's `gap` from it;
+ * this reproduces the same rhythm now that a landmark sits between them. */
+.panel-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--s3);
+}
+
 h2 {
   font-family: var(--f-display);
   font-weight: 400;
@@ -275,6 +284,49 @@ h3 {
   }
 }
 
+/* THE METRICS PANEL IS THE ONE PANEL THAT OUTGREW A PHONE. `.kpis` is a two-column
+ * grid whose `1fr` tracks carry an AUTOMATIC minimum, so a pair of KPI values that
+ * cannot wrap (`white-space: nowrap` on `.kpi .v`) sets a floor wider than the panel
+ * holding them: measured at a 320px viewport, 317px of content in a 274px box, and
+ * the DOCUMENT scrolled. Below the width at which two of those columns can actually
+ * share the panel, the grid takes the one column it can afford.
+ *
+ * The breakpoint is deliberately narrower than every phone this page is checked at:
+ * at 390px the two columns stay exactly as they were, and no `.kpi` rule moves at
+ * all, so the metrics and their labels are untouched. Only the track count changes,
+ * and only below the width where two tracks stop fitting. */
+@media (max-width: 350px) {
+  .kpis {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* THE METRICS NOTE IS WHAT THE STACK ABOVE LEAVES BEHIND, and it is the last thing
+ * that outgrew a phone. Measured on a freshly emitted report at a 320px viewport,
+ * once `#kpis` was back inside its box (clientWidth 228 / scrollWidth 228), the note
+ * beneath it measured clientWidth 230 / scrollWidth 295 with `overflow: visible` --
+ * so the DOCUMENT still scrolled. The text is PROSE THAT EMBEDS A DOTTED PYTHON PATH
+ * (`rtb.tester.performance.summarize_backtest_report()`, read from `copy_es.py`'s
+ * `sec_metrics_note`), and that token offers no break opportunity anywhere in it, so
+ * the box cannot be narrower than the token.
+ *
+ * `overflow-wrap: anywhere` is the correction, chosen over `break-word` for the half
+ * that matters here: only `anywhere` also shrinks the element's MIN-CONTENT size, so
+ * a note stops advertising a floor wider than the panel holding it. The word break
+ * is a LAST resort inside an otherwise unbreakable run, so the prose still wraps on
+ * its ordinary spaces first.
+ *
+ * The scope is the ADJACENT SIBLING of `#kpis` rather than `.note.tight` at large,
+ * because this is the ONE note whose prose embeds code: keying it to the class would
+ * also change wrapping in `#sc-caveat`, `#sig-caveat`, `#costs-assumption` and the
+ * trade-count notes, none of which overflows. Nothing about the text moves -- no
+ * `white-space`, no `font-size`, no ellipsis, no `content` -- so the identifier still
+ * reads character for character, and a desktop renders exactly as it did, where the
+ * measure is already wide enough that no new break ever triggers. */
+#kpis + .note.tight {
+  overflow-wrap: anywhere;
+}
+
 .kpi {
   background: var(--panel);
   padding: var(--s2) var(--s2) 0.9rem;
@@ -311,7 +363,8 @@ h3 {
 }
 
 .pos {
-  color: var(--good);
+  /* Text, so the TEXT tier: the mark's --good is 3.26:1 on --panel. */
+  color: var(--good-ink);
 }
 
 /* ---------- charts ---------- */
@@ -339,6 +392,48 @@ figcaption {
   width: 100%;
   height: auto;
   overflow: visible;
+}
+
+/* The chart host scrolls locally and is reachable by keyboard: a chart scaled to a
+ * phone-width column shrinks its tick text with it, and the value disclosure next
+ * to the chart is reading material rather than a scroll control.
+ *
+ * The minimum is what decides the TICK size on a narrow host, because below it the
+ * minimum wins over the host: a chart is ONE SVG drawn at `width: 100%` with a
+ * viewBox, so a 10.5px tick in a 900-unit drawing renders at `10.5 x minimum / 900`
+ * and nothing keeps it at 10.5. At 38rem a 900-unit drawing rendered that tick at
+ * 7.09px -- unreadable -- which is why THIS floor is 49rem: 784px draws the same
+ * tick at 9.15px while staying BELOW the 1092px a full-width chart is given on a
+ * desktop, so no full-width chart starts scrolling where it did not before. Both
+ * numbers are DERIVED from this rule and the kit's viewBox in
+ * `backtest/page.test.js` rather than pinned, so the floor cannot drift away from
+ * the size it was chosen for.
+ *
+ * 49rem is the wrong floor for the SMALL drawings, and applying it to them is what
+ * widened every chart the two-panel grid hosts to 784px. A floor's job is to keep a
+ * tick legible, and a 430-unit drawing clears 9px at a far narrower minimum, so the
+ * grid keeps the 38rem this rule used to carry rather than being charged a floor
+ * derived from a drawing it does not contain. */
+.chart-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.chart-scroll > svg {
+  min-width: 49rem;
+}
+
+/* The grid's own, narrower floor, and the reason it is safe: `.grid2` is where the
+ * SMALL drawings live -- every chart it hosts is a 430-unit bar chart, histogram,
+ * degradation curve or percentile ladder -- and a 430-unit drawing draws its 10.5px
+ * tick at 14.85px at 38rem, with room to spare against the same 9px floor.
+ *
+ * Scoped to a DESCENDANT of `.grid2` rather than keyed to a width, because a
+ * report's stylesheet cannot see a drawing's viewBox: the tight scope is what keeps
+ * a full-width 900- or 760-unit chart from inheriting the narrower floor, and the
+ * page test measures each chart against the floor that actually applies to it. */
+.grid2 .chart-scroll > svg {
+  min-width: 38rem;
 }
 
 .grid line {
@@ -381,8 +476,20 @@ figcaption {
 
 .grid2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(460px, 1fr));
+  /* The minimum track is bounded by the CONTAINER as well as by 460px. A bare
+   * `460px` floor is satisfiable at desktop width and unsatisfiable on a phone,
+   * where it forced a two-panel row wider than the document itself. `min(460px,
+   * 100%)` keeps the two-column desktop layout byte-for-byte and lets a narrow
+   * page collapse to the one column it can actually afford. */
+  grid-template-columns: repeat(auto-fit, minmax(min(460px, 100%), 1fr));
   gap: var(--s3);
+}
+
+/* A track can only stay inside its container if its ITEMS allow it: an
+ * automatic minimum size would push the column past the width the grid was
+ * given, which is the same overflow one level down. */
+.grid2 > * {
+  min-width: 0;
 }
 
 /* One native disclosure per simple chart exposes its bounded values without
@@ -698,11 +805,13 @@ tbody tr.selected:hover td {
 }
 
 .tag.g {
-  color: var(--good);
+  /* Text, so the TEXT tier (see tokens.css): this is the same 3.26:1 the
+   * positive KPI showed, on a cell rather than on a KPI. */
+  color: var(--good-ink);
 }
 
 .tag.l {
-  color: var(--blue);
+  color: var(--blue-ink);
 }
 
 .tag.s {
@@ -726,7 +835,9 @@ tbody tr.selected:hover td {
 }
 
 a {
-  color: var(--blue);
+  /* Text, so the TEXT tier: --blue is 3.86:1 on --ground. The focus outline
+   * below stays on the mark colour, which clears the 3:1 non-text bar. */
+  color: var(--blue-ink);
 }
 
 :focus-visible {

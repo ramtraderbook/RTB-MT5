@@ -427,6 +427,147 @@ export interface CandidateDossierResponse {
   professional_summary: ProfessionalDecisionSummary | null;
   professional_evidence: ProfessionalEvidenceProjection | null;
   optimization_trials: OptimizationTrialProjection[];
+  /** Additive and optional: a backend without the retained-extension read model omits
+   * it, and the dossier renders unchanged rather than failing. */
+  role_snapshots?: RoleSnapshotsProjection | null;
+}
+
+/** One persisted context fact of a retained extension, exactly as persisted. `status`
+ * and `reason` carry the contract's own availability vocabulary; a fact the producer
+ * could not establish is reported by name and never filled from another role. */
+export interface RoleSnapshotFactProjection {
+  value: unknown;
+  status: string;
+  reason: string | null;
+  source_ref: string | null;
+}
+
+/** One persisted metric, with the basis and unit it was measured under. `value` is
+ * `null` exactly when the measurement is unavailable — a null is never a zero. */
+export interface RoleSnapshotMetricProjection {
+  registry: "native_snapshot" | "rich";
+  identifier: string;
+  meaning: string;
+  unit: string;
+  source: string;
+  basis: string;
+  formula_version: string | null;
+  curve_basis: string | null;
+  count_basis: string | null;
+  window_basis: string | null;
+  value: unknown;
+  status: string;
+  reason: string | null;
+  currency: string | null;
+  sample_size: number | null;
+  sample_basis: string | null;
+  quality_flags: string[];
+}
+
+export interface RoleSnapshotGroupProjection {
+  key: string;
+  label: string;
+  metrics: RoleSnapshotMetricProjection[];
+}
+
+export interface RoleSnapshotSummaryValueProjection {
+  field: string;
+  value: unknown;
+  status: string;
+  reason: string | null;
+  unit: string;
+  basis: string;
+  population: string;
+  currency: string | null;
+}
+
+export interface RoleSnapshotSummaryTimestampProjection {
+  field: string;
+  value: unknown;
+  status: string;
+  reason: string | null;
+  clock: string | null;
+}
+
+export interface RoleSnapshotSummaryProjection {
+  available: boolean;
+  unavailable_reason: string | null;
+  values: RoleSnapshotSummaryValueProjection[];
+  timestamps: RoleSnapshotSummaryTimestampProjection[];
+  time_context: {
+    clock: string | null;
+    clock_reason: string | null;
+    window_from: unknown;
+    window_to: unknown;
+    window_status: string;
+    window_reason: string | null;
+  } | null;
+}
+
+export interface RoleSnapshotIdentityProjection {
+  candidate_id: string;
+  run_identity: string;
+  stage: string;
+  role: string;
+  attempt_identity: string | null;
+  schema_version: number;
+  calculation_version: string;
+  rich_calculation_version: string;
+}
+
+export interface RoleSnapshotProjection {
+  available: boolean;
+  unavailable_reason: string | null;
+  unavailable_detail: string | null;
+  identity: RoleSnapshotIdentityProjection | null;
+  evidence: {
+    report_sha256: string | null;
+    retained_raw_report: boolean | null;
+    raw_report_byte_length: number | null;
+    raw_report_sha256: string | null;
+    evidence_locator: string | null;
+    snapshot_content_sha256: string | null;
+    rich_content_sha256: string | null;
+    snapshot_created_at_utc: string | null;
+    recorded_at_utc: string | null;
+    persisted_generations: number | null;
+  } | null;
+  context: Record<string, RoleSnapshotFactProjection> | null;
+  groups: RoleSnapshotGroupProjection[];
+  panels: unknown[];
+  summary: RoleSnapshotSummaryProjection;
+  notes: string[];
+}
+
+/** ONE run role: its declared scope, the authenticated attempt it was resolved
+ * against, and the extension actually retained for it. `run_identity` and
+ * `attempt_identity` describe the extension and are `null` when nothing matched, so a
+ * matched identity can never be read out of an absence. */
+export interface RoleSnapshotRoleEntryProjection {
+  role: string;
+  label: string;
+  stage: string | null;
+  scoped_candidate_db_id: number;
+  scoped_candidate_id: string;
+  backtest_id: number | null;
+  run_identity: string | null;
+  attempt_identity: string | null;
+  scoped_attempt_identity: string | null;
+  availability: "available" | "unavailable";
+  unavailable_reason: string | null;
+  unavailable_detail: string | null;
+  authentication: { available: boolean; status: string; limitation: string | null };
+  snapshot: RoleSnapshotProjection;
+}
+
+export interface RoleSnapshotsProjection {
+  available: boolean;
+  label: string;
+  note: string;
+  columns: Record<string, string>;
+  identity_labels: Record<string, string>;
+  context_labels: Record<string, string>;
+  roles: RoleSnapshotRoleEntryProjection[];
 }
 
 export type ProfessionalEvidenceStatus = "PASS" | "FAIL" | "INCONCLUSIVE" | "LEGACY";

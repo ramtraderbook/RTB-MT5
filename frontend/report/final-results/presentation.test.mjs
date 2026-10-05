@@ -37,6 +37,11 @@ describe("typed final report presentation", () => {
   it("shows the real single optimization point instead of fabricating a heatmap", () => {
     const node = host(journeyPresentation([{ key: "optimization", kind: "optimization", available: true, passes: [{ best_index: 0, best_score: 0.835499, passed: true, grid_points_json: { available: true, value: [{ index: 0, params: parameters }] }, scores_json: { available: true, value: [0.835499] } }] }]));
     expect(node.querySelectorAll(".optimization-point")).toHaveLength(1);
+    // The points container carries a role, because an `aria-label` on a bare div is
+    // not exposed at all -- the container has to hold the name it declares.
+    const points = node.querySelector(".optimization-points");
+    expect(points.getAttribute("role")).toBe("group");
+    expect(points.getAttribute("aria-label")).toBe("Puntos de optimización");
     expect(node.textContent).toContain("Una configuración registrada");
     expect(node.textContent).toContain("No hay una grilla multidimensional");
   });
@@ -44,8 +49,52 @@ describe("typed final report presentation", () => {
     const node = host(journeyPresentation([{ key: "sensitivity", available: true, grid_metrics_json: { value: [{ index: 0, offset: 0, net_profit: 50 }, { index: 1, net_profit: -100 }] } }, { key: "monte_carlo", available: true, result_json: { value: { n_simulations: 1000, profit_p10: -15, profit_p50: 23, profit_p90: 50, dd_p95: 42 } } }]));
     expect(node.querySelectorAll("[style]")).toHaveLength(0);
     expect([...node.querySelectorAll(".bar-track rect:not(.bar-ground)")].map((rect) => rect.getAttribute("width"))).toEqual(["50", "100"]);
+    // Every evidence bar group is a named container with a role that exposes the
+    // name, and each one keeps its own label from the caller.
+    const barGroups = node.querySelectorAll(".evidence-bars");
+    expect(barGroups.length).toBeGreaterThan(0);
+    for (const group of barGroups) {
+      expect(group.getAttribute("role")).toBe("group");
+      expect(group.getAttribute("aria-label")).toBeTruthy();
+    }
     expect(node.querySelector(".percentile-summary").textContent).toContain("P95");
     expect(node.querySelector(".percentile-summary").textContent).toContain("42");
+  });
+
+  it("dodges coincident and near-coincident quantile labels without moving a measurement", () => {
+    /* Every zero drawdown is a real result, and it put four labels on one x. The
+     * fix is layout only: the keys, their values and the marker positions must be
+     * exactly what the payload reported, and only the text moves. */
+    const zero = { n_simulations: 1000, profit_p10: 0, profit_p50: 0, profit_p90: 0, dd_p50: 0, dd_p80: 0, dd_p90: 0, dd_p95: 0 };
+    const coincident = host(journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: zero } }]));
+    const plots = [...coincident.querySelectorAll(".quantile-plot")];
+    expect(plots).toHaveLength(2);
+    for (const plot of plots) {
+      const groups = [...plot.querySelectorAll("[data-quantile]")];
+      expect(groups.length).toBeGreaterThan(1);
+      for (const group of groups) {
+        const key = group.getAttribute("data-quantile");
+        expect(group.querySelector("text").textContent).toBe(`${key}: 0`);
+      }
+      // Labels separated; markers still coincident, because the values are.
+      const labelX = groups.map((group) => group.querySelector("text").getAttribute("x"));
+      expect(new Set(labelX).size).toBe(labelX.length);
+      const markerX = groups.map((group) => group.querySelector("circle").getAttribute("cx"));
+      expect(new Set(markerX).size).toBe(1);
+    }
+
+    // A spread too narrow for the labels to fit is dodged the same way, and one with
+    // room to spare keeps each label on its own measured anchor.
+    const close = { n_simulations: 1000, profit_p10: 0, profit_p50: 0.001, profit_p90: 0.002, dd_p50: 0, dd_p80: 0.001, dd_p90: 0.002, dd_p95: 10 };
+    const near = host(journeyPresentation([{ key: "monte_carlo", available: true, result_json: { value: close } }]));
+    const drawdown = near.querySelector('.quantile-plot[data-measure="drawdown"]');
+    const nearLabelX = [...drawdown.querySelectorAll("[data-quantile] text")].map((text) => Number(text.getAttribute("x")));
+    expect(new Set(nearLabelX).size).toBe(nearLabelX.length);
+    expect(Math.min(...nearLabelX)).toBeLessThanOrEqual(45);
+    expect(Math.max(...nearLabelX)).toBeGreaterThanOrEqual(355);
+    const nearMarkerX = [...drawdown.querySelectorAll("[data-quantile] circle")].map((circle) => Number(circle.getAttribute("cx")));
+    expect(Math.min(...nearMarkerX)).toBe(40);
+    expect(new Set(nearMarkerX).size).toBe(nearMarkerX.length);
   });
 });
 

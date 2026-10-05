@@ -33,6 +33,12 @@ function unavailableMessage(status: StageProjection["status"]): string | null {
   return null;
 }
 
+// The plot's own frame width, and the margin inside which a centred label would
+// run past the viewBox edge and be clipped. The labels follow the marker instead of
+// the marker moving, so every value, key and drawn position stays as projected.
+const PLOT_WIDTH = 520;
+const LABEL_EDGE = 100;
+
 export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
   const statusMessage = unavailableMessage(stage.status);
   if (statusMessage) return <p>{statusMessage}</p>;
@@ -62,6 +68,11 @@ export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
   const maximum = Math.max(0, ...values);
   const span = maximum - minimum || 1;
   const x = (value: number) => 35 + ((value - minimum) / span) * 450;
+  // A centred label at either extreme extends past the viewBox and loses its
+  // leading or trailing characters; the anchor follows the marker so the whole
+  // string stays visible.
+  const labelAnchor = (marker: number): "start" | "middle" | "end" =>
+    marker < LABEL_EDGE ? "start" : marker > PLOT_WIDTH - LABEL_EDGE ? "end" : "middle";
   const groups = points.reduce<typeof points[]>((result, point) => {
     const last = result.at(-1);
     if (last && Math.abs(x(last[0].value) - x(point.value)) < 30) last.push(point);
@@ -73,6 +84,12 @@ export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
 
   return (
     <figure>
+      <div
+        className="monte-carlo-drawdown-scroll"
+        role="group"
+        tabIndex={0}
+        aria-label="Retained drawdown percentile chart"
+      >
       <svg
         role="img"
         aria-label="Monte Carlo realized-balance drawdown percentiles"
@@ -86,18 +103,19 @@ export function MonteCarloDrawdownChart({ stage }: { stage: StageProjection }) {
           return (
             <g key={group.map((point) => point.percentile).join("-")}>
               <line x1={markerX} x2={markerX} y1="64" y2="84" stroke="#2563eb" strokeWidth="3" />
-              <text x={markerX} y={labelY} textAnchor="middle">{group.map((point) => `p${point.percentile}`).join(" / ")}</text>
-              <text x={markerX} y="104" textAnchor="middle">{[...new Set(group.map((point) => point.value))].join(" / ")}</text>
+              <text x={markerX} y={labelY} textAnchor={labelAnchor(markerX)}>{group.map((point) => `p${point.percentile}`).join(" / ")}</text>
+              <text x={markerX} y="104" textAnchor={labelAnchor(markerX)}>{[...new Set(group.map((point) => point.value))].join(" / ")}</text>
             </g>
           );
         })}
         {observed !== null && (
           <g>
             <line x1={x(observed)} x2={x(observed)} y1="56" y2="92" stroke="#b45309" strokeWidth="3" />
-            <text x={x(observed)} y="124" textAnchor="middle">Observed {observed}</text>
+            <text x={x(observed)} y="124" textAnchor={labelAnchor(x(observed))}>Observed {observed}</text>
           </g>
         )}
       </svg>
+      </div>
       <figcaption>
         {unit ? `Unit: ${unit}. ` : "Unit was not persisted. "}
         {legacy ? "Legacy summary. " : ""}

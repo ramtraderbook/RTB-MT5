@@ -932,4 +932,26 @@
       })
     );
   })();
+
+  /* ---------------- retained-extension role detail ---------------- */
+
+  /* THE LAST PANEL, on purpose. Everything it carries is the evidence behind
+   * the measurement above: a reader arrives at it having already read the
+   * numbers it belongs to, and the approved section order -- identity, then
+   * integrity, then the measurement -- is left exactly as it was.
+   *
+   * `role_snapshot` is DATA: one published role entry, or an explicit
+   * absence. `RTBSnapshot` verifies that entry's own scope against THIS
+   * report's stage and candidate before drawing anything, because the page
+   * must never present a foreign execution's retained measurement as its
+   * own. An entry whose role, candidate, stage, run or attempt is not this
+   * report's is refused rather than rendered. */
+  RTBSnapshot.render({
+    host: "role-snapshot-body",
+    heading: "role-snapshot-h",
+    note: "role-snapshot-note",
+    section: "panel-role-snapshot",
+    block: D.role_snapshot,
+    identity: M
+  });
 })();
