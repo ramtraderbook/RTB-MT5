@@ -202,6 +202,18 @@ round 3 plus nine that round 4 added for the destination narrowing), and it is a
 measurement: the counts move when a consumer gains a label, so re-collect rather than quoting
 this row.
 
+**Round 5 re-measured that row at the self-provisioning fix, and one case FAILED first.** After
+`frontend/test/u4b-proof-global-setup.test.ts` stopped reading another round's scratch, a fresh
+owned `RTB_U4B_GATE_DIR` gave 58 test files, **1087 passed, 0 skipped**, exit 0, 112.66s, one
+producer call (PRODUCED, fresh directory) and 7 required labels reported `passed` — 1084 plus the
+three guard cases that now pin this suite's own self-sufficiency (21 + 9 + 3 = 33 in this file).
+`frontend/node_modules/.vite` was byte-identical across that run (16 files, same per-file sizes and
+mtimes) and the run's capture, report, stamp and producer log all landed under the redirected
+directory. Before that fix, the committed suite at `8c98d041` was extracted with `git archive` into
+a clean candidate tree and run there: **1 failed, 29 passed**, the failure being
+`expect(existsSync(EXISTING_OWNED_REPORT)).toBe(true)` — a committed assertion that another round's
+sentinel file happened to exist.
+
 Properties, stated exactly:
 
 * **Deterministic entry point.** Same invocation, same paths. In an ordinary RUN the artifact
@@ -278,6 +290,18 @@ capture produced minutes after the committed core was extracted, from the same s
   FAILS (exit 1, naming the variable): an explicit override is never silently replaced by
   this core. `RTB_U4B_REOPEN_PROOF_CORE` is the narrower override that moves the core the
   fallback reads.
+* **The control suite provisions its own evidence, and says so in a test.** A committed test that
+  reads verification scratch is not a reproducible test: it passes in the tree that produced the
+  scratch and fails everywhere else. The enforcing arm of the destination table needs a report file
+  that really exists, so the suite now creates its own `gate-selftest-*` directory under the owned
+  root with `mkdtempSync`, writes its own sentinel inside it, and removes that directory in
+  `afterAll`. Three guard cases pin the property: the fixture is self-written, the fixture path is
+  the suite's own, and this file's own source (above the guard block) contains no reference to
+  `verify-round-`, `fix-round-`, `gate-capture-<n>`, `delivery-commits-<n>`, `candidate-<n>` or
+  `round-<n>-`. That scan is a class guard, not a general reproducibility proof — it cannot see a
+  dependency expressed through an imported constant, and it does not certify that the whole
+  repository runs on a fresh checkout, which needs `node_modules` and therefore a link to installed
+  dependencies.
 * **The destination narrowing is exercised at two levels, and its build-time half stops at config
   resolution.** Nine committed control cases pin the decision as a pure function (the three
   leftover-variable combinations x non-gate modes, plus the enforcing branch that must still

@@ -3444,3 +3444,72 @@ paragraph are the ones recorded there). `frontend/report/**`, `frontend/src/**`,
 `package.json`, `pyproject.toml`, `scripts/*.py`, `docs/`, `.pi/`, `research.db*`, `HEAD`, `NUL`,
 `frontend/test-results`, `node_modules` contents, the shared gate directory's untouched files and
 the other `odd/tasks/*.md` files were NOT touched.
+
+## Parent disposition and fix round 5 — task_2b163615dda8 / ctx_bee51206cd9d (HEAD 8c98d041)
+
+### Disposition on the round-4 overwrite violation (required by the fourth verifier, accepted)
+
+The round-4 worker's environment-free filtered run **overwrote two pre-existing artifacts in place**:
+`.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/u4b-reopen-proof.json` (14,420,405 B,
+SHA-256 `8dd7245f…` -> `5b0e198b…`) and `gate-stamp.json` (251ae29c… -> af91f093…), plus a rewritten
+`gate-producer.log` and 71 new files under that tree's `tmp/`. It preserved the superseded bytes as
+`.stale-20261005T215237Z` copies and disclosed the rewrite with hashes.
+
+**Ruling: this was a violation, and the preservation does not convert it into compliant execution.**
+The no-overwrite rule was mine, set in that dispatch's confinement text, not a repository rule. The
+stale copies are good practice and they make the disposition possible, but they do not authorise the
+write. The cause is documented producer behavior (the stamped digest predates the round-3 script
+bytes, so `--gate-capture` could not reuse the capture), so it is not a defect in the shipped code.
+No tracked file changed; no committed test or fixture reads those scratch paths; nothing in a verdict
+depends on them. **New shared-scratch baseline, adopted:** 15 top-level files, 250 recursive files,
+372 recursive entries (122 directories), newest file mtime 1791237171432984200 ns. The earlier
+`236 files / newest mtime 1791234067555357000` inventories are historical and must not be used as
+current baselines.
+
+### Required correction 1 — a committed test was reading another round's scratch
+
+`frontend/test/u4b-proof-global-setup.test.ts` pointed `EXISTING_OWNED_REPORT` at
+the round-3 verifier's sentinel and `COMPLETE_CAPTURE` at a capture some earlier run had produced.
+The fourth verifier proved it three ways (sentinel absent from an extracted candidate; `git ls-files`
+tracks no such path). **I reproduced it with a fourth mechanism it did not use:** `git archive HEAD`
+into a clean tree, a directory junction for `node_modules` only, and the committed bytes executed
+there — **1 failed, 29 passed**, failing at
+`expect(existsSync(EXISTING_OWNED_REPORT)).toBe(true)`.
+
+This is the same defect class this document already named during the packaging dispatch — "a fresh
+checkout cannot run them" — which was then closed in the fixture layer, and round 4 reopened it in
+the control suite I had written myself. That is the reason the fix is not just a path change:
+
+* the enforcing arm now creates its own `gate-selftest-*` directory under the owned root with
+  `mkdtempSync`, writes its own sentinel, and removes only that directory in `afterAll` (guarded by
+  the `gate-selftest-` prefix, so it cannot touch anything it did not create);
+* three guard cases pin the class: the fixture is self-written, the fixture path is this suite's own,
+  and this file's own source above the guard block contains no `verify-round-`, `fix-round-`,
+  `gate-capture-<n>`, `delivery-commits-<n>`, `candidate-<n>` or `round-<n>-` reference;
+* the fabricated capture path is never stat'd — `planForEnv` and `planGateDestinations` are pure,
+  verified by reading them for `existsSync`/`statSync`, so the mode table needs no artifact at all.
+
+**Measured at the fixed bytes:** control suite 33 passed, exit 0; full `npm test` with the gate
+redirected, 58 files, **1,087 passed, 0 skipped**, exit 0, 112.66s, `RTB-GATE-PRODUCER-CALLS=1`,
+seven required labels reported `passed` and zero not-scheduled/offender lines; `frontend/node_modules/.vite`
+byte-identical before and after (16 files, identical per-file sizes and mtimes) with the run's capture,
+report, stamp and producer log all inside the redirected directory; the suite's own fixture directory
+gone afterwards. 1,087 = 1,084 + the three new guards, consistent with 21 + 9 + 3 = 33 in this file.
+
+### My confinement instruction was partly infeasible, and that cost measurements
+
+The fourth verifier withheld the non-gate executions, the environment-free run and `npx tsc -b`
+because ordinary vite config loading writes `node_modules/.vite-temp` and the default cache — which
+"write only under your own directory" cannot permit while still running the thing under review. That
+is a defect in my dispatch text, not in the code, and it left real questions unmeasured. The standing
+boundary for later rounds in this repository is therefore: writes go to the owned directory, **plus**
+the tool-owned caches inside `frontend/node_modules` (`.vite`, `.vite-temp`, `.tmp` build info) and
+`.ruff_cache` when `RUFF_CACHE_DIR` is left unset — which must be **inventoried before and after and
+reported**, never repaired, deleted or hand-edited, and never claimed as confined in a document.
+
+### One pre-existing hazard worth knowing, not ours
+
+`git diff --name-only 196a510e HEAD` exits 128 in this checkout because an untracked directory named
+`HEAD/` exists at the repository root (its own contents date from 2026-09-20, long before this
+dispatch; it is one of the 16 unrelated dirty entries). Any revision range must be written with a
+disambiguating `--`. Nothing was renamed or removed, per the no-cleanup rule.

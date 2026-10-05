@@ -1,6 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { afterAll, describe, expect, it } from "vitest";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { basename, join, resolve } from "node:path";
 
 import {
   CORE_ENV,
@@ -254,11 +254,31 @@ type VerifierCombination = {
   enforcingRefusal: RegExp | null;
 };
 
-/** A real pre-existing file INSIDE the owned tree: the round-3 verifier's own sentinel. */
-const EXISTING_OWNED_GATE_DIR = join(OWNED_ROOT, "verify-round-03", "gate");
-const EXISTING_OWNED_REPORT = join(EXISTING_OWNED_GATE_DIR, "sentinel.json");
-const COMPLETE_CAPTURE = join(OWNED_ROOT, "gate-capture-01", "u4b-reopen-proof.json");
+/**
+ * Every path this suite needs is PROVISIONED BY THIS SUITE.
+ *
+ * A previous revision of this file pointed `EXISTING_OWNED_REPORT` at another round's scratch
+ * sentinel and `COMPLETE_CAPTURE` at a capture some earlier run had left behind, so the committed
+ * suite passed in this working tree and could not pass anywhere else - the exact defect this
+ * delivery had already found and closed once, in the fixture layer, when four test surfaces
+ * required a proof pinned outside the checkout. `planForEnv` is pure, so most of these paths are
+ * only strings; the pre-existence arm is the one that must be a real file, and a real file the
+ * suite creates for itself is both portable and honest about who owns it.
+ */
+const FIXTURE_ROOT = mkdtempSync(join(OWNED_ROOT, "gate-selftest-"));
+const EXISTING_OWNED_GATE_DIR = FIXTURE_ROOT;
+const EXISTING_OWNED_REPORT = join(FIXTURE_ROOT, "vitest-report-self-provisioned.json");
+writeFileSync(EXISTING_OWNED_REPORT, '{"sentinel":"written by this suite, owned by this suite"}\n');
+// Never stat'd - planForEnv is pure - so no capture from any earlier round is required.
+const COMPLETE_CAPTURE = join(FIXTURE_ROOT, "u4b-reopen-proof.json");
 const OUTSIDE_GATE_DIR = process.platform === "win32" ? "C:\\Users\\Public\\gate" : "/tmp/gate";
+
+afterAll(() => {
+  // Only this suite's own directory, and only if the path still says so.
+  if (basename(FIXTURE_ROOT).startsWith("gate-selftest-")) {
+    rmSync(FIXTURE_ROOT, { recursive: true, force: true });
+  }
+});
 
 const VERIFIER_COMBINATIONS: readonly VerifierCombination[] = [
   {
@@ -371,13 +391,13 @@ describe("the gate's destinations are reserved only for an invocation that produ
   });
 
   it("keeps the round-3 cache redirect, and only on the enforcing branch", () => {
-    const redirected = { [GATE_DIR_ENV]: join(OWNED_ROOT, "round-04-cache-probe") };
+    const redirected = { [GATE_DIR_ENV]: join(OWNED_ROOT, "gate-selftest-cache-probe") };
     const enforcing = planGateDestinations(redirected, { vitestLoad: true });
     expect(enforcing.enforce).toBe(true);
     if (enforcing.enforce) {
-      expect(enforcing.gateDir).toBe(resolve(join(OWNED_ROOT, "round-04-cache-probe")));
+      expect(enforcing.gateDir).toBe(resolve(join(OWNED_ROOT, "gate-selftest-cache-probe")));
       expect(enforcing.viteCacheDir).toBe(
-        join(resolve(join(OWNED_ROOT, "round-04-cache-probe")), "vite-cache"),
+        join(resolve(join(OWNED_ROOT, "gate-selftest-cache-probe")), "vite-cache"),
       );
     }
     const outsideGateMode = planGateDestinations(
@@ -391,7 +411,7 @@ describe("the gate's destinations are reserved only for an invocation that produ
   it("keeps enforcement on for an explicit capture when GATE=1 was asked for", () => {
     const plan = planGateDestinations(
       {
-        [GATE_DIR_ENV]: join(OWNED_ROOT, "round-04-cache-probe"),
+        [GATE_DIR_ENV]: join(OWNED_ROOT, "gate-selftest-cache-probe"),
         [PROOF_ENV]: COMPLETE_CAPTURE,
         [GATE_MODE_ENV]: "1",
       },
@@ -409,5 +429,46 @@ describe("the gate's destinations are reserved only for an invocation that produ
     expect(isVitestConfigLoad({})).toBe(false);
     expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "1" })).toBe(false);
     expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "false" })).toBe(false);
+  });
+});
+
+// ---------------------------------------- this suite must not need another round's leftovers
+const GUARD_BLOCK_MARK = "// ---------------------------------------- this suite must not need another round's leftovers";
+
+describe("the committed control suite is self-provisioning, and pins that fact", () => {
+  const source = readFileSync(new URL(import.meta.url), "utf8");
+
+  it("reads its own source", () => {
+    // The scan below is worthless if the path resolves to nothing; assert the bytes arrived.
+    expect(source.length).toBeGreaterThan(2000);
+    expect(source).toContain("gate-selftest-");
+  });
+
+  it("names no directory or artifact that another round of this delivery left behind", () => {
+    // This is the class of defect, not one instance of it: a committed test that consumes
+    // verification scratch passes in the working tree it was written in and cannot run on a
+    // fresh checkout. A previous revision of this very file did exactly that, pointing at a
+    // sentinel another round had written and a capture another round had produced, so the rule
+    // is now checked against this source. The scan stops before this guard's own block because
+    // the patterns below would otherwise match their own definition.
+    const scanTarget = source.slice(0, source.indexOf(GUARD_BLOCK_MARK));
+    expect(scanTarget.length).toBeGreaterThan(1000);
+    const forbidden = [/verify-round-/, /fix-round-/, /gate-capture-\d/, /delivery-commits-\d/,
+      /candidate-\d/, /round-\d+-/];
+    const offenders = forbidden
+      .map((pattern) => scanTarget.split("\n").map((line, i) => ({ line, n: i + 1 }))
+        .filter(({ line }) => !line.trimStart().startsWith("//") && pattern.test(line))
+        .map(({ n, line }) => `line ${n}: ${line.trim()}`))
+      .filter((hits) => hits.length > 0)
+      .flat();
+    expect(offenders).toEqual([]);
+  });
+
+  it("provisions the only real file its enforcing arm needs", () => {
+    // If the fixture ever stops being created here, the enforcing arm would again depend on
+    // somebody else's artifact, and this assertion says so instead of passing quietly.
+    expect(existsSync(EXISTING_OWNED_REPORT)).toBe(true);
+    expect(basename(FIXTURE_ROOT)).toMatch(/^gate-selftest-/);
+    expect(readFileSync(EXISTING_OWNED_REPORT, "utf8")).toContain("written by this suite");
   });
 });
