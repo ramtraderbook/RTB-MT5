@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 
 import {
@@ -265,7 +265,9 @@ type VerifierCombination = {
  * only strings; the pre-existence arm is the one that must be a real file, and a real file the
  * suite creates for itself is both portable and honest about who owns it.
  */
-const FIXTURE_ROOT = mkdtempSync(join(OWNED_ROOT, "gate-selftest-"));
+const FIXTURE_PARENT = OWNED_ROOT;
+mkdirSync(FIXTURE_PARENT, { recursive: true });
+const FIXTURE_ROOT = mkdtempSync(join(FIXTURE_PARENT, "gate-selftest-"));
 const EXISTING_OWNED_GATE_DIR = FIXTURE_ROOT;
 const EXISTING_OWNED_REPORT = join(FIXTURE_ROOT, "vitest-report-self-provisioned.json");
 writeFileSync(EXISTING_OWNED_REPORT, '{"sentinel":"written by this suite, owned by this suite"}\n');
@@ -467,6 +469,10 @@ describe("the committed control suite is self-provisioning, and pins that fact",
   it("provisions the only real file its enforcing arm needs", () => {
     // If the fixture ever stops being created here, the enforcing arm would again depend on
     // somebody else's artifact, and this assertion says so instead of passing quietly.
+    // The parent directory is created with `recursive: true` because a fresh checkout has no
+    // owned scratch tree yet: mkdtempSync alone fails with ENOENT there, which is exactly what
+    // running this suite out of a `git archive` candidate exposed on the first attempt.
+    expect(existsSync(FIXTURE_PARENT), "the suite must create its own parent directory").toBe(true);
     expect(existsSync(EXISTING_OWNED_REPORT)).toBe(true);
     expect(basename(FIXTURE_ROOT)).toMatch(/^gate-selftest-/);
     expect(readFileSync(EXISTING_OWNED_REPORT, "utf8")).toContain("written by this suite");

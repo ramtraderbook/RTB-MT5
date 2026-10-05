@@ -3513,3 +3513,17 @@ reported**, never repaired, deleted or hand-edited, and never claimed as confine
 `HEAD/` exists at the repository root (its own contents date from 2026-09-20, long before this
 dispatch; it is one of the 16 unrelated dirty entries). Any revision range must be written with a
 disambiguating `--`. Nothing was renamed or removed, per the no-cleanup rule.
+
+### The candidate tree caught a bug in my own fix, before it could ship
+
+`git archive HEAD` + a dependencies-only junction is now the mechanism I use to ask "could a fresh
+checkout run this?". Run against `67c95972` - the commit that closed the round-4 finding - it answered
+**no**: `ENOENT: mkdtemp '...\delivery-commits-01\gate-selftest-'`, because `mkdtempSync` requires its
+parent to exist and a fresh checkout has no owned scratch tree yet. Two things follow. `repositoryRoot()`
+resolved to the REAL repository root even when the suite ran from the candidate (the candidate lives
+inside the working tree, so `git rev-parse` answers the enclosing repository), which means the candidate
+probe exercises the module's behavior but not its path discovery. And the fix needed a second half:
+`mkdirSync(OWNED_ROOT, { recursive: true })` before provisioning, plus an assertion that the parent the
+suite creates really exists afterwards. Measured after that: control suite 33 passed, exit 0;
+`tsc -b` exit 0; oxlint exit 0 with the eight pre-existing warnings; no `gate-selftest-*` directory left
+behind, so `afterAll` removed its own fixture.
