@@ -21,10 +21,41 @@ through the committed producer step and runs all of them, and a missing section 
 is a REFUSAL, never a skip. Tier 1 survives only as the explicit offline path — you ask for
 it by naming the core fixture — and there the skips carry their own reason.
 
-The one cost of a fail-closed guard is worth stating: a **filtered** vitest invocation
-(one file, or `-t`) in gate mode exits non-zero, because a subset cannot prove that all
-seven required labels ran. Its message names the labels that were not scheduled and tells
-you to run the subset with `RTB_U4B_REOPEN_PROOF` or `RTB_U4B_REOPEN_PROOF_CORE` set.
+**The guard enforces the scope the INVOCATION selected, and that is the compat-round-01
+correction.** "All seven ran and passed" is the property the full gate states, and it is not a
+property a filtered run can hold: `npx vitest run report/backtest/page.test.js` deliberately
+schedules ONE of the three gate suites, and requiring the labels of the other two there refused
+an ordinary developer command. The guard therefore resolves one of four scopes, from vitest's own
+record of the invocation (`vitest.filenamePattern` for the CLI positional file filters,
+`config.testNamePattern` for `-t`) plus the one fact no field can express — whether the caller
+asked for the full gate:
+
+| Invocation | Scope | What must run and pass |
+|---|---|---|
+| whole applicable suite set, no `-t` (`npm test`) | `all-required` | all seven required labels |
+| file-filtered, no `-t` | `scheduled-suites` | the required labels of the suites it SCHEDULED |
+| `-t` pattern given | `witnessed` | the required labels that pattern SELECTED |
+| `RTB_U4B_REOPEN_PROOF_GATE=1` asked for by the caller | `all-required` | all seven, whatever was selected |
+
+A required label outside the scope is reported, not counted as an offender: the scope line
+`RTB-GATE-INVOCATION-SCOPE=<json>` is printed before any suite runs, and every label carries
+`enforced` in `RTB-GATE-LABEL-STATUS`, so a narrowed run reads as narrowed rather than as a
+complete green proof. **A required label that RAN and skipped, failed or errored still refuses
+the run in every scope** — the hole this gate exists to close does not reopen for a filtered run.
+The `-t` selector is the resolved pattern and not the status the report prints, and that is a
+measured fact rather than a preference: the JSON reporter emits a filtered-out test as
+`skipped`, exactly as it emits a genuine `it.skip`, so a status-based rule could not tell the two
+apart and would have to excuse both.
+
+The residual, stated rather than papered over: a `-t` run over the whole suite set cannot be
+required to carry every label, because the filter is exactly why the others did not run. A caller
+who wants all seven regardless sets `RTB_U4B_REOPEN_PROOF_GATE=1`; a caller who wants no gate at
+all names the complete capture with `RTB_U4B_REOPEN_PROOF`, or the committed core with
+`RTB_U4B_REOPEN_PROOF_CORE`. The file-filter signal is marked `@internal` in vitest's shipped
+types and no public API exposes it (the typed `ResolvedConfig.filters` is declared but never
+written anywhere in the shipped `dist/`), so any value that is not a non-empty array of strings
+is read as "no file filters" — the FULL gate. A future vitest that stops exposing it therefore
+makes filtered runs refuse again, loudly, instead of silently enforcing nothing.
 
 ## Tier 1 — the committed core
 
@@ -314,7 +345,12 @@ capture produced minutes after the committed core was extracted, from the same s
 * **The destination narrowing is exercised at two levels, and its build-time half stops at config
   resolution.** Nine committed control cases pin the decision as a pure function (the three
   leftover-variable combinations x non-gate modes, plus the enforcing branch that must still
-  refuse), and the measured runs above pin the end-to-end behaviour. The build/dev-server half is
+  refuse), and the measured runs above pin the end-to-end behaviour. Fourteen further committed
+  cases (`the guard enforces the scope THIS invocation selected, not the whole gate`) pin the
+  scope table: the whole applicable run against file-focused against name-focused against a
+  caller-requested full gate, the `-t` selection rule (the resolved pattern, never the status the
+  report printed), the fail-closed reading of an unreadable invocation context, and the two
+  measured context fields the decision is read from. The build/dev-server half is
   proven through vite's own `resolveConfig` only: no `vite build` and no dev server was executed,
   so nothing here claims what those commands do past loading this config.
 * **The derived label list is enforced literally, and the limits of that are named rather than

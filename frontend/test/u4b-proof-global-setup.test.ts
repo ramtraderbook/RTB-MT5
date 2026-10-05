@@ -10,16 +10,25 @@ import {
   GATE_REPORT_ENV,
   OWNED_ROOT,
   PROOF_ENV,
+  SCOPE_LINE,
   VITEST_LOAD_ENV,
+  classifyGateScope,
   controlPlanForEnv,
   evaluateGateReport,
+  evaluateScopedGateReport,
   gateViteCacheDir,
+  invocationScopeFromProject,
   isInside,
   isVitestConfigLoad,
+  labelIsEnforced,
   planForEnv,
   planGateDestinations,
   reportPreExistenceRefusal,
   resolveGateDir,
+  scopeSummary,
+  type GateScope,
+  type InvocationScope,
+  type ObservedLabelVerdict,
   type RequiredLabel,
 } from "./u4b-proof-global-setup";
 
@@ -431,6 +440,267 @@ describe("the gate's destinations are reserved only for an invocation that produ
     expect(isVitestConfigLoad({})).toBe(false);
     expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "1" })).toBe(false);
     expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "false" })).toBe(false);
+  });
+});
+
+// ---------------------- the guard enforces the scope THIS invocation selected
+
+/**
+ * THE compatibility correction (compat-round-01, coordinator decision (a)), pinned as decisions.
+ *
+ * The five cases below are the four rows the coordinator specified plus the signal they are read
+ * from. They are asserted on fabricated reports and fabricated invocation scopes, so no capture,
+ * no producer and no child is involved: what is being pinned is WHICH labels the guard enforces,
+ * not what a particular run's capture contained.
+ */
+const SCOPE_SUITE = SUITES.backtest!;
+const SCOPE_OTHER_SUITES: readonly string[] = [SUITES["final-results"]!, SUITES.react!];
+/** A report where ONLY the backtest suite ran, carrying exactly the labels named. */
+function backtestOnlyReport(
+  titles: readonly string[],
+  skipped: readonly string[] = ["label C"],
+): unknown {
+  return {
+    testResults: [
+      {
+        name: resolve(REPO, SCOPE_SUITE),
+        assertionResults: titles.map((title) => ({
+          title,
+          fullName: `captured chain ${title}`,
+          status: skipped.includes(title) ? "skipped" : "passed",
+        })),
+      },
+    ],
+  };
+}
+
+function scopeFor(over: Partial<InvocationScope>): GateScope {
+  return classifyGateScope({
+    fileFilters: [],
+    nameFilter: null,
+    nameFilterFlags: "",
+    fullGateRequested: false,
+    ...over,
+  });
+}
+
+describe("the guard enforces the scope THIS invocation selected, not the whole gate", () => {
+  it("classifies a whole applicable run as the full gate", () => {
+    const scope = scopeFor({});
+    expect(scope.kind).toBe("all-required");
+    expect(scope.why).toContain("whole applicable suite set");
+  });
+
+  it("classifies a file-filtered invocation as its own scheduled suites", () => {
+    const scope = scopeFor({ fileFilters: [SCOPE_SUITE] });
+    expect(scope.kind).toBe("scheduled-suites");
+    expect(scope.why).toContain("1 file filter(s)");
+  });
+
+  it("classifies a -t invocation as what its pattern selected", () => {
+    const scope = scopeFor({ fileFilters: [SCOPE_SUITE], nameFilter: "label A" });
+    expect(scope.kind).toBe("witnessed");
+    expect(scope.why).toContain("label A");
+  });
+
+  it("lets a caller-requested full gate outrank the invocation's own filters", () => {
+    // Row 4: the same filtered inputs, with RTB_U4B_REOPEN_PROOF_GATE=1 asked for. The scope is
+    // the full gate again, so a subset REFUSES exactly as it did before this correction.
+    const scope = scopeFor({ fileFilters: [SCOPE_SUITE], nameFilter: "label A", fullGateRequested: true });
+    expect(scope.kind).toBe("all-required");
+    expect(scope.why).toContain(`${GATE_MODE_ENV}=1`);
+  });
+
+  it("still refuses every label a whole applicable run did not run", () => {
+    // Row 1, unchanged: the full gate over a report that ran ONE of the three suites still names
+    // all seven labels, four of them not-scheduled. This is the behaviour `npm test` relies on.
+    const verdict = evaluateScopedGateReport(
+      reportOf({}, [SCOPE_SUITE]),
+      REQUIRED,
+      REPO,
+      scopeFor({}),
+    );
+    expect(verdict.ok).toBe(false);
+    expect(verdict.checked).toBe(7);
+    expect(verdict.offenders).toHaveLength(4);
+    expect(verdict.offenders.every((entry) => entry.status === "not-scheduled")).toBe(true);
+  });
+
+  it("makes an ordinary file-filtered run usable without another suite's labels", () => {
+    // Row 2, the whole point: `npx vitest run report/backtest/page.test.js` with no gate
+    // variables. Its three own labels passed, and the four belonging to the suites it did not
+    // schedule are out of scope rather than offenders.
+    const verdict = evaluateScopedGateReport(
+      reportOf({}, [SCOPE_SUITE]),
+      REQUIRED,
+      REPO,
+      scopeFor({ fileFilters: [SCOPE_SUITE] }),
+    );
+    expect(verdict.ok).toBe(true);
+    expect(verdict.offenders).toEqual([]);
+    expect(verdict.checked).toBe(7);
+    expect(verdict.verdicts.filter((entry) => !entry.enforced)).toHaveLength(4);
+    // ...and EVERY one of the four is a suite this invocation did not schedule, not a label it
+    // silently dropped from a suite it did run.
+    const outOfScope = verdict.verdicts.filter((entry) => !entry.enforced);
+    expect(outOfScope.every((entry) => !entry.scheduled)).toBe(true);
+    expect([...new Set(outOfScope.map((entry) => entry.suite))].sort()).toEqual(
+      [...SCOPE_OTHER_SUITES].sort(),
+    );
+  });
+
+  it("refuses a required label that a scheduled suite RAN and skipped", () => {
+    // The hole the gate exists to close does NOT reopen for a filtered run: `label C` is one of
+    // the scheduled suite's own required labels and it skipped.
+    const verdict = evaluateScopedGateReport(
+      backtestOnlyReport(["label A", "label B", "label C"]),
+      REQUIRED,
+      REPO,
+      scopeFor({ fileFilters: [SCOPE_SUITE] }),
+    );
+    expect(verdict.ok).toBe(false);
+    expect(verdict.offenders.map((entry) => entry.label)).toEqual(["label C"]);
+    expect(verdict.offenders[0]!.status).toBe("skipped");
+    expect(verdict.offenders[0]!.enforced).toBe(true);
+  });
+
+  it("refuses a required label that a scheduled suite dropped entirely", () => {
+    // A suite RAN but no longer carries a derived label: that is a stale label list or a removed
+    // check, never "out of scope", because nothing this invocation did explains the absence.
+    const verdict = evaluateScopedGateReport(
+      backtestOnlyReport(["label A", "label B"]),
+      REQUIRED,
+      REPO,
+      scopeFor({ fileFilters: [SCOPE_SUITE] }),
+    );
+    expect(verdict.ok).toBe(false);
+    expect(verdict.offenders.map((entry) => entry.label)).toEqual(["label C"]);
+    expect(verdict.offenders[0]!.status).toBe("missing");
+  });
+
+  it("tolerates the labels a -t pattern did not select, and refuses one it did", () => {
+    // Row 3. The report is shaped the way the JSON reporter really shapes a `-t` run: every test
+    // of the scheduled suite is present, the ones the pattern did not select as `skipped`. The
+    // pattern here selects A and C but not B, which is the interesting shape: `label A`
+    // (selected, passed) is in scope and fine, `label B` is a filtered-out skip that must NOT
+    // refuse the run, and `label C` is SELECTED by the same pattern and skipped, which must still
+    // refuse it.
+    const scope = scopeFor({ fileFilters: [SCOPE_SUITE], nameFilter: "label [AC]" });
+    expect(scope.kind).toBe("witnessed");
+    const report = backtestOnlyReport(["label A", "label B", "label C"], ["label B", "label C"]);
+    const verdict = evaluateScopedGateReport(report, REQUIRED, REPO, scope);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.offenders.map((entry) => entry.label)).toEqual(["label C"]);
+    const byLabel = new Map(verdict.verdicts.map((entry) => [entry.label, entry]));
+    expect(byLabel.get("label A")!.enforced).toBe(true);
+    expect(byLabel.get("label A")!.status).toBe("passed");
+    expect(byLabel.get("label B")!.enforced).toBe(false);
+    expect(byLabel.get("label B")!.status).toBe("skipped");
+  });
+
+  it("makes the selection the pattern's decision, not the status the report printed", () => {
+    // The measured fact this rule exists for: a filtered-out test and a genuine `it.skip` are
+    // BOTH reported as `skipped`, so only the resolved pattern can separate them.
+    const selected = scopeFor({ nameFilter: "label C" });
+    const notSelected = scopeFor({ nameFilter: "label Z" });
+    const skipped: ObservedLabelVerdict = {
+      section: "capture.pages",
+      suite: SCOPE_SUITE,
+      label: "label C",
+      status: "skipped",
+      scheduled: true,
+      fullName: "captured chain label C",
+    };
+    expect(labelIsEnforced(skipped, selected)).toBe(true);
+    expect(labelIsEnforced(skipped, notSelected)).toBe(false);
+    // The pattern matches the report's OWN full name (ancestors included), which is the string
+    // vitest selected on, and not merely the title.
+    expect(labelIsEnforced(skipped, scopeFor({ nameFilter: "captured chain" }))).toBe(true);
+    // Flags survive, so an -i filter selects what vitest selected.
+    expect(labelIsEnforced(skipped, scopeFor({ nameFilter: "LABEL C", nameFilterFlags: "i" }))).toBe(true);
+  });
+
+  it("refuses every missing label when GATE=1 was asked for on a filtered run", () => {
+    // Row 4 end to end at the decision level: the same report row 2 accepts, with the caller's
+    // full-gate request, names the four labels the invocation never scheduled.
+    const scope = scopeFor({ fileFilters: [SCOPE_SUITE], fullGateRequested: true });
+    const verdict = evaluateScopedGateReport(reportOf({}, [SCOPE_SUITE]), REQUIRED, REPO, scope);
+    expect(verdict.ok).toBe(false);
+    expect(verdict.offenders).toHaveLength(4);
+    expect(verdict.offenders.map((entry) => entry.label)).toEqual(["label D", "label E", "label F", "label G"]);
+    expect(verdict.verdicts.every((entry) => entry.enforced)).toBe(true);
+  });
+
+  it("reads the two measured invocation signals from the project vitest hands setup", () => {
+    // `vitest.filenamePattern` and `config.testNamePattern` are the fields measured, at both
+    // setup and teardown, against vitest 4.1.10: undefined/undefined for the whole suite set,
+    // the filter array for a file filter, and the resolved RegExp for -t.
+    expect(
+      invocationScopeFromProject(
+        {
+          vitest: { filenamePattern: [SCOPE_SUITE] },
+          config: { testNamePattern: /LABEL\s+C/i },
+        },
+        false,
+      ),
+    ).toEqual({
+      fileFilters: [SCOPE_SUITE],
+      nameFilter: "LABEL\\s+C",
+      nameFilterFlags: "i",
+      fullGateRequested: false,
+    });
+    expect(invocationScopeFromProject({ vitest: {}, config: {} }, true)).toEqual({
+      fileFilters: [],
+      nameFilter: null,
+      nameFilterFlags: "",
+      fullGateRequested: true,
+    });
+  });
+
+  it("fails closed to the full gate when the invocation context is unreadable", () => {
+    // Nothing here is a narrowing: an absent project, an absent field, a non-array filter and a
+    // pattern that is neither a RegExp nor a non-empty string all read as "no filters", which is
+    // the strict scope. A future vitest that stops exposing them refuses loudly instead of
+    // silently enforcing nothing.
+    for (const project of [undefined, null, {}, { vitest: {} }, { config: {} }]) {
+      const scope = classifyGateScope(invocationScopeFromProject(project, false));
+      expect(scope.kind, JSON.stringify(project)).toBe("all-required");
+    }
+    expect(invocationScopeFromProject({ vitest: { filenamePattern: SCOPE_SUITE } }, false).fileFilters)
+      .toEqual([]);
+    expect(invocationScopeFromProject({ vitest: { filenamePattern: [] } }, false).fileFilters)
+      .toEqual([]);
+    expect(invocationScopeFromProject({ config: { testNamePattern: "" } }, false).nameFilter)
+      .toBeNull();
+    // A pattern that cannot be rebuilt enforces rather than excuses.
+    const broken = { ...scopeFor({ nameFilter: "label C" }), invocation: { ...scopeFor({ nameFilter: "label C" }).invocation, nameFilterFlags: "zz" } };
+    expect(labelIsEnforced({
+      section: "capture.pages",
+      suite: SCOPE_SUITE,
+      label: "label C",
+      status: "skipped",
+      scheduled: true,
+      fullName: null,
+    }, broken)).toBe(true);
+  });
+
+  it("names the invocation scope and every out-of-scope label in its record", () => {
+    // The scope is printed, not merely applied: a reader can see what this invocation enforced
+    // AND which required labels it left out, rather than reading a green line as a full proof.
+    expect(SCOPE_LINE).toBe("RTB-GATE-INVOCATION-SCOPE=");
+    const scope = scopeFor({ fileFilters: [SCOPE_SUITE] });
+    const summary = scopeSummary(scope);
+    expect(summary).toMatchObject({
+      kind: "scheduled-suites",
+      fileFilters: [SCOPE_SUITE],
+      nameFilter: null,
+      nameFilterFlags: "",
+      fullGateRequested: false,
+    });
+    expect(String(summary.why)).toContain("file filter");
+    const verdict = evaluateScopedGateReport(reportOf({}, [SCOPE_SUITE]), REQUIRED, REPO, scope);
+    expect(verdict.scope).toBe(scope);
+    expect(verdict.verdicts.filter((entry) => !entry.enforced)).toHaveLength(4);
   });
 });
 

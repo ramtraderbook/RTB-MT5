@@ -3534,3 +3534,137 @@ transferable rule: a truncation is a licence to re-read, never a licence to expl
 suite creates really exists afterwards. Measured after that: control suite 33 passed, exit 0;
 `tsc -b` exit 0; oxlint exit 0 with the eight pre-existing warnings; no `gate-selftest-*` directory left
 behind, so `afterAll` removed its own fixture.
+
+## Compat round — task_387716899c66 / ctx_2004d3275f30 (compatibility correction, coordinator decision (a))
+
+Round 6 settled at HEAD 1f20c02c with ONE unresolved blocker: a filtered vitest invocation with no
+`RTB_U4B_*` variables exited 1 after 90 passed, naming four required labels not-scheduled, because
+`planForEnv` resolves an unflagged run to `provision`, which enforced the whole gate. The
+coordinator chose **option (a)**: invocation-scope classification replaces "every vitest load
+enforces the whole gate". This round implements exactly that and reports; the parent commits.
+`strict_tdd: false` (re-checked in `openspec/config.yaml` in this round), so ordinary functional
+checks were run and no RED/GREEN lifecycle is claimed.
+
+### The classification, and the ACTUAL signal behind it
+
+`classifyGateScope()` is a pure function of an `InvocationScope` resolved once in `setup()` from the
+`project` object vitest hands global setup (no string guessing, no `process.argv`), plus whether
+the CALLER set `RTB_U4B_REOPEN_PROOF_GATE=1` before this module sets it for the children.
+
+| Invocation | Scope | Enforced |
+|---|---|---|
+| whole applicable suite set, no `-t` (`npm test`) | `all-required` | all seven labels |
+| file-filtered, no `-t` | `scheduled-suites` | the required labels of the suites it scheduled |
+| `-t` pattern given | `witnessed` | the required labels that pattern SELECTED |
+| `RTB_U4B_REOPEN_PROOF_GATE=1` asked for by the caller | `all-required` | all seven, whatever was selected |
+
+**Measured signals** (four probe invocations against the installed vitest 4.1.10, a throwaway
+config + global setup in this round's owned directory, `setup` and `teardown` agreeing in all four):
+
+| Probe invocation | `project.vitest.filenamePattern` | `project.config.testNamePattern` |
+|---|---|---|
+| `npx vitest run --config probe` (no filters) | `undefined` | `undefined` |
+| `npx vitest run --config probe probe.test.ts` | `["probe.test.ts"]` | `undefined` |
+| `npx vitest run --config probe -t "trivial"` | `undefined` | `RegExp(trivial)` |
+| `npx vitest run --config probe probe.test.ts -t "trivial"` | `["probe.test.ts"]` | `RegExp(trivial)` |
+
+Both are read defensively: anything that is not a non-empty array of strings reads as "no file
+filters", i.e. the FULL gate, so a future vitest that stops exposing the field makes focused runs
+refuse loudly again instead of silently enforcing nothing. The file-filter field is marked
+`@internal` in the shipped types and NO public API exposes it, which is measured rather than
+assumed: the typed `ResolvedConfig.filters` is declared but never written NOR read anywhere in
+`node_modules/vitest/dist/**/*.js`. That is the honest cost of this design: the only real signal for
+vitest's CLI positional filters in 4.1.10 is an internal instance field. `process.argv` was NOT used
+as an authority anywhere.
+
+**The `-t` scope needs the PATTERN, not the status, and that is a measured fact**: the built-in
+`json` reporter emits a filtered-out test as `skipped`, exactly as it emits a genuine `it.skip`
+(probe: `-t "label one selected"` over a two-label file gave `passed` + `skipped`,
+`numPendingTests = 1`). A status-based rule could not tell "the filter excluded it" from "this
+required check stepped aside" and would have had to excuse both, the exact hole the gate exists to
+close. So `witnessed` rebuilds the resolved pattern (source plus flags) and tests it against the
+report's own `fullName` for the label, which is the same string vitest selected on.
+
+**Residual limits, stated.** (1) A `-t` run over the whole suite set cannot be required to carry
+every label, because the filter is why the others did not run; that is the documented consequence of
+"focused". (2) A run narrowed by something other than a positional filter or `-t` (a narrowed
+`test.include`, `--changed`, `--related`) still classifies as the full gate and enforces all seven,
+unchanged from before this round. (3) An unreadable invocation context falls closed to
+`all-required`; a pattern that cannot be rebuilt enforces rather than excuses. (4) The classification
+is not pinned to a run's CONTENT: it decides which labels are in scope, and every in-scope label must
+be `passed`.
+
+### No test body was weakened
+
+The committed control suite went from **33 to 47 `it` cases with ZERO deleted lines** in the file
+(`git diff --numstat` gives `270  0`). The full case-title list at 1f20c02c against the worktree
+(including the 21 round-3, the 9 round-4 and the 3 round-5 guard cases) removes or renames nothing;
+14 cases and one `describe` are added, all of them for the scope decision. `README.md`'s
+"a filtered invocation in gate mode exits non-zero" paragraph was REPLACED because it is now false,
+and the added scope table took its place.
+
+### Acceptance matrix (cwd `frontend` unless stated; every child ran with `TEMP`/`TMP`/`TMDIR` under
+`compat-round-01/temp`)
+
+| # | Command | Exit | Observed |
+|---|---|---|---|
+| 1 | `RTB_U4B_GATE_DIR=<own>/gate-full npm test` | **0** | 58 files, **1101 passed, 0 skipped**, 114.01s; `RTB-GATE-PRODUCER-CALLS=1` (capture PRODUCED, 14,421,769 B); scope `all-required`; seven labels `passed`/`enforced:true`, zero offenders |
+| 2 | `npx vitest run report/backtest/page.test.js` (NO `RTB_U4B_*`; `env \| grep -c '^RTB_U4B'` = 0) | **0** | 1 file, **90 passed, 0 skipped**; scope `scheduled-suites`; 3 backtest labels `passed`/`enforced:true`; 4 labels of the unscheduled suites `not-scheduled`/`enforced:false`; capture REUSED |
+| 3 | `npx vitest run report/backtest/page.test.js -t "renders the genuinely captured chain's own entries"` | **0** | 1 passed + 89 skipped (90); scope `witnessed`; selected label `passed`/`enforced:true`; the other two backtest labels `skipped`/`enforced:false`; four of other suites `not-scheduled`/`enforced:false` |
+| 4a | row 2 + `RTB_U4B_REOPEN_PROOF_GATE=1` | **1** | 90 passed, then: `the gate requires all 7 ... 4 did not` with all four named `NOT-SCHEDULED ... (its suite did not run in this invocation)` |
+| 4b | row 3 + `RTB_U4B_REOPEN_PROOF_GATE=1` | **1** | 1 passed + 89 skipped, then `6 did not`: 2 `SKIPPED` + 4 `NOT-SCHEDULED` |
+| 5 | gate-producing invocation naming an own sentinel (`RTB_U4B_GATE_REPORT`) | **1** | `Startup Error` at config evaluation naming the file; sentinel 64 B, SHA-256 `06cc62b21d8dbaa28dd531a780f5a2ece7d937185e03ae94870bddf163d20d36`, mtime_ns `1791242301.5516577000` all identical; **0** `JSON report written to` lines; its directory holds nothing else |
+| 6 | `.vite` inventory around row 1 | 0 | 16 files before / 16 after, per-file `size mtime path` diff EMPTY; this run's `results.json` (4,844 B) landed at `<gate-full>/vite-cache/vitest/da39a3ee.../results.json` |
+| 7a | `RTB_U4B_REOPEN_PROOF_CORE=<committed core>` alone | **0** | 87 passed + **3 skipped** (the intentional offline skips); provisions nothing |
+| 7b | CORE + `GATE=1` | **1** | refusal naming `capture.pages`, `capture.narrative_blocks`, `capture.lifecycle_cases` |
+| 7c | complete capture via `RTB_U4B_REOPEN_PROOF`, no gate flag, `RTB_U4B_GATE_DIR` = absent owned dir | **0** | 90 passed; `the resolved plan (explicit) does not enforce the gate`; 0 report lines; the declared gate directory was never created |
+| 8 | `npx vitest run test/u4b-proof-global-setup.test.ts` | **0** | 47 passed (33 + 14); `gate-selftest-*` fixture removed by `afterAll` |
+| 9 | `npx tsc -b` | **0** | clean, no output |
+| 9 | `npm run lint` (oxlint) | **0** | 8 warnings, the pre-existing baseline; none from the changed files |
+| 9 | `git ls-files -z '*.py' \| xargs -0 ./.venv/Scripts/python.exe -m ruff check` (cwd ROOT, `RUFF_CACHE_DIR` owned) | **0** | `All checks passed!` |
+| 9 | `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_candidate_isolation.py` (cwd ROOT) | **0** | **19 passed** |
+| 9 | `npx tsc -p tsconfig.node.json --listFiles` | **0** | 269 lines |
+| 9 | `./.venv/Scripts/python.exe scripts/reopen_proof_run.py --gate-capture --out <owned, absent> --reuse <committed core>` (cwd ROOT) | **2** | `the artifact is INCOMPLETE: missing capture.lifecycle_cases, capture.narrative_blocks, capture.pages`; the out directory was still absent after the run |
+| 10 | `git status --porcelain` before/after (cwd ROOT) | 0 | 16 entries before, 19 after; nothing removed; the only new entries are the four allowed surfaces; nothing staged (`git diff --cached --name-only` = 0) |
+
+### Shared-capture inventory behaviour of row 2 (and rows 3, 4a, 4b)
+
+Rows 2, 3, 4a and 4b ran with NO `RTB_U4B_GATE_DIR`, so they use the DEFAULT
+`.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`. Inventoried before and after with
+`size mtime path` per file:
+
+* **251 files before, 255 after: four CREATED, zero rewritten, zero removed.** Every pre-existing
+  path is identical in size AND mtime after the runs. The four created files are the
+  invocation-scoped reports `vitest-report-{eb12827b,952dc9ee,d1c572c5,d1fb9819}-*.json`
+  (28,732 / 26,181 / 28,735 / 26,183 B).
+* The live capture `u4b-reopen-proof.json` (14,420,405 B, SHA-256
+  `5b0e198b5794bb6d4dca04777984084a526674075fcfa0389f70e5bb1315b7ec`) and `gate-stamp.json` (358 B,
+  SHA-256 `af91f093d0bced63456dae0b95d33fd0a143a8b93bc790cecf0638762887cb56`) are byte-identical
+  before and after, and the gate logged `capture reused`. **No superseded bytes existed, so nothing
+  had to be preserved into this round's directory**: the round-4 overwrite happened because a stale
+  producer digest forced a fresh capture; here `_producer_source_digest()` was computed and compared:
+  `4be167fe9c989f408aa91f9cad9bf0c7fddbf92866e3d0269f978f63f0bd48e2`, exactly the stamp's
+  `producer_source_sha256`. My edits are outside `GATE_INPUT_PATTERNS`, so they cannot move that
+  digest; a run that ever does force a fresh capture still moves the old pair aside as
+  `.stale-<stamp>` and never deletes it.
+* The `.vite` tree and `node_modules/.tmp` build info were inventoried too (tool-owned caches inside
+  ROOT). Row 1's redirected run left `node_modules/.vite` byte-identical (row 6); the unfiltered
+  rows wrote their gate directory and their own report only.
+
+### Files changed in this round
+
+* `frontend/test/u4b-proof-global-setup.ts` - scope types, `invocationScopeFromProject()`,
+  `classifyGateScope()`, `scopeSummary()`, `labelIsEnforced()`, `evaluateScopedGateReport()`, the
+  scope-aware failure message, the `enforced` field, the owned scope line, and `setup(project)`
+  reading it.
+* `frontend/test/u4b-proof-global-setup.test.ts` - 14 cases + 1 `describe`, 0 deletions.
+* `backend/tests/fixtures/reopen_proof/README.md` - the scope table replaces the now-false
+  "a filtered invocation exits non-zero" paragraph.
+* this file.
+
+`frontend/vite.config.ts` was NOT changed: the classification is a TEARDOWN-scope decision, and the
+config's only involvement (reserving destinations and configuring the JSON reporter) is unchanged.
+
+Nothing was staged, committed, pushed, installed, deleted or cleaned; no MT5, server, browser or
+database work; `frontend/node_modules/.vite`, `.vite-temp` and `.tmp` were inventoried, never edited.
+

@@ -132,11 +132,58 @@
  *   `scripts/reopen_proof_fixture.py` and printed by the producer step, so a label added to a
  *   suite is enforced instead of forgotten.
  *
- * A vitest invocation that runs a SUBSET in gate mode therefore fails the guard, naming every
- * required label it did not run: "every required label ran and passed in this invocation" is
- * the property the gate exists to state, and a partial proof is not a proof. Set
- * `RTB_U4B_REOPEN_PROOF` (or `RTB_U4B_REOPEN_PROOF_CORE`) to run a subset outside gate mode,
- * which is exactly what the tier-2 runner does for its per-suite report.
+ * THE GUARD'S SCOPE IS THE INVOCATION'S OWN SCOPE (compat-round-01, coordinator decision (a)).
+ * "Every required label ran and passed in this invocation" is the property the FULL gate exists
+ * to state, and it is not a property a filtered run can hold: `npx vitest run
+ * report/backtest/page.test.js` deliberately schedules ONE of the three gate suites, so
+ * requiring the labels of the other two there refused an ordinary developer command. The guard
+ * now enforces what the invocation actually selected, decided once by `classifyGateScope()`
+ * from vitest's OWN record of the invocation:
+ *
+ * * the whole applicable suite set was requested and no `-t` was given -> ALL SEVEN required
+ *   labels must be present and `passed`. This is `npm test`, and it is unchanged.
+ * * the invocation named FILE FILTERS -> every required label of a suite it SCHEDULED must be
+ *   present and `passed`. Labels of suites it did not schedule are outside this invocation's
+ *   scope and are reported as such, never as offenders.
+ * * the invocation gave a `-t` NAME PATTERN -> every required label that pattern SELECTED must be
+ *   `passed`. A required label the pattern did not select is outside the scope, because its
+ *   absence is the filter working rather than a hole. The selector is the resolved pattern
+ *   itself and NOT the status the report prints, and that is measured rather than assumed: the
+ *   JSON reporter emits a filtered-out test as `skipped`, exactly as it emits a genuine
+ *   `it.skip`, so a status-based rule could not tell "the filter excluded it" from "this
+ *   required check stepped aside" and would have to excuse both. A selected label that skipped
+ *   therefore still refuses.
+ * * `RTB_U4B_REOPEN_PROOF_GATE=1` was asked for BY THE CALLER -> ALL SEVEN, whatever the
+ *   invocation selected, so a caller who wants the full gate on a filtered run still gets the
+ *   refusal that names every label it did not run.
+ *
+ * WHAT ALREADY FAILED KEEPS FAILING, in every scope. A required label that RAN and skipped,
+ * failed or errored is an offender even for the narrowest scope: the hole this gate exists to
+ * close is a required check stepping aside, and a filtered run is no licence for that. What
+ * changed is only the treatment of required labels this invocation never selected — and which
+ * those are is printed, never merely assumed (see `RTB-GATE-INVOCATION-SCOPE`).
+ *
+ * THE TWO SIGNALS ARE MEASURED, NOT GUESSED. Probe invocations against the installed vitest
+ * 4.1.10, with setup and teardown agreeing in every one of them, showed that the `project` object
+ * vitest hands global setup carries exactly what the decision needs:
+ * `project.vitest.filenamePattern` is `undefined` for a run with no positional filters and the
+ * filter array otherwise (`["probe.test.ts"]` for one file), and
+ * `project.config.testNamePattern` is `undefined` without `-t` and the resolved `RegExp` with
+ * it. The file-filter field is marked `@internal` in the shipped types and NO public API exposes
+ * it — the typed `ResolvedConfig.filters` is declared but never written anywhere in the shipped
+ * `dist/`, which is also measured. So the scope is read from that runtime field, and any value
+ * that is not a non-empty array of strings is read as "no file filters", i.e. as the full gate.
+ * A future vitest that stops exposing it therefore makes focused runs refuse LOUDLY rather than
+ * silently enforce nothing: the failure mode is the old refusal, not a silent hole.
+ *
+ * THE RESIDUAL, stated rather than papered over: a `-t` filtered run over the whole suite set
+ * cannot be required to carry every label, because the filter is exactly why the others did not
+ * run. That is the documented consequence of "focused", and the escape hatch for a caller who
+ * wants all seven regardless is `RTB_U4B_REOPEN_PROOF_GATE=1`. A run narrowed by something OTHER
+ * than a positional filter or `-t` (a narrowed `test.include`, `--changed`, `--related`)
+ * classifies as the full gate and enforces all seven, exactly as it did before this correction.
+ * Set `RTB_U4B_REOPEN_PROOF` (or `RTB_U4B_REOPEN_PROOF_CORE`) to run any subset outside gate
+ * mode entirely, which is what the tier-2 runner does for its per-suite report.
  *
  * The guard's verdict is reported by setting `process.exitCode`, not by throwing: vitest catches
  * an error raised in global teardown, logs it, and still exits 0 (measured against vitest
@@ -144,11 +191,15 @@
  *
  * THE MACHINE-READABLE EVIDENCE THE GATE PRINTS
  * ---------------------------------------------
- * The teardown prints one line per fact, so the gate's own record can be read without parsing
- * prose: `RTB-GATE-REPORT=<path>` (the invocation's report file), `RTB-GATE-PRODUCER-CALLS=<n>`
- * (how many times this invocation invoked the committed producer step — asserted to be at most
- * one, since a second invocation would mean two captures for one run), and
- * `RTB-GATE-LABEL-STATUS=<json>` (every required label with the status the report observed).
+ * Two lines are printed as soon as the invocation's scope is resolved, before any suite runs,
+ * and two more by the teardown, so the gate's own record can be read without parsing prose:
+ * `RTB-GATE-INVOCATION-SCOPE=<json>` (the scope this invocation resolved to, WHY, the file
+ * filters and name pattern it was read from, and whether the caller asked for the full gate),
+ * `RTB-GATE-REPORT=<path>` (the invocation's report file), `RTB-GATE-PRODUCER-CALLS=<n>` (how
+ * many times this invocation invoked the committed producer step — asserted to be at most one,
+ * since a second invocation would mean two captures for one run), and `RTB-GATE-LABEL-STATUS=
+ * <json>` (every required label with the status the report observed AND whether this invocation
+ * enforced it, so an out-of-scope label is readable as out of scope rather than as absent).
  *
  * THE MODE TABLE IS ITSELF CONTROLLED TWICE: IN-GATE, AND IN A COMMITTED TEST FILE
  * --------------------------------------------------------------------------------
@@ -158,8 +209,10 @@
  *
  * `frontend/test/u4b-proof-global-setup.test.ts` is the committed TEST-FILE surface for this
  * module: it asserts the same mode table, the four gate-directory rules, the report
- * pre-existence rule and every refusal `evaluateGateReport` performs, with no capture, no
- * producer and no child. What the in-gate control adds on top of those cases is reach rather
+ * pre-existence rule, the invocation-scope table (full run / file-filtered / name-filtered /
+ * forced full gate, and the two context fields the decision is read from) and every refusal
+ * `evaluateGateReport` performs, with no capture, no producer and no child. What the in-gate
+ * control adds on top of those cases is reach rather
  * than different evidence: it runs on EVERY gate invocation, including a filtered one that
  * never selects the control suite, so the ordering property — gate mode is evaluated BEFORE
  * the offline early return — is still checked when no test file runs at all. The two are
@@ -237,9 +290,143 @@ const LABELS_LINE = "RTB-GATE-REQUIRED-LABELS=";
 
 /** The gate's own machine-readable lines. */
 export const REPORT_LINE = "RTB-GATE-REPORT=";
+/** What THIS invocation was asked to run, and the scope the guard derived from it. */
+export const SCOPE_LINE = "RTB-GATE-INVOCATION-SCOPE=";
 export const PRODUCER_CALLS_LINE = "RTB-GATE-PRODUCER-CALLS=";
 export const LABEL_STATUS_LINE = "RTB-GATE-LABEL-STATUS=";
 export const CONTROL_LINE = "RTB-GATE-CONTROL-MODE-TABLE=";
+
+/**
+ * What THIS vitest invocation was asked to run, read from vitest's own record of it.
+ *
+ * It is deliberately the NARROW shape: the two fields that were measured to carry the decision
+ * (`vitest.filenamePattern` for the CLI positional filters, `config.testNamePattern` for `-t`),
+ * plus the one fact about the caller's request that no field can express — whether the full gate
+ * was asked for with `RTB_U4B_REOPEN_PROOF_GATE=1`.
+ */
+export type InvocationScope = {
+  /** The CLI positional file filters vitest recorded for THIS run; `[]` when none were given. */
+  fileFilters: readonly string[];
+  /** The source text of the resolved `-t` name pattern, or `null` when no name filter was given. */
+  nameFilter: string | null;
+  /** That pattern's flags, so the selector below is the SAME regexp vitest selected with. */
+  nameFilterFlags: string;
+  /** The CALLER asked for the full gate before this module set that variable for the children. */
+  fullGateRequested: boolean;
+};
+
+/**
+ * What the guard enforces for THIS invocation. `all-required` is the strictest and the default
+ * wherever no invocation context was resolved, so an unreadable context fails closed.
+ */
+export type GateScope = {
+  kind: "all-required" | "scheduled-suites" | "witnessed";
+  /** The reason, printed verbatim in the machine-readable scope line. */
+  why: string;
+  /** The invocation this was classified from, carried so the record can show its own inputs. */
+  invocation: InvocationScope;
+};
+
+/** The strictest scope, and the default wherever no invocation context was resolved. */
+export const ALL_REQUIRED_SCOPE: GateScope = {
+  kind: "all-required",
+  why:
+    "no invocation context was resolved, so every required label is enforced: the guard fails "
+    + "closed rather than reading an unreadable invocation as a narrow one",
+  invocation: { fileFilters: [], nameFilter: null, nameFilterFlags: "", fullGateRequested: false },
+};
+
+/** The part of the project vitest hands global setup that this decision reads. */
+export type VitestInvocationContext = {
+  config?: { testNamePattern?: unknown } | undefined;
+  vitest?: { filenamePattern?: unknown } | undefined;
+};
+
+/**
+ * The two measured fields, read defensively, as a pure function of the project object.
+ *
+ * Anything that is not a non-empty array of strings reads as "no file filters", which means the
+ * FULL gate: the shape a future vitest would produce if it stopped exposing the field is the
+ * strict scope, never the permissive one.
+ */
+export function invocationScopeFromProject(
+  project: VitestInvocationContext | null | undefined,
+  fullGateRequested: boolean,
+): InvocationScope {
+  const rawFilters = project?.vitest?.filenamePattern;
+  const fileFilters = Array.isArray(rawFilters)
+    ? rawFilters.filter((entry): entry is string => typeof entry === "string")
+    : [];
+  const rawNamePattern = project?.config?.testNamePattern;
+  const nameFilter =
+    rawNamePattern instanceof RegExp
+      ? rawNamePattern.source
+      : typeof rawNamePattern === "string" && rawNamePattern.length > 0
+        ? rawNamePattern
+        : null;
+  const nameFilterFlags = rawNamePattern instanceof RegExp ? rawNamePattern.flags : "";
+  return { fileFilters, nameFilter, nameFilterFlags, fullGateRequested };
+}
+
+/**
+ * THE scope table, as a pure function of the invocation.
+ *
+ * Ordering is the whole decision and each branch is a measured invocation shape:
+ * a caller-requested full gate outranks everything (a subset must still refuse); a `-t` filter
+ * narrows to what actually ran, INSIDE whatever suites were scheduled; a file filter narrows to
+ * the scheduled suites' own required labels; and nothing narrowed means the whole applicable run,
+ * which is the unchanged strict case.
+ */
+export function classifyGateScope(invocation: InvocationScope): GateScope {
+  if (invocation.fullGateRequested) {
+    return {
+      kind: "all-required",
+      why:
+        `${GATE_MODE_ENV}=1 was asked for, so this invocation is the full gate whatever it `
+        + "selected and every required label it did not run is an offender",
+      invocation,
+    };
+  }
+  if (invocation.nameFilter !== null) {
+    return {
+      kind: "witnessed",
+      why:
+        `a -t name pattern (${invocation.nameFilter}) selected the labels this invocation ran, `
+        + "and the SAME regexp decides per label whether it was selected: a required label it did "
+        + "select must have passed (a skip there is still a hole), while one it did not select is "
+        + "outside this invocation's scope however the report words its absence",
+      invocation,
+    };
+  }
+  if (invocation.fileFilters.length > 0) {
+    return {
+      kind: "scheduled-suites",
+      why:
+        `the invocation named ${invocation.fileFilters.length} file filter(s), so only the `
+        + "required labels of the suites it scheduled are in scope",
+      invocation,
+    };
+  }
+  return {
+    kind: "all-required",
+    why:
+      "the invocation requested the whole applicable suite set and gave no name pattern, so "
+      + "every required label must be present and passed",
+    invocation,
+  };
+}
+
+/** The scope line's payload: the decision, its reason, and the inputs it was read from. */
+export function scopeSummary(scope: GateScope): Record<string, unknown> {
+  return {
+    kind: scope.kind,
+    why: scope.why,
+    fileFilters: [...scope.invocation.fileFilters],
+    nameFilter: scope.invocation.nameFilter,
+    nameFilterFlags: scope.invocation.nameFilterFlags,
+    fullGateRequested: scope.invocation.fullGateRequested,
+  };
+}
 
 export type RequiredLabel = { section: string; suite: string; label: string };
 
@@ -249,13 +436,29 @@ export type CommandResult = { status: number | null; stdout: string; stderr: str
 
 export type CommandRunner = (argv: readonly string[], cwd: string) => CommandResult;
 
-/** One instance of the metadata the consumers must not skip, as the label the report names. */
-export type LabelVerdict = {
+/** One instance of the metadata the consumers must not skip, as the report witnesses it. */
+export type ObservedLabelVerdict = {
   suite: string;
   label: string;
   section: string;
   status: string;
   scheduled: boolean;
+  /** The name the report carried for this label — vitest's OWN `fullName` for it, ancestors
+   * included — or `null` when the report has no such label. It is the string a `-t` pattern is
+   * matched against, so the scope selector reproduces vitest's own selection instead of
+   * guessing from the title. */
+  fullName: string | null;
+};
+
+/**
+ * An observed label plus THIS invocation's scope decision about it. `enforced` is the second
+ * fact the scope adds: a required label this invocation never selected is reported as out of
+ * scope, which is a different statement from "it did not run".
+ */
+export type LabelVerdict = ObservedLabelVerdict & {
+  /** Whether THIS invocation's scope enforces this label at all. Printed, so an out-of-scope
+   * label reads as out of scope rather than as an absence. */
+  enforced: boolean;
 };
 
 export type GateReportVerdict = {
@@ -263,6 +466,8 @@ export type GateReportVerdict = {
   offenders: LabelVerdict[];
   checked: number;
   verdicts: LabelVerdict[];
+  /** The scope these verdicts were read under, so a caller can print what was enforced. */
+  scope: GateScope;
 };
 
 /** Where the repository root is. The consumers locate it the same way, from the vitest root. */
@@ -491,6 +696,12 @@ export const GATE_VITE_CACHE_DIR = DESTINATIONS.enforce ? DESTINATIONS.viteCache
  */
 export const GATE_REPORT_PATH = DESTINATIONS.enforce ? DESTINATIONS.reportPath : null;
 export const GATE_REPORT_PREEXISTED = DESTINATIONS.enforce ? DESTINATIONS.reportPreexisted : false;
+/**
+ * Whether the CALLER asked for the full gate, read at MODULE LOAD — before `setup()` sets
+ * `GATE_MODE_ENV=1` for the consumers on the provision path, which would otherwise make every
+ * ordinary run look like an explicit full-gate request and void the whole scope table.
+ */
+const FULL_GATE_REQUESTED = process.env[GATE_MODE_ENV] === "1";
 /** Every later module instance in this process (and every child) reads the same report path. */
 if (GATE_REPORT_PATH !== null) {
   process.env[GATE_REPORT_ENV] = GATE_REPORT_PATH;
@@ -617,7 +828,7 @@ export function evaluateGateVerdicts(
   report: unknown,
   required: readonly RequiredLabel[],
   repoRoot: string,
-): LabelVerdict[] {
+): ObservedLabelVerdict[] {
   const body = report as { testResults?: unknown } | null;
   const suites = Array.isArray(body?.testResults) ? (body?.testResults as unknown[]) : null;
   if (suites === null) {
@@ -626,16 +837,19 @@ export function evaluateGateVerdicts(
         + "which of its required labels ran",
     );
   }
-  const results = new Map<string, Map<string, string>>();
+  const results = new Map<string, Map<string, { status: string; fullName: string | null }>>();
   for (const entry of suites) {
     const record = entry as { name?: unknown; assertionResults?: unknown };
     if (typeof record?.name !== "string" || !Array.isArray(record?.assertionResults)) continue;
     const key = resolve(record.name).toLowerCase();
-    const byLabel = results.get(key) ?? new Map<string, string>();
+    const byLabel = results.get(key) ?? new Map<string, { status: string; fullName: string | null }>();
     for (const assertion of record.assertionResults as unknown[]) {
-      const item = assertion as { title?: unknown; status?: unknown };
+      const item = assertion as { title?: unknown; status?: unknown; fullName?: unknown };
       if (typeof item?.title !== "string") continue;
-      byLabel.set(item.title, typeof item?.status === "string" ? item.status : "unknown");
+      byLabel.set(item.title, {
+        status: typeof item?.status === "string" ? item.status : "unknown",
+        fullName: typeof item?.fullName === "string" ? item.fullName : null,
+      });
     }
     results.set(key, byLabel);
   }
@@ -643,9 +857,77 @@ export function evaluateGateVerdicts(
   return required.map((entry) => {
     const byLabel = results.get(resolve(repoRoot, entry.suite).toLowerCase());
     const scheduled = byLabel !== undefined;
-    const status = byLabel?.get(entry.label) ?? (scheduled ? "missing" : "not-scheduled");
-    return { ...entry, status, scheduled };
+    const observed = byLabel?.get(entry.label);
+    return {
+      ...entry,
+      status: observed?.status ?? (scheduled ? "missing" : "not-scheduled"),
+      scheduled,
+      fullName: observed?.fullName ?? null,
+    };
   });
+}
+
+/**
+ * The `-t` selector, rebuilt from the resolved pattern vitest itself used, or `null` when there
+ * is no usable pattern. A pattern that cannot be rebuilt (`labelIsEnforced` below) ENFORCES
+ * rather than excuses: an unreadable selector must never become a wider scope.
+ */
+export function namePatternOf(scope: GateScope): RegExp | null {
+  const source = scope.invocation.nameFilter;
+  if (source === null) return null;
+  try {
+    return new RegExp(source, scope.invocation.nameFilterFlags);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether THIS invocation's scope enforces this label at all.
+ *
+ * `all-required` enforces every one of them. `scheduled-suites` enforces the required labels of
+ * the suites the invocation actually scheduled. `witnessed` narrows once more, to the labels the
+ * `-t` pattern SELECTED — and the selector is the resolved pattern itself, not the status the
+ * report happened to print, because the JSON reporter emits a filtered-out test as `skipped`
+ * (measured): status alone cannot tell "the filter did not select it" from "this required check
+ * stepped aside", and treating both as out of scope would be the exact hole the gate exists to
+ * close. A selected label is therefore enforced whatever its status says, and an unselected one
+ * is out of scope whether the report carries it as skipped or does not carry it at all.
+ */
+export function labelIsEnforced(verdict: ObservedLabelVerdict, scope: GateScope): boolean {
+  if (scope.kind === "all-required") return true;
+  if (!verdict.scheduled) return false;
+  if (scope.kind === "scheduled-suites") return true;
+  const pattern = namePatternOf(scope);
+  if (pattern === null) return true;
+  return pattern.test(verdict.fullName ?? verdict.label);
+}
+
+/**
+ * The guard's decision, as a pure function of the machine-readable report, the derived list and
+ * THIS invocation's scope.
+ *
+ * A label outside the scope is never an offender -- that is the compatibility correction -- and
+ * it is still REPORTED, with `enforced: false`, so the record shows what was left out and why
+ * rather than looking like a complete green run. Every label INSIDE the scope must be `passed`:
+ * `not-scheduled`, `missing`, `skipped`, `failed` and `unknown` are all offenders there, because
+ * "the report does not mention it" and "it ran" are different statements and only the second is
+ * the gate's claim.
+ */
+export function evaluateScopedGateReport(
+  report: unknown,
+  required: readonly RequiredLabel[],
+  repoRoot: string,
+  scope: GateScope = ALL_REQUIRED_SCOPE,
+): GateReportVerdict {
+  const verdicts = evaluateGateVerdicts(report, required, repoRoot).map((observed) => ({
+    ...observed,
+    enforced: labelIsEnforced(observed, scope),
+  }));
+  const offenders = verdicts.filter(
+    (verdict) => verdict.enforced && verdict.status !== "passed",
+  );
+  return { ok: offenders.length === 0, offenders, checked: verdicts.length, verdicts, scope };
 }
 
 export function evaluateGateReport(
@@ -653,27 +935,43 @@ export function evaluateGateReport(
   required: readonly RequiredLabel[],
   repoRoot: string,
 ): GateReportVerdict {
-  const verdicts = evaluateGateVerdicts(report, required, repoRoot);
-  const offenders = verdicts.filter((verdict) => verdict.status !== "passed");
-  return { ok: offenders.length === 0, offenders, checked: verdicts.length, verdicts };
+  return evaluateScopedGateReport(report, required, repoRoot, ALL_REQUIRED_SCOPE);
 }
 
-/** The message the gate prints when a required label did not run. */
+/** The message the gate prints when a required label it enforced did not run and pass. */
 export function gateFailureMessage(
   verdict: GateReportVerdict,
   required: readonly RequiredLabel[],
+  scope: GateScope = verdict.scope,
 ): string {
   const lines = verdict.offenders.map(
     (entry) =>
       `  - ${entry.status.toUpperCase()}  ${entry.suite} :: ${entry.label}`
         + (entry.scheduled ? "" : "  (its suite did not run in this invocation)"),
   );
+  const outOfScope = verdict.verdicts.filter((entry) => !entry.enforced);
+  const wording =
+    scope.kind === "scheduled-suites"
+      ? `the gate requires every required label of the suites THIS invocation scheduled to run `
+        + `and pass; ${verdict.offenders.length} did not:`
+      : scope.kind === "witnessed"
+        ? `the gate requires every required label this invocation's -t pattern SELECTED to `
+          + `pass; ${verdict.offenders.length} did not:`
+        : `the gate requires all ${required.length} of its derived labels to run and pass; `
+          + `${verdict.offenders.length} did not:`;
   return [
-    `the gate requires all ${required.length} of its derived labels to run and pass; `
-      + `${verdict.offenders.length} did not:`,
+    `${wording}  [scope ${scope.kind}: ${scope.why}]`,
     ...lines,
+    ...(outOfScope.length > 0
+      ? [
+        `${outOfScope.length} required label(s) were outside this invocation's scope and are `
+          + "NOT what failed here:",
+        ...outOfScope.map((entry) => `  - out of scope  ${entry.suite} :: ${entry.label}`),
+      ]
+      : []),
     "a required label that SKIPS is a hole in the gate, and a missing one means the suite that",
-    "carries it did not run in this invocation. Run the whole gate with `npm test`, or set",
+    "carries it did not run in this invocation. Run the whole gate with `npm test`, ask for it",
+    `explicitly on a filtered run with ${GATE_MODE_ENV}=1, or set`,
     `  ${PROOF_ENV}=<complete capture>`,
     "to run a subset outside gate mode (the tier-2 runner does this for its per-suite report).",
   ].join("\n");
@@ -716,6 +1014,7 @@ export function printGateEvidence(
         suite: entry.suite,
         label: entry.label,
         status: entry.status,
+        enforced: entry.enforced,
       })),
     )}`,
   );
@@ -732,6 +1031,10 @@ export function printGateEvidence(
  * by before the run can overwrite anything; here it is the belt to that brace, for a caller
  * that reached this teardown without going through `setup()`.
  *
+ * `scope` is the invocation scope `setup()` resolved and classified; it defaults to
+ * `ALL_REQUIRED_SCOPE`, the strictest one, so a caller that reaches this guard directly cannot
+ * acquire a narrower gate by omitting it.
+ *
  * Both a failed verdict and an unreadable report set `process.exitCode`, because vitest swallows
  * an exception raised in global teardown (measured against 4.1.10): throwing alone would print
  * the refusal and still exit 0.
@@ -740,6 +1043,7 @@ export function enforceGateReport(
   reportPath: string,
   required: readonly RequiredLabel[],
   repoRoot: string,
+  scope: GateScope = ALL_REQUIRED_SCOPE,
 ): GateReportVerdict {
   try {
     // The same rule `setup()` refused by, repeated so this guard is safe to call on its own.
@@ -765,18 +1069,18 @@ export function enforceGateReport(
           + "its required labels ran",
       );
     }
-    const verdict = evaluateGateReport(JSON.parse(text), required, repoRoot);
+    const verdict = evaluateScopedGateReport(JSON.parse(text), required, repoRoot, scope);
     printGateEvidence(reportPath, verdict.verdicts);
     if (verdict.ok) return verdict;
     process.exitCode = 1;
-    console.error(`\n[${GATE_MODE_ENV}] ${gateFailureMessage(verdict, required)}\n`);
+    console.error(`\n[${GATE_MODE_ENV}] ${gateFailureMessage(verdict, required, scope)}\n`);
     return verdict;
   } catch (error) {
     process.exitCode = 1;
     console.error(
       `\n[${GATE_MODE_ENV}] the gate could not be enforced: ${(error as Error).message}\n`,
     );
-    return { ok: false, offenders: [], checked: 0, verdicts: [] };
+    return { ok: false, offenders: [], checked: 0, verdicts: [], scope };
   }
 }
 
@@ -859,7 +1163,9 @@ export function controlPlanForEnv(): string {
   return summary;
 }
 
-export default async function setup(): Promise<(() => void) | void> {
+export default async function setup(
+  project?: VitestInvocationContext,
+): Promise<(() => void) | void> {
   controlPlanForEnv();
   // MODE FIRST, and that order is the correction this round made. The destination checks used
   // to run at config evaluation and at import, BEFORE anything asked which mode this invocation
@@ -893,6 +1199,18 @@ export default async function setup(): Promise<(() => void) | void> {
     return undefined;
   }
 
+  // THE SCOPE, resolved before a single destination is written and before any suite runs, from
+  // vitest's own record of this invocation (the `project` object it hands global setup) plus the
+  // one fact no field can express: whether the CALLER asked for the full gate. It is decided once
+  // and carried into the teardown, so the guard enforces what THIS invocation selected rather
+  // than what some later read of the environment happens to say. The machine line is printed only
+  // for an invocation whose scope will be enforced; a run outside gate mode produces no gate
+  // record and gets the human line only.
+  const scope = classifyGateScope(invocationScopeFromProject(project, FULL_GATE_REQUESTED));
+  if (DESTINATIONS.enforce) {
+    console.log(`${SCOPE_LINE}${JSON.stringify(scopeSummary(scope))}`);
+  }
+
   const repoRoot = repositoryRoot();
   // The producer step runs in BOTH provision and explicit mode (the explicit path verifies the
   // capture it was handed), and with `--reuse` it writes nothing and creates nothing. When this
@@ -919,7 +1237,8 @@ export default async function setup(): Promise<(() => void) | void> {
     `[u4b-proof] capture ${capture.source}: ${capture.artifact}\n`
       + `[u4b-proof] ${capture.required.length} required label(s); gate mode `
       + `${gateMode ? "ON" : "off (an explicit override decides)"}; producer calls `
-      + `${producerCallCount()}`,
+      + `${producerCallCount()}\n`
+      + `[u4b-proof] invocation scope ${scope.kind}: ${scope.why}`,
   );
 
   if (!DESTINATIONS.enforce) {
@@ -941,6 +1260,6 @@ export default async function setup(): Promise<(() => void) | void> {
   mkdirSync(DESTINATIONS.gateDir, { recursive: true });
   const reportPath = DESTINATIONS.reportPath;
   return () => {
-    enforceGateReport(reportPath, capture.required, repoRoot);
+    enforceGateReport(reportPath, capture.required, repoRoot, scope);
   };
 }
