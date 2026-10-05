@@ -140,8 +140,16 @@ follows, the vitest JSON report the guard reads. That directory is `--out`, else
 explicit absolute path inside the checkout, refused before anything is launched if it is not.
 The **report is invocation-scoped**: the setup names `vitest-report-<uuid>.json` before the run
 starts and the config's JSON reporter writes to that same value in the same process, so the
-guard can only read the report THIS invocation produced — a caller-declared report path that
-already holds a file is refused, and nothing is ever deleted. The gate prints its own record as
+guard can only read the report THIS invocation produced — and a caller-declared report path that
+already holds a file is **REFUSED at config evaluation, before that reporter exists**. The
+ordering is a measured finding, not a detail: refused only in the teardown that reads the
+report, the declared 30,091 B file came back as 28,719 B and the refusal was printed afterwards;
+refused only in the vitest global setup, it came back as 483 B of empty report (vitest ends the
+run and the reporter rewrites `outputFile` on the way out) and the refusal was still printed.
+With the config-evaluation refusal the same declared file came back byte-identical — SHA-256
+`c41f79caa9c13891fbccb9199095f23fd4d5f218b7c826d7b13c460ed31b6da7`, mtime unchanged, exit 1, and
+no `JSON report written to` line anywhere in the output. Nothing is ever deleted. The gate prints
+its own record as
 machine lines: `RTB-GATE-REPORT=<path>`, `RTB-GATE-PRODUCER-CALLS=<n>` (at most one producer
 step per invocation, asserted) and `RTB-GATE-LABEL-STATUS=<json>` naming every required label
 with the status the report observed.
@@ -154,10 +162,13 @@ never guards anything. The mode table itself is committed and checked on every i
 fabricated environments, printed as `RTB-GATE-CONTROL-MODE-TABLE=`), so the ordering property is
 exercised rather than trusted.
 
-Measured in the gate run of the fix round (`npm test`, 57 test files, **1054 passed, 0 skipped**,
-exit 0, 101s; one producer call, 7 required labels reported `passed`, a 14,422,117 B capture):
-`backtest: 90 passed, 0 failed, 0 skipped`; `final-results: 60 passed, 0 failed, 0 skipped`;
-`role-snapshot: 19 passed, 0 failed, 0 skipped` — 169 labels, 0 skips. The counts move when a
+Measured in the round-3 verification (`npm test`, cwd `frontend`, `RTB_U4B_GATE_DIR`
+redirected; 58 test files, **1075 passed, 0 skipped**, exit 0, 92.30s; one producer call, which
+REUSED the capture because its stamp still matched the frozen gate inputs, 7 required labels
+reported `passed`): `backtest: 90 passed, 0 failed, 0 skipped`; `final-results: 60 passed, 0
+failed, 0 skipped`; `role-snapshot: 19 passed, 0 failed, 0 skipped` — 169 labels, 0 skips. The
+1075 includes the 21 control cases of `frontend/test/u4b-proof-global-setup.test.ts`, six of
+which round 3 added for the report-path rule and the vite cache redirect. The counts move when a
 consumer gains a label; re-collect rather than quoting this row.
 
 Properties, stated exactly:
@@ -170,13 +181,29 @@ Properties, stated exactly:
   stale one aside (`.stale-<stamp>`, never deleted). Both modes clear an inherited
   `RTB_U4B_REOPEN_PROOF_CORE` for their children, so a run that means to use the complete capture
   cannot silently read another.
-* **Isolated, with the gate report as the one named exception.** `TEMP`, `TMP` and `TMPDIR` point
-  at `<owned-directory>/tmp` for every child, so the capture's temporary database, its report
-  pages and both test runners' caches land inside the owned directory. The database is disposable.
-  The only file this proof writes outside its own owned directory is the gate's machine-readable
-  vitest report, and that lands in the SAME owned gate directory beside the capture it describes
-  (redirectable with `RTB_U4B_GATE_DIR`, invocation-scoped by name) — never in the repository
-  tree. Nothing is deleted, and no git command is ever run.
+* **Isolated, with NAMED exceptions, and the list is exhaustive rather than reassuring.**
+  `TEMP`, `TMP` and `TMPDIR` point at `<owned-directory>/tmp` for every child, so the capture's
+  temporary database and its report pages land inside the owned directory. The database is
+  disposable. What is NOT confined was measured in round 3 rather than assumed, and an earlier
+  version of this bullet claimed both test runners' caches stayed inside the owned directory —
+  which was false:
+  * **the vitest cache** — `<frontend>/<vite cacheDir>/vitest/<hash>/`, i.e.
+    `frontend/node_modules/.vite/vitest/da39a3ee5e6b4b0d3255bfef95601890afd80709/results.json` by
+    default. It moves to `<gate dir>/vite-cache/vitest/<hash>/` WHEN — and only when — the caller
+    set `RTB_U4B_GATE_DIR`; a bare `npm test` deliberately keeps the default. Measured on a
+    redirected `npm test`: the 16-file `frontend/node_modules/.vite` tree came back with identical
+    sizes and mtimes, and that run's `results.json` appeared under the gate directory.
+  * **the TypeScript build info** — `frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo` and
+    `tsconfig.node.tsbuildinfo`, named by `tsBuildInfoFile` in the committed `tsconfig.app.json`
+    and `tsconfig.node.json`. Only a `tsc -b` run writes them, and `RTB_U4B_GATE_DIR` does not
+    govern them.
+  * **vite's config bundle** — `frontend/node_modules/.vite-temp/`, created and removed by vite
+    itself on every invocation.
+  * **the gate's machine-readable report** — `vitest-report-<uuid>.json`, in the SAME owned gate
+    directory beside the capture it describes (redirectable with `RTB_U4B_GATE_DIR`,
+    invocation-scoped by name).
+
+  Nothing is deleted, and no git command is ever run.
 * **The machine-local locators live only here.** They are absolute paths into the run
   directory, which is exactly why they are not committed.
 * **Not a second pipeline.** It drives the same real three-role funnel, reads the same two
@@ -218,3 +245,16 @@ capture produced minutes after the committed core was extracted, from the same s
   FAILS (exit 1, naming the variable): an explicit override is never silently replaced by
   this core. `RTB_U4B_REOPEN_PROOF_CORE` is the narrower override that moves the core the
   fallback reads.
+* **The derived label list is enforced literally, and the limits of that are named rather than
+  left to a reader to find.** (1) An EMPTY required list makes `evaluateGateReport` return
+  `ok: true` with `checked: 0` — but no reachable vacuous default gate was found, and the four
+  reasons are measured: the Python `required_labels()` refuses a heavy section with no derived
+  label, `parseGateLines()` refuses absent machine lines AND an empty label array, an exit-zero
+  producer that created no artifact was refused with exit 2, and a report lacking required suites
+  yields `not-scheduled` rather than a pass. (2) A NON-EMPTY but WRONG list is structurally
+  accepted, because the pure evaluator trusts the list it is handed: it checks that every
+  supplied label ran and passed, not that the supplied list is the right one. (3) The textual
+  derivation cannot guarantee recognition of every future consumer syntax, and a consumer whose
+  read it fails to parse contributes no label — which is why item 1 above is a refusal rather
+  than a warning. (4) The report guard proves PRE-EXISTENCE, not authorship: a concurrent writer
+  to the same path is outside what it can see.

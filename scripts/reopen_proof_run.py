@@ -30,14 +30,34 @@ WHAT IT IS NOT
 It is not a new capture format and not a second proof: it drives the same real three-role
 funnel (fake external MT5 only) whose temporary database is closed and reopened, reads the
 same two real HTTP endpoints and runs the same four surfaces. It never touches the committed
-fixture and never runs git. Everything it writes goes under ONE owned directory — the run
-directory in an ordinary run, and the `--gate-capture` directory (the capture, its log and its
-stamp) in gate mode, as set out below. It also disables the caches its children would otherwise
-leave behind in the repository (`-p no:cacheprovider` and `PYTHONDONTWRITEBYTECODE=1`), because
-exporting
-`TEMP`/`TMP`/`TMPDIR` does not constrain them; the vitest children may still refresh their own
-gitignored transform cache under `frontend/node_modules/`. The database it creates is disposable,
-under the owned directory, and nothing is committed.
+fixture and never runs git. Every file THIS SCRIPT writes goes under ONE owned directory — the
+run directory in an ordinary run, and the `--gate-capture` directory (the capture, its log and
+its stamp) in gate mode, as set out below. It also disables the caches its own Python children
+would otherwise leave behind in the repository (`-p no:cacheprovider` and
+`PYTHONDONTWRITEBYTECODE=1`), because exporting `TEMP`/`TMP`/`TMPDIR` does not constrain them.
+The database it creates is disposable, under the owned directory, and nothing is committed.
+
+WHAT IT DOES **NOT** CONFINE, measured rather than assumed
+---------------------------------------------------------
+"Every file this script writes is under the owned directory" is a different statement from
+"nothing outside it changes", and the difference is the whole reason this section exists.
+
+* **The vitest cache.** Vitest writes `results.json` and its transform cache under
+  `<frontend>/<vite cacheDir>/vitest/<project-hash>/`, which is
+  `frontend/node_modules/.vite/vitest/…` unless `cacheDir` moves. `--gate-capture` never runs
+  vitest, so this is about the frontend gate that runs OVER its capture:
+  `frontend/vite.config.ts` points `cacheDir` at `<gate dir>/vite-cache` when — and only when —
+  the caller set `RTB_U4B_GATE_DIR`. A redirected gate therefore leaves
+  `frontend/node_modules/.vite/` untouched, and a bare `npm test` keeps using it.
+* **The TypeScript build info**, at `frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo` and
+  `tsconfig.node.tsbuildinfo`, named by `tsBuildInfoFile` in the committed `tsconfig.app.json`
+  and `tsconfig.node.json`. NOTHING here moves it, in either mode: only a `tsc -b` run writes
+  those files, and they land in `node_modules/.tmp` whatever `RTB_U4B_GATE_DIR` says.
+* **`frontend/node_modules/.vite-temp/`**, where vite bundles the config it loads. Vite creates
+  and removes that itself on every invocation, redirected or not.
+
+None of the three is a capture, a report or a log, and none of them is deleted here either:
+they are the tools' own caches, and this script's confinement claim is about what it writes.
 
 EXIT CODES
 ----------
@@ -111,10 +131,29 @@ it was pointed at; the vitest setup creates the gate directory itself when gate 
 an explicit capture, because the JSON reporter has to write the guard's report inside it.
 
 `TEMP`/`TMP`/`TMPDIR` are pointed at the owned `tmp/` for every child process in EITHER mode,
-so the producer's pytest tree and the frontend's caches land inside the owned directory instead
-of the machine's ambient temp. It also CLEARS an inherited `RTB_U4B_REOPEN_PROOF_CORE` for every
-child process: a run that means to use the complete capture it just produced must not be able to
-read a different artifact because of an ambient override.
+so the producer's pytest tree and the frontend's temp files land inside the owned directory
+instead of the machine's ambient temp. It also CLEARS an inherited `RTB_U4B_REOPEN_PROOF_CORE`
+for every child process: a run that means to use the complete capture it just produced must not
+be able to read a different artifact because of an ambient override.
+
+WHERE EVERY ARTIFACT AND CACHE ACTUALLY LANDS
+---------------------------------------------
+
+* **This script's own outputs.** The capture (`u4b-reopen-proof.json`), the producer log
+  (`producer.log` in the run mode, `gate-producer.log` in gate mode), the stamp
+  (`gate-stamp.json`), the run mode's `suites/<name>.{json,log}`, and `tmp/`. Every one of them
+  lands under the ONE owned directory that mode resolved.
+* **The gate's JSON report** — `<gate dir>/vitest-report-<uuid>.json`. The vitest setup names it
+  and vitest's JSON reporter writes it; this script never does. `RTB_U4B_GATE_DIR` is what
+  moves it, and a caller-declared `RTB_U4B_GATE_REPORT` that already holds a file is refused
+  before that reporter can truncate it.
+* **The vitest cache** — `<gate dir>/vite-cache/vitest/<hash>/` when `RTB_U4B_GATE_DIR` is set,
+  else `frontend/node_modules/.vite/vitest/<hash>/`. This script never writes it; the frontend's
+  vite config decides it, and only a redirected gate moves it.
+* **The `tsc` build info** — `frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo` and
+  `tsconfig.node.tsbuildinfo`, named by the committed tsconfigs and never moved here.
+* **Vite's config bundle** — `frontend/node_modules/.vite-temp/`, created and removed by vite
+  itself on every invocation, redirected or not.
 
 RUN (cwd = repository root)
     ./.venv/Scripts/python.exe scripts/reopen_proof_run.py
@@ -565,14 +604,26 @@ def main(argv: list[str] | None = None) -> int:
         description=(
             "Produce a COMPLETE after-reopen capture in one owned directory, verify it, and "
             "run the three frontend suites against it with no skips."
-        )
+        ),
+        epilog=(
+            "Destinations: this script writes the capture, its log, its stamp and a tmp/ under "
+            "--out (or RTB_U4B_GATE_DIR, or the default owned directory). It does NOT confine "
+            "the vitest cache — frontend/node_modules/.vite/vitest/<hash>/ unless the CALLER "
+            "sets RTB_U4B_GATE_DIR, which makes the frontend's vite config put it at "
+            "<gate dir>/vite-cache — nor the tsc build info at "
+            "frontend/node_modules/.tmp/tsconfig.{app,node}.tsbuildinfo, which the committed "
+            "tsconfigs fix in either mode — nor frontend/node_modules/.vite-temp/, which vite "
+            "creates and removes itself."
+        ),
     )
     parser.add_argument(
         "--out",
         default=None,
         help=(
             "the owned directory to write into; default: the fixed run directory under "
-            "RTB_REOPEN_PROOF_OUT, else .rtb-oos-visual-check/"
+            "RTB_REOPEN_PROOF_OUT, else .rtb-oos-visual-check/. The capture, its log, the "
+            "stamp and tmp/ land here; the vitest cache and the tsc build info do not (see "
+            "the destinations note below)"
         ),
     )
     parser.add_argument(

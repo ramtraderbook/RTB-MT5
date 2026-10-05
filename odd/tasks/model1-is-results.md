@@ -2987,10 +2987,14 @@ shared gate directory and every other dirty path were not touched.
   inside-owned accepted), and six report-enforcement refusals: a skipped label, a failed label, a
   label missing from a suite that ran, a suite that never ran, and a report carrying no `testResults`
   (both `{}` and `null`). It imports the module's own exported functions, so it cannot drift from them.
-- **One limit of that addition, stated rather than glossed:** `frontend/tsconfig.app.json` includes
-  only `src`, so neither this test file nor the setup module it tests is type-checked by `tsc -b`
-  (which is exit 0 here, and oxlint is exit 0 with eight pre-existing warning lines naming none of
-  these files). That is a property of where the gate module lives, not of this addition, and no build
+- **One limit of that addition — and this sentence originally stated it WRONG, see the correction
+  below.** What is true: `frontend/tsconfig.app.json` includes only `src`, so the *test file*
+  `frontend/test/u4b-proof-global-setup.test.ts` is not type-checked by `tsc -b`, while the *setup
+  module it tests* **is**, because `tsconfig.node.json` includes `vite.config.ts`, which imports
+  `./test/u4b-proof-global-setup.ts`. Measured with `npx tsc -p tsconfig.node.json --listFiles` (exit
+  0): the program lists `frontend/test/u4b-proof-global-setup.ts` and does not list the `.test.ts`
+  file. So `tsc -b` exiting 0 carries real weight for the gate module, and oxlint is exit 0 with
+  eight pre-existing warning lines naming none of these files. No build
   config was edited to change it.
 - **The worker's disclosed deviation, kept visible:** one `CORE + GATE=1` control run was made without a
   gate-directory redirect, so vitest's reporter created an empty 483 B report at
@@ -3001,3 +3005,224 @@ shared gate directory and every other dirty path were not touched.
   control test resolved the repository root from a `cd` into `frontend/`, so its log path pointed at a
   nonexistent `frontend/.rtb-oos-visual-check/...` and the command exited 1 for that reason alone. The
   second run, with the root spelled out, is the measurement above.
+
+## Fix round 3 -- task_2b163615dda8 / ctx_bee51206cd9d (2026-10-05, the two residual defects)
+
+A second independent verifier closed every functional check from round 2 and required two corrections
+plus accuracy of the records. Both are closed here BY MEASUREMENT, not by argument, and the records are
+re-measured rather than copied. The parent commits and re-verifies; this round staged nothing.
+
+**Confinement, and the ONE deviation, disclosed rather than cleaned.** Every created path is under
+`C:\Users\Administrator\Desktop\RTB-MT5\.rtb-oos-visual-check\delivery-commits-01\fix-round-03\`
+(`logs/`, `temp/`, `gate-capture-01/`, `candidate-01/`); `TEMP`/`TMP`/`TMPDIR` were exported there
+before every child, and every child's output went to an owned log read back bounded (greps and
+`head -c`, never the 14 MB capture). ONE created file sits outside that tree and stays there because
+cleanup is prohibited: the FIRST control run of this round was made WITHOUT a gate-dir redirect, so
+the JSON reporter created
+`delivery-commits-01/gate-capture-01/vitest-report-78f3a5ba-457c-4fe4-b387-5c37d6e4193e.json`
+(9,722 B) and rewrote `frontend/node_modules/.vite/vitest/da39a3ee…/results.json` (4,986 -> 4,987 B,
+mtime 1791233221 -> 1791234067). Every later run redirected the gate. The `tsc -b` validation
+refreshed `frontend/node_modules/.tmp/tsconfig.{app,node}.tsbuildinfo` -- the pre-existing build info
+that nothing here confines -- and the gitignored tool caches; nothing was deleted, no git state was
+mutated, and the 16 unrelated dirty paths, `HEAD/`, `NUL`, `research.db*` and `frontend/test-results/`
+were not touched (mtimes still predate this round).
+
+### Correction 1 -- the refusal now precedes the reporter, and it took THREE measurements to get there
+
+**The finding was real and reproduced before anything was changed.** With `RTB_U4B_GATE_REPORT`
+pointing at an existing file, the pre-fix code printed `JSON report written to` that same file, and
+only then refused in teardown: the evidence that justified the refusal had already been destroyed by
+the reporter's own truncation.
+
+**The rule is now one pure function**, `reportPreExistenceRefusal(requested, preexisted)` -> the
+refusal message or `null`, exported from `frontend/test/u4b-proof-global-setup.ts`. The message keeps
+its exact wording (the path, `already existed before this invocation started`, and `every invocation
+names its own report path`), and six committed control cases in
+`frontend/test/u4b-proof-global-setup.test.ts` assert it -- including a source-scan case that requires
+the sentence to exist ONCE in the module and both call sites to go through the function.
+
+**Where it is enforced, and why the obvious answer was not enough.** `setup()` refuses by it first
+(the requirement as written). That refusal ALONE is measurably insufficient: vitest ends a run whose
+global setup threw, its JSON reporter rewrites `outputFile` on the way out, and the declared file came
+back as an EMPTY report. So `vite.config.ts` also calls the same function at CONFIG EVALUATION, before
+the reporter object exists, and that is the enforcement point which actually protects the file. The
+teardown repeats it through the same function as a third, independent arm.
+
+Measured end to end, three runs of the SAME invocation (cwd `frontend`, gate dir redirected, an
+existing capture named explicitly, `RTB_U4B_REOPEN_PROOF_GATE=1`, a 90-test filtered suite):
+
+| Enforcement point | exit | `JSON report written to` printed | report before -> after |
+|---|---|---|---|
+| teardown only (pre-fix, `logs/m0-repro-preexisting-report.log`) | 1 | yes, once | 30,091 B, sha256 `8831f80d6fca88dd…`, mtime 1791233974 -> **28,719 B**, sha256 `352ea07420138a15…`, mtime 1791233979 |
+| `setup()` only (`logs/m1-fixed-preexisting-report.log`) | 1 | yes, once | 30,087 B, mtime 1791234133 -> **483 B** (empty report), mtime 1791234134 |
+| config evaluation (`logs/m1b-fixed-preexisting-report.log`) | 1 | **no, zero times** | 30,093 B, sha256 `c41f79caa9c13891…`, mtime 1791234182 -> **byte-identical: same size, same SHA-256, same mtime 1791234182** |
+
+The final run's output is a `Startup Error` naming the path and the rule, raised while vite loads the
+config, so no suite ran, no capture was provisioned and no reporter existed. That is the acceptance
+evidence: exit 1, bytes and mtime unchanged, and `JSON report written to` absent from the whole run.
+
+### Correction 2 -- the cache is confined WHERE IT CAN BE, and the claim now matches
+
+**The experiment came back on the branch that lets it be confined, so nothing is faked.** Vitest
+4.1.10 resolves its own cache as `resolve(root, dir || 'node_modules/.vite', 'vitest',
+sha1(projectName))` (`VitestCache.resolveCacheDir`, read in `node_modules/vitest`), and `dir` comes
+from vite's `cacheDir` -- `test.cache.dir` is marked deprecated in favour of exactly that. So
+`frontend/vite.config.ts` now sets `cacheDir` to `<gate dir>/vite-cache` **when, and only when,**
+`RTB_U4B_GATE_DIR` is set (exported as the pure `gateViteCacheDir(env)`), and leaves vite's default --
+and its warm deps cache -- untouched for a bare `npm test`.
+
+Measured on a redirected `npm test` (cwd `frontend`):
+
+* `frontend/node_modules/.vite` BEFORE: 16 files; AFTER: the same 16 files, byte-for-byte the same
+  sizes and mtimes (`diff` of `size mtime path` inventories is empty; newest entry still
+  `vitest/da39a3ee…/results.json`, mtime 1791234067.5492009). **Nothing new appeared there.**
+* That run's own `results.json` landed at
+  `<owned>/gate-capture-01/vite-cache/vitest/da39a3ee5e6b4b0d3255bfef95601890afd80709/results.json`.
+* Contrast, from the one UNREDIRECTED run of this round: `frontend/node_modules/.vite/vitest/da39a3ee…/
+  results.json` was rewritten 4,986 -> 4,987 B. That is the leak the verifier observed, reproduced.
+* No dependency-resolution breakage: the full suite passed with zero skips (below). Test libraries
+  are resolved from `node_modules` paths, and test-mode `deps.optimizer` is disabled, so nothing had to
+  be re-bundled into the new cache directory.
+
+**Documentation corrected to say what is true, in both places that said otherwise.**
+`backend/tests/fixtures/reopen_proof/README.md` no longer claims "both test runners' caches land inside
+the owned directory"; its `Isolated` bullet now names each artifact and cache and where it ACTUALLY
+lands -- capture, logs, gate report, `node_modules/.vite/vitest/<hash>/` (moved only by the redirect),
+`node_modules/.tmp/tsconfig.{app,node}.tsbuildinfo` (never moved; fixed by the committed tsconfigs,
+commit eb937492, which were NOT edited) and `node_modules/.vite-temp/` (vite's own config bundle).
+`scripts/reopen_proof_run.py` gained a `WHAT IT DOES **NOT** CONFINE` section, a `WHERE EVERY ARTIFACT
+AND CACHE ACTUALLY LANDS` list, and an `--help` epilog saying the same thing, replacing the sentence
+that acknowledged the vitest cache in one place while the confinement claim contradicted it in another.
+
+### Records, re-measured this round rather than copied
+
+* **Suite totals, final byte state:** `npm test` = **58 test files, 1075 passed, 0 skipped (1075)**, exit
+  0, 92.30s. The previous record said 57 / 1054; those were measured BEFORE the control test file
+  existed. The gate's own three suites are unchanged at `backtest 90 / final-results 60 /
+  role-snapshot 19` = **169 labels, 0 skips**, and `frontend/test/u4b-proof-global-setup.test.ts` is
+  **21 tests** (`15 + the 6 cases this round added`, 8 ms). 21 + 1054 = 1075, and 57 + 1 = 58:
+  the totals are explained by the two additions rather than rounded into place.
+* **The isolation checker's sweep, measured TWICE** (a full run and a `--check-only` re-proof, both
+  exit 0, identical): content proof **1,574 files** hashed in 0.16s and equal to HEAD's blob OIDs;
+  loaded-module sweep **164 of 813** reported module files over **869 `sys.modules` entries**, every
+  selected one inside the candidate; admission **176 resolved paths**; stages `pure-read 2 passed`,
+  `selected-final 91 passed`, `feature-proof-gate 14 labels`, capture written by candidate bytes
+  14,421,841 B. The correction brief quoted 164/812/868 and 1,574; **813/869 is what this round
+  observed, twice**, matching the older record rather than the newer one. Rather than pick the
+  flattering number, both observations are recorded here.
+* **The asset half's scope, stated precisely:** the asset proof covers the `backtest` page's inlined
+  assets ONLY -- the 8 files `backtest/page.css`, `backtest/page.js`, `shared/base.css`,
+  `shared/charts.js`, `shared/criteria.js`, `shared/format.js`, `shared/snapshot-renderer.js`,
+  `shared/tokens.css` (js 167,326 B, css 32,980 B). It is not a proof about every page's assets.
+* **The stale in-gate-control comment is corrected.** The module no longer says no committed frontend
+  test surface exists; it names `frontend/test/u4b-proof-global-setup.test.ts` as the test-file surface
+  and states what the in-gate control adds ON TOP of it: reach, because it runs on every invocation
+  including a filtered one that never selects the control suite.
+
+### The verifier's finding on the derived label list, recorded as a disclosed limit
+
+Recorded in `backend/tests/fixtures/reopen_proof/README.md` and here, because it is a property of the
+evaluator and not a to-do:
+
+1. An **EMPTY required list** makes `evaluateGateReport` return `ok: true` with `checked: 0`. No
+   REACHABLE vacuous default gate was found, and that is measured rather than assumed: the Python
+   `required_labels()` REFUSES a heavy section with no derived label; `parseGateLines()` refuses absent
+   machine lines AND an empty label array; an exit-zero producer that created no artifact was refused
+   with exit 2 (measured in round 2); and a report lacking required suites yields `not-scheduled`
+   rather than a pass.
+2. A **non-empty but WRONG list** is structurally accepted: the pure evaluator trusts the list it is
+   handed and checks only that every supplied label ran and passed, never that the list is the right one.
+3. The **textual derivation cannot guarantee recognition** of every future consumer syntax. A consumer
+   whose read it fails to parse contributes no label -- which is why limit 1 is a refusal instead of a
+   warning.
+4. The report guard proves **pre-existence, not authorship**: a concurrent writer to the same path is
+   outside what it can see.
+
+### Validation actually executed this round
+
+| # | Command (cwd) | Observed |
+|---|---|---|
+| 1 | the three correction-1 runs (frontend, gate redirected) | exit 1 / 1 / 1; `JSON report written to` 1 / 1 / **0**; report bytes 30,091->28,719 / 30,087->483 / **30,093->30,093** (see the table above) |
+| 2 | `npm test` (frontend, `RTB_U4B_GATE_DIR` redirected) | **exit 0**, `58 passed`, `1075 passed (1075)`, **0 skipped**, 92.30s; `RTB-GATE-PRODUCER-CALLS=1` (capture REUSED, stamp matched); 7/7 labels `passed`; `.vite` before == after |
+| 3 | `npx vitest run report/backtest/page.test.js` with an explicit capture + `GATE=1` | `Tests 90 passed (90)` but **exit 1**, naming the 4 labels `NOT-SCHEDULED` |
+| 4a | `RTB_U4B_REOPEN_PROOF_CORE=<core> npx vitest run` (three gate suites) | **exit 0**, 3 files, `162 passed, 7 skipped (169)` |
+| 4b | the same with `RTB_U4B_REOPEN_PROOF_GATE=1` | **exit 1**, refusal naming `capture.pages`, `capture.narrative_blocks`, `capture.lifecycle_cases` |
+| 5 | `npx tsc -b` (frontend) | **exit 0** |
+| 5 | `npm run lint` (frontend) | **exit 0**, 8 pre-existing warnings, none naming a changed file |
+| 5 | `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_candidate_isolation.py` | **exit 0**, 19 passed in 1.09s |
+| 5 | `git ls-files -z '*.py' \| xargs -0 ruff check` | **exit 0**, `All checks passed!` in both xargs invocations (663 tracked `.py` files) |
+| 6 | `reopen_proof_run.py --gate-capture --out <owned>/reuse-check-01 --reuse <committed core>` | **exit 2**, `INCOMPLETE: missing capture.lifecycle_cases, capture.narrative_blocks, capture.pages`; the directory was never created |
+| -- | `scripts/candidate_isolation_check.py --out <owned>/candidate-01` and again with `--check-only` | **exit 0 / exit 0**; 1,574 files, sweep 164/813/869, 176 resolved paths, stages 2/91/14, capture 14,421,841 B |
+| 7 | `git status --porcelain` before and after | 16 unrelated entries, unchanged; the only new entries are this round's five changed surfaces (and this document) |
+
+### Honest limits
+
+1. The correction-1 acceptance run is a FILTERED suite (90 tests) with an explicit capture. The refusal
+   does not depend on either, and it is visible in the full `npm test` path too (rewriting the report of
+   a 1,075-test run is exactly what the pre-fix behaviour did not do here) -- but the three-run table
+   above is the filtered invocation, stated as such.
+2. The final `npm test` ran after the LAST executable edit. The edits to this document and to
+   `backend/tests/fixtures/reopen_proof/README.md` came after it; neither is exercised by any runner
+   and neither is a gate input (the gate digest covers `backend/src/**`, `frontend/report/**`, the
+   producer test and `scripts/reopen_proof_run.py`).
+3. What is and is not type-checked (this bullet originally repeated the parent's refuted claim, so it is
+   restated from measurement): `tsc -p tsconfig.node.json --listFiles` lists
+   `frontend/test/u4b-proof-global-setup.ts`, because `tsconfig.node.json` includes `vite.config.ts`
+   and that config imports the setup module - so the gate module IS type-checked and `tsc -b` exit 0
+   proves something about it. The `.test.ts` control file is NOT in that program, and the six new
+   cases therefore ship untype-checked; no tsconfig was edited to change either fact.
+4. The `cacheDir` redirect was measured on the vitest path this repository uses (one project, no
+   workspace name, so the cache project hash is `sha1('')`). A multi-project workspace would add one
+   directory per project name under the same redirected root -- the same mechanism, not a second one.
+5. The empty-required-list branch is unreachable through every path measured (limit 1 above) but is not
+   pinned by an end-to-end control, for the same reason the runner's completeness refusal is code-read:
+   reaching it needs a fabricated derivation failure, which would be evidence about the control.
+6. The stray 9,722 B report and the rewritten `results.json` from this round's one unredirected run stay
+   where they are: cleanup is prohibited, and neither is in a path this round's records describe as
+   confined.
+
+Changed surfaces, with SHA-256 at the time of writing: `frontend/test/u4b-proof-global-setup.ts`
+`0a6b193e71da7d23ead3676e3b426b3637ab9e8626aa1c97f96cfaad80c44697`;
+`frontend/test/u4b-proof-global-setup.test.ts`
+`8b60213245d7e67643b350248acb195513a78f2aaac8fbdd5ea9d13b5fb0361d`; `frontend/vite.config.ts`
+`36ffc5c4d2019141a9e4e07f2e539faa46beace3259f8821d816b0422d319eaf`;
+`scripts/reopen_proof_run.py`
+`774ae16f5e57666526dcedd66e139decc9bc948bc8421b3c3612559c1fd104e3`;
+`backend/tests/fixtures/reopen_proof/README.md`
+`fbb5c86865ae1d1e5f7ffb8aad67d89af2e4f7071c896015d59ac612be4d72a0`; and this document, whose own hash
+necessarily changes with this append. `frontend/report/**`, `frontend/src/**`, `package.json`,
+`pyproject.toml`, `docs/`, `.pi/`, `research.db*`, the tsconfigs, `scripts/candidate_isolation_check.py`,
+`backend/tests/test_candidate_isolation.py` and the other `odd/tasks/*.md` files were NOT touched.
+
+
+## Parent adjudication of fix round 3 (before committing)
+
+- **Correction 1 accepted as implemented, not as briefed.** My instruction said the pre-existing report
+  must be refused "in `setup()` itself". The worker did that AND measured it to be insufficient: with the
+  refusal only in `setup()` the run still exited 1 after the reporter rewrote the target from 30,087 B to
+  483 B. The operative enforcement is therefore the throw at vite CONFIG EVALUATION, which is the only
+  point that precedes the reporter, with `setup()` and teardown repeating the same rule through the single
+  exported `reportPreExistenceRefusal`. The accepted evidence is the three-way comparison it reported:
+  teardown-only 30,091 -> 28,719 B (SHA-256 changed), `setup()`-only 30,087 -> 483 B, config-evaluation
+  30,093 B with identical SHA-256 `c41f79caa9c13891…` and identical mtime `1791234182`, exit 1, and zero
+  `JSON report written to` lines. Where the brief and the measurement disagreed, the measurement won.
+- **Correction 2 landed on the "honoured" branch and is not faked.** `gateViteCacheDir()` plus vite
+  `cacheDir` move the vitest cache under `<RTB_U4B_GATE_DIR>/vite-cache` ONLY when the caller redirected
+  the gate; a redirected `npm test` left `frontend/node_modules/.vite` byte-identical (16 files, identical
+  sizes and mtimes, diff empty) while the run's own `results.json` appeared inside the owned directory.
+  `test.cache.dir` was rejected because vitest 4.1.10 marks it deprecated. Unredirected runs still use the
+  default cache, and the README/docstrings now say which caches are confined (`node_modules/.tmp`
+  tsbuildinfo and `node_modules/.vite-temp` are NOT, and moving them would mean editing committed
+  tsconfigs that are outside the authorized surfaces).
+- **A claim the worker repeated from me, corrected here rather than left standing.** Its risks named the
+  setup module as untype-checked; measurement says the module IS in the `tsconfig.node.json` program
+  (`--listFiles` lists it) and only the `.test.ts` file is not. Both affected bullets were rewritten above.
+- **One number the two rounds disagree on, recorded instead of reconciled.** The isolation checker's
+  import sweep measured 164 of 812 module files over 868 `sys.modules` entries in round 2 and 164 of 813
+  over 869 in round 3, twice, on the same committed code against the same HEAD tree. Nothing in the
+  checker asserts a fixed count: what it asserts is that every loaded module under `backend/src` resolves
+  inside the candidate. So the containment claim stands and the exact counts are invocation-dependent
+  measurements, quoted per run, never as constants.
+- **Accepted deviation.** The round's first control run had no gate-directory redirect and so wrote one
+  9,722 B report into `gate-capture-01/` and refreshed the default vitest cache and the `.tmp` tsbuildinfo
+  files. Everything after it was redirected. Nothing was cleaned, per the standing prohibition.
