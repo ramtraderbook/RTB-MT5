@@ -20,9 +20,13 @@
  *
  * OUTPUT ROOTS, AND WHY BOTH ARE REDIRECTABLE
  * -------------------------------------------
- * A verifier who cannot confine a gate's outputs cannot run it, so every destination is chosen
- * before any child starts, resolved to an absolute path, and required to live inside this
- * checkout's owned tree:
+ * A verifier who cannot confine a gate's outputs cannot run it, so every destination is
+ * resolved to an absolute path and required to live inside this checkout's owned tree — but
+ * ONLY for an invocation that will actually produce gate output. Which invocation that is, is
+ * decided first and in ONE place: `planGateDestinations()` below resolves the mode table and,
+ * when it does not come out enforcing, validates NO destination, reads NO caller-declared path
+ * and configures NO JSON reporter. `vite.config.ts` reads that same single resolution, so the
+ * decision cannot mean two things. The destinations themselves are:
  *
  * * `RTB_U4B_GATE_DIR` moves the gate's ONE directory — the capture, the producer log and the
  *   machine-readable report. Default:
@@ -37,10 +41,46 @@
  *   REFUSAL, never accepted as this run's evidence. Nothing is deleted — uniqueness is the
  *   mechanism, not cleanup.
  *
+ * GATE VARIABLES STRANDED IN A DEVELOPER ENVIRONMENT DO NOT REFUSE A NON-GATE RUN
+ * ------------------------------------------------------------------------------
+ * This module used to resolve and validate both destinations while it was being IMPORTED, and
+ * `vite.config.ts` validated the report path at CONFIG EVALUATION — before anything asked which
+ * mode this invocation is in. A caller who had exported `RTB_U4B_GATE_REPORT` or
+ * `RTB_U4B_GATE_DIR` for an earlier run therefore refused a later invocation that was not the
+ * gate at all, and a `vite build` or dev server (which import this same config and produce no
+ * gate output) inherited the same refusals. Measured by the round-3 verifier, with
+ * `RTB_U4B_REOPEN_PROOF_GATE` unset:
+ *
+ * * a pre-existing `RTB_U4B_GATE_REPORT` under an owned `RTB_U4B_GATE_DIR` -> exit 1, the
+ *   pre-existence refusal, naming the file (the sentence itself lives in
+ *   `reportPreExistenceRefusal()` and nowhere else in this module);
+ * * that same report path with no `RTB_U4B_GATE_DIR` -> exit 1, "outside the gate directory";
+ * * an outside-owned `RTB_U4B_GATE_DIR` -> exit 1, "outside ... the owned tree".
+ *
+ * The narrowing is TWO properties, and the second is what makes the first safe rather than a
+ * way to reopen the round-3 overwrite defect:
+ *
+ * 1. the three destination rules — the gate directory's containment, the report path's
+ *    containment, and its pre-existence — are applied ONLY when `planGateDestinations()`
+ *    returns `enforce: true`, which requires BOTH a mode that enforces the gate AND a config
+ *    load made by vitest itself (`isVitestConfigLoad()`: `process.env.VITEST === "true"`,
+ *    which `prepareVitest()` sets before it resolves a config file, so the marker is already
+ *    there when this module is evaluated);
+ * 2. an invocation that does not enforce the gate configures NO `outputFile` at all, so the
+ *    caller's declared report path is never opened by anything — `test.reporters` is
+ *    `["default"]` in that case. Narrowing the CHECK while still writing the file would hand
+ *    back the defect round 3 closed: the reporter truncates its `outputFile`, so a refusal
+ *    that happens after the truncation has already destroyed the evidence it cites.
+ *
+ * Neither half weakens a gate-enforcing invocation, which still refuses, still refuses before
+ * the reporter exists, and still leaves a pre-existing file byte-identical (measured, three
+ * ways, in `odd/tasks/model1-is-results.md`).
+ *
  * A CALLER-DECLARED REPORT PATH THAT ALREADY HOLDS A FILE IS REFUSED
  * ------------------------------------------------------------------
  * The rule is ONE pure function, `reportPreExistenceRefusal()`, and it is enforced at two
- * points because measurement says one of them is not enough:
+ * points because measurement says one of them is not enough. Both points sit inside the
+ * `enforce: true` case: an invocation with no report has no path to protect.
  *
  * * `vite.config.ts` calls it at CONFIG EVALUATION, before the JSON reporter exists. That is
  *   the refusal which actually protects the file: vitest's reporter truncates its `outputFile`
@@ -49,10 +89,12 @@
  *   objecting, a declared 30,091 B report came back 28,719 B before the refusal was printed;
  *   with `setup()` objecting, it came back 483 B (an empty report) and the refusal was still
  *   printed. Throwing at config evaluation leaves no reporter to write.
- * * `setup()` calls it immediately after the mode-table control and BEFORE `planForEnv()`
- *   decides anything, before the producer step, before any suite starts. It is this module's
- *   own refusal point and the one a reader here sees; the config covers the window in which
- *   this module has not been loaded yet.
+ * * `setup()` calls it after the mode table has been resolved and after `planForEnv()` has
+ *   decided the mode, and before the producer step and any suite starts. It is this module's
+ *   own refusal point and the one a reader here sees, for a caller that reached this module
+ *   without the config having refused first (a control, or an importer of this module). On its
+ *   own it was measured to be too late to protect the file, which is why the config's copy
+ *   exists.
  *
  * The teardown repeats it through the same function, so a caller that reaches
  * `enforceGateReport` without going through either has no third wording to learn.
@@ -73,6 +115,13 @@
  *    `RTB_U4B_REOPEN_PROOF_GATE=1` was asked for as well.
  * 4. Neither set: provision through the committed producer step into the gate directory. GATE
  *    MODE is on.
+ *
+ * A mode that enforces the gate is NOT by itself enough to reserve a destination: the second
+ * half of `planGateDestinations()` also requires that this config load is a vitest run. The two
+ * agree on every vitest invocation, because vitest sets its marker before it reads the config;
+ * they differ only where a mode that would enforce the gate is resolved by something that is
+ * not vitest — a build, the dev server, or a control importing this module — and that produces
+ * no gate output, so it reserves nothing and refuses nothing.
  *
  * GATE MODE means two things, and both fail closed:
  *
@@ -129,9 +178,12 @@
  *   `<root>/<vite cacheDir>/vitest/<sha1(project name)>/` and writes `results.json` and its
  *   transform cache there, so a run that leaves `cacheDir` alone writes inside
  *   `frontend/node_modules/.vite/` whatever `TEMP` points at. `vite.config.ts` therefore
- *   points vite's `cacheDir` at `<gate dir>/vite-cache` WHEN — and only when — the caller has
- *   already redirected the gate with `RTB_U4B_GATE_DIR`, through `gateViteCacheDir()`. A bare
- *   `npm test` keeps the default and its warm cache by design.
+ *   points vite's `cacheDir` at `<gate dir>/vite-cache` WHEN — and only when — this invocation
+ *   reserves the gate's destinations and the caller has ALREADY redirected the gate with
+ *   `RTB_U4B_GATE_DIR`; both halves come from the one resolution, which reaches
+ *   `gateViteCacheDir()`. A bare `npm test` keeps the default and its warm cache by design, and
+ *   so does an invocation that is not the gate: a non-gate run must not write into a gate
+ *   directory either, so its cache stays where vite puts it by default.
  * * the TypeScript build info at `frontend/node_modules/.tmp/tsconfig.{app,node}.tsbuildinfo`.
  *   That path comes from the committed `tsconfig.*.json` (`tsBuildInfoFile`), and NOTHING here
  *   moves it, in either mode: a `tsc -b` run writes there whether or not the gate is
@@ -157,6 +209,26 @@ export const PRODUCER_CMD_ENV = "RTB_U4B_PRODUCER_CMD";
 export const GATE_DIR_ENV = "RTB_U4B_GATE_DIR";
 /** The exact report file of THIS invocation. Set by this module; honoured if already set. */
 export const GATE_REPORT_ENV = "RTB_U4B_GATE_REPORT";
+/** The marker vitest's own CLI sets before it resolves a config file. */
+export const VITEST_LOAD_ENV = "VITEST";
+
+/**
+ * True when THIS config load is happening inside a vitest run.
+ *
+ * `prepareVitest()` sets `process.env.VITEST = "true"` and only then builds the vite server
+ * whose `resolveConfig()` evaluates `vite.config.ts` (vitest 4.1.10,
+ * `dist/chunks/cli-api.BK8pd4xc.js`), so the marker is already present when this module is
+ * imported. It is the ONE thing that separates a test run — the only invocation that produces
+ * gate output — from `vite build` and the dev server, which import the same config and produce
+ * none of it. Those must not be refused for a caller's leftover gate variables: they are not
+ * the gate.
+ *
+ * The predicate is a pure function of an environment object so the committed control can pin
+ * both of its values without a run.
+ */
+export function isVitestConfigLoad(env: Record<string, string | undefined>): boolean {
+  return env[VITEST_LOAD_ENV] === "true";
+}
 
 /** The producer step's one-line interface: `RTB-GATE-CAPTURE=<path>`, and the labels line. */
 const CAPTURE_LINE = "RTB-GATE-CAPTURE=";
@@ -254,8 +326,6 @@ export function resolveGateDir(
   return dir;
 }
 
-export const GATE_DIR = resolveGateDir(process.env);
-
 /**
  * Vite's `cacheDir` for a redirected gate invocation, or `null` to leave the default alone.
  *
@@ -270,6 +340,11 @@ export const GATE_DIR = resolveGateDir(process.env);
  * beside it) exactly where it was: moving the cache is a confinement measure for a caller who
  * asked for one, not a change to the ordinary path. An invalid redirect throws here for the
  * same reason the setup refuses it — a destination nobody chose is worse than a refusal.
+ *
+ * `planGateDestinations()` is the only caller, from its `enforce: true` branch, so that throw is
+ * reachable only for an invocation that owns gate destinations. A non-gate invocation returns
+ * `null` from the plan WITHOUT calling this, because putting the cache inside a gate directory
+ * is a gate write like any other.
  */
 export function gateViteCacheDir(env: Record<string, string | undefined>): string | null {
   const declared = env[GATE_DIR_ENV]?.trim();
@@ -300,6 +375,10 @@ export function reportPreExistenceRefusal(requested: string, preexisted: boolean
  * looked. The name is unique per process, so "the report this run wrote" cannot be confused with
  * a report that was already on disk — and if the caller declared a path that already holds a
  * file, that file is REFUSED rather than read as this invocation's evidence.
+ *
+ * Reached only from `planGateDestinations()`' `enforce: true` branch. A non-enforcing invocation
+ * never resolves a report path at all, which is what makes "a non-gate run never writes the
+ * caller's report" structural rather than conventional: there is no path for it to write.
  */
 function reportPathFor(env: Record<string, string | undefined>, gateDir: string): {
   path: string;
@@ -326,11 +405,96 @@ function reportPathFor(env: Record<string, string | undefined>, gateDir: string)
   return { path, preexisted: existsSync(path) };
 }
 
-const RESOLVED_REPORT = reportPathFor(process.env, GATE_DIR);
-export const GATE_REPORT_PATH = RESOLVED_REPORT.path;
-export const GATE_REPORT_PREEXISTED = RESOLVED_REPORT.preexisted;
+/**
+ * The gate's destinations for THIS invocation, or the reason there are none.
+ *
+ * Callers use the union rather than a set of nullable paths because the decision is the whole
+ * point: `enforce: true` is the ONLY case in which a caller-declared report path or gate
+ * directory is read, validated or written, and `enforce: false` carries no report path at all,
+ * so no consumer can accidentally write the file this invocation declined to own.
+ */
+export type GateDestinations =
+  | { enforce: false; why: string }
+  | {
+      enforce: true;
+      gateDir: string;
+      viteCacheDir: string | null;
+      reportPath: string;
+      reportPreexisted: boolean;
+    };
+
+/**
+ * THE destination decision, as a pure function of the environment plus one fact about this
+ * config load. Both halves are required, and both are checked BEFORE any destination is read:
+ *
+ * 1. the resolved mode table (`planForEnv()`) must actually enforce the gate — `provision`, or
+ *    an explicit capture with `GATE=1` asked for as well;
+ * 2. this config load must be a vitest run (`isVitestConfigLoad()`), because `vite build` and
+ *    the dev server import this same config and produce no gate output for the rules to protect.
+ *
+ * Either half missing returns `enforce: false` with the reason, and NO caller-declared path is
+ * looked at: not `RTB_U4B_GATE_REPORT` (so a leftover pre-existing file cannot refuse the run),
+ * and not `RTB_U4B_GATE_DIR` (so a leftover destination outside the owned tree cannot either).
+ * Only when both hold are the rules applied, in the order that makes each refusal name the more
+ * basic problem: the gate directory first (nothing can be inside a directory that does not
+ * resolve), then the report path inside it.
+ */
+export function planGateDestinations(
+  env: Record<string, string | undefined>,
+  options: { vitestLoad: boolean },
+): GateDestinations {
+  const plan = planForEnv(env);
+  const enforcesGate = plan.kind === "provision" || (plan.kind === "explicit" && plan.gateMode);
+  if (!enforcesGate) {
+    return {
+      enforce: false,
+      why:
+        `the resolved plan (${plan.kind}) does not enforce the gate, so this invocation produces `
+        + "no gate output and none of the gate's destinations is read, validated or written",
+    };
+  }
+  if (!options.vitestLoad) {
+    return {
+      enforce: false,
+      why:
+        `${VITEST_LOAD_ENV} is not "true", so this config load is not a vitest run and produces `
+        + "no gate output; `vite build` and the dev server read the same config and must not be "
+        + "refused for a caller's leftover gate variables",
+    };
+  }
+  const gateDir = resolveGateDir(env);
+  const report = reportPathFor(env, gateDir);
+  return {
+    enforce: true,
+    gateDir,
+    viteCacheDir: gateViteCacheDir(env),
+    reportPath: report.path,
+    reportPreexisted: report.preexisted,
+  };
+}
+
+const DESTINATIONS = planGateDestinations(process.env, {
+  vitestLoad: isVitestConfigLoad(process.env),
+});
+
+/** The gate directory THIS invocation owns, or `null` when this invocation is not the gate. */
+export const GATE_DIR = DESTINATIONS.enforce ? DESTINATIONS.gateDir : null;
+/**
+ * Vite's `cacheDir` for THIS invocation, or `null` to leave vite's default alone: non-`null`
+ * only for a gate-enforcing invocation whose caller redirected `RTB_U4B_GATE_DIR`.
+ */
+export const GATE_VITE_CACHE_DIR = DESTINATIONS.enforce ? DESTINATIONS.viteCacheDir : null;
+/**
+ * The report file of THIS invocation, or `null` when this invocation produces no gate output.
+ * `vite.config.ts` configures NO JSON reporter when it is `null`, so the caller's declared
+ * report path is never opened — that is the property that makes the narrowing safe.
+ */
+export const GATE_REPORT_PATH = DESTINATIONS.enforce ? DESTINATIONS.reportPath : null;
+export const GATE_REPORT_PREEXISTED = DESTINATIONS.enforce ? DESTINATIONS.reportPreexisted : false;
 /** Every later module instance in this process (and every child) reads the same report path. */
-process.env[GATE_REPORT_ENV] = GATE_REPORT_PATH;
+if (GATE_REPORT_PATH !== null) {
+  process.env[GATE_REPORT_ENV] = GATE_REPORT_PATH;
+}
 
 function lastLine(stdout: string, prefix: string): string | null {
   const found = stdout
@@ -582,7 +746,7 @@ export function enforceGateReport(
     // By this point a pre-existing file has usually already been refused, and this arm exists
     // for a caller that reached the teardown without going through `setup()`.
     const preExistence =
-      resolve(reportPath) === resolve(GATE_REPORT_PATH)
+      GATE_REPORT_PATH !== null && resolve(reportPath) === resolve(GATE_REPORT_PATH)
         ? reportPreExistenceRefusal(reportPath, GATE_REPORT_PREEXISTED)
         : null;
     if (preExistence !== null) {
@@ -697,20 +861,29 @@ export function controlPlanForEnv(): string {
 
 export default async function setup(): Promise<(() => void) | void> {
   controlPlanForEnv();
-  // Immediately after the mode-table control, before the producer step and before any suite
-  // starts: a caller-declared report path that already holds a file is refused here.
+  // MODE FIRST, and that order is the correction this round made. The destination checks used
+  // to run at config evaluation and at import, BEFORE anything asked which mode this invocation
+  // is in, so gate variables stranded in a developer environment refused a run that was not the
+  // gate at all. `planForEnv()` is pure and decides the mode from the environment alone, so it
+  // is now evaluated before any caller-declared path is even read.
+  const plan = planForEnv(process.env);
+  if (plan.kind === "refuse") {
+    throw new Error(plan.reason);
+  }
+  // A caller-declared report path that already holds a file is refused here — but only when
+  // this invocation reserved one. `GATE_REPORT_PATH` is `null` whenever no gate output is
+  // produced, and in that case `vite.config.ts` configures no JSON reporter either, so the
+  // caller's named path is never opened and a leftover file cannot refuse the run.
   // `vite.config.ts` refuses by the same function even earlier, at config evaluation, because a
   // run whose global setup throws still has its report rewritten by the JSON reporter on the way
   // out (measured: 30,087 B -> 483 B) — this call is the gate's own refusal point, and it is the
   // one that runs whenever this module is loaded without the config having been (a control, or
   // an importer of this module).
-  const reportRefusal = reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED);
-  if (reportRefusal !== null) {
-    throw new Error(reportRefusal);
-  }
-  const plan = planForEnv(process.env);
-  if (plan.kind === "refuse") {
-    throw new Error(plan.reason);
+  if (GATE_REPORT_PATH !== null) {
+    const reportRefusal = reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED);
+    if (reportRefusal !== null) {
+      throw new Error(reportRefusal);
+    }
   }
   if (plan.kind === "offline-core") {
     console.log(
@@ -721,7 +894,12 @@ export default async function setup(): Promise<(() => void) | void> {
   }
 
   const repoRoot = repositoryRoot();
-  const gateDir = resolveGateDir(process.env);
+  // The producer step runs in BOTH provision and explicit mode (the explicit path verifies the
+  // capture it was handed), and with `--reuse` it writes nothing and creates nothing. When this
+  // invocation is not the gate, the caller's `RTB_U4B_GATE_DIR` is deliberately NOT resolved —
+  // that resolution is one of the three refusals this round removed — so the write-free `--out`
+  // is the default owned directory, which is a path this checkout owns either way.
+  const gateDir = DESTINATIONS.enforce ? DESTINATIONS.gateDir : resolve(DEFAULT_GATE_DIR);
   const capture = provisionGateCapture({
     repoRoot,
     gateDir,
@@ -739,21 +917,30 @@ export default async function setup(): Promise<(() => void) | void> {
   }
   console.log(
     `[u4b-proof] capture ${capture.source}: ${capture.artifact}\n`
-      + `[u4b-proof] gate directory ${gateDir}\n`
       + `[u4b-proof] ${capture.required.length} required label(s); gate mode `
       + `${gateMode ? "ON" : "off (an explicit override decides)"}; producer calls `
       + `${producerCallCount()}`,
   );
 
-  if (!gateMode) {
+  if (!DESTINATIONS.enforce) {
+    // No destination was reserved, so there is nothing to guard and nothing to create. The
+    // message says which half of the decision declined, because "gate mode off" and "no
+    // destinations reserved" are different statements and only the second explains why the
+    // caller's report path is not written.
+    console.log(
+      `[u4b-proof] no gate destination is reserved for this invocation: ${DESTINATIONS.why}. `
+        + "No JSON reporter is configured, so no report is written anywhere.",
+    );
     return undefined;
   }
+  console.log(`[u4b-proof] gate directory ${DESTINATIONS.gateDir}`);
   // The reporter writes the guard's report INSIDE the gate directory, and with an explicit
   // capture the producer step may not have created that directory at all. Creating it is this
   // module's job in gate mode, so a missing parent can never be the reason a gate cannot prove
   // its labels.
-  mkdirSync(gateDir, { recursive: true });
+  mkdirSync(DESTINATIONS.gateDir, { recursive: true });
+  const reportPath = DESTINATIONS.reportPath;
   return () => {
-    enforceGateReport(GATE_REPORT_PATH, capture.required, repoRoot);
+    enforceGateReport(reportPath, capture.required, repoRoot);
   };
 }

@@ -141,8 +141,25 @@ explicit absolute path inside the checkout, refused before anything is launched 
 The **report is invocation-scoped**: the setup names `vitest-report-<uuid>.json` before the run
 starts and the config's JSON reporter writes to that same value in the same process, so the
 guard can only read the report THIS invocation produced — and a caller-declared report path that
-already holds a file is **REFUSED at config evaluation, before that reporter exists**. The
-ordering is a measured finding, not a detail: refused only in the teardown that reads the
+already holds a file is **REFUSED at config evaluation, before that reporter exists**.
+
+**Both of those destination rules are applied only to an invocation that enforces the gate, and
+that scoping is round 4's correction.** A caller who left `RTB_U4B_GATE_REPORT` or
+`RTB_U4B_GATE_DIR` in the environment for an earlier run used to break a later invocation that
+was not the gate at all, because the destinations were resolved and validated before the mode was
+ever asked, and the JSON reporter was configured on every path. The mode table is now resolved
+first, and a run outside gate mode — the offline core, or an explicit capture without
+`RTB_U4B_REOPEN_PROOF_GATE=1` — configures NO JSON reporter at all. Round 4 measured both halves
+with one sentinel file: the three leftover-variable combinations that used to refuse at startup
+now run `report/backtest/page.test.js` to `90 passed (90)`, exit 0, with the caller's file
+byte-identical (5,032 B, SHA-256 `d63cd74846a8bb0663aca8308a335592de5d73b03090e03a4b0292820279bd05`,
+mtime unchanged) and **zero** `JSON report written to` lines, while the gate-enforcing invocation
+still refuses at config evaluation, still writes no report, and still leaves that file identical.
+The second property is what keeps the narrowing safe: an `outputFile` that is never configured
+cannot truncate the caller's evidence, so this is not a reopening of the truncate-then-refuse
+defect the paragraph above closes.
+
+The ordering is a measured finding, not a detail: refused only in the teardown that reads the
 report, the declared 30,091 B file came back as 28,719 B and the refusal was printed afterwards;
 refused only in the vitest global setup, it came back as 483 B of empty report (vitest ends the
 run and the reporter rewrites `outputFile` on the way out) and the refusal was still printed.
@@ -162,14 +179,28 @@ never guards anything. The mode table itself is committed and checked on every i
 fabricated environments, printed as `RTB-GATE-CONTROL-MODE-TABLE=`), so the ordering property is
 exercised rather than trusted.
 
-Measured in the round-3 verification (`npm test`, cwd `frontend`, `RTB_U4B_GATE_DIR`
-redirected; 58 test files, **1075 passed, 0 skipped**, exit 0, 92.30s; one producer call, which
-REUSED the capture because its stamp still matched the frozen gate inputs, 7 required labels
+**A mode that enforces the gate is not by itself enough to reserve a destination.** The second
+half of the same decision requires that the config load is a vitest run, which is the marker
+vitest's own CLI sets before it resolves a config file. `vite build` and the dev server read this
+same config and produce no gate output, so for them the resolution validates no destination,
+configures no reporter and leaves vite's cache alone. Round 4 measured that through vite's OWN
+`resolveConfig` against the real config file: with an outside-owned `RTB_U4B_GATE_DIR` and a
+pre-existing `RTB_U4B_GATE_REPORT` in the environment, the `build` and `serve` loads came back
+`RESULT=loaded` with `reporters=["default"]` and vite's default `cacheDir`, and the same inputs
+under `VITEST=true` came back `RESULT=refused` naming the outside-owned directory. What was NOT
+executed is a real `vite build` or a real dev server: a build emits `frontend/dist/` and starts
+no server, and this round's write confinement did not cover that directory, so the qualification
+is proven at the config-resolution boundary rather than by running those two commands.
+
+Measured in the round-4 verification (`npm test`, cwd `frontend`, `RTB_U4B_GATE_DIR` redirected
+to a fresh owned directory; 58 test files, **1084 passed, 0 skipped**, exit 0, 102.83s; one
+producer call, which PRODUCED the capture because that directory was fresh, 7 required labels
 reported `passed`): `backtest: 90 passed, 0 failed, 0 skipped`; `final-results: 60 passed, 0
 failed, 0 skipped`; `role-snapshot: 19 passed, 0 failed, 0 skipped` — 169 labels, 0 skips. The
-1075 includes the 21 control cases of `frontend/test/u4b-proof-global-setup.test.ts`, six of
-which round 3 added for the report-path rule and the vite cache redirect. The counts move when a
-consumer gains a label; re-collect rather than quoting this row.
+1084 includes the 30 control cases of `frontend/test/u4b-proof-global-setup.test.ts` (21 from
+round 3 plus nine that round 4 added for the destination narrowing), and it is a per-run
+measurement: the counts move when a consumer gains a label, so re-collect rather than quoting
+this row.
 
 Properties, stated exactly:
 
@@ -189,10 +220,12 @@ Properties, stated exactly:
   which was false:
   * **the vitest cache** — `<frontend>/<vite cacheDir>/vitest/<hash>/`, i.e.
     `frontend/node_modules/.vite/vitest/da39a3ee5e6b4b0d3255bfef95601890afd80709/results.json` by
-    default. It moves to `<gate dir>/vite-cache/vitest/<hash>/` WHEN — and only when — the caller
-    set `RTB_U4B_GATE_DIR`; a bare `npm test` deliberately keeps the default. Measured on a
-    redirected `npm test`: the 16-file `frontend/node_modules/.vite` tree came back with identical
-    sizes and mtimes, and that run's `results.json` appeared under the gate directory.
+    default. It moves to `<gate dir>/vite-cache/vitest/<hash>/` WHEN — and only when — the
+    invocation reserves the gate's destinations AND the caller set `RTB_U4B_GATE_DIR`; a bare
+    `npm test` deliberately keeps the default, and so does a run outside gate mode, because a
+    non-gate run must not write into a gate directory either. Measured on a redirected `npm test`:
+    the 16-file `frontend/node_modules/.vite` tree came back with identical sizes and mtimes, and
+    that run's `results.json` appeared under the gate directory.
   * **the TypeScript build info** — `frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo` and
     `tsconfig.node.tsbuildinfo`, named by `tsBuildInfoFile` in the committed `tsconfig.app.json`
     and `tsconfig.node.json`. Only a `tsc -b` run writes them, and `RTB_U4B_GATE_DIR` does not
@@ -245,6 +278,12 @@ capture produced minutes after the committed core was extracted, from the same s
   FAILS (exit 1, naming the variable): an explicit override is never silently replaced by
   this core. `RTB_U4B_REOPEN_PROOF_CORE` is the narrower override that moves the core the
   fallback reads.
+* **The destination narrowing is exercised at two levels, and its build-time half stops at config
+  resolution.** Nine committed control cases pin the decision as a pure function (the three
+  leftover-variable combinations x non-gate modes, plus the enforcing branch that must still
+  refuse), and the measured runs above pin the end-to-end behaviour. The build/dev-server half is
+  proven through vite's own `resolveConfig` only: no `vite build` and no dev server was executed,
+  so nothing here claims what those commands do past loading this config.
 * **The derived label list is enforced literally, and the limits of that are named rather than
   left to a reader to find.** (1) An EMPTY required list makes `evaluateGateReport` return
   `ok: true` with `checked: 0` — but no reachable vacuous default gate was found, and the four

@@ -5,7 +5,7 @@ import react from "@vitejs/plugin-react";
 import {
   GATE_REPORT_PATH,
   GATE_REPORT_PREEXISTED,
-  gateViteCacheDir,
+  GATE_VITE_CACHE_DIR,
   reportPreExistenceRefusal,
 } from "./test/u4b-proof-global-setup.ts";
 
@@ -17,7 +17,18 @@ import {
 // `outputFile` on the way out — measured, the declared 30,087 B report came back as 483 B of
 // empty report. Throwing during config evaluation is earlier than the reporter exists, so
 // nothing can write. `setup()` refuses by the same function as well; see the module.
-const reportRefusal = reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED);
+//
+// `GATE_REPORT_PATH` IS `null` UNLESS THIS INVOCATION IS THE GATE, and that is the whole
+// narrowing. The module resolves the mode table first and only then reserves a destination, so
+// a caller who left `RTB_U4B_GATE_REPORT` or `RTB_U4B_GATE_DIR` in the environment for an
+// earlier run does not refuse a later invocation that is not the gate: `vite build`, the dev
+// server (neither of which produces gate output) and an explicit-capture run outside gate mode
+// all get `null` here. They also get NO JSON reporter below, which is what makes the narrowing
+// safe instead of a way to reopen the overwrite defect this refusal closed — an `outputFile`
+// that is never configured can never truncate the caller's file.
+const reportRefusal = GATE_REPORT_PATH === null
+  ? null
+  : reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED);
 if (reportRefusal !== null) {
   throw new Error(reportRefusal);
 }
@@ -25,24 +36,25 @@ if (reportRefusal !== null) {
 // Vitest resolves its own cache as `<root>/<vite cacheDir>/vitest/<project-hash>/` and writes
 // `results.json` plus its transform cache there, so wherever `TEMP`/`TMP`/`TMPDIR` point, a run
 // that leaves `cacheDir` alone still writes under `frontend/node_modules/.vite/`. When — and
-// only when — the caller has redirected the gate with `RTB_U4B_GATE_DIR`, that cache follows the
-// gate into `<gate dir>/vite-cache`, and a redirected invocation then leaves `node_modules/.vite`
-// untouched. A bare `npm test` gets `null` here and keeps vite's default and its warm deps cache
-// on purpose: the redirect exists to confine a run whose caller asked for confinement, not to
-// change the ordinary path.
+// only when — this invocation reserves the gate's destinations AND the caller redirected the
+// gate with `RTB_U4B_GATE_DIR`, that cache follows the gate into `<gate dir>/vite-cache`, and a
+// redirected gate run then leaves `node_modules/.vite` untouched. A bare `npm test` gets `null`
+// here and keeps vite's default and its warm deps cache on purpose: the redirect exists to
+// confine a run whose caller asked for confinement, not to change the ordinary path. An
+// invocation that is not the gate also gets `null`, because a non-gate run must not write into
+// a gate directory either — both halves come from the module's ONE resolution.
 //
 // NOTHING HERE MOVES THE TYPESCRIPT BUILD INFO. `frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo`
 // and `tsconfig.node.tsbuildinfo` are named by `tsBuildInfoFile` in the committed
 // `tsconfig.app.json` / `tsconfig.node.json`, so a `tsc -b` run writes there in either mode and
 // `RTB_U4B_GATE_DIR` does not govern it. That limitation is stated in
 // `backend/tests/fixtures/reopen_proof/README.md` rather than papered over.
-const gateCacheDir = gateViteCacheDir(process.env);
 
 // https://vite.dev/config/
 export default defineConfig({
   // `undefined` when no redirect was declared, and vite falls back to its own default for a
   // falsy `cacheDir` (`frontend/node_modules/.vite`).
-  cacheDir: gateCacheDir ?? undefined,
+  cacheDir: GATE_VITE_CACHE_DIR ?? undefined,
   plugins: [react()],
   server: {
     // 5183, NOT vite's 5173 default, and pinned for the same reason the
@@ -108,8 +120,15 @@ export default defineConfig({
     // — the setup module refuses by the same rule as well, but on its own it was measured to be
     // too late.
     //
+    // AND THE REPORTER IS NOT CONFIGURED AT ALL UNLESS THIS INVOCATION IS THE GATE
+    // (`GATE_REPORT_PATH === null`). `["default"]` in that case is the whole narrowing: a run
+    // that enforces nothing has no report to write, so it cannot overwrite a caller's file, and
+    // its suites still report normally to the terminal.
+    //
     // See `test/u4b-proof-global-setup.ts` for both variables and for the full list of what is
     // confined and what is not.
-    reporters: ["default", ["json", { outputFile: GATE_REPORT_PATH }]],
+    reporters: GATE_REPORT_PATH === null
+      ? ["default"]
+      : ["default", ["json", { outputFile: GATE_REPORT_PATH }]],
   },
 });

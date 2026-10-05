@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -7,13 +7,17 @@ import {
   DEFAULT_GATE_DIR,
   GATE_DIR_ENV,
   GATE_MODE_ENV,
+  GATE_REPORT_ENV,
   OWNED_ROOT,
   PROOF_ENV,
+  VITEST_LOAD_ENV,
   controlPlanForEnv,
   evaluateGateReport,
   gateViteCacheDir,
   isInside,
+  isVitestConfigLoad,
   planForEnv,
+  planGateDestinations,
   reportPreExistenceRefusal,
   resolveGateDir,
   type RequiredLabel,
@@ -192,7 +196,6 @@ describe("the gate fails closed unless all seven required labels ran and passed"
     expect(verdict.checked).toBe(7);
     expect(verdict.offenders).toEqual([]);
   });
-
   it("refuses a required label that skipped", () => {
     const verdict = evaluateGateReport(reportOf({ "label C": "skipped" }), REQUIRED, REPO);
     expect(verdict.ok).toBe(false);
@@ -232,5 +235,179 @@ describe("the gate fails closed unless all seven required labels ran and passed"
   it("refuses a report that carries no testResults at all", () => {
     expect(() => evaluateGateReport({}, REQUIRED, REPO)).toThrow(/testResults/);
     expect(() => evaluateGateReport(null, REQUIRED, REPO)).toThrow(/testResults/);
+  });
+});
+
+// ---------------------- gate destinations are reserved only for gate output
+
+/**
+ * The combinations the round-3 verifier measured as STARTUP REFUSALS with the gate flag unset,
+ * plus one relative path: the shapes a developer's leftover gate variables actually take. Each
+ * one is now a decision with a branch per mode rather than a single refusal reached before the
+ * mode was ever resolved.
+ */
+type VerifierCombination = {
+  name: string;
+  env: Record<string, string>;
+  /** The refusal the ENFORCING branch must produce. `null` = the pre-existence arm, which needs
+   * a file on disk and is therefore asserted through `reportPreExistenceRefusal`. */
+  enforcingRefusal: RegExp | null;
+};
+
+/** A real pre-existing file INSIDE the owned tree: the round-3 verifier's own sentinel. */
+const EXISTING_OWNED_GATE_DIR = join(OWNED_ROOT, "verify-round-03", "gate");
+const EXISTING_OWNED_REPORT = join(EXISTING_OWNED_GATE_DIR, "sentinel.json");
+const COMPLETE_CAPTURE = join(OWNED_ROOT, "gate-capture-01", "u4b-reopen-proof.json");
+const OUTSIDE_GATE_DIR = process.platform === "win32" ? "C:\\Users\\Public\\gate" : "/tmp/gate";
+
+const VERIFIER_COMBINATIONS: readonly VerifierCombination[] = [
+  {
+    name: "a leftover report path under an owned gate directory",
+    env: { [GATE_DIR_ENV]: EXISTING_OWNED_GATE_DIR, [GATE_REPORT_ENV]: EXISTING_OWNED_REPORT },
+    enforcingRefusal: null,
+  },
+  {
+    name: "the same report path with no gate directory",
+    env: { [GATE_REPORT_ENV]: EXISTING_OWNED_REPORT },
+    enforcingRefusal: /outside the gate directory/,
+  },
+  {
+    name: "an outside-owned gate directory",
+    env: { [GATE_DIR_ENV]: OUTSIDE_GATE_DIR },
+    enforcingRefusal: /owned/i,
+  },
+  {
+    name: "a relative report path",
+    env: { [GATE_REPORT_ENV]: "vitest-report-leftover.json" },
+    enforcingRefusal: /absolute/i,
+  },
+];
+
+describe("the gate's destinations are reserved only for an invocation that produces gate output", () => {
+  it("still resolves every combination to the gate itself when nothing else is set", () => {
+    // The mode table is asserted FIRST because the narrowing is keyed to it: `provision` is the
+    // default and it DOES enforce the gate, which is why the enforcing branch below still
+    // refuses. A narrowing that let these inputs disable the gate would not be a narrowing.
+    for (const combo of VERIFIER_COMBINATIONS) {
+      expect(planForEnv(combo.env).kind, combo.name).toBe("provision");
+    }
+  });
+
+  it("keeps the mode table's other branches exactly as they were", () => {
+    for (const combo of VERIFIER_COMBINATIONS) {
+      const explicit = planForEnv({ ...combo.env, [PROOF_ENV]: COMPLETE_CAPTURE });
+      expect(explicit.kind, combo.name).toBe("explicit");
+      expect(explicit.kind === "explicit" && explicit.gateMode, combo.name).toBe(false);
+      expect(planForEnv({ ...combo.env, [CORE_ENV]: CORE }).kind, combo.name).toBe(
+        "offline-core",
+      );
+      const asked = planForEnv({
+        ...combo.env,
+        [PROOF_ENV]: COMPLETE_CAPTURE,
+        [GATE_MODE_ENV]: "1",
+      });
+      expect(asked.kind === "explicit" && asked.gateMode, combo.name).toBe(true);
+    }
+  });
+
+  it("neither refuses nor reserves a report outside gate mode", () => {
+    for (const combo of VERIFIER_COMBINATIONS) {
+      const plan = planGateDestinations(
+        { ...combo.env, [PROOF_ENV]: COMPLETE_CAPTURE },
+        { vitestLoad: true },
+      );
+      expect(plan.enforce, combo.name).toBe(false);
+      // NO report path in the plan at all, so `vite.config.ts` configures no `outputFile` and
+      // the caller's file is never opened. That is what makes this a narrowing rather than a
+      // way to reopen the truncate-then-refuse defect round 3 closed.
+      expect("reportPath" in plan, combo.name).toBe(false);
+      if (!plan.enforce) expect(plan.why, combo.name).toContain("does not enforce the gate");
+    }
+  });
+
+  it("neither refuses nor reserves a report for the offline core", () => {
+    for (const combo of VERIFIER_COMBINATIONS) {
+      const plan = planGateDestinations(
+        { ...combo.env, [CORE_ENV]: CORE },
+        { vitestLoad: true },
+      );
+      expect(plan.enforce, combo.name).toBe(false);
+      expect("reportPath" in plan, combo.name).toBe(false);
+    }
+  });
+
+  it("neither refuses nor reserves a report for a load that is not a vitest run", () => {
+    // `vite build` and the dev server read this same config and produce no gate output. The
+    // qualification is the marker vitest itself sets, so a leftover knob environment cannot
+    // break either of them.
+    for (const combo of VERIFIER_COMBINATIONS) {
+      const plan = planGateDestinations(combo.env, { vitestLoad: false });
+      expect(plan.enforce, combo.name).toBe(false);
+      expect("reportPath" in plan, combo.name).toBe(false);
+      expect("viteCacheDir" in plan, combo.name).toBe(false);
+      if (!plan.enforce) expect(plan.why, combo.name).toContain(VITEST_LOAD_ENV);
+    }
+  });
+
+  it("still refuses every combination when the gate IS enforcing", () => {
+    for (const combo of VERIFIER_COMBINATIONS) {
+      const run = () => planGateDestinations(combo.env, { vitestLoad: true });
+      if (combo.enforcingRefusal === null) {
+        // The pre-existence arm needs a file that is really there; this case depends on it and
+        // must fail loudly rather than pass quietly if that evidence is ever moved.
+        expect(existsSync(EXISTING_OWNED_REPORT), combo.name).toBe(true);
+        const plan = run();
+        expect(plan.enforce, combo.name).toBe(true);
+        if (plan.enforce) {
+          expect(plan.reportPreexisted).toBe(true);
+          const refusal = reportPreExistenceRefusal(plan.reportPath, plan.reportPreexisted);
+          expect(refusal, combo.name).toContain(EXISTING_OWNED_REPORT);
+          expect(refusal).toContain("already existed before this invocation started");
+        }
+        continue;
+      }
+      expect(run, combo.name).toThrow(combo.enforcingRefusal);
+    }
+  });
+
+  it("keeps the round-3 cache redirect, and only on the enforcing branch", () => {
+    const redirected = { [GATE_DIR_ENV]: join(OWNED_ROOT, "round-04-cache-probe") };
+    const enforcing = planGateDestinations(redirected, { vitestLoad: true });
+    expect(enforcing.enforce).toBe(true);
+    if (enforcing.enforce) {
+      expect(enforcing.gateDir).toBe(resolve(join(OWNED_ROOT, "round-04-cache-probe")));
+      expect(enforcing.viteCacheDir).toBe(
+        join(resolve(join(OWNED_ROOT, "round-04-cache-probe")), "vite-cache"),
+      );
+    }
+    const outsideGateMode = planGateDestinations(
+      { ...redirected, [PROOF_ENV]: COMPLETE_CAPTURE },
+      { vitestLoad: true },
+    );
+    expect(outsideGateMode.enforce).toBe(false);
+    expect("viteCacheDir" in outsideGateMode).toBe(false);
+  });
+
+  it("keeps enforcement on for an explicit capture when GATE=1 was asked for", () => {
+    const plan = planGateDestinations(
+      {
+        [GATE_DIR_ENV]: join(OWNED_ROOT, "round-04-cache-probe"),
+        [PROOF_ENV]: COMPLETE_CAPTURE,
+        [GATE_MODE_ENV]: "1",
+      },
+      { vitestLoad: true },
+    );
+    expect(plan.enforce).toBe(true);
+    if (plan.enforce) {
+      expect(isInside(plan.reportPath, plan.gateDir)).toBe(true);
+      expect(existsSync(plan.reportPath)).toBe(false);
+    }
+  });
+
+  it("recognises a vitest config load by the marker vitest's own CLI sets", () => {
+    expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "true" })).toBe(true);
+    expect(isVitestConfigLoad({})).toBe(false);
+    expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "1" })).toBe(false);
+    expect(isVitestConfigLoad({ [VITEST_LOAD_ENV]: "false" })).toBe(false);
   });
 });
