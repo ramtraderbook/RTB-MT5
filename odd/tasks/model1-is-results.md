@@ -2803,3 +2803,201 @@ cleaned. So the error was in my reply text, and the fix is this sentence rather 
 record that is already accurate. Consequence carried forward: free-form redirection stays prohibited
 here, the containment checks below run before each child, and the earlier external artifacts remain
 untouched because cleanup is out of scope, not because they were allowed.
+
+## Fix round -- task_2b163615dda8 / ctx_bee51206cd9d (2026-10-05, the five verifier corrections)
+
+An independent verifier returned NOT READY for the two defects above with five required corrections. All
+five are closed here, and (again) two of them were closed DIFFERENTLY from the way the finding worded
+them, because the wording was measured to be false. The parent commits and runs the second verify; this
+round staged nothing.
+
+**Confinement, as in the dispatch.** Every created path is under
+`C:\Users\Administrator\Desktop\RTB-MT5\.rtb-oos-visual-check\delivery-commits-01\fix-round-01\`
+(`logs/`, `temp/`, `candidate-0N/`, `gate-*/`); `TEMP`/`TMP`/`TMPDIR` were exported there before every
+child; command output went to owned logs and was read back bounded (greps and `head -c`, never a whole
+14 MB capture). Nothing was deleted, no git state was mutated, nothing was staged or committed, and the
+three pre-existing candidate trees, the four 14 MB captures and the three `*.stale-*` copies in the
+shared gate directory were left exactly as they were: nothing there was overwritten or deleted. ONE
+created path does sit outside `fix-round-01`, and it is disclosed rather than cleaned: the `CORE+GATE=1`
+refusal control ran WITHOUT a gate-dir redirect, so that run's vitest JSON reporter created an empty
+report (`vitest-report-1f8fabe0-1b7d-4cb4-bed0-005475431b44.json`, 483 B) in the pre-existing
+`delivery-commits-01/gate-capture-01/`. That is a confinement deviation for one empty file, left in place
+because cleanup is prohibited; every other gate control ran with `RTB_U4B_GATE_DIR` redirected. The item-7
+commands also refreshed the gitignored tool caches (`.pytest_cache/`, `.ruff_cache/`, `__pycache__/`).
+
+### Finding 1 -- outputs are redirectable, and every destination is proved before the child starts
+
+* `frontend/test/u4b-proof-global-setup.ts` honours `RTB_U4B_GATE_DIR` (absolute, required to resolve
+  inside `.rtb-oos-visual-check/delivery-commits-01/`) for the gate's ONE directory; the default is the
+  path the previous round used. `scripts/reopen_proof_run.py --gate-capture` honours the SAME variable
+  as its default for `--out`, so the setup and the CLI agree without either guessing. The report file
+  became `RTB_U4B_GATE_REPORT` (see finding 4); in gate mode the setup creates the gate directory,
+  because an EXPLICIT capture can reach the gate without the producer step having created it.
+* `scripts/candidate_isolation_check.py` derives its log directory from `--out` (`<out>/logs/`) with an
+  explicit `--logs` override, instead of the shared `delivery-commits-01/logs/`. `_run` resolves the log
+  path and refuses (exit 2) when it is outside the repository BEFORE the child starts, and prints it in
+  the pre-launch block, so the destination is stated before anything writes it.
+* Measured: `npm test` (cwd `frontend`) with `RTB_U4B_GATE_DIR=.../fix-round-01/gate-capture-01` put the
+  capture (14,422,117 B) and its invocation report (`vitest-report-28b2454e-1dc7-4530-9986-53a78cd7884a.json`)
+  there and nothing in the shared directory; the isolation checker wrote
+  `.../fix-round-01/candidate-03/logs/candidate-isolation-*.log` (5 logs: admission, pure-read,
+  selected-final, feature-proof-gate, negative-proof), and `--logs <owned>/alt-logs` was exercised
+  separately (`--check-only`, exit 0, the admission log written there and not into `<out>/logs/`).
+
+### Finding 2 -- the candidate tree is authenticated by CONTENT (and the finding's premise was wrong)
+
+**Measured first, because the prescribed mechanism does not work here.** The finding said `git archive`
+emits raw blob bytes and that `--no-filters` therefore gives exact equality. It does not: this repository
+runs with `core.autocrlf=true`, so the archive writes the WORKING-TREE form. On the extracted tree of
+6813d906 the raw comparison refused 1508 of 1573 files (65 matched) -- `README.md` is `a4d0e066...` on
+disk and `537b2d0b...` in the ref, and the extracted file carries CRLF while the blob does not. The
+batched `git hash-object --stdin-paths` run WITH filters, against the candidate as `GIT_WORK_TREE` and
+with ref-relative paths (so the ref's own `.gitattributes` applies and patterns match as they do for a
+real checkout), matched **1573 of 1573**. So the comparison is git's own content identity -- the same one
+`git status` uses -- and it is what shipped. Residual, disclosed: a line-ending-only difference that
+git's clean filter normalizes is not a content difference in git's model and is not distinguished.
+
+* `prove_tree_by_content()` compares the ref's `path -> blob OID` map against the cleaned OID of every
+  extracted file in ONE subprocess call: **1573 files in 0.16s / 0.19s / 0.15s** across three runs (the
+  three runs are the fresh extraction, the full run and the `--check-only` re-proof). Missing, extra and
+  content-differing files each refuse naming the offending paths.
+* The proof is recorded (`proof-manifest.json`, 1573 paths, content digest `a6abbf87120910ba...`) so a
+  completed candidate is re-verified WITHOUT re-extracting.
+* Reuse is now explicit rather than silent: a tree with NO manifest is refused (exit 2). Measured on the
+  leftover `fix-round-01/candidate-01`, whose files came from an older ref: `... carries no
+  proof-manifest.json, so it is not a tree this script extracted ... Pass --out <fresh-directory>`. A tree
+  whose recorded ref commit is not the one this invocation asks for is refused naming both commits. A
+  tree that already carries a COMPLETED proof capture is refused for a full run (the producer creates
+  that artifact exclusively and this script never deletes evidence), and `--check-only` re-proves it and
+  stops. Both branches are measured below.
+* `tmp/`, `proof/`, `logs/` and `proof-manifest.json` are excluded ONE BY ONE, by name -- never by a
+  blanket untracked-file ignore -- and the exclusion is itself REFUSED when the ref tracks any of those
+  names, because that is exactly how a real tracked-file edit would hide.
+
+### Finding 3 -- gate mode is honoured BEFORE the offline early return
+
+`setup()` now evaluates the mode table FIRST: `RTB_U4B_REOPEN_PROOF_GATE=1` together with
+`RTB_U4B_REOPEN_PROOF_CORE` is a REFUSAL that names the three sections the committed core cannot carry,
+and the core alone is still the offline path with no guard and no child. The decision is a pure function
+(`planForEnv`), and a committed control over six fabricated environments runs on EVERY invocation and is
+printed as `RTB-GATE-CONTROL-MODE-TABLE=6 cases: core+gate=refuse, core=offline-core, gate-only=provision,
+explicit+gate=explicit, explicit=explicit, bare=provision`.
+
+Measured end to end: `RTB_U4B_REOPEN_PROOF_CORE=<core> RTB_U4B_REOPEN_PROOF_GATE=1 npx vitest run
+report/backtest/page.test.js` -> **exit 1**, `Error: ...Gate mode requires a capture that carries every
+section its labels read, and the committed core is a strict subset that deliberately omits capture.pages,
+capture.narrative_blocks and capture.lifecycle_cases...`.
+
+**Surface limit, stated rather than smoothed.** No committed TEST-FILE surface under `frontend/` is part of
+this fix (the three consumer suites belong to the previous delivery), so the negative control is committed
+INSIDE the setup module and executed on every gate run, plus the executed end-to-end refusal recorded
+above. It is a self-check, not a test-suite case, and a reviewer should read it that way.
+
+### Finding 4 -- the teardown report belongs to the current invocation
+
+* The report is named before the run starts: `join(gateDir, 'vitest-report-<uuid>.json')`, published as
+  `RTB_U4B_GATE_REPORT` in the same process the config's JSON reporter reads it from. The guard asserts the
+  file exists, is non-empty, parses, and did NOT pre-exist; a caller-declared path that already holds a
+  file is refused. Uniqueness is the mechanism -- nothing is deleted.
+* The gate prints its own machine-readable record: `RTB-GATE-REPORT=<path>`, `RTB-GATE-PRODUCER-CALLS=<n>`
+  (a second producer invocation in one vitest run is refused, not counted) and `RTB-GATE-LABEL-STATUS=<json>`
+  with all seven labels and the status the report observed.
+* Measured: the gate run printed `RTB-GATE-PRODUCER-CALLS=1` with seven `"status":"passed"` entries; a
+  control that declared an EXISTING file (`RTB_U4B_GATE_REPORT=<gate dir>/preexisting-control-report.json`)
+  exited 1 with `...already existed before this invocation started, so it cannot be this run's evidence`;
+  and the filtered run's guard reported the four labels it could not schedule.
+
+### Finding 5 -- documentation and claim precision
+
+* `backend/tests/fixtures/reopen_proof/README.md`: the tier-2 coverage row now says 169 (it said 164, the
+  pre-control count); a new section states what `--gate-capture` writes and where, that the report is
+  invocation-scoped, that the gate directory is redirectable, the machine lines, and the CORE+GATE refusal;
+  the `Isolated` bullet now names the vitest report as the ONE file written outside the run's own owned
+  directory (it claimed "nothing outside the run directory is written"); the run-mode refusal is now scoped
+  to the run mode (gate mode reuses a stamped capture instead); the measured paragraph carries the fix
+  round's real numbers (57 files, 1054 passed, 0 skipped, 101s, 90/60/19 labels).
+* `scripts/candidate_isolation_check.py`: the probe now reports EVERY loaded module's file, and the checker
+  applies the predicate and requires each selected module to be inside the candidate -- measured as **164
+  of 813 reported module files (869 `sys.modules` entries)**, so the claim is about the loaded graph rather
+  than the three names the probe imports. The asset half is now stated as what it is: the `backtest` page's
+  inlined assets only. `ResolvedPathOutsideCandidate` is a distinct type that names the offending resolved
+  path and the candidate root, `exit_code_for()` is the single mapping, and the codes split: **3** = an
+  observed escape, **4** = the check could not be completed (probe failed, no JSON, no asset root, empty
+  sweep), **2** = the invocation never ran. `--negative-proof` requires the specific one.
+* `scripts/reopen_proof_run.py`: the docstrings now describe what EACH mode writes (the run mode's
+  `suites/` and `producer.log`; the gate mode's `gate-producer.log`, `gate-stamp.json`, `tmp/` and the
+  invocation report; `--reuse` writing nothing and creating nothing), the gate directory's three-step
+  default, and that the run mode refuses an existing artifact while gate mode reuses a stamped one.
+
+### Tests, and the evidence this round actually executed
+
+`backend/tests/test_candidate_isolation.py` is **19 tests in 1.11s**, no subprocess fan-out; the new cases
+are a content mismatch that names the offending path, a missing/extra path refusal, the `git ls-tree` parse
+refusal, the generated-name exclusion plus its refusal when the ref tracks that name, a nested `tmp/` that
+is NOT excluded, the sweep's rejection of a straggler module by name, a sweep that selects nothing, the
+predicate's own selection, and the exit-code split including "a probe failure is incomplete rather than an
+escape".
+
+| # | Command (cwd) | Observed |
+|---|---|---|
+| 1 | `npm test` (frontend), gate dir redirected | **exit 0**, `Test Files 57 passed`, `Tests 1054 passed (1054)`, 101.04s — re-run at the FINAL byte state: **exit 0**, same totals, 101.50s, capture 14,421,885 B; `RTB-GATE-PRODUCER-CALLS=1`, 7/7 labels `passed` |
+| 2 | `npx vitest run report/backtest/page.test.js` in gate mode | `Tests 90 passed` but **exit 1**, naming the 4 labels `NOT-SCHEDULED` |
+| 3 | `RTB_U4B_REOPEN_PROOF_CORE=<core> RTB_U4B_REOPEN_PROOF_GATE=1 npx vitest run ...` | **exit 1**, refusal naming the three sections (finding 3) |
+| 3b | `RTB_U4B_GATE_REPORT=<pre-existing file> npx vitest run ...` | **exit 1**, refusal naming the file as pre-existing |
+| 3c | explicit capture + `GATE=1`, new (absent) gate dir | **exit 1** (4 not-scheduled), directory and report created there; `producer calls 1` |
+| 4 | `npx tsc -b` / `npm run lint` (frontend) | **exit 0** / **exit 0** (warnings only, pre-existing) |
+| 5 | `candidate_isolation_check.py --out .../candidate-03` (fresh) | **exit 0**: content proof 1573 files in 0.19s, sweep 164/813, pure-read **2 passed**, evidence file **91 passed**, proof gate **14 passed**, capture 14,421,841 B by candidate bytes |
+| 6 | the same `--out` a second time, full run | **exit 2**, `already carries a completed proof capture ... Pass --out <fresh-directory>, or --check-only` |
+| 6b | the same `--out` with `--check-only` | **exit 0**: re-proved content (1573 files, 0.15s) + admission (176 resolved paths) |
+| 6c | `--out .../candidate-01` (a tree with no manifest) | **exit 2**, `carries no proof-manifest.json` (reuse refused, not silently trusted) |
+| 7 | `candidate_isolation_check.py --negative-proof --out .../candidate-03` | **exit 3**: `rtb resolved to ...RTB-MT5\backend\src\rtb\__init__.py, which is OUTSIDE the candidate tree ...candidate-03` |
+| 8 | `pytest -q backend/tests/test_candidate_isolation.py` | **exit 0**, 19 passed in 1.11s |
+| 9 | `git ls-files -z '*.py' \| xargs -0 python -m ruff check` | **exit 0**, `All checks passed!` (663 tracked files) |
+| 10 | `reopen_proof_run.py --gate-capture --reuse <committed core>` | **exit 2**, `INCOMPLETE: missing capture.lifecycle_cases, capture.narrative_blocks, capture.pages` |
+| 11 | `RTB_U4B_GATE_DIR=<owned> reopen_proof_run.py --gate-capture --reuse <gate capture>` | **exit 0**, verified complete (5,542,361 / 244,909 / 1,777,094 B sections), 7 labels derived, `reused-explicit` |
+| 12 | `candidate_isolation_check.py --out .../candidate-03 --logs .../alt-logs --check-only` | **exit 0**; both destinations resolved and printed; the admission log landed in `alt-logs/` |
+
+Honest limits. (1) The exit-4 branch ("the check could not be completed") is pinned by unit tests and by
+`check_admission`, but was not exercised end to end -- forcing it needs a broken probe report the real child
+does not produce. (2) The DEFAULT gate directory was not written by this round (confinement); the redirect
+is the same code with a different resolved directory, and `--out`/`RTB_U4B_GATE_DIR` were exercised. (3) The
+filtered run's exit 1 means a filtered `vitest run` in gate mode still fails by design. (4) The content
+comparison is git's content identity: a line-ending-only difference is normalized away, exactly as
+`git status` would not report it. (5) The gate control for `CORE+GATE=1` is a committed self-check run on
+every invocation rather than a test-suite case, for the surface reason stated under finding 3.
+
+Changed surfaces, with SHA-256 at the time of writing: `scripts/candidate_isolation_check.py`
+`cfa290ae0ee64c06957d4e15640a3d8c825bad53367e7df4ba6ed5151a36ceb6`; `scripts/reopen_proof_run.py`
+`3ff159333d8e8aa6d3ea30566a6ff597ebc18c6a43df039a49cac173ca2b5604`;
+`frontend/test/u4b-proof-global-setup.ts`
+`bd6c9c21df59dc26a91a7dbc54b5526c091a99908a7e72f81dd91b1cee84d505`; `frontend/vite.config.ts`
+`90a9d98f8ace262d605c6d9e91802138bf924d66aaa752019729919ebe7b0071`;
+`backend/tests/test_candidate_isolation.py`
+`305f2c07cf84d12ea30e5408d85c9b54448acf042697ff6793fc58eac9656e27`;
+`backend/tests/fixtures/reopen_proof/README.md`
+`52f36771b168a71d49405746b52572b6e4c0ada4d01b8991c1c9d5a38fa70fe0`. `docs/`, `.pi/`, `research.db*`, the
+shared gate directory and every other dirty path were not touched.
+
+### Parent additions to the fix round
+
+- **The committed negative control the verifier asked for now exists as test cases, not only as an
+  in-gate self-check.** `frontend/test/u4b-proof-global-setup.test.ts` (15 tests, exit 0 in 8ms, no
+  capture and no child needed) asserts the six-entry mode table including `CORE + GATE=1 -> refuse`,
+  the four gate-directory rules (default, relative refused, outside-owned refused, caller-chosen
+  inside-owned accepted), and six report-enforcement refusals: a skipped label, a failed label, a
+  label missing from a suite that ran, a suite that never ran, and a report carrying no `testResults`
+  (both `{}` and `null`). It imports the module's own exported functions, so it cannot drift from them.
+- **One limit of that addition, stated rather than glossed:** `frontend/tsconfig.app.json` includes
+  only `src`, so neither this test file nor the setup module it tests is type-checked by `tsc -b`
+  (which is exit 0 here, and oxlint is exit 0 with eight pre-existing warning lines naming none of
+  these files). That is a property of where the gate module lives, not of this addition, and no build
+  config was edited to change it.
+- **The worker's disclosed deviation, kept visible:** one `CORE + GATE=1` control run was made without a
+  gate-directory redirect, so vitest's reporter created an empty 483 B report at
+  `.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/vitest-report-1f8fabe0-….json`. It is
+  inside ROOT and inside this delivery's owned area, it overwrote nothing, and it is left in place
+  because cleanup is prohibited. Every parent and worker run after it used `RTB_U4B_GATE_DIR`.
+- **My own path bug, recorded because it produced a false failure:** the first parent run of the new
+  control test resolved the repository root from a `cd` into `frontend/`, so its log path pointed at a
+  nonexistent `frontend/.rtb-oos-visual-check/...` and the command exited 1 for that reason alone. The
+  second run, with the root spelled out, is the measurement above.
