@@ -37,6 +37,26 @@
  *   REFUSAL, never accepted as this run's evidence. Nothing is deleted — uniqueness is the
  *   mechanism, not cleanup.
  *
+ * A CALLER-DECLARED REPORT PATH THAT ALREADY HOLDS A FILE IS REFUSED
+ * ------------------------------------------------------------------
+ * The rule is ONE pure function, `reportPreExistenceRefusal()`, and it is enforced at two
+ * points because measurement says one of them is not enough:
+ *
+ * * `vite.config.ts` calls it at CONFIG EVALUATION, before the JSON reporter exists. That is
+ *   the refusal which actually protects the file: vitest's reporter truncates its `outputFile`
+ *   whenever a run ends, and a run whose global setup threw still ends. Both halves are
+ *   measured and recorded in `odd/tasks/model1-is-results.md` — with only the teardown
+ *   objecting, a declared 30,091 B report came back 28,719 B before the refusal was printed;
+ *   with `setup()` objecting, it came back 483 B (an empty report) and the refusal was still
+ *   printed. Throwing at config evaluation leaves no reporter to write.
+ * * `setup()` calls it immediately after the mode-table control and BEFORE `planForEnv()`
+ *   decides anything, before the producer step, before any suite starts. It is this module's
+ *   own refusal point and the one a reader here sees; the config covers the window in which
+ *   this module has not been loaded yet.
+ *
+ * The teardown repeats it through the same function, so a caller that reaches
+ * `enforceGateReport` without going through either has no third wording to learn.
+ *
  * THE MODE TABLE, EVALUATED IN THIS ORDER
  * ---------------------------------------
  * 1. `RTB_U4B_REOPEN_PROOF_GATE=1` together with `RTB_U4B_REOPEN_PROOF_CORE`: REFUSAL, and gate
@@ -81,17 +101,43 @@
  * one, since a second invocation would mean two captures for one run), and
  * `RTB-GATE-LABEL-STATUS=<json>` (every required label with the status the report observed).
  *
- * THE MODE TABLE IS ITSELF CONTROLLED, COMMITTED AND RUN ON EVERY INVOCATION
- * -------------------------------------------------------------------------
+ * THE MODE TABLE IS ITSELF CONTROLLED TWICE: IN-GATE, AND IN A COMMITTED TEST FILE
+ * --------------------------------------------------------------------------------
  * `controlPlanForEnv()` exercises `planForEnv()` with fabricated environments — including the
  * `CORE` + `GATE=1` combination that must be refused — and is called before this module decides
- * anything. Its outcome is printed as `RTB-GATE-CONTROL-MODE-TABLE=<n> cases …`. It is a
- * self-check rather than a test file because no committed test-file surface in `frontend/` is
- * part of this change: the three consumer suites were delivered in the previous round and are
- * outside this fix's edit surface, and `backend/tests/test_candidate_isolation.py` pins the
- * Python checker, not this module. Its end-to-end sibling — the real `CORE` + `GATE=1`
- * invocation refusing before a single suite runs — is executed and recorded in
- * `odd/tasks/model1-is-results.md`.
+ * anything. Its outcome is printed as `RTB-GATE-CONTROL-MODE-TABLE=<n> cases …`.
+ *
+ * `frontend/test/u4b-proof-global-setup.test.ts` is the committed TEST-FILE surface for this
+ * module: it asserts the same mode table, the four gate-directory rules, the report
+ * pre-existence rule and every refusal `evaluateGateReport` performs, with no capture, no
+ * producer and no child. What the in-gate control adds on top of those cases is reach rather
+ * than different evidence: it runs on EVERY gate invocation, including a filtered one that
+ * never selects the control suite, so the ordering property — gate mode is evaluated BEFORE
+ * the offline early return — is still checked when no test file runs at all. The two are
+ * complements, and neither is the only control.
+ *
+ * Its end-to-end sibling — the real `CORE` + `GATE=1` invocation refusing before a single suite
+ * runs — is executed and recorded in `odd/tasks/model1-is-results.md`.
+ *
+ * WHAT THIS MODULE CONFINES, AND WHAT IT DOES NOT
+ * -----------------------------------------------
+ * This module itself writes ONE thing, and only in gate mode: the producer step's output
+ * directory, under `RTB_U4B_GATE_DIR` (or the default owned path), created if absent. It
+ * confines nothing else, because it cannot: the children do their own writing.
+ *
+ * * the vitest cache. Vitest resolves its own cache as
+ *   `<root>/<vite cacheDir>/vitest/<sha1(project name)>/` and writes `results.json` and its
+ *   transform cache there, so a run that leaves `cacheDir` alone writes inside
+ *   `frontend/node_modules/.vite/` whatever `TEMP` points at. `vite.config.ts` therefore
+ *   points vite's `cacheDir` at `<gate dir>/vite-cache` WHEN — and only when — the caller has
+ *   already redirected the gate with `RTB_U4B_GATE_DIR`, through `gateViteCacheDir()`. A bare
+ *   `npm test` keeps the default and its warm cache by design.
+ * * the TypeScript build info at `frontend/node_modules/.tmp/tsconfig.{app,node}.tsbuildinfo`.
+ *   That path comes from the committed `tsconfig.*.json` (`tsBuildInfoFile`), and NOTHING here
+ *   moves it, in either mode: a `tsc -b` run writes there whether or not the gate is
+ *   redirected, and a redirected gate must not claim otherwise.
+ * * everything else both runners leave in the repository is what their own tools write
+ *   (pytest's caches, node's own), and it is the same set an ordinary `npm test` produces.
  */
 
 import { spawnSync } from "node:child_process";
@@ -209,6 +255,45 @@ export function resolveGateDir(
 }
 
 export const GATE_DIR = resolveGateDir(process.env);
+
+/**
+ * Vite's `cacheDir` for a redirected gate invocation, or `null` to leave the default alone.
+ *
+ * Vitest writes its `results.json` and its transform cache under `<root>/<cacheDir>/vitest/`,
+ * which puts them in `frontend/node_modules/.vite/` unless `cacheDir` moves — regardless of
+ * where `TEMP`/`TMP`/`TMPDIR` point, since those constrain a child's temp files and not
+ * vite's own cache root. So when, and only when, the caller has ALREADY redirected the gate
+ * with `RTB_U4B_GATE_DIR`, the cache follows it into `<gate dir>/vite-cache` and a redirected
+ * invocation then leaves nothing new under `frontend/node_modules/.vite/`.
+ *
+ * A bare `npm test` returns `null` on purpose, leaving vite's default (and the warm deps cache
+ * beside it) exactly where it was: moving the cache is a confinement measure for a caller who
+ * asked for one, not a change to the ordinary path. An invalid redirect throws here for the
+ * same reason the setup refuses it — a destination nobody chose is worse than a refusal.
+ */
+export function gateViteCacheDir(env: Record<string, string | undefined>): string | null {
+  const declared = env[GATE_DIR_ENV]?.trim();
+  if (!declared) return null;
+  return join(resolveGateDir(env), "vite-cache");
+}
+
+/**
+ * The report-path rule, as a pure function: the refusal message when the requested path
+ * already held a file, `null` when the path is usable.
+ *
+ * Pure so it can be asserted without a run — and because the SAME words have to be spoken by
+ * `setup()`, which refuses before anything can overwrite the file, and by the teardown that
+ * reads the report afterwards. Two copies of one rule is how the rule ends up meaning two
+ * things.
+ */
+export function reportPreExistenceRefusal(requested: string, preexisted: boolean): string | null {
+  if (!preexisted) return null;
+  return (
+    `the report file ${requested} already existed before this invocation started, so it `
+    + "cannot be this run's evidence and the gate does not read it; every invocation names "
+    + "its own report path"
+  );
+}
 
 /**
  * The report file of THIS invocation, and whether it was already there when this process first
@@ -479,6 +564,10 @@ export function printGateEvidence(
  * file, an absent file, an empty file and unparseable JSON are all REFUSALS: none of them is
  * "the labels ran and passed".
  *
+ * The pre-existence arm repeats `reportPreExistenceRefusal()`, the same rule `setup()` refuses
+ * by before the run can overwrite anything; here it is the belt to that brace, for a caller
+ * that reached this teardown without going through `setup()`.
+ *
  * Both a failed verdict and an unreadable report set `process.exitCode`, because vitest swallows
  * an exception raised in global teardown (measured against 4.1.10): throwing alone would print
  * the refusal and still exit 0.
@@ -489,12 +578,15 @@ export function enforceGateReport(
   repoRoot: string,
 ): GateReportVerdict {
   try {
-    if (GATE_REPORT_PREEXISTED && resolve(reportPath) === resolve(GATE_REPORT_PATH)) {
-      throw new Error(
-        `the report file ${reportPath} already existed before this invocation started, so it `
-          + "cannot be this run's evidence and the gate does not read it; every invocation names "
-          + "its own report path",
-      );
+    // The same rule `setup()` refused by, repeated so this guard is safe to call on its own.
+    // By this point a pre-existing file has usually already been refused, and this arm exists
+    // for a caller that reached the teardown without going through `setup()`.
+    const preExistence =
+      resolve(reportPath) === resolve(GATE_REPORT_PATH)
+        ? reportPreExistenceRefusal(reportPath, GATE_REPORT_PREEXISTED)
+        : null;
+    if (preExistence !== null) {
+      throw new Error(preExistence);
     }
     if (!existsSync(reportPath)) {
       throw new Error(
@@ -605,6 +697,17 @@ export function controlPlanForEnv(): string {
 
 export default async function setup(): Promise<(() => void) | void> {
   controlPlanForEnv();
+  // Immediately after the mode-table control, before the producer step and before any suite
+  // starts: a caller-declared report path that already holds a file is refused here.
+  // `vite.config.ts` refuses by the same function even earlier, at config evaluation, because a
+  // run whose global setup throws still has its report rewritten by the JSON reporter on the way
+  // out (measured: 30,087 B -> 483 B) — this call is the gate's own refusal point, and it is the
+  // one that runs whenever this module is loaded without the config having been (a control, or
+  // an importer of this module).
+  const reportRefusal = reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED);
+  if (reportRefusal !== null) {
+    throw new Error(reportRefusal);
+  }
   const plan = planForEnv(process.env);
   if (plan.kind === "refuse") {
     throw new Error(plan.reason);

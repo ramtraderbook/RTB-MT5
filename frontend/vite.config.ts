@@ -2,10 +2,47 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
-import { GATE_REPORT_PATH } from "./test/u4b-proof-global-setup.ts";
+import {
+  GATE_REPORT_PATH,
+  GATE_REPORT_PREEXISTED,
+  gateViteCacheDir,
+  reportPreExistenceRefusal,
+} from "./test/u4b-proof-global-setup.ts";
+
+// THE REFUSAL THAT ACTUALLY STOPS THE REPORTER, and it has to live here.
+//
+// A caller-declared report path that already holds a file must be refused before the JSON
+// reporter can truncate it. Refusing only in the vitest global setup does NOT achieve that:
+// vitest still finishes the run when globalSetup throws, and its reporter rewrites
+// `outputFile` on the way out — measured, the declared 30,087 B report came back as 483 B of
+// empty report. Throwing during config evaluation is earlier than the reporter exists, so
+// nothing can write. `setup()` refuses by the same function as well; see the module.
+const reportRefusal = reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED);
+if (reportRefusal !== null) {
+  throw new Error(reportRefusal);
+}
+
+// Vitest resolves its own cache as `<root>/<vite cacheDir>/vitest/<project-hash>/` and writes
+// `results.json` plus its transform cache there, so wherever `TEMP`/`TMP`/`TMPDIR` point, a run
+// that leaves `cacheDir` alone still writes under `frontend/node_modules/.vite/`. When — and
+// only when — the caller has redirected the gate with `RTB_U4B_GATE_DIR`, that cache follows the
+// gate into `<gate dir>/vite-cache`, and a redirected invocation then leaves `node_modules/.vite`
+// untouched. A bare `npm test` gets `null` here and keeps vite's default and its warm deps cache
+// on purpose: the redirect exists to confine a run whose caller asked for confinement, not to
+// change the ordinary path.
+//
+// NOTHING HERE MOVES THE TYPESCRIPT BUILD INFO. `frontend/node_modules/.tmp/tsconfig.app.tsbuildinfo`
+// and `tsconfig.node.tsbuildinfo` are named by `tsBuildInfoFile` in the committed
+// `tsconfig.app.json` / `tsconfig.node.json`, so a `tsc -b` run writes there in either mode and
+// `RTB_U4B_GATE_DIR` does not govern it. That limitation is stated in
+// `backend/tests/fixtures/reopen_proof/README.md` rather than papered over.
+const gateCacheDir = gateViteCacheDir(process.env);
 
 // https://vite.dev/config/
 export default defineConfig({
+  // `undefined` when no redirect was declared, and vite falls back to its own default for a
+  // falsy `cacheDir` (`frontend/node_modules/.vite`).
+  cacheDir: gateCacheDir ?? undefined,
   plugins: [react()],
   server: {
     // 5183, NOT vite's 5173 default, and pinned for the same reason the
@@ -65,7 +102,14 @@ export default defineConfig({
     //
     // The directory holding it is redirectable with `RTB_U4B_GATE_DIR` (default
     // `.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`), so a caller who must
-    // confine the gate's outputs can. See `test/u4b-proof-global-setup.ts`.
+    // confine the gate's outputs can; that redirect ALSO moves this run's vite/vitest cache
+    // through the `cacheDir` above. A caller-declared `RTB_U4B_GATE_REPORT` that already holds a
+    // file is refused by the check at the top of this file, before this reporter can truncate it
+    // — the setup module refuses by the same rule as well, but on its own it was measured to be
+    // too late.
+    //
+    // See `test/u4b-proof-global-setup.ts` for both variables and for the full list of what is
+    // confined and what is not.
     reporters: ["default", ["json", { outputFile: GATE_REPORT_PATH }]],
   },
 });

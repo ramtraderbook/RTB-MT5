@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 
 import {
@@ -10,7 +11,10 @@ import {
   PROOF_ENV,
   controlPlanForEnv,
   evaluateGateReport,
+  gateViteCacheDir,
+  isInside,
   planForEnv,
+  reportPreExistenceRefusal,
   resolveGateDir,
   type RequiredLabel,
 } from "./u4b-proof-global-setup";
@@ -85,6 +89,60 @@ describe("the gate directory can be redirected, but only inside the owned tree",
   it("accepts a caller-chosen directory inside the owned tree", () => {
     const chosen = join(OWNED_ROOT, "gate-invocation-01");
     expect(resolveGateDir({ [GATE_DIR_ENV]: chosen })).toBe(resolve(chosen));
+  });
+});
+
+// ------------------------------------------------- report path pre-existence
+
+const DECLARED_REPORT = join(OWNED_ROOT, "some-invocation", "vitest-report-already-there.json");
+
+describe("a caller-declared report path is refused before the reporter can write", () => {
+  it("refuses a path that already held a file, naming the path and the rule", () => {
+    const refusal = reportPreExistenceRefusal(DECLARED_REPORT, true);
+    expect(refusal).not.toBeNull();
+    // The refusal has to name the file the caller declared...
+    expect(refusal).toContain(DECLARED_REPORT);
+    // ...and the rule that makes it unusable, so the remedy is readable from the message.
+    expect(refusal).toContain("already existed before this invocation started");
+    expect(refusal).toContain("every invocation names its own report path");
+  });
+
+  it("accepts a path that was not there, which is the normal invocation-scoped case", () => {
+    expect(reportPreExistenceRefusal(DECLARED_REPORT, false)).toBeNull();
+  });
+
+  it("states the rule in exactly one place, so setup and teardown cannot drift", () => {
+    // `setup()` refuses by this function and `enforceGateReport` repeats it, so the sentence
+    // must exist ONCE in the module: a second hand-written copy is how one refusal comes to
+    // mean something different from the other.
+    const source = readFileSync(resolve(process.cwd(), "test", "u4b-proof-global-setup.ts"), "utf8");
+    expect(source.match(/already existed before this invocation started/g)).toHaveLength(1);
+    // And both surfaces go THROUGH the function rather than carrying their own copy: the
+    // setup's own report path, and whatever path the teardown was handed.
+    expect(source).toContain("reportPreExistenceRefusal(GATE_REPORT_PATH, GATE_REPORT_PREEXISTED)");
+    expect(source).toContain("reportPreExistenceRefusal(reportPath, GATE_REPORT_PREEXISTED)");
+  });
+});
+
+// ------------------------------------------------------------ vite cache guard
+
+describe("vite's cache follows a redirected gate, and only then", () => {
+  it("leaves vite's cache directory alone when the gate directory was not redirected", () => {
+    // The ordinary `npm test` keeps vite's default (`frontend/node_modules/.vite`) and its warm
+    // cache: confinement is for a caller who asked for a confined run.
+    expect(gateViteCacheDir({})).toBeNull();
+    expect(gateViteCacheDir({ [GATE_MODE_ENV]: "1" })).toBeNull();
+  });
+
+  it("puts the cache under the caller's own gate directory when it was redirected", () => {
+    const chosen = join(OWNED_ROOT, "gate-invocation-02");
+    const cache = gateViteCacheDir({ [GATE_DIR_ENV]: chosen });
+    expect(cache).toBe(join(resolve(chosen), "vite-cache"));
+    expect(isInside(cache ?? "", OWNED_ROOT)).toBe(true);
+  });
+
+  it("refuses an invalid redirect through the cache helper too", () => {
+    expect(() => gateViteCacheDir({ [GATE_DIR_ENV]: "gate-somewhere" })).toThrow(/absolute/i);
   });
 });
 
