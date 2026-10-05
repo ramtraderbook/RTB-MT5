@@ -29,9 +29,13 @@ WHAT IT IS NOT
 --------------
 It is not a new capture format and not a second proof: it drives the same real three-role
 funnel (fake external MT5 only) whose temporary database is closed and reopened, reads the
-same two real HTTP endpoints and runs the same four surfaces. It writes nothing outside its
-own directory, never touches the committed fixture, and never runs git. The database it
-creates is disposable, under the run directory, and nothing is committed.
+same two real HTTP endpoints and runs the same four surfaces. It never touches the committed
+fixture and never runs git. Everything it writes goes under the run directory: the capture, the
+suite reports and the logs. It also disables the caches its children would otherwise leave behind
+in the repository (`-p no:cacheprovider` and `PYTHONDONTWRITEBYTECODE=1`), because exporting
+`TEMP`/`TMP`/`TMPDIR` does not constrain them; the vitest children may still refresh their own
+gitignored transform cache under `frontend/node_modules/`. The database it creates is disposable,
+under the run directory, and nothing is committed.
 
 EXIT CODES
 ----------
@@ -291,6 +295,10 @@ def main(argv: list[str] | None = None) -> int:
         producer_env.pop("RTB_U4B_REOPEN_PROOF_CORE", None)
         for name in ("TEMP", "TMP", "TMPDIR"):
             producer_env[name] = str(temp_dir)
+        # A child pytest writes .pytest_cache beside its rootdir and bytecode beside its sources;
+        # neither is bounded by TEMP/TMP/TMPDIR, so both are switched off rather than trusted to
+        # .gitignore. The repository gate is `ruff check`, which does not read caches either way.
+        producer_env["PYTHONDONTWRITEBYTECODE"] = "1"
         env_extra = {
             "RTB_U4B_REOPEN_PROOF": str(artifact),
             "TEMP": str(temp_dir),
@@ -311,7 +319,8 @@ def main(argv: list[str] | None = None) -> int:
             suites_dir.mkdir(parents=True, exist_ok=True)
 
         producer_argv = [
-            str(VENV_PYTHON), "-m", "pytest", "-q", PRODUCER_TEST, "-k", PRODUCER_LABEL,
+            str(VENV_PYTHON), "-m", "pytest", "-q", "-p", "no:cacheprovider",
+            PRODUCER_TEST, "-k", PRODUCER_LABEL,
         ]
         code = _stage(
             "producer (writes the complete capture)",

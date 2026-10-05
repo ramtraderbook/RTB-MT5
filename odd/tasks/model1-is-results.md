@@ -2551,3 +2551,66 @@ passed, 7 skipped of 164). `./.venv/Scripts/python.exe scripts/reopen_proof_run.
 (2) and `capture.lifecycle_cases` (3); the four AC21 populations `partial_exit`, `open_at_end`,
 `ambiguous`, `zero_completed` are only exercised on tier 2. This is a stated coverage difference
 between the two tiers, not a claim of equivalence.
+
+### Independent verification of the committed chain, and the corrections it forced (2026-10-05)
+
+A fresh `gentle-ai-verify` pass judged the committed content, not the proposal. It returned **not ready
+for unconditional approval** with four required corrections. Three were accounting or wording defects in
+what I had asserted, one was a real tool defect. All four are closed or recorded below. Nothing was
+amended in the existing commits: correcting a claim by rewriting delivery evidence would be worse than
+the claim.
+
+1. **Scope undercount (mine).** Committed-but-not-included is **5 paths, not 4**:
+   `scripts/reopen_proof_fixture.py`, `scripts/reopen_proof_run.py`,
+   `backend/tests/fixtures/reopen_proof/README.md`,
+   `backend/tests/fixtures/reopen_proof/u4b-reopen-proof-core.json`, plus
+   `docs/plans/model1-is-results.md` (the inventory's one AMBIGUOUS entry, now index-only included).
+   I had counted the fixture directory as one surface. Included-but-not-committed: **0**. No prohibited
+   path travelled.
+2. **A false justification (mine).** I wrote that `config/pipeline.json` "already exists at HEAD".
+   It does **not** — `git cat-file -e HEAD:config/pipeline.json` fails, and it is absent from the
+   worktree. My earlier check grepped the literal's *occurrence in the test source*, not the file's
+   existence, and I read the wrong thing. The conclusion still holds for the right reason: the literal is
+   a profile **identity** resolved under `pipeline_profile_root=tmp_path` in
+   `test_production_path_integration.py:6116` and mocked response data in the frontend, so no committed
+   runtime asset is missing. Recorded because the error is the transferable part.
+3. **An overstatement (mine).** "A backend-only first commit was impossible" is too absolute. The
+   verified constraint is narrower: the baseline has no `frontend/report/shared/snapshot-renderer.js`,
+   and `rtb.reporting.assets` inlines the enumerated report assets at composition-root startup, so a
+   commit carrying all changed backend code without the frontend additions fails 12 accepted tests with
+   38 `No such file or directory` errors. A smaller contract/parser slice was possible; the merged split
+   was chosen because the tooling also reads all three consumers.
+4. **Commit-message imprecision (recorded, not rewritten).** Commit `53959df4` says "all four
+   surfaces … 164 labels". 164 is the **three frontend suites** (87 + 59 + 18); the backend producer is a
+   fourth surface with its own 14 tests. The measured facts are otherwise supported; the wording conflates
+   them, so it is corrected here rather than by rewriting the delivery.
+5. **Real tool defect (fixed).** The runner documented "it writes nothing outside its own directory",
+   but exporting `TEMP/TMP/TMPDIR` does not bound a child pytest's `.pytest_cache` (written beside its
+   rootdir) or `__pycache__` beside its sources. Fixed: `-p no:cacheprovider`,
+   `PYTHONDONTWRITEBYTECODE=1`, and a docstring that states what is and is not bounded (vitest may still
+   refresh its gitignored transform cache under `frontend/node_modules/`). Measured after the fix:
+   tier 2 exit 0 with 164 labels and 0 skipped, `.pytest_cache` mtime unchanged, `__pycache__` directory
+   count unchanged at 43, `ruff check` on the script exit 0.
+
+**The coordinator's question — does the fallback demote required tests? — answered: no.** Measured
+against the baseline, the seven skipping labels are assertions this delivery **adds**; none is a
+pre-existing required check converted into a skip. The backend producer's converted assertion likewise
+protects nothing pre-existing: it is a new label, its skip boundary sits after every assertion above it,
+and with a destination configured capture failures propagate instead of skipping. The honest residual is
+that tier 2 is not wired into any default gate, so the AC21 populations `partial_exit`, `open_at_end`,
+`ambiguous`, `zero_completed` run only when someone executes the runner.
+
+**Fixture provenance, stated without padding.** The committed core reproduces exactly
+(`e67e124e…`, 1,223,467 B, 0 absolute paths) from the recorded capture through the committed extractor,
+and an extraction from a *different* capture yields a different hash (run-specific identities; 104 of
+27,810 leaf paths differ). So the guarantee is deterministic **extraction** from committed code over an
+excluded 14.4 MB capture, plus a runner that regenerates an equivalent complete capture and restores all
+164 labels — not byte-identical regeneration from committed bytes alone. The fixture is ~27.8x the
+largest previously tracked fixture (`43,975 B`), which is disclosed rather than presented as convention.
+
+**Repository gate state, reported rather than smoothed.** `ruff check` on tracked code: **exit 0**.
+Repo-wide `ruff check`: **exit 1**, from six untracked helper artifacts under `.rtb-oos-visual-check/`
+(103 of the error lines are attributable there). That directory is excluded from this delivery and its
+cleanup is policy-blocked, so the failure is left as-is and disclosed. `pyproject.toml` was **not**
+edited to add an exclusion — that would be a repository-wide policy change outside a feature-only
+delivery. Migration pins 091/092 match the committed schema strings; migrations were not executed.
