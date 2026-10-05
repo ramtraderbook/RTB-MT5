@@ -57,9 +57,15 @@ export default defineConfig({
     // explicit capture the tier-2 runner passes to its per-suite reporters).
     globalSetup: ["./test/u4b-proof-global-setup.ts"],
     // The guard reads this file, so the machine-readable report is the gate's own evidence
-    // rather than something a run may or may not have asked for. `outputFile` is the owned
-    // gate directory: `npm test` still prints its usual reporter output, and one extra line
-    // states where the JSON went.
+    // rather than something a run may or may not have asked for. `outputFile` is
+    // INVOCATION-SCOPED and comes from the shared setup module — the same module, loaded in
+    // this same process, that names the report before any suite starts — so the file written
+    // here is exactly the file the teardown reads. `npm test` still prints its usual reporter
+    // output, and the gate prints `RTB-GATE-REPORT=<path>` for its own record.
+    //
+    // The directory holding it is redirectable with `RTB_U4B_GATE_DIR` (default
+    // `.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`), so a caller who must
+    // confine the gate's outputs can. See `test/u4b-proof-global-setup.ts`.
     reporters: ["default", ["json", { outputFile: GATE_REPORT_PATH }]],
   },
 });

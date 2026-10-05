@@ -18,17 +18,41 @@
  * output rather than guessing. That command never runs vitest, so nothing here recurses; the
  * backend gate stays `pytest` and never invokes npm.
  *
- * WHAT IT DOES, IN ORDER
- * ----------------------
- * 1. `RTB_U4B_REOPEN_PROOF_CORE` set: the documented OFFLINE path. Nothing is provisioned, no
+ * OUTPUT ROOTS, AND WHY BOTH ARE REDIRECTABLE
+ * -------------------------------------------
+ * A verifier who cannot confine a gate's outputs cannot run it, so every destination is chosen
+ * before any child starts, resolved to an absolute path, and required to live inside this
+ * checkout's owned tree:
+ *
+ * * `RTB_U4B_GATE_DIR` moves the gate's ONE directory — the capture, the producer log and the
+ *   machine-readable report. Default:
+ *   `<checkout>/.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`. In gate mode this
+ *   module creates it when it is absent, because the JSON reporter has to write the guard's
+ *   report inside it; an explicit capture can reach the gate without the producer step having
+ *   created that directory.
+ * * the report file is INVOCATION-SCOPED. This module generates a unique name per process,
+ *   publishes it as `RTB_U4B_GATE_REPORT`, and `vite.config.ts` reads that same value in the
+ *   same process for the JSON reporter's `outputFile`. The guard therefore reads the report
+ *   THIS invocation produced; a report that already existed at a caller-declared path is a
+ *   REFUSAL, never accepted as this run's evidence. Nothing is deleted — uniqueness is the
+ *   mechanism, not cleanup.
+ *
+ * THE MODE TABLE, EVALUATED IN THIS ORDER
+ * ---------------------------------------
+ * 1. `RTB_U4B_REOPEN_PROOF_GATE=1` together with `RTB_U4B_REOPEN_PROOF_CORE`: REFUSAL, and gate
+ *    mode is decided FIRST for exactly this reason. The committed core cannot carry the three
+ *    heavy sections, so the combination is a contradiction: the consumers would refuse the
+ *    sections they check while the completeness guard — which needs a report produced by a run
+ *    that executed every label — never ran. Fail closed and say why, rather than produce a
+ *    green-looking run with seven absent labels.
+ * 2. `RTB_U4B_REOPEN_PROOF_CORE` alone: the documented OFFLINE path. Nothing is provisioned, no
  *    gate mode, no guard, no child process — tier 1 behaves exactly as its README describes.
- * 2. `RTB_U4B_REOPEN_PROOF` set: an explicit override, the path the tier-2 runner
+ * 3. `RTB_U4B_REOPEN_PROOF` set: an explicit override, the path the tier-2 runner
  *    (`scripts/reopen_proof_run.py`) and a control use. It is VERIFIED (complete, every key the
- *    consumers read, all three heavy sections) and never re-produced. An absent or incomplete
- *    artifact is REFUSED here, because the gate does not hand an unverified artifact to labels
- *    that require one; the committed core is reached by setting the CORE variable instead.
- * 3. Neither set: provision through the committed producer step into
- *    `<checkout>/.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`. GATE MODE is on.
+ *    consumers read, all three heavy sections) and never re-produced. Gate mode is on only when
+ *    `RTB_U4B_REOPEN_PROOF_GATE=1` was asked for as well.
+ * 4. Neither set: provision through the committed producer step into the gate directory. GATE
+ *    MODE is on.
  *
  * GATE MODE means two things, and both fail closed:
  *
@@ -48,11 +72,32 @@
  * The guard's verdict is reported by setting `process.exitCode`, not by throwing: vitest catches
  * an error raised in global teardown, logs it, and still exits 0 (measured against vitest
  * 4.1.10), so a throw there would be a red message on a green gate.
+ *
+ * THE MACHINE-READABLE EVIDENCE THE GATE PRINTS
+ * ---------------------------------------------
+ * The teardown prints one line per fact, so the gate's own record can be read without parsing
+ * prose: `RTB-GATE-REPORT=<path>` (the invocation's report file), `RTB-GATE-PRODUCER-CALLS=<n>`
+ * (how many times this invocation invoked the committed producer step — asserted to be at most
+ * one, since a second invocation would mean two captures for one run), and
+ * `RTB-GATE-LABEL-STATUS=<json>` (every required label with the status the report observed).
+ *
+ * THE MODE TABLE IS ITSELF CONTROLLED, COMMITTED AND RUN ON EVERY INVOCATION
+ * -------------------------------------------------------------------------
+ * `controlPlanForEnv()` exercises `planForEnv()` with fabricated environments — including the
+ * `CORE` + `GATE=1` combination that must be refused — and is called before this module decides
+ * anything. Its outcome is printed as `RTB-GATE-CONTROL-MODE-TABLE=<n> cases …`. It is a
+ * self-check rather than a test file because no committed test-file surface in `frontend/` is
+ * part of this change: the three consumer suites were delivered in the previous round and are
+ * outside this fix's edit surface, and `backend/tests/test_candidate_isolation.py` pins the
+ * Python checker, not this module. Its end-to-end sibling — the real `CORE` + `GATE=1`
+ * invocation refusing before a single suite runs — is executed and recorded in
+ * `odd/tasks/model1-is-results.md`.
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { isAbsolute, join, relative, resolve } from "node:path";
 
 /** The variable the three consumers already read, and the one this gate sets for them. */
 export const PROOF_ENV = "RTB_U4B_REOPEN_PROOF";
@@ -62,11 +107,21 @@ export const CORE_ENV = "RTB_U4B_REOPEN_PROOF_CORE";
 export const GATE_MODE_ENV = "RTB_U4B_REOPEN_PROOF_GATE";
 /** The producer step's override seam, owned by `scripts/reopen_proof_run.py`. */
 export const PRODUCER_CMD_ENV = "RTB_U4B_PRODUCER_CMD";
+/** Moves the gate's ONE output directory: the capture, its log and the machine-readable report. */
+export const GATE_DIR_ENV = "RTB_U4B_GATE_DIR";
+/** The exact report file of THIS invocation. Set by this module; honoured if already set. */
+export const GATE_REPORT_ENV = "RTB_U4B_GATE_REPORT";
 
 /** The producer step's one-line interface: `RTB-GATE-CAPTURE=<path>`, and the labels line. */
 const CAPTURE_LINE = "RTB-GATE-CAPTURE=";
 const SOURCE_LINE = "RTB-GATE-CAPTURE-SOURCE=";
 const LABELS_LINE = "RTB-GATE-REQUIRED-LABELS=";
+
+/** The gate's own machine-readable lines. */
+export const REPORT_LINE = "RTB-GATE-REPORT=";
+export const PRODUCER_CALLS_LINE = "RTB-GATE-PRODUCER-CALLS=";
+export const LABEL_STATUS_LINE = "RTB-GATE-LABEL-STATUS=";
+export const CONTROL_LINE = "RTB-GATE-CONTROL-MODE-TABLE=";
 
 export type RequiredLabel = { section: string; suite: string; label: string };
 
@@ -89,6 +144,7 @@ export type GateReportVerdict = {
   ok: boolean;
   offenders: LabelVerdict[];
   checked: number;
+  verdicts: LabelVerdict[];
 };
 
 /** Where the repository root is. The consumers locate it the same way, from the vitest root. */
@@ -108,14 +164,88 @@ export function repositoryRoot(cwd: string = process.cwd()): string {
   );
 }
 
-/** The ONE owned directory a gate capture is produced into, and the report the guard reads. */
+/** The ONE owned tree inside this checkout that a gate may write into. */
 export const OWNED_ROOT = join(
   repositoryRoot(),
   ".rtb-oos-visual-check",
   "delivery-commits-01",
 );
-export const GATE_DIR = join(OWNED_ROOT, "gate-capture-01");
-export const GATE_REPORT_PATH = join(GATE_DIR, "vitest-report.json");
+export const DEFAULT_GATE_DIR = join(OWNED_ROOT, "gate-capture-01");
+
+/** True when `child`, resolved, is `root` or lies inside it. */
+export function isInside(child: string, root: string): boolean {
+  const folded = resolve(child);
+  const base = resolve(root);
+  const step = relative(base, folded);
+  return step === "" || (!step.startsWith("..") && !isAbsolute(step));
+}
+
+/**
+ * The gate directory THIS invocation writes into: `RTB_U4B_GATE_DIR` when the caller declared
+ * one, else the default. A declared value must be absolute and must stay inside the owned tree,
+ * or the gate refuses BEFORE launching anything — a destination nobody chose is worse than a
+ * refusal, because the child would write where the caller is not looking.
+ */
+export function resolveGateDir(
+  env: Record<string, string | undefined>,
+  ownedRoot: string = OWNED_ROOT,
+): string {
+  const declared = env[GATE_DIR_ENV]?.trim();
+  if (!declared) return resolve(DEFAULT_GATE_DIR);
+  if (!isAbsolute(declared)) {
+    throw new Error(
+      `${GATE_DIR_ENV}=${declared} is not an absolute path; the gate's destinations must be `
+        + "explicit absolute paths the caller chose, so a relative value is refused",
+    );
+  }
+  const dir = resolve(declared);
+  if (!isInside(dir, ownedRoot)) {
+    throw new Error(
+      `${GATE_DIR_ENV}=${dir} is outside ${ownedRoot}; the gate writes only inside this `
+        + "checkout's owned tree, so every destination is a path the caller actually chose",
+    );
+  }
+  return dir;
+}
+
+export const GATE_DIR = resolveGateDir(process.env);
+
+/**
+ * The report file of THIS invocation, and whether it was already there when this process first
+ * looked. The name is unique per process, so "the report this run wrote" cannot be confused with
+ * a report that was already on disk — and if the caller declared a path that already holds a
+ * file, that file is REFUSED rather than read as this invocation's evidence.
+ */
+function reportPathFor(env: Record<string, string | undefined>, gateDir: string): {
+  path: string;
+  preexisted: boolean;
+} {
+  const declared = env[GATE_REPORT_ENV]?.trim();
+  if (declared) {
+    if (!isAbsolute(declared)) {
+      throw new Error(
+        `${GATE_REPORT_ENV}=${declared} is not an absolute path; the guard reads only the file `
+          + "this invocation named, and a relative value would resolve against a cwd nobody chose",
+      );
+    }
+    const path = resolve(declared);
+    if (!isInside(path, gateDir)) {
+      throw new Error(
+        `${GATE_REPORT_ENV}=${path} is outside the gate directory ${gateDir}; the gate's report `
+          + "is written beside the capture it describes",
+      );
+    }
+    return { path, preexisted: existsSync(path) };
+  }
+  const path = join(gateDir, `vitest-report-${randomUUID()}.json`);
+  return { path, preexisted: existsSync(path) };
+}
+
+const RESOLVED_REPORT = reportPathFor(process.env, GATE_DIR);
+export const GATE_REPORT_PATH = RESOLVED_REPORT.path;
+export const GATE_REPORT_PREEXISTED = RESOLVED_REPORT.preexisted;
+/** Every later module instance in this process (and every child) reads the same report path. */
+process.env[GATE_REPORT_ENV] = GATE_REPORT_PATH;
 
 function lastLine(stdout: string, prefix: string): string | null {
   const found = stdout
@@ -177,7 +307,17 @@ export function parseGateLines(stdout: string): GateCapture {
 /**
  * Run the committed producer step once. It produces the capture when none usable is there,
  * verifies and reuses one that is, and never runs vitest.
+ *
+ * `producerCalls` is the gate's own count of these invocations: the mode table above says at
+ * most one per vitest invocation, and a second call would mean two captures for one run, so the
+ * count is asserted rather than assumed.
  */
+let producerCalls = 0;
+
+export function producerCallCount(): number {
+  return producerCalls;
+}
+
 export function provisionGateCapture(options: {
   repoRoot: string;
   gateDir: string;
@@ -185,6 +325,14 @@ export function provisionGateCapture(options: {
   runner: CommandRunner;
   reuse: string | null;
 }): GateCapture {
+  if (producerCalls >= 1) {
+    throw new Error(
+      `the gate already invoked the committed producer step ${producerCalls} time(s) in this `
+        + "invocation; a second call would provision a second capture for one run, so the gate "
+        + "refuses instead of measuring two artifacts",
+    );
+  }
+  producerCalls += 1;
   const argv = [
     options.python,
     join(options.repoRoot, "scripts", "reopen_proof_run.py"),
@@ -216,11 +364,11 @@ export function provisionGateCapture(options: {
  * different statements, and only the second is the gate's claim. A required label that SKIPS is
  * the exact hole this gate exists to close.
  */
-export function evaluateGateReport(
+export function evaluateGateVerdicts(
   report: unknown,
   required: readonly RequiredLabel[],
   repoRoot: string,
-): GateReportVerdict {
+): LabelVerdict[] {
   const body = report as { testResults?: unknown } | null;
   const suites = Array.isArray(body?.testResults) ? (body?.testResults as unknown[]) : null;
   if (suites === null) {
@@ -243,14 +391,22 @@ export function evaluateGateReport(
     results.set(key, byLabel);
   }
 
-  const verdicts: LabelVerdict[] = required.map((entry) => {
+  return required.map((entry) => {
     const byLabel = results.get(resolve(repoRoot, entry.suite).toLowerCase());
     const scheduled = byLabel !== undefined;
     const status = byLabel?.get(entry.label) ?? (scheduled ? "missing" : "not-scheduled");
     return { ...entry, status, scheduled };
   });
+}
+
+export function evaluateGateReport(
+  report: unknown,
+  required: readonly RequiredLabel[],
+  repoRoot: string,
+): GateReportVerdict {
+  const verdicts = evaluateGateVerdicts(report, required, repoRoot);
   const offenders = verdicts.filter((verdict) => verdict.status !== "passed");
-  return { ok: offenders.length === 0, offenders, checked: verdicts.length };
+  return { ok: offenders.length === 0, offenders, checked: verdicts.length, verdicts };
 }
 
 /** The message the gate prints when a required label did not run. */
@@ -296,7 +452,32 @@ export function requiredGateLabels(): readonly RequiredLabel[] {
   return requiredLabels;
 }
 
-/** The guard: read the report the config's JSON reporter wrote, and refuse on any offender.
+/** The gate's own machine-readable record: report path, producer calls, per-label status. */
+export function printGateEvidence(
+  reportPath: string,
+  verdicts: readonly LabelVerdict[],
+  calls: number = producerCallCount(),
+): void {
+  console.log(`${REPORT_LINE}${reportPath}`);
+  console.log(`${PRODUCER_CALLS_LINE}${calls}`);
+  console.log(
+    `${LABEL_STATUS_LINE}${JSON.stringify(
+      verdicts.map((entry) => ({
+        section: entry.section,
+        suite: entry.suite,
+        label: entry.label,
+        status: entry.status,
+      })),
+    )}`,
+  );
+}
+
+/** The guard: read the report THIS invocation named, and refuse on any offender.
+ *
+ * The report was named in `GATE_REPORT_PATH` before the config's JSON reporter was configured,
+ * so the only file this reads is the one this invocation produced. A path that already held a
+ * file, an absent file, an empty file and unparseable JSON are all REFUSALS: none of them is
+ * "the labels ran and passed".
  *
  * Both a failed verdict and an unreadable report set `process.exitCode`, because vitest swallows
  * an exception raised in global teardown (measured against 4.1.10): throwing alone would print
@@ -308,17 +489,28 @@ export function enforceGateReport(
   repoRoot: string,
 ): GateReportVerdict {
   try {
+    if (GATE_REPORT_PREEXISTED && resolve(reportPath) === resolve(GATE_REPORT_PATH)) {
+      throw new Error(
+        `the report file ${reportPath} already existed before this invocation started, so it `
+          + "cannot be this run's evidence and the gate does not read it; every invocation names "
+          + "its own report path",
+      );
+    }
     if (!existsSync(reportPath)) {
       throw new Error(
         `gate mode is on and no machine-readable vitest report was written at ${reportPath}, so `
           + "the gate cannot prove its required labels ran",
       );
     }
-    const verdict = evaluateGateReport(
-      JSON.parse(readFileSync(reportPath, "utf8")),
-      required,
-      repoRoot,
-    );
+    const text = readFileSync(reportPath, "utf8");
+    if (text.trim().length === 0) {
+      throw new Error(
+        `the machine-readable vitest report at ${reportPath} is empty, so the gate cannot prove `
+          + "its required labels ran",
+      );
+    }
+    const verdict = evaluateGateReport(JSON.parse(text), required, repoRoot);
+    printGateEvidence(reportPath, verdict.verdicts);
     if (verdict.ok) return verdict;
     process.exitCode = 1;
     console.error(`\n[${GATE_MODE_ENV}] ${gateFailureMessage(verdict, required)}\n`);
@@ -328,12 +520,96 @@ export function enforceGateReport(
     console.error(
       `\n[${GATE_MODE_ENV}] the gate could not be enforced: ${(error as Error).message}\n`,
     );
-    return { ok: false, offenders: [], checked: 0 };
+    return { ok: false, offenders: [], checked: 0, verdicts: [] };
   }
 }
 
+/** What an invocation must do, decided from the environment alone (no I/O, no children). */
+export type SetupPlan =
+  | { kind: "refuse"; reason: string }
+  | { kind: "offline-core" }
+  | { kind: "explicit"; reuse: string; gateMode: boolean }
+  | { kind: "provision" };
+
+/**
+ * The mode table above, as a pure function of an environment object — which is what makes the
+ * `CORE` + `GATE=1` refusal controllable with fabricated input instead of a real capture.
+ */
+export function planForEnv(env: Record<string, string | undefined>): SetupPlan {
+  const gateRequested = env[GATE_MODE_ENV] === "1";
+  const core = env[CORE_ENV]?.trim();
+  if (gateRequested && core) {
+    return {
+      kind: "refuse",
+      reason:
+        `${GATE_MODE_ENV}=1 was asked for together with ${CORE_ENV}=${core}. Gate mode requires `
+        + "a capture that carries every section its labels read, and the committed core is a "
+        + "strict subset that deliberately omits capture.pages, capture.narrative_blocks and "
+        + "capture.lifecycle_cases: the consumers would refuse exactly those labels while the "
+        + "completeness guard, which needs a report from a run that executed them, would never "
+        + "guard anything. Gate mode is refused over the core instead of reporting a green run "
+        + "with seven absent labels. Run `npm test` for gate mode, or drop "
+        + `${GATE_MODE_ENV} to use the offline core.`,
+    };
+  }
+  if (core) return { kind: "offline-core" };
+  const explicit = env[PROOF_ENV]?.trim();
+  if (explicit) return { kind: "explicit", reuse: explicit, gateMode: gateRequested };
+  return { kind: "provision" };
+}
+
+/**
+ * The committed control over the mode table: one fabricated environment per reachable branch,
+ * each with the plan it must produce. It is run before this module decides anything, so the
+ * ordering property — gate mode is evaluated BEFORE the offline early return — is checked on
+ * every invocation rather than trusted to the order of two `if` statements.
+ */
+export function controlPlanForEnv(): string {
+  const cases: Array<{ name: string; env: Record<string, string | undefined>; want: string }> = [
+    { name: "core+gate", env: { [CORE_ENV]: "core.json", [GATE_MODE_ENV]: "1" }, want: "refuse" },
+    { name: "core", env: { [CORE_ENV]: "core.json" }, want: "offline-core" },
+    { name: "gate-only", env: { [GATE_MODE_ENV]: "1" }, want: "provision" },
+    {
+      name: "explicit+gate",
+      env: { [PROOF_ENV]: "capture.json", [GATE_MODE_ENV]: "1" },
+      want: "explicit",
+    },
+    { name: "explicit", env: { [PROOF_ENV]: "capture.json" }, want: "explicit" },
+    { name: "bare", env: {}, want: "provision" },
+  ];
+  const lines: string[] = [];
+  for (const item of cases) {
+    const plan = planForEnv(item.env);
+    if (plan.kind !== item.want) {
+      throw new Error(
+        `the gate's own mode table is wrong: ${item.name} produced ${plan.kind} where `
+          + `${item.want} is required`,
+      );
+    }
+    if (item.name === "explicit+gate" && (plan.kind !== "explicit" || !plan.gateMode)) {
+      throw new Error("an explicit capture with gate mode requested must stay in gate mode");
+    }
+    lines.push(`${item.name}=${plan.kind}`);
+  }
+  const refusal = planForEnv({ [CORE_ENV]: "core.json", [GATE_MODE_ENV]: "1" });
+  if (refusal.kind !== "refuse" || !refusal.reason.includes("capture.pages")) {
+    throw new Error(
+      "the CORE + GATE=1 refusal must name the sections the core cannot carry, so the reader "
+        + "learns why the combination is refused rather than guessing",
+    );
+  }
+  const summary = `${cases.length} cases: ${lines.join(", ")}`;
+  console.log(`${CONTROL_LINE}${summary}`);
+  return summary;
+}
+
 export default async function setup(): Promise<(() => void) | void> {
-  if (process.env[CORE_ENV]) {
+  controlPlanForEnv();
+  const plan = planForEnv(process.env);
+  if (plan.kind === "refuse") {
+    throw new Error(plan.reason);
+  }
+  if (plan.kind === "offline-core") {
     console.log(
       `[u4b-proof] ${CORE_ENV} is set, so the committed core is the artifact this run reads: `
         + "the offline tier is unchanged and this gate provisions nothing.",
@@ -342,33 +618,38 @@ export default async function setup(): Promise<(() => void) | void> {
   }
 
   const repoRoot = repositoryRoot();
-  const declared = process.env[PROOF_ENV]?.trim();
-  const explicit = declared ? declared : null;
-  const forcedGate = process.env[GATE_MODE_ENV] === "1";
+  const gateDir = resolveGateDir(process.env);
   const capture = provisionGateCapture({
     repoRoot,
-    gateDir: GATE_DIR,
+    gateDir,
     python: join(repoRoot, ".venv", "Scripts", "python.exe"),
     runner: spawnRunner,
-    reuse: explicit,
+    reuse: plan.kind === "explicit" ? plan.reuse : null,
   });
   process.env[PROOF_ENV] = capture.artifact;
   requiredLabels = capture.required;
-  const producedByGate = explicit === null;
-  if (producedByGate || forcedGate) {
+  const gateMode = plan.kind === "provision" || plan.gateMode;
+  if (gateMode) {
     process.env[GATE_MODE_ENV] = "1";
   } else {
     delete process.env[GATE_MODE_ENV];
   }
   console.log(
     `[u4b-proof] capture ${capture.source}: ${capture.artifact}\n`
+      + `[u4b-proof] gate directory ${gateDir}\n`
       + `[u4b-proof] ${capture.required.length} required label(s); gate mode `
-      + `${process.env[GATE_MODE_ENV] === "1" ? "ON" : "off (an explicit override decides)"}`,
+      + `${gateMode ? "ON" : "off (an explicit override decides)"}; producer calls `
+      + `${producerCallCount()}`,
   );
 
-  if (process.env[GATE_MODE_ENV] !== "1") {
+  if (!gateMode) {
     return undefined;
   }
+  // The reporter writes the guard's report INSIDE the gate directory, and with an explicit
+  // capture the producer step may not have created that directory at all. Creating it is this
+  // module's job in gate mode, so a missing parent can never be the reason a gate cannot prove
+  // its labels.
+  mkdirSync(gateDir, { recursive: true });
   return () => {
     enforceGateReport(GATE_REPORT_PATH, capture.required, repoRoot);
   };

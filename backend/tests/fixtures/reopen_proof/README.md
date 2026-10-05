@@ -8,7 +8,7 @@ the real HTTP surface answers. Nothing here is invented, hand-built or re-measur
 |---|---|---|
 | Artifact | `u4b-reopen-proof-core.json` in this directory | a complete capture the runner writes in its own directory |
 | Producer | extracted from a real capture by `scripts/reopen_proof_fixture.py` | `scripts/reopen_proof_run.py` runs the producer itself |
-| Coverage | 162 of 169 labels pass, **7 skip**, on the **offline path only** (they read a section the core does not carry) | all 164 proof labels run, **0 skips** — and `npm test` now executes them |
+| Coverage | 162 of 169 labels pass, **7 skip**, on the **offline path only** (they read a section the core does not carry) | all 169 proof labels run, **0 skips** — and `npm test` now executes them |
 | Command | `RTB_U4B_REOPEN_PROOF_CORE=<this file> npx vitest run <suites>` | `npm test` (vitest global setup), or `./.venv/Scripts/python.exe scripts/reopen_proof_run.py` directly |
 | Reproducible from the repo | yes | yes — one command, one owned directory |
 | Committed size | 1,223,467 B | nothing is committed (14,422,001 B capture stays in the run directory) |
@@ -132,21 +132,51 @@ whose input digest still matches (so one `npm test` never pays the producer twic
 verifies completeness by the extractor's own derivation rather than a restated list. A
 stale capture is moved aside under a `.stale-<stamp>` name, never deleted.
 
-Measured in this dispatch: producer exit 0; `backtest: 87 passed, 0 failed, 0 skipped`;
-`final-results: 59 passed, 0 failed, 0 skipped`; `role-snapshot: 18 passed, 0 failed, 0
-skipped`; 164 labels, 0 skips; overall exit 0.
+**What `--gate-capture` writes, and where.** ONE owned directory, and it runs no suite: the
+capture, `gate-producer.log`, `gate-stamp.json`, `tmp/` — plus, during the suite run that
+follows, the vitest JSON report the guard reads. That directory is `--out`, else
+`RTB_U4B_GATE_DIR` (the same variable the vitest setup honours), else
+`.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`, and every one of those is an
+explicit absolute path inside the checkout, refused before anything is launched if it is not.
+The **report is invocation-scoped**: the setup names `vitest-report-<uuid>.json` before the run
+starts and the config's JSON reporter writes to that same value in the same process, so the
+guard can only read the report THIS invocation produced — a caller-declared report path that
+already holds a file is refused, and nothing is ever deleted. The gate prints its own record as
+machine lines: `RTB-GATE-REPORT=<path>`, `RTB-GATE-PRODUCER-CALLS=<n>` (at most one producer
+step per invocation, asserted) and `RTB-GATE-LABEL-STATUS=<json>` naming every required label
+with the status the report observed.
+
+**Gate mode is decided BEFORE the offline path, and the combination is a refusal.**
+`RTB_U4B_REOPEN_PROOF_GATE=1` together with `RTB_U4B_REOPEN_PROOF_CORE` fails closed and names
+the three sections the committed core cannot carry, instead of letting the consumers refuse
+those labels while the completeness guard — which needs a report from a run that executed them —
+never guards anything. The mode table itself is committed and checked on every invocation (six
+fabricated environments, printed as `RTB-GATE-CONTROL-MODE-TABLE=`), so the ordering property is
+exercised rather than trusted.
+
+Measured in the gate run of the fix round (`npm test`, 57 test files, **1054 passed, 0 skipped**,
+exit 0, 101s; one producer call, 7 required labels reported `passed`, a 14,422,117 B capture):
+`backtest: 90 passed, 0 failed, 0 skipped`; `final-results: 60 passed, 0 failed, 0 skipped`;
+`role-snapshot: 19 passed, 0 failed, 0 skipped` — 169 labels, 0 skips. The counts move when a
+consumer gains a label; re-collect rather than quoting this row.
 
 Properties, stated exactly:
 
-* **Deterministic entry point.** Same invocation, same paths. The artifact path is fixed,
-  and because the producer creates it exclusively, the runner REFUSES (exit 2, naming the
-  file) rather than overwriting an artifact that is already there. A second run wants
-  `--out <fresh-directory>`. It also clears an inherited `RTB_U4B_REOPEN_PROOF_CORE` for its
-  children, so a run that means to use the complete capture cannot silently read another.
-* **Isolated.** `TEMP`, `TMP` and `TMPDIR` point at `<run-directory>/tmp` for every child,
-  so the capture's temporary database, its report pages and both test runners' caches land in
-  the run directory. The database is disposable and nothing outside the run directory is
-  written. Nothing is deleted, and no git command is ever run.
+* **Deterministic entry point.** Same invocation, same paths. In an ordinary RUN the artifact
+  path is fixed, and because the producer creates it exclusively, the runner REFUSES (exit 2,
+  naming the file) rather than overwriting an artifact that is already there — a second run wants
+  `--out <fresh-directory>`. `--gate-capture` is the deliberate exception, because the gate runs
+  on every `npm test`: it verifies and REUSES a capture whose stamp still matches, and moves a
+  stale one aside (`.stale-<stamp>`, never deleted). Both modes clear an inherited
+  `RTB_U4B_REOPEN_PROOF_CORE` for their children, so a run that means to use the complete capture
+  cannot silently read another.
+* **Isolated, with the gate report as the one named exception.** `TEMP`, `TMP` and `TMPDIR` point
+  at `<owned-directory>/tmp` for every child, so the capture's temporary database, its report
+  pages and both test runners' caches land inside the owned directory. The database is disposable.
+  The only file this proof writes outside its own owned directory is the gate's machine-readable
+  vitest report, and that lands in the SAME owned gate directory beside the capture it describes
+  (redirectable with `RTB_U4B_GATE_DIR`, invocation-scoped by name) — never in the repository
+  tree. Nothing is deleted, and no git command is ever run.
 * **The machine-local locators live only here.** They are absolute paths into the run
   directory, which is exactly why they are not committed.
 * **Not a second pipeline.** It drives the same real three-role funnel, reads the same two
@@ -171,9 +201,14 @@ capture produced minutes after the committed core was extracted, from the same s
 ## Residual limits
 
 * **Tier 1 does not run seven labels** (above), so its verdict is not tier 2's verdict.
-* **Tier 2 refuses an existing artifact path** instead of overwriting it, and it is not run
-  in this repository's default gates: it drives a real funnel, which is why it is a documented
-  command rather than a bare-`pytest` dependency.
+* **Tier 2's CAPTURE PROVISIONING is now part of the default gate; its per-suite runner is not.**
+  `npm test` runs `scripts/reopen_proof_run.py --gate-capture` through the vitest global setup, so
+  the default gate drives the real funnel once per invocation (about ten seconds cold) and runs
+  all seven required labels. What remains a documented command is the runner's own path —
+  `scripts/reopen_proof_run.py` with no flag — which runs the three suites SEPARATELY with their
+  own machine-readable reports (a per-suite summary, or `--backend-only` for a capture alone).
+  The run mode refuses an existing artifact path instead of overwriting it; gate mode verifies and
+  reuses a stamped capture instead, and moves a stale one aside rather than deleting it.
 * **The completeness refusal and the "a label skipped" failure are code-read, not
   independently exercised here.** A control that reaches either branch has to fabricate an
   incomplete capture or a skipping consumer, which would be evidence about the control rather

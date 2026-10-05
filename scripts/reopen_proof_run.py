@@ -30,12 +30,14 @@ WHAT IT IS NOT
 It is not a new capture format and not a second proof: it drives the same real three-role
 funnel (fake external MT5 only) whose temporary database is closed and reopened, reads the
 same two real HTTP endpoints and runs the same four surfaces. It never touches the committed
-fixture and never runs git. Everything it writes goes under the run directory: the capture, the
-suite reports and the logs. It also disables the caches its children would otherwise leave behind
-in the repository (`-p no:cacheprovider` and `PYTHONDONTWRITEBYTECODE=1`), because exporting
+fixture and never runs git. Everything it writes goes under ONE owned directory — the run
+directory in an ordinary run, and the `--gate-capture` directory (the capture, its log and its
+stamp) in gate mode, as set out below. It also disables the caches its children would otherwise
+leave behind in the repository (`-p no:cacheprovider` and `PYTHONDONTWRITEBYTECODE=1`), because
+exporting
 `TEMP`/`TMP`/`TMPDIR` does not constrain them; the vitest children may still refresh their own
 gitignored transform cache under `frontend/node_modules/`. The database it creates is disposable,
-under the run directory, and nothing is committed.
+under the owned directory, and nothing is committed.
 
 EXIT CODES
 ----------
@@ -56,6 +58,12 @@ suite starts, and hands the resulting complete capture to the workers through
     ./.venv/Scripts/python.exe scripts/reopen_proof_run.py --gate-capture \
         --out C:/<checkout>/.rtb-oos-visual-check/delivery-commits-01/gate-capture-01
     ./.venv/Scripts/python.exe scripts/reopen_proof_run.py --gate-capture --reuse <artifact>
+
+The ONE directory this mode writes into is `--out` when given, else `RTB_U4B_GATE_DIR` when
+that is set, else `.rtb-oos-visual-check/delivery-commits-01/gate-capture-01/`. The variable is
+the same one the vitest setup honours, so a caller who must confine the gate's outputs points
+BOTH at the same owned directory; and `--out` must resolve inside this checkout, or the
+invocation is refused before anything is launched.
 
 Two rules make that safe to do on every gate run:
 
@@ -82,16 +90,31 @@ the cache (a control asks for the producer to actually run, so the cached artifa
 aside rather than reused behind it), and what it produces must still pass the SAME completeness
 verification as a real producer run.
 
-SIDE EFFECTS, BOUNDED
----------------------
-One directory is created (and its `tmp/` and `suites/` subdirectories). `TEMP`/`TMP`/`TMPDIR`
-are pointed at `tmp/` for every child process, so the producer's pytest tree and the
-frontend's caches land inside the run directory instead of the machine's ambient temp.
-Nothing is deleted: if the artifact path already holds a file (the producer creates it
-EXCLUSIVELY), this script refuses and names the file rather than overwriting it. For the
-same reason it CLEARS an inherited `RTB_U4B_REOPEN_PROOF_CORE` for every child process: a
-run that means to use the complete capture it just produced must not be able to read a
-different artifact because of an ambient override.
+WHAT EACH MODE WRITES, EXACTLY
+------------------------------
+An ordinary run writes ONE directory (`--out`, else `RTB_REOPEN_PROOF_OUT/<run-name>`, else
+`.rtb-oos-visual-check/reopen-proof-run`): `u4b-reopen-proof.json`, `producer.log`, `suites/`
+with one `<suite>.json` and `<suite>.log` per frontend suite, and `tmp/`. Its `--out` holds the
+artifact and NOTHING else this script writes, but that mode REFUSES a run whose artifact path
+already holds a file (the producer creates it exclusively), naming the file, so a second run
+wants `--out <fresh-directory>`.
+
+`--gate-capture` writes ONE directory (`--out`, else `RTB_U4B_GATE_DIR`, else the default gate
+directory) and runs NO suite: `u4b-reopen-proof.json`, `gate-producer.log`, `gate-stamp.json`
+and `tmp/`. It does NOT refuse an existing capture the way the run mode does: a capture whose
+stamp matches the bytes that produce it is verified and REUSED, and one that no longer verifies
+or whose stamp records different bytes is moved aside INSIDE that directory as
+`<name>.stale-<stamp>` — nothing is ever deleted, so those copies accumulate beside the live
+one. A `--reuse <artifact>` invocation writes nothing at all into that directory — it verifies
+someone else's artifact, refuses an absent or incomplete one, and never creates the directory
+it was pointed at; the vitest setup creates the gate directory itself when gate mode runs over
+an explicit capture, because the JSON reporter has to write the guard's report inside it.
+
+`TEMP`/`TMP`/`TMPDIR` are pointed at the owned `tmp/` for every child process in EITHER mode,
+so the producer's pytest tree and the frontend's caches land inside the owned directory instead
+of the machine's ambient temp. It also CLEARS an inherited `RTB_U4B_REOPEN_PROOF_CORE` for every
+child process: a run that means to use the complete capture it just produced must not be able to
+read a different artifact because of an ambient override.
 
 RUN (cwd = repository root)
     ./.venv/Scripts/python.exe scripts/reopen_proof_run.py
@@ -140,6 +163,7 @@ ARTIFACT_NAME = "u4b-reopen-proof.json"
 # `--gate-capture`: the ONE directory the frontend gate's capture is produced into or reused
 # from, and the stamp that records which producer sources produced it.
 DEFAULT_GATE_DIR = DEFAULT_BASE / "delivery-commits-01" / "gate-capture-01"
+GATE_DIR_ENV = "RTB_U4B_GATE_DIR"
 STAMP_NAME = "gate-stamp.json"
 PRODUCER_CMD_ENV = "RTB_U4B_PRODUCER_CMD"
 GATE_CAPTURE_LINE = "RTB-GATE-CAPTURE="
@@ -179,6 +203,19 @@ def _run_dir(explicit: str | None) -> Path:
         return Path(explicit).expanduser().resolve()
     base = os.environ.get("RTB_REOPEN_PROOF_OUT") or str(DEFAULT_BASE)
     return (Path(base).expanduser().resolve() / RUN_DIR_NAME)
+
+
+def _gate_dir() -> Path:
+    """The ONE directory `--gate-capture` writes into when no `--out` is given.
+
+    `RTB_U4B_GATE_DIR` is the same variable the vitest setup honours, so an operator who must
+    confine the gate's outputs points both at the same owned directory. The caller's value is
+    used verbatim (resolved); `main()` refuses it when it escapes this checkout.
+    """
+    declared = os.environ.get(GATE_DIR_ENV)
+    if declared:
+        return Path(declared).expanduser().resolve()
+    return DEFAULT_GATE_DIR.resolve()
 
 
 def producer_argv() -> list[str]:
@@ -581,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir = (
                 Path(arguments.out).expanduser().resolve()
                 if arguments.out
-                else DEFAULT_GATE_DIR.resolve()
+                else _gate_dir()
             )
             _require_inside(out_dir, ROOT)
             print("gate capture")
