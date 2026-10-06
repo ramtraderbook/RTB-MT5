@@ -1464,6 +1464,126 @@ def test_professional_boundary_reserves_immediately_before_owned_tester(
     assert events == ["reserved", "tester"]
 
 
+def _native_boundary_case(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, defect: str | None):
+    """Drive the REAL boundary with a tester result that produced real native bytes.
+
+    The stub replaces `execute_attested_diagnostic_backtest` (the external boundary),
+    so `result.report_path` is a file this test wrote and `result.receipt` carries the
+    digest it attests. Everything the boundary itself does -- parsing the report,
+    publishing the fresh facts, sealing -- is production code.
+    """
+    from rtb.native_report import parse_report_bytes
+    from rtb.orchestrator.producers import professional_attempt_report_path
+    from rtb.report_errors import ReportParseError
+    from rtb.storage.backtest_snapshot_service import (
+        FreshProfessionalReportCapture,
+        SnapshotEvidenceError,
+    )
+    from tests.test_backtest_snapshot import render_native_report
+
+    source = tmp_path / "candidate.mq5"
+    source.write_text("// instrumented", encoding="utf-8")
+    attempt_id = "a" * 64
+    report = driver._make_profitable_report(n_trades=40, max_drawdown=10.0)
+    native = render_native_report(report)
+    path = professional_attempt_report_path(tmp_path, attempt_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if defect != "missing":
+        path.write_bytes(
+            render_native_report(driver._make_profitable_report(n_trades=9))
+            if defect == "replaced" else native
+        )
+    events: list[str] = []
+    published: list[dict[str, object]] = []
+    channel = FreshProfessionalReportCapture()
+
+    monkeypatch.setattr("rtb.tester.attestation.parse_mql_dependency_plan", lambda _text: ((), ()))
+    monkeypatch.setattr("rtb.tester.attestation.IndependentRunObserver", lambda *_a, **_k: object())
+    monkeypatch.setattr("rtb.orchestrator.producers.make_owned_process_runner", lambda **_k: object())
+    monkeypatch.setattr(
+        "rtb.orchestrator.producers.EffectiveTesterConfiguration.from_profile",
+        lambda _profile: object(),
+    )
+
+    def execute(*_args, **_kwargs):
+        return SimpleNamespace(
+            report_path=path,
+            receipt=SimpleNamespace(report_sha256=hashlib.sha256(native).hexdigest()),
+            observations=(), market_divergence=None, diagnostic_log=b"",
+        )
+
+    monkeypatch.setattr("rtb.orchestrator.producers.execute_attested_diagnostic_backtest", execute)
+    profile = SimpleNamespace(require_professional_decisive=lambda: None, symbol="EURUSD", model=4)
+    artifacts = SimpleNamespace(mq5_path=source, ex5_path=source, jobs_cwd=str(tmp_path))
+    reservation = SimpleNamespace(
+        canonical_sha256=lambda: "a" * 64,
+        requested_period="M1", requested_parameters_json="{}",
+        requested_window_from_utc="2026-08-19T00:00:00Z",
+        requested_window_to_utc="2026-08-20T00:00:00Z",
+    )
+
+    def capture(**kwargs):
+        located = channel.capture(**kwargs)
+        events.append("publish")
+        published.append(kwargs)
+        return located
+
+    def call():
+        return OwnedMt5ProfessionalBoundary(terminal_data_dir=tmp_path)(
+            approved=object(), artifacts=artifacts, reservation=reservation,
+            stage="final-oos", ordinal=1, professional_profile=profile,
+            attempt_id=attempt_id, evaluation_mode="tick",
+            capture_fresh_report_fn=capture,
+            seal_execution_fn=lambda _execution: events.append("seal"),
+        )
+
+    return SimpleNamespace(
+        call=call, events=events, published=published, path=path, native=native,
+        attempts=attempt_id, error=SnapshotEvidenceError, parse=parse_report_bytes,
+        channel=channel, errors={"parse": ReportParseError, "capture": SnapshotEvidenceError},
+    )
+
+
+def test_the_real_boundary_publishes_its_own_bytes_before_it_seals(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    case = _native_boundary_case(tmp_path, monkeypatch, defect=None)
+    execution = case.call()
+
+    assert case.events == ["publish", "seal"]
+    assert len(case.published) == 1
+    published = case.published[0]
+    assert published["attempt_id"] == case.attempts
+    assert published["report_path"] == case.path
+    assert published["expected_sha256"] == hashlib.sha256(case.native).hexdigest()
+    assert published["report"] == case.parse(case.native)
+    assert case.parse(case.native) == execution.report
+    retained = case.channel.take(case.attempts)
+    assert retained is not None and retained.raw == case.native
+    assert retained.locator == str(case.path)
+
+
+@pytest.mark.parametrize(
+    ("defect", "expected"),
+    [("missing", "parse"), ("replaced", "capture")],
+)
+def test_the_real_boundary_refuses_an_unpublished_report_before_sealing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, defect: str, expected: str,
+) -> None:
+    """A fresh run whose own report cannot be retained never reaches its seal.
+
+    The refusal belongs to whichever layer sees the defect first: a report file that
+    is GONE is refused by the boundary's own parse, and a file that holds a
+    DIFFERENT measurement is refused by the fresh-report capture. Both happen before
+    the seal callback, which is the ordering this integration depends on.
+    """
+    case = _native_boundary_case(tmp_path, monkeypatch, defect=defect)
+    with pytest.raises(case.errors[expected]):
+        case.call()
+    assert case.events == []
+    assert case.published == []
+
+
 @pytest.mark.parametrize(("explicit_timeout", "expected_timeout"), ((None, 300.0), (780, 780.0)))
 def test_professional_boundary_forwards_tester_timeout_to_execution_and_startup_wait(
     tmp_path: Path,

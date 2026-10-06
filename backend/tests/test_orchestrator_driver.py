@@ -59,6 +59,7 @@ from rtb.campaign.service import record_oos_result
 from rtb.campaign.states import CandidateState
 from rtb.campaign.walk_forward_gate import evaluate_walk_forward_gate
 from rtb.fidelity import ExecutionFidelityPolicy, RevalidationOutcome
+from rtb.native_report import parse_report_bytes
 from rtb.operator_jobs.progress import JOB_ID_ENV, JOB_OWNER_ENV
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.grid import generate_optimization_grid
@@ -159,6 +160,7 @@ from rtb.walkforward.professional import (
     build_forward_windows,
     run_true_walk_forward,
 )
+from tests.test_backtest_snapshot import write_native_report
 
 _GENEROUS_LIMITS = {
     "max_candidates": 1000,
@@ -460,13 +462,14 @@ class FakeTester:
         entry = self._entry_for(call_number)
         if isinstance(entry, BaseException):
             raise entry
-        return Path(f"fake-report-{call_number}.htm")
+        # A REAL file with a FAITHFUL rendering of the scripted report. The durable
+        # extension retains this dispatch's own bytes and refuses a run whose bytes
+        # do not parse to the report being ingested, so a fake that returned a path
+        # to nothing could never be honest under that rule.
+        return write_native_report(entry, f"fake-report-{call_number}.htm")
 
     def parse_report_fn(self, path: Path) -> BacktestReport:
-        call_number = int(path.stem.rsplit("-", 1)[-1])
-        entry = self._entry_for(call_number)
-        assert isinstance(entry, BacktestReport)
-        return entry
+        return parse_report_bytes(Path(path).read_bytes())
 
     def deps(self) -> _TesterDeps:
         return _TesterDeps(
@@ -2437,6 +2440,12 @@ def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(
     final_oos_calls: list[str] = []
     monkeypatch.setattr("rtb.campaign.service.require_oos_causality_precondition", lambda *_a, **_k: None)
     monkeypatch.setattr(driver_module, "require_oos_causality_precondition", lambda *_a, **_k: None)
+    # The receipt double is deliberately LEGACY-SHAPED -- no reservation and no
+    # post-run evidence -- and this attempt keeps no raw bytes either (no capture,
+    # no retained row, no report file). That PAIR is what lets the OOS projection
+    # commit extension-free instead of failing a run whose evidence predates the
+    # retention contract; filling those fields in here would delete the case this
+    # test exists to hold.
     monkeypatch.setattr(driver_module.FinalOosRepository, "active_attempt", lambda *_a, **_k: SimpleNamespace(attempt_id="attempt"))
     monkeypatch.setattr(driver_module.ProfessionalAttemptRepository, "require_passing_attempt", lambda *_a, **_k: SimpleNamespace(receipt_json="{}", receipt_sha256="receipt", outcome_json="{}"))
     monkeypatch.setattr(driver_module.TesterExecutionReceipt, "from_json", lambda *_a: SimpleNamespace(report_sha256="report"))

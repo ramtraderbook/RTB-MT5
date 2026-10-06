@@ -27,11 +27,120 @@ var RTBCharts = (function () {
 
   function tooltipFor(host) {
     var node = F.html("div", "tip", host);
+    /* The tooltip is centred on the point and lifted above it by the stylesheet's
+     * `translate(-50%, -115%)`, so at the edge of a horizontally scrolled chart its
+     * box would extend past the VISIBLE host and lose its text. Only the computed
+     * position is clamped, to the window the reader can see: the intersection of the
+     * host rect, the scroller rect inside it and the viewport -- never the host's
+     * width assumed unclipped. The transform itself is untouched, and a box wider
+     * than that window is WRAPPED rather than shortened or elided. */
+    var LIFT = 1.15;
+    /* The window the reader can actually see, in HOST coordinates -- which is where
+     * `left`/`top` are applied, because `.chart` is positioned and is therefore this
+     * node's `offsetParent`.
+     *
+     * It is the CHART-HOST rect intersected with the scroller's own rect and with the
+     * viewport: the scroller is the visible window of the scrolled SVG and need not
+     * share the host's right edge (a scrollbar narrows it), and the host itself can
+     * sit partly outside the viewport. `scrollLeft` is deliberately NOT read: the
+     * coordinates handed to `show()` are cursor-aligned and ALREADY carry the SVG's
+     * displacement (`pointer().dx`), so adding the scroll offset again would move the
+     * box away from the point it names. Vertically the host can sit partly above the
+     * viewport while the page is scrolled, so the lifted box is held at or below the
+     * viewport's top edge in HOST coordinates. */
+    function visibleBand() {
+      var hostRect = host.getBoundingClientRect();
+      var scroller = host.querySelector(".chart-scroll");
+      var scrollerRect = scroller ? scroller.getBoundingClientRect() : hostRect;
+      var viewportWidth = typeof window !== "undefined"
+        ? window.innerWidth || window.document?.documentElement?.clientWidth || 0
+        : 0;
+      var viewportHeight = typeof window !== "undefined"
+        ? window.innerHeight || window.document?.documentElement?.clientHeight || 0
+        : 0;
+      var right = viewportWidth > 0 ? Math.min(hostRect.right, scrollerRect.right, viewportWidth) : Math.min(hostRect.right, scrollerRect.right);
+      var bottom = viewportHeight > 0 ? Math.min(hostRect.bottom, scrollerRect.bottom, viewportHeight) : Math.min(hostRect.bottom, scrollerRect.bottom);
+      return {
+        left: Math.max(hostRect.left, scrollerRect.left, 0) - hostRect.left,
+        right: right - hostRect.left,
+        top: Math.max(hostRect.top, scrollerRect.top, 0) - hostRect.top,
+        bottom: bottom - hostRect.top
+      };
+    }
+    function place(x, y) {
+      /* This node is REUSED across shows, so it owns its wrapping constraints for
+       * exactly one placement: the previous show may have pinned it to a narrower
+       * band, and measuring this show's natural box under that stale constraint would
+       * report the OLD band's width as if it were the text's own. Reset before
+       * measuring. The TEXT is never reset -- `show()` has already written the whole
+       * string, hard newlines included. */
+      node.style.maxWidth = "";
+      node.style.whiteSpace = "";
+      node.style.overflowWrap = "";
+      var band = visibleBand();
+      var width = band.right - band.left;
+      var height = band.bottom - band.top;
+      /* Percentage translation uses the fractional rendered box; integer offsets
+       * can round it down and leave a fraction of the tooltip outside the band.
+       * Keep offsets only as the fallback when no rendered dimension is available. */
+      var box = node.getBoundingClientRect();
+      var boxWidth = box.width > 0 ? box.width : node.offsetWidth;
+      var boxHeight = box.height > 0 ? box.height : node.offsetHeight;
+      if (!(width > 0) || !(height > 0)) {
+        /* No visible window to clamp against: jsdom's zero rects, or a chart the page
+         * has not laid out (a hidden panel, a zero-width column). The requested anchor
+         * is kept unchanged rather than clamped into a zero-area band, which would
+         * report a fit nobody can see. */
+        node.style.left = x + "px";
+        node.style.top = y + "px";
+        return;
+      }
+      if (boxWidth > width) {
+        /* Wider than the window: WRAP rather than elide or leave clipped, so every
+         * value and every word stays in the node. `pre-wrap` PRESERVES the hard
+         * newlines the tooltip text is built from -- what the stylesheet's
+         * `white-space: pre` already implies and `normal` would collapse into spaces.
+         * `overflow-wrap: anywhere` is what lets the box actually shrink to
+         * `max-width` when a line offers no break opportunity; without it one long
+         * token (a path, a bare value) keeps the box wider than the window no matter
+         * what `max-width` says. No inline `box-sizing` is written: base.css sets
+         * border-box for every element, so `max-width` already bounds the border box
+         * the padding sits inside. */
+        node.style.maxWidth = width + "px";
+        node.style.whiteSpace = "pre-wrap";
+        node.style.overflowWrap = "anywhere";
+        /* Measure what the browser ACTUALLY laid out. The wrapped box is narrower and
+         * TALLER than the natural one, and the vertical bounds below are a function
+         * of that height: keeping the pre-wrap height would lift the box straight out
+         * of the window it was just clamped into. */
+        box = node.getBoundingClientRect();
+        boxWidth = box.width > 0 ? box.width : node.offsetWidth;
+        boxHeight = box.height > 0 ? box.height : node.offsetHeight;
+      }
+      var lifted = boxHeight * LIFT;
+      var half = boxWidth / 2;
+      /* `translate(-50%, -115%)` puts the anchor at the box's CENTRE, so the
+       * horizontal bounds are bounds on the anchor. A box that still exceeds the
+       * window after the wrap attempt -- the residual: a declared minimum, or text
+       * the browser will not break -- is centred on the window so it overflows evenly
+       * on both sides, instead of being pinned to one edge. */
+      var centre = half >= width / 2
+        ? (band.left + band.right) / 2
+        : Math.min(Math.max(x, band.left + half), band.right - half);
+      node.style.left = centre + "px";
+      /* `style.top` is the ANCHOR, not the box top: the stylesheet still lifts it by
+       * LIFT, so the four bounds are expressed as bounds on the anchor. A box taller
+       * than the visible window cannot satisfy both, and keeps the honest floor --
+       * pinned to the window's TOP, overflowing downward where it is still
+       * readable -- rather than being reported as fitting. */
+      var minAnchor = band.top + lifted;
+      var maxAnchor = Math.max(minAnchor, band.bottom - boxHeight + lifted);
+      node.style.top = Math.min(Math.max(y, minAnchor), maxAnchor) + "px";
+    }
     return {
       show: function (x, y, text) {
         node.textContent = text;
-        node.style.left = x + "px";
-        node.style.top = y + "px";
+        place(x, y);
         node.classList.add("on");
       },
       hide: function () {
@@ -65,7 +174,18 @@ var RTBCharts = (function () {
     if (name) svgAttrs["aria-label"] = name;
         if (options.tableId) svgAttrs["aria-describedby"] = options.tableId;
     host.textContent = "";
-    var svg = F.svg("svg", svgAttrs, host);
+    // The chart keeps its own readable width and is reachable by keyboard: without a
+    // scrollable, focusable host the SVG is scaled down with the container and its
+    // tick text shrinks with it. The wrapper is the scroll region; the SVG, its
+    // viewBox and `pointer()`'s measured-rect maths below are unchanged, so the
+    // tooltip still lands on the plotted point.
+    var scroller = document.createElement("div");
+    scroller.className = "chart-scroll";
+    scroller.setAttribute("tabindex", "0");
+    scroller.setAttribute("role", "group");
+    if (name) scroller.setAttribute("aria-label", name);
+    host.appendChild(scroller);
+    var svg = F.svg("svg", svgAttrs, scroller);
     return {
       host: host,
       svg: svg,

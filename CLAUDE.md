@@ -51,7 +51,8 @@ System B human authority, and the stabilization safeguard pause remain unchanged
 
 Full system design: `docs/ARCHITECTURE.md`. Phase-by-phase plan and
 current status: `docs/ROADMAP.md`. Operator setup and execution:
-`docs/GUIA_DE_USO.md`.
+`docs/GUIA_DE_USO.md`. Backtesting IS/OOS result semantics, the metric
+catalog and the existing results surfaces: `docs/BACKTESTING.md`.
 
 ## Screening fidelity at campaign creation
 

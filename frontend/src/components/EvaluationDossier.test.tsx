@@ -1,11 +1,18 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import { reportResponse } from "../test/fixtures";
 import { EvaluationDossier, MetricTable, ReportCatalogue } from "./EvaluationDossier";
 import { candidateResponse } from "../test/fixtures";
-import type { CandidateDossierResponse } from "../api/types";
+import type {
+  CandidateDossierResponse,
+  RoleSnapshotGroupProjection,
+  RoleSnapshotMetricProjection,
+  RoleSnapshotProjection,
+  RoleSnapshotRoleEntryProjection,
+  RoleSnapshotsProjection,
+} from "../api/types";
 
 function renderCatalogue(slugs = ["cand-5"]) {
   return render(<MemoryRouter><ReportCatalogue slugs={slugs} /></MemoryRouter>);
@@ -292,5 +299,266 @@ describe("dossier metric values and optimization trials", () => {
     rerender(<MemoryRouter><EvaluationDossier dossier={{ ...dossier, optimization_trials: trials.slice(0, 1) }} /></MemoryRouter>);
     expect(screen.getByText("Showing 1 of 1 optimization trials.")).toBeInTheDocument();
     expect(screen.getByText("receipt-1")).toBeInTheDocument();
+  });
+});
+
+describe("retained-extension metrics with a foreign or hostile payload", () => {
+  const hostile = "<script>alert('registry')</script>";
+
+  function metric(
+    overrides: Partial<RoleSnapshotMetricProjection> = {},
+  ): RoleSnapshotMetricProjection {
+    return {
+      registry: "rich",
+      identifier: "net_profit",
+      meaning: "Net profit over the full report window",
+      unit: "account_currency",
+      source: "rtb_derived",
+      basis: "signed_economics",
+      formula_version: "performance-summary-v1",
+      curve_basis: "balance",
+      count_basis: "closing_deal_rows",
+      window_basis: "full_report_window",
+      value: 0,
+      status: "available",
+      reason: "reused_rtb_derivation",
+      currency: "USD",
+      sample_size: 1,
+      sample_basis: "closing_deal_rows",
+      quality_flags: [],
+      ...overrides,
+    };
+  }
+
+  function snapshot(role: string, groups: RoleSnapshotGroupProjection[]): RoleSnapshotProjection {
+    return {
+      available: true,
+      unavailable_reason: null,
+      unavailable_detail: null,
+      identity: {
+        candidate_id: "cand/exact",
+        run_identity: "run-identity-1",
+        stage: "in-sample",
+        role,
+        attempt_identity: null,
+        schema_version: 1,
+        calculation_version: "calc-v1",
+        rich_calculation_version: "rich-v1",
+      },
+      evidence: null,
+      context: null,
+      groups,
+      panels: [],
+      summary: {
+        available: false,
+        unavailable_reason: "this_extension_version_predates_the_summary_section",
+        values: [],
+        timestamps: [],
+        time_context: null,
+      },
+      notes: [],
+    };
+  }
+
+  function entry(
+    role: string,
+    label: string,
+    scopedCandidateId: string,
+    scopedRow: number,
+    groups: RoleSnapshotGroupProjection[],
+  ): RoleSnapshotRoleEntryProjection {
+    return {
+      role,
+      label,
+      stage: "in-sample",
+      scoped_candidate_db_id: scopedRow,
+      scoped_candidate_id: scopedCandidateId,
+      backtest_id: null,
+      run_identity: "run-identity-1",
+      attempt_identity: null,
+      scoped_attempt_identity: null,
+      availability: "available",
+      unavailable_reason: null,
+      unavailable_detail: null,
+      authentication: { available: false, status: "not_applicable", limitation: null },
+      snapshot: snapshot(role, groups),
+    };
+  }
+
+  function articleFor(label: string): HTMLElement {
+    const heading = screen.getByRole("heading", { level: 4, name: label });
+    const article = heading.closest("article");
+    if (!article) throw new Error(`no article for role ${label}`);
+    return article as HTMLElement;
+  }
+
+  it("escapes hostile text and keeps each role's own scope, registry and sample", () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    })));
+    const snapshots: RoleSnapshotsProjection = {
+      available: true,
+      label: "Contexto y extensión retenida por rol",
+      note: "Cada rol responde con la extensión que su propia ejecución retuvo.",
+      columns: { metric: "Métrica" },
+      identity_labels: { role: "Rol" },
+      context_labels: {},
+      roles: [
+        entry("initial_is", "IS inicial M1", "cand/exact", 1, [
+          {
+            key: "economy",
+            label: "Economía",
+            metrics: [
+              metric({
+                registry: "native_snapshot",
+                source: "native_mt5",
+                meaning: `Native label ${hostile}`,
+                quality_flags: ["partner_side_missing"],
+                sample_size: null,
+                sample_basis: "not_applicable",
+                count_basis: "not_applicable",
+                formula_version: "native-label-v1",
+                value: null,
+                status: "unavailable",
+                reason: "native_label_missing",
+              }),
+            ],
+          },
+        ]),
+        entry("final_oos", "OOS final", "cand/other", 9, [
+          {
+            key: "economy",
+            label: "Economía",
+            metrics: [
+              metric({
+                identifier: "trade_count",
+                meaning: "Closing deals the summary counts as trades",
+                value: 42,
+              }),
+            ],
+          },
+        ]),
+      ],
+    };
+    const { container } = render(
+      <MemoryRouter>
+        <EvaluationDossier dossier={{
+          candidate: candidateResponse({ candidate_id: "cand/exact" }),
+          outcome: "CANDIDATE_REJECTED", outcome_reason: "Persisted.",
+          timeline: [], optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+          screening: null, funnel_calibration: null, professional_summary: null,
+          professional_evidence: null, optimization_trials: [], role_snapshots: snapshots,
+        } as CandidateDossierResponse} />
+      </MemoryRouter>,
+    );
+
+    // Hostile text is rendered as text: no element is created from it.
+    expect(container.querySelector("script")).toBeNull();
+    expect(container.querySelector("img")).toBeNull();
+    expect(screen.getByText(`Native label ${hostile}`)).toBeInTheDocument();
+
+    const nativeArticle = articleFor("IS inicial M1");
+    expect(within(nativeArticle).getByText("cand/exact (row 1)")).toBeInTheDocument();
+    expect(within(nativeArticle).getByText("native mt5 · native snapshot")).toBeInTheDocument();
+    expect(within(nativeArticle).getByText("unavailable · not applicable")).toBeInTheDocument();
+    expect(within(nativeArticle).getByText("native-label-v1")).toBeInTheDocument();
+    expect(within(nativeArticle).getByText("account_currency · USD")).toBeInTheDocument();
+    // A flagged measurement keeps its flag in words, and a null keeps its own reason.
+    expect(within(nativeArticle).getByText("unavailable · partner side missing"))
+      .toBeInTheDocument();
+    // The sibling role's scope and measurement never appear under this label.
+    expect(within(nativeArticle).queryByText("cand/other (row 9)")).toBeNull();
+    expect(
+      within(nativeArticle).queryByText("Closing deals the summary counts as trades"),
+    ).toBeNull();
+
+    const derivedArticle = articleFor("OOS final");
+    expect(within(derivedArticle).getByText("cand/other (row 9)")).toBeInTheDocument();
+    expect(within(derivedArticle).getByText("rtb derived · rich")).toBeInTheDocument();
+    expect(within(derivedArticle).getByText("1 · closing deal rows")).toBeInTheDocument();
+    expect(within(derivedArticle).getByText("performance-summary-v1")).toBeInTheDocument();
+    expect(within(derivedArticle).queryByText(`Native label ${hostile}`)).toBeNull();
+  });
+
+  it("names and focuses every table region it scrolls, and lists an attempt identity whole", () => {
+    /* Each of these tables scrolls LOCALLY (`overflow-x: auto`), so each one has to
+     * be reachable by keyboard and has to say which table it is. The tab stop was
+     * already there; what was missing was the role -- an `aria-label` on a bare
+     * `div` is not exposed at all, so the region was unnamed to a screen reader. */
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify([]), {
+      status: 200, headers: { "Content-Type": "application/json" },
+    })));
+    const attemptId = "20260804-eurusd-d1-rsi2-connors-001-winner-revalidation-attempt-0f9c";
+    const snapshots: RoleSnapshotsProjection = {
+      available: true,
+      label: "Contexto y extensión retenida por rol",
+      note: "Cada rol responde con la extensión que su propia ejecución retuvo.",
+      columns: { metric: "Métrica" },
+      identity_labels: { role: "Rol" },
+      context_labels: {},
+      roles: [entry("initial_is", "IS inicial M1", "cand/exact", 1, [
+        { key: "economy", label: "Economía", metrics: [metric()] },
+      ])],
+    };
+    render(
+      <MemoryRouter>
+        <EvaluationDossier dossier={{
+          candidate: candidateResponse({ candidate_id: "cand/exact" }),
+          outcome: "CANDIDATE_REJECTED", outcome_reason: "Persisted.",
+          timeline: [{
+            key: "oos", label: "OOS", status: "failed", reason: null,
+            occurred_at_utc: null, source: "persisted",
+            metrics: [{
+              label: "Net profit", value: 1, unit: null,
+              provenance: "persisted.net_profit", unavailable_reason: null,
+            }],
+            thresholds: [],
+          }],
+          optimization_attempts: [], design: null, report_slugs: [], limitations: [],
+          screening: null, funnel_calibration: null, professional_summary: null,
+          professional_evidence: {
+            integrity: "PASS", next_action: "Review the persisted conflict.",
+            oos_status: "NOT_SPENT", total_search_cost: 1, summary_lineage_sha256: null,
+            staged_search: {
+              integrity: "PASS", selection_total: 0, categories: {},
+              validation_counts: {}, roots: {}, policy: {},
+              shortlist: { shortlist: [] }, attempts: [],
+            },
+            profile: null, causality: null, true_walk_forward: null,
+            attempts: [{
+              attempt_id: attemptId, stage: "winner-revalidation", ordinal: 1,
+              state: "COMMITTED", verdict: "PASS", receipt_sha256: "e".repeat(64),
+              evidence_valid: true, dispatched_at_utc: "2026-01-01T00:00:00Z",
+              committed_at_utc: "2026-01-01T01:00:00Z",
+            }],
+            walk_forward_checkpoints: [],
+          },
+          optimization_trials: [{
+            pass_number: 1, ordinal: 1, parameters: {}, metrics: {},
+            verdict: "observed", tester_receipt_sha256: "receipt-1",
+          }],
+          role_snapshots: snapshots,
+        } as CandidateDossierResponse} />
+      </MemoryRouter>,
+    );
+
+    const timelineRegion = screen.getByRole("group", { name: "Persisted metric values" });
+    expect(timelineRegion).toHaveAttribute("tabindex", "0");
+    expect(within(timelineRegion).getByRole("table")).toBeInTheDocument();
+
+    const roleRegion = screen.getByRole("group", { name: "Economía · IS inicial M1" });
+    expect(roleRegion).toHaveAttribute("tabindex", "0");
+    expect(within(roleRegion).getByRole("table")).toBeInTheDocument();
+
+    const trialsRegion = screen.getByRole("group", { name: "Optimization trials" });
+    expect(trialsRegion).toHaveAttribute("tabindex", "0");
+    expect(within(trialsRegion).getByRole("table")).toBeInTheDocument();
+
+    // The authenticated attempt list prints the identifier it was given, whole: a
+    // shortened identity would be an unverifiable one, since it is the value a
+    // reader takes to the receipt.
+    const attempt = screen.getByText(attemptId);
+    expect(attempt.tagName).toBe("STRONG");
+    expect(attempt.closest("li")?.textContent).toContain(attemptId);
   });
 });

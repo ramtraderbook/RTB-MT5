@@ -123,6 +123,27 @@ class ExploratoryBoundaryExecution:
     report: BacktestReport
 
 
+def professional_attempt_work_dir(
+    jobs_cwd: str | Path | None, attempt_id: str
+) -> Path:
+    """The ONE program-owned work directory of one professional attempt.
+
+    Both halves of the integration resolve this through the same function: the
+    boundary that writes the attempt's artifacts, and the driver that retains the
+    attempt's evidence once its execution has been committed. A second copy of the
+    expression is how the two would silently disagree about where a decisive run's
+    report lives, so there is exactly one.
+    """
+    return Path(jobs_cwd or "backend/var/tester_jobs") / "professional" / attempt_id
+
+
+def professional_attempt_report_path(
+    jobs_cwd: str | Path | None, attempt_id: str
+) -> Path:
+    """The report file the MT5 tester writes for one professional attempt."""
+    return professional_attempt_work_dir(jobs_cwd, attempt_id) / "report.htm"
+
+
 def _professional_journal_path(terminal_data_dir: Path, date_stamp: str) -> Path:
     """Return the local tester agent journal that owns EA ``Print`` frames."""
     return terminal_data_dir / "Tester" / "Agent-127.0.0.1-3000" / "logs" / f"{date_stamp}.log"
@@ -838,8 +859,7 @@ class OwnedMt5ProfessionalBoundary:
         journal_path = _professional_journal_path(
             self.terminal_data_dir, _professional_journal_date_stamp()
         )
-        work_root = Path(artifacts.jobs_cwd or "backend/var/tester_jobs")
-        work_dir = work_root / "professional" / attempt_id
+        work_dir = professional_attempt_work_dir(artifacts.jobs_cwd, attempt_id)
         reservation_sha256 = reservation.canonical_sha256()
 
         def journal_ready(appended: bytes) -> bool:
@@ -963,6 +983,22 @@ class OwnedMt5ProfessionalBoundary:
             evaluation_mode=evaluation_mode,
         )
         report = parse_report(result.report_path)
+        # THE FRESH FACTS ARE PUBLISHED BEFORE THIS RUN IS SEALED OR COMMITTED.
+        # The boundary that just ran the tester is the only layer that can prove
+        # these bytes belong to this attempt, so it hands them to the caller's
+        # capture channel here; a report the channel refuses stops the execution
+        # while nothing has been sealed, instead of leaving a decisive attempt
+        # whose evidence nobody can retain. The call is optional by contract: a
+        # boundary that publishes nothing (a double, a legacy caller) is simply
+        # resolved later from the database or from the program-owned path.
+        capture_fresh_report_fn = _kwargs.get("capture_fresh_report_fn")
+        if capture_fresh_report_fn is not None:
+            capture_fresh_report_fn(
+                attempt_id=attempt_id,
+                report_path=result.report_path,
+                expected_sha256=result.receipt.report_sha256,
+                report=report,
+            )
         divergence = (
             _analyze_closed_bar_divergence(report, result.market_divergence)
             if result.market_divergence is not None else None
@@ -996,8 +1032,7 @@ class OwnedMt5ProfessionalBoundary:
         owner_name = f"Global\\rtb-professional-{attempt_id[:16]}"
         if OwnedProcessLauncher().owner_exists(owner_name):
             raise ValueError("claimed final OOS process tree is still owned")
-        work_root = Path(artifacts.jobs_cwd or "backend/var/tester_jobs")
-        work_dir = work_root / "professional" / attempt_id
+        work_dir = professional_attempt_work_dir(artifacts.jobs_cwd, attempt_id)
         if work_dir.exists() and any(
             path.is_file() and path.suffix.lower() in {".htm", ".html", ".xml"}
             for path in work_dir.rglob("*")
@@ -1175,6 +1210,9 @@ def build_revalidation_producer(
         now_fn,
         **_kwargs,
     ) -> RevalidationOutcome:
+        # The caller's fresh-only capture channel, if it supplied one. It reaches the
+        # boundary so the attempt's own bytes are published BEFORE the attested commit.
+        capture_fresh_report_fn = _kwargs.get("capture_fresh_report_fn")
         policy = ExecutionFidelityRepository(conn).require(campaign.id)
         if policy != execution_fidelity:
             raise ValueError("runtime funnel policy differs from campaign authority")
@@ -1331,6 +1369,7 @@ def build_revalidation_producer(
                         None if reserve_execution_fn is None
                         else lambda: reserve_execution_fn("MODEL4_REVALIDATION", subject)
                     ),
+                    capture_fresh_report_fn=capture_fresh_report_fn,
                 )
                 return DiagnosticExecution(
                     execution.receipt,
@@ -1667,7 +1706,10 @@ def build_final_oos_producer(
     if type(oos_spend_confirmed) is not bool:
         raise TypeError("oos_spend_confirmed must be an explicit boolean operator answer")
 
-    def produce(*, conn, approved, campaign, candidate, artifacts, parameters, now_fn):
+    def produce(
+        *, conn, approved, campaign, candidate, artifacts, parameters, now_fn,
+        capture_fresh_report_fn=None,
+    ):
         fidelity = conn.execute(
             "SELECT 1 FROM campaign_execution_fidelity_policies WHERE campaign_id=?",
             (campaign.id,),
@@ -1808,6 +1850,7 @@ def build_final_oos_producer(
                 recorded_at_utc=now_fn(),
                 attempt_id=attempt.attempt_id,
                 seal_execution_fn=seal_execution,
+                capture_fresh_report_fn=capture_fresh_report_fn,
                 before_prepare=(
                     None if validate_before_prepare is None
                     else lambda: validate_before_prepare("FINAL_OOS", attempt.attempt_id)

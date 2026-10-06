@@ -28,6 +28,20 @@
   --blue: #2a78d6;
   --red: #e34948;
 
+  /* TEXT TIERS. Three of these colours are drawn as TEXT as well as as marks,
+   * and as text two of them fail normal-text contrast on the light surfaces:
+   * --blue reads 3.86:1 on --ground, --good 3.26:1 on --panel, and --amber
+   * 4.00:1 on the --panel-2 the flag rows take. The MARK values are deliberately
+   * NOT moved: darkening one would change every bar, line and legend the dataviz
+   * validator approved, and "Do not adjust a value without re-running it" is the
+   * rule at the top of this file. So a rule that paints TEXT points at these
+   * instead, and one that points at --blue, --good or --amber paints a defect.
+   * Measured: --blue-ink 6.62:1 on --ground, 7.37:1 on --panel; --good-ink
+   * 6.24:1, 6.94:1; --amber-ink 4.96:1, 5.52:1 and 5.27:1 on the --panel-2. */
+  --blue-ink: #075985;
+  --good-ink: #166534;
+  --amber-ink: #a0520f;
+
   /* The SECOND categorical series hue, for the two-series overlays the
    * comparison page draws. Paired with --blue and validated with the
    * dataviz palette validator against BOTH surfaces: all six checks pass
@@ -77,6 +91,17 @@
     --rule-strong: #394147;
     --blue: #3987e5;
     --red: #e66767;
+    /* The text tier is lifted off the mark here: the mark's own #3987e5 is
+     * 4.46:1 on the --panel-2 a hovered table row takes, so it fails normal-text
+     * contrast on a surface these links are genuinely drawn on. #4290ec is
+     * 4.97:1 there and 5.35:1 on --panel. --blue itself, and every chart mark,
+     * is unchanged. */
+    --blue-ink: #4290ec;
+    --good-ink: #0ca30c;
+    /* Amber needs no lift in this palette: its mark is already 5.11:1 on the
+     * --panel-2 these flag rows take. The tier exists so that a text rule never
+     * has to point at a mark. */
+    --amber-ink: #cf7d2c;
     --amber: #cf7d2c;
     --crit-wash: #241618;
     --warn-wash: #241f12;
@@ -97,6 +122,17 @@
   --rule-strong: #394147;
   --blue: #3987e5;
   --red: #e66767;
+  /* The text tier is lifted off the mark here: the mark's own #3987e5 is
+   * 4.46:1 on the --panel-2 a hovered table row takes, so it fails normal-text
+   * contrast on a surface these links are genuinely drawn on. #4290ec is
+   * 4.97:1 there and 5.35:1 on --panel. --blue itself, and every chart mark, is
+   * unchanged. */
+  --blue-ink: #4290ec;
+  --good-ink: #0ca30c;
+  /* Amber needs no lift in this palette: its mark is already 5.11:1 on the
+   * --panel-2 these flag rows take. The tier exists so that a text rule never
+   * has to point at a mark. */
+  --amber-ink: #cf7d2c;
   --amber: #cf7d2c;
   --crit-wash: #241618;
   --warn-wash: #241f12;
@@ -116,6 +152,9 @@
   --rule-strong: #c6ced4;
   --blue: #2a78d6;
   --red: #e34948;
+  --blue-ink: #075985;
+  --good-ink: #166534;
+  --amber-ink: #a0520f;
   --amber: #b8641c;
   --crit-wash: #fdf1f1;
   --warn-wash: #fdf7e8;

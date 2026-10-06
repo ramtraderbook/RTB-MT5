@@ -25,7 +25,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from rtb.reports_root import PIPELINE_STAGES
+from rtb.reports_root import (
+    PIPELINE_STAGES,
+    PROVENANCE_EXPLORATORY,
+    PROVENANCE_PIPELINE,
+    classify_report,
+    parse_report_stem,
+)
 
 _PAGE = (
     Path(__file__).resolve().parents[2] / "frontend" / "report" / "index" / "page.js"
@@ -60,3 +66,42 @@ def test_the_terminal_stage_is_among_them() -> None:
 
 def test_true_walk_forward_is_a_pipeline_stage() -> None:
     assert "true-walk-forward" in _stages_named_by_the_page()
+
+
+def test_the_decisive_revalidation_stage_is_reserved() -> None:
+    """`winner-revalidation` is a stage only the driver emits.
+
+    It is the funnel's Model4 revalidation of the frozen shortlist, and
+    it named no member of either copy -- so a decisive revalidation
+    report fell to the name-based fallback and was drawn as a
+    hand-driven tanteo, beside sweeps no gate ever saw.
+
+    A DESCRIPTIVE reserved-run label and nothing more: it says the
+    driver wrote the report. Whether the measurement behind that name is
+    authenticated is decided where the native evidence is read, which is
+    neither of these constants.
+    """
+    assert "winner-revalidation" in PIPELINE_STAGES
+    assert "winner-revalidation" in _stages_named_by_the_page()
+
+
+def test_the_recorded_name_classifies_the_decisive_revalidation_as_pipeline() -> None:
+    """The classification rule itself, on an appropriately shaped name.
+
+    Exercised through `parse_report_stem` + `classify_report` -- the two
+    calls the scanners make -- rather than by handing `classify_report` a
+    string this test chose. The name is the writer's own
+    `<stage>-<yyyymmdd>-<hhmmss>` shape, so what is under test is the
+    rule that reads a recorded report, not a mock of it.
+    """
+    stage, generated_at = parse_report_stem("winner-revalidation-20260827-101500")
+    assert stage == "winner-revalidation"
+    assert generated_at == "2026-08-27 10:15:00"
+    assert classify_report(stage, None) == PROVENANCE_PIPELINE
+    # A VARIANT IS NOT PROMOTED, which is why the reserved set is matched
+    # WHOLE and never as a prefix: a name that merely begins with a
+    # reserved stage is still a name a human chose, exactly as
+    # `in-sample-ec50` is.
+    assert (
+        classify_report("winner-revalidation-legacy", None) == PROVENANCE_EXPLORATORY
+    )

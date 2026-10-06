@@ -1,0 +1,215 @@
+/* The single-run backtest page's own rules.
+ *
+ * It exists for ONE panel: the retained-extension role detail that
+ * `rtb.reporting.html` anchors empty and
+ * `shared/snapshot-renderer.js` fills. Every other element on the page is
+ * served by `shared/tokens.css` and `shared/base.css`, which is why this
+ * file is loaded only for `backtest/` -- and why nothing here redefines a
+ * primitive the shared kit already owns.
+ *
+ * NO NEW THEME. Every colour, face and step below is a shared token, so the
+ * panel follows the viewer's dark/light choice with the rest of the page. A
+ * literal colour here would survive one theme and be wrong in the other.
+ *
+ * NO FIXED WIDTHS, and that is a deliberate response to the three surfaces
+ * that render these same facts: the React dossier in a narrow column, the
+ * narrative card, and this page. A fixed column clips the longest digest or
+ * the widest identifier at the narrowest surface, so rows stack in one
+ * column and every long token (`overflow-wrap: anywhere`) wraps INSIDE its
+ * own row instead of widening the panel. Whether that reads well at each
+ * required viewport is a VISUAL question and is not answered here. */
+
+/* ---------- the block and its headings ---------- */
+
+#panel-role-snapshot .snapshot-block {
+  border-top: 1px solid var(--rule);
+  padding-top: var(--s2);
+}
+
+#panel-role-snapshot .snapshot-block + .snapshot-block {
+  margin-top: var(--s2);
+}
+
+#panel-role-snapshot .snapshot-lead {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  max-width: var(--measure);
+}
+
+/* A refusal is not a warning about the strategy: it says the page was handed
+ * something it must not present. It is the only place in this panel that
+ * takes the critical colour. */
+#panel-role-snapshot [data-role-snapshot-state="refused"] .snapshot-lead {
+  color: var(--crit);
+}
+
+#panel-role-snapshot .snapshot-subhead {
+  margin: var(--s3) 0 var(--s1);
+  font-family: var(--f-data);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-2);
+}
+
+#panel-role-snapshot .snapshot-note {
+  color: var(--ink-3);
+  font-size: 12.5px;
+  max-width: var(--measure);
+}
+
+/* ---------- labelled rows ---------- */
+
+#panel-role-snapshot .snapshot-scope,
+#panel-role-snapshot .snapshot-rows {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+}
+
+#panel-role-snapshot .snapshot-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.15rem;
+  padding: 0.4rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+#panel-role-snapshot .snapshot-row dt {
+  color: var(--ink-3);
+  font-size: 11px;
+}
+
+#panel-role-snapshot .snapshot-row dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.3rem 0.6rem;
+  margin: 0;
+}
+
+#panel-role-snapshot .snapshot-value {
+  color: var(--ink);
+  font-family: var(--f-data);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+#panel-role-snapshot .snapshot-status {
+  color: var(--ink-2);
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+#panel-role-snapshot .snapshot-id,
+#panel-role-snapshot .snapshot-reason {
+  color: var(--ink-3);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+#panel-role-snapshot .snapshot-flag {
+  /* Text, so the TEXT tier: the mark's --amber is 4.00:1 on the --panel-2 these
+   * flag rows take, and the flag's own meaning is unchanged. */
+  color: var(--amber-ink);
+  font-size: 10.5px;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- metric cards ---------- */
+
+#panel-role-snapshot .snapshot-groups,
+#panel-role-snapshot .snapshot-metrics {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+
+#panel-role-snapshot .snapshot-metric {
+  padding: var(--s2);
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--panel-2);
+}
+
+#panel-role-snapshot .snapshot-metric-head {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1);
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+#panel-role-snapshot .snapshot-metric-meaning {
+  color: var(--ink);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+/* Numbers must not be broken across lines, so this is the one `nowrap` in
+ * the panel: the value is a number and, at most, its currency. */
+#panel-role-snapshot .snapshot-metric-value {
+  color: var(--ink);
+  font-family: var(--f-display);
+  font-size: 17px;
+  white-space: nowrap;
+}
+
+#panel-role-snapshot .snapshot-unit {
+  color: var(--ink-3);
+  font-size: 10.5px;
+}
+
+#panel-role-snapshot .snapshot-metric-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 0.75rem;
+  align-items: baseline;
+  margin: var(--s1) 0 0;
+}
+
+#panel-role-snapshot .snapshot-badge {
+  padding: 0.02rem 0.45rem;
+  border: 1px solid var(--rule-strong);
+  border-radius: 999px;
+  color: var(--ink-3);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+/* The available badge is text in a pill, so it takes the text tier while the
+ * border keeps the mark colour: #0ca30c is 3.12:1 on the --panel-2 these rows
+ * sit on, and --good-ink is 6.64:1 there. The mark stays the mark. */
+#panel-role-snapshot .snapshot-badge.available {
+  border-color: var(--good);
+  color: var(--good-ink);
+}
+
+/* ---------- structured panels and notes ---------- */
+
+#panel-role-snapshot .snapshot-panel-rows {
+  display: grid;
+  gap: 0.3rem;
+  margin: var(--s1) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+#panel-role-snapshot .snapshot-panel-rows li {
+  color: var(--ink-2);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+#panel-role-snapshot .snapshot-measure {
+  margin-right: 0.5rem;
+  color: var(--ink);
+  font-family: var(--f-data);
+  font-size: 11.5px;
+}

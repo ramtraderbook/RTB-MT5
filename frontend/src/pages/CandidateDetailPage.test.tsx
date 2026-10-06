@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -149,6 +149,19 @@ describe("CandidateDetailPage", () => {
     expect(screen.getByText("90th percentile simulated realized-balance drawdown")).toBeInTheDocument();
     expect(screen.getByText("p90")).toBeInTheDocument();
     expect(screen.getByRole("img", { name: "Monte Carlo realized-balance drawdown percentiles" })).toBeInTheDocument();
+    const drawdownChart = screen.getByRole("img", { name: "Monte Carlo realized-balance drawdown percentiles" });
+    // The chart's own frame scrolls locally and is reachable by keyboard, and each
+    // label anchors to the edge its marker sits on instead of running past the viewBox.
+    const drawdownScroller = drawdownChart.closest(".monte-carlo-drawdown-scroll");
+    expect(drawdownScroller).not.toBeNull();
+    expect(drawdownScroller?.getAttribute("role")).toBe("group");
+    expect(drawdownScroller).toHaveAttribute("tabindex", "0");
+    expect(drawdownScroller).toHaveAttribute("aria-label", "Retained drawdown percentile chart");
+    const observedLabel = [...drawdownChart.querySelectorAll("text")].find((node) => node.textContent?.startsWith("Observed"));
+    expect(observedLabel?.textContent).toBe("Observed 18");
+    expect(observedLabel?.getAttribute("text-anchor")).toBe("middle");
+    const percentileLabel = [...drawdownChart.querySelectorAll("text")].find((node) => node.textContent?.startsWith("p90"));
+    expect(percentileLabel?.getAttribute("text-anchor")).toBe("end");
     expect(screen.getByText(/Partial summary: only persisted percentile rungs are shown/)).toBeInTheDocument();
     expect(await screen.findByText(/legacy absent.*not recorded/i)).toBeInTheDocument();
     expect(globalThis.fetch).toHaveBeenCalledWith(
@@ -158,6 +171,54 @@ describe("CandidateDetailPage", () => {
     expect(screen.getByText(/profit over drawdown: -1/)).toBeInTheDocument();
     expect(screen.getByText("monte_carlo_results.result_json.dd_p90")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Run audit" })).toHaveAttribute("href", "/audits/run?candidate_id=5");
+  });
+
+  it("anchors the leftmost retained-percentile labels inside the plot", async () => {
+    // Every marker sits at the left extreme: a centred label would lose its leading
+    // characters at the viewBox edge, so the anchor follows the marker. All four
+    // retained percentiles are present and coincident, so the group label must carry
+    // every key, and the observed marker is at the same extreme.
+    const zeroStage = {
+      key: "monte_carlo", status: "passed", label: "Monte Carlo", reason: "Persisted",
+      occurred_at_utc: "2026", source: "persisted_gate_result", thresholds: [],
+      metrics: [
+        { label: "Observed maximum drawdown", value: 0, unit: "account currency", provenance: "monte_carlo_results.real_max_drawdown", unavailable_reason: null },
+        { label: "Simulation summary · dd p50", value: 0, unit: null, provenance: "monte_carlo_results.result_json.dd_p50", unavailable_reason: null },
+        { label: "Simulation summary · dd p80", value: 0, unit: null, provenance: "monte_carlo_results.result_json.dd_p80", unavailable_reason: null },
+        { label: "Simulation summary · dd p90", value: 0, unit: null, provenance: "monte_carlo_results.result_json.dd_p90", unavailable_reason: null },
+        { label: "Simulation summary · dd p95", value: 0, unit: null, provenance: "monte_carlo_results.result_json.dd_p95", unavailable_reason: null },
+      ],
+    };
+    const zeroDossier = { ...dossier, timeline: [zeroStage, ...dossier.timeline.filter((stage) => stage.key !== "monte_carlo")] };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => new Response(
+      JSON.stringify(String(input).endsWith("/reports") ? []
+        : String(input).endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : String(input).startsWith("/api/operator-jobs?") ? { items: [], next_cursor: null }
+            : zeroDossier),
+      { status: 200, headers: { "Content-Type": "application/json" } },
+    )));
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+
+    const chart = await screen.findByRole("img", { name: "Monte Carlo realized-balance drawdown percentiles" });
+    const scroller = chart.closest(".monte-carlo-drawdown-scroll");
+    expect(scroller?.getAttribute("role")).toBe("group");
+    expect(scroller).toHaveAttribute("tabindex", "0");
+    expect(scroller).toHaveAttribute("aria-label", "Retained drawdown percentile chart");
+    const labels = [...chart.querySelectorAll("text")].map((node) => node.textContent);
+    expect(labels).toContain("p50 / p80 / p90 / p95");
+    expect(labels).toContain("0");
+    expect(labels).toContain("Observed 0");
+    for (const label of chart.querySelectorAll("text")) {
+      expect(label.getAttribute("text-anchor")).toBe("start");
+    }
+    // The markers stay where the measurement put them: four coincident zeros and an
+    // observed zero share the left extreme, and no value is substituted.
+    for (const marker of chart.querySelectorAll("line")) {
+      expect(marker.getAttribute("x1")).toBe("35");
+    }
   });
 
   it("renders pending M1 screening, calibration counts without rates, and records authenticated continuation", async () => {
@@ -619,6 +680,122 @@ describe("CandidateDetailPage", () => {
       "/api/candidates/cand-5/drive",
       "/api/candidates/cand-6/drive",
     ]);
+  });
+
+  it("keeps a long retained identity whole inside its named, focusable table region", async () => {
+    /* The page COMPOSES the dossier, so both corrections have to survive that
+     * composition and not only the components in isolation: every identity printed
+     * in full, and each locally scrolling table reachable by keyboard and named. */
+    const longIdentity = "20260804-eurusd-d1-rsi2-connors-001-winner-revalidation-attempt-0f9c";
+    const withSnapshots = {
+      ...dossier,
+      role_snapshots: {
+        available: true,
+        label: "Contexto y extensión retenida por rol",
+        note: "Cada rol responde con la extensión que su propia ejecución retuvo.",
+        columns: { metric: "Métrica" },
+        identity_labels: { role: "Rol" },
+        context_labels: {},
+        roles: [{
+          role: "selected_is",
+          label: "IS revalidado",
+          stage: "winner-revalidation",
+          scoped_candidate_db_id: 5,
+          scoped_candidate_id: "cand-5",
+          backtest_id: 41,
+          run_identity: `${longIdentity}-run`,
+          attempt_identity: longIdentity,
+          scoped_attempt_identity: `${longIdentity}-scoped`,
+          availability: "available",
+          unavailable_reason: null,
+          unavailable_detail: null,
+          authentication: { available: false, status: "unavailable", limitation: null },
+          snapshot: {
+            available: true,
+            unavailable_reason: null,
+            unavailable_detail: null,
+            identity: {
+              candidate_id: "cand-5",
+              run_identity: `${longIdentity}-run`,
+              stage: "winner-revalidation",
+              role: "selected_is",
+              attempt_identity: longIdentity,
+              schema_version: 1,
+              calculation_version: "backtest-snapshot-v1",
+              rich_calculation_version: "backtest-rich-v1",
+            },
+            evidence: null,
+            context: null,
+            groups: [{
+              key: "economy",
+              label: "Economía",
+              metrics: [{
+                registry: "rich",
+                identifier: "net_profit",
+                meaning: "Net profit over the full report window",
+                unit: "account_currency",
+                source: "rtb_derived",
+                basis: "signed_economics",
+                formula_version: "performance-summary-v1",
+                curve_basis: "balance",
+                count_basis: "closing_deal_rows",
+                window_basis: "full_report_window",
+                value: 0,
+                status: "available",
+                reason: "reused_rtb_derivation",
+                currency: "USD",
+                sample_size: 1,
+                sample_basis: "closing_deal_rows",
+                quality_flags: [],
+              }],
+            }],
+            panels: [],
+            summary: {
+              available: false,
+              unavailable_reason: "this_extension_version_predates_the_summary_section",
+              values: [],
+              timestamps: [],
+              time_context: null,
+            },
+            notes: [],
+          },
+        }],
+      },
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      const body = url.endsWith("/reports") ? []
+        : url.endsWith("/monte-carlo-visualization")
+          ? { status: "legacy_absent", artifact: null, reason: "Artifact was not recorded." }
+          : url.startsWith("/api/operator-jobs?") ? { items: [], next_cursor: null }
+            : withSnapshots;
+      return new Response(JSON.stringify(body), {
+        status: 200, headers: { "Content-Type": "application/json" },
+      });
+    }));
+    render(<MemoryRouter initialEntries={["/candidates/cand-5"]}><Routes>
+      <Route path="/candidates/:candidateId" element={<CandidateDetailPage />} />
+    </Routes></MemoryRouter>);
+
+    const heading = await screen.findByRole("heading", { name: "IS revalidado" });
+    const article = heading.closest("article") as HTMLElement;
+    expect(within(article).getByText(`${longIdentity}-run`)).toBeInTheDocument();
+    expect(within(article).getAllByText(longIdentity).length).toBeGreaterThan(0);
+    expect(within(article).getByText(`${longIdentity}-scoped`)).toBeInTheDocument();
+    expect(article.textContent).not.toContain("…");
+
+    const roleRegion = screen.getByRole("group", { name: "Economía · IS revalidado" });
+    expect(roleRegion).toHaveAttribute("tabindex", "0");
+    expect(within(roleRegion).getByRole("table")).toBeInTheDocument();
+
+    // Every timeline table this page scrolls is focusable and named too, and each
+    // region carries the table it announces.
+    const timelineRegions = screen.getAllByRole("group", { name: "Persisted metric values" });
+    expect(timelineRegions.length).toBeGreaterThan(0);
+    for (const region of timelineRegions) {
+      expect(region).toHaveAttribute("tabindex", "0");
+      expect(within(region).getByRole("table")).toBeInTheDocument();
+    }
   });
 
   describe("tick divergence decisions", () => {

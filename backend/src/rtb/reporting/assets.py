@@ -14,7 +14,7 @@ font and image, and the failure is silent -- the page still renders, just
 unstyled and inert. So the files are read at generation time and written
 into the output document.
 
-    shared/  tokens.css, base.css, format.js, charts.js  -- every page
+    shared/  tokens.css, base.css, format.js, charts.js     -- every page
     <page>/  page.js, and an optional page.css           -- one page
 
 ONE LOOK, ON PURPOSE. A selectable-theme axis briefly lived here so a
@@ -68,19 +68,31 @@ __all__ = [
 
 _SHARED_DIRECTORY = "shared"
 _SHARED_STYLES: tuple[str, ...] = ("tokens.css", "base.css")
-_SHARED_SCRIPTS: tuple[str, ...] = ("format.js", "charts.js", "criteria.js")
+_SHARED_SCRIPTS: tuple[str, ...] = (
+    "format.js",
+    "charts.js",
+    "criteria.js",
+    "snapshot-renderer.js",
+)
 """Load order is load-bearing and this is the whole reason the tuple is
-here rather than three reads at the call site.
+here rather than four reads at the call site.
 
-`format.js` publishes `RTBFormat`, which `charts.js` and `criteria.js`
-both read at definition time; `criteria.js` also calls `RTBFormat.table`.
-A page script comes last and reads all three globals.
+`format.js` publishes `RTBFormat`, which `charts.js`, `criteria.js` and
+`snapshot-renderer.js` all read at definition time; `criteria.js` also
+calls `RTBFormat.table`, and `snapshot-renderer.js` calls `RTBFormat.html`,
+`.nf` and `.DASH` while DRAWING, which is why it must precede every page
+script that calls it.
 
 `criteria.js` is loaded for EVERY page, including the two that do not
 draw a criteria table. That costs them a few dozen bytes and buys one
 definition of the margin rendering instead of three -- and the margin's
 sign is the one thing in that table which can be subtly wrong in only
-one copy.
+one copy. `snapshot-renderer.js` is loaded for every page for the same
+reason at a different stage: it publishes `RTBSnapshot`, which the page
+that renders a retained role entry reads, and a page that never renders
+one carries a few hundred bytes of unused labels rather than a SECOND
+diverging definition of the role/stage vocabulary the moment another page
+needs it.
 """
 _PAGE_STYLE = "page.css"
 _PAGE_SCRIPT = "page.js"
@@ -97,8 +109,9 @@ class PageAssets:
 
     Order is load-bearing in both: `tokens.css` must precede `base.css`
     (the latter reads the former's custom properties), and `format.js`
-    must precede `charts.js` and `page.js` (both read the `RTBFormat`
-    global it publishes). Concatenating here rather than at each call
+    must precede `charts.js`, `criteria.js`, `snapshot-renderer.js` and
+    `page.js` (all of them read the `RTBFormat` global it publishes, the
+    last one at draw time). Concatenating here rather than at each call
     site keeps that ordering in one place.
     """
 

@@ -19,7 +19,7 @@ def test_083_adds_append_only_post_screening_final_oos_grants() -> None:
         apply_migrations(conn, target_version=83)
 
         assert current_version(conn) == 83
-        assert latest_version() == 90
+        assert latest_version() >= 83
         assert conn.execute(
             "SELECT name FROM sqlite_master WHERE type='table' "
             "AND name='unattended_mission_post_screening_final_oos_grants'"

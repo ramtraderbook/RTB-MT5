@@ -34,6 +34,7 @@ FINAL_RESULTS_ASSETS = frozenset(
         "presentation.mjs",
         "theme.js",
         "narrative.mjs",
+        "comparability.mjs",
     }
 )
 

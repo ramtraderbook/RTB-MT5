@@ -35,6 +35,7 @@ and the files on disk turns that back into a failure.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import sqlite3
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -44,6 +45,7 @@ from rtb.campaign import machine
 from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.pipeline import generate_candidate
 from rtb.campaign.states import CandidateState
+from rtb.native_report import parse_report_bytes
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.orchestrator.driver import required_evaluation_windows, run_candidate_pipeline
 from rtb.orchestrator.models import (
@@ -87,6 +89,7 @@ from tests.funnel_test_support import (
     seed_causal_authority,
     synthetic_design_json,
 )
+from tests.test_backtest_snapshot import write_native_report
 
 _DECLARED_TICK_SOURCE = Path(__file__).parent / "fixtures" / "tick_terminal"
 
@@ -114,9 +117,9 @@ _OPTIMIZATION_GRID_SIZE = 3
 """The number of grid points `_configs()`'s own `optimization` axis
 generates (`2*n_steps+1 = 3`)."""
 
-_BACKTEST_REPORT_STAGES = ("smoke", "in-sample", "out-of-sample")
+_BACKTEST_REPORT_STAGES = ("smoke", "in-sample", "winner-revalidation", "out-of-sample")
 """Every stage that runs ONE complete backtest and therefore emits ONE
-backtest report -- the three `_emit_backtest_report()` call sites in
+backtest report -- the four `_emit_backtest_report()` call sites in
 `rtb.orchestrator.driver`, in the order the driver reaches them.
 
 Pinned as a set rather than a count so a stage that stops emitting is
@@ -482,10 +485,15 @@ class FakeTester:
                 inputs=dict(inputs or {}), cwd=cwd,
             )
         )
-        return Path(f"fake-report-{call_number}.htm")
+        entry = self._entry_for(call_number)
+        if isinstance(entry, BaseException):
+            raise entry
+        # A REAL file with a FAITHFUL rendering of the scripted report: the retained
+        # extension refuses a run whose bytes do not parse to the report ingested.
+        return write_native_report(entry, f"fake-report-{call_number}.htm")
 
     def parse_report_fn(self, path: Path) -> BacktestReport:
-        return self._entry_for(int(path.stem.rsplit("-", 1)[-1]))
+        return parse_report_bytes(Path(path).read_bytes())
 
 
 def _happy_fake() -> FakeTester:
@@ -524,6 +532,7 @@ class TappedReportWriter:
         self._writer = ReportWriter(root=root, clock=_clock_factory())
         self.backtest_identities: list[object] = []
         self.backtest_trial_counts: list[object] = []
+        self.backtest_role_snapshots: list[object] = []
         self.grid_identities: list[object] = []
         self.robustness_identities: list[object] = []
         self.approval_identities: list[object] = []
@@ -537,6 +546,12 @@ class TappedReportWriter:
         # context unknown" -- which is exactly why a test must be able to
         # tell them apart.
         self.backtest_trial_counts.append(kwargs.get("trial_count", _NOT_PASSED))
+        # The SAME sentinel treatment as `trial_count`, for the same reason and one
+        # more: "the driver passed `None`" and "the driver passed nothing at all"
+        # are different statements. Stages outside the initial/selected IS roles
+        # retain the latter shape -- a legacy sink that never
+        # accepted the keyword has to keep working.
+        self.backtest_role_snapshots.append(kwargs.get("role_snapshot", _NOT_PASSED))
         return self._writer.emit_backtest(report, identity, **kwargs)
 
     def emit_grid(self, summary):
@@ -567,6 +582,50 @@ class TappedReportWriter:
     def emit_approval(self, view):
         self.approval_identities.append(view.identity)
         return self._writer.emit_approval(view)
+
+
+class _LegacySink:
+    """A sink written BEFORE `role_snapshot` existed.
+
+    Its `emit_backtest` accepts exactly the two positional arguments and
+    `trial_count`, and that signature is the whole test: the call shape is chosen from
+    it BEFORE anything is invoked, so the initial in-sample call is made the way this
+    sink was written to be called instead of being handed a keyword it refuses --
+    which used to raise `TypeError` before the body ran and cost the stage its page.
+    Every stage therefore reaches this sink, in the legacy shape, exactly once.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._writer = ReportWriter(root=root, clock=_clock_factory())
+        self.stages: list[str] = []
+
+    def emit_backtest(self, report, identity, *, trial_count=None):
+        self.stages.append(identity.stage)
+        return self._writer.emit_backtest(report, identity, trial_count=trial_count)
+
+
+class _PositionalOnlyRoleSink:
+    """A normal sink that declares `role_snapshot` POSITIONAL-ONLY.
+
+    The NAME is right and the KIND is not, which is the whole distinction: a
+    positional-only parameter of that name cannot be bound by `role_snapshot=`, so
+    handing it the keyword raises `TypeError` before the body runs -- the same lost
+    page a legacy signature produces, and the case a name-only probe reads as
+    acceptance. The parameter is OPTIONAL (`default=None`, with the `/` AFTER it),
+    so the legacy two-positional-argument call with `trial_count=` still binds:
+    this is a hole in the PROBE's compatibility test, not a change to the call
+    protocol.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self._writer = ReportWriter(root=root, clock=_clock_factory())
+        self.stages: list[str] = []
+        self.role_snapshots: list[object] = []
+
+    def emit_backtest(self, report, identity, role_snapshot=None, /, *, trial_count=None):
+        self.stages.append(identity.stage)
+        self.role_snapshots.append(role_snapshot)
+        return self._writer.emit_backtest(report, identity, trial_count=trial_count)
 
 
 def _pages_for(root: Path, *, slug: str, stage: str) -> list[Path]:
@@ -935,3 +994,956 @@ class TestEveryReportingStageWritesItsReport:
         # is that the drive reaches APPROVED with no sink at all -- so the
         # sibling test's stage list is evidence of emission, not a side effect
         # of the pipeline running.
+
+
+class TestTheInitialIsReportCarriesItsOwnCommittedExtension:
+    """The INITIAL full-window in-sample page is emitted FROM the run it committed.
+
+    `_step_smoke_test_passed()` used to emit its page BEFORE `ingest_report()`, so the
+    page described a run whose ingestion had not been attempted yet: a refused
+    extension or a rolled-back ingest then left an operator page behind for a run that
+    was never persisted. The emission now happens after the run, its candidate-stage
+    association and the sanctioned result record are committed, and it carries THAT
+    run's own retained extension -- read back from the committed rows through the
+    public `role_snapshots()` projection, so the page can never be headed with a
+    foreign measurement, with another role, or with a first/latest PASS.
+    """
+
+    def _drive_with(
+        self, conn: sqlite3.Connection, *, campaign: Campaign, candidate: Candidate,
+        strategy: Strategy, sink: object,
+    ) -> object:
+        """ONE funnel drive with the supplied sink, real rendering included."""
+        fake = _happy_fake()
+        configs = _configs()
+        artifacts = _artifacts()
+        deps, _ = _authenticated_deps(
+            conn,
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            configs=configs,
+            base=_TesterDeps(
+                run_backtest_fn=fake.run_backtest_fn,
+                parse_report_fn=fake.parse_report_fn,
+                report_sink=sink,
+            ),
+        )
+        return run_candidate_pipeline(
+            conn,
+            approved=_approved_target(),
+            campaign=campaign,
+            candidate=candidate,
+            strategy=strategy,
+            artifacts=artifacts,
+            configs=configs,
+            usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(),
+            tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+            deps=deps,
+            retry_policy=RetryPolicy(),
+            oos_spend_confirmed=True,
+        )
+
+    def test_the_initial_page_carries_the_run_the_step_committed(
+        self, tmp_path: Path
+    ) -> None:
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_initial_role")
+        strategy = _register_strategy(conn, strategy_id="strat_initial_role", magic=970005)
+        candidate = _make_candidate_at_compiled(
+            conn, campaign=campaign, candidate_id="cand_initial_role", strategy=strategy
+        )
+        reports_root = tmp_path / "reports"
+        sink = TappedReportWriter(reports_root)
+
+        outcome = self._drive_with(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, sink=sink
+        )
+
+        # The pipeline succeeding is the PRECONDITION, never the assertion.
+        assert outcome.kind is OutcomeKind.APPROVED
+
+        # What the page must name is read from the COMMITTED rows rather than
+        # assumed: `candidate_backtests` says which backtest this candidate's
+        # in-sample run was, and that row's immutable `run_hash` is the identity.
+        evidence = conn.execute(
+            "SELECT backtest_id FROM candidate_backtests "
+            "WHERE candidate_id=? AND stage='in-sample'",
+            (candidate.id,),
+        ).fetchone()
+        assert evidence is not None, "the in-sample run is not bound to its candidate"
+        backtest_id = int(evidence[0])
+        stored = conn.execute(
+            "SELECT run_hash FROM backtests WHERE id=?", (backtest_id,)
+        ).fetchone()
+        assert stored is not None
+        run_identity = str(stored[0])
+
+        pairs = list(
+            zip(sink.backtest_identities, sink.backtest_role_snapshots, strict=True)
+        )
+        initial = [
+            (identity, entry) for identity, entry in pairs if identity.stage == "in-sample"
+        ]
+        assert len(initial) == 1, [identity.stage for identity, _ in pairs]
+        identity, entry = initial[0]
+        # THE MEASURED WINDOW IS UNCHANGED by this unit: still the full in-sample
+        # span, clamped exactly as before.
+        assert identity.window_from == "2020-01-01"
+        assert identity.window_to == "2021-01-01"
+
+        assert isinstance(entry, dict)
+        assert entry["role"] == "initial_is"
+        assert entry["stage"] == "in-sample"
+        assert entry["availability"] == "available"
+        assert entry["scoped_candidate_id"] == "cand_initial_role"
+        assert entry["scoped_candidate_db_id"] == candidate.id
+        assert entry["backtest_id"] == backtest_id
+        assert entry["run_identity"] == run_identity
+        assert entry["attempt_identity"] is None
+        assert entry["scoped_attempt_identity"] is None
+        assert entry["snapshot"]["available"] is True
+        assert entry["snapshot"]["identity"]["role"] == "initial_is"
+        assert entry["snapshot"]["identity"]["attempt_identity"] is None
+
+        # The selected and final runs each carry their OWN scoped entry, never the
+        # initial one. `/smoke` keeps the legacy call shape: no extension is committed
+        # for it at all.
+        for other, payload in pairs:
+            if other.stage == "winner-revalidation":
+                assert isinstance(payload, dict)
+                assert payload["role"] == "selected_is"
+                assert payload["scoped_candidate_id"] == candidate.candidate_id
+                assert payload["scoped_attempt_identity"] is not None
+                assert payload["backtest_id"] != backtest_id
+            elif other.stage == "out-of-sample":
+                assert isinstance(payload, dict)
+                assert payload["role"] == "final_oos"
+                assert payload["stage"] == "out-of-sample"
+                assert payload["scoped_candidate_db_id"] == candidate.id
+                assert payload["scoped_candidate_id"] == candidate.candidate_id
+                assert payload["scoped_attempt_identity"] is not None
+                assert payload["backtest_id"] not in (backtest_id, None)
+            elif other.stage != "in-sample":
+                assert payload is _NOT_PASSED, (other.stage, payload)
+
+        # AND THE PAGE REALLY CARRIES IT. The committed run identity appears nowhere
+        # else on a backtest page, so finding it there is evidence the entry was
+        # embedded rather than merely passed along.
+        pages = _pages_for(reports_root, slug="cand_initial_role", stage="in-sample")
+        assert len(pages) == 1, pages
+        text = pages[0].read_text(encoding="utf-8")
+        assert run_identity in text
+        assert "initial_is" in text
+
+    def test_a_legacy_sink_without_the_keyword_still_runs_and_still_reports(
+        self, tmp_path: Path
+    ) -> None:
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_legacy_sink")
+        strategy = _register_strategy(conn, strategy_id="strat_legacy_sink", magic=970006)
+        candidate = _make_candidate_at_compiled(
+            conn, campaign=campaign, candidate_id="cand_legacy_sink", strategy=strategy
+        )
+        reports_root = tmp_path / "reports"
+        sink = _LegacySink(reports_root)
+
+        outcome = self._drive_with(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, sink=sink
+        )
+
+        # The added parameter may not break a sink that predates it, and it may not
+        # cost the initial in-sample stage its page either. The call shape is chosen
+        # from THIS signature BEFORE the call, so the extension is simply not
+        # forwarded: every stage is reported exactly once, in the legacy shape.
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+        assert sink.stages == list(_BACKTEST_REPORT_STAGES), sink.stages
+        for stage in _BACKTEST_REPORT_STAGES:
+            assert sink.stages.count(stage) == 1, sink.stages
+            assert _pages_for(reports_root, slug="cand_legacy_sink", stage=stage), stage
+
+    def test_a_positional_only_role_snapshot_keeps_the_legacy_call_shape(
+        self, tmp_path: Path
+    ) -> None:
+        """The probe reads the KIND of the parameter, not only its NAME.
+
+        A sink whose `role_snapshot` is positional-only refuses `role_snapshot=`
+        exactly as a legacy sink does, so the keyword must not be forwarded: every
+        stage is reported once, in the legacy shape, and the initial in-sample stage
+        keeps its page instead of losing it to a swallowed `TypeError`.
+        """
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_positional_only_sink")
+        strategy = _register_strategy(
+            conn, strategy_id="strat_positional_only_sink", magic=970008
+        )
+        candidate = _make_candidate_at_compiled(
+            conn,
+            campaign=campaign,
+            candidate_id="cand_positional_only_sink",
+            strategy=strategy,
+        )
+        reports_root = tmp_path / "reports"
+        sink = _PositionalOnlyRoleSink(reports_root)
+
+        # PRECONDITION, read from the signature itself: the parameter really is
+        # positional-only, and it really is OPTIONAL. Without the second half the test
+        # could pass on a signature that refuses the legacy call for an unrelated
+        # reason -- a required third positional argument -- which would be a different
+        # contract change and not what this test pins.
+        parameter = inspect.signature(sink.emit_backtest).parameters["role_snapshot"]
+        assert parameter.kind is inspect.Parameter.POSITIONAL_ONLY, parameter.kind
+        assert parameter.default is None, parameter.default
+
+        outcome = self._drive_with(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, sink=sink
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+        assert sink.stages == list(_BACKTEST_REPORT_STAGES), sink.stages
+        for stage in sink.stages:
+            assert sink.stages.count(stage) == 1, sink.stages
+            assert _pages_for(
+                reports_root, slug="cand_positional_only_sink", stage=stage
+            ), stage
+        # THE PAYLOAD WAS NOT DELIVERED, positionally or by keyword: the keyword is not
+        # forwarded to this sink at all, so the parameter keeps its own default.
+        assert sink.role_snapshots == [None] * len(_BACKTEST_REPORT_STAGES), sink.role_snapshots
+
+    def test_a_type_error_raised_inside_a_sink_is_never_retried(
+        self, tmp_path: Path
+    ) -> None:
+        """Accepting the keyword and failing inside the body is a DIFFERENT fact.
+
+        The probe reads the SIGNATURE, so this sink is handed the extension and its own
+        `TypeError` -- raised after the call shape was already chosen -- cannot be
+        mistaken for a legacy-signature refusal. Nothing retries: each stage is
+        recorded exactly once, the drive still reaches `APPROVED_FOR_DEMO`, and the run
+        the in-sample stage committed is the run its entry names.
+        """
+        conn = db.connect(":memory:")
+        campaign = _make_campaign(conn, campaign_id="camp_type_error_sink")
+        strategy = _register_strategy(
+            conn, strategy_id="strat_type_error_sink", magic=970007
+        )
+        candidate = _make_candidate_at_compiled(
+            conn, campaign=campaign, candidate_id="cand_type_error_sink", strategy=strategy
+        )
+        sink = _TypeErrorInsideSink()
+
+        outcome = self._drive_with(
+            conn, campaign=campaign, candidate=candidate, strategy=strategy, sink=sink
+        )
+
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert outcome.final_state == CandidateState.APPROVED_FOR_DEMO.value
+        # ONE CALL PER STAGE. A call-and-retry implementation would have recorded the
+        # in-sample stage twice, and the second call could not have carried the same
+        # committed entry.
+        assert sink.stages == list(_BACKTEST_REPORT_STAGES), sink.stages
+        for stage in sink.stages:
+            assert sink.stages.count(stage) == 1, sink.stages
+
+        pairs = dict(zip(sink.stages, sink.role_snapshots, strict=True))
+        entry = pairs["in-sample"]
+        assert isinstance(entry, dict) and entry["role"] == "initial_is"
+        selected = pairs["winner-revalidation"]
+        assert isinstance(selected, dict) and selected["role"] == "selected_is"
+        final = pairs["out-of-sample"]
+        assert isinstance(final, dict) and final["role"] == "final_oos"
+        assert pairs["smoke"] is None
+
+        # THE EVIDENCE IS UNCHANGED by the sink failing: the committed in-sample run is
+        # still bound to this candidate, and it is the run the entry names.
+        committed = conn.execute(
+            "SELECT b.run_hash FROM candidate_backtests c JOIN backtests b ON b.id=c.backtest_id "
+            "WHERE c.candidate_id=? AND c.stage='in-sample'",
+            (candidate.id,),
+        ).fetchone()
+        assert committed is not None
+        assert entry["run_identity"] == committed[0]
+
+
+class _TypeErrorInsideSink:
+    """A sink that ACCEPTS `role_snapshot` and then raises `TypeError` from its body.
+
+    The call-shape decision must be a SIGNATURE read, never a call-and-retry: a
+    `TypeError` raised after the keyword was accepted is indistinguishable from the one
+    a legacy signature raises, so a retry would either emit the stage twice or lose the
+    page the first call had already written. This sink is what makes the distinction
+    observable -- every stage recorded exactly once, and no repeated call.
+    """
+
+    def __init__(self) -> None:
+        self.stages: list[str] = []
+        self.role_snapshots: list[object] = []
+
+    def emit_backtest(self, report, identity, *, trial_count=None, role_snapshot=None):
+        self.stages.append(identity.stage)
+        self.role_snapshots.append(role_snapshot)
+        raise TypeError("this sink accepts the keyword and refuses inside its body")
+
+    def __getattr__(self, name: str):
+        if not name.startswith("emit_"):
+            raise AttributeError(name)
+
+        def explode(*_args: object, **_kwargs: object) -> object:
+            raise TypeError("this sink accepts the keyword and refuses inside its body")
+
+        return explode
+
+
+class TestSelectedIsPostcommitReports:
+    """The selected page describes exactly one committed native-attempt association."""
+
+    def test_selected_page_uses_held_report_and_reopened_snapshot_without_replay_emission(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        import json
+        import re
+
+        from rtb.orchestrator import driver
+        from rtb.storage import final_results_report
+        from tests.test_backtest_snapshot_selected_final import _drive
+
+        database = tmp_path / "selected-page.db"
+        connection = db.connect(database)
+        reports_root = tmp_path / "reports"
+        original_ingest = driver.ingest_report
+        original_selected = driver._selected_revalidation_backtest_id
+        ingestions = []
+        selected_calls = []
+        presentations = []
+
+        def ingest(connection, report, binding, **kwargs):
+            result = original_ingest(connection, report, binding, **kwargs)
+            stage = kwargs.get("candidate_stage")
+            if stage is not None and stage.stage == "winner-revalidation":
+                ingestions.append((report, result, stage))
+            return result
+
+        def selected(connection, **kwargs):
+            selected_calls.append(dict(kwargs))
+            return original_selected(connection, **kwargs)
+
+        class CommittedWriter(TappedReportWriter):
+            def emit_backtest(self, report, identity, **kwargs):
+                if identity.stage == "winner-revalidation":
+                    held_report, ingested, stage = ingestions[-1]
+                    assert report is held_report
+                    assert not connection.in_transaction
+                    entry = kwargs["role_snapshot"]
+                    assert entry["backtest_id"] == ingested.backtest_id
+                    assert entry["run_identity"] == ingested.run_hash
+                    assert entry["role"] == "selected_is"
+                    assert entry["availability"] == "available"
+                    assert entry["attempt_identity"] == entry["scoped_attempt_identity"]
+                    assert identity.window_from == driver._parse_date(
+                        stage.evaluation_from_utc
+                    ).isoformat()
+                    assert identity.window_to == driver._parse_date(
+                        stage.evaluation_to_utc
+                    ).isoformat()
+                    assert connection.execute(
+                        "SELECT backtest_id FROM candidate_backtests "
+                        "WHERE candidate_id=? AND stage='winner-revalidation'",
+                        (stage.candidate_id,),
+                    ).fetchone() == (ingested.backtest_id,)
+                    presentations.append(entry)
+                return super().emit_backtest(report, identity, **kwargs)
+
+        monkeypatch.setattr(driver, "ingest_report", ingest)
+        monkeypatch.setattr(driver, "_selected_revalidation_backtest_id", selected)
+        try:
+            sink = CommittedWriter(reports_root)
+            drive = _drive(
+                connection, name="selected_page", jobs_root=tmp_path / "jobs", sink=sink,
+            )
+            assert drive.outcome.kind is OutcomeKind.APPROVED
+            assert len(presentations) == len(selected_calls) == 1
+            entry = presentations[0]
+            pages = _pages_for(
+                reports_root, slug=drive.candidate.candidate_id, stage="winner-revalidation"
+            )
+            assert len(pages) == 1
+            page = pages[0]
+            match = re.search(
+                r'<script\b[^>]*\bid=["\']report-data["\'][^>]*>(.*?)</script>',
+                page.read_text(encoding="utf-8"), re.S,
+            )
+            assert match is not None
+            payload = json.loads(match.group(1))
+            assert payload["role_snapshot"]["entry"] == entry
+
+            # Deleting only this test-owned output cannot authorize regeneration
+            # or another native call. Retained bytes already support a replay.
+            page.unlink()
+            drive.funnel.work_paths["winner-revalidation"].unlink()
+            native_calls = tuple(drive.funnel.calls)
+            result = original_selected(connection, **selected_calls[0])
+            assert result == (entry["backtest_id"], entry["attempt_identity"])
+            assert tuple(drive.funnel.calls) == native_calls
+            assert presentations == [entry]
+            assert not page.exists()
+            candidate = drive.candidate
+        finally:
+            connection.close()
+
+        reopened = db.connect(database)
+        try:
+            block = final_results_report.role_snapshots(
+                reopened, candidate_db_id=candidate.id,
+                candidate_public_id=candidate.candidate_id,
+            )
+            selected_entry = next(item for item in block["roles"] if item["role"] == "selected_is")
+            assert selected_entry == entry
+        finally:
+            reopened.close()
+
+    def _assert_selected_sink(self, tmp_path: Path, sink: object) -> None:
+        from tests.test_backtest_snapshot_selected_final import _drive
+
+        connection = db.connect(":memory:")
+        try:
+            drive = _drive(
+                connection, name="selected_sink", jobs_root=tmp_path / "jobs", sink=sink,
+            )
+            assert drive.outcome.kind is OutcomeKind.APPROVED
+            assert sink.stages.count("winner-revalidation") == 1
+            assert [call.stage for call in drive.funnel.calls].count("winner-revalidation") == 1
+            committed = connection.execute(
+                "SELECT b.run_hash FROM candidate_backtests c "
+                "JOIN backtests b ON b.id=c.backtest_id "
+                "WHERE c.candidate_id=? AND c.stage='winner-revalidation'",
+                (drive.candidate.id,),
+            ).fetchone()
+            assert committed is not None
+            if isinstance(sink, _TypeErrorInsideSink):
+                position = sink.stages.index("winner-revalidation")
+                entry = sink.role_snapshots[position]
+                assert entry["role"] == "selected_is"
+                assert entry["run_identity"] == committed[0]
+            else:
+                assert _pages_for(
+                    tmp_path / "reports", slug=drive.candidate.candidate_id,
+                    stage="winner-revalidation",
+                )
+        finally:
+            connection.close()
+
+    def test_selected_legacy_sink_still_emits_once(self, tmp_path: Path) -> None:
+        self._assert_selected_sink(tmp_path, _LegacySink(tmp_path / "reports"))
+
+    def test_selected_positional_only_sink_still_emits_once(self, tmp_path: Path) -> None:
+        self._assert_selected_sink(tmp_path, _PositionalOnlyRoleSink(tmp_path / "reports"))
+
+    def test_selected_sink_body_type_error_is_not_retried(self, tmp_path: Path) -> None:
+        self._assert_selected_sink(tmp_path, _TypeErrorInsideSink())
+
+
+class TestFinalOosPostcommitReports:
+    """The final OOS page describes exactly one committed native-attempt association.
+
+    The profile-bound emission used to run BEFORE `_persist_profiled_final_oos_
+    projection()`, so an operator page could exist for a run whose projection had not
+    been committed -- or had rolled back. It now runs from the owning commit, carrying
+    the already-held report, the exact committed `IngestResult`, the authenticated
+    final attempt and the OBSERVED receipt window, and it never re-parses, re-ingests,
+    re-derives or spends another look. These tests assert the presentation itself, and
+    the sink-compatibility contract every other stage already has.
+
+    The primary replay proof is the CALLER one, in
+    `test_final_oos_page_uses_the_held_report_and_the_committed_evidence`: after the
+    database is closed and reopened and both TEST-owned presentation artifacts are
+    deleted, the ACTUAL driver caller that owns the persisted-final arm
+    (`driver._step_optimized`) is invoked with the drive's own campaign, binding,
+    artifacts, configs, usage, approved target and effective parameters, plus a
+    configured report sink. It must return the SAME persisted final OOS backtest, and
+    the arm is witnessed by the guard ONLY that arm calls
+    (`_require_profiled_final_oos_binding`, spied). It is neither a producer
+    substitute (the driver's final OOS producer is replaced by a raising guard) nor a
+    completed-state short circuit (the arm is chosen by the committed
+    `(candidate, "out-of-sample")` association, and the candidate is never
+    re-transitioned or state-forged). The narrower direct-producer replay is kept
+    beside it as a second observation, not as the primary proof.
+    """
+
+    def test_final_oos_page_uses_the_held_report_and_the_committed_evidence(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        import json
+        import re
+
+        from rtb.orchestrator import driver
+        from rtb.storage import final_results_report
+        from rtb.storage.evidence import FinalOosRepository, ProfessionalAttemptRepository
+        from rtb.tester.receipt import TesterExecutionReceipt
+        from tests.test_backtest_snapshot_selected_final import _drive
+
+        database = tmp_path / "final-oos-page.db"
+        connection = db.connect(database)
+        reports_root = tmp_path / "reports"
+        original_ingest = driver.ingest_report
+        original_persist = driver._persist_profiled_final_oos_projection
+        ingestions: list[object] = []
+        persistions: list[object] = []
+        presentations: list[object] = []
+
+        def ingest(connection, report, binding, **kwargs):
+            result = original_ingest(connection, report, binding, **kwargs)
+            stage = kwargs.get("candidate_stage")
+            if stage is not None and stage.stage == "out-of-sample":
+                ingestions.append((report, result, stage))
+            return result
+
+        def persist(connection, **kwargs):
+            result = original_persist(connection, **kwargs)
+            persistions.append(result)
+            return result
+
+        class CommittedWriter(TappedReportWriter):
+            def emit_backtest(self, report, identity, **kwargs):
+                if identity.stage == "out-of-sample":
+                    # THE OWNING COMMIT IS ALREADY DURABLE, and this is the very report
+                    # that transaction ingested -- never a presentation re-parse.
+                    assert not connection.in_transaction
+                    held_report, ingested, stage = ingestions[-1]
+                    assert report is held_report
+                    campaign_db_id = connection.execute(
+                        "SELECT campaign_id FROM candidates WHERE id=?",
+                        (stage.candidate_id,),
+                    ).fetchone()[0]
+                    attempt = FinalOosRepository(connection).active_attempt(
+                        campaign_id=campaign_db_id, candidate_id=stage.candidate_id
+                    )
+                    authenticated = ProfessionalAttemptRepository(
+                        connection
+                    ).require_passing_attempt(
+                        attempt_id=attempt.attempt_id, candidate_id=stage.candidate_id,
+                        stage=FinalOosRepository.STAGE,
+                    )
+                    receipt = TesterExecutionReceipt.from_json(
+                        authenticated.receipt_json or ""
+                    )
+                    observed = receipt.post_run_evidence
+                    assert observed is not None
+                    entry = kwargs["role_snapshot"]
+                    assert entry["role"] == "final_oos"
+                    assert entry["stage"] == "out-of-sample"
+                    assert entry["availability"] == "available"
+                    assert entry["scoped_candidate_db_id"] == stage.candidate_id
+                    assert entry["backtest_id"] == ingested.backtest_id
+                    assert entry["run_identity"] == ingested.run_hash
+                    assert entry["attempt_identity"] == attempt.attempt_id
+                    assert entry["attempt_identity"] == entry["scoped_attempt_identity"]
+                    # THE OBSERVED WINDOW, read from the authenticated receipt rather
+                    # than assumed from the campaign's declared bounds.
+                    assert identity.window_from == driver._parse_date(
+                        observed.actual_window_from_utc
+                    ).isoformat()
+                    assert identity.window_to == driver._parse_date(
+                        observed.actual_window_to_utc
+                    ).isoformat()
+                    assert connection.execute(
+                        "SELECT backtest_id FROM candidate_backtests "
+                        "WHERE candidate_id=? AND stage='out-of-sample'",
+                        (stage.candidate_id,),
+                    ).fetchone() == (ingested.backtest_id,)
+                    assert connection.execute(
+                        "SELECT COUNT(*) FROM oos_results WHERE backtest_id=?",
+                        (ingested.backtest_id,),
+                    ).fetchone() == (1,)
+                    presentations.append(entry)
+                return super().emit_backtest(report, identity, **kwargs)
+
+        monkeypatch.setattr(driver, "ingest_report", ingest)
+        monkeypatch.setattr(driver, "_persist_profiled_final_oos_projection", persist)
+        try:
+            sink = CommittedWriter(reports_root)
+            drive = _drive(
+                connection, name="final_page", jobs_root=tmp_path / "jobs", sink=sink,
+            )
+            assert drive.outcome.kind is OutcomeKind.APPROVED
+            assert len(presentations) == len(ingestions) == len(persistions) == 1
+            entry = presentations[0]
+            # The INT ABI is preserved: ONE int backtest id, and it is the one the
+            # page names.
+            assert type(persistions[0]) is int
+            assert persistions == [entry["backtest_id"]]
+            pages = _pages_for(
+                reports_root, slug=drive.candidate.candidate_id, stage="out-of-sample"
+            )
+            assert len(pages) == 1
+            page = pages[0]
+            match = re.search(
+                r'<script\b[^>]*\bid=["\']report-data["\'][^>]*>(.*?)</script>',
+                page.read_text(encoding="utf-8"), re.S,
+            )
+            assert match is not None
+            payload = json.loads(match.group(1))
+            assert payload["role_snapshot"]["entry"] == entry
+
+            # THE CALLER REPLAY -- the proof this intervention exists for. Both
+            # TEST-owned presentation artifacts are deleted first, the database is
+            # closed and REOPENED, and the ACTUAL driver caller that owns the
+            # persisted-final branch (`_step_optimized`) is then invoked on that
+            # reopened connection with the SAME campaign, candidate, binding,
+            # artifacts, configs and usage the drive itself used, WITH a report sink
+            # configured. It must return the SAME persisted final OOS backtest.
+            #
+            # Why it is neither a producer substitute nor a completed-state short
+            # circuit: the arm is selected by the candidate's COMMITTED
+            # `(candidate, "out-of-sample")` association -- never by the candidate's
+            # terminal state -- and the guard that ONLY that arm calls
+            # (`_require_profiled_final_oos_binding`) is spied to witness it. The
+            # driver's own final OOS producer is replaced by a raising guard, so a real
+            # producer dispatch would FAIL this test instead of passing it.
+            #
+            # The retained-replay mechanism this mirrors is
+            # `test_a_boundary_that_publishes_nothing_recovers_both_roles_from_their_report`,
+            # which deletes every `report.htm` and re-invokes
+            # `driver._selected_revalidation_backtest_id(...)` for the selected role.
+            raw_report_path = drive.funnel.work_paths["final-oos"]
+            page.unlink()
+            raw_report_path.unlink()
+            native_calls = tuple(drive.funnel.calls)
+            candidate = drive.candidate
+            parameters = json.loads(connection.execute(
+                "SELECT selected_parameters_json FROM funnel_calibration_results "
+                "WHERE candidate_id=?",
+                (candidate.id,),
+            ).fetchone()[0])
+        finally:
+            connection.close()
+
+        def _table_counts(connection: sqlite3.Connection) -> dict[str, int]:
+            """Row counts of the tables a persisted replay must not add to."""
+
+            return {
+                table: int(
+                    connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+                )
+                for table in (
+                    "backtests", "deals", "candidate_backtests", "oos_results",
+                    "backtest_snapshots", "professional_stage_attempts",
+                    "funnel_calibration_results", "transition_log",
+                )
+            }
+
+        reopened = db.connect(database)
+        try:
+            import dataclasses
+
+            from rtb.storage.backtest_snapshots import snapshot_identity_rows
+            from rtb.storage.campaigns import (
+                CandidateBacktestRepository,
+                CandidateRepository,
+            )
+            from tests.test_backtest_snapshot_selected_final import _binding
+            from tests.test_orchestrator_integration import (
+                _SAFE_USAGE as _drive_usage,
+            )
+            from tests.test_orchestrator_integration import (
+                _approved_target as _drive_approved_target,
+            )
+
+            retained_before = snapshot_identity_rows(reopened, entry["backtest_id"])
+            assert not page.exists() and not raw_report_path.exists()
+            # FIXTURE VALIDITY, read back from the reopened database instead of assumed.
+            # The caller reads the candidate's CURRENT effective parameters and
+            # rebuilds the walk-forward provenance digest from them, so those
+            # parameters must be the ones the pre-OOS robustness was measured with --
+            # which the sensitivity aggregate's own base params, written by that same
+            # measurement, must show. If that ever stops holding, this test reports the
+            # fixture gap instead of an obscure provenance refusal.
+            current = CandidateRepository(reopened).get(candidate.candidate_id)
+            assert reopened.execute(
+                "SELECT state FROM campaigns WHERE id=?", (drive.campaign.id,)
+            ).fetchone() == ("ACTIVE",)
+            assert CandidateBacktestRepository(reopened).get(
+                current.id, "out-of-sample"
+            ) == entry["backtest_id"]
+            assert reopened.execute(
+                "SELECT backtest_id FROM oos_results WHERE campaign_id=?",
+                (drive.campaign.id,),
+            ).fetchone() == (entry["backtest_id"],)
+            effective_params = driver._resolve_effective_params(reopened, current)
+            sensitivity_base = reopened.execute(
+                "SELECT base_params_json FROM sensitivity_results WHERE candidate_id=?",
+                (current.id,),
+            ).fetchone()
+            assert sensitivity_base is not None
+            assert json.loads(sensitivity_base[0]) == effective_params
+            # The approved target must be the one the drive itself was given, or the
+            # provenance digest the caller recomputes would differ from the stored one.
+            approved = _drive_approved_target()
+            local_approved = _approved_target()
+            assert (
+                approved.terminal_id, approved.path, approved.mode, approved.research_prefix
+            ) == (
+                local_approved.terminal_id, local_approved.path, local_approved.mode,
+                local_approved.research_prefix,
+            )
+
+            binding_guard_calls: list[int] = []
+            final_producer_calls: list[int] = []
+            revalidation_producer_calls: list[int] = []
+            forbidden_parse_calls: list[str] = []
+            forbidden_dispatch_calls: list[str] = []
+            replay_emissions: list[str] = []
+            original_binding_guard = driver._require_profiled_final_oos_binding
+
+            def _spy_binding_guard(connection, *, campaign, candidate, binding):
+                binding_guard_calls.append(1)
+                return original_binding_guard(
+                    connection, campaign=campaign, candidate=candidate, binding=binding
+                )
+
+            def _forbidden_parse(path):
+                forbidden_parse_calls.append(str(path))
+                raise AssertionError("a persisted replay must not parse a native report")
+
+            def _forbidden_dispatch(*args, **kwargs):
+                forbidden_dispatch_calls.append("run_backtest_fn")
+                raise AssertionError("a persisted replay must not dispatch a backtest")
+
+            def _forbidden_final_producer(**kwargs):
+                final_producer_calls.append(1)
+                raise AssertionError(
+                    "the persisted-final arm must not invoke the final OOS producer"
+                )
+
+            def _counting_revalidation(**kwargs):
+                revalidation_producer_calls.append(1)
+                return drive.deps.revalidation_producer_fn(**kwargs)
+
+            class _ReplaySink:
+                """A configured sink a persisted replay must never reach."""
+
+                def emit_backtest(self, report, identity, **kwargs):
+                    replay_emissions.append(identity.stage)
+                    raise AssertionError("a persisted replay must not emit a page")
+
+            monkeypatch.setattr(
+                driver, "_require_profiled_final_oos_binding", _spy_binding_guard
+            )
+            rows_before = _table_counts(reopened)
+            # A filesystem-level guard that covers EVERY emitter, not only the backtest
+            # one: the candidate's report directory must gain no page at all.
+            pages_before = sorted(
+                item.name for item in (reports_root / candidate.candidate_id).glob("*.html")
+            )
+            replayed_backtest_id = driver._step_optimized(
+                reopened,
+                approved=approved,
+                campaign=drive.campaign,
+                candidate=current,
+                binding=_binding(drive.artifacts, drive.strategy),
+                params=effective_params,
+                artifacts=drive.artifacts,
+                configs=drive.configs,
+                usage=_drive_usage,
+                now_fn=_now_fn_factory(),
+                deps=dataclasses.replace(
+                    drive.deps,
+                    parse_report_fn=_forbidden_parse,
+                    run_backtest_fn=_forbidden_dispatch,
+                    final_oos_fn=_forbidden_final_producer,
+                    revalidation_producer_fn=_counting_revalidation,
+                    report_sink=_ReplaySink(),
+                ),
+                oos_spend_confirmed=True,
+            )
+            # THE PERSISTED-FINAL ARM, witnessed by the guard only that arm calls,
+            # returned the SAME persisted final OOS backtest as a plain int.
+            assert binding_guard_calls == [1]
+            assert type(replayed_backtest_id) is int
+            assert replayed_backtest_id == entry["backtest_id"]
+            # ZERO new native work, native parse, producer dispatch, ingestion,
+            # persistence or emission.
+            assert forbidden_parse_calls == [] and forbidden_dispatch_calls == []
+            assert final_producer_calls == []
+            assert tuple(drive.funnel.calls) == native_calls
+            assert revalidation_producer_calls == [1]
+            assert len(ingestions) == 1 and len(persistions) == 1
+            assert replay_emissions == []
+            assert sorted(
+                item.name for item in (reports_root / candidate.candidate_id).glob("*.html")
+            ) == pages_before
+            assert presentations == [entry]
+            assert _pages_for(
+                reports_root, slug=candidate.candidate_id, stage="out-of-sample"
+            ) == []
+            assert not page.exists() and not raw_report_path.exists()
+            # NOTHING durable changed, and the committed evidence still reads back.
+            assert _table_counts(reopened) == rows_before
+            assert snapshot_identity_rows(reopened, entry["backtest_id"]) == retained_before
+            assert reopened.execute(
+                "SELECT state FROM campaigns WHERE id=?", (drive.campaign.id,)
+            ).fetchone() == ("ACTIVE",)
+
+            # The NARROWER retained producer replay is kept beside the caller proof: the
+            # driver's own final OOS producer re-authenticates the stored receipt and
+            # answers from the database (its committed-attempt branch) without dispatch.
+            # It is deliberately NOT the primary proof -- it never touches the
+            # orchestration the caller proof exercises.
+            replayed = drive.deps.final_oos_fn(
+                conn=reopened,
+                approved=_approved_target(),
+                campaign=drive.campaign,
+                candidate=candidate,
+                artifacts=drive.artifacts,
+                parameters=parameters,
+                now_fn=_now_fn_factory(),
+                capture_fresh_report_fn=None,
+            )
+            # ZERO new native work and ZERO new ingestion, and the replayed measurement
+            # is the one this candidate committed.
+            assert tuple(drive.funnel.calls) == native_calls
+            assert len(ingestions) == 1
+            held_report = ingestions[0][0]
+            assert replayed.metrics.total_trades == held_report.metrics.total_trades
+            assert replayed.metrics.total_net_profit == held_report.metrics.total_net_profit
+            assert len(replayed.deals) == len(held_report.deals)
+            # NOTHING was re-emitted: no second presentation, no regenerated page, and
+            # the report file is still gone.
+            assert presentations == [entry]
+            assert _pages_for(
+                reports_root, slug=candidate.candidate_id, stage="out-of-sample"
+            ) == []
+            assert not page.exists() and not raw_report_path.exists()
+            # The original evidence bindings are intact.
+            assert snapshot_identity_rows(reopened, entry["backtest_id"]) == retained_before
+            block = final_results_report.role_snapshots(
+                reopened, candidate_db_id=candidate.id,
+                candidate_public_id=candidate.candidate_id,
+            )
+            final_entry = next(
+                item for item in block["roles"] if item["role"] == "final_oos"
+            )
+            assert final_entry == entry
+        finally:
+            reopened.close()
+
+    def test_the_final_page_declares_the_observed_receipt_window(self, tmp_path: Path) -> None:
+        """Declared and measured are two different facts.
+
+        The emission binding is built from the receipt's OWN post-run evidence, so a run
+        whose executed window differs from the campaign's declared OOS span is reported
+        over what it actually measured. The persisted association keeps its migration-025
+        shape untouched; only the page's window travels.
+        """
+        from rtb.orchestrator import driver
+        from rtb.storage.ingest import CandidateStageBinding, IngestResult
+
+        connection = db.connect(":memory:")
+        try:
+            campaign = _make_campaign(connection, campaign_id="camp_final_window")
+            strategy = _register_strategy(
+                connection, strategy_id="strat_final_window", magic=970009
+            )
+            candidate = _make_candidate_at_compiled(
+                connection, campaign=campaign, candidate_id="cand_final_window",
+                strategy=strategy,
+            )
+            sink = TappedReportWriter(tmp_path / "reports")
+            driver._emit_committed_final_oos_report(
+                _make_profitable_report(n_trades=10),
+                IngestResult(41, False, "run"),
+                "attempt",
+                CandidateStageBinding(
+                    candidate_id=candidate.id,
+                    stage="out-of-sample",
+                    recorded_at_utc="2020-03-01T00:00:00Z",
+                    evaluation_from_utc="2021-06-15T00:00:00Z",
+                    evaluation_to_utc="2021-12-20T00:00:00Z",
+                ),
+                deps=_TesterDeps(report_sink=sink),
+                conn=connection,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=_artifacts(),
+            )
+            identity = sink.backtest_identities[-1]
+            assert identity.stage == "out-of-sample"
+            assert identity.window_from == "2021-06-15"
+            assert identity.window_to == "2021-12-20"
+            # The campaign's own declared OOS span is a DIFFERENT range.
+            assert campaign.oos_start_utc.startswith("2021-06-01")
+            assert identity.window_from != campaign.oos_start_utc[:10]
+            # The committed scope has no final association here, so the entry is
+            # REFUSED rather than substituted: the page keeps the legacy call shape and
+            # states the extension's absence instead of receiving another role's row.
+            assert sink.backtest_role_snapshots[-1] is _NOT_PASSED
+        finally:
+            connection.close()
+
+    def test_final_without_sink_skips_the_optional_projection(
+        self, tmp_path: Path, monkeypatch,
+    ) -> None:
+        """No sink means NO final-OOS presentation work at all."""
+        from rtb.orchestrator import driver
+        from tests.test_backtest_snapshot_selected_final import _drive
+
+        reads: list[object] = []
+
+        def unexpected(*args, **kwargs):
+            reads.append((args, kwargs))
+            raise AssertionError("no sink must not request final-OOS presentation")
+
+        monkeypatch.setattr(driver, "_committed_final_oos_role_snapshot", unexpected)
+        monkeypatch.setattr(driver, "_emit_committed_final_oos_report", unexpected)
+        connection = db.connect(":memory:")
+        try:
+            drive = _drive(connection, name="final_no_sink", jobs_root=tmp_path / "jobs")
+            assert drive.outcome.kind is OutcomeKind.APPROVED
+            assert not reads
+            # The retained evidence itself is unaffected by the seam's OFF default.
+            assert connection.execute(
+                "SELECT COUNT(*) FROM backtest_snapshots WHERE role='final_oos'"
+            ).fetchone() == (1,)
+        finally:
+            connection.close()
+
+    def _assert_final_sink(self, tmp_path: Path, sink: object) -> None:
+        from tests.test_backtest_snapshot_selected_final import _drive
+
+        connection = db.connect(":memory:")
+        try:
+            drive = _drive(
+                connection, name="final_sink", jobs_root=tmp_path / "jobs", sink=sink,
+            )
+            assert drive.outcome.kind is OutcomeKind.APPROVED
+            assert sink.stages.count("out-of-sample") == 1
+            assert [call.stage for call in drive.funnel.calls].count("final-oos") == 1
+            committed = connection.execute(
+                "SELECT b.run_hash FROM candidate_backtests c "
+                "JOIN backtests b ON b.id=c.backtest_id "
+                "WHERE c.candidate_id=? AND c.stage='out-of-sample'",
+                (drive.candidate.id,),
+            ).fetchone()
+            assert committed is not None
+            if isinstance(sink, _TypeErrorInsideSink):
+                position = sink.stages.index("out-of-sample")
+                entry = sink.role_snapshots[position]
+                assert entry["role"] == "final_oos"
+                assert entry["run_identity"] == committed[0]
+            else:
+                assert _pages_for(
+                    tmp_path / "reports", slug=drive.candidate.candidate_id,
+                    stage="out-of-sample",
+                )
+        finally:
+            connection.close()
+
+    def test_final_legacy_sink_still_emits_once(self, tmp_path: Path) -> None:
+        self._assert_final_sink(tmp_path, _LegacySink(tmp_path / "reports"))
+
+    def test_final_positional_only_sink_still_emits_once(self, tmp_path: Path) -> None:
+        self._assert_final_sink(tmp_path, _PositionalOnlyRoleSink(tmp_path / "reports"))
+
+    def test_final_sink_body_type_error_is_not_retried(self, tmp_path: Path) -> None:
+        self._assert_final_sink(tmp_path, _TypeErrorInsideSink())

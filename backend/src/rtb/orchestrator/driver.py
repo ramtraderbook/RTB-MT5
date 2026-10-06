@@ -95,7 +95,7 @@ import sqlite3
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from rtb.analytics.errors import AnalyticsError
@@ -252,7 +252,13 @@ from rtb.storage.evidence import (
 )
 from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.generation_attempts import GenerationAttemptRepository
-from rtb.storage.ingest import CandidateStageBinding, StrategyBinding, ingest_report
+from rtb.storage.ingest import (
+    CandidateStageBinding,
+    IngestResult,
+    StrategyBinding,
+    ingest_report,
+    run_hash,
+)
 from rtb.storage.oos_promotion import OOSPromotionPolicyRepository
 from rtb.storage.repositories import BacktestRepository, DealRepository, Strategy
 from rtb.storage.screening import ScreeningRepository
@@ -863,6 +869,359 @@ def _step_compiled(
     )
 
 
+def _aware_utc(value: str) -> datetime:
+    """Interpret one `now_fn()` timestamp as the aware UTC instant it is.
+
+    This is OUR record-keeping clock (the driver's own `now_fn` seam), never a
+    tester report time: `rtb.reporting.models.RunIdentity` and the report's own
+    `Period:` label carry the naive broker-server times, and the snapshot keeps
+    those as separate, explicitly naive facts. A naive value here is attached to
+    UTC because the seam is documented as the wall clock, not because a run time
+    was upgraded.
+    """
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+
+
+def _retained_report_bytes(report_path: object) -> bytes:
+    """The exact native bytes THIS dispatch produced.
+
+    Read from the path the tester returned, never from a fixture chosen by name.
+    A failure propagates: the retained extension is not optional evidence, so the
+    drive stops while the run's persisted state is still honest rather than
+    committing a run whose retained raw report is silently absent.
+    """
+    return Path(str(report_path)).read_bytes()
+
+
+def _initial_is_snapshot_write(
+    *,
+    report_path: object,
+    report: BacktestReport,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    binding: StrategyBinding,
+    stage_binding: CandidateStageBinding,
+    window_from: date,
+    window_to: date,
+    created_at: datetime,
+) -> object:
+    """Build the additive extension bundle for the initial full-window IS run.
+
+    Imported LOCALLY for the same reason `_report_identity()` does: the build side
+    reaches `rtb.reporting`, which eagerly loads `pandas`/`numpy`. Only a stage
+    that actually runs a backtest and retains its bytes pays that cost.
+
+    The context records ONLY facts this dispatch evidences: the campaign's own
+    DECLARED window and its clock, and the EA timeframe requested for the run.
+    The execution model, parameters, code/profile/dataset identity, receipt and
+    sizing basis are left explicitly unavailable — reading them back from the
+    current candidate parameters, the currently pinned profile, or the run's
+    role label is exactly the inference this extension must not make.
+    """
+    from rtb.backtest_snapshot_contract import (
+        Availability,
+        EvidenceFact,
+        RunContext,
+        RunRole,
+        SnapshotIdentity,
+    )
+    from rtb.storage.backtest_snapshot_service import build_snapshot_write
+
+    def evidenced(value: str, reason: str, source_ref: str) -> EvidenceFact:
+        return EvidenceFact(value=value, status=Availability.AVAILABLE, reason=reason,
+                            source_ref=source_ref)
+
+    campaign_ref = f"campaign:{campaign.campaign_id}#declared_train_window"
+    context = RunContext(
+        timeframe=evidenced(artifacts.period, "dispatch_requested_ea_timeframe",
+                            "orchestrator:in-sample-dispatch-period"),
+        configured_start=evidenced(campaign.train_start_utc, "declared_campaign_window_start",
+                                   campaign_ref),
+        configured_end=evidenced(campaign.train_end_utc, "declared_campaign_window_end",
+                                 campaign_ref),
+        configured_clock=evidenced("declared_campaign_window_utc",
+                                   "campaign_window_is_a_declared_utc_contract", campaign_ref),
+        model=EvidenceFact(reason="execution_model_is_not_evidenced_by_this_run"),
+        parameters_json=EvidenceFact(
+            reason="current_candidate_parameters_are_not_this_run_evidence"
+        ),
+        code_identity=EvidenceFact(
+            reason="minted_artifact_digest_is_not_the_tested_binary_digest"
+        ),
+        profile_identity=EvidenceFact(reason="current_profile_is_not_this_run_evidence"),
+        dataset_identity=EvidenceFact(reason="dataset_identity_is_not_evidenced_by_this_run"),
+        receipt_reference=EvidenceFact(reason="no_authenticated_receipt_for_this_run"),
+        authentication=EvidenceFact(reason="no_authenticated_receipt_for_this_run"),
+        risk_sizing=EvidenceFact(reason="risk_sizing_is_not_evidenced_by_this_run"),
+    )
+    identity = SnapshotIdentity(
+        candidate_id=candidate.candidate_id,
+        run_identity=run_hash(report, binding, stage_binding),
+        stage="in-sample",
+        role=RunRole.INITIAL_IS,
+    )
+    return build_snapshot_write(
+        _retained_report_bytes(report_path),
+        report,
+        identity=identity,
+        run_identity=_report_identity(
+            campaign=campaign, candidate=candidate, artifacts=artifacts, stage="in-sample",
+            window_from=window_from, window_to=window_to,
+        ),
+        created_at=created_at,
+        evidence_locator=str(report_path),
+        context=context,
+    )
+
+
+def _professional_run_context(*, receipt: TesterExecutionReceipt) -> object:
+    """The execution context ONE decisive professional run actually evidences.
+
+    Every fact here comes from the authenticated receipt the attempt already
+    carries: the reservation's requested window, parameters, code and profile
+    identity, and the post-run evidence's OBSERVED model, period, effective
+    parameters, dataset digest and actual window. Nothing is read back from the
+    current candidate parameters, the currently pinned profile, the design's
+    declared risk basis or the run's role label, and the reservation's UTC window is
+    named as such rather than used to re-label the report's own naive broker times.
+
+    `risk_sizing` is left explicitly unavailable: the receipt attests the
+    configuration the tester ran under, not the sizing rule a design declared.
+    """
+    from rtb.backtest_snapshot_contract import Availability, EvidenceFact, RunContext
+
+    reservation = receipt.reservation_identity
+    observed = receipt.post_run_evidence
+    if reservation is None or observed is None:
+        raise DegradedInputError(
+            "a decisive professional run cannot evidence its context without its "
+            "reservation and post-run evidence"
+        )
+    receipt_ref = f"receipt:{receipt.canonical_sha256()}"
+
+    def evidenced(value: object, reason: str, field: str) -> EvidenceFact:
+        return EvidenceFact(
+            value=value, status=Availability.AVAILABLE, reason=reason,
+            source_ref=f"{receipt_ref}#{field}",
+        )
+
+    return RunContext(
+        model=evidenced(int(observed.model), "observed_post_run_execution_model",
+                        "post_run_evidence.model"),
+        timeframe=evidenced(observed.actual_period, "observed_post_run_ea_timeframe",
+                            "post_run_evidence.actual_period"),
+        configured_start=evidenced(
+            reservation.requested_window_from_utc, "reservation_requested_window_start",
+            "reservation_identity.requested_window_from_utc"),
+        configured_end=evidenced(
+            reservation.requested_window_to_utc, "reservation_requested_window_end",
+            "reservation_identity.requested_window_to_utc"),
+        configured_clock=evidenced(
+            "reservation_requested_utc_window",
+            "the reservation window is an explicit UTC execution contract",
+            "reservation_identity.requested_window_from_utc"),
+        parameters_json=evidenced(
+            observed.effective_parameters_json, "observed_effective_parameters",
+            "post_run_evidence.effective_parameters_json"),
+        code_identity=evidenced(reservation.code_sha256, "reservation_code_identity",
+                                "reservation_identity.code_sha256"),
+        profile_identity=evidenced(
+            reservation.requested_profile_sha256, "reservation_requested_profile_identity",
+            "reservation_identity.requested_profile_sha256"),
+        dataset_identity=evidenced(observed.dataset_sha256, "observed_dataset_identity",
+                                   "post_run_evidence.dataset_sha256"),
+        receipt_reference=evidenced(
+            receipt.canonical_sha256(), "authenticated_execution_receipt", "canonical_sha256"),
+        authentication=evidenced(
+            "authenticated_professional_receipt",
+            "receipt is bound to this candidate, campaign and attempt", "canonical_sha256"),
+        risk_sizing=EvidenceFact(
+            reason="risk_sizing_is_not_evidenced_by_the_execution_receipt"),
+    )
+
+
+def _retained_extension_bytes(
+    conn: sqlite3.Connection,
+    *,
+    candidate_id: str,
+    role: object,
+    stage: str,
+    attempt_id: str,
+    report: BacktestReport,
+    binding: StrategyBinding,
+    stage_binding: CandidateStageBinding,
+) -> object | None:
+    """The raw bytes this database ALREADY retains for one exact association.
+
+    The association is the whole identity: this candidate, this run, this stage,
+    this attempt, this role and this build's schema/calculation versions. A row
+    written by an older contract is deliberately not reused -- reading it back as
+    though it were this build's evidence would describe the run with a payload
+    this build cannot validate -- and an unrelated role, candidate or attempt on
+    the same canonical run is never substituted for the one asked about.
+    """
+    from rtb.backtest_snapshot_contract import (
+        CALCULATION_VERSION,
+        RICH_CALCULATION_VERSION,
+        SCHEMA_VERSION,
+    )
+    from rtb.storage.backtest_snapshot_service import RetainedReportBytes
+    from rtb.storage.backtest_snapshots import SnapshotEvidenceError, snapshot_identity_rows
+
+    stored = BacktestRepository(conn).get_by_run_hash(run_hash(report, binding, stage_binding))
+    if stored is None:
+        return None
+    for record in snapshot_identity_rows(conn, stored.id):
+        if (
+            record.candidate_id != candidate_id
+            or record.role != role.value
+            or record.stage != stage
+            or record.attempt_identity != attempt_id
+            or record.schema_version != SCHEMA_VERSION
+            or record.calculation_version != CALCULATION_VERSION
+            or record.rich_calculation_version != RICH_CALCULATION_VERSION
+        ):
+            continue
+        if hashlib.sha256(record.raw_report).hexdigest() != record.report_sha256:
+            raise SnapshotEvidenceError(
+                "the retained extension's raw report does not match its recorded digest"
+            )
+        return RetainedReportBytes(raw=record.raw_report, locator=record.evidence_locator)
+    return None
+
+
+def _professional_report_bytes(
+    conn: sqlite3.Connection,
+    *,
+    capture: object | None,
+    attempt_id: str,
+    role: object,
+    stage: str,
+    candidate_id: str,
+    report: BacktestReport,
+    binding: StrategyBinding,
+    stage_binding: CandidateStageBinding,
+    expected_sha256: str | None,
+    jobs_cwd: object,
+) -> object | None:
+    """Resolve the exact raw native bytes of ONE authenticated professional attempt.
+
+    Three sources, in authority order, and the order is the point:
+
+    1. the in-memory capture of THIS drive, published by the boundary that produced
+       the bytes -- the only source that can prove freshness, and the only one that
+       still works after the report file is deleted;
+    2. the extension the database already retains for this exact association -- what
+       a committed replay reuses, without touching the filesystem at all;
+    3. the program-owned report file this attempt's own execution wrote.
+
+    `None` means the run genuinely has no bytes this build can trust -- a historical
+    attempt with no extension and no surviving file -- and the caller keeps its
+    existing extension-free behaviour. Bytes that EXIST but are not the
+    authenticated attempt's own report REFUSE inside the reader, so a corrupted
+    file is never read as an absent one.
+    """
+    from rtb.orchestrator.producers import professional_attempt_report_path
+    from rtb.storage.backtest_snapshot_service import read_native_report_bytes
+
+    if capture is not None:
+        captured = capture.take(attempt_id)
+        if captured is not None:
+            return captured
+    retained = _retained_extension_bytes(
+        conn, candidate_id=candidate_id, role=role, stage=stage, attempt_id=attempt_id,
+        report=report, binding=binding, stage_binding=stage_binding,
+    )
+    if retained is not None:
+        return retained
+    return read_native_report_bytes(
+        professional_attempt_report_path(jobs_cwd, attempt_id),
+        report=report, expected_sha256=expected_sha256, attempt_id=attempt_id,
+    )
+
+
+def _professional_snapshot_write(
+    conn: sqlite3.Connection,
+    *,
+    capture: object | None,
+    role: object,
+    stage: str,
+    attempt_id: str,
+    report: BacktestReport,
+    binding: StrategyBinding,
+    stage_binding: CandidateStageBinding,
+    receipt: TesterExecutionReceipt,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+    recorded_at_utc: str,
+) -> object | None:
+    """Build the retained extension of ONE decisive professional run, or `None`.
+
+    `None` is the run's own honest state: no fresh capture, no retained extension
+    and no surviving program-owned report, which is what a historical attempt whose
+    evidence predates this contract looks like. Absence is therefore resolved
+    BEFORE the reservation/post-run context is read, so a legacy attempt that kept
+    no bytes stays extension-free rather than being refused for metadata it never
+    had; once bytes DO exist that context is mandatory. It is never a licence to
+    synthesize metrics -- the caller then ingests exactly what it did before this
+    integration.
+
+    The measured window passed to the report identity is the OBSERVED window the
+    receipt attests, while the configured window in the context is the reservation's
+    REQUESTED one: declared and measured are two different facts and the extension
+    keeps them apart.
+    """
+    from rtb.backtest_snapshot_contract import SnapshotIdentity
+    from rtb.storage.backtest_snapshot_service import build_snapshot_write
+
+    # ABSENCE IS DECIDED BEFORE THE NEW CONTEXT IS READ, and the order is the
+    # contract rather than an early exit. A committed attempt whose receipt predates
+    # the reservation/post-run fields has no observed window to head a report
+    # identity with -- and when nothing survives to retain there is no extension to
+    # head in the first place, so that run keeps the extension-free behaviour
+    # described above instead of failing a measurement it already took. Bytes that DO
+    # exist still require the full context: a decisive run that cannot evidence its
+    # own post-run observation refuses below rather than heading a retained report
+    # with an invented window.
+    located = _professional_report_bytes(
+        conn, capture=capture, attempt_id=attempt_id, role=role, stage=stage,
+        candidate_id=candidate.candidate_id, report=report, binding=binding,
+        stage_binding=stage_binding, expected_sha256=receipt.report_sha256,
+        jobs_cwd=getattr(artifacts, "jobs_cwd", None),
+    )
+    if located is None:
+        return None
+    observed = receipt.post_run_evidence
+    if observed is None:
+        raise DegradedInputError(
+            "a decisive professional run cannot retain an extension without its "
+            "post-run evidence"
+        )
+    identity = SnapshotIdentity(
+        candidate_id=candidate.candidate_id,
+        run_identity=run_hash(report, binding, stage_binding),
+        stage=stage,
+        role=role,
+        attempt_identity=attempt_id,
+    )
+    return build_snapshot_write(
+        located.raw,
+        report,
+        identity=identity,
+        run_identity=_report_identity(
+            campaign=campaign, candidate=candidate, artifacts=artifacts, stage=stage,
+            window_from=date.fromisoformat(observed.actual_window_from_utc[:10]),
+            window_to=date.fromisoformat(observed.actual_window_to_utc[:10]),
+        ),
+        created_at=_aware_utc(recorded_at_utc),
+        evidence_locator=located.locator,
+        context=_professional_run_context(receipt=receipt),
+    )
+
+
 def _step_smoke_test_passed(
     conn: sqlite3.Connection,
     *,
@@ -903,28 +1262,45 @@ def _step_smoke_test_passed(
         **_model_kwargs(artifacts, configs),
     )
     report = deps.parse_report_fn(report_path)
-    _emit_backtest_report(
-        deps,
-        report,
-        conn=conn,
+    recorded_at_utc = now_fn()
+    candidate_stage = CandidateStageBinding(
+        candidate_id=candidate.id,
+        stage="in-sample",
+        recorded_at_utc=recorded_at_utc,
+    )
+    # THE RETAINED EXTENSION IS BUILT FROM THE BYTES THIS DISPATCH PRODUCED, and it
+    # is built BEFORE anything is written: a mismatch or a malformed addition
+    # refuses here, leaving no `backtests` row, no report page and no partial
+    # snapshot behind. It is independent of `deps.report_sink` by construction --
+    # the sink below may be absent, or may raise, and the evidence is unaffected.
+    snapshot = _initial_is_snapshot_write(
+        report_path=report_path,
+        report=report,
         campaign=campaign,
         candidate=candidate,
         artifacts=artifacts,
-        stage="in-sample",
+        binding=binding,
+        stage_binding=candidate_stage,
         window_from=_parse_date(campaign.train_start_utc),
         window_to=_in_sample_upper_bound(campaign),
+        created_at=_aware_utc(recorded_at_utc),
     )
-    recorded_at_utc = now_fn()
-    ingest_report(
+    # THE RETAINED EXTENSION IS COMMITTED BY THE SAME CALL AS THE RUN, and the
+    # report is rendered from what that call COMMITTED -- never from an
+    # assumed id, a first/latest PASS, or the selected/final roles. The report
+    # used to be emitted BEFORE this call, which meant a rendered page could
+    # describe a run whose ingestion had not been attempted yet: a refusal or a
+    # rolled-back ingest then left an operator page behind for a run that was
+    # never persisted. Only the ORDER moves; nothing measured changes, and the
+    # same held parsed report from this one fresh dispatch is what the sink
+    # still receives (no test-case substitution, no HTML read, no rerun).
+    ingested = ingest_report(
         conn,
         report,
         binding,
         ingested_at_utc=recorded_at_utc,
-        candidate_stage=CandidateStageBinding(
-            candidate_id=candidate.id,
-            stage="in-sample",
-            recorded_at_utc=recorded_at_utc,
-        ),
+        candidate_stage=candidate_stage,
+        snapshot=snapshot,
     )
     # THE IN-SAMPLE BACKTEST, RECORDED AGAINST THE CANDIDATE. `backtests`
     # carries no candidate and no stage, so without this row nothing can
@@ -935,6 +1311,29 @@ def _step_smoke_test_passed(
     # this step would collide, so an existing row is left alone.
     record_backtest_result(
         conn, campaign=campaign, candidate=candidate, usage=usage, report=report, now_utc=now_fn()
+    )
+    _emit_backtest_report(
+        deps,
+        report,
+        conn=conn,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="in-sample",
+        window_from=_parse_date(campaign.train_start_utc),
+        window_to=_in_sample_upper_bound(campaign),
+        # THE READ IS SKIPPED WITHOUT A SINK. `deps.report_sink is None` keeps the
+        # seam's original promise: nothing is imported, queried or computed for a
+        # caller that has nowhere to send a page. With a sink the entry is read
+        # from the committed rows and REFUSED unless it is this exact run's own
+        # `initial_is` role entry -- see `_committed_initial_is_role_snapshot()`.
+        role_snapshot=(
+            _committed_initial_is_role_snapshot(
+                conn, candidate=candidate, ingested=ingested
+            )
+            if deps.report_sink is not None
+            else None
+        ),
     )
 
 
@@ -1073,9 +1472,21 @@ def _paired_trade_nets(
 def _selected_revalidation_backtest_id(
     conn: sqlite3.Connection, *, candidate: Candidate, binding: StrategyBinding,
     selected_parameters_json: str, now_fn: Callable[[], str],
-    require_report: bool = True,
+    require_report: bool = True, campaign: Campaign | None = None,
+    artifacts: CandidateArtifacts | None = None, capture: object | None = None,
+    on_committed: Callable[
+        [BacktestReport, IngestResult, str, CandidateStageBinding], None
+    ] | None = None,
 ) -> tuple[int, str] | None:
-    """Ingest only the signed parsed report of the accepted Model4 winner."""
+    """Ingest the accepted Model4 winner; optionally observe its first commit.
+
+    The observer receives the already-held report, never a presentation reparse.
+    Candidate-stage freshness is decided under the same write lock as ingestion:
+    a new candidate can legitimately reuse a pre-existing canonical backtest.
+    A caller-owned outer transaction cannot emit here before its eventual commit.
+    """
+    from rtb.backtest_snapshot_contract import RunRole
+
     calibration = FunnelCalibrationRepository(conn).outcome(candidate.id)
     if (
         calibration is None
@@ -1145,20 +1556,58 @@ def _selected_revalidation_backtest_id(
         allow_nan=False,
     )
     recorded_at_utc = now_fn()
-    ingested = ingest_report(
-        conn,
-        report,
-        binding,
-        ingested_at_utc=recorded_at_utc,
-        candidate_stage=CandidateStageBinding(
-            candidate_id=candidate.id,
-            stage="winner-revalidation",
-            recorded_at_utc=recorded_at_utc,
-            inputs_json=context,
-            evaluation_from_utc=observed.actual_window_from_utc,
-            evaluation_to_utc=observed.actual_window_to_utc,
-        ),
+    candidate_stage = CandidateStageBinding(
+        candidate_id=candidate.id,
+        stage="winner-revalidation",
+        recorded_at_utc=recorded_at_utc,
+        inputs_json=context,
+        evaluation_from_utc=observed.actual_window_from_utc,
+        evaluation_to_utc=observed.actual_window_to_utc,
     )
+    # THE SELECTED ROLE'S OWN EXTENSION, built from the exact authenticated attempt
+    # before anything is written. It is deliberately optional: a caller that
+    # supplies neither the campaign identity nor the artifacts (an in-process or
+    # legacy call) retains exactly the behaviour it had before this integration --
+    # the report is ingested without an extension, not with an invented one.
+    with transaction(conn):
+        first_association = (
+            on_committed is not None
+            and CandidateBacktestRepository(conn).get(
+                candidate.id, "winner-revalidation"
+            ) is None
+        )
+        snapshot = (
+            _professional_snapshot_write(
+                conn,
+                capture=capture,
+                role=RunRole.SELECTED_IS,
+                stage="winner-revalidation",
+                attempt_id=attempt.attempt_id,
+                report=report,
+                binding=binding,
+                stage_binding=candidate_stage,
+                receipt=receipt,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                recorded_at_utc=recorded_at_utc,
+            )
+            if campaign is not None and artifacts is not None
+            else None
+        )
+        ingested = ingest_report(
+            conn,
+            report,
+            binding,
+            ingested_at_utc=recorded_at_utc,
+            candidate_stage=candidate_stage,
+            snapshot=snapshot,
+        )
+    if first_association and on_committed is not None and not conn.in_transaction:
+        try:
+            on_committed(report, ingested, attempt.attempt_id, candidate_stage)
+        except Exception:
+            _LOG.exception("selected in-sample postcommit report observer failed")
     return ingested.backtest_id, attempt.attempt_id
 
 
@@ -1369,6 +1818,7 @@ def _emit_backtest_report(
     stage: str,
     window_from: date | None = None,
     window_to: date | None = None,
+    role_snapshot: dict[str, object] | None = None,
 ) -> None:
     """Emit the operator report for one completed backtest, if a sink was
     supplied.
@@ -1377,6 +1827,25 @@ def _emit_backtest_report(
     `deps.report_sink` left at its `None` default this function returns
     before importing or computing anything, and the step behaves exactly
     as it did before reporting existed.
+
+    `role_snapshot` is ONE committed retained-extension role entry for this
+    exact execution, or `None`, and it is DATA: this module neither queries
+    nor rebuilds it, and it is forwarded to the sink ONLY when a caller
+    supplied one, so every other stage and every pre-existing fake keeps the
+    exact call shape it always had. `None` leaves the page exactly as every
+    pre-existing caller got it, with the extension's absence stated rather
+    than filled in.
+
+    THE CALL SHAPE IS CHOSEN BEFORE THE CALL, from the sink's own signature.
+    `role_snapshot` arrived later than `emit_backtest()` did, so a sink written
+    before it accepts exactly `(report, identity, *, trial_count=None)`; handing
+    that sink the keyword raises `TypeError` BEFORE its body runs, and the broad
+    handler below would then drop the page in silence. The alternative -- call,
+    catch `TypeError`, retry without the keyword -- is worse than useless: a
+    `TypeError` raised INSIDE a sink that DOES accept the keyword is
+    indistinguishable from the call-shape one, so a retry would either lose the
+    page or emit it twice, on a stage whose measurement is already committed.
+    See `_sink_accepts_role_snapshot()`.
 
     A FAILURE HERE NEVER FAILS THE RUN. Reporting is presentation layered
     on top of a measurement that has already been taken and, in several
@@ -1390,21 +1859,404 @@ def _emit_backtest_report(
     if sink is None:
         return
     try:
-        outcome = sink.emit_backtest(
-            report,
-            _report_identity(
-                campaign=campaign,
-                candidate=candidate,
-                artifacts=artifacts,
-                stage=stage,
-                window_from=window_from,
-                window_to=window_to,
-            ),
-            trial_count=_search_trial_count(conn, artifacts),
+        identity = _report_identity(
+            campaign=campaign,
+            candidate=candidate,
+            artifacts=artifacts,
+            stage=stage,
+            window_from=window_from,
+            window_to=window_to,
         )
+        trial_count = _search_trial_count(conn, artifacts)
+        if role_snapshot is not None and _sink_accepts_role_snapshot(sink):
+            outcome = sink.emit_backtest(
+                report, identity, trial_count=trial_count, role_snapshot=role_snapshot
+            )
+        else:
+            if role_snapshot is not None:
+                # A STRUCTURAL COMPATIBILITY STATEMENT, not a rendering failure: the
+                # sink predates the retained extension, so the stage is reported the
+                # way it was always reported, with the extension's absence stated on
+                # the page rather than the page being lost.
+                _LOG.info(
+                    "report sink %s does not accept the retained role extension; stage "
+                    "%s is emitted with the legacy call shape and no extension attached",
+                    type(sink).__name__,
+                    stage,
+                )
+            outcome = sink.emit_backtest(report, identity, trial_count=trial_count)
         _LOG.info("backtest report written: %s", outcome.page_path)
     except Exception:
         _LOG.exception("operator report generation failed for stage %s", stage)
+
+
+def _sink_accepts_role_snapshot(sink: object) -> bool:
+    """Whether this sink's `emit_backtest()` can be handed `role_snapshot=`.
+
+    Decided from the sink's OWN SIGNATURE, before anything is invoked, because the
+    only other way to learn it is to call the method and catch the `TypeError` --
+    and a `TypeError` raised INSIDE a sink that does accept the keyword is
+    indistinguishable from one raised because it does not. A retry would then
+    either lose the page or write it twice.
+
+    A `**kwargs` parameter counts on its own: it is how every recording double and
+    wrapper in this suite forwards what it was given, and it accepts the keyword
+    INDEPENDENTLY of any named parameter being present or keyword-capable.
+
+    An explicit `role_snapshot` parameter counts ONLY WHEN THE KEYWORD CAN ACTUALLY
+    BE BOUND TO IT. `POSITIONAL_OR_KEYWORD` and `KEYWORD_ONLY` accept
+    `role_snapshot=`, while a `POSITIONAL_ONLY` parameter of that name does not --
+    the keyword raises `TypeError` before the body runs, which is precisely the lost
+    page this probe exists to predict. Matching on the NAME alone accepted that
+    signature and then dropped the stage instead of falling back. An OPAQUE or
+    unreadable signature -- an object with no such attribute, a builtin, a callable
+    `inspect` cannot describe -- fails CLOSED to the legacy shape, which is what
+    every sink written before the keyword had. Nothing here calls the sink, so the
+    probe cannot have a side effect.
+    """
+    import inspect
+
+    try:
+        signature = inspect.signature(sink.emit_backtest)  # type: ignore[attr-defined]
+    except Exception:
+        return False
+    keyword_capable_kinds = (
+        inspect.Parameter.POSITIONAL_OR_KEYWORD,
+        inspect.Parameter.KEYWORD_ONLY,
+    )
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        or (
+            parameter.name == "role_snapshot"
+            and parameter.kind in keyword_capable_kinds
+        )
+        for parameter in signature.parameters.values()
+    )
+
+
+def _committed_initial_is_role_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    ingested: IngestResult,
+) -> dict[str, object] | None:
+    """The retained extension of the initial in-sample run JUST committed here.
+
+    SELECT-only, and it is the DRIVER that reads it, never `rtb.reporting`: the
+    reporting package must not import `rtb.storage`, so the entry travels to the
+    page as DATA and this read stays on the side that already holds the scoped
+    candidate identity.
+
+    WHAT MAKES IT THIS RUN'S OWN ENTRY, exactly. `ingest_report()` returns the
+    identity it committed (`backtest_id` plus the canonical `run_hash`), and an
+    entry is accepted only when it is scoped to this candidate's own public slug
+    and numeric row, carries the `initial_is` role for the `in-sample` stage,
+    names that SAME committed `backtest_id` and that SAME `run_identity`, and
+    documents no authenticated attempt. One failure of any of those is a refusal
+    -- never a substitution -- so the page cannot be headed with a foreign
+    measurement, with the selected-IS or final-OOS role, or with a first/latest
+    PASS that merely happened to sort first.
+
+    AVAILABILITY IS NOT PART OF THAT MATCH, and dropping the entry over it was a
+    defect. A run persisted before the extension existed, or one whose extension
+    could not be retained, is still THIS run, and its entry carries the only honest
+    statement of why the extension is missing -- the reason AND its detail. Dropping
+    it made the page say the opposite thing: `role_snapshot_not_supplied`, which
+    asserts nobody tried, when the truth is that this exact run's extension was
+    asked for and could not be given. What is matched instead is the IDENTITY:
+    this candidate's numeric row and public slug, the `initial_is` role for the
+    `in-sample` stage, this exact committed `backtest_id`, the same immutable
+    `run_hash` -- restated by the entry when it carries one, and authenticated
+    against the persisted `backtests` row when it legitimately does not, because
+    "the extension stated no identity" must never be read as "any identity will
+    do" -- and no authenticated attempt. Availability is then passed through
+    UNTOUCHED: nothing here upgrades `unavailable` into `available`, invents an
+    identity, defaults a missing field or substitutes another role. An AVAILABLE
+    entry keeps everything the earlier rules required, including the unknown
+    context values that are perfectly legitimate inside one.
+
+    An entry that fails any of those is refused with `None` and NEVER replaced by
+    another role or another entry -- the selected-IS and final-OOS roles, and a
+    first/latest PASS that merely sorted first, are not this run's evidence. A read
+    error is logged and also yields `None`: presentation may never fail a run whose
+    measurement, run and candidate association are already committed.
+    """
+    from rtb.backtest_snapshot_contract import RunRole
+    from rtb.storage.final_results_report import role_snapshots
+
+    try:
+        block = role_snapshots(
+            conn,
+            candidate_db_id=candidate.id,
+            candidate_public_id=candidate.candidate_id,
+        )
+    except Exception:
+        _LOG.exception(
+            "the committed initial in-sample extension could not be read; the "
+            "report is emitted without it"
+        )
+        return None
+    for entry in block.get("roles") or ():
+        if not isinstance(entry, dict) or entry.get("role") != RunRole.INITIAL_IS.value:
+            continue
+        if not _authenticates_as_this_runs_initial_is(
+            conn, entry, candidate=candidate, ingested=ingested
+        ):
+            return None
+        return entry
+    return None
+
+
+def _authenticates_as_this_runs_initial_is(
+    conn: sqlite3.Connection,
+    entry: dict[str, object],
+    *,
+    candidate: Candidate,
+    ingested: IngestResult,
+) -> bool:
+    """Whether ONE role entry is this candidate's own initial-IS run, exactly.
+
+    `scoped_candidate_db_id` / `scoped_candidate_id` are the scope the PUBLIC
+    projection declared, and they are re-checked here because that reader prints the
+    caller's own declaration even for a scope it REFUSED -- a slug naming another
+    row answers with the refusal, no run and no values, and such an entry must never
+    be attached as this run's evidence. The role and the stage are the two facts that
+    make this the initial in-sample entry and not the selected-IS or final-OOS one,
+    and the attempt fields must be absent, because an authenticated attempt is a
+    different execution's evidence.
+
+    The run binding is the one field an extension cannot always restate. A legacy or
+    malformed extension reports `run_identity: None` and it is still this run's entry
+    -- the run is named by the committed `backtest_id`, and the immutable hash is
+    read from the `backtests` row through the same read-only repository the rest of
+    this module uses. A row that cannot be read refuses the entry.
+    """
+    if entry.get("stage") != "in-sample":
+        return False
+    if entry.get("scoped_candidate_db_id") != candidate.id:
+        return False
+    if entry.get("scoped_candidate_id") != candidate.candidate_id:
+        return False
+    if entry.get("attempt_identity") is not None:
+        return False
+    if entry.get("scoped_attempt_identity") is not None:
+        return False
+    if entry.get("backtest_id") != ingested.backtest_id:
+        return False
+    run_identity = entry.get("run_identity")
+    if run_identity is not None:
+        return run_identity == ingested.run_hash
+    return _persisted_committed_run_hash(conn, ingested.backtest_id) == ingested.run_hash
+
+
+def _emit_committed_selected_is_report(
+    report: BacktestReport,
+    ingested: IngestResult,
+    attempt_id: str,
+    stage_binding: CandidateStageBinding,
+    *,
+    deps: TesterDeps,
+    conn: sqlite3.Connection,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> None:
+    """Present the held selected report using its committed scope and observed window."""
+    if deps.report_sink is None:
+        return
+    _emit_backtest_report(
+        deps,
+        report,
+        conn=conn,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="winner-revalidation",
+        window_from=(
+            _parse_date(stage_binding.evaluation_from_utc)
+            if stage_binding.evaluation_from_utc is not None else None
+        ),
+        window_to=(
+            _parse_date(stage_binding.evaluation_to_utc)
+            if stage_binding.evaluation_to_utc is not None else None
+        ),
+        role_snapshot=_committed_selected_is_role_snapshot(
+            conn, candidate=candidate, ingested=ingested, attempt_id=attempt_id
+        ),
+    )
+
+
+def _committed_selected_is_role_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    ingested: IngestResult,
+    attempt_id: str,
+) -> dict[str, object] | None:
+    """Read this committed selected run's entry without changing its availability.
+
+    The reader's resolved attempt must match even when the retained extension is
+    unavailable. Missing retained identities can then be authenticated against
+    the committed run, but foreign identities or another role are never accepted.
+    """
+    from rtb.backtest_snapshot_contract import RunRole
+    from rtb.storage.final_results_report import role_snapshots
+
+    try:
+        block = role_snapshots(
+            conn,
+            candidate_db_id=candidate.id,
+            candidate_public_id=candidate.candidate_id,
+        )
+        for entry in block.get("roles") or ():
+            if not isinstance(entry, dict) or entry.get("role") != RunRole.SELECTED_IS.value:
+                continue
+            if (
+                entry.get("stage") != "winner-revalidation"
+                or entry.get("scoped_candidate_db_id") != candidate.id
+                or entry.get("scoped_candidate_id") != candidate.candidate_id
+                or entry.get("backtest_id") != ingested.backtest_id
+                or entry.get("scoped_attempt_identity") != attempt_id
+            ):
+                return None
+            retained_attempt = entry.get("attempt_identity")
+            retained_run = entry.get("run_identity")
+            if retained_attempt not in (None, attempt_id):
+                return None
+            if entry.get("availability") == "available" and (
+                retained_attempt != attempt_id or retained_run != ingested.run_hash
+            ):
+                return None
+            if retained_run is None:
+                retained_run = _persisted_committed_run_hash(conn, ingested.backtest_id)
+            if retained_run != ingested.run_hash:
+                return None
+            return entry
+    except Exception:
+        _LOG.exception("the committed selected in-sample extension could not be read")
+    return None
+
+
+def _persisted_committed_run_hash(
+    conn: sqlite3.Connection, backtest_id: int
+) -> str | None:
+    """The immutable `run_hash` this database persists for one committed row.
+
+    Used ONLY to authenticate an entry that documents no run identity of its own, so
+    that an absent identity is not mistaken for a matching one. Read-only, through
+    the repository this module already reads backtests with; an absent row answers
+    `None`, which refuses the entry rather than accepting it.
+    """
+    try:
+        return BacktestRepository(conn).get(backtest_id).run_hash
+    except (KeyError, sqlite3.Error):
+        return None
+
+
+def _emit_committed_final_oos_report(
+    report: BacktestReport,
+    ingested: IngestResult,
+    attempt_id: str,
+    stage_binding: CandidateStageBinding,
+    *,
+    deps: TesterDeps,
+    conn: sqlite3.Connection,
+    campaign: Campaign,
+    candidate: Candidate,
+    artifacts: CandidateArtifacts,
+) -> None:
+    """Present the held final OOS report using its committed scope and observed window.
+
+    `stage_binding` carries the window the AUTHENTICATED RECEIPT observed, never the
+    campaign's declared bounds, and the extension is read back from the committed rows
+    through the same public projection every other surface consumes. Both are DATA:
+    nothing here re-parses, re-ingests, re-derives or spends another look, and an
+    absent extension is reported as absent rather than replaced by another role.
+    """
+    if deps.report_sink is None:
+        return
+    _emit_backtest_report(
+        deps,
+        report,
+        conn=conn,
+        campaign=campaign,
+        candidate=candidate,
+        artifacts=artifacts,
+        stage="out-of-sample",
+        window_from=(
+            _parse_date(stage_binding.evaluation_from_utc)
+            if stage_binding.evaluation_from_utc is not None else None
+        ),
+        window_to=(
+            _parse_date(stage_binding.evaluation_to_utc)
+            if stage_binding.evaluation_to_utc is not None else None
+        ),
+        role_snapshot=_committed_final_oos_role_snapshot(
+            conn, candidate=candidate, ingested=ingested, attempt_id=attempt_id
+        ),
+    )
+
+
+def _committed_final_oos_role_snapshot(
+    conn: sqlite3.Connection,
+    *,
+    candidate: Candidate,
+    ingested: IngestResult,
+    attempt_id: str,
+) -> dict[str, object] | None:
+    """Read this committed final OOS run's entry without changing its availability.
+
+    The role's own PERSISTED stage is `out-of-sample`, while the attempt's native
+    stage is `final-oos`; an entry is accepted only when it is scoped to this
+    candidate's public slug and numeric row, carries the `final_oos` role for that
+    persisted stage, names this exact committed `backtest_id` and the SAME
+    authenticated attempt this commit bound, and either restates this run's immutable
+    `run_hash` or legitimately carries none -- in which case the hash is authenticated
+    against the persisted `backtests` row rather than assumed. An AVAILABLE entry must
+    match on BOTH retained identities.
+
+    A detached, foreign or mismatched entry is refused with `None` and is NEVER
+    replaced by the initial-IS or selected-IS role, by another candidate's row, or by
+    a first/latest PASS that merely sorted first. Availability itself is passed
+    through UNTOUCHED: an unavailable extension keeps its own reason, detail and
+    scoped attempt identity, and nothing here upgrades it into an available one.
+    """
+    from rtb.backtest_snapshot_contract import RunRole
+    from rtb.storage.final_results_report import role_snapshots
+
+    try:
+        block = role_snapshots(
+            conn,
+            candidate_db_id=candidate.id,
+            candidate_public_id=candidate.candidate_id,
+        )
+        for entry in block.get("roles") or ():
+            if not isinstance(entry, dict) or entry.get("role") != RunRole.FINAL_OOS.value:
+                continue
+            if (
+                entry.get("stage") != "out-of-sample"
+                or entry.get("scoped_candidate_db_id") != candidate.id
+                or entry.get("scoped_candidate_id") != candidate.candidate_id
+                or entry.get("backtest_id") != ingested.backtest_id
+                or entry.get("scoped_attempt_identity") != attempt_id
+            ):
+                return None
+            retained_attempt = entry.get("attempt_identity")
+            retained_run = entry.get("run_identity")
+            if retained_attempt not in (None, attempt_id):
+                return None
+            if entry.get("availability") == "available" and (
+                retained_attempt != attempt_id or retained_run != ingested.run_hash
+            ):
+                return None
+            if retained_run is None:
+                retained_run = _persisted_committed_run_hash(conn, ingested.backtest_id)
+            if retained_run != ingested.run_hash:
+                return None
+            return entry
+    except Exception:
+        _LOG.exception("the committed final out-of-sample extension could not be read")
+    return None
 
 
 def _emit_grid_report(deps: TesterDeps, summary: object, *, stage: str) -> None:
@@ -2135,6 +2987,11 @@ def _persist_profiled_final_oos_projection(
     promotion_policy: OOSPromotionPolicy | None,
     promotion_preflight: _OOSPromotionPreflight | None,
     now_fn: Callable[[], str],
+    artifacts: CandidateArtifacts | None = None,
+    capture: object | None = None,
+    on_committed: Callable[
+        [BacktestReport, IngestResult, str, CandidateStageBinding], None
+    ] | None = None,
 ) -> int:
     """Commit the complete derived OOS projection as one SQLite unit.
 
@@ -2143,19 +3000,85 @@ def _persist_profiled_final_oos_projection(
     binding projection, allowing replay to reconstruct it without another spawn.
     `usage` was authoritatively recomputed and enforced immediately before the
     final-OOS producer; this writer reuses that exact snapshot.
+
+    The attempt's own extension is built from the same authenticated attempt this
+    writer binds, immediately BEFORE the derived projection is ingested: a run whose
+    bytes cannot be retained refuses here, and the enclosing transaction rolls the
+    whole projection back rather than leaving a committed OOS result whose
+    evidence is missing.
+
+    The optional `on_committed` observer is the postcommit seam: it receives the
+    already-held report, the exact `IngestResult` this transaction committed, the
+    authenticated attempt this binding names and the OBSERVED receipt window, and it
+    runs ONLY after the owning commit -- never while another transaction still holds
+    that commit open (`conn.in_transaction`). It observes the FIRST association of
+    this candidate stage, so a canonical `run_hash` reuse still reports the run while
+    a committed replay does not report it again. An observer that raises is logged
+    and can change neither the committed measurement nor the returned backtest id.
     """
+    from rtb.backtest_snapshot_contract import RunRole
+
     with transaction(conn):
         recorded_at_utc = now_fn()
+        attempt = FinalOosRepository(conn).active_attempt(
+            campaign_id=campaign.id, candidate_id=candidate.id
+        )
+        authenticated = ProfessionalAttemptRepository(conn).require_passing_attempt(
+            attempt_id=attempt.attempt_id,
+            candidate_id=candidate.id,
+            stage=FinalOosRepository.STAGE,
+        )
+        receipt = TesterExecutionReceipt.from_json(authenticated.receipt_json or "")
+        stage_binding = CandidateStageBinding(
+            candidate_id=candidate.id,
+            stage="out-of-sample",
+            recorded_at_utc=recorded_at_utc,
+        )
+        # The window a page declares is the OBSERVED one the receipt attests, never the
+        # campaign's declared bounds, and it travels as DATA: the persisted
+        # association keeps its migration-025 shape untouched.
+        observed = receipt.post_run_evidence
+        emission_binding = CandidateStageBinding(
+            candidate_id=candidate.id,
+            stage="out-of-sample",
+            recorded_at_utc=recorded_at_utc,
+            evaluation_from_utc=(
+                observed.actual_window_from_utc if observed is not None else None
+            ),
+            evaluation_to_utc=(
+                observed.actual_window_to_utc if observed is not None else None
+            ),
+        )
+        first_association = (
+            on_committed is not None
+            and CandidateBacktestRepository(conn).get(candidate.id, "out-of-sample") is None
+        )
+        snapshot = (
+            _professional_snapshot_write(
+                conn,
+                capture=capture,
+                role=RunRole.FINAL_OOS,
+                stage="out-of-sample",
+                attempt_id=attempt.attempt_id,
+                report=report,
+                binding=binding,
+                stage_binding=stage_binding,
+                receipt=receipt,
+                campaign=campaign,
+                candidate=candidate,
+                artifacts=artifacts,
+                recorded_at_utc=recorded_at_utc,
+            )
+            if artifacts is not None
+            else None
+        )
         ingest = ingest_report(
             conn,
             report,
             binding,
             ingested_at_utc=recorded_at_utc,
-            candidate_stage=CandidateStageBinding(
-                candidate_id=candidate.id,
-                stage="out-of-sample",
-                recorded_at_utc=recorded_at_utc,
-            ),
+            candidate_stage=stage_binding,
+            snapshot=snapshot,
         )
         raw_metrics_json = _metrics_json(report.metrics)
         if promotion_policy is None:
@@ -2197,7 +3120,6 @@ def _persist_profiled_final_oos_projection(
             candidate_id=candidate.id,
             stage=FinalOosRepository.STAGE,
         )
-        receipt = TesterExecutionReceipt.from_json(authenticated.receipt_json or "")
         stored = BacktestRepository(conn).get(ingest.backtest_id)
         FinalOosRepository(conn).append_binding(
             campaign_id=campaign.id,
@@ -2215,7 +3137,13 @@ def _persist_profiled_final_oos_projection(
         _require_profiled_final_oos_binding(
             conn, campaign=campaign, candidate=candidate, binding=binding
         )
-        return ingest.backtest_id
+        committed_attempt_id = attempt.attempt_id
+    if first_association and on_committed is not None and not conn.in_transaction:
+        try:
+            on_committed(report, ingest, committed_attempt_id, emission_binding)
+        except Exception:
+            _LOG.exception("final out-of-sample postcommit report observer failed")
+    return ingest.backtest_id
 
 
 def _measure_sensitivity(
@@ -2832,6 +3760,14 @@ def _step_optimized(
                 )
 
         if profile_bound:
+            # ONE capture channel per drive, created before EITHER Model4 role is
+            # dispatched so the funnel revalidation and the legacy/final OOS
+            # producer publish into the same call-scoped, non-durable channel. It
+            # carries the exact bytes a boundary produced THROUGH the call that
+            # produced them, and nothing survives it.
+            from rtb.storage.backtest_snapshot_service import FreshProfessionalReportCapture
+
+            capture = FreshProfessionalReportCapture()
             if configs.execution_fidelity is not None:
                 if deps.revalidation_producer_fn is None:
                     raise CausalityPreconditionError(
@@ -2853,6 +3789,7 @@ def _step_optimized(
                         optimization_config=configs.optimization,
                         execution_fidelity=configs.execution_fidelity,
                         now_fn=now_fn,
+                        capture_fresh_report_fn=capture.capture,
                     ),
                 )
                 if revalidation is None:
@@ -2874,6 +3811,20 @@ def _step_optimized(
                     selected_parameters_json=revalidation.selected_parameters_json,
                     now_fn=now_fn,
                     require_report=configs.oos_promotion_policy is not None,
+                    campaign=campaign,
+                    artifacts=artifacts,
+                    capture=capture,
+                    on_committed=(
+                        functools.partial(
+                            _emit_committed_selected_is_report,
+                            deps=deps,
+                            conn=conn,
+                            campaign=campaign,
+                            candidate=candidate,
+                            artifacts=artifacts,
+                        )
+                        if deps.report_sink is not None else None
+                    ),
                 )
                 if configs.oos_promotion_policy is not None:
                     assert promotion_search_cost is not None
@@ -2959,6 +3910,7 @@ def _step_optimized(
                 artifacts=artifacts,
                 parameters=params,
                 now_fn=now_fn,
+                capture_fresh_report_fn=capture.capture,
             )
             active_final_oos = FinalOosRepository(conn).active_attempt(
                 campaign_id=oos_campaign.id, candidate_id=oos_candidate.id
@@ -2982,18 +3934,23 @@ def _step_optimized(
                 **artifacts.backtest_kwargs,
             )
             report = deps.parse_report_fn(report_path)
-        _emit_backtest_report(
-            deps,
-            report,
-            conn=conn,
-            campaign=oos_campaign,
-            candidate=oos_candidate,
-            artifacts=artifacts,
-            stage="out-of-sample",
-            window_from=_parse_date(oos_campaign.oos_start_utc),
-            window_to=_parse_date(oos_campaign.oos_end_utc),
-        )
+            # The legacy path has no authenticated attempt to point at, so it keeps
+            # its DECLARED campaign window and stays truthfully unauthenticated.
+            _emit_backtest_report(
+                deps,
+                report,
+                conn=conn,
+                campaign=oos_campaign,
+                candidate=oos_candidate,
+                artifacts=artifacts,
+                stage="out-of-sample",
+                window_from=_parse_date(oos_campaign.oos_start_utc),
+                window_to=_parse_date(oos_campaign.oos_end_utc),
+            )
         if profile_bound:
+            # The profile-bound page describes the run only ONCE its owning commit is
+            # durable. An outer transaction JOINS that commit, so the observer is
+            # suppressed rather than handed authority it does not own.
             return _persist_profiled_final_oos_projection(
                 conn,
                 report=report,
@@ -3005,6 +3962,19 @@ def _step_optimized(
                 promotion_policy=configs.oos_promotion_policy,
                 promotion_preflight=promotion_preflight,
                 now_fn=now_fn,
+                artifacts=artifacts,
+                capture=capture,
+                on_committed=(
+                    functools.partial(
+                        _emit_committed_final_oos_report,
+                        deps=deps,
+                        conn=conn,
+                        campaign=oos_campaign,
+                        candidate=oos_candidate,
+                        artifacts=artifacts,
+                    )
+                    if deps.report_sink is not None else None
+                ),
             )
         recorded_at_utc = now_fn()
         ingest = ingest_report(

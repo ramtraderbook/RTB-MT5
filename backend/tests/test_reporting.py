@@ -9,19 +9,31 @@ than around its module list, so a test that fails names a defect:
 - a degenerate input (no trades, one trade, every trade identical) must
   produce a report rather than a `ZeroDivisionError`;
 - the embedded payload must not be able to terminate its own `<script>`;
+- a retained-extension role entry must reach the page EXACTLY as published,
+  and an entry that is not this run's own must be refused rather than
+  attributed to this candidate;
 - the CLI block must survive the cp1252 console it is printed to;
 - rendering must be a PURE function of its inputs plus an injected clock.
 """
 
 from __future__ import annotations
 
+import copy
 import inspect
+import json
+import os
 import re
 from datetime import datetime
+from html.parser import HTMLParser
 from pathlib import Path
 
 import pytest
 
+from rtb.backtest_snapshot_contract import (
+    SUMMARY_NUMERIC_FIELDS,
+    SUMMARY_TIMESTAMP_FIELDS,
+    RunContext,
+)
 from rtb.reporting import (
     IntegrityReport,
     OrphanPolicy,
@@ -46,6 +58,14 @@ from rtb.reporting.document import (
     PAYLOAD_SLOT,
     embed_json,
     inject_assets,
+)
+from rtb.reporting.html import (
+    ROLE_FOR_STAGE,
+    ROLE_SNAPSHOT_NO_CANDIDATE,
+    ROLE_SNAPSHOT_NOT_SUPPLIED,
+    ROLE_SNAPSHOT_STAGE_UNBOUND,
+    RoleSnapshotScopeError,
+    build_payload,
 )
 from rtb.reporting.integrity import (
     THRESHOLD_DECLARED,
@@ -984,6 +1004,120 @@ class TestReportIndexAndWebLink:
         assert '"api_path": "../reports"' in index
 
 
+# --------------------------------------------------------------------------
+# the stylesheet, read as the source of what it declares
+# --------------------------------------------------------------------------
+#
+# The checks below do not restate a colour. They read the rule that paints an
+# element, the token that rule points at, and the surface that token is drawn on --
+# out of the CSS the page actually inlines. A stylesheet whose rules were
+# repointed at a different token, or whose token was edited, fails here instead of
+# passing against a value copied into this file last month.
+
+
+def _css_rule(css: str, selector: str) -> str:
+    """The declaration block of ONE rule, matched by its own selector text.
+
+    The selector must start a line or follow the previous rule's `}`, so
+    `.decision-summary` cannot match the `.decision-summary dl` rule that follows
+    it. Comments are removed: prose is not a declaration, and a colon inside one
+    would otherwise be parsed as one.
+    """
+    match = re.search(rf"(?:^|[\n}}])\s*{re.escape(selector)}\s*\{{([^}}]*)\}}", css)
+    assert match is not None, f"the inlined stylesheet declares no {selector!r} rule"
+    return re.sub(r"/\*.*?\*/", "", match.group(1), flags=re.DOTALL)
+
+
+def _css_declarations(css: str, selector: str) -> dict[str, str]:
+    """`property -> value` for one rule, exactly as the page's CSS declares them."""
+    return {
+        name.strip().lower(): value.strip().rstrip(";")
+        for name, value in re.findall(r"([-\w]+)\s*:\s*([^;]+)", _css_rule(css, selector))
+    }
+
+
+def _css_token(css: str, block: str, token: str) -> str:
+    """One custom property's value in ONE palette block, following `var()` chains.
+
+    `block` is the palette's own selector, so the light default, the explicit light
+    choice, the media-query dark palette and the explicit dark choice are each read
+    separately -- which is how a value only one of them shadows gets caught.
+    """
+    value = _css_declarations(css, block).get(token)
+    assert value is not None, f"{block} declares no {token}"
+    for _ in range(8):
+        reference = re.fullmatch(r"var\((--[a-z0-9-]+)\)", value.strip())
+        if reference is None:
+            return value.strip()
+        value = _css_declarations(css, block).get(reference.group(1))
+        assert value is not None, f"{block} declares no {reference.group(1)}"
+    raise AssertionError(f"{token} in {block} resolves through too many var() hops")
+
+
+def _css_text_token(css: str, selector: str) -> str:
+    """The custom property a rule paints its TEXT with, taken from the rule itself."""
+    value = _css_declarations(css, selector)["color"]
+    reference = re.fullmatch(r"var\((--[a-z0-9-]+)\)", value.strip())
+    assert reference is not None, f"{selector} paints text with the literal {value!r}"
+    return reference.group(1)
+
+
+def _minmax_minimum(value: str) -> str:
+    """The minimum of a `minmax()` track, read paren-aware.
+
+    `min(460px, 100%)` is itself a function call, so splitting the argument on its
+    commas would hand back `min(460px` and never see the bound that matters.
+    """
+    assert "minmax(" in value, value
+    start = value.index("minmax(") + len("minmax(")
+    depth = 1
+    index = start
+    while index < len(value) and depth:
+        if value[index] == "(":
+            depth += 1
+        elif value[index] == ")":
+            depth -= 1
+        index += 1
+    assert depth == 0, f"unbalanced minmax() in {value!r}"
+    track = value[start : index - 1]
+    depth = 0
+    for offset, character in enumerate(track):
+        if character == "(":
+            depth += 1
+        elif character == ")":
+            depth -= 1
+        elif character == "," and depth == 0:
+            return track[:offset].strip()
+    raise AssertionError(f"minmax() with no second argument in {value!r}")
+
+
+def _relative_luminance(color: str) -> float:
+    """WCAG relative luminance of one `#rrggbb` literal."""
+    channels = [int(color[index : index + 2], 16) / 255 for index in (1, 3, 5)]
+    linear = [
+        channel / 12.92 if channel <= 0.04045 else ((channel + 0.055) / 1.055) ** 2.4
+        for channel in channels
+    ]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast_ratio(foreground: str, background: str) -> float:
+    """The WCAG 2.x contrast ratio of two `#rrggbb` literals."""
+    lighter, darker = sorted(
+        (_relative_luminance(foreground), _relative_luminance(background)), reverse=True
+    )
+    return (lighter + 0.05) / (darker + 0.05)
+
+
+#: The role panel's availability pill: text inside a rounded border, drawn on the
+#: `--panel-2` those snapshot rows take.
+_BADGE = "#panel-role-snapshot .snapshot-badge.available"
+
+#: The role panel's status flag: plain text inside a metric card (whose own
+#: background is `--panel-2`) and in a panel row (whose background is the panel).
+_FLAG = "#panel-role-snapshot .snapshot-flag"
+
+
 class TestPresentationAssets:
     """One look, and it must actually be inlined.
 
@@ -1032,22 +1166,98 @@ class TestPresentationAssets:
     def test_tertiary_text_keeps_normal_text_contrast(
         self, foreground: str, background: str
     ) -> None:
-        def luminance(color: str) -> float:
-            channels = [int(color[index:index + 2], 16) / 255 for index in (1, 3, 5)]
-            linear = [
-                channel / 12.92
-                if channel <= 0.04045
-                else ((channel + 0.055) / 1.055) ** 2.4
-                for channel in channels
-            ]
-            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
-
         css = load_page_assets("index").css
         assert foreground in css
-        lighter, darker = sorted(
-            (luminance(foreground), luminance(background)), reverse=True
+        assert _contrast_ratio(foreground, background) >= 4.5
+
+    # Every surface each text tier is drawn on, per palette. A link sits on the page
+    # ground (the crumbs and the footer's own link), inside a panel (every linked
+    # report row), and on the --panel-2 a hovered row takes -- the pair the dark text
+    # tier was lifted for, so it is asserted like any other. A positive figure sits on
+    # a panel (a KPI cell and a table cell), on that same hovered --panel-2, and on the
+    # --good-wash a selected row takes. The role panel's available badge is text in a
+    # pill on the --panel-2 those rows sit on, with its border left on the mark; its
+    # status flag is plain text inside the metric cards (`--panel-2`) and in the panel
+    # rows (the panel itself).
+    _TEXT_PAIRS = tuple(
+        (block, rule, surface)
+        for block in (
+            ":root",
+            ':root[data-theme="light"]',
+            ':root:where(:not([data-theme="light"]))',
+            ':root[data-theme="dark"]',
         )
-        assert (lighter + 0.05) / (darker + 0.05) >= 4.5
+        for rule, surfaces in (
+            ("a", ("--ground", "--panel", "--panel-2")),
+            (".pos", ("--panel", "--panel-2", "--good-wash")),
+            (_BADGE, ("--panel-2",)),
+            (_FLAG, ("--panel-2", "--panel")),
+        )
+        for surface in surfaces
+    )
+
+    @pytest.mark.parametrize(("block", "rule", "surface"), _TEXT_PAIRS)
+    def test_links_and_positive_figures_clear_normal_text_contrast(
+        self, block: str, rule: str, surface: str
+    ) -> None:
+        """The rule and the token are read from the CSS, not restated here.
+
+        A test holding the hexes would keep passing after `a { color: ... }` was
+        repointed back at the decorative series colour, which is the defect: the
+        series `--blue` is 3.86:1 on the ground and the series `--good` 3.26:1 on a
+        panel, ratios that are fine for a bar and a legend swatch and not for text.
+        What is checked is the pairing the page actually renders, in all four
+        palettes -- the light default, the explicit light choice, the media-query
+        dark palette and the explicit dark one.
+        """
+        css = load_page_assets("backtest").css
+        foreground = _css_token(css, block, _css_text_token(css, rule))
+        background = _css_token(css, block, surface)
+        ratio = _contrast_ratio(foreground, background)
+        assert ratio >= 4.5, (
+            f"{rule} paints {foreground} on {surface} ({background}) "
+            f"in {block}: {ratio:.2f}:1"
+        )
+
+    def test_the_available_badge_keeps_its_border_on_the_mark(self) -> None:
+        """Only the pill's text moved: its border and every chart mark keep --good.
+
+        The tier is asserted as well as the ratio, because in the dark palette the
+        mark colour would still clear 4.5:1 on that surface -- a page that quietly
+        went back to painting this text with `--good` would pass a ratio-only check
+        there while being inconsistent with the light palette.
+        """
+        declarations = _css_declarations(load_page_assets("backtest").css, _BADGE)
+        assert declarations["border-color"] == "var(--good)"
+        assert declarations["color"] == "var(--good-ink)"
+
+    def test_the_status_flag_paints_its_text_with_the_text_tier(self) -> None:
+        """The flag keeps its own wrapping, and its colour is the tier, not the mark.
+
+        The paired-ratio check above already fails in the light palette if the flag
+        points back at the mark, but in the dark palette that mark clears 4.5:1 on
+        the surface -- so the pointer is pinned here as well as the ratio, and the
+        wrapping the flag already carried is pinned with it.
+        """
+        flags = _css_declarations(load_page_assets("backtest").css, _FLAG)
+        assert flags["color"] == "var(--amber-ink)"
+        assert flags["overflow-wrap"] == "anywhere"
+
+    def test_the_two_column_grid_bounds_its_track_by_its_container(self) -> None:
+        """A fixed `minmax(460px, ...)` floor is one the container cannot always meet.
+
+        Measured: at a 390px viewport the emitted document was 482px wide, because
+        the row could not go below 460px and nothing around it could go below the
+        row. The 460px floor is kept -- `base.css` documents an inset inside
+        `.grid2` as about 460px wide at desktop width -- and bounded by the
+        container for every viewport that cannot afford it.
+        """
+        css = load_page_assets("backtest").css
+        minimum = _minmax_minimum(_css_declarations(css, ".grid2")["grid-template-columns"])
+        assert minimum.startswith("min("), minimum
+        assert "100%" in minimum, minimum
+        # A track can only stay inside its container if its ITEMS allow it.
+        assert _css_declarations(css, ".grid2 > *")["min-width"] == "0"
 
     def test_the_stylesheet_reaches_no_network(self) -> None:
         # A report is archival: it must render identically years later
@@ -1064,6 +1274,153 @@ class TestPresentationAssets:
         writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
         written = writer.emit_backtest(report, IDENTITY).page_path.read_text(encoding="utf-8")
         assert load_page_assets("backtest").css in written
+
+
+class _DocumentStructure(HTMLParser):
+    """The emitted document's landmarks and scrollable table regions, as parsed.
+
+    A substring search would accept a `<main>` that was never closed, one nested
+    inside another, or a footer that turned out to be the page's only content. This
+    walks the tags and keeps the open-element stack, so what the tests below assert
+    is the structure a browser would build -- and `tabindex`, `role` and
+    `aria-labelledby` are read off the elements that actually carry them.
+    """
+
+    _VOID = frozenset({"meta", "br", "link", "input", "img", "hr", "source", "wbr"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._open: list[dict] = []
+        self.mains: list[dict] = []
+        self.main_closed = 0
+        self.footers: list[dict] = []
+        self.sections: list[tuple[bool, str]] = []
+        self.scroll_regions: list[dict] = []
+        #: Which panel carries each `id`, so a region's label can be resolved to the
+        #: panel it names without a second hand-kept list of heading ids.
+        self.label_panels: dict[str, str] = {}
+
+    def _current_section(self) -> str:
+        for entry in reversed(self._open):
+            if entry["tag"] == "section":
+                return entry["attrs"].get("id", "")
+        return ""
+
+    def handle_starttag(self, tag: str, attrs) -> None:
+        attributes = {name: (value or "") for name, value in attrs}
+        inside_main = any(entry["tag"] == "main" for entry in self._open)
+        if tag == "main":
+            self.mains.append(
+                {"parent": self._open[-1]["attrs"].get("class", "") if self._open else ""}
+            )
+        elif tag == "footer":
+            self.footers.append(
+                {"inside_main": inside_main, "main_closed": self.main_closed > 0}
+            )
+        elif tag == "section":
+            self.sections.append((inside_main, attributes.get("id", "")))
+        if attributes.get("id"):
+            self.label_panels[attributes["id"]] = self._current_section()
+        entry = {
+            "tag": tag,
+            "attrs": attributes,
+            "region": tag == "div" and "scroll" in attributes.get("class", "").split(),
+            "tables": 0,
+        }
+        if tag == "table":
+            for open_entry in reversed(self._open):
+                if open_entry["region"]:
+                    open_entry["tables"] += 1
+                    break
+        if entry["region"]:
+            entry["panel"] = self._current_section()
+            self.scroll_regions.append(entry)
+        if tag not in self._VOID:
+            self._open.append(entry)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "main":
+            self.main_closed += 1
+        for offset, entry in enumerate(reversed(self._open)):
+            if entry["tag"] == tag:
+                del self._open[len(self._open) - 1 - offset :]
+                return
+
+
+class TestTheBacktestPageLandmarks:
+    """The generated page carries the landmarks and the keyboard route it lacked.
+
+    Measured by the visual round: the page had no `<main>` and no `<footer>`, and
+    the trade table's `.scroll` had `overflow: auto` with nothing focusable inside
+    it, so a keyboard user could not scroll the table they were reading. The index
+    page has carried both landmarks all along; this is the backtest page catching
+    up, and the assertions below are structural rather than textual.
+    """
+
+    def _page(self, tmp_path: Path) -> str:
+        report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+        return (
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+            .emit_backtest(report, IDENTITY)
+            .page_path.read_text(encoding="utf-8")
+        )
+
+    def _structure(self, tmp_path: Path) -> _DocumentStructure:
+        structure = _DocumentStructure()
+        structure.feed(self._page(tmp_path))
+        return structure
+
+    def test_the_document_carries_exactly_one_main_and_one_footer(self, tmp_path: Path) -> None:
+        structure = self._structure(tmp_path)
+
+        assert len(structure.mains) == 1
+        assert structure.main_closed == 1, "the main landmark was never closed"
+        assert structure.mains[0]["parent"] == "wrap"
+        assert len(structure.footers) == 1
+        assert structure.footers[0]["inside_main"] is False
+        # The footer closes AFTER the landmark, never inside it.
+        assert structure.footers[0]["main_closed"] is True
+
+    def test_every_panel_sits_inside_the_landmark(self, tmp_path: Path) -> None:
+        structure = self._structure(tmp_path)
+
+        assert structure.sections, "the page declares no panels at all"
+        assert [panel for inside, panel in structure.sections if not inside] == []
+
+    def test_the_panels_keep_the_column_rhythm_they_had(self, tmp_path: Path) -> None:
+        # The class alone proves nothing: a page could carry it with no rule behind
+        # it. What reproduces the rhythm the panels had as direct flex children of
+        # `.wrap` is the declaration -- a column flex whose gap is the same token
+        # `.wrap` itself uses.
+        assert 'class="panel-stack"' in self._page(tmp_path)
+        css = load_page_assets("backtest").css
+        stack = _css_declarations(css, ".panel-stack")
+        assert stack["display"] == "flex"
+        assert stack["flex-direction"] == "column"
+        assert stack["gap"] == _css_declarations(css, ".wrap")["gap"]
+
+    def test_every_scrollable_table_region_is_named_and_keyboard_focusable(
+        self, tmp_path: Path
+    ) -> None:
+        structure = self._structure(tmp_path)
+
+        regions = [region for region in structure.scroll_regions if region["tables"]]
+        assert regions, "the page declares no scrollable table region"
+        for region in regions:
+            attributes = region["attrs"]
+            assert attributes.get("tabindex") == "0", attributes
+            # `aria-label` on a plain `div` is not exposed at all, so the region
+            # needs a role that carries a name.
+            assert attributes.get("role") == "group", attributes
+            label = attributes.get("aria-labelledby", "")
+            assert label, attributes
+            assert label in structure.label_panels, f"{label} names nothing on the page"
+            # The name is the region's OWN panel heading, so the announcement is
+            # about the table under the reader's focus rather than a neighbour's.
+            assert structure.label_panels[label] == region["panel"]
+        labels = [region["attrs"].get("aria-labelledby") for region in regions]
+        assert len(set(labels)) == len(labels), "two regions announce one name"
+        assert "trades-h" in labels, "the trade table's own region is not labelled"
 
 
 class _FakeSummaryFields:
@@ -1590,3 +1947,852 @@ class TestGridBuilders:
         assert summary.axis_names == ()
         assert summary.selected_label is None
         assert summary.points[0].window_from == "2024-01-01"
+
+
+# --------------------------------------------------------------------------
+# the retained-extension role entry at the payload boundary
+# --------------------------------------------------------------------------
+
+# The ACTUAL after-reopen artifact, published by
+# `backend/tests/test_api_candidate_role_snapshots.py` from real HTTP
+# responses and the real persisted projection. The tests below read it
+# rather than hand-building a projection, for the reason that module's own
+# docstring gives: two independently invented fixtures can agree with each
+# other and still disagree with the API, and then this boundary passes its
+# test while misleading the operator.
+#
+# WHERE THAT ARTIFACT COMES FROM, in this order -- and the order IS the fix:
+# this used to be one ABSOLUTE path inside a single run's scratch tree, so the
+# module failed at the fixture on any other machine or run directory.
+#
+#   1. `RTB_ROLE_SNAPSHOT_PROOF`: an EXPLICIT override naming an artifact that
+#      already exists. A missing file here FAILS; it is never a skip and never
+#      a silent fall through to a different artifact than the verifier named,
+#      because "the artifact named is not the artifact read" is the one thing
+#      this boundary must not absorb.
+#   2. `RTB_U4B_REOPEN_PROOF`: where the harness asks the canonical writer to
+#      publish. Reused when it already exists (that module may have run first
+#      in this session); otherwise GENERATED here, once, through the same real
+#      seeding and the same after-reopen HTTP reads.
+#   3. Otherwise a file inside pytest's own per-run temp base, shared by the
+#      consumer modules so ONE proof is built per session. Deliberately not a
+#      machine-global cache: a stale artifact from an earlier run must never
+#      be able to satisfy these tests.
+ROLE_SNAPSHOT_PROOF_ENV = "RTB_ROLE_SNAPSHOT_PROOF"
+REOPEN_PROOF_ENV = "RTB_U4B_REOPEN_PROOF"
+REOPEN_PROOF_NAME = "role-snapshot-reopen-proof.json"
+
+
+def _reopen_proof_path(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Where this session's after-reopen proof lives -- see the note above."""
+    explicit = os.environ.get(ROLE_SNAPSHOT_PROOF_ENV)
+    if explicit:
+        path = Path(explicit)
+        assert path.is_file(), (
+            f"{ROLE_SNAPSHOT_PROOF_ENV} names {path}, which is not a file; an explicit "
+            "override is never replaced by a generated fixture"
+        )
+        return path
+    harness = os.environ.get(REOPEN_PROOF_ENV)
+    if harness:
+        return Path(harness)
+    return tmp_path_factory.getbasetemp() / REOPEN_PROOF_NAME
+
+
+def _build_reopen_proof(work: Path) -> dict:
+    """Assemble the artifact from the ACTUAL after-reopen responses.
+
+    The seeding, the two HTTP reads and the "first measured zero / first
+    unavailable value" selections are the canonical writer's OWN helpers,
+    imported rather than copied. What is assembled here is the envelope around
+    bytes that came back from a real `GET /candidates/{id}/dossier` and a real
+    `GET /final-results-report/{id}` on a reopened database; a hand-built
+    projection is what this must never become.
+    """
+    from rtb.api.models import RoleSnapshotProjection
+    from tests.test_api_candidate_role_snapshots import (
+        _client,
+        _first_null,
+        _first_zero,
+        _metrics,
+        _persisted_identities,
+        _role_entry,
+        _seed,
+        _seed_catalog,
+        capture_section,
+    )
+
+    # The GENUINE captured chain is driven and read OUTSIDE the seeding patch below:
+    # that seed signs its binding with a fixed test authority, while the capture has to
+    # drive and read the real path with the real one.
+    capture = capture_section(work)
+
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        database, candidate_public_id, candidate_db_id = _seed(work, monkeypatch)
+        persisted = _persisted_identities(database, candidate_db_id)
+        client = _client(database, work)
+        dossier = client.get(f"/candidates/{candidate_public_id}/dossier")
+        narrative = client.get(f"/final-results-report/{candidate_public_id}")
+        assert dossier.status_code == 200, dossier.text
+        assert narrative.status_code == 200, narrative.text
+        published = dossier.json()["role_snapshots"]
+        assert published is not None and published["available"] is True
+        snapshots = {
+            "initial_is": narrative.json()["exploratory_is"]["snapshot"],
+            "selected_is": narrative.json()["selected_model4_is"]["snapshot"],
+            "final_oos": narrative.json()["final_oos"]["snapshot"],
+        }
+        agreements = []
+        for role, snapshot in snapshots.items():
+            entry = _role_entry(published, role)
+            assert entry["availability"] == "available", role
+            # The two surfaces must agree on the WHOLE retained observation: the
+            # dossier's own typing applied to the narrative's bytes, which is the
+            # equality the canonical writer asserts before it publishes anything.
+            # A generated artifact that merely LOOKS like the published one would
+            # make the boundary below pass against evidence nobody checked.
+            assert (
+                RoleSnapshotProjection.model_validate(snapshot).model_dump(mode="json")
+                == entry["snapshot"]
+            ), role
+            agreements.append(
+                {
+                    "role": role,
+                    "run_identity": entry["run_identity"],
+                    "attempt_identity": entry["attempt_identity"],
+                    "scoped_attempt_identity": entry["scoped_attempt_identity"],
+                    "stage": entry["stage"],
+                    "authentication": entry["authentication"],
+                    "groups": sorted(group["key"] for group in snapshot["groups"]),
+                    "summary_fields": sorted(
+                        item["field"] for item in snapshot["summary"]["values"]
+                    ),
+                    "context_keys": sorted(snapshot["context"]),
+                    "metric_count": len(_metrics(snapshot)),
+                    "notes": snapshot["notes"],
+                }
+            )
+        # The three facts this boundary keeps apart: a measured zero, an
+        # unavailable value, and a role with no readable extension at all.
+        zero = _first_zero(snapshots)
+        nullable = _first_null(snapshots)
+        assert zero is not None, "the fixture must retain at least one measured zero"
+        assert nullable is not None, "the fixture must retain one unavailable metric"
+        legacy_database = work / "legacy-proof.db"
+        _seed_catalog(legacy_database)
+        absent_case = (
+            _client(legacy_database, work)
+            .get("/candidates/candidate-rejected/dossier")
+            .json()["role_snapshots"]
+        )
+        assert absent_case["available"] is False
+        return {
+            "candidate_id": candidate_public_id,
+            "candidate_db_id": candidate_db_id,
+            "dossier_status": dossier.status_code,
+            "narrative_status": narrative.status_code,
+            "persisted_identities": persisted,
+            "role_snapshots": published,
+            "narrative_snapshots": snapshots,
+            "agreements": agreements,
+            "zero_metric": zero,
+            "null_metric": nullable,
+            "absent_case": {
+                "candidate_id": "candidate-rejected",
+                "role_snapshots": absent_case,
+            },
+            # The GENUINE captured chain, beside the synthetic-seed proof above: the
+            # same artifact carries both, and every consumer that must speak about a
+            # real three-role capture reads THIS section.
+            "capture": capture,
+        }
+
+
+def proof_for_session(tmp_path_factory: pytest.TempPathFactory) -> dict:
+    """This session's after-reopen proof: reused when present, else built once.
+
+    Both consumer modules reach this through their own module-scoped fixture, so
+    the file is created with `x` exactly once per session and the second caller
+    reads what the first one published.
+    """
+    proof_path = _reopen_proof_path(tmp_path_factory)
+    if not proof_path.is_file():
+        payload = _build_reopen_proof(tmp_path_factory.mktemp("reopen-proof"))
+        proof_path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            with proof_path.open("x", encoding="utf-8") as handle:
+                json.dump(payload, handle, indent=2, sort_keys=True)
+        except FileExistsError:
+            # Another module published it between the check and this write.
+            pass
+    return json.loads(proof_path.read_bytes().decode("utf-8"))
+
+
+# The artifact is ONE observation, not per-test state, so the module holds it
+# rather than every reader re-parsing it.
+_SESSION_PROOF: dict | None = None
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _session_reopen_proof(tmp_path_factory: pytest.TempPathFactory) -> None:
+    """Publish this session's after-reopen proof before any test reads it."""
+    global _SESSION_PROOF
+    _SESSION_PROOF = proof_for_session(tmp_path_factory)
+
+ROLE_SNAPSHOT_BLOCK_KEYS = {
+    "available",
+    "unavailable_reason",
+    "unavailable_detail",
+    "entry",
+}
+
+STAGE_BY_ROLE = {role: stage for stage, role in ROLE_FOR_STAGE.items()}
+
+# The fields of a persisted metric row this module compares wholesale,
+# excluding `role`, which the row states on its ENTRY rather than on itself.
+_METRIC_ROW_FIELDS = (
+    "basis",
+    "count_basis",
+    "currency",
+    "curve_basis",
+    "formula_version",
+    "identifier",
+    "meaning",
+    "native_traces",
+    "quality_flags",
+    "reason",
+    "registry",
+    "sample_basis",
+    "sample_size",
+    "source",
+    "status",
+    "unit",
+    "value",
+    "window_basis",
+)
+
+
+def _reopen_proof() -> dict:
+    """The persisted after-reopen responses, parsed.
+
+    Published by the module-scoped fixture below, which reuses the artifact this
+    session already has (the canonical writer's own, or one the harness named)
+    or builds the FIRST one from real after-reopen HTTP reads. A missing
+    explicit override fails there rather than falling back to a different
+    artifact than the verifier asked for.
+    """
+    assert _SESSION_PROOF is not None, (
+        "the module fixture publishes the proof before anything reads it"
+    )
+    return _SESSION_PROOF
+
+
+def _entry(role: str, *, absent: bool = False) -> dict:
+    """One published role entry, deep-copied so a test may corrupt its copy."""
+    proof = _reopen_proof()
+    block = proof["absent_case"] if absent else proof
+    for entry in block["role_snapshots"]["roles"]:
+        if entry["role"] == role:
+            return copy.deepcopy(entry)
+    raise AssertionError(f"the owned proof published no {role!r} role entry")
+
+
+def _identity_for(entry: dict, **overrides: object) -> RunIdentity:
+    """The run identity that legitimately owns `entry`."""
+    fields: dict[str, object] = {
+        "symbol": "EURUSD",
+        "period": "H1",
+        "candidate_id": entry["scoped_candidate_id"],
+        "stage": entry["stage"] or STAGE_BY_ROLE[entry["role"]],
+        "window_from": "2024-01-01",
+        "window_to": "2024-03-01",
+        "in_sample_from": "2024-01-01",
+        "in_sample_to": "2024-03-01",
+    }
+    fields.update(overrides)
+    return RunIdentity(**fields)  # type: ignore[arg-type]
+
+
+def _page_for(tmp_path: Path, report: BacktestReport, identity: RunIdentity, entry: object):
+    """Emit through the REAL writer and return the page text it wrote."""
+    return (
+        ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+        .emit_backtest(report, identity, role_snapshot=entry)
+        .page_path.read_text(encoding="utf-8")
+    )
+
+
+def _payload_of(page: str) -> dict:
+    """The page's own `report-data`, as the browser script parses it."""
+    match = re.search(
+        r'<script id="report-data" type="application/json">(.*?)</script>', page, re.DOTALL
+    )
+    assert match is not None, "the page carries no report-data block"
+    return json.loads(match.group(1))
+
+
+def _metric_row(entry: dict, identifier: str) -> dict:
+    for group in entry["snapshot"]["groups"]:
+        for metric in group["metrics"]:
+            if metric.get("identifier") == identifier:
+                return metric
+    raise AssertionError(f"no {identifier!r} metric inside the published role entry")
+
+
+class TestTheRoleEntryAtThePayloadBoundary:
+    """One retained-extension role entry: DATA in, and the same DATA out.
+
+    The failure this class exists to prevent is specific -- a report for one
+    execution rendering ANOTHER execution's retained measurement as its own.
+    Every test below is therefore one of two things: "the published bytes
+    survive the trip", or "an entry that is not this run's own is refused
+    rather than rendered". They are deliberately different answers, because
+    an absence that is REPORTED is honest and an absence manufactured out
+    of a contradiction is not.
+    """
+
+    @pytest.mark.parametrize("role", sorted(ROLE_FOR_STAGE.values()))
+    def test_each_contract_role_reaches_the_page_verbatim(self, role: str, tmp_path: Path) -> None:
+        entry = _entry(role)
+        identity = _identity_for(entry)
+        page = _page_for(tmp_path, _report([], trades=0), identity, entry)
+        block = _payload_of(page)["role_snapshot"]
+
+        assert set(block) == ROLE_SNAPSHOT_BLOCK_KEYS
+        assert block["available"] is True
+        assert block["unavailable_reason"] is None
+        assert block["unavailable_detail"] is None
+        # EVERYTHING, not a chosen subset: a model of our own would drop
+        # whatever key it does not know, and a dropped measurement reads
+        # exactly like one that was never taken.
+        assert block["entry"] == entry
+        assert set(block["entry"]) == set(entry)
+        assert set(block["entry"]["snapshot"]) == set(entry["snapshot"])
+        assert block["entry"]["scoped_candidate_id"] == identity.candidate_id
+        assert block["entry"]["snapshot"]["identity"] == entry["snapshot"]["identity"]
+        assert block["entry"]["authentication"] == entry["authentication"]
+        assert block["entry"]["run_identity"] == entry["run_identity"]
+        assert block["entry"]["attempt_identity"] == entry["attempt_identity"]
+        assert block["entry"]["backtest_id"] == entry["backtest_id"]
+        assert block["entry"]["label"] == entry["label"]
+        # The VERSIONS and the HASHES of the persisted record travel too.
+        identity_block = block["entry"]["snapshot"]["identity"]
+        evidence = block["entry"]["snapshot"]["evidence"]
+        assert identity_block["schema_version"] == entry["snapshot"]["identity"]["schema_version"]
+        assert identity_block["calculation_version"] == entry["snapshot"]["identity"][
+            "calculation_version"
+        ]
+        assert identity_block["rich_calculation_version"] == entry["snapshot"]["identity"][
+            "rich_calculation_version"
+        ]
+        assert set(evidence) == set(entry["snapshot"]["evidence"])
+        # ...and it is the WRITTEN page that carries them, so the assertion
+        # is about the bytes an operator's browser is served and not about a
+        # value that only ever existed in memory.
+        compact = page.replace(" ", "")
+        assert json.dumps(identity_block, separators=(",", ":")) in compact
+        assert json.dumps(evidence["snapshot_content_sha256"], separators=(",", ":")) in compact
+
+    def test_a_measured_zero_and_an_unavailable_value_keep_their_basis(
+        self, tmp_path: Path
+    ) -> None:
+        # The two rows the public projection publishes as samples of its own
+        # vocabulary: one measured zero (a real number that must not read as
+        # an absence) and one unavailable value (an absence that must not
+        # read as a zero), each carrying the basis that makes it readable.
+        proof = _reopen_proof()
+        zero = proof["zero_metric"]
+        entry = _entry(zero["role"])
+        page = _page_for(tmp_path, _report([], trades=0), _identity_for(entry), entry)
+        embedded = _payload_of(page)["role_snapshot"]["entry"]
+
+        row = _metric_row(embedded, zero["identifier"])
+        assert row["value"] == 0.0
+        assert row["value"] is not None
+        for field in _METRIC_ROW_FIELDS:
+            assert row[field] == zero[field], field
+
+        unavailable = proof["null_metric"]
+        null_row = _metric_row(embedded, unavailable["identifier"])
+        assert null_row["value"] is None
+        assert null_row["status"] == "unavailable"
+        assert null_row["sample_size"] is None
+        for field in ("basis", "unit", "currency", "reason", "source", "registry"):
+            assert null_row[field] == unavailable[field], field
+
+    @pytest.mark.parametrize("role", sorted(ROLE_FOR_STAGE.values()))
+    def test_an_unretained_extension_travels_with_its_own_reason(
+        self, role: str, tmp_path: Path
+    ) -> None:
+        # A role whose extension could not be retained is DATA too. It is
+        # published with its own reason and is NEVER substituted by another
+        # role or by an invented record, so an entry that says "unavailable"
+        # must arrive saying exactly that.
+        entry = _entry(role, absent=True)
+        assert entry["availability"] == "unavailable"
+        page = _page_for(tmp_path, _report([], trades=0), _identity_for(entry), entry)
+        block = _payload_of(page)["role_snapshot"]
+
+        # Two levels, exactly as persisted: the envelope says an entry is
+        # ATTACHED, the entry says whether the extension RESOLVED.
+        assert block["available"] is True
+        assert block["entry"]["availability"] == "unavailable"
+        assert block["entry"]["unavailable_reason"] == entry["unavailable_reason"]
+        assert block["entry"]["unavailable_detail"] == entry["unavailable_detail"]
+        assert block["entry"]["snapshot"]["available"] is False
+        assert block["entry"]["snapshot"]["identity"] is None
+        assert block["entry"]["snapshot"]["unavailable_reason"] == entry["snapshot"][
+            "unavailable_reason"
+        ]
+
+    def test_an_omitted_entry_is_declared_absent_and_changes_nothing(self, tmp_path: Path) -> None:
+        report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+        identity = _identity_for(_entry("initial_is"))
+        outcome = ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+            report, identity, role_snapshot=None
+        )
+        page = outcome.page_path.read_text(encoding="utf-8")
+
+        assert _payload_of(page)["role_snapshot"] == {
+            "available": False,
+            "unavailable_reason": ROLE_SNAPSHOT_NOT_SUPPLIED,
+            "unavailable_detail": None,
+            "entry": None,
+        }
+        # Byte-identical to the page the PRE-EXISTING call renders: every
+        # legacy caller (smoke, diagnostic, `python -m rtb.reporting`, the
+        # driver today) keeps the report it already had.
+        assert page == render_backtest_page(outcome.analysis, generated_at=CLOCK)
+
+    def test_the_new_block_is_purely_additive_and_the_terminal_has_none(self) -> None:
+        analysis = analyze_backtest_report(
+            _report([], trades=0), _identity_for(_entry("initial_is"))
+        )
+        entry = _entry("initial_is")
+        bare = build_payload(analysis, CLOCK)
+        with_entry = build_payload(analysis, CLOCK, role_snapshot=entry)
+
+        assert set(with_entry) == set(bare)
+        assert set(with_entry) - {"role_snapshot"} == set(bare) - {"role_snapshot"}
+        for key in set(bare) - {"role_snapshot"}:
+            assert with_entry[key] == bare[key], key
+        # The ONLY difference is the new key's own value -- an absent
+        # extension beside a verified one on identical measurements.
+        assert bare["role_snapshot"]["available"] is False
+        assert with_entry["role_snapshot"]["entry"] == entry
+        # The terminal block has no such parameter at all, so "show the role
+        # table in the CLI as well" cannot arrive as a silent side effect of
+        # this key existing.
+        assert "role_snapshot" not in inspect.signature(format_measurement).parameters
+
+    @pytest.mark.parametrize("stage", ["smoke", "diagnostic", "optimization", None])
+    def test_a_stage_with_no_role_binding_never_embeds_a_supplied_entry(
+        self, stage: str | None, tmp_path: Path
+    ) -> None:
+        # A smoke or diagnostic run has no retained role, so an entry that
+        # arrives with one cannot be VERIFIED against anything -- and an
+        # unverifiable identity published as this run's evidence is the
+        # foreign-value failure itself. It is declined by name instead.
+        #
+        # The refusal is checked on the PAGE'S OWN `report-data`, PARSED, and
+        # never as a substring of the whole served document. The document
+        # legitimately inlines the snapshot renderer, whose own
+        # `SUPPORTED_VERSIONS` declares the three contract versions it knows how
+        # to read -- so searching the whole page for the entry's
+        # `rich_calculation_version` finds the RENDERER's constant rather than
+        # the withheld evidence, and fails a page that leaked nothing.
+        entry = _entry("initial_is")
+        identity = _identity_for(entry, stage=stage)
+        page = _page_for(tmp_path, _report([], trades=0), identity, entry)
+        block = _payload_of(page)["role_snapshot"]
+
+        # The block's key set is the whole envelope and `entry` is None, so
+        # "no foreign nested field" is STRUCTURAL here rather than a list of
+        # values this test happened to think of.
+        assert set(block) == ROLE_SNAPSHOT_BLOCK_KEYS
+        assert block["available"] is False
+        assert block["unavailable_reason"] == ROLE_SNAPSHOT_STAGE_UNBOUND
+        assert block["entry"] is None
+        for foreign in (
+            entry["label"],
+            entry["run_identity"],
+            entry["snapshot"]["identity"]["rich_calculation_version"],
+            entry["snapshot"]["evidence"]["snapshot_content_sha256"],
+        ):
+            assert foreign not in json.dumps(block)
+
+    def test_a_report_declaring_no_candidate_never_embeds_a_supplied_entry(
+        self, tmp_path: Path
+    ) -> None:
+        entry = _entry("initial_is")
+        identity = _identity_for(entry, candidate_id=None)
+        page = _page_for(tmp_path, _report([], trades=0), identity, entry)
+        block = _payload_of(page)["role_snapshot"]
+
+        assert block["available"] is False
+        assert block["unavailable_reason"] == ROLE_SNAPSHOT_NO_CANDIDATE
+        assert block["entry"] is None
+        assert entry["label"] not in page
+
+    @pytest.mark.parametrize("supplied", ["text", 3, [], ["entry"]])
+    def test_a_bare_value_is_refused_not_degraded_to_an_absence(
+        self, supplied: object, tmp_path: Path
+    ) -> None:
+        # A refusal and an "unavailable" record are different facts: the
+        # first is a wiring defect, the second is an honest absence. Reading
+        # the first as the second is how a defect ships looking healthy.
+        identity = _identity_for(_entry("initial_is"))
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), identity, role_snapshot=supplied  # type: ignore[arg-type]
+            )
+        assert caught.value.reason == "role_snapshot_is_not_one_role_entry"
+        assert not list(tmp_path.rglob("*.html"))
+
+    def test_the_whole_roles_block_is_not_one_entry(self, tmp_path: Path) -> None:
+        block = _reopen_proof()["role_snapshots"]
+        identity = _identity_for(_entry("initial_is"))
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), identity, role_snapshot=block
+            )
+        assert caught.value.reason == "role_snapshot_role_mismatch"
+        assert not list(tmp_path.rglob("*.html"))
+
+    def test_a_foreign_candidate_is_refused_and_no_page_is_written(self, tmp_path: Path) -> None:
+        owned = _entry("initial_is")
+        entry = _entry("initial_is")
+        entry["scoped_candidate_id"] = "someone-elses-candidate"
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), _identity_for(owned), role_snapshot=entry
+            )
+        assert caught.value.reason == "role_snapshot_candidate_mismatch"
+        assert not list(tmp_path.rglob("*.html"))
+
+    def test_a_numeric_database_id_is_never_guessed_into_a_public_one(
+        self, tmp_path: Path
+    ) -> None:
+        # The entry legitimately carries BOTH a numeric database id and a
+        # public id. The report knows only the public one, so a "match"
+        # against the numeric side could only be a stringified guess -- and
+        # guessing is how two different candidates end up sharing a
+        # measurement.
+        entry = _entry("initial_is")
+        assert isinstance(entry["scoped_candidate_db_id"], int)
+        identity = _identity_for(entry, candidate_id=str(entry["scoped_candidate_db_id"]))
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), identity, role_snapshot=entry
+            )
+        assert caught.value.reason == "role_snapshot_candidate_mismatch"
+
+    def test_the_wrong_role_for_the_stage_is_refused(self, tmp_path: Path) -> None:
+        identity = _identity_for(_entry("initial_is"))
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), identity, role_snapshot=_entry("final_oos")
+            )
+        assert caught.value.reason == "role_snapshot_role_mismatch"
+
+    def test_an_entry_that_disagrees_with_itself_is_refused(self, tmp_path: Path) -> None:
+        # Keyed on the candidate: the entry CLAIMS one candidate in its scope
+        # and carries another inside its own snapshot, so the reader cannot
+        # know which of the two fields is the wrong one.
+        entry = _entry("selected_is")
+        entry["snapshot"]["identity"]["candidate_id"] = "another-candidate"
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), _identity_for(_entry("selected_is")), role_snapshot=entry
+            )
+        assert caught.value.reason == "role_snapshot_identity_inconsistent"
+
+    def test_an_entry_whose_role_contradicts_its_own_stage_is_refused(
+        self, tmp_path: Path
+    ) -> None:
+        entry = _entry("initial_is")
+        entry["stage"] = "out-of-sample"
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0),
+                _identity_for(entry, stage="in-sample"),
+                role_snapshot=entry,
+            )
+        assert caught.value.reason == "role_snapshot_stage_role_disagreement"
+
+    @pytest.mark.parametrize("nested_key", ["stage", "run_identity", "attempt_identity"])
+    def test_a_nested_identity_that_contradicts_its_own_entry_is_refused(
+        self, nested_key: str, tmp_path: Path
+    ) -> None:
+        # The entry RESTATES its retained identity on its own top level, so a
+        # nested identity that says something else leaves two fields of ONE
+        # record in disagreement -- and a reader cannot tell which of them is
+        # the wrong one. EXACTLY ONE nested field is mutated and every
+        # entry-level field is left as published, so the refusal can only
+        # come from the cross-check and never from a foreign candidate, a
+        # foreign role or a stage/role disagreement.
+        owned = _entry("selected_is")
+        entry = _entry("selected_is")
+        mutated = {
+            "stage": "out-of-sample",
+            "run_identity": "a-run-identity-that-is-not-the-entries-own",
+            "attempt_identity": "an-attempt-identity-that-is-not-the-entries-own",
+        }[nested_key]
+        entry["snapshot"]["identity"][nested_key] = mutated
+        # The precondition, asserted rather than assumed: the entry really
+        # restates this field, and the two spellings really do disagree.
+        assert entry["snapshot"]["identity"][nested_key] != entry[nested_key]
+
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), _identity_for(owned), role_snapshot=entry
+            )
+        assert caught.value.reason == "role_snapshot_identity_inconsistent"
+        assert nested_key in caught.value.detail
+        # The refusal is the boundary's, not the writer's: no page reached disk.
+        assert not list(tmp_path.rglob("*.html"))
+
+    def test_an_absent_initial_attempt_is_one_absence_in_either_spelling(
+        self, tmp_path: Path
+    ) -> None:
+        # The initial in-sample run documents NO professional attempt, and a
+        # persisted record spells that absence either as SQL NULL or as the
+        # empty string. Those are ONE absence, so this pair is not a
+        # contradiction and the page is written -- with the published bytes
+        # carried through unchanged, including the empty string itself.
+        entry = _entry("initial_is")
+        assert entry["snapshot"]["identity"]["attempt_identity"] is None
+        assert entry["attempt_identity"] is None
+        entry["snapshot"]["identity"]["attempt_identity"] = ""
+
+        page = _page_for(tmp_path, _report([], trades=0), _identity_for(entry), entry)
+        block = _payload_of(page)["role_snapshot"]
+        assert block["available"] is True
+        assert block["entry"]["snapshot"]["identity"]["attempt_identity"] == ""
+
+    def test_an_empty_attempt_identity_is_refused_where_one_is_not_documented(
+        self, tmp_path: Path
+    ) -> None:
+        # The null/empty equivalence above is scoped to the ONE role whose
+        # execution documents no attempt. A role that carries an attempt
+        # stating `""` in one place and `null` in the other is malformed
+        # metadata, not a documented absence, and it is refused rather than
+        # normalized into agreement.
+        entry = _entry("selected_is")
+        entry["attempt_identity"] = None
+        entry["snapshot"]["identity"]["attempt_identity"] = ""
+
+        with pytest.raises(RoleSnapshotScopeError) as caught:
+            ReportWriter(root=tmp_path, clock=lambda: CLOCK).emit_backtest(
+                _report([], trades=0), _identity_for(entry), role_snapshot=entry
+            )
+        assert caught.value.reason == "role_snapshot_identity_inconsistent"
+        assert not list(tmp_path.rglob("*.html"))
+
+    def test_hostile_text_inside_the_entry_stays_text(self, tmp_path: Path) -> None:
+        # A published label or note is not trusted to be benign: it is copied
+        # into a JSON block inside a `<script>`, and an HTML parser ends that
+        # block at the first literal `</script` whatever the JSON quoting
+        # says. The value must survive as a VALUE, escaped and identical.
+        hostile = "</script><img src=x onerror=alert(1)>"
+        entry = _entry("initial_is")
+        entry["label"] = hostile
+        entry["snapshot"]["notes"] = [hostile]
+        page = _page_for(tmp_path, _report([], trades=0), _identity_for(entry), entry)
+        block = _payload_of(page)["role_snapshot"]["entry"]
+
+        assert block["label"] == hostile
+        assert block["snapshot"]["notes"] == [hostile]
+        assert hostile not in page
+        assert "\\u003c/script" in page
+
+    def test_the_boundary_still_imports_neither_storage_nor_the_tester(self) -> None:
+        # The entry is a COPY. Nothing here may look one up, and a module
+        # that grew an import of `rtb.storage` (or of the tester, whose
+        # engine this page must never reach through) would be able to.
+        source_path = inspect.getsourcefile(build_payload)
+        assert source_path is not None
+        source = Path(source_path).read_text(encoding="utf-8")
+        assert not re.search(r"^\s*(from|import)\s+rtb\.(storage|tester)\b", source, re.M)
+
+
+# --------------------------------------------------------------------------
+# the GENUINE captured chain at the same payload boundary
+# --------------------------------------------------------------------------
+#
+# The class above proves the boundary against the SYNTHETIC-seed proof. This one
+# proves it against the genuinely captured chain: one real three-role funnel drive
+# (`fake external MT5 ONLY`) whose temporary database is closed and reopened, whose
+# two endpoints are read through the real HTTP surface, and whose entries are then
+# emitted through the REAL `ReportWriter`. Nothing here is hand-built, so a page that
+# disagreed with the captured evidence would fail instead of agreeing with a fixture
+# invented beside it.
+
+
+def _capture_proof() -> dict:
+    """The captured-chain section of the session proof, or a loud failure."""
+    capture = _reopen_proof().get("capture")
+    assert capture is not None, (
+        "the session proof carries no genuine captured chain; the artifact the verifier "
+        "named must be the one this build publishes"
+    )
+    assert capture["source"] == "real_three_role_driver_capture"
+    return capture
+
+
+def _captured_entry(capture: dict, role: str) -> dict:
+    """One role entry of the captured chain, deep-copied so a test may corrupt it."""
+    for entry in capture["role_snapshots"]["roles"]:
+        if entry["role"] == role:
+            return copy.deepcopy(entry)
+    raise AssertionError(f"the captured chain published no {role!r} role entry")
+
+
+def _captured_page(capture: dict, role: str) -> dict:
+    """The REAL artifact the capture's own writer produced for that role."""
+    pages = capture["pages"]
+    assert role in pages, f"the capture wrote no page for {role!r}"
+    return pages[role]
+
+
+def _reemit_captured_page(tmp_path: Path, page: dict, entry: dict) -> tuple[dict, str]:
+    """Write the CAPTURED run's own report again, through the REAL writer.
+
+    The same report, the same identity (its declared symbol, period and windows, not a
+    fixture header), the same declared stamp and the same trial count the driver used,
+    so what comes back is comparable with the artifact the capture already wrote for
+    that run rather than with a page built from an unrelated header.
+    """
+    from rtb.orchestrator.producers import _report_from_payload
+    from rtb.reporting import ReportWriter, RunIdentity
+
+    report = _report_from_payload(page["report_payload"])
+    outcome = ReportWriter(
+        root=tmp_path, clock=lambda: datetime.fromisoformat(page["clock_iso"])
+    ).emit_backtest(
+        report, RunIdentity(**page["identity"]),
+        trial_count=page["trial_count"], role_snapshot=entry,
+    )
+    document = outcome.page_path.read_text(encoding="utf-8")
+    match = re.search(
+        r'<script id="report-data" type="application/json">(.*?)</script>',
+        document, re.DOTALL,
+    )
+    assert match is not None, "the generated page carries no report-data block"
+    return json.loads(match.group(1)), document
+
+
+class TestTheCapturedRoleEntryAtThePayloadBoundary:
+    """The captured chain's own entries, through the REAL writer, byte for byte."""
+
+    @pytest.mark.parametrize("role", sorted(ROLE_FOR_STAGE.values()))
+    def test_the_captured_entry_reaches_the_page_verbatim(
+        self, role: str, tmp_path: Path
+    ) -> None:
+        capture = _capture_proof()
+        entry = _captured_entry(capture, role)
+        artifact = _captured_page(capture, role)
+        assert entry["availability"] == "available", entry["unavailable_reason"]
+        assert artifact["entry"] == entry
+        payload, document = _reemit_captured_page(tmp_path, artifact, entry)
+        # The REAL writer reproduces the captured artifact exactly: same report, same
+        # identity, same declared stamp, same trial count, same payload.
+        assert payload == artifact["page_data"]
+        block = payload["role_snapshot"]
+
+        assert set(block) == ROLE_SNAPSHOT_BLOCK_KEYS
+        assert block["available"] is True
+        # EVERYTHING, not a chosen subset: the whole captured entry, all three
+        # versions and all three content digests, in the JSON an operator's browser
+        # is actually served rather than in a value that only existed in memory.
+        assert block["entry"] == entry
+        assert block["entry"]["scoped_candidate_id"] == entry["scoped_candidate_id"]
+        assert block["entry"]["run_identity"] == entry["run_identity"]
+        assert block["entry"]["attempt_identity"] == entry["attempt_identity"]
+        assert block["entry"]["stage"] == entry["stage"]
+        compact = document.replace(" ", "")
+        assert json.dumps(
+            entry["snapshot"]["identity"], separators=(",", ":")
+        ) in compact
+        for name in ("report_sha256", "snapshot_content_sha256", "rich_content_sha256"):
+            assert json.dumps(
+                entry["snapshot"]["evidence"][name], separators=(",", ":")
+            ) in compact
+
+    @pytest.mark.parametrize("role", sorted(ROLE_FOR_STAGE.values()))
+    def test_the_captured_entry_carries_its_declared_context_and_summary(
+        self, role: str, tmp_path: Path
+    ) -> None:
+        capture = _capture_proof()
+        entry = _captured_entry(capture, role)
+        artifact = _captured_page(capture, role)
+        snapshot = entry["snapshot"]
+        assert snapshot["available"] is True
+        # Every field of the contract's declared context is carried, each with its own
+        # value and supporting source, or as an explicit absence with its own reason.
+        assert set(RunContext.model_fields) <= set(snapshot["context"])
+        for name in RunContext.model_fields:
+            fact = snapshot["context"][name]
+            if fact["status"] == "available":
+                assert fact["value"] is not None and fact["source_ref"], name
+            else:
+                assert fact["value"] is None and fact["reason"], name
+        if role == "initial_is":
+            # The exploratory full-window run documents NO execution model: the
+            # contract refuses to read it back from the role's label.
+            assert snapshot["context"]["model"]["status"] != "available"
+            assert snapshot["context"]["model"]["value"] is None
+        else:
+            # The decisive roles carry the model their OWN receipt observed.
+            assert snapshot["context"]["model"]["status"] == "available"
+            assert snapshot["context"]["model"]["value"] == 4
+        # The summary is the contract's own fieldset, split by what each field IS.
+        assert snapshot["summary"]["available"] is True
+        assert sorted(
+            item["field"] for item in snapshot["summary"]["values"]
+        ) == sorted(SUMMARY_NUMERIC_FIELDS)
+        assert sorted(
+            item["field"] for item in snapshot["summary"]["timestamps"]
+        ) == sorted(SUMMARY_TIMESTAMP_FIELDS)
+        # ...and the page's own payload carries that section unchanged, from the SAME
+        # captured run's report rather than from an empty fixture report.
+        payload, _document = _reemit_captured_page(tmp_path, artifact, entry)
+        assert payload == artifact["page_data"]
+        block = payload["role_snapshot"]
+        assert block["entry"]["snapshot"]["context"] == snapshot["context"]
+        assert block["entry"]["snapshot"]["summary"] == snapshot["summary"]
+        assert block["entry"]["snapshot"]["groups"] == snapshot["groups"]
+        # The page measures THIS run: the report it was written from publishes the same
+        # closing-deal count the retained extension's summary carries for that role.
+        summary_trade_count = next(
+            item for item in snapshot["summary"]["values"] if item["field"] == "trade_count"
+        )["value"]
+        assert artifact["report_payload"]["metrics"]["total_trades"] == summary_trade_count
+
+    def test_each_captured_role_keeps_its_own_entry(self, tmp_path: Path) -> None:
+        """Three roles, three pages, and never a sibling's measurement on one."""
+        capture = _capture_proof()
+        entries = [_captured_entry(capture, role) for role in ROLE_FOR_STAGE.values()]
+        assert len({entry["stage"] for entry in entries}) == 3
+        assert len({entry["run_identity"] for entry in entries}) == 3
+        digests = {
+            entry["snapshot"]["evidence"]["snapshot_content_sha256"] for entry in entries
+        }
+        assert len(digests) == 3
+        for entry in entries:
+            artifact = _captured_page(capture, entry["role"])
+            payload, document = _reemit_captured_page(tmp_path, artifact, entry)
+            assert payload == artifact["page_data"]
+            block = payload["role_snapshot"]
+            assert block["entry"]["role"] == entry["role"]
+            assert block["entry"] == entry
+            for sibling in entries:
+                if sibling["role"] == entry["role"]:
+                    continue
+                assert (
+                    sibling["snapshot"]["evidence"]["snapshot_content_sha256"] not in document
+                )
+                assert json.dumps(
+                    sibling["snapshot"]["identity"], separators=(",", ":")
+                ) not in document.replace(" ", "")
+

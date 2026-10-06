@@ -32,12 +32,13 @@ The sequence is therefore unrepresentable rather than merely unlikely.
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Any
 
 from rtb.reporting.assets import load_page_assets
 from rtb.reporting.copy_es import COPY
 from rtb.reporting.costs import CostModel, adjust_for_costs
 from rtb.reporting.document import embed_json, escape_html, inject_assets
-from rtb.reporting.models import BacktestAnalysis
+from rtb.reporting.models import BacktestAnalysis, RunIdentity
 from rtb.reporting.payloads import (
     adjustment_payload,
     search_cost_payload,
@@ -46,7 +47,13 @@ from rtb.reporting.payloads import (
 from rtb.reporting.search_cost import SearchCostReport, search_cost_of
 from rtb.reporting.significance import significance_of
 
-__all__ = ["build_payload", "render_backtest_page"]
+__all__ = [
+    "ROLE_FOR_STAGE",
+    "RoleSnapshotScopeError",
+    "build_payload",
+    "render_backtest_page",
+    "role_snapshot_payload",
+]
 
 _PAGE = "backtest"
 
@@ -172,6 +179,236 @@ def _buckets(buckets) -> list[dict[str, object]]:
     ]
 
 
+ROLE_FOR_STAGE: dict[str, str] = {
+    "in-sample": "initial_is",
+    "winner-revalidation": "selected_is",
+    "out-of-sample": "final_oos",
+}
+"""Which retained-extension ROLE each report stage is allowed to carry.
+
+The map IS the scope rule at this boundary. A report names one stage of
+one candidate and a role entry names one role, so only these three pairs
+describe the same execution; everything else -- a smoke, diagnostic,
+optimization or hand-driven `--stage` run -- has no role here at all.
+"""
+
+ROLE_SNAPSHOT_NOT_SUPPLIED = "role_snapshot_not_supplied"
+ROLE_SNAPSHOT_STAGE_UNBOUND = "report_stage_has_no_role_binding"
+ROLE_SNAPSHOT_NO_CANDIDATE = "report_declares_no_candidate"
+
+
+class RoleSnapshotScopeError(ValueError):
+    """Supplied role data that cannot be the evidence of THIS run.
+
+    Raised rather than degraded into an "unavailable" record, because the
+    two are different facts. `unavailable` says nobody retained an
+    extension for this execution; this says somebody supplied one that
+    contradicts the report's own identity. Rendering the second as the
+    first would hide a wiring defect behind an honest-looking absence,
+    and rendering either as data would attribute a foreign measurement
+    to this run.
+
+    `reason` is a stable token, so a caller -- and a test -- can branch on
+    it without parsing prose.
+    """
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(f"{reason}: {detail}")
+        self.reason = reason
+        self.detail = detail
+
+
+def _role_snapshot_absent(reason: str) -> dict[str, object]:
+    """The honest shape of "this report carries no verified role".
+
+    The report's own `identity` block already publishes the scope a reader
+    needs (stage, candidate, windows); repeating it here would create a
+    second, independently editable authority for one fact.
+    """
+    return {
+        "available": False,
+        "unavailable_reason": reason,
+        "unavailable_detail": None,
+        "entry": None,
+    }
+
+
+_RETAINED_IDENTITY_KEYS = ("stage", "run_identity", "attempt_identity")
+"""The nested `snapshot.identity` fields the entry RESTATES on itself.
+
+`candidate_id` and `role` are compared on their own below; these three are
+compared here instead, each against the entry's OWN top-level field of the
+same name. The entry-level `scoped_*` fields are deliberately NOT in this
+tuple: they are the authentication binding this reader resolved and matched
+against, which is a DIFFERENT fact from the identity the retained payload
+carries, and the two legitimately disagree -- a role with an authenticated
+attempt and no retained extension is exactly that case.
+"""
+
+_ATTEMPTLESS_ROLE = ROLE_FOR_STAGE["in-sample"]
+"""The one role whose own execution documents no professional attempt.
+
+Its retained identity legitimately states `attempt_identity` as absent, and
+a persisted record spells that absence either as SQL NULL or as the empty
+string. Those are ONE absence and are compared as such -- HERE only. Every
+other role, and every other field, is compared exactly, and no missing
+value is ever defaulted to a zero, a token or an assumed identity.
+"""
+
+
+def _retained_identity_agrees(
+    key: str, role: str, declared: dict[str, Any], entry: dict[str, Any]
+) -> bool:
+    """Whether the entry's own restatement of `key` matches its nested one.
+
+    `declared` is the entry's `snapshot.identity`; `entry` is the entry that
+    carries it. The comparison is INTERNAL to the record -- it says the two
+    spellings of one identity agree, never that either was captured from
+    this run's native artifact.
+    """
+    nested = declared.get(key)
+    outer = entry.get(key)
+    if key == "attempt_identity" and role == _ATTEMPTLESS_ROLE:
+        nested = None if nested == "" else nested
+        outer = None if outer == "" else outer
+    return nested == outer
+
+
+def _require_role_snapshot_scope(
+    identity: RunIdentity, expected_role: str, entry: dict[str, Any]
+) -> None:
+    """Refuse any entry that is not THIS run's own role, checked exactly.
+
+    Two PUBLIC candidate identifiers are compared as strings. The entry's
+    `scoped_candidate_db_id` is a different TYPE for a different thing and
+    is deliberately never consulted: no numeric identifier is guessed into
+    a public one, and no public one is guessed back.
+
+    The entry is also required to agree with ITSELF, field by field: the role
+    it claims, the stage it carries, the retained `run_identity` and
+    `attempt_identity` it restates on its own top level, and the
+    `snapshot.identity` INSIDE the extension it is carrying -- because an
+    internally inconsistent record leaves the reader unable to tell which of
+    its fields is the wrong one, and picking the convenient one is how a
+    foreign value ends up inside a verified block.
+
+    What this proves is INTERNAL CONSISTENCY ONLY, and it must never be
+    described as native capture verification: it cannot show that the
+    retained extension was measured from the tester report this page
+    describes. It reads neither that report nor the database nor the
+    snapshot's source. Binding a run to its own native artifact is the
+    CALLER's proof, taken before the entry reaches this boundary; this check
+    only refuses an entry that contradicts itself.
+    """
+    role = entry.get("role")
+    if role != expected_role:
+        raise RoleSnapshotScopeError(
+            "role_snapshot_role_mismatch",
+            f"stage {identity.stage!r} carries role {expected_role!r}, entry declares {role!r}",
+        )
+    scoped = entry.get("scoped_candidate_id")
+    if not isinstance(scoped, str) or scoped != identity.candidate_id:
+        raise RoleSnapshotScopeError(
+            "role_snapshot_candidate_mismatch",
+            f"report is {identity.candidate_id!r}, entry is scoped to {scoped!r}",
+        )
+    declared_stage = entry.get("stage")
+    if declared_stage is not None and ROLE_FOR_STAGE.get(declared_stage) != role:
+        raise RoleSnapshotScopeError(
+            "role_snapshot_stage_role_disagreement",
+            f"entry declares stage {declared_stage!r}, which is not role {role!r}",
+        )
+    snapshot = entry.get("snapshot")
+    if not isinstance(snapshot, dict):
+        return
+    declared = snapshot.get("identity")
+    if declared is None:
+        # A role whose extension could not be retained still states its own
+        # absence, and `snapshot.identity` is null exactly there.
+        return
+    if not isinstance(declared, dict):
+        raise RoleSnapshotScopeError(
+            "role_snapshot_identity_inconsistent",
+            "snapshot.identity is neither null nor an object",
+        )
+    if declared.get("candidate_id") != scoped or declared.get("role") != role:
+        raise RoleSnapshotScopeError(
+            "role_snapshot_identity_inconsistent",
+            "snapshot.identity disagrees with the entry that carries it",
+        )
+    for key in _RETAINED_IDENTITY_KEYS:
+        if not _retained_identity_agrees(key, role, declared, entry):
+            raise RoleSnapshotScopeError(
+                "role_snapshot_identity_inconsistent",
+                f"snapshot.identity.{key} disagrees with the entry that carries it",
+            )
+
+
+def role_snapshot_payload(
+    identity: RunIdentity, role_snapshot: dict[str, Any] | None
+) -> dict[str, object]:
+    """The page's `role_snapshot` block: the entry verbatim, or an absence.
+
+    The work performed here is SCOPE VERIFICATION AND NOTHING ELSE. The
+    entry arrives as data -- copied from the public
+    `storage.role_snapshots(...)` projection by a caller that already
+    authenticated it -- and this package neither imports nor queries that
+    storage, regenerates the extension, nor recalculates any of it. Every
+    nested key, every zero, every null, every status/basis/unit/currency
+    token and every hash is carried through untouched, because a
+    round-trip through a model of our own would silently drop whatever
+    field the model does not know about, and a dropped measurement reads
+    exactly like one that was never taken.
+
+    `None` is a real state rather than an error: the ordinary backtest,
+    smoke, diagnostic and `python -m rtb.reporting` callers have no role
+    entry to pass, and every key they already published is unchanged, with
+    the extension's absence STATED instead of silently missing. The page
+    renders that absence in its own panel and shows no value from it.
+
+    A supplied entry that CONTRADICTS the report is refused, and a report
+    whose own stage or candidate cannot bind a role never embeds one. The
+    verification is the entry's INTERNAL consistency plus this report's own
+    stage and candidate, and NOTHING MORE: it is not a native capture check
+    and cannot prove the extension came from this run's own tester report.
+    See `_require_role_snapshot_scope` for the fields compared and for what
+    the check deliberately does not claim.
+
+    When an entry IS attached, `available` means AN ENTRY IS ATTACHED AND
+    ITS IDENTITY VERIFIED -- never that the extension resolved. Whether the
+    retained extension itself was readable stays the entry's own
+    `availability` / `unavailable_reason`, copied verbatim, because that is
+    the same two-level distinction the public projection already
+    publishes and this boundary has no authority to collapse it.
+    """
+    if role_snapshot is None:
+        return _role_snapshot_absent(ROLE_SNAPSHOT_NOT_SUPPLIED)
+    if not isinstance(role_snapshot, dict):
+        raise RoleSnapshotScopeError(
+            "role_snapshot_is_not_one_role_entry",
+            "this boundary takes exactly one role entry read from the roles list, "
+            "never the list itself and never a bare value",
+        )
+    expected_role = ROLE_FOR_STAGE.get(identity.stage or "")
+    if expected_role is None:
+        # There is nothing to verify the entry against, so it is NOT
+        # embedded: an unverifiable identity published as this run's
+        # evidence is precisely the foreign-value failure this map exists
+        # to prevent.
+        return _role_snapshot_absent(ROLE_SNAPSHOT_STAGE_UNBOUND)
+    if not identity.candidate_id:
+        return _role_snapshot_absent(ROLE_SNAPSHOT_NO_CANDIDATE)
+    _require_role_snapshot_scope(identity, expected_role, role_snapshot)
+    return {
+        "available": True,
+        "unavailable_reason": None,
+        "unavailable_detail": None,
+        # A SHALLOW copy: the same nested objects, so nothing is rebuilt
+        # and nothing is dropped.
+        "entry": dict(role_snapshot),
+    }
+
+
 def build_payload(
     analysis: BacktestAnalysis,
     generated_at: datetime,
@@ -179,6 +416,7 @@ def build_payload(
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
+    role_snapshot: dict[str, Any] | None = None,
 ) -> dict[str, object]:
     """The complete data block the page script reads.
 
@@ -202,6 +440,18 @@ def build_payload(
     The SIGNIFICANCE block has no such switch -- every number it needs is
     already in the analysis, so a report that omitted it would be
     presenting an estimate as a measurement.
+
+    The `role_snapshot` block is DATA pass-through: one role entry of the
+    retained-extension projection, already authenticated by the read
+    service that produced it, carried into the page exactly as persisted
+    once its identity is checked against this report. Absent, the block
+    states its own absence; contradictory, it is refused. See
+    `role_snapshot_payload`.
+
+    The page's retained-extension PANEL is not built here at all: it is an
+    empty anchor in `_SKELETON` that
+    `frontend/report/shared/snapshot-renderer.js` fills, so the entry above
+    is the only thing this package contributes to it.
     """
     identity = analysis.identity
     return {
@@ -236,6 +486,7 @@ def build_payload(
             "currency": identity.currency,
             "leverage": _optional(identity.leverage),
         },
+        "role_snapshot": role_snapshot_payload(identity, role_snapshot),
         "summary": _summary_payload(analysis),
         "integrity": _integrity_payload(analysis),
         "trades": [
@@ -308,6 +559,7 @@ def render_backtest_page(
     cost_model: CostModel | None = None,
     trial_count: int | None = None,
     search_cost: SearchCostReport | None = None,
+    role_snapshot: dict[str, Any] | None = None,
 ) -> str:
     """The whole self-contained page, as a string.
 
@@ -316,6 +568,16 @@ def render_backtest_page(
     function would make the output non-reproducible and quietly defeat
     every golden-file test written against it.
 
+    `role_snapshot` is one retained-extension role entry, or `None`. It is
+    DATA in both directions: it is never looked up, regenerated or
+    recalculated here, and it reaches the page's `report-data` block
+    verbatim after `build_payload` checks that its identity is this run's.
+    The `role_snapshot` KEY of that block is byte-identical with and
+    without the argument's having been supplied -- supplied, it carries the
+    entry; absent, it states which absence it is. The DOCUMENT around it is
+    not, and must not be described as if it were: this function now emits
+    the retained-extension panel and the renderer that fills it, so every
+    page carries that panel whether or not it carries a role entry.
     """
     assets = load_page_assets(_PAGE)
     payload = embed_json(
@@ -325,6 +587,7 @@ def render_backtest_page(
             cost_model=cost_model,
             trial_count=trial_count,
             search_cost=search_cost,
+            role_snapshot=role_snapshot,
         )
     )
     document = _SKELETON.format(
@@ -374,6 +637,26 @@ def render_backtest_page(
 
 
 
+# The document's structure. Every heading whose text the page can localise
+# comes from `COPY` through a `{placeholder}`, and the retained-extension
+# panel is the ONE deliberate exception: its heading and its lead sentence
+# are written by `RTBSnapshot`
+# (`frontend/report/shared/snapshot-renderer.js`), because that block's
+# vocabulary is the retained contract's own -- shared with the candidate
+# dossier and with the narrative page -- and because the block is DRAWN by
+# the renderer rather than declared here. The panel starts `hidden` and the
+# renderer reveals it having always drawn something: an entry, or the
+# explicit absence of one.
+#
+# The body carries the page's ONE <main> and ONE <footer>, which is the shape
+# the index page already has and what a landmark scan looks for. The panels
+# keep their own indentation inside `<main class="panel-stack">` rather than
+# being reindented: reindenting them would bury a two-line landmark insertion in
+# a one-hundred-and-eighty-line diff, and that class is what reproduces the
+# column gap the panels used to receive as direct flex children of `.wrap`.
+# Each scrollable table region is a named, keyboard-focusable group labelled by
+# its own panel heading, so a reader who tabs to it hears which table is about
+# to scroll under them.
 _SKELETON = """<!doctype html>
 <html lang="es">
 <head>
@@ -399,6 +682,8 @@ _SKELETON = """<!doctype html>
     <p class="deck" id="page-deck"></p>
     <div class="idstrip" id="idstrip"></div>
   </header>
+
+  <main class="panel-stack">
 
   <section class="panel verdict" id="integrity" aria-labelledby="integrity-headline">
     <header>
@@ -457,7 +742,14 @@ _SKELETON = """<!doctype html>
     </header>
     <p class="note tight" id="costs-assumption"></p>
     <div class="kpis" id="costs-kpis"></div>
-    <div class="scroll nocap"><table id="tbl-costs"></table></div>
+    <div
+      class="scroll nocap"
+      role="group"
+      tabindex="0"
+      aria-labelledby="costs-h"
+    >
+      <table id="tbl-costs"></table>
+    </div>
   </section>
 
   <section class="panel" id="panel-equity" aria-labelledby="equity-h">
@@ -542,7 +834,14 @@ _SKELETON = """<!doctype html>
       <h2 id="trades-h">{sec_trades}</h2>
       <p class="note">{sec_trades_note}</p>
     </header>
-    <div class="scroll"><table id="tbl-trades"></table></div>
+    <div
+      class="scroll"
+      role="group"
+      tabindex="0"
+      aria-labelledby="trades-h"
+    >
+      <table id="tbl-trades"></table>
+    </div>
     <p class="note tight" id="trades-count"></p>
   </section>
 
@@ -551,17 +850,35 @@ _SKELETON = """<!doctype html>
       <h2 id="rejected-h">{sec_rejected}</h2>
       <p class="note">{sec_rejected_note}</p>
     </header>
-    <div class="scroll" style="max-height:340px"><table id="tbl-rejected"></table></div>
+    <div
+      class="scroll"
+      role="group"
+      tabindex="0"
+      aria-labelledby="rejected-h"
+      style="max-height:340px"
+    >
+      <table id="tbl-rejected"></table>
+    </div>
     <p class="note tight" id="rejected-count"></p>
   </section>
 
-  <p class="foot">
+  <section class="panel" id="panel-role-snapshot" aria-labelledby="role-snapshot-h" hidden>
+    <header>
+      <h2 id="role-snapshot-h"></h2>
+      <p class="note" id="role-snapshot-note"></p>
+    </header>
+    <div id="role-snapshot-body"></div>
+  </section>
+
+  </main>
+
+  <footer class="foot">
     {foot_candidate} <code id="f-candidate"></code> ·
     {foot_design} <code id="f-design"></code> ·
     {foot_stage} <code id="f-stage"></code> ·
     <code id="f-sha"></code><br>
     {foot_generated} <code id="f-generated"></code>. {foot_note}
-  </p>
+  </footer>
 
 </div>
 

@@ -772,6 +772,15 @@ idea. El pipeline es la parte predecible; llegar al candidato, no.
 Estas cifras son una estimación operativa del equipo y sus ventanas medidas, no
 una promesa de duración para otro símbolo, período o máquina.
 
+### Detalle de métricas y comparación IS/OOS
+
+El manual [BACKTESTING.md](BACKTESTING.md) es la referencia detallada del módulo
+de resultados: qué ejecuta MetaTrader 5 y qué interpreta RTB-MT5, qué significa
+cada métrica persistida con su unidad, su base y su población, cómo se cuenta una
+operación completada frente a los recuentos nativos de MT5, y qué puede y qué no
+puede afirmarse a partir de la comparación descriptiva entre IS seleccionado y OOS
+final. Las fórmulas no se repiten aquí.
+
 ## 12. Interpretar el resultado
 
 ### `CANDIDATE_REJECTED` antes de OOS
@@ -857,6 +866,13 @@ calcula un rendimiento global ficticio. Cuando un histórico no permite probar
 la relación exacta entre un intento Model4 y su backtest, la página declara esa
 limitación y no inventa una curva o etiqueta de modelo. La ausencia de un
 gráfico opcional tampoco invalida un veredicto final registrado.
+
+Cada ejecución conserva su propio detalle ampliado de evidencia —métricas
+agrupadas, unidades, bases, poblaciones y motivo de no disponibilidad—, y la
+comparación por métrica no produce un resultado global. El manual
+[BACKTESTING.md](BACKTESTING.md) describe el significado de cada métrica, los
+límites de una diferencia entre ejecuciones y la lectura de las tres tarjetas de
+rol: IS exploratorio, IS revalidado y OOS final.
 
 El índice histórico existente continúa disponible en:
 

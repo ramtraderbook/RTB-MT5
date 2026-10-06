@@ -1,8 +1,9 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { renderCatalogueCharts } from "./catalogue.mjs";
 import { renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
+import { formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 
 const samples = [
@@ -35,6 +36,249 @@ describe("final-results routes and chart inspection", () => {
     expect(routeFromUrl("/reports/final-results.html#resultado").detailId).toBeNull();
     expect(facets([{ symbol: "EURUSD", timeframe: "H1" }])).toEqual({ symbols: ["EURUSD"], timeframes: ["H1"] });
     expect(mergePage([{ result_key: "operational:a" }], [{ result_key: "pilot:a" }, { result_key: "operational:a" }])).toEqual([{ result_key: "operational:a" }, { result_key: "pilot:a" }]);
+  });
+
+  /* The page must announce its own waits: the live region is the only thing that
+   * tells a reader a slow request is in flight, and every branch has to settle it
+   * again. These drive the real page module against the real shell. */
+  const EMPTY_CATALOGUE = { items: [], total: 0, groups: [], counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [] };
+  // A detail payload built on the REAL source contract `sourceLabel()` reads
+  // (presentation.mjs:21-26): the object carries the id `page.js:953-954` passes to it,
+  // so the label it renders is the genuine one -- "Base operativa" for operational and
+  // "Piloto 77" for the pilot that declares campaign 77.
+  const OPERATIONAL_SOURCE = { id: "operational" };
+  const PILOT_SOURCE = { id: "pilot-7", campaign_id: "camp-77" };
+  const routeDetailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
+
+  async function withShell(fetchStub, run) {
+    const html = readFileSync(`${process.cwd()}/report/final-results/index.html`, "utf8");
+    const dom = new JSDOM(html, { pretendToBeVisual: true, url: "https://example.invalid/reports/final-results.html" });
+    const previous = { document: globalThis.document, window: globalThis.window };
+    globalThis.document = dom.window.document;
+    globalThis.window = dom.window;
+    // The real module reads BARE `location`/`history` (page.js showRoute, api, and its
+    // popstate listener on the bare `window`), so the test must bind those too: an
+    // unbound `location` makes the module drive the ambient environment's URL while the
+    // assertions read this DOM. `vi.stubGlobal` is used because the environment may not
+    // allow assigning these accessors directly.
+    vi.stubGlobal("location", dom.window.location);
+    vi.stubGlobal("history", dom.window.history);
+    vi.stubGlobal("fetch", fetchStub());
+    try {
+      vi.resetModules();
+      await import("./page.js");
+      return await run(dom.window.document, dom.window);
+    } finally {
+      // The page module is a one-shot IIFE bound to whichever globals were live when it
+      // was imported: drop it again so a LATER test re-imports it against its own DOM
+      // instead of inheriting this test's dead window and detached nodes.
+      vi.resetModules();
+      globalThis.document = previous.document;
+      globalThis.window = previous.window;
+      vi.unstubAllGlobals();
+      // The DOM this helper owns goes with it: `pretendToBeVisual` keeps a frame loop
+      // and the module's listeners alive, and neither belongs to the next test.
+      dom.window.close();
+    }
+  }
+
+  it("announces the catalogue wait on a visible live region and settles it on an empty result", () => {
+    let release = () => {};
+    return withShell(
+      () => {
+        const pending = new Promise((resolve) => { release = resolve; });
+        return vi.fn(() => pending.then(() => new Response(JSON.stringify(EMPTY_CATALOGUE), { headers: { "Content-Type": "application/json" } })));
+      },
+      async (document) => {
+        const status = document.querySelector("#status");
+        const cards = document.querySelector("#cards");
+        await vi.waitFor(() => expect(status.textContent).toBe("Cargando el catálogo de resultados…"));
+        // The live region may not sit inside a hidden ancestor, or the announcement
+        // is written somewhere nobody can see it.
+        expect(status.closest("[hidden]")).toBeNull();
+        expect(cards.getAttribute("aria-busy")).toBe("true");
+        release();
+        await vi.waitFor(() => expect(cards.hasAttribute("aria-busy")).toBe(false));
+        expect(status.textContent).toBe("Sin coincidencias con estos filtros");
+      },
+    );
+  });
+
+  it("settles the catalogue wait on a failure without erasing the error text", () => withShell(
+    () => vi.fn(() => Promise.reject(new Error("offline"))),
+    async (document) => {
+      const status = document.querySelector("#status");
+      const cards = document.querySelector("#cards");
+      await vi.waitFor(() => expect(status.textContent).toBe("No fue posible cargar el catálogo; la evidencia permanece sin mostrar."));
+      expect(cards.hasAttribute("aria-busy")).toBe(false);
+    },
+  ));
+
+  it("keeps a detail-to-detail wait visible and hands the surface to the newest route", () => {
+    const detailPayload = (source) => ({ identity: { symbol: "EURUSD", timeframe: "H1", strategy_id: "20260101-eurusd-h1-episode-001" }, source, verdict: "rejected", recorded_reason: null, campaign_spec: null, recorded_summary: null, journey: [], limitations: [], final_oos: null, selected_is: null, exploratory_is: null });
+    const releases = [];
+    let detailCalls = 0;
+    return withShell(
+      () => vi.fn((url) => {
+        if (!String(url).includes("/sources/")) {
+          return Promise.resolve(new Response(JSON.stringify(EMPTY_CATALOGUE), { headers: { "Content-Type": "application/json" } }));
+        }
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return Promise.resolve(new Response(JSON.stringify(detailPayload(OPERATIONAL_SOURCE)), { headers: { "Content-Type": "application/json" } }));
+        }
+        return new Promise((resolve) => { releases.push((outcome) => resolve(outcome === "ok" ? new Response(JSON.stringify(detailPayload(PILOT_SOURCE)), { status: 200, headers: { "Content-Type": "application/json" } }) : new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } }))); });
+      }),
+      async (document, window) => {
+        const status = document.querySelector("#status");
+        const navigate = (candidateId) => {
+          window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${candidateId}`);
+          window.dispatchEvent(new window.PopStateEvent("popstate"));
+        };
+        navigate("cand-1");
+        await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+        expect(document.querySelector("#catalogue").hidden).toBe(true);
+        // A second detail navigation: the wait must live on a node the detail view
+        // does not hide, which is what the catalogue-owned status region was not.
+        navigate("cand-2");
+        await vi.waitFor(() => expect(status.textContent).toBe("Cargando el informe de estrategia…"));
+        expect(status.closest("[hidden]")).toBeNull();
+        expect(document.querySelector("#detail").getAttribute("aria-busy")).toBe("true");
+        navigate("cand-3");
+        await vi.waitFor(() => expect(releases).toHaveLength(2));
+        // The earlier detail request settles late: it must neither render nor clear
+        // the newer route's wait.
+        releases[0]("ok");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(status.textContent).toBe("Cargando el informe de estrategia…");
+        expect(document.querySelector("#detail").getAttribute("aria-busy")).toBe("true");
+        expect(document.querySelector("#detail").textContent).not.toContain("pilot");
+        // The newest request fails: the failure is announced where it can be seen.
+        releases[1]("fail");
+        await vi.waitFor(() => expect(status.textContent).toBe("No fue posible cargar este informe; la evaluación solicitada no está disponible."));
+        expect(status.closest("[hidden]")).toBeNull();
+        expect(document.querySelector("#detail").hasAttribute("aria-busy")).toBe(false);
+        expect(document.querySelector("#detail").textContent).toContain("La evaluación solicitada no está disponible.");
+      },
+    );
+  });
+
+  it("ignores an older catalogue failure while a newer filter request is pending", () => {
+    const releases = [];
+    return withShell(
+      () => vi.fn(() => new Promise((resolve) => {
+        releases.push((outcome) => resolve(outcome === "ok"
+          ? new Response(JSON.stringify(EMPTY_CATALOGUE), { status: 200, headers: { "Content-Type": "application/json" } })
+          : new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } })));
+      })),
+      async (document, window) => {
+        const status = document.querySelector("#status");
+        const cards = document.querySelector("#cards");
+        await vi.waitFor(() => expect(status.textContent).toBe("Cargando el catálogo de resultados…"));
+        window.history.pushState(null, "", "/reports/final-results.html?search=ema");
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(releases).toHaveLength(2));
+        // The older request fails first: the newer wait must survive it untouched.
+        releases[0]("fail");
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(status.textContent).toBe("Cargando el catálogo de resultados…");
+        expect(cards.getAttribute("aria-busy")).toBe("true");
+        // The newer request succeeds: its outcome is the one that settles the view.
+        releases[1]("ok");
+        await vi.waitFor(() => expect(status.textContent).toBe("Sin coincidencias con estos filtros"));
+        expect(cards.hasAttribute("aria-busy")).toBe(false);
+      },
+    );
+  });
+
+  /* Requested-route ownership: the catalogue section stays on screen while a detail
+   * route is fetched, so an abandoned catalogue request must not be able to announce
+   * over the detail's wait, mark anything busy or render. Both stale outcomes are
+   * exercised through independently controlled deferred requests. */
+  it.each([["ok"], ["fail"]])("ignores an abandoned catalogue settle while the detail route is pending (%s)", (outcome) => {
+    const releases = [];
+    return withShell(
+      () => vi.fn((url) => {
+        if (String(url).includes("/sources/")) {
+          return new Promise((resolve) => releases.push(() => resolve(new Response(JSON.stringify(routeDetailPayload(PILOT_SOURCE)), { status: 200, headers: { "Content-Type": "application/json" } }))));
+        }
+        return new Promise((resolve) => releases.push(() => resolve(outcome === "ok"
+          ? new Response(JSON.stringify(EMPTY_CATALOGUE), { status: 200, headers: { "Content-Type": "application/json" } })
+          : new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } }))));
+      }),
+      async (document, window) => {
+        const status = document.querySelector("#status");
+        const detail = document.querySelector("#detail");
+        await vi.waitFor(() => expect(status.textContent).toBe("Cargando el catálogo de resultados…"));
+        window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=cand-2");
+        window.dispatchEvent(new window.PopStateEvent("popstate"));
+        await vi.waitFor(() => expect(status.textContent).toBe("Cargando el informe de estrategia…"));
+        // The catalogue's DOM is still visible, which is exactly what made visibility
+        // the wrong ownership test.
+        expect(document.querySelector("#catalogue").hidden).toBe(false);
+        releases[0]();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(window.location.search).toContain("candidate=cand-2");
+        expect(status.textContent).toBe("Cargando el informe de estrategia…");
+        expect(detail.getAttribute("aria-busy")).toBe("true");
+        expect(document.querySelector("#counters").textContent).toBe("");
+        // The requested route's own outcome is the one that lands.
+        releases[1]();
+        await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+        expect(detail.hasAttribute("aria-busy")).toBe(false);
+        expect(status.textContent).toBe("");
+        expect(detail.textContent).toContain("Piloto 77");
+      },
+    );
+  });
+
+  /* Going back to a cached detail abandons the request that was in flight, before
+   * the early return can skip the invalidation: the cached content is retained and
+   * the abandoned request settles into nothing. */
+  it.each([["ok"], ["fail"]])("retains the cached detail when an abandoned request settles later (%s)", (outcome) => {
+    const releases = [];
+    let detailCalls = 0;
+    return withShell(
+      () => vi.fn((url) => {
+        if (!String(url).includes("/sources/")) {
+          return Promise.resolve(new Response(JSON.stringify(EMPTY_CATALOGUE), { status: 200, headers: { "Content-Type": "application/json" } }));
+        }
+        detailCalls += 1;
+        if (detailCalls === 1) {
+          return Promise.resolve(new Response(JSON.stringify(routeDetailPayload(OPERATIONAL_SOURCE)), { status: 200, headers: { "Content-Type": "application/json" } }));
+        }
+        return new Promise((resolve) => releases.push(() => resolve(outcome === "ok"
+          ? new Response(JSON.stringify(routeDetailPayload(PILOT_SOURCE)), { status: 200, headers: { "Content-Type": "application/json" } })
+          : new Response("{}", { status: 500, headers: { "Content-Type": "application/json" } }))));
+      }),
+      async (document, window) => {
+        const status = document.querySelector("#status");
+        const detail = document.querySelector("#detail");
+        const navigate = (candidateId) => {
+          window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${candidateId}`);
+          window.dispatchEvent(new window.PopStateEvent("popstate"));
+        };
+        navigate("cand-1");
+        await vi.waitFor(() => expect(detail.textContent).toContain("Base operativa"));
+        navigate("cand-2");
+        await vi.waitFor(() => expect(status.textContent).toBe("Cargando el informe de estrategia…"));
+        expect(detail.getAttribute("aria-busy")).toBe("true");
+        // Back to the cached detail: the abandoned wait is cleared and the content
+        // the route asks for is kept.
+        navigate("cand-1");
+        await vi.waitFor(() => expect(detail.hasAttribute("aria-busy")).toBe(false));
+        expect(status.textContent).toBe("");
+        expect(detail.textContent).toContain("Base operativa");
+        releases[0]();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        expect(window.location.search).toContain("candidate=cand-1");
+        expect(detail.textContent).toContain("Base operativa");
+        expect(detail.textContent).not.toContain("Piloto 77");
+        expect(detail.textContent).not.toContain("Resultado final no disponible");
+        expect(detail.hasAttribute("aria-busy")).toBe(false);
+        expect(status.textContent).toBe("");
+      },
+    );
   });
 
   it("keeps mini-chart tooltips hidden until keyboard inspection without replacing the parent link", () => withDom((document, window) => {
@@ -188,7 +432,7 @@ describe("final-results visual DOM contracts", () => {
       capital: { initial: 10000 }, receipt_context: { available: true, requested_parameters: { InpAtrPeriod: 20, InpEntryPeriod: 20, InpExitPeriod: 20, InpSmaPeriod: 200, InpStopAtrMultiple: 2 }, effective_parameters: { InpAtrPeriod: 20, InpEntryPeriod: 20, InpExitPeriod: 20, InpSmaPeriod: 200, InpStopAtrMultiple: 2 }, requested_window: { from_utc: "2025-01-01T00:00:00Z", to_utc: "2025-06-30T00:00:00Z" }, effective_window: { from_utc: "2025-01-01T00:00:00Z", to_utc: "2025-06-30T00:00:00Z" } },
       balance: { available: true, samples }, attempt: { attempt_id: "attempt-1" }, curve_attempt_binding_available: true,
     };
-    const detail = { candidate_id: "candidate-1", campaign_id: "campaign-1", verdict: "approved", identity: { strategy_id: "Estrategia declarada", symbol: "EURUSD", timeframe: "H1" }, recorded_reason: "Motivo persistido de la evaluación.", recorded_summary: { recorded_at_utc: "2025-07-01T00:00:00Z" }, final_oos: run, selected_model4_is: { ...run, label: "IS revalidado M4", metrics: { ...run.metrics, total_trades: 190 } }, exploratory_is: { ...run, label: "IS exploratorio M1", metrics: { ...run.metrics, total_trades: 189 } }, design: { design_id: "design-1", status: "VERIFIED", source: "Persisted logic", source_provenance: "persisted_strategy_design" }, campaign_window: { train_start_utc: "2022-01-01T00:00:00Z", train_end_utc: "2024-12-31T00:00:00Z", oos_start_utc: "2025-01-01T00:00:00Z", oos_end_utc: "2025-06-30T00:00:00Z" }, journey: [{ key: "optimization", label: "Optimización", kind: "optimization", available: true, passes: [{ pass_number: 1, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }, { fast: 10 }, { fast: 12 }, { fast: 14 }, { fast: 16 }, { fast: 18 }, { fast: 20 }] }, grid_metrics_json: { available: true, value: [{ net: 100 }] }, scores_json: { available: true, value: [0.7] }, objective_name: "net", best_index: 0, best_params_json: { available: true, value: { fast: 10 } }, best_score: 0.7, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }] }, { key: "sensitivity", label: "Sensibilidad", available: true, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }] }, grid_metrics_json: { available: true, value: [{ net: 80 }] }, robust_point_fraction: 0.8, baseline_net_profit: 100, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "classic_walk_forward", label: "Walk-forward clásico", available: true, fold_windows_json: { available: true, value: [{ train: "2024", test: "2025" }] }, fold_metrics_json: { available: true, value: [{ net: 75 }] }, profitable_fold_fraction: 0.75, max_fold_profit_share: 0.4, provenance_authentication: { status: "recorded_only" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "monte_carlo", label: "Monte Carlo", available: true, result_json: { available: true, value: { distributions: { drawdown: [1, 2] }, criteria: { p90: 2 } } }, real_max_drawdown: 20, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "professional_attempts", label: "Intentos autenticados", available: true, attempts: [{ attempt_id: "attempt-1", stage: "winner-revalidation", ordinal: 1, shortlist_position: 1, retry_ordinal: 1, dispatched_at_utc: "2025-06-19T00:00:00Z", committed_at_utc: "2025-06-20T00:00:00Z", verdict: "PASS", state: "COMMITTED", receipt_authentication: { status: "authenticated" } }] }], limitations: ["Balance samples are realized balance, not floating equity.", "report files are not database-bound evidence in this projection"] };
+    const detail = { candidate_id: "candidate-1", campaign_id: "campaign-1", verdict: "approved", identity: { strategy_id: "Estrategia declarada", symbol: "EURUSD", timeframe: "H1" }, recorded_reason: "Motivo persistido de la evaluación.", recorded_summary: { recorded_at_utc: "2025-07-01T00:00:00Z" }, final_oos: { ...run, snapshot: roleFixture("final_oos", 4333.5) }, selected_model4_is: { ...run, label: "IS revalidado M4", metrics: { ...run.metrics, total_trades: 190 }, snapshot: roleFixture("selected_is", 4222.5) }, exploratory_is: { ...run, label: "IS exploratorio M1", metrics: { ...run.metrics, total_trades: 189 }, snapshot: roleFixture("initial_is", 4111.5) }, design: { design_id: "design-1", status: "VERIFIED", source: "Persisted logic", source_provenance: "persisted_strategy_design" }, campaign_window: { train_start_utc: "2022-01-01T00:00:00Z", train_end_utc: "2024-12-31T00:00:00Z", oos_start_utc: "2025-01-01T00:00:00Z", oos_end_utc: "2025-06-30T00:00:00Z" }, journey: [{ key: "optimization", label: "Optimización", kind: "optimization", available: true, passes: [{ pass_number: 1, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }, { fast: 10 }, { fast: 12 }, { fast: 14 }, { fast: 16 }, { fast: 18 }, { fast: 20 }] }, grid_metrics_json: { available: true, value: [{ net: 100 }] }, scores_json: { available: true, value: [0.7] }, objective_name: "net", best_index: 0, best_params_json: { available: true, value: { fast: 10 } }, best_score: 0.7, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }] }, { key: "sensitivity", label: "Sensibilidad", available: true, base_params_json: { available: true, value: { fast: 10 } }, grid_points_json: { available: true, value: [{ fast: 8 }] }, grid_metrics_json: { available: true, value: [{ net: 80 }] }, robust_point_fraction: 0.8, baseline_net_profit: 100, evaluation_window: { from_utc: "2024-01-01T00:00:00Z", to_utc: "2024-06-30T00:00:00Z" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "classic_walk_forward", label: "Walk-forward clásico", available: true, fold_windows_json: { available: true, value: [{ train: "2024", test: "2025" }] }, fold_metrics_json: { available: true, value: [{ net: 75 }] }, profitable_fold_fraction: 0.75, max_fold_profit_share: 0.4, provenance_authentication: { status: "recorded_only" }, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "monte_carlo", label: "Monte Carlo", available: true, result_json: { available: true, value: { distributions: { drawdown: [1, 2] }, criteria: { p90: 2 } } }, real_max_drawdown: 20, passed: true, recorded_at_utc: "2025-06-20T00:00:00Z" }, { key: "professional_attempts", label: "Intentos autenticados", available: true, attempts: [{ attempt_id: "attempt-1", stage: "winner-revalidation", ordinal: 1, shortlist_position: 1, retry_ordinal: 1, dispatched_at_utc: "2025-06-19T00:00:00Z", committed_at_utc: "2025-06-20T00:00:00Z", verdict: "PASS", state: "COMMITTED", receipt_authentication: { status: "authenticated" } }] }], limitations: ["Balance samples are realized balance, not floating equity.", "report files are not database-bound evidence in this projection"] };
     const pilotDetail = { ...detail, source: { id: "pilot", label: "Piloto" }, identity: { ...detail.identity, strategy_id: "Estrategia piloto" } };
     const rejectedCatalogueItem = {
       candidate_id: "20260804-xauusd-h4-macd-rsi-c001", strategy_id: "MACD RSI", symbol: "XAUUSD", timeframe: "H4", verdict: "rejected", completed_at_utc: "2026-08-04T00:00:00Z",
@@ -274,6 +518,34 @@ describe("final-results visual DOM contracts", () => {
       "Operaciones cerradas: 190",
       "Operaciones cerradas: 96",
     ]);
+    // The SAME role-aware block serves every existing phase, and each block carries a
+    // value ONLY that role measured. The card is chosen by the PHASE: a payload whose
+    // own role claim disagrees is reported, never presented under another heading.
+    expect(phaseCards.map((card) => card.dataset.phase)).toEqual(["exploratory-is", "selected-is", "final-oos"]);
+    const roleSentinel = { "exploratory-is": 4111.5, "selected-is": 4222.5, "final-oos": 4333.5 };
+    const roleHeading = {
+      "exploratory-is": "Detalle ampliado del IS exploratorio M1",
+      "selected-is": "Detalle ampliado del IS revalidado M4",
+      "final-oos": "Detalle ampliado del OOS final M4",
+    };
+    for (const card of phaseCards) {
+      const phase = card.dataset.phase;
+      const block = card.querySelector(".snapshot-block");
+      const role = block.dataset.snapshotRole;
+      expect(card.dataset.expectedSnapshotRole).toBe(role);
+      expect(block.dataset.snapshotPhase).toBe(phase);
+      expect(block.dataset.snapshotAvailable).toBe("true");
+      expect(block.querySelector(".snapshot-head h4").textContent).toBe(roleHeading[phase]);
+      expect(block.querySelector("[data-group='economy'] [data-metric='net_profit']").textContent).toContain(formatSpanishNumber(roleSentinel[phase]));
+      expect(block.querySelector(".snapshot-identity").textContent).toContain(`candidate-${role}`);
+      expect(block.querySelector(".snapshot-identity").textContent).toContain(`run-${role}`);
+      const clock = block.querySelector(".snapshot-summary-times [data-field='first_trade_at']");
+      expect(clock.textContent).toContain("broker_server_naive_unknown_offset");
+      expect(clock.textContent).not.toContain("UTC");
+      for (const [otherPhase, sentinel] of Object.entries(roleSentinel)) {
+        if (otherPhase !== phase) expect(block.textContent).not.toContain(formatSpanishNumber(sentinel));
+      }
+    }
     expect(document.querySelector(".detail-meta").textContent).toContain("01 jul 2025");
     expect([...document.querySelectorAll("dl")].every((list) => [...list.children].every((row) => row.querySelector(":scope > dt") && row.querySelector(":scope > dd")))).toBe(true);
     const headlineMetrics = document.querySelectorAll(".metric-strip > .metric-item");
@@ -298,7 +570,32 @@ describe("final-results visual DOM contracts", () => {
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelectorAll(".comparison-card")).toHaveLength(2);
     expect(document.querySelector(".selected-context").textContent).toContain("No existe una estadística global");
+    // No independence and no DEPENDENCE is claimed anywhere: the two runs are stated as
+    // separate executions whose own evidence cannot affirm statistical independence, in the
+    // ONE neutral sentence this page uses for it.
+    expect(document.querySelector(".selected-context").textContent)
+      .toContain("Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.");
+    expect(document.querySelector(".selected-context").textContent).not.toContain("muestras independientes");
+    // The combined route now also carries the grouped descriptive table, whose columns come
+    // from the two EXACT roles' own retained values -- and, on this fixture, whose delta is
+    // refused because the evidenced execution model is unknown, while both originals stay visible.
+    const combinedComparison = document.querySelector("#runview .comparison-panel");
+    expect(combinedComparison.dataset.comparisonAvailable).toBe("true");
+    expect(combinedComparison.dataset.comparisonPair).toBe("selected-is:final-oos");
+    const combinedTable = combinedComparison.querySelector("table.comparison-table");
+    expect(combinedTable.querySelectorAll("thead th[scope='col']")).toHaveLength(4);
+    expect(combinedTable.querySelectorAll("tr.comparison-group-row > th[scope='colgroup']").length).toBeGreaterThanOrEqual(9);
+    expect(combinedTable.querySelectorAll("tr[data-comparison-summary]").length).toBe(19);
+    const combinedMoney = combinedTable.querySelector("tr[data-comparison-metric='net_profit']");
+    expect(combinedMoney.dataset.comparisonStatus).toBe("not_comparable");
+    expect(combinedMoney.textContent).toContain(formatSpanishNumber(4222.5));
+    expect(combinedMoney.textContent).toContain(formatSpanishNumber(4333.5));
+    expect(combinedMoney.querySelector(".comparison-delta").textContent).toContain("required_context_unavailable:model");
     expect(document.querySelector("#evidencia").textContent).toContain("Las muestras de balance son balance realizado");
+    expect(document.querySelector("#evidencia").textContent)
+      .toContain("Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.");
+    expect(document.querySelector("#evidencia").textContent).not.toContain("muestras independientes");
+    expect(document.querySelector("#evidencia").textContent).not.toContain("pruebas IS y OOS son independientes");
     expect(document.querySelector("#evidencia .evidence-grid > section:last-child").textContent).not.toContain("report files are not database-bound evidence in this projection");
 
     const { structuredValue } = await import("./page.js");
@@ -329,7 +626,18 @@ describe("final-results visual DOM contracts", () => {
     const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
     expect(css).toContain("--section-index: #6f5f49");
     expect(css).toMatch(/\.structured-value span\s*\{[^}]*overflow-wrap:\s*anywhere\s*;/);
-    expect(css).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
+    // The page may not acquire a fixed width that would push a 390px viewport into
+    // horizontal overflow. Exactly one rule is allowed a readable fixed width -- the
+    // comparison table -- and only because its own labelled region scrolls it, so
+    // the guard is asserted with that one rule removed and keeps its purpose for the
+    // rest of the stylesheet. It is not evaded with different units.
+    const withoutLocalScroll = css.replace(/\.comparison-table\s*\{[^}]*\}/g, "");
+    expect(withoutLocalScroll).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
+    expect(css).toMatch(/\.comparison-table\s*\{[^}]*min-width:\s*720px/);
+    // The counters may not carry a negative offset: an empty counters block would
+    // otherwise pull the block below it up into the intro, which is the overlap a
+    // waiting or failing catalogue used to produce.
+    expect(css).not.toMatch(/\.counters\s*\{[^}]*margin:\s*-/);
 
     window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260804-xauusd-h4-macd-rsi-c001#recorrido");
     window.dispatchEvent(new PopStateEvent("popstate"));
@@ -344,6 +652,11 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector("#runview svg")).toBeNull();
     expect(document.querySelector("[data-view='oos']").textContent).toContain("modelo no autenticado");
     expect(document.querySelector("[data-view='oos']").textContent).not.toContain("M4");
+    // The phase selector is a named container of the three buttons, not an unnamed
+    // div: the name is what a screen reader announces before the controls.
+    const phaseSelector = document.querySelector(".selector");
+    expect(phaseSelector.getAttribute("role")).toBe("group");
+    expect(phaseSelector.getAttribute("aria-label")).toBe("Seleccionar fase");
     document.querySelector("[data-view='is']").click();
     expect(document.querySelector("[data-view='is']").getAttribute("aria-pressed")).toBe("true");
     expect(document.querySelector("[data-view='oos']").getAttribute("aria-pressed")).toBe("false");
@@ -365,10 +678,19 @@ describe("final-results visual DOM contracts", () => {
     document.querySelector("[data-view='is']").click();
     expect(document.querySelector(".metric-strip").textContent).toContain("155,3 USD");
     expect(document.querySelector("[data-view='is']").textContent).toBe("IS histórico documentado");
+    // The fallback's own card states the absence of a retained extension instead of
+    // borrowing the selected role's block or the initial run's evidence.
+    const fallbackCard = document.querySelector(".phase-card[data-phase='selected-is']");
+    expect(fallbackCard.querySelector(".snapshot-block").dataset.snapshotAvailable).toBe("false");
+    expect(fallbackCard.querySelector(".snapshot-block").textContent).toContain("extensión no registrada");
+    expect(fallbackCard.querySelectorAll(".snapshot-metric")).toHaveLength(0);
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
     expect(document.querySelectorAll("#runview .chart-legend span")).toHaveLength(1);
     expect(document.querySelector("#runview .reset-marker")).toBeNull();
+    // Neither run retains its own extension here, so the grouped comparison computes
+    // nothing and states that it does not fill the missing column from another run.
+    expect(document.querySelector("#runview .comparison-panel").dataset.comparisonAvailable).toBe("false");
     rejectedDetail.final_oos = run;
     rejectedDetail.campaign_spec = { OOS_IS_CONTAMINATED: { what: "Persisted original warning" } };
     await reopenRejected();
@@ -378,6 +700,7 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
     expect(document.querySelector("#runview").textContent).toContain("100.000 USD");
     expect(document.querySelector("#runview .reset-marker")).toBeNull();
+    expect(document.querySelector("#runview .comparison-panel").dataset.comparisonAvailable).toBe("false");
   });
 });
 
@@ -408,3 +731,1696 @@ describe("no-network favicon declarations", () => {
 });
 
 afterEach(() => { vi.restoreAllMocks(); window.history.replaceState(null, "", "/"); });
+
+const SUMMARY_VALUE_FIELDS = ["net_profit", "gross_profit", "gross_loss", "profit_factor", "return_to_max_drawdown", "trade_count", "deal_count", "max_drawdown", "max_drawdown_percent", "max_stagnation_days", "expected_payoff", "win_rate_percent", "average_win", "average_loss", "final_balance"];
+const SUMMARY_TIME_FIELDS = ["first_trade_at", "last_trade_at", "balance_series_starts_at", "balance_series_ends_at"];
+
+function summaryUnit(field) {
+  if (field.endsWith("_percent")) return "percent";
+  if (field === "max_stagnation_days") return "days";
+  if (field === "trade_count" || field === "deal_count") return "count";
+  if (field === "profit_factor" || field === "return_to_max_drawdown") return "ratio";
+  return "account_currency";
+}
+
+// A faithful minimal summary section: the fifteen numeric fields the API serves
+// plus the four timestamps, each with the clock it was read on.
+function summarySection() {
+  return {
+    available: true,
+    unavailable_reason: null,
+    values: SUMMARY_VALUE_FIELDS.map((field) => {
+      const unit = summaryUnit(field);
+      return {
+        field,
+        value: field === "net_profit" ? 1234.5 : 1,
+        status: "available",
+        reason: "performance_summary_naive_broker_time",
+        unit,
+        basis: "performance-summary-v1",
+        population: "closing_deal_rows",
+        currency: unit === "account_currency" ? "USD" : null,
+      };
+    }),
+    timestamps: SUMMARY_TIME_FIELDS.map((field) => ({
+      field,
+      value: field === "balance_series_starts_at" ? "2024-01-01T00:00:00" : "2024-01-01T00:02:00",
+      status: "available",
+      reason: "performance_summary_naive_broker_time",
+      clock: "broker_server_naive_unknown_offset",
+    })),
+    time_context: {
+      clock: "broker_server_naive_unknown_offset",
+      clock_reason: "summary_times_are_the_report_own_naive_broker_timestamps",
+      window_from: "2024-01-01",
+      window_to: "2024-03-01",
+      window_status: "available",
+      window_reason: "dispatch_supplied_measured_window",
+    },
+  };
+}
+
+function withSummaryField(section, field, patch) {
+  return { ...section, values: section.values.map((item) => item.field === field ? { ...item, ...patch } : item) };
+}
+
+function snapshotPayload(overrides = {}) {
+  return {
+    snapshot: {
+      available: true,
+      unavailable_reason: null,
+      identity: {
+        candidate_id: "20260804-eurusd-d1-rsi2-connors-001",
+        run_identity: "9f1c",
+        stage: "in-sample",
+        role: "initial_is",
+        attempt_identity: null,
+        schema_version: 1,
+        calculation_version: "backtest-snapshot-v1",
+        rich_calculation_version: "backtest-rich-v1",
+      },
+      evidence: {
+        report_sha256: "a".repeat(64),
+        raw_report_sha256: "a".repeat(64),
+        raw_report_byte_length: 4096,
+        evidence_locator: "fixture:retained-native-report",
+        snapshot_created_at_utc: "2026-09-30T12:00:00Z",
+        recorded_at_utc: "2026-09-30T12:00:00Z",
+        persisted_generations: 1,
+      },
+      context: {
+        model: { value: null, status: "unavailable", reason: "execution_model_is_not_evidenced_by_this_run", source_ref: null },
+        configured_start: { value: "2024-01-01T00:00:00Z", status: "available", reason: "declared_campaign_window_start", source_ref: "campaign:c#declared_train_window" },
+        configured_end: { value: "2024-03-01T00:00:00Z", status: "available", reason: "declared_campaign_window_end", source_ref: "campaign:c#declared_train_window" },
+        configured_clock: { value: "declared_campaign_window_utc", status: "available", reason: "campaign_window_is_a_declared_utc_contract", source_ref: "campaign:c#declared_train_window" },
+        observed_clock: { value: "broker_server_naive_unknown_offset", status: "available", reason: "source_evidenced", source_ref: "sha256:a#Deals:time" },
+      },
+      groups: [
+        { key: "economy", label: "Economía", metrics: [
+          { registry: "rich", identifier: "net_profit", meaning: "Beneficio neto <script>", unit: "account_currency", source: "rtb_derived", basis: "signed_economics", formula_version: "performance-summary-v1", curve_basis: "balance", count_basis: "closing_deal_rows", window_basis: "full_report_window", value: 1234.5, status: "available", reason: "reused_rtb_derivation", currency: "USD", sample_size: 130, sample_basis: "closing_deal_rows", quality_flags: [] },
+          { registry: "rich", identifier: "profit_factor", meaning: "Factor de beneficio", unit: "ratio", source: "rtb_derived", basis: "nonnegative_ratio", formula_version: "performance-summary-v1", curve_basis: "balance", count_basis: "closing_deal_rows", window_basis: "full_report_window", value: null, status: "unavailable", reason: "undefined_for_this_sample", currency: null, sample_size: null, sample_basis: "not_applicable", quality_flags: [] },
+        ] },
+        { key: "trades", label: "Operaciones y muestras", metrics: [
+          { registry: "native", identifier: "completed_trade_count", meaning: "Ciclos completos", unit: "count", source: "rtb_derived", basis: "completed_round_trip", formula_version: "pairer-volume-lifecycle-v1", curve_basis: "not_applicable", count_basis: "completed_round_trip", window_basis: "full_report_window", value: 65, status: "available", reason: "unambiguous_ordered_volume_closure", currency: null, sample_size: 130, sample_basis: "source_deal_rows", quality_flags: [] },
+        ] },
+        { key: "integrity", label: "Atribución y exposición", metrics: [
+          { registry: "rich", identifier: "orphan_count", meaning: "Tramos emparejados marcados como huérfanos", unit: "count", source: "rtb_derived", basis: "nonnegative_count", formula_version: "reporting-integrity-v1", curve_basis: "balance", count_basis: "paired_net_slices", window_basis: "full_report_window", value: 0, status: "available", reason: "reused_rtb_derivation", currency: null, sample_size: 11, sample_basis: "paired_net_slices", quality_flags: [] },
+        ] },
+      ],
+      panels: [
+        { key: "paired_net_significance", label: "Error de muestreo", kind: "significance", status: "available", reason: "wald_interval_on_paired_net_hit_rate", references: [], rows: [
+          { key: "interval", label: "Intervalo", is_empty: false, measures: [
+            { name: "margin_percentage_points", unit: "percent", value: -0.66, status: "available", reason: "net_hit_rate_margin" },
+            { name: "confidence_low_percent", unit: "percent", value: null, status: "unavailable", reason: "undefined_for_this_sample" },
+          ] },
+        ], flags: [
+          { identifier: "interval_contains_breakeven", meaning: "El intervalo contiene el equilibrio", value: true, status: "available", reason: "evidenced_boolean" },
+        ] },
+        { key: "declared_cost_scenario", label: "Escenario de costos declarado", kind: "costs", status: "not_applicable", reason: "no_cost_model_was_declared_for_this_run", references: [], rows: [], flags: [] },
+      ],
+      notes: ["Balance samples are realized balance, not floating equity."],
+      summary: summarySection(),
+      ...overrides,
+    },
+  };
+}
+
+describe("retained extension detail renderer", () => {
+  it("renders grouped metrics with unit, basis, source, availability and denominators", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml, snapshotStatusLabel, snapshotUnitLabel } = await import("./page.js");
+    expect(snapshotStatusLabel("available")).toBe("Disponible");
+    expect(snapshotStatusLabel("unknown-state")).toBe("unknown-state");
+    expect(snapshotUnitLabel("account_currency")).toBe("Moneda de la cuenta");
+    expect(snapshotUnitLabel("weird-unit")).toBe("weird-unit");
+
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload());
+    expect(host.querySelector(".snapshot-block").dataset.snapshotAvailable).toBe("true");
+    expect(host.querySelector(".snapshot-head").textContent).toContain("backtest-rich-v1");
+    expect(host.querySelectorAll(".snapshot-metric")).toHaveLength(4);
+    const economy = host.querySelector("[data-group='economy']");
+    expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("1234,5 USD");
+    expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("signed_economics");
+    expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("performance-summary-v1");
+    expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("n = 130");
+    expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("closing_deal_rows");
+    expect(economy.querySelector("[data-metric='profit_factor']").textContent).toContain("undefined_for_this_sample");
+    expect(economy.querySelector("[data-metric='profit_factor']").textContent).toContain("No disponible");
+    expect(host.querySelector("[data-group='trades']").textContent).toContain("Recuento");
+    expect(host.querySelector(".snapshot-context").textContent).toContain("execution_model_is_not_evidenced_by_this_run");
+    expect(host.querySelector(".snapshot-context").textContent).toContain("declared_campaign_window_utc");
+    expect(host.querySelector(".snapshot-evidence").textContent).toContain("4096");
+    expect(host.querySelector(".snapshot-evidence").textContent).toContain("a".repeat(64));
+    expect(host.querySelector("[data-panel='paired_net_significance']").textContent).toContain("margin_percentage_points: -0,66");
+    expect(host.querySelector("[data-panel='paired_net_significance']").textContent).toContain("confidence_low_percent: —");
+    expect(host.querySelector("[data-panel='paired_net_significance']").textContent).toContain("Sí");
+    expect(host.querySelector("[data-panel='declared_cost_scenario']").textContent).toContain("no_cost_model_was_declared_for_this_run");
+    expect(host.querySelector(".snapshot-notes").textContent).toContain("floating equity");
+    expect(host.textContent).not.toContain("{\"");
+    expect(host.innerHTML).toContain("&lt;script&gt;");
+    expect(host.querySelectorAll("script")).toHaveLength(0);
+  });
+
+  it("labels each sample population in Spanish and never invents one", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml, snapshotPopulationLabel } = await import("./page.js");
+    expect(snapshotPopulationLabel("paired_net_slices")).toContain("cierres parciales");
+    expect(snapshotPopulationLabel("completed_operation")).toContain("contadas una vez");
+    expect(snapshotPopulationLabel("invented_population")).toBe("");
+
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload());
+    const orphan = host.querySelector("[data-metric='orphan_count']");
+    // The raw token stays visible beside its Spanish reading, and the reading names
+    // the SLICE population rather than a count of finished operations.
+    expect(orphan.textContent).toContain("paired_net_slices");
+    expect(orphan.textContent).toContain("cierres parciales");
+    expect(orphan.textContent).toContain("n = 11");
+    // The summary section labels its own populations the same way, so no reader has
+    // to decode a token in one section that the next section translates.
+    // The closing-deal population is named after the DEAL ROWS it counts, and the
+    // completed-operation population is the only one that says "operaciones
+    // completadas": a closing deal is one report row, a completed operation is a
+    // provable full lifecycle, and a paired slice is a third thing again.
+    expect(snapshotPopulationLabel("closing_deal_rows")).toContain("deals de cierre");
+    expect(snapshotPopulationLabel("closing_deal_rows")).not.toContain("operaciones");
+    expect(snapshotPopulationLabel("winning_closing_deal_rows")).toContain(
+      "deals de cierre ganadores"
+    );
+    expect(snapshotPopulationLabel("losing_closing_deal_rows")).toContain(
+      "deals de cierre perdedores"
+    );
+    expect(snapshotPopulationLabel("completed_operation")).toContain("operaciones completadas");
+    expect(host.querySelector("[data-field='net_profit']").textContent).toContain(
+      "deals de cierre (bruto)"
+    );
+    expect(host.querySelector("[data-field='trade_count']").textContent).toContain(
+      "Deals de cierre contados"
+    );
+    const completed = host.querySelector("[data-metric='completed_trade_count']");
+    expect(completed.textContent).toContain("completed_round_trip");
+    expect(completed.textContent).toContain("ciclo completo");
+    expect(completed.textContent).not.toContain("cierres parciales");
+
+    // An unknown population has no label, and none is fabricated for it -- for the
+    // count basis AND for the sample basis, so the row cannot show a translated
+    // population under an untranslatable one.
+    const unknown = snapshotPayload();
+    unknown.snapshot.groups[2].metrics[0].count_basis = "invented_population";
+    unknown.snapshot.groups[2].metrics[0].sample_basis = "invented_population";
+    const other = document.createElement("div");
+    other.innerHTML = phaseSnapshotHtml("exploratory-is", unknown);
+    expect(other.querySelector("[data-metric='orphan_count']").textContent).toContain(
+      "invented_population"
+    );
+    expect(other.textContent).not.toContain("cierres parciales");
+  });
+
+  it("states the absence of the extension and of an unreadable payload", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const legacy = document.createElement("div");
+    legacy.innerHTML = phaseSnapshotHtml("exploratory-is", { label: "IS exploratorio M1", available: true });
+    expect(legacy.querySelector(".snapshot-absent").textContent).toContain("extensión no registrada");
+
+    const missing = document.createElement("div");
+    missing.innerHTML = phaseSnapshotHtml("exploratory-is", {
+      snapshot: { available: false, unavailable_reason: "no_retained_extension_for_this_run" },
+    });
+    expect(missing.querySelector("[data-snapshot-available='false']").textContent).toContain(
+      "no_retained_extension_for_this_run"
+    );
+    expect(missing.querySelectorAll(".snapshot-metric")).toHaveLength(0);
+  });
+
+  it("renders the nineteen summary fields with their clock, window and basis", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload());
+
+    const section = host.querySelector(".snapshot-summary");
+    expect(section.dataset.summaryAvailable).toBe("true");
+    expect(section.querySelectorAll(".snapshot-summary-values .snapshot-summary-row")).toHaveLength(15);
+    expect(section.querySelectorAll(".snapshot-summary-times .snapshot-summary-row")).toHaveLength(4);
+    const net = section.querySelector("[data-field='net_profit']");
+    expect(net.textContent).toContain("Beneficio neto");
+    expect(net.textContent).toContain("1234,5 USD");
+    expect(net.textContent).toContain("performance-summary-v1");
+    expect(net.textContent).toContain("closing_deal_rows");
+    expect(net.textContent).toContain("Moneda de la cuenta");
+    // The two time ranges stay visibly different, and each names its own clock.
+    const firstTrade = section.querySelector("[data-field='first_trade_at']");
+    const balanceStart = section.querySelector("[data-field='balance_series_starts_at']");
+    expect(firstTrade.textContent).toContain("2024-01-01T00:02:00");
+    expect(balanceStart.textContent).toContain("2024-01-01T00:00:00");
+    expect(balanceStart.textContent).toContain("depósito inicial");
+    expect(firstTrade.textContent).toContain("broker_server_naive_unknown_offset");
+    expect(section.querySelector(".snapshot-time-context").textContent).toContain("2024-01-01 → 2024-03-01");
+    expect(section.querySelector(".snapshot-time-context").textContent).toContain("dispatch_supplied_measured_window");
+    expect(section.textContent).toContain("no la primera operación");
+  });
+
+  it("never labels an unavailable value as a measured zero", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    // A legacy payload whose reused integrity list was copied with its filler zero
+    // while the classification that would have measured it never ran.
+    const nested = withSummaryField(summarySection(), "max_stagnation_days", {
+      value: 0,
+      status: "unavailable",
+      reason: "orphan_classification_unavailable:too_few_trades",
+    });
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload({ summary: nested }));
+    const refusing = host.querySelector("[data-field='max_stagnation_days']");
+    expect(refusing.textContent).toContain("orphan_classification_unavailable:too_few_trades");
+    // No digit may appear where a refused value is shown: a filler zero from a
+    // legacy payload must not read as a measurement.
+    expect(refusing.querySelector(".snapshot-summary-value").textContent).not.toMatch(/[0-9]/);
+    // A real zero IS a result and keeps its zero.
+    const measured = withSummaryField(summarySection(), "trade_count", { value: 0 });
+    const other = document.createElement("div");
+    other.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload({ summary: measured }));
+    expect(other.querySelector("[data-field='trade_count'] .snapshot-summary-value").textContent).toBe("0");
+  });
+
+  it("states the absence of the summary section by name", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload({
+      summary: {
+        available: false,
+        unavailable_reason: "this_extension_version_predates_the_summary_section",
+        values: [],
+        timestamps: [],
+        time_context: null,
+      },
+    }));
+    const section = host.querySelector(".snapshot-summary");
+    expect(section.dataset.summaryAvailable).toBe("false");
+    expect(section.textContent).toContain("this_extension_version_predates_the_summary_section");
+    expect(section.querySelectorAll(".snapshot-summary-row")).toHaveLength(0);
+  });
+
+  it("shows the declared role and its own run identity, never another role's", async () => {
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload());
+    const identity = host.querySelector(".snapshot-identity").textContent;
+    expect(identity).toContain("initial_is");
+    expect(identity).toContain("9f1c");
+    expect(identity).toContain("No aplica");
+  });
+});
+
+// The role contract of the existing narrative page: every phase, the persisted RunRole
+// it owns and the fixture that proves it. The role ids are DERIVED from the persisted
+// contract file, and the fixture map is keyed BY role, so a role added to the contract
+// fails the coverage assertion below instead of silently losing its coverage.
+const CONTRACT_SOURCE = readFileSync(`${process.cwd()}/../backend/src/rtb/backtest_snapshot_contract.py`, "utf8");
+
+function contractRunRoles(source) {
+  const block = source.split("class RunRole(StrEnum):")[1]?.split("\nclass ")[0] ?? "";
+  return [...block.matchAll(/^ {4}([A-Z][A-Z0-9_]*) = "([a-z0-9_]+)"$/gm)].map((match) => match[2]);
+}
+
+const RUN_ROLE_IDS = contractRunRoles(CONTRACT_SOURCE);
+const ROLE_SCENARIOS = {
+  initial_is: { phase: "exploratory-is", heading: "IS exploratorio M1", sentinel: 111.5, attempt: null },
+  selected_is: { phase: "selected-is", heading: "IS revalidado M4", sentinel: 222.5, attempt: "attempt-selected_is" },
+  final_oos: { phase: "final-oos", heading: "OOS final M4", sentinel: 333.5, attempt: "attempt-final_oos" },
+};
+const ATTEMPT_BEARING_ROLES = RUN_ROLE_IDS.filter((role) => ROLE_SCENARIOS[role].attempt !== null);
+
+// The SAME role-aware extension payload for each existing phase, each carrying a value
+// ONLY that role measured, so a card can be shown to render its own role's retained
+// evidence and never another role's.
+function roleFixture(role, sentinel) {
+  const payload = snapshotPayload();
+  payload.snapshot.identity = {
+    ...payload.snapshot.identity,
+    role,
+    candidate_id: `candidate-${role}`,
+    run_identity: `run-${role}`,
+    attempt_identity: role === "initial_is" ? null : `attempt-${role}`,
+  };
+  payload.snapshot.groups[0].metrics[0].value = sentinel;
+  return payload.snapshot;
+}
+
+function roleRun(role) {
+  return { capital: { available: true, initial: 10000 }, snapshot: roleFixture(role, ROLE_SCENARIOS[role].sentinel) };
+}
+
+describe("retained extension detail for every declared run role", () => {
+  it("declares exactly one phase and one scenario per persisted run role", async () => {
+    const { SNAPSHOT_PHASE_CONTRACT } = await import("./page.js");
+    expect(RUN_ROLE_IDS.length).toBeGreaterThan(0);
+    expect(Object.keys(ROLE_SCENARIOS).sort()).toEqual([...RUN_ROLE_IDS].sort());
+    const phases = Object.entries(SNAPSHOT_PHASE_CONTRACT);
+    expect(phases.map(([, value]) => value.role).sort()).toEqual([...RUN_ROLE_IDS].sort());
+    phases.forEach(([phase, value]) => {
+      expect(ROLE_SCENARIOS[value.role].phase).toBe(phase);
+      expect(ROLE_SCENARIOS[value.role].heading).toBe(value.heading);
+    });
+    // The two decisive roles carry an authenticated attempt; the initial role carries
+    // the no-attempt sentinel, so the professional refusal cases are derived too.
+    expect(ATTEMPT_BEARING_ROLES).toEqual(RUN_ROLE_IDS.filter((role) => role !== "initial_is"));
+  });
+
+  it.each(RUN_ROLE_IDS)("renders the %s role with its own heading, context, provenance and units", async (role) => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const { phase, heading, sentinel } = ROLE_SCENARIOS[role];
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml(phase, roleRun(role));
+    const block = host.querySelector(".snapshot-block");
+    expect(block.dataset.snapshotRole).toBe(role);
+    expect(block.dataset.snapshotExpectedRole).toBe(role);
+    expect(block.dataset.snapshotPhase).toBe(phase);
+    expect(block.dataset.snapshotAvailable).toBe("true");
+    expect(block.querySelector(".snapshot-head h4").textContent).toBe(`Detalle ampliado del ${heading}`);
+    expect(block.querySelector(".snapshot-head").textContent).toContain("backtest-snapshot-v1");
+    expect(block.querySelector(".snapshot-head").textContent).toContain("backtest-rich-v1");
+    const identity = block.querySelector(".snapshot-identity").textContent;
+    expect(identity).toContain(role);
+    expect(identity).toContain(`candidate-${role}`);
+    expect(identity).toContain(`run-${role}`);
+    expect(identity).toContain(ROLE_SCENARIOS[role].attempt ?? "No aplica");
+    // The value ONLY this role measured, with its source, unit and count basis.
+    const net = block.querySelector("[data-group='economy'] [data-metric='net_profit']");
+    expect(net.textContent).toContain(formatSpanishNumber(sentinel));
+    expect(net.textContent).toContain("rtb_derived");
+    expect(net.textContent).toContain("signed_economics");
+    expect(net.textContent).toContain("performance-summary-v1");
+    expect(net.textContent).toContain("closing_deal_rows");
+    expect(net.textContent).toContain("deals de cierre (bruto)");
+    expect(net.textContent).toContain("Moneda de la cuenta");
+    expect(block.querySelector("[data-group='trades']").textContent).toContain("Recuento");
+    // An unevidenced execution model stays unknown, and it is never model 0.
+    const model = block.querySelector("[data-fact='model']");
+    expect(model.textContent).toContain("execution_model_is_not_evidenced_by_this_run");
+    expect(model.textContent).toContain("—");
+    expect(model.querySelector("dd").textContent).not.toMatch(/[0-9]/);
+    expect(block.querySelector("[data-fact='report_symbol']")).not.toBeNull();
+    // The nineteen summary fields keep the report's OWN naive broker clock.
+    expect(block.querySelectorAll(".snapshot-summary-values .snapshot-summary-row")).toHaveLength(15);
+    expect(block.querySelectorAll(".snapshot-summary-times .snapshot-summary-row")).toHaveLength(4);
+    const clock = block.querySelector(".snapshot-summary-times [data-field='first_trade_at']");
+    expect(clock.textContent).toContain("2024-01-01T00:02:00");
+    expect(clock.textContent).toContain("broker_server_naive_unknown_offset");
+    expect(clock.textContent).not.toContain("UTC");
+    expect(block.querySelector(".snapshot-time-context").textContent).toContain("dispatch_supplied_measured_window");
+    // The run's OWN persisted capital, and no currency this payload does not carry.
+    const capital = block.querySelector("[data-fact='capital']").textContent;
+    expect(capital).toContain("10.000");
+    expect(capital).not.toContain("USD");
+    // No other role's measurement is presented as this role's.
+    for (const [otherRole, scenario] of Object.entries(ROLE_SCENARIOS)) {
+      if (otherRole !== role) expect(block.textContent).not.toContain(formatSpanishNumber(scenario.sentinel));
+    }
+  });
+
+  it.each(RUN_ROLE_IDS)("refuses to present a %s payload under a phase it does not own", async (role) => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const foreignRole = RUN_ROLE_IDS.find((candidate) => candidate !== role);
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml(ROLE_SCENARIOS[foreignRole].phase, roleRun(role));
+    const block = host.querySelector(".snapshot-block");
+    expect(block.dataset.snapshotAvailable).toBe("false");
+    expect(block.dataset.snapshotRole).toBe(role);
+    expect(block.dataset.snapshotExpectedRole).toBe(foreignRole);
+    expect(block.textContent).toContain(role);
+    expect(block.textContent).toContain(foreignRole);
+    expect(block.querySelectorAll(".snapshot-metric, .snapshot-identity, .snapshot-evidence, .snapshot-group")).toHaveLength(0);
+    expect(block.textContent).not.toContain(formatSpanishNumber(ROLE_SCENARIOS[role].sentinel));
+    expect(block.textContent).not.toContain("signed_economics");
+    expect(block.textContent).not.toContain("a".repeat(64));
+  });
+
+  it("reports an undeclared role instead of picking a card for it, and escapes it", async () => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const payload = roleRun("initial_is");
+    payload.snapshot.identity.role = 'initial_is" onmouseover="alert(1)';
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", payload);
+    const block = host.querySelector(".snapshot-block");
+    expect(block.dataset.snapshotAvailable).toBe("false");
+    expect(block.querySelectorAll(".snapshot-metric")).toHaveLength(0);
+    expect(host.querySelectorAll("[onmouseover]")).toHaveLength(0);
+    expect(host.innerHTML).toContain("&quot;");
+    expect(block.textContent).not.toContain(formatSpanishNumber(ROLE_SCENARIOS.initial_is.sentinel));
+  });
+
+  it.each(RUN_ROLE_IDS)("states the absence of the extension for the %s phase", async (role) => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml(ROLE_SCENARIOS[role].phase, { available: true, label: "legacy run" });
+    const block = host.querySelector(".snapshot-block");
+    expect(block.dataset.snapshotAvailable).toBe("false");
+    expect(block.dataset.snapshotRole).toBe(role);
+    expect(block.textContent).toContain("extensión no registrada");
+    expect(block.textContent).toContain("no se reemplaza por ceros");
+    expect(block.querySelectorAll(".snapshot-metric, .snapshot-group")).toHaveLength(0);
+  });
+
+  it.each(ATTEMPT_BEARING_ROLES)("states the authenticated-attempt refusal for the %s role", async (role) => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const payload = roleRun(role);
+    payload.snapshot = {
+      available: false,
+      unavailable_reason: "no_authenticated_attempt_binding_for_this_role",
+      unavailable_detail: "authenticated_professional_source_is_unresolved",
+      identity: null, evidence: null, context: null, groups: [], panels: [], notes: [],
+      summary: { available: false, unavailable_reason: "this_extension_version_predates_the_summary_section", values: [], timestamps: [], time_context: null },
+    };
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml(ROLE_SCENARIOS[role].phase, payload);
+    const block = host.querySelector(".snapshot-block");
+    expect(block.dataset.snapshotAvailable).toBe("false");
+    expect(block.textContent).toContain("no_authenticated_attempt_binding_for_this_role");
+    expect(block.textContent).toContain("authenticated_professional_source_is_unresolved");
+    expect(block.querySelectorAll(".snapshot-metric, .snapshot-summary-row, .snapshot-group")).toHaveLength(0);
+  });
+
+  it("refuses each unsupported retained version instead of reading its values", async () => {
+    const { phaseSnapshotHtml, SNAPSHOT_SUPPORTED_VERSIONS } = await import("./page.js");
+    const unsupported = {
+      schema_version: SNAPSHOT_SUPPORTED_VERSIONS.schema + 1,
+      calculation_version: `${SNAPSHOT_SUPPORTED_VERSIONS.calculation}-v9`,
+      rich_calculation_version: `${SNAPSHOT_SUPPORTED_VERSIONS.rich}-v9`,
+    };
+    for (const [field, value] of Object.entries(unsupported)) {
+      const payload = roleRun("final_oos");
+      expect(Object.keys(payload.snapshot.identity)).toContain(field);
+      payload.snapshot.identity[field] = value;
+      const host = document.createElement("div");
+      host.innerHTML = phaseSnapshotHtml("final-oos", payload);
+      const block = host.querySelector(".snapshot-block");
+      expect(block.dataset.snapshotAvailable).toBe("false");
+      expect(block.dataset.snapshotRole).toBe("final_oos");
+      expect(block.textContent).toContain("no soportada");
+      expect(block.textContent).toContain(String(value));
+      expect(block.querySelectorAll(".snapshot-metric, .snapshot-summary-row")).toHaveLength(0);
+      expect(block.textContent).not.toContain(formatSpanishNumber(ROLE_SCENARIOS.final_oos.sentinel));
+    }
+  });
+
+  it("keeps a partial retained payload honest: absent facts and an absent summary are stated, never zero", async () => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const payload = roleRun("selected_is");
+    payload.snapshot.context = { model: { value: null, status: "unavailable", reason: "execution_model_is_not_evidenced_by_this_run" } };
+    payload.snapshot.groups = [];
+    payload.snapshot.panels = [];
+    payload.snapshot.summary = { available: false, unavailable_reason: "this_extension_version_predates_the_summary_section", values: [], timestamps: [], time_context: null };
+    payload.capital = { available: false, unavailable_reason: "persisted opening balance is unavailable" };
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("selected-is", payload);
+    const block = host.querySelector(".snapshot-block");
+    expect(block.dataset.snapshotAvailable).toBe("true");
+    expect(block.querySelectorAll(".snapshot-group, .snapshot-summary-row")).toHaveLength(0);
+    expect(block.querySelector(".snapshot-summary").textContent).toContain("this_extension_version_predates_the_summary_section");
+    const currency = block.querySelector("[data-fact='currency']");
+    expect(currency.querySelector("dd").textContent).toContain("—");
+    expect(currency.textContent).toContain("motivo no declarado en el contexto retenido");
+    expect(currency.querySelector("dd").textContent).not.toMatch(/[0-9]/);
+    const capital = block.querySelector("[data-fact='capital']");
+    expect(capital.textContent).toContain("persisted opening balance is unavailable");
+    expect(capital.querySelector("dd").textContent).not.toContain("10.000");
+  });
+
+  it("escapes retained context reasons, provenance and notes as well as metric meanings", async () => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const payload = roleRun("initial_is");
+    payload.snapshot.context.model = { value: null, status: "unavailable", reason: '<script>alert("context")</script>', source_ref: null };
+    payload.snapshot.evidence.evidence_locator = "<img src=x onerror=alert(1)>";
+    payload.snapshot.notes = ['<script>alert("note")</script>'];
+    payload.snapshot.groups[0].label = "<i>grupo</i>";
+    payload.snapshot.panels[0].label = "<b>panel</b>";
+    payload.snapshot.identity.stage = '<script>alert("stage")</script>';
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", payload);
+    expect(host.querySelectorAll("script, img, b, i")).toHaveLength(0);
+    expect(host.innerHTML).toContain("&lt;script&gt;");
+    expect(host.innerHTML).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    expect(host.textContent).toContain('<script>alert("context")</script>');
+    expect(host.textContent).toContain("<b>panel</b>");
+    expect(host.textContent).toContain("<i>grupo</i>");
+    // The role-local accents are declared in CSS for every role the contract names.
+    const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
+    for (const role of RUN_ROLE_IDS) expect(css).toContain(`[data-snapshot-role="${role}"]`);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// the GENUINELY captured chain in the existing narrative sections
+// ---------------------------------------------------------------------------
+//
+// One real three-role funnel drive (fake external MT5 ONLY) whose temporary database
+// was closed and reopened, whose two endpoints were read through the real HTTP
+// surface. The payloads below are the API's OWN narrative blocks, rendered by this
+// page's real renderer -- never a block invented here -- so this surface is pinned to
+// the same observation the React dossier and the standalone report are pinned to.
+//
+// WHERE THE ARTIFACT COMES FROM, in this order -- and the order IS the point:
+//   1. `RTB_U4B_REOPEN_PROOF`: an EXPLICIT override naming a full capture. A missing file
+//      here FAILS; it is never silently replaced by the committed core, because "the
+//      artifact named is not the artifact read" is the one thing this boundary must not
+//      absorb.
+//   2. `RTB_U4B_REOPEN_PROOF_CORE`: names the CORE the fallback reads, so a control can
+//      make the fallback unreachable without deleting anything. A missing file FAILS here
+//      for the same reason.
+//   3. Otherwise the vitest global setup PROVISIONS a complete capture through the committed
+//      producer step and hands it to this suite (`frontend/test/u4b-proof-global-setup.ts`),
+//      so gate mode is on: an absent heavy section is REFUSED, never skipped. The committed
+//      core is the OFFLINE path, selected by `RTB_U4B_REOPEN_PROOF_CORE`; there the three
+//      multi-megabyte sections (`lifecycle_cases`, `pages`, `narrative_blocks`) and every
+//      machine-local absolute path are absent, so the labels that read one SKIP -- see
+//      `requireSection`, whose reason names the command that restores them.
+// No third observation enters by either route: every byte of both artifacts came from
+// that one real drive.
+const REOPEN_PROOF_CORE = [
+  "backend", "tests", "fixtures", "reopen_proof", "u4b-reopen-proof-core.json",
+];
+/* ONE command restores the full coverage, and every skip and refusal in this file quotes it:
+ * the committed runner produces a COMPLETE capture and runs all four surfaces against it
+ * with ZERO skips. A skip here is therefore never the end of the story -- it names this. */
+const RUN_REOPEN_PROOF = "./.venv/Scripts/python.exe scripts/reopen_proof_run.py";
+
+function reopenProofCorePath() {
+  const declared = process.env.RTB_U4B_REOPEN_PROOF_CORE;
+  if (declared) {
+    if (!existsSync(declared)) {
+      throw new Error(
+        `RTB_U4B_REOPEN_PROOF_CORE names ${declared}, which is not a file; a declared path is `
+        + "never silently replaced by the committed core.",
+      );
+    }
+    return declared;
+  }
+  for (const base of [process.cwd(), `${process.cwd()}/..`]) {
+    const candidate = `${base}/${REOPEN_PROOF_CORE.join("/")}`;
+    if (existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+function reopenProofPath() {
+  const declared = process.env.RTB_U4B_REOPEN_PROOF;
+  if (declared) {
+    if (!existsSync(declared)) {
+      throw new Error(
+        `RTB_U4B_REOPEN_PROOF names ${declared}, which is not a file; an explicit override is `
+        + "never replaced by the committed core fixture.",
+      );
+    }
+    return declared;
+  }
+  const core = reopenProofCorePath();
+  if (core !== null) return core;
+  throw new Error(
+    "the after-reopen proof did not resolve: RTB_U4B_REOPEN_PROOF is unset and the committed "
+    + `core ${REOPEN_PROOF_CORE.join("/")} was not found from the Vitest root. Run the `
+    + `complete capture with: ${RUN_REOPEN_PROOF}`,
+  );
+}
+
+function capturedProof() {
+  return JSON.parse(readFileSync(reopenProofPath(), "utf8"));
+}
+
+/* The three multi-megabyte sections the committed core does NOT carry.
+ *
+ * A label that reads an ABSENT section SKIPS here, naming the command that runs the complete
+ * capture, instead of failing on data a checkout deliberately does not ship. The skip is not
+ * a silent gap: `scripts/reopen_proof_run.py` runs this whole suite against a complete
+ * capture with zero skips, and that is what the reason tells the reader to run.
+ *
+ * GATE MODE IS THE OPPOSITE ANSWER, on purpose. When the vitest global setup provisioned the
+ * capture for this run (`frontend/test/u4b-proof-global-setup.ts`), the artifact was verified
+ * COMPLETE before any suite started, so an absent section means the artifact the labels were
+ * handed is not the one that was verified -- and a skip there would be the hole `npm test`
+ * exists to close. It REFUSES instead: never a skip, never a weakened assertion. */
+function gateMode() {
+  return process.env.RTB_U4B_REOPEN_PROOF_GATE === "1";
+}
+
+function requireSection(context, capture, section) {
+  if (capture[section] === undefined) {
+    if (gateMode()) {
+      throw new Error(
+        `the gate's capture omits capture.${section}, which this label requires. In gate `
+        + "mode the artifact is verified COMPLETE before the suites run, so a missing section "
+        + "here means the artifact the labels were handed is not that capture: "
+        + `${process.env.RTB_U4B_REOPEN_PROOF}. A skip on this path is never the answer.`,
+      );
+    }
+    context.skip(
+      `the committed core fixture omits capture.${section}; that section is only in the `
+      + `complete capture. Run it with: ${RUN_REOPEN_PROOF}`,
+    );
+  }
+}
+
+/* THE NARRATIVE SURFACE'S OWN HALF OF THE GATE'S REFUSAL.
+ *
+ * Its two `capture.narrative_blocks` labels read a section the committed core omits, so with
+ * the gate's capture in hand an absent section is REFUSED here rather than skipped: the
+ * artifact was verified complete before this suite ran. A fake context and a fake capture keep
+ * the control to milliseconds, and the offline tier (the committed core) still skips. */
+describe("the gate handoff that hands the narrative labels their capture", () => {
+  it("refuses a required narrative section the gate's capture omits, and still skips it offline", () => {
+    const skipped = [];
+    const context = { skip: (why) => skipped.push(why) };
+    const previous = process.env.RTB_U4B_REOPEN_PROOF_GATE;
+    try {
+      process.env.RTB_U4B_REOPEN_PROOF_GATE = "1";
+      expect(() => requireSection(context, {}, "narrative_blocks")).toThrow(/the gate's capture omits/);
+      expect(skipped).toEqual([]);
+      process.env.RTB_U4B_REOPEN_PROOF_GATE = "0";
+      requireSection(context, {}, "narrative_blocks");
+      expect(skipped).toHaveLength(1);
+      expect(skipped[0]).toContain("committed core fixture omits");
+      expect(skipped[0]).toContain("narrative_blocks");
+    } finally {
+      if (previous === undefined) delete process.env.RTB_U4B_REOPEN_PROOF_GATE;
+      else process.env.RTB_U4B_REOPEN_PROOF_GATE = previous;
+    }
+  });
+});
+
+/** The CALLER-declared context facts the contract itself enumerates.
+ *
+ * Read from `RunContext`'s own source rather than from a second hand-kept list, so a
+ * fact added upstream has to reach this page instead of quietly losing its coverage. */
+function contractContextFields() {
+  const body = CONTRACT_SOURCE.split("class RunContext(_Frozen):")[1]?.split("\nclass ")[0] ?? "";
+  return [...body.matchAll(/^ {4}([a-z_]+):/gm)].map((match) => match[1]);
+}
+
+/* The VISIBLE text of one measured value, with the nested unit label removed.
+ *
+ * The page renders `${measured}${currency}<small class="snapshot-unit">…`, so reading
+ * the cell verbatim would compare a measurement against the unit it is labelled with.
+ * This strips only the page's OWN nested labels and never recomputes a number. */
+function visibleMeasured(cell) {
+  const clone = cell.cloneNode(true);
+  clone.querySelectorAll("small").forEach((node) => node.remove());
+  return clone.textContent ?? "";
+}
+
+/* The number a reader sees, parsed back out of the page's own Spanish display format
+ * (`.` thousands, `,` decimal), or `null` when the cell holds NO numeric representation.
+ * `null` is the point: stripping a dash, an empty cell or a word down to an empty string
+ * and letting `Number("")` answer a fabricated ZERO is exactly the false measurement
+ * this guard exists to prevent. */
+function visibleNumber(text, metric) {
+  /* The DECLARED grammar of this page's own presenter (`formatSpanishNumber`, es-ES Intl),
+   * and nothing wider: a four-digit number is printed UNGROUPED ("1525") while five digits
+   * and up are grouped in threes ("12.345,5"), "," carries at most two decimals, a numeric
+   * body is always present (so a blank, an em-dash or a word is refused instead of being
+   * parsed to 0), a count carries no decimals, and the only suffix allowed is the metric's
+   * OWN currency -- appended exactly when the payload records one, so an unrelated suffix
+   * ("57 ops", "1.234,50 EUR") is refused. A grouped numeral is accepted only when EVERY
+   * group past the first is exactly three digits. */
+  const value = String(text);
+  const currency = metric && metric.currency ? ` ${metric.currency}` : "";
+  let body = value;
+  if (currency && value.endsWith(currency)) {
+    body = value.slice(0, value.length - currency.length);
+  } else if (/[A-Za-z]/.test(value)) {
+    return null;
+  }
+  const decimals = metric && metric.unit === "count" ? "" : "(?:,\\d{1,2})?";
+  const numeral = "(?:\\d+|\\d{1,3}(?:\\.\\d{3})+)";
+  if (!new RegExp(`^-?${numeral}${decimals}$`).test(body)) return null;
+  return Number(body.replace(/\./g, "").replace(",", "."));
+}
+
+/* The page's own promise, checked against its own payload: a refused value is a dash with
+ * no digits in it and never a fabricated number, a count is shown as its own integer, and
+ * a money or ratio figure is shown to the two decimals this presenter declares. */
+function expectVisibleValue(cellText, metric) {
+  const text = String(cellText);
+  if (metric.status !== "available") {
+    expect(text.startsWith("—")).toBe(true);
+    expect(text).not.toMatch(/[0-9]/);
+    return;
+  }
+  const visible = visibleNumber(text, metric);
+  expect(visible, `no numeric value was displayed for ${text}`).not.toBeNull();
+  if (metric.unit === "count") {
+    expect(Number.isInteger(metric.value)).toBe(true);
+    expect(visible).toBe(metric.value);
+    return;
+  }
+  expect(Math.abs(visible - metric.value)).toBeLessThanOrEqual(0.005);
+}
+
+describe("the genuinely captured chain in the existing narrative sections", () => {
+  it("renders each captured role's real narrative block from its own payload", async (context) => {
+    const { phaseSnapshotHtml, SNAPSHOT_PHASE_CONTRACT } = await import("./page.js");
+    const capture = capturedProof().capture;
+    requireSection(context, capture, "narrative_blocks");
+    expect(capture.source).toBe("real_three_role_driver_capture");
+    const phaseForRole = (role) =>
+      Object.entries(SNAPSHOT_PHASE_CONTRACT).find(([, value]) => value.role === role)?.[0] ?? null;
+    const declared = contractContextFields();
+    expect(declared.length).toBeGreaterThan(0);
+    expect(new Set(declared).size).toBe(declared.length);
+    const runIdentities = new Set();
+    const digests = new Set();
+    const models = new Map();
+
+    for (const [role, block] of Object.entries(capture.narrative_blocks)) {
+      const phase = phaseForRole(role);
+      expect(phase, `no narrative phase is declared for ${role}`).toBeTruthy();
+      const snapshot = block.snapshot;
+      const host = document.createElement("div");
+      host.innerHTML = phaseSnapshotHtml(phase, block);
+      const section = host.querySelector(".snapshot-block");
+      // The PHASE decides the card, and this payload's own role is the phase's role.
+      expect(section.dataset.snapshotAvailable).toBe("true");
+      expect(section.dataset.snapshotRole).toBe(role);
+      expect(section.dataset.snapshotExpectedRole).toBe(role);
+      expect(section.dataset.snapshotPhase).toBe(phase);
+      // The identity the reader resolved, restated from the block's OWN identity.
+      const identity = snapshot.identity;
+      const identityText = section.querySelector(".snapshot-identity").textContent;
+      expect(identityText).toContain(role);
+      expect(identityText).toContain(String(identity.run_identity));
+      expect(identityText).toContain(identity.attempt_identity ?? "No aplica");
+      // The three contract versions this retained row was written under.
+      const head = section.querySelector(".snapshot-head").textContent;
+      expect(head).toContain(String(identity.schema_version));
+      expect(head).toContain(identity.calculation_version);
+      expect(head).toContain(identity.rich_calculation_version);
+      // EVERY declared context fact travels: each one is carried by this role's own
+      // extension AND rendered from its own value or its own explicit absence.
+      for (const name of declared) {
+        expect(Object.keys(snapshot.context)).toContain(name);
+      }
+      const facts = new Map();
+      for (const node of section.querySelectorAll("[data-fact]")) {
+        facts.set(node.getAttribute("data-fact"), node);
+      }
+      for (const name of declared) {
+        expect(facts.has(name), `no context fact was rendered for ${name}`).toBe(true);
+      }
+      for (const [key, node] of facts) {
+        const dd = node.querySelector("dd").textContent;
+        if (key === "capital") {
+          // The run's OWN persisted capital, never a program-wide default.
+          const capital = block.capital;
+          if (capital && capital.available !== false && typeof capital.initial === "number") {
+            expect(dd).toContain(formatSpanishNumber(capital.initial));
+          } else {
+            expect(dd).toContain("—");
+          }
+          continue;
+        }
+        const fact = snapshot.context[key];
+        expect(fact, `the rendered fact ${key} is not in the captured context`).toBeTruthy();
+        if (fact.status === "available") {
+          expect(dd).toContain(String(fact.value));
+        } else {
+          expect(dd).toContain("—");
+          expect(dd).toContain(fact.reason);
+        }
+        if (fact.source_ref) {
+          // The fact's OWN provenance is displayed, escaped, under the same class the
+          // other surfaces use for it.
+          expect(node.querySelector("small.snapshot-id").textContent).toBe(fact.source_ref);
+        } else {
+          // ...and an absent source draws NOTHING rather than an empty element.
+          expect(node.querySelector("small.snapshot-id")).toBeNull();
+        }
+      }
+      models.set(role, snapshot.context.model);
+      // The nineteen summary fields, from the payload's own section, each with the
+      // VISIBLE value, unit, basis, population and status this page draws for it.
+      const { snapshotStatusLabel, snapshotUnitLabel, snapshotPopulationLabel } =
+        await import("./page.js");
+      const summary = snapshot.summary;
+      expect(summary.available).toBe(true);
+      expect(section.querySelectorAll(".snapshot-summary-values .snapshot-summary-row"))
+        .toHaveLength(summary.values.length);
+      for (const item of summary.values) {
+        const row = section.querySelector(`[data-field="${item.field}"]`);
+        expect(row, `no summary row was rendered for ${item.field}`).not.toBeNull();
+        const cell = row.querySelector(".snapshot-summary-value");
+        expectVisibleValue(visibleMeasured(cell), item);
+        expect(row.querySelector(".snapshot-unit").textContent)
+          .toContain(snapshotUnitLabel(item.unit));
+        expect(row.textContent).toContain(snapshotStatusLabel(item.status));
+        expect(row.textContent).toContain(item.basis);
+        expect(row.textContent).toContain(item.population);
+        if (snapshotPopulationLabel(item.population)) {
+          expect(row.textContent).toContain(snapshotPopulationLabel(item.population));
+        }
+        if (item.status !== "available") {
+          expect(row.textContent).toContain(item.reason);
+        }
+      }
+      expect(section.querySelectorAll(".snapshot-summary-times .snapshot-summary-row"))
+        .toHaveLength(summary.timestamps.length);
+      for (const item of summary.timestamps) {
+        const row = section.querySelector(`[data-field="${item.field}"]`);
+        expect(row, `no summary timestamp was rendered for ${item.field}`).not.toBeNull();
+        const cell = row.querySelector(".snapshot-summary-value").textContent;
+        expect(cell).toBe(item.status === "available" ? String(item.value) : "—");
+        if (item.clock) expect(row.textContent).toContain(String(item.clock));
+      }
+      // ...and the clock and the exact window it was read over.
+      const timeContext = summary.time_context;
+      const contextText = section.querySelector(".snapshot-time-context").textContent;
+      expect(contextText).toContain(String(timeContext.clock));
+      expect(contextText).toContain(String(timeContext.clock_reason));
+      expect(contextText).toContain(String(timeContext.window_reason));
+      if (timeContext.window_from && timeContext.window_to) {
+        expect(contextText).toContain(`${timeContext.window_from} → ${timeContext.window_to}`);
+      }
+      // Every retained metric, on the page, under its own group, with the VISIBLE
+      // value, unit label, status, sample and population this page draws for it.
+      let metrics = 0;
+      for (const group of snapshot.groups) {
+        for (const metric of group.metrics) {
+          const card = section.querySelector(
+            `[data-group="${group.key}"] [data-metric="${metric.identifier}"]`,
+          );
+          expect(card, `no metric card was rendered for ${metric.identifier}`).not.toBeNull();
+          expectVisibleValue(
+            visibleMeasured(card.querySelector(".snapshot-metric-value")), metric,
+          );
+          expect(card.querySelector(".snapshot-unit").textContent)
+            .toContain(snapshotUnitLabel(metric.unit));
+          expect(card.textContent).toContain(snapshotStatusLabel(metric.status));
+          expect(card.textContent).toContain(metric.meaning);
+          expect(card.textContent).toContain(metric.basis);
+          if (metric.count_basis) {
+            expect(card.textContent).toContain(metric.count_basis);
+            if (snapshotPopulationLabel(metric.count_basis)) {
+              expect(card.textContent).toContain(snapshotPopulationLabel(metric.count_basis));
+            }
+          }
+          if (metric.sample_size != null) {
+            expect(card.textContent).toContain(String(metric.sample_size));
+            expect(card.textContent).toContain(metric.sample_basis);
+          }
+          if (metric.formula_version) {
+            expect(card.textContent).toContain(metric.formula_version);
+          }
+          if (metric.status !== "available") {
+            expect(card.textContent).toContain(metric.reason);
+          }
+          if (metric.status === "available" && metric.value === 0) {
+            // A measurable zero is a RESULT: it stays a number and is never drawn as the
+            // dash an absence gets.
+            expect(visibleMeasured(card.querySelector(".snapshot-metric-value")))
+              .toMatch(/^0(?:[,.]0+)?$/);
+          }
+          metrics += 1;
+        }
+      }
+      expect(metrics).toBeGreaterThan(0);
+      // The retained evidence digests travel with the values they describe.
+      const evidence = section.querySelector(".snapshot-evidence").textContent;
+      for (const digest of [
+        snapshot.evidence.report_sha256,
+        snapshot.evidence.snapshot_content_sha256,
+        snapshot.evidence.rich_content_sha256,
+      ]) {
+        expect(evidence).toContain(digest);
+      }
+      runIdentities.add(identity.run_identity);
+      digests.add(snapshot.evidence.snapshot_content_sha256);
+    }
+
+    // Three roles, three measurements -- distinct identities and content digests.
+    expect(runIdentities.size).toBe(3);
+    expect(digests.size).toBe(3);
+    // The SAME fact means different things per role, from each role's own evidence: the
+    // two decisive runs carry model 4 while the exploratory one carries an absence.
+    expect(models.get("initial_is").status).not.toBe("available");
+    expect(models.get("initial_is").value).toBeNull();
+    for (const [role, model] of models) {
+      if (role === "initial_is") continue;
+      expect(model.status).toBe("available");
+      expect(model.value).toBe(4);
+    }
+  });
+
+  it("keeps every captured role's narrative block free of a sibling's evidence", async (context) => {
+    const { phaseSnapshotHtml, SNAPSHOT_PHASE_CONTRACT } = await import("./page.js");
+    const capture = capturedProof().capture;
+    requireSection(context, capture, "narrative_blocks");
+    const phaseForRole = (role) =>
+      Object.entries(SNAPSHOT_PHASE_CONTRACT).find(([, value]) => value.role === role)?.[0] ?? null;
+    const blocks = Object.entries(capture.narrative_blocks);
+    expect(blocks).toHaveLength(3);
+    for (const [role, block] of blocks) {
+      const host = document.createElement("div");
+      host.innerHTML = phaseSnapshotHtml(phaseForRole(role), block);
+      const text = host.textContent;
+      for (const [siblingRole, sibling] of blocks) {
+        if (siblingRole === role) continue;
+        expect(text).not.toContain(sibling.snapshot.evidence.snapshot_content_sha256);
+        expect(text).not.toContain(String(sibling.snapshot.identity.run_identity));
+      }
+    }
+  });
+
+  it("displays each fact's own escaped provenance and nothing when it is absent", async () => {
+    /* The retained context is the ONLY place a run's configured/observed facts are
+     * evidenced, so each fact's own locator is part of what the operator has to be able to
+     * read -- and it is untrusted text, copied into an HTML document. */
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const hostile = "</small></dd><img src=x onerror=alert(1)>";
+    const payload = roleRun("initial_is");
+    payload.snapshot.context = {
+      timeframe: {
+        value: "H1", status: "available", reason: "observed_post_run_ea_timeframe",
+        source_ref: "receipt:abc#post_run_evidence.actual_period",
+      },
+      model: {
+        value: null, status: "unavailable",
+        reason: "execution_model_is_not_evidenced_by_this_run", source_ref: null,
+      },
+      observed_start: {
+        value: "2020-01-01", status: "available", reason: "source_evidenced",
+        source_ref: hostile,
+      },
+    };
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("exploratory-is", payload);
+    const section = host.querySelector(".snapshot-block");
+
+    // SOURCED: the fact's own locator is shown, beside the value it describes.
+    const timeframe = section.querySelector("[data-fact='timeframe']");
+    expect(timeframe.querySelector("small.snapshot-id").textContent)
+      .toBe("receipt:abc#post_run_evidence.actual_period");
+    expect(timeframe.querySelector("dd").textContent).toContain("H1");
+
+    // MISSING: an absent source draws nothing -- not an empty element, and not a
+    // plausible-looking default -- while the fact's own absence stays stated.
+    const model = section.querySelector("[data-fact='model']");
+    expect(model.querySelector("small.snapshot-id")).toBeNull();
+    expect(model.querySelector("dd").textContent).toContain("—");
+    expect(model.textContent).toContain("execution_model_is_not_evidenced_by_this_run");
+    expect(model.textContent).toContain("No disponible");
+
+    // HOSTILE: the locator stays TEXT inside its own cell.
+    const observed = section.querySelector("[data-fact='observed_start']");
+    expect(section.querySelectorAll("img")).toHaveLength(0);
+    expect(observed.querySelector("small.snapshot-id").textContent).toBe(hostile);
+    expect(observed.innerHTML).toContain("&lt;img src=x onerror=alert(1)&gt;");
+  });
+
+  it("renders each captured AC21 population from its own endpoint output", async (context) => {
+    /* The other populations AC21 names, each rendered from the NARRATIVE ENDPOINT's own
+     * phase output for that role -- what the final report receives -- never from a block
+     * reassembled out of the dossier entry. A role the existing gates never promoted is
+     * reported as an explicit absence rather than being claimed as the case. */
+    const { phaseSnapshotHtml, SNAPSHOT_PHASE_CONTRACT, snapshotStatusLabel } =
+      await import("./page.js");
+    const capture = capturedProof().capture;
+    requireSection(context, capture, "lifecycle_cases");
+    const cases = capture.lifecycle_cases;
+    expect(Object.keys(cases).sort()).toEqual([
+      "ambiguous", "open_at_end", "partial_exit", "zero_completed",
+    ]);
+    const phaseForRole = (role) =>
+      Object.entries(SNAPSHOT_PHASE_CONTRACT).find(([, value]) => value.role === role)?.[0] ?? null;
+    for (const [name, scenario] of Object.entries(cases)) {
+      expect(scenario.case).toBe(name);
+      expect(scenario.outcome_error).toBeNull();
+      let covered = 0;
+      for (const [role, caseRole] of Object.entries(scenario.roles)) {
+        if (caseRole.shape === "baseline") {
+          // A role whose report did not carry this case is never presented as it.
+          expect(caseRole.entry).toBeNull();
+          expect(caseRole.narrative_block).toBeNull();
+          continue;
+        }
+        expect(caseRole.retained, `${name}/${role}: ${caseRole.availability}`).toBe(true);
+        const block = caseRole.narrative_block;
+        expect(block, `${name}/${role} published no narrative output`).toBeTruthy();
+        const host = document.createElement("div");
+        host.innerHTML = phaseSnapshotHtml(phaseForRole(role), block);
+        const section = host.querySelector(".snapshot-block");
+        expect(section.dataset.snapshotAvailable).toBe("true");
+        expect(section.dataset.snapshotRole).toBe(role);
+        expect(section.dataset.snapshotExpectedRole).toBe(role);
+        for (const metric of Object.values(caseRole.counts)) {
+          const card = section.querySelector(`[data-metric="${metric.identifier}"]`);
+          expect(card, `no card for ${metric.identifier} in ${name}/${role}`).not.toBeNull();
+          expectVisibleValue(
+            visibleMeasured(card.querySelector(".snapshot-metric-value")), metric,
+          );
+          expect(card.textContent).toContain(snapshotStatusLabel(metric.status));
+          if (metric.status !== "available") {
+            expect(card.textContent).toContain(metric.reason);
+          } else if (metric.value === 0) {
+            // A measurable zero stays a zero and is never drawn as an absence.
+            expect(visibleMeasured(card.querySelector(".snapshot-metric-value"))).toBe("0");
+          }
+        }
+        covered += 1;
+      }
+      expect(covered).toBeGreaterThan(0);
+    }
+  });
+
+  it("reads a measured value only from the declared numeric grammar", () => {
+    /* Positive and negative controls for the helper itself, including a direct check against
+     * the presenter's OWN output: the grammar must accept what this page prints and refuse
+     * everything else, so a permissive parse cannot pass for a measurement. */
+    const money = { unit: "account_currency", currency: "USD" };
+    const ratio = { unit: "ratio", currency: null };
+    const count = { unit: "count", currency: null };
+    expect(visibleNumber(formatSpanishNumber(1234.5), ratio)).toBe(1234.5);
+    expect(visibleNumber(formatSpanishNumber(0), ratio)).toBe(0);
+    expect(visibleNumber(formatSpanishNumber(-5), ratio)).toBe(-5);
+    // The shapes that motivated this helper: es-ES does not group a four-digit number and
+    // DOES group five digits, so both numerals must be accepted from the presenter itself.
+    expect(visibleNumber(formatSpanishNumber(1525), ratio)).toBe(1525);
+    expect(visibleNumber(formatSpanishNumber(12345.5), ratio)).toBe(12345.5);
+    expect(visibleNumber("1525", count)).toBe(1525);
+    expect(visibleNumber("1.525", count)).toBe(1525);
+    expect(visibleNumber("12.345,5", ratio)).toBe(12345.5);
+    expect(visibleNumber("1.234.567,50", ratio)).toBe(1234567.5);
+    expect(visibleNumber("0", count)).toBe(0);
+    expect(visibleNumber("57", count)).toBe(57);
+    expect(visibleNumber("-5,00", ratio)).toBe(-5);
+    expect(visibleNumber("1.000", ratio)).toBe(1000);
+    expect(visibleNumber("1.234,50 USD", money)).toBe(1234.5);
+    expect(visibleNumber("-1.234,50 USD", money)).toBe(-1234.5);
+    expect(visibleNumber("", ratio)).toBeNull();
+    expect(visibleNumber("—", ratio)).toBeNull();
+    expect(visibleNumber("abc0xyz", ratio)).toBeNull();
+    expect(visibleNumber("57 ops", count)).toBeNull();
+    expect(visibleNumber("1.2.3", ratio)).toBeNull();
+    expect(visibleNumber("12,34,56", ratio)).toBeNull();
+    expect(visibleNumber("1.2345", ratio)).toBeNull();
+    expect(visibleNumber("1.234,567", ratio)).toBeNull();
+    expect(visibleNumber("57,5", count)).toBeNull();
+    expect(visibleNumber("1.234,50 EUR", money)).toBeNull();
+    expect(visibleNumber("1.234,50USD", money)).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------
+// the descriptive selected-IS versus final-OOS comparison on the combined route
+// ---------------------------------------------------------------------------
+//
+// SYNTHETIC policy fixtures. Every number, identity and definition below is
+// constructed here to exercise the presentation of the comparability decision; none
+// of it is a captured dataset, an authenticated attempt or an operational authority.
+// The GENUINE three-role capture is exercised separately, above.
+
+function comparisonPageSkeleton() {
+  return `<header><div class="wrap brand"><b>RTB</b></div></header><main class="wrap"><section id="catalogue"><p class="kicker"></p><h1>Resultados finales</h1><div id="counters"></div><section><p id="coverage-note"></p><div id="coverage"></div></section><form id="filters"><label>Buscar <input name="search"></label><label>Activo <select name="symbol"></select></label><label>Temporalidad <select name="timeframe"></select></label><label>Veredicto <select name="verdict"><option value=""></option></select></label><button>Aplicar</button><button type="reset">Limpiar</button></form><p id="status"></p><div id="cards"></div><button id="more"></button></section><article id="detail" hidden></article></main>`;
+}
+
+function comparisonCell(identifier, overrides = {}) {
+  return {
+    registry: "rich",
+    identifier,
+    meaning: `Métrica sintética ${identifier}`,
+    unit: "account_currency",
+    source: "rtb_derived",
+    basis: "signed_economics",
+    formula_version: "performance-summary-v1",
+    curve_basis: "balance",
+    count_basis: "closing_deal_rows",
+    window_basis: "full_report_window",
+    value: 0,
+    status: "available",
+    reason: "reused_rtb_derivation",
+    currency: "USD",
+    sample_size: 12,
+    sample_basis: "closing_deal_rows",
+    quality_flags: [],
+    native_traces: [],
+    ...overrides,
+  };
+}
+
+// One synthetic snapshot per role, carrying all NINE declared evidence groups so the
+// grouped table can be checked against the group set the contract publishes. The
+// registered metrics carry the ACTUAL emitted definition tokens, so the presentation
+// exercises the same definitions the reader-facing policy pins.
+function comparisonGroupsFixture({ netProfit, factor, rate, netRate, days }) {
+  return [
+    { key: "economy", label: "Economía <b>sintética</b>", metrics: [
+      comparisonCell("net_profit", { value: netProfit, currency: null, meaning: "Beneficio neto de la ventana completa" }),
+      comparisonCell("profit_factor", { value: factor, unit: "ratio", basis: "nonnegative_ratio", currency: null, meaning: "Beneficio bruto sobre la pérdida bruta" }),
+      comparisonCell("unregistered_economy_metric", { value: 3, meaning: "Métrica no registrada" }),
+    ] },
+    { key: "risk", label: "Riesgo y drawdown", metrics: [
+      comparisonCell("balance_drawdown_maximal_percent", { value: 7.5, unit: "percent", source: "native_mt5", basis: "balance_maximal_money_event", formula_version: "native-label-v1", count_basis: "not_applicable", currency: null, sample_size: null, sample_basis: "not_applicable", meaning: "Balance Drawdown Maximal (money_percent)" }),
+    ] },
+    { key: "trades", label: "Operaciones, deals y tramos", metrics: [
+      comparisonCell("completed_trade_count", { value: 40, registry: "native_snapshot", unit: "count", basis: "completed_round_trip", formula_version: "pairer-volume-lifecycle-v1", curve_basis: "not_applicable", count_basis: "completed_round_trip", sample_basis: "source_deal_rows", currency: null, meaning: "Ciclos completos" }),
+    ] },
+    { key: "closing", label: "Estadística por deal de cierre (bruto)", metrics: [
+      comparisonCell("win_rate_percent", { value: rate, unit: "percent", basis: "bounded_percentage", currency: null, meaning: "Tasa de acierto sobre deals de cierre" }),
+    ] },
+    { key: "paired", label: "Estadística por tramo emparejado (neto)", metrics: [
+      comparisonCell("net_win_rate_percent", { value: netRate, unit: "percent", basis: "bounded_percentage", formula_version: "reporting-analysis-v1", count_basis: "paired_net_slices", sample_basis: "paired_net_slices", currency: null, meaning: "Acierto neto por tramo emparejado" }),
+    ] },
+    { key: "costs", label: "Costos registrados", metrics: [
+      comparisonCell("recorded_cost_total", { value: 25.8, currency: null, meaning: "Costo registrado" }),
+    ] },
+    { key: "significance", label: "Significancia de la muestra", metrics: [
+      comparisonCell("significance_margin_in_standard_errors", { value: 0.66, unit: "ratio", basis: "signed_ratio", formula_version: "reporting-significance-v1", count_basis: "paired_net_slices", currency: null, meaning: "Margen en errores estándar" }),
+    ] },
+    { key: "integrity", label: "Atribución, exposición y tramos marcados", metrics: [
+      comparisonCell("orphan_count", { value: 0, unit: "count", basis: "nonnegative_count", formula_version: "reporting-integrity-v1", count_basis: "paired_net_slices", sample_basis: "paired_net_slices", currency: null, meaning: "Huérfanos" }),
+      comparisonCell("measured_window_days", { value: days, unit: "days", basis: "nonnegative_days", formula_version: "reporting-integrity-v1", count_basis: "not_applicable", currency: null, sample_size: null, sample_basis: "not_applicable", meaning: "Denominador de exposición" }),
+      comparisonCell("real_exposure_percent", { value: 12.5, unit: "percent", basis: "nonnegative_percent", formula_version: "reporting-integrity-v1", count_basis: "paired_net_slices", sample_basis: "paired_net_slices", currency: null, meaning: "Tiempo real en mercado (porcentaje)" }),
+    ] },
+    { key: "evidence", label: "Evidencia nativa e historia", metrics: [
+      comparisonCell("native_report_rows", { value: 4096, unit: "count", currency: null, meaning: "Filas nativas" }),
+    ] },
+  ];
+}
+
+function comparisonRun(role, { netProfit = 100, factor = 1.5, rate = 50, netRate = 55, days = 33, groups = null, summary = summarySection(), model = 4, configuredWindow = true } = {}) {
+  return {
+    available: true,
+    capital: { available: true, initial: role === "selected_is" ? 10000 : 100000 },
+    snapshot: {
+      available: true,
+      unavailable_reason: null,
+      identity: {
+        candidate_id: `candidate-${role}`,
+        run_identity: `run-${role}`,
+        stage: role === "final_oos" ? "final-oos" : "in-sample",
+        role,
+        attempt_identity: `synthetic-attempt-${role}`,
+        schema_version: 1,
+        calculation_version: "backtest-snapshot-v1",
+        rich_calculation_version: "backtest-rich-v1",
+      },
+      evidence: {
+        report_sha256: "a".repeat(64),
+        raw_report_sha256: "a".repeat(64),
+        raw_report_byte_length: 4096,
+        snapshot_content_sha256: "b".repeat(64),
+        rich_content_sha256: "c".repeat(64),
+        evidence_locator: "synthetic:comparison-fixture",
+        snapshot_created_at_utc: "2026-09-30T12:00:00Z",
+        recorded_at_utc: "2026-09-30T12:00:00Z",
+        persisted_generations: 1,
+      },
+      context: {
+        model: model == null
+          ? { value: null, status: "unavailable", reason: "execution_model_is_not_evidenced_by_this_run", source_ref: null }
+          : { value: model, status: "available", reason: "authenticated_receipt_declares_model", source_ref: `attempt-${role}#model` },
+        currency: { value: "USD", status: "available", reason: "report_currency", source_ref: "report#currency" },
+        ...(configuredWindow ? {
+          configured_start: { value: role === "selected_is" ? "2022-01-01T00:00:00Z" : "2025-01-01T00:00:00Z", status: "available", reason: "declared_campaign_window_start", source_ref: "campaign:c#declared_train_window" },
+          configured_end: { value: role === "selected_is" ? "2024-12-31T00:00:00Z" : "2025-06-30T00:00:00Z", status: "available", reason: "declared_campaign_window_end", source_ref: "campaign:c#declared_train_window" },
+          configured_clock: { value: "declared_campaign_window_utc", status: "available", reason: "campaign_window_is_a_declared_utc_contract", source_ref: "campaign:c#declared_train_window" },
+        } : {}),
+        observed_clock: { value: "broker_server_naive_unknown_offset", status: "available", reason: "source_evidenced", source_ref: "sha256:a#Deals:time" },
+        timeframe: { value: "H1", status: "available", reason: "observed_post_run_ea_timeframe", source_ref: `attempt-${role}#timeframe` },
+        parameters_json: { value: "{\"InpEntryPeriod\": 20, \"InpExitPeriod\": 20}", status: "available", reason: "selected_parameters_persisted_with_this_run", source_ref: "candidate:params" },
+        risk_sizing: { value: "fixed_cash_risk", status: "available", reason: "persisted_risk_basis", source_ref: "design:risk" },
+      },
+      groups: groups || comparisonGroupsFixture({ netProfit, factor, rate, netRate, days }),
+      panels: [],
+      notes: [],
+      summary,
+    },
+  };
+}
+
+function comparisonSummarySection(from, to) {
+  const section = summarySection();
+  return { ...section, time_context: { ...section.time_context, window_from: from, window_to: to } };
+}
+
+/** The summary's OWN window, declared on a supported UTC clock, so a run's overlap can be
+ * resolved from the MEASURED window instead of from configured campaign facts. */
+function measuredUtcSummary(from, to) {
+  const section = comparisonSummarySection(from, to);
+  return { ...section, time_context: { ...section.time_context, clock: "declared_campaign_window_utc" } };
+}
+
+function comparisonPair({ left = {}, right = {}, campaignSpec = null } = {}) {
+  return {
+    selected_is: comparisonRun("selected_is", left),
+    final_oos: comparisonRun("final_oos", right),
+    ...(campaignSpec ? { campaign_spec: { OOS_IS_CONTAMINATED: campaignSpec } } : {}),
+  };
+}
+
+describe("descriptive selected-IS versus final-OOS comparison", () => {
+  it("renders the grouped Metric | Selected IS | Final OOS | Difference table with both originals", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    // A stub is installed BEFORE the module is imported: the page's own bootstrap asks
+    // the catalogue endpoint on start, and this test must not reach any real surface.
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const payload = comparisonPair({
+      left: { netProfit: 4200, factor: 1.5, rate: 100, netRate: 58.5, days: 60, summary: comparisonSummarySection("2024-01-01", "2024-03-01") },
+      right: { netProfit: 4333.5, factor: 2, rate: 38.5, netRate: 44.5, days: 60, summary: comparisonSummarySection("2025-01-01", "2025-03-01") },
+      campaignSpec: { what: "Advertencia de contaminación declarada" },
+    });
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, { left: "IS revalidado M4", right: "OOS final M4" });
+
+    const section = host.querySelector(".comparison-panel");
+    expect(section.dataset.comparisonAvailable).toBe("true");
+    expect(section.dataset.comparisonPair).toBe("selected-is:final-oos");
+    expect(section.dataset.comparisonBasis).toBe("not_proven");
+    const table = section.querySelector("table.comparison-table");
+    expect(table).not.toBeNull();
+    // The caption states the convention: a difference, not a verdict.
+    expect(table.querySelector("caption").textContent).toContain("OOS final − IS seleccionado");
+    expect(table.querySelector("caption").textContent).toContain("descriptiva");
+    const headCells = [...table.querySelectorAll("thead th")];
+    expect(headCells).toHaveLength(4);
+    expect(headCells.map((cell) => cell.getAttribute("scope"))).toEqual(["col", "col", "col", "col"]);
+    expect(headCells[0].textContent).toBe("Métrica");
+    expect(headCells[1].textContent).toContain("IS seleccionado");
+    expect(headCells[1].textContent).toContain("IS revalidado M4");
+    expect(headCells[2].textContent).toContain("OOS final");
+    expect(headCells[3].textContent).toContain("Diferencia (OOS − IS)");
+
+    // The nine declared groups plus the summary, each as an accessible group header.
+    const groupHeaders = [...table.querySelectorAll("tr.comparison-group-row > th")];
+    expect(groupHeaders.every((header) => header.getAttribute("scope") === "colgroup" && header.getAttribute("colspan") === "4")).toBe(true);
+    const groupKeys = groupHeaders.map((header) => header.querySelector("small").textContent);
+    expect(groupKeys.slice(0, 9)).toEqual(["economy", "risk", "trades", "closing", "paired", "costs", "significance", "integrity", "evidence"]);
+    expect(groupKeys).toContain("summary");
+
+    // A CUMULATIVE money metric keeps both originals and refuses the difference: the
+    // retained payload does not prove a matched observation basis, even though both runs
+    // declare a window with a known clock and persist the SAME duration.
+    const money = table.querySelector("tr[data-comparison-metric='net_profit']");
+    expect(money.dataset.comparisonStatus).toBe("not_comparable");
+    expect(money.dataset.comparisonKind).toBe("money");
+    expect(money.querySelector("th").getAttribute("scope")).toBe("row");
+    expect(money.children[1].dataset.comparisonSide).toBe("left");
+    expect(money.children[2].dataset.comparisonSide).toBe("right");
+    expect(money.textContent).toContain(formatSpanishNumber(4200));
+    expect(money.textContent).toContain(formatSpanishNumber(4333.5));
+    const moneyDelta = money.querySelector(".comparison-delta");
+    expect(moneyDelta.dataset.comparisonStatus).toBe("not_comparable");
+    expect(moneyDelta.querySelector(".comparison-value").textContent).toBe("—");
+    expect(moneyDelta.textContent).toContain("observation_basis_not_proven");
+    expect(moneyDelta.textContent).toContain("No comparable");
+    // The cumulative counts refuse the same way, and the unregistered metrics keep both
+    // originals with an explicit reason instead of a fabricated delta.
+    for (const identifier of ["completed_trade_count", "orphan_count", "measured_window_days"]) {
+      const row = table.querySelector(`tr[data-comparison-metric='${identifier}']`);
+      expect(row.dataset.comparisonStatus, identifier).toBe("not_comparable");
+    }
+    expect(table.querySelector("tr[data-comparison-metric='completed_trade_count'] .comparison-delta").textContent)
+      .toContain("observation_basis_not_proven");
+    expect(table.querySelector("tr[data-comparison-metric='orphan_count'] .comparison-delta").textContent)
+      .toContain("observation_basis_not_proven");
+    expect(table.querySelector("tr[data-comparison-metric='measured_window_days'] .comparison-delta").textContent)
+      .toContain("metric_identifier_not_registered");
+
+    // A ratio differences in RATIO units.
+    const ratio = table.querySelector("tr[data-comparison-metric='profit_factor']");
+    expect(ratio.dataset.comparisonStatus).toBe("comparable");
+    expect(ratio.querySelector(".comparison-delta").dataset.comparisonDeltaUnit).toBe("ratio");
+    expect(ratio.querySelector(".comparison-delta").textContent).toContain(formatSpanishNumber(0.5));
+    expect(ratio.querySelector(".comparison-delta").textContent).toContain("Ratio");
+    // ...and each rate differences in PERCENTAGE POINTS, each over its own population.
+    const grossRate = table.querySelector("tr[data-comparison-metric='win_rate_percent']");
+    expect(grossRate.dataset.comparisonStatus).toBe("comparable");
+    expect(grossRate.querySelector(".comparison-delta").dataset.comparisonDeltaUnit).toBe("percentage_points");
+    expect(grossRate.querySelector(".comparison-delta").textContent).toContain("pp");
+    expect(grossRate.querySelector(".comparison-delta").textContent).toContain(formatSpanishNumber(-61.5));
+    expect(grossRate.querySelector(".comparison-delta").textContent).toContain("Puntos porcentuales");
+    expect(grossRate.textContent).toContain("closing_deal_rows");
+    const netRate = table.querySelector("tr[data-comparison-metric='net_win_rate_percent']");
+    expect(netRate.dataset.comparisonStatus).toBe("comparable");
+    expect(netRate.querySelector(".comparison-delta").dataset.comparisonDeltaUnit).toBe("percentage_points");
+    expect(netRate.querySelector(".comparison-delta").textContent).toContain(formatSpanishNumber(-14));
+    expect(netRate.textContent).toContain("reporting-analysis-v1");
+    expect(netRate.textContent).toContain("paired_net_slices");
+
+    // A metric the registry does not know keeps BOTH originals and states the reason.
+    const unknownRow = table.querySelector("tr[data-comparison-metric='unregistered_economy_metric']");
+    expect(unknownRow.dataset.comparisonStatus).toBe("not_comparable");
+    expect(unknownRow.dataset.comparisonKind).toBe("unregistered");
+    expect(unknownRow.querySelector(".comparison-delta").textContent).toContain("metric_identifier_not_registered");
+    expect(unknownRow.querySelectorAll("[data-comparison-cell='value']").length).toBe(2);
+
+    // The 19-field summary keeps both originals and refuses the difference by name.
+    const summaryRow = table.querySelector("tr[data-comparison-summary='net_profit']");
+    expect(summaryRow).not.toBeNull();
+    expect(summaryRow.dataset.comparisonStatus).toBe("not_comparable");
+    expect(summaryRow.textContent).toContain("summary_field_declares_no_source_or_formula_version");
+    expect(summaryRow.querySelectorAll("td").length).toBe(3);
+    expect(table.querySelector("tr[data-comparison-summary='first_trade_at']").textContent).toContain("summary_timestamp_is_not_a_delta");
+
+    // Context is visible without opening the progressive details, and the details carry
+    // the caveats: declared windows, selection, independence and the basis residual.
+    const context = section.querySelector(".comparison-context").textContent;
+    expect(context).toContain("Rol declarado: selected_is");
+    expect(context).toContain("Rol declarado: final_oos");
+    expect(context).toContain("Capital inicial persistido: " + formatSpanishNumber(10000));
+    expect(context).toContain("Capital inicial persistido: " + formatSpanishNumber(100000));
+    expect(context).toContain("backtest-snapshot-v1");
+    expect(context).toContain("backtest-rich-v1");
+    // The monetary currency is declared by the CONTEXT here (the emitted metric carries
+    // none), so it is read from there and never invented.
+    expect(context).toContain("divisa: USD");
+    const caveats = section.querySelector(".comparison-caveats");
+    expect(caveats.textContent).toContain("No se solapan según sus límites declarados");
+    // Each side's window ORIGIN, its dates and its clock are visible, and both sides here
+    // used the CONFIGURED campaign window.
+    expect(caveats.textContent).toContain("ventana configurada (declarada por la campaña)");
+    expect(caveats.textContent).toContain("2022-01-01T00:00:00Z → 2024-12-31T00:00:00Z");
+    expect(caveats.textContent).toContain("2025-01-01T00:00:00Z → 2025-06-30T00:00:00Z");
+    expect(caveats.textContent).toContain("reloj: declared_campaign_window_utc");
+    expect(caveats.textContent).not.toContain("ventana medida del resumen");
+    expect(caveats.textContent).not.toContain("origen de ventana no declarado");
+    expect(caveats.textContent).toContain("no descuenta esa selección");
+    // The ONE neutral sentence, and neither the old categorical wording nor its mirror: a
+    // separate identity and separate capital prove neither independence nor dependence.
+    expect(caveats.textContent)
+      .toContain("Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.");
+    expect(caveats.textContent).not.toContain("muestras independientes");
+    expect(caveats.textContent).not.toContain("no establecen independencia estadística");
+    expect(caveats.textContent).toContain("no recalcula duración, exposición, denominador ni tasa de cambio");
+    expect(caveats.textContent).toContain("puntos porcentuales");
+    expect(caveats.textContent).toContain("OOS_IS_CONTAMINATED");
+    expect(caveats.textContent).toContain("Resumen de 19 campos");
+    // The removed matched-window claim is GONE: the cumulative refusals are stated as
+    // unproven, and each run's OWN window and exposure denominator are shown instead.
+    expect(caveats.textContent).toContain("no prueba una base de observación emparejada");
+    expect(caveats.textContent).not.toContain("coinciden");
+    const ownEvidence = section.querySelectorAll(".comparison-own-evidence");
+    expect(ownEvidence).toHaveLength(2);
+    const oosOwn = section.querySelector(".comparison-own-evidence[data-comparison-run='final_oos']");
+    expect(oosOwn.querySelector("[data-comparison-window-fact='configured_start']").textContent).toContain("2025-01-01");
+    expect(oosOwn.querySelector("[data-comparison-window-fact='configured_clock']").textContent).toContain("declared_campaign_window_utc");
+    // The cumulative regression, stated in full: BOTH sides declare an AVAILABLE exposure
+    // denominator with the SAME value, the SAME declared clock and a DISJOINT declared
+    // window, and the two runs carry CONFLICTING initial capital (10.000 vs 100.000) --
+    // and the cumulative money delta is still refused.
+    expect(section.querySelector("[data-comparison-exposure-metric='measured_window_days'] .comparison-fact-value").textContent).toBe(formatSpanishNumber(60));
+    expect(ownEvidence[1].querySelector("[data-comparison-exposure-metric='measured_window_days'] .comparison-fact-value").textContent).toBe(formatSpanishNumber(60));
+    expect(context).toContain("Capital inicial persistido: " + formatSpanishNumber(10000));
+    expect(context).toContain("Capital inicial persistido: " + formatSpanishNumber(100000));
+    expect(oosOwn.querySelector("[data-comparison-exposure-metric='measured_window_days'] .comparison-fact-value").textContent).toBe(formatSpanishNumber(60));
+    expect(oosOwn.querySelector("[data-comparison-exposure-metric='real_exposure_percent'] .comparison-fact-value").textContent).toBe(formatSpanishNumber(12.5));
+
+    // Keyboard access and a declared label for the local scroll region.
+    const region = section.querySelector(".comparison-table-region");
+    expect(region.getAttribute("tabindex")).toBe("0");
+    expect(region.getAttribute("role")).toBe("region");
+    expect(region.getAttribute("aria-label")).toContain("Tabla comparativa");
+
+    // The progressive details carry each run's OWN provenance: a declared fact shows its
+    // value, an undeclared one shows an absence with its reason.
+    const oosProvenance = section.querySelector(".comparison-provenance[data-comparison-run='final_oos']");
+    expect(oosProvenance).not.toBeNull();
+    expect(oosProvenance.querySelectorAll("li")).toHaveLength(16);
+    expect(oosProvenance.querySelector("[data-comparison-fact='risk_sizing'] .comparison-fact-value").textContent).toBe("fixed_cash_risk");
+    expect(oosProvenance.querySelector("[data-comparison-fact='parameters_json'] .comparison-fact-value").textContent).toContain("InpEntryPeriod");
+    const undeclared = oosProvenance.querySelector("[data-comparison-fact='code_identity']");
+    expect(undeclared.querySelector(".comparison-fact-value").textContent).toBe("—");
+    expect(undeclared.textContent).toContain("motivo no declarado en el contexto retenido");
+    // An absent identity is disclosed as an absence and never dressed as an agreement
+    // between the two runs.
+    expect(oosProvenance.textContent).not.toContain("idéntic");
+
+    // No fabricated curve affordance: the section neither draws nor labels a curve, and
+    // neither joins the two runs nor pools them into a global account result.
+    expect(section.querySelector(".chart-legend, .reset-marker, .balance-path, .chart-tooltip")).toBeNull();
+    expect(section.textContent).not.toContain("Capital reiniciado");
+
+    // Untrusted payload text stays text.
+    expect(host.querySelectorAll("script, img, b")).toHaveLength(0);
+    expect(host.innerHTML).toContain("Economía &lt;b&gt;sintética&lt;/b&gt;");
+  });
+
+  it.each([
+    ["net_profit", 4200, 4333.5],
+    ["completed_trade_count", 40, 40],
+    ["orphan_count", 0, 0],
+  ])("refuses the cumulative %s delta from ONE combined fixture with equal windows and conflicting capital", async (identifier, left, right) => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const payload = comparisonPair({
+      left: { netProfit: 4200, days: 60, summary: comparisonSummarySection("2024-01-01", "2024-03-01") },
+      right: { netProfit: 4333.5, days: 60, summary: comparisonSummarySection("2024-01-01", "2024-03-01") },
+    });
+    // IDENTICAL configured window bounds and clock on both sides...
+    const facts = payload.selected_is.snapshot.context;
+    payload.final_oos.snapshot.context.configured_start = { ...facts.configured_start };
+    payload.final_oos.snapshot.context.configured_end = { ...facts.configured_end };
+    payload.final_oos.snapshot.context.configured_clock = { ...facts.configured_clock };
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, {});
+    const section = host.querySelector(".comparison-panel");
+    const table = section.querySelector("table.comparison-table");
+    // ...EQUAL available exposure denominators...
+    const denominators = [...section.querySelectorAll("[data-comparison-exposure-metric='measured_window_days'] .comparison-fact-value")];
+    expect(denominators).toHaveLength(2);
+    expect(denominators[0].textContent).toBe(formatSpanishNumber(60));
+    expect(denominators[1].textContent).toBe(formatSpanishNumber(60));
+    // ...and CONFLICTING initial capital.
+    expect(section.querySelector(".comparison-context").textContent).toContain("Capital inicial persistido: " + formatSpanishNumber(10000));
+    expect(section.querySelector(".comparison-context").textContent).toContain("Capital inicial persistido: " + formatSpanishNumber(100000));
+    // The identical windows ARE determined and overlapping -- and still prove no basis.
+    expect(section.querySelector(".comparison-caveats").textContent).toContain("Se solapan según sus límites declarados");
+    // The row refuses, both originals are retained, and nothing pooled or invented appears.
+    const row = table.querySelector(`tr[data-comparison-metric='${identifier}']`);
+    expect(row.dataset.comparisonStatus).toBe("not_comparable");
+    const delta = row.querySelector(".comparison-delta");
+    expect(delta.dataset.comparisonStatus).toBe("not_comparable");
+    expect(delta.textContent).toContain("observation_basis_not_proven");
+    expect(delta.querySelector(".comparison-value").textContent).toBe("—");
+    const cells = row.querySelectorAll("[data-comparison-cell='value'] .comparison-value");
+    expect(cells).toHaveLength(2);
+    expect(cells[0].textContent).toBe(formatSpanishNumber(left));
+    expect(cells[1].textContent).toBe(formatSpanishNumber(right));
+    expect(section.textContent).not.toContain("estadística global");
+    expect(section.textContent).toContain("no recalcula duración, exposición, denominador ni tasa de cambio");
+    // No comparison row exists for a metric NEITHER payload declares: no invented field.
+    const declaredIdentifiers = new Set(
+      [...payload.selected_is.snapshot.groups, ...payload.final_oos.snapshot.groups]
+        .flatMap((group) => group.metrics.map((metric) => metric.identifier)),
+    );
+    for (const comparisonRow of table.querySelectorAll("tr[data-comparison-metric]")) {
+      expect(declaredIdentifiers.has(comparisonRow.dataset.comparisonMetric), comparisonRow.dataset.comparisonMetric).toBe(true);
+    }
+  });
+
+  it("computes nothing when either execution lacks its own retained extension", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const payload = comparisonPair();
+    payload.final_oos = { available: true, label: "OOS final sin extensión registrada" };
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, { left: "IS revalidado M4", right: "OOS final M4" });
+    const section = host.querySelector(".comparison-panel");
+    expect(section.dataset.comparisonAvailable).toBe("false");
+    expect(section.querySelector(".comparison-table")).toBeNull();
+    expect(section.textContent).toContain("no se rellena con el IS exploratorio M1");
+
+    // The exploratory M1 sentinel of the same candidate must never appear here: this
+    // view reads the exact selected and final runs only.
+    payload.exploratory_is = comparisonRun("initial_is", { netProfit: 4111.5 });
+    const other = document.createElement("div");
+    other.innerHTML = comparisonSectionHtml(payload, {});
+    expect(other.textContent).not.toContain(formatSpanishNumber(4111.5));
+    expect(other.textContent).toContain("comparación por métrica no se calcula");
+    // ...and the same holds when the MISSING side is the selected IS while the exploratory
+    // M1 run exists: the section states the absence and takes nothing from the M1 run.
+    const leftMissing = comparisonPair();
+    leftMissing.selected_is = { available: true, label: "IS seleccionado sin extensión registrada" };
+    leftMissing.exploratory_is = comparisonRun("initial_is", { netProfit: 4111.5 });
+    const leftHost = document.createElement("div");
+    leftHost.innerHTML = comparisonSectionHtml(leftMissing, {});
+    const leftSection = leftHost.querySelector(".comparison-panel");
+    expect(leftSection.dataset.comparisonAvailable).toBe("false");
+    expect(leftSection.querySelector(".comparison-table")).toBeNull();
+    expect(leftHost.textContent).not.toContain(formatSpanishNumber(4111.5));
+    expect(leftHost.textContent).not.toContain("IS histórico documentado");
+    expect(leftHost.textContent).toContain("La columna faltante no se rellena con el IS exploratorio M1");
+  });
+
+  it("keeps a partial payload honest: a metric only one side retains is shown as absent", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const payload = comparisonPair({
+      left: { groups: [], summary: { available: false, unavailable_reason: "this_extension_version_predates_the_summary_section", values: [], timestamps: [], time_context: null } },
+      right: { netProfit: 4333.5, days: 33 },
+    });
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, {});
+    const section = host.querySelector(".comparison-panel");
+    expect(section.dataset.comparisonAvailable).toBe("true");
+    const money = section.querySelector("tr[data-comparison-metric='net_profit']");
+    // The left group is empty, so its cell is an explicit absence and not a filler zero.
+    expect(money.querySelector("[data-comparison-cell='absent']").textContent).toContain("no conserva la métrica");
+    expect(money.querySelector(".comparison-delta").textContent).toContain("—");
+    expect(section.textContent).toContain("summary_unavailable_on_left:");
+    expect(section.textContent).toContain("no recalcula duración, exposición, denominador ni tasa de cambio");
+  });
+
+  it("states an undetermined window overlap and both SYNTHETIC percentage-point counterfactual directions", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+
+    // Without a UTC-declared window on both sides the overlap stays UNDETERMINED: the
+    // measured windows carry the broker-naive clock, and date strings are never compared
+    // as text.
+    const undetermined = comparisonPair({
+      left: { configuredWindow: false, summary: comparisonSummarySection("2022-01-01", "2024-12-31") },
+      right: { configuredWindow: false, summary: comparisonSummarySection("2025-01-01", "2025-06-30") },
+    });
+    const undeterminedHost = document.createElement("div");
+    undeterminedHost.innerHTML = comparisonSectionHtml(undetermined, {});
+    const caveats = undeterminedHost.querySelector(".comparison-caveats").textContent;
+    expect(caveats).toContain("Solapamiento de ventanas: no se determina");
+    expect(caveats).toContain("unsupported_clock_basis");
+    expect(caveats).toContain("No se comparan cadenas de fecha ni relojes desconocidos");
+    expect(caveats).not.toContain("No se solapan");
+    // An UNDETERMINED overlap names NO origin: a window that was never usable is not
+    // presented as if it had supported the comparison.
+    expect(caveats).not.toContain("ventana medida del resumen");
+    expect(caveats).not.toContain("ventana configurada (declarada por la campaña)");
+    expect(caveats).not.toContain("origen de ventana no declarado");
+    // Each run's own measured window is still shown as its own declaration.
+    expect(undeterminedHost.querySelector("[data-comparison-window-fact='observed_clock']")).not.toBeNull();
+
+    // SYNTHETIC counterfactuals, POSITIVE direction (the first comparison test above
+    // carries the NEGATIVE one): a percentage-point difference keeps its own unit.
+    const positive = comparisonPair({ left: { rate: 38.5, netRate: 44.5 }, right: { rate: 100, netRate: 58.5 } });
+    const positiveHost = document.createElement("div");
+    positiveHost.innerHTML = comparisonSectionHtml(positive, {});
+    const grossDelta = positiveHost.querySelector("tr[data-comparison-metric='win_rate_percent'] .comparison-delta");
+    expect(grossDelta.dataset.comparisonStatus).toBe("comparable");
+    expect(grossDelta.dataset.comparisonDeltaUnit).toBe("percentage_points");
+    expect(grossDelta.textContent).toContain(formatSpanishNumber(61.5));
+    expect(grossDelta.textContent).toContain(" pp");
+    const netDelta = positiveHost.querySelector("tr[data-comparison-metric='net_win_rate_percent'] .comparison-delta");
+    expect(netDelta.dataset.comparisonDeltaUnit).toBe("percentage_points");
+    expect(netDelta.textContent).toContain(formatSpanishNumber(14));
+    expect(netDelta.textContent).toContain(" pp");
+  });
+
+  it("names each side's window ORIGIN, dates and clock, and never relabels one as another", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    // The SELECTED side has no configured facts at all, so its usable window is the
+    // summary's own MEASURED one; the FINAL side declares configured facts AND a different
+    // measured window, so the configured declaration is the one that must be reported.
+    const payload = comparisonPair({
+      left: { configuredWindow: false, summary: measuredUtcSummary("2022-01-01T00:00:00Z", "2024-12-31T00:00:00Z") },
+      right: { configuredWindow: true, summary: measuredUtcSummary("2030-01-01T00:00:00Z", "2030-06-30T00:00:00Z") },
+    });
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, {});
+    const note = host.querySelector(".comparison-caveats").textContent;
+    // The MEASURED side is named as measured, with its own dates and clock...
+    expect(note).toContain("ventana medida del resumen (su propia declaración)");
+    expect(note).toContain("2022-01-01T00:00:00Z → 2024-12-31T00:00:00Z");
+    expect(note).toContain("reloj: declared_campaign_window_utc");
+    // ...the CONFIGURED side is named as configured, with ITS OWN dates...
+    expect(note).toContain("ventana configurada (declarada por la campaña)");
+    expect(note).toContain("2025-01-01T00:00:00Z → 2025-06-30T00:00:00Z");
+    // ...and the window that did NOT support the overlap is never shown as the one that did:
+    // the final run's measured 2030 bounds appear nowhere in the note.
+    expect(note).not.toContain("2030-01-01");
+    expect(note).not.toContain("2030-06-30");
+    // The two origins are allowed to differ, and the overlap is still decided.
+    expect(note).toContain("No se solapan según sus límites declarados");
+    expect(note).not.toContain("origen de ventana no declarado");
+  });
+
+  it("renders a one-sided provenance declaration as a refusal and still shows each run's own fact", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const payload = comparisonPair();
+    // ONLY the selected-IS run declares a code identity; the final run carries none.
+    payload.selected_is.snapshot.context.code_identity = {
+      value: "code:selected", status: "available", reason: "persisted_code_identity", source_ref: "design#code",
+    };
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, {});
+    const section = host.querySelector(".comparison-panel");
+    const row = section.querySelector("tr[data-comparison-metric='profit_factor']");
+    expect(row.dataset.comparisonStatus).toBe("not_comparable");
+    const delta = row.querySelector(".comparison-delta");
+    expect(delta.textContent).toContain("declared_provenance_missing_counterpart:code_identity");
+    expect(delta.textContent).toContain("solo una de las ejecuciones declara la identidad de procedencia");
+    expect(delta.querySelector(".comparison-value").textContent).toBe("—");
+    // Both originals stay visible...
+    expect(row.querySelectorAll("[data-comparison-cell='value'] .comparison-value")).toHaveLength(2);
+    // ...and each run discloses its OWN fact: the declared one beside the absent one.
+    const declaredRow = section.querySelector(".comparison-provenance[data-comparison-run='selected_is'] [data-comparison-fact='code_identity']");
+    expect(declaredRow.querySelector(".comparison-fact-value").textContent).toBe("code:selected");
+    const absentRow = section.querySelector(".comparison-provenance[data-comparison-run='final_oos'] [data-comparison-fact='code_identity']");
+    expect(absentRow.querySelector(".comparison-fact-value").textContent).toBe("—");
+  });
+
+  it("renders the sampled-population refusal, keeping both originals and inventing no delta", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { comparisonSectionHtml } = await import("./page.js");
+    const payload = comparisonPair();
+    // The final run reports the net rate over its paired slices WITHOUT the measured size
+    // the contract requires for that population.
+    const paired = payload.final_oos.snapshot.groups.find((group) => group.key === "paired");
+    paired.metrics.find((metric) => metric.identifier === "net_win_rate_percent").sample_size = null;
+    const host = document.createElement("div");
+    host.innerHTML = comparisonSectionHtml(payload, {});
+    const row = host.querySelector("tr[data-comparison-metric='net_win_rate_percent']");
+    expect(row.dataset.comparisonStatus).toBe("not_comparable");
+    const delta = row.querySelector(".comparison-delta");
+    expect(delta.dataset.comparisonStatus).toBe("not_comparable");
+    expect(delta.textContent).toContain("metric_sample_size_not_evidenced_on_right");
+    expect(delta.textContent).toContain("tamaño de muestra medido");
+    expect(delta.querySelector(".comparison-value").textContent).toBe("—");
+    const cells = row.querySelectorAll("[data-comparison-cell='value'] .comparison-value");
+    expect(cells).toHaveLength(2);
+    expect(cells[0].textContent).toBe(formatSpanishNumber(55));
+    expect(cells[1].textContent).toBe(formatSpanishNumber(55));
+  });
+
+  it("styles the table as a labeled local scroll region without viewport overflow", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
+    expect(css).toMatch(/\.comparison-table-region\s*\{[^}]*overflow-x:\s*auto/);
+    expect(css).toMatch(/\.comparison-table-region\s*\{[^}]*max-width:\s*100%/);
+    expect(css).toContain(".comparison-table-region:focus-visible");
+    expect(css).toMatch(/\.comparison-table\s*\{[^}]*width:\s*100%/);
+    // The table keeps a readable width of its own, and the region above scrolls it
+    // locally under keyboard control -- which is the purpose of that region.
+    expect(css).toMatch(/\.comparison-table\s*\{[^}]*min-width:\s*720px/);
+    expect(css).toMatch(/\.comparison-table caption\s*\{[^}]*text-align:\s*left/);
+    expect(css).toContain('.comparison-table tbody th[scope="row"]');
+    expect(css).toMatch(/\.comparison-provenance\s*\{[^}]*margin-top:/);
+    expect(css).toMatch(/\.comparison-provenance ul\s*\{[^}]*grid-template-columns:\s*1fr/);
+    expect(css).toMatch(/\.comparison-reason-label\s*\{[^}]*display:\s*block/);
+    expect(css).toMatch(/@media \(max-width: 760px\) \{[^@]*\.comparison-table/);
+    // The page may not acquire a fixed width that would push a 390px viewport into
+    // horizontal overflow -- the same guard the existing stylesheet already carries.
+    // The comparison table is the single exception, and only because its own labelled
+    // region scrolls it: strip that rule and the guard still holds everywhere else.
+    expect(css.replace(/\.comparison-table\s*\{[^}]*\}/g, "")).not.toMatch(/(?:^|[;{])\s*(?:width|min-width):\s*(?:[4-9]\d{2,}|[1-9]\d{3,})px/m);
+  });
+});

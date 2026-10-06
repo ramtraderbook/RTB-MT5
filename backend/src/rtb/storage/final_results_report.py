@@ -13,8 +13,14 @@ from pathlib import Path
 from typing import Any
 
 from rtb.analytics import return_to_max_drawdown
+from rtb.backtest_snapshot_contract import RunRole
 from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.final_results_sources import FinalResultsSource
+from rtb.storage.backtest_snapshots import (
+    SnapshotAssociation,
+    absent_summary_payload,
+    snapshot_projection,
+)
 from rtb.storage.evaluation_read_model import (
     FinalEvaluation,
     get_final_evaluation,
@@ -365,6 +371,8 @@ def _selected_revalidation(conn: sqlite3.Connection, candidate_db_id: int, artif
         "FROM funnel_calibration_results WHERE candidate_id=?", (candidate_db_id,),
     ).fetchone()
     run = _run(conn, int(stage[0]) if stage else None, label="IS revalidado")
+    # Stage provenance survives a missing extension, but needs its persisted binding.
+    run["stage"] = "winner-revalidation" if stage is not None else None
     run["curve_attempt_binding_available"] = False
     run["curve_attempt_binding_limitation"] = (
         "the schema does not bind winner-revalidation candidate_backtests evidence to a professional attempt"
@@ -600,12 +608,230 @@ def _recorded_summary(item: FinalEvaluation) -> dict[str, Any]:
     }
 
 
-def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path | None = None) -> dict[str, Any]:
+def _initial_is_snapshot_detail(
+    conn: sqlite3.Connection, run: dict[str, Any], *, candidate_db_id: int
+) -> dict[str, Any]:
+    """The retained extension of the INITIAL in-sample run, or an explicit absence.
+
+    SELECT-only and additive: a run persisted before the extension existed (or
+    whose candidate stage binding is absent) reports the absence instead of a
+    synthesized or backfilled payload. Nothing here migrates, ingests, rebuilds or
+    launches anything, so the API read path stays pure.
+
+    The scope is DECLARED from this reader's own authoritative facts, never from the
+    retained payload: the candidate comes from the NUMERIC candidate row reference,
+    the run identity from that run's immutable persisted `run_hash`, and the role,
+    stage and no-attempt sentinel from the stage binding this reader resolved. One
+    canonical run may also carry a selected-IS or final-OOS extension, and -- because
+    the run identity covers only binding, metrics and deals -- two candidates may
+    legitimately be bound to the SAME run, so a foreign row (or another candidate's
+    row) must never stand in for this candidate's extension.
+    """
+    backtest_id = run.get("backtest_id")
+    if not isinstance(backtest_id, int):
+        return {
+            "available": False,
+            "unavailable_reason": "no_run_is_bound_to_the_initial_in_sample_stage",
+            "unavailable_detail": "candidate_stage_binding_is_absent",
+            "identity": None,
+            "evidence": None,
+            "context": None,
+            "groups": [],
+            "panels": [],
+            "summary": absent_summary_payload(),
+            "notes": [],
+        }
     candidate = conn.execute(
-        "SELECT id FROM candidates WHERE candidate_id=?", (item.candidate_id,)
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_db_id,)
     ).fetchone()
-    assert candidate is not None
-    candidate_db_id = int(candidate[0])
+    if candidate is None:
+        return {
+            "available": False,
+            "unavailable_reason": "no_candidate_row_for_this_read",
+            "unavailable_detail": "candidate_row_is_absent",
+            "identity": None,
+            "evidence": None,
+            "context": None,
+            "groups": [],
+            "panels": [],
+            "summary": absent_summary_payload(),
+            "notes": [],
+        }
+    expected_run = conn.execute(
+        "SELECT run_hash FROM backtests WHERE id=?", (backtest_id,)
+    ).fetchone()
+    stage = run.get("stage")
+    return snapshot_projection(
+        conn,
+        backtest_id,
+        association=SnapshotAssociation(
+            role=RunRole.INITIAL_IS,
+            stage=stage if isinstance(stage, str) and stage else None,
+            candidate_id=str(candidate[0]),
+            run_identity=str(expected_run[0]) if expected_run is not None else None,
+        ),
+    )
+
+
+def _professional_role_snapshot_detail(
+    conn: sqlite3.Connection,
+    run: dict[str, Any],
+    *,
+    candidate_db_id: int,
+    role: RunRole,
+    stage: str,
+    attempt_id: str | None,
+) -> dict[str, Any]:
+    """The retained extension of ONE authenticated professional run, or absence.
+
+    SELECT-only and additive, exactly like the initial-IS reader above: nothing here
+    migrates, ingests, rebuilds or re-derives a value, so a GET stays pure whether
+    the extension exists, is absent, is malformed or was written by an unsupported
+    version.
+
+    EVERY scoping fact is DECLARED by this reader's own authorities -- the numeric
+    candidate row, that run's immutable persisted `run_hash`, the stage the candidate
+    binding records, and the attempt identity the authenticated receipt chain
+    already resolved. The role is the CALLER's, never inferred from the payload: one
+    candidate can hold an initial-IS, a selected-IS and a final-OOS extension at
+    once, and one canonical run can be shared by two candidates, so a row that
+    merely sorts first is never an answer.
+
+    `attempt_id` is the authenticated attempt or `None`, and `None` here is a
+    REFUSAL to answer rather than a wildcard -- an unauthenticated, legacy or
+    fallback result must not be upgraded into retained professional evidence, and a
+    no-attempt association belongs to the initial role alone.
+    """
+    backtest_id = run.get("backtest_id")
+    if not isinstance(backtest_id, int) or not isinstance(attempt_id, str) or not attempt_id:
+        return {
+            "available": False,
+            "unavailable_reason": "no_authenticated_attempt_binding_for_this_role",
+            "unavailable_detail": "authenticated_professional_source_is_unresolved",
+            "identity": None,
+            "evidence": None,
+            "context": None,
+            "groups": [],
+            "panels": [],
+            "summary": absent_summary_payload(),
+            "notes": [],
+        }
+    candidate = conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_db_id,)
+    ).fetchone()
+    expected_run = conn.execute(
+        "SELECT run_hash FROM backtests WHERE id=?", (backtest_id,)
+    ).fetchone()
+    if candidate is None or expected_run is None:
+        return {
+            "available": False,
+            "unavailable_reason": "no_run_or_candidate_row_for_this_read",
+            "unavailable_detail": "this_source_cannot_resolve_the_declared_association",
+            "identity": None,
+            "evidence": None,
+            "context": None,
+            "groups": [],
+            "panels": [],
+            "summary": absent_summary_payload(),
+            "notes": [],
+        }
+    return snapshot_projection(
+        conn,
+        backtest_id,
+        association=SnapshotAssociation(
+            role=role,
+            stage=stage,
+            attempt_identity=attempt_id,
+            candidate_id=str(candidate[0]),
+            run_identity=str(expected_run[0]),
+        ),
+    )
+
+
+def _attach_role_snapshots(
+    conn: sqlite3.Connection,
+    *,
+    candidate_db_id: int,
+    exploratory_is: dict[str, Any],
+    selected: dict[str, Any],
+    final: dict[str, Any],
+) -> None:
+    """Attach the three retained extensions to the narrative's OWN three runs.
+
+    DECLARED ONCE, on purpose. The single-candidate narrative and the role-keyed
+    read model (:func:`role_snapshots`) must answer from the SAME authenticated
+    resolution, whether or not a recorded final evaluation exists, so the three
+    attachments live here rather than being restated at each call site. A second
+    copy is how the API, the dossier and the standalone page start disagreeing
+    about which run a role's extension belongs to.
+
+    Each role is bound by the CALLER's own authorities: the numeric candidate row,
+    the run this reader already authenticated, the stage the candidate binding
+    records, and the attempt identity the authenticated receipt chain resolved. The
+    selected/revalidated Model4 role is attached only when its explicit attempt
+    binding verified, and the final OOS role only when the authenticated final
+    binding chain verified -- an unauthenticated or legacy fallback result keeps
+    reporting the absence and is never upgraded into a retained extension.
+    """
+    # The additive retained extension of the INITIAL full-window run. It is
+    # attached to the exploratory entry only: the selected-IS and final-OOS
+    # producers are separate and are never substituted here.
+    exploratory_is["snapshot"] = _initial_is_snapshot_detail(
+        conn, exploratory_is, candidate_db_id=candidate_db_id
+    )
+    selected_attempt = (
+        selected.get("attempt") if selected.get("curve_attempt_binding_available") else None
+    )
+    selected["snapshot"] = _professional_role_snapshot_detail(
+        conn,
+        selected,
+        candidate_db_id=candidate_db_id,
+        role=RunRole.SELECTED_IS,
+        stage="winner-revalidation",
+        attempt_id=(selected_attempt or {}).get("attempt_id"),
+    )
+    final_attempt = (
+        final.get("attempt") if final.get("receipt_context", {}).get("available") else None
+    )
+    final["snapshot"] = _professional_role_snapshot_detail(
+        conn,
+        final,
+        candidate_db_id=candidate_db_id,
+        role=RunRole.FINAL_OOS,
+        stage="out-of-sample",
+        attempt_id=(final_attempt or {}).get("attempt_id"),
+    )
+
+
+def _final_oos_authentication(
+    conn: sqlite3.Connection,
+    *,
+    candidate_db_id: int,
+    candidate_public_id: str,
+    campaign_id: str,
+    selected_context: dict[str, Any],
+    label: str = "OOS final",
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """The recorded final-OOS run of ONE candidate, with its binding chain verified.
+
+    DECLARED ONCE, like :func:`_attach_role_snapshots` and for the same reason: the
+    single-candidate narrative and the role-keyed read model
+    (:func:`role_snapshots`) must resolve the SAME run, the SAME authenticated
+    attempt and the SAME receipt context. A candidate that has COMMITTED its
+    final-OOS evidence but whose completed evaluation is not projected yet
+    (``get_final_evaluation`` returns ``None``) is therefore still answered from its
+    own persisted evidence instead of from a fabricated absence.
+
+    The recorded run comes first and authentication only adds a label: the exact
+    ``oos_results.backtest_id`` the candidate's own campaign bound. The binding is
+    then verified through :func:`authenticate_final_oos_binding`, which loads the
+    local authority with ``required=False`` and never creates authority state. A
+    missing binding, attempt or authority leaves ``context`` unavailable -- the
+    caller reports ``recorded_only`` -- and an unknown authentication is never
+    upgraded into authenticated evidence. Every association is exact (candidate,
+    campaign, attempt, stage, run hash, OOS row and metrics digest); a first, latest
+    or PASS-marked row is never selected as a substitute.
+    """
     # Always expose the exact recorded OOS backtest first. Authentication only
     # adds a label; it never chooses a substitute run.
     oos = conn.execute(
@@ -613,11 +839,25 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
         "WHERE candidate_id=? AND campaign_id=(SELECT campaign_id FROM candidates WHERE id=?)",
         (candidate_db_id, candidate_db_id),
     ).fetchone()
-    final = _run(conn, int(oos[3]) if oos and oos[3] is not None else None, label="OOS final")
+    final = _run(conn, int(oos[3]) if oos and oos[3] is not None else None, label=label)
+    # The role's own PERSISTED stage is decided ONLY by the candidate's own
+    # out-of-sample association, and only when it names THIS exact recorded OOS run.
+    # The attempt's own native stage is `final-oos` and is never used as this label:
+    # no association, or one bound to a different backtest, is UNKNOWN -- an explicit
+    # `None` -- rather than a defaulted value. Resolving it HERE is what keeps the
+    # before-approval and after-approval reads of this role from disagreeing.
+    association = conn.execute(
+        "SELECT backtest_id FROM candidate_backtests "
+        "WHERE candidate_id=? AND stage='out-of-sample'",
+        (candidate_db_id,),
+    ).fetchone()
+    final["stage"] = (
+        "out-of-sample"
+        if association is not None and oos is not None and association[0] == oos[3]
+        else None
+    )
     unavailable = "final OOS authenticated Model4 binding is unavailable"
     context: dict[str, Any] = {"available": False, "reason": unavailable}
-    selected = _selected_revalidation(conn, candidate_db_id, artifact_root)
-    selected_context = selected.get("receipt_context", {})
     binding = conn.execute(
         "SELECT campaign_id,candidate_id,attempt_id,receipt_sha256,report_sha256,outcome_sha256,"
         "backtest_id,run_hash,oos_result_id,metrics_sha256,authority_sha256 FROM final_oos_bindings "
@@ -640,14 +880,13 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
             (binding[2], candidate_db_id),
         ).fetchone()
         backtest = conn.execute("SELECT run_hash FROM backtests WHERE id=?", (oos[3],)).fetchone()
-        stage = conn.execute("SELECT backtest_id FROM candidate_backtests WHERE candidate_id=? AND stage='out-of-sample'", (candidate_db_id,)).fetchone()
         if attempt_row is not None:
             attempt = {"attempt_id": attempt_row[0], "ordinal": attempt_row[1], "verdict": attempt_row[2],
                        "state": attempt_row[3], "dispatched_at_utc": attempt_row[4], "committed_at_utc": attempt_row[5],
                        "identity": _json(attempt_row[6]), "receipt": _json(attempt_row[8]), "receipt_sha256": attempt_row[9]}
             final["attempt"] = attempt
-            receipt_context = _receipt_context(attempt_row[8], candidate_id=item.candidate_id,
-                campaign_id=item.campaign_id, attempt_identity=attempt["identity"], receipt_sha256=attempt["receipt_sha256"])
+            receipt_context = _receipt_context(attempt_row[8], candidate_id=candidate_public_id,
+                campaign_id=campaign_id, attempt_identity=attempt["identity"], receipt_sha256=attempt["receipt_sha256"])
             raw_metrics = canonical_raw_metrics(oos[4])
             binding_ok = (
                 binding[0] == oos[1] and binding[1] == oos[2] and binding[2] == attempt_row[0]
@@ -655,7 +894,7 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
                 and binding[3] == attempt_row[9] and exact_sha256_matches(attempt_row[8], binding[3])
                 and receipt_context.get("available") and binding[4] == receipt_context.get("report_sha256")
                 and exact_sha256_matches(attempt_row[7], binding[5])
-                and binding[6] == oos[3] and stage is not None and stage[0] == oos[3]
+                and binding[6] == oos[3] and association is not None and association[0] == oos[3]
                 and binding[8] == oos[0] and exact_sha256_matches(oos[4], binding[9])
                 and raw_metrics is not None and backtest is not None and binding[7] == backtest[0]
                 and binding_authentication["available"]
@@ -682,6 +921,23 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
     final["receipt_context"] = context
     final["authentication"] = context.get("authentication", provenance("recorded_only", unavailable))
     final["model_unavailable_reason"] = context.get("reason", unavailable)
+    return final, context
+
+
+def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path | None = None) -> dict[str, Any]:
+    candidate = conn.execute(
+        "SELECT id FROM candidates WHERE candidate_id=?", (item.candidate_id,)
+    ).fetchone()
+    assert candidate is not None
+    candidate_db_id = int(candidate[0])
+    selected = _selected_revalidation(conn, candidate_db_id, artifact_root)
+    final, _ = _final_oos_authentication(
+        conn,
+        candidate_db_id=candidate_db_id,
+        candidate_public_id=item.candidate_id,
+        campaign_id=item.campaign_id,
+        selected_context=selected.get("receipt_context", {}),
+    )
     selected["authentication"] = selected.get(
         "receipt_context", {}
     ).get("authentication", provenance("recorded_only", "selected receipt is unavailable"))
@@ -704,6 +960,13 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
 
     exploratory_is = next(
         item["evidence"] for item in journey if item["key"] == "exploratory_is_m1"
+    )
+    _attach_role_snapshots(
+        conn,
+        candidate_db_id=candidate_db_id,
+        exploratory_is=exploratory_is,
+        selected=selected,
+        final=final,
     )
     campaign = conn.execute(
         "SELECT train_start_utc,train_end_utc,oos_start_utc,oos_end_utc,spec_json "
@@ -804,6 +1067,369 @@ def list_report_catalogue(conn: sqlite3.Connection, **filters: Any) -> dict[str,
 def get_report_detail(conn: sqlite3.Connection, candidate_id: str) -> dict[str, Any] | None:
     item = get_final_evaluation(conn, candidate_id)
     return _detail(conn, item) if item is not None else None
+
+
+ROLE_SNAPSHOT_ROLE_ORDER: tuple[RunRole, ...] = (
+    RunRole.INITIAL_IS,
+    RunRole.SELECTED_IS,
+    RunRole.FINAL_OOS,
+)
+"""The three persisted run roles, in the order every surface presents them.
+
+Declared once and iterated, rather than repeated at each call site: a fourth role
+would otherwise be added to the read model and silently omitted from the API, the
+dossier and the standalone page, which is the class of omission this tuple makes
+impossible.
+"""
+
+ROLE_SNAPSHOT_LABELS: dict[RunRole, str] = {
+    RunRole.INITIAL_IS: "IS inicial M1",
+    RunRole.SELECTED_IS: "IS revalidado",
+    RunRole.FINAL_OOS: "OOS final",
+}
+
+ROLE_SNAPSHOT_BLOCK_LABEL = "Contexto y extensión retenida por rol"
+ROLE_SNAPSHOT_BLOCK_NOTE = (
+    "Cada rol responde con la extensión que su propia ejecución retuvo. Los valores, unidades, "
+    "bases, versiones y disponibilidad se copian del contrato persistido; un rol sin extensión "
+    "informa su ausencia y nunca se sustituye con otro rol ni con un valor inventado."
+)
+ROLE_SNAPSHOT_COLUMNS: dict[str, str] = {
+    "role": "Rol",
+    "metric": "Métrica",
+    "value": "Valor",
+    "unit": "Unidad",
+    "source": "Fuente",
+    "basis": "Base",
+    "status": "Estado",
+    "reason": "Motivo",
+}
+ROLE_SNAPSHOT_IDENTITY_LABELS: dict[str, str] = {
+    "role": "Rol",
+    "stage": "Etapa",
+    "candidate_id": "Candidato",
+    "run_identity": "Identidad de la corrida",
+    "attempt_identity": "Intento",
+    "schema_version": "Versión de esquema",
+    "calculation_version": "Versión de cálculo",
+    "rich_calculation_version": "Versión de análisis enriquecido",
+}
+ROLE_SNAPSHOT_CONTEXT_LABELS: dict[str, str] = {
+    "model": "Modelo de ejecución",
+    "timeframe": "Timeframe del EA",
+    "configured_start": "Ventana configurada · desde",
+    "configured_end": "Ventana configurada · hasta",
+    "configured_clock": "Reloj configurado",
+    "observed_start": "Ventana observada · desde",
+    "observed_end": "Ventana observada · hasta",
+    "observed_clock": "Reloj observado",
+    "parameters_json": "Parámetros efectivos",
+    "code_identity": "Identidad de código",
+    "profile_identity": "Perfil de ejecución",
+    "dataset_identity": "Dataset",
+    "receipt_reference": "Referencia del recibo",
+    "authentication": "Autenticación",
+    "risk_sizing": "Riesgo y tamaño",
+    "currency": "Moneda de la cuenta",
+    "report_symbol": "Símbolo del reporte",
+    "report_expert": "Expert del reporte",
+    "report_period": "Período del reporte",
+    "report_timeframe": "Timeframe del reporte",
+    "report_window_start": "Ventana del reporte · desde",
+    "report_window_end": "Ventana del reporte · hasta",
+}
+"""Presentation labels for the persisted contract, kept beside the reader.
+
+They live here rather than in the page's own Spanish dictionary because the SAME
+block is rendered by the React dossier and by the standalone report: one definition
+is what makes the two surfaces agree about the label as well as about the number.
+The persisted metric `meaning`, `basis`, `count_basis` and `status` strings are NOT
+duplicated here -- they travel inside each metric, exactly as written.
+
+Every fact :func:`_context_payload` can emit has a label, and a renderer still
+falls back to the raw key for a fact this map does not name: an unlabeled fact is
+shown with its persisted key rather than hidden, so adding a fact upstream can
+never make metadata disappear from the page.
+"""
+
+_UNAVAILABLE_AUTHENTICATION: dict[str, object] = {
+    "available": False,
+    "status": "unavailable",
+    "limitation": "no authenticated attempt evidence is available for this role",
+}
+_NO_ATTEMPT_AUTHENTICATION: dict[str, object] = {
+    "available": False,
+    "status": "not_applicable",
+    "limitation": "this role carries no authenticated attempt",
+}
+
+
+def _absent_role_snapshot(reason: str) -> dict[str, Any]:
+    """The read model of an extension this reader cannot be given, with its reason."""
+    return {
+        "available": False,
+        "unavailable_reason": reason,
+        "identity": None,
+        "evidence": None,
+        "context": None,
+        "groups": [],
+        "panels": [],
+        "summary": absent_summary_payload(),
+        "notes": [],
+    }
+
+
+def _role_authentication(run: dict[str, Any], snapshot: dict[str, Any]) -> dict[str, Any]:
+    """The role's authentication, COPIED from persisted evidence and never guessed.
+
+    Preference order is the narrative's own: the provenance this reader already
+    resolved for the run, then the persisted context fact, then an explicit refusal.
+    A missing status is never upgraded to `authenticated`, and a role that DOES carry
+    an attempt but no resolvable provenance reports `unavailable` rather than
+    `not_applicable` -- the two are different statements and the second would hide a
+    failed authentication.
+    """
+    value = run.get("authentication")
+    if isinstance(value, dict) and isinstance(value.get("status"), str):
+        return {
+            "available": value.get("status") == "authenticated",
+            "status": value["status"],
+            "limitation": value.get("limitation"),
+        }
+    context = snapshot.get("context")
+    fact = context.get("authentication") if isinstance(context, dict) else None
+    if isinstance(fact, dict) and isinstance(fact.get("status"), str):
+        return {
+            "available": fact.get("status") == "available",
+            "status": fact["status"],
+            "limitation": fact.get("reason"),
+        }
+    attempt = run.get("attempt")
+    if isinstance(attempt, dict) and isinstance(attempt.get("attempt_id"), str):
+        return dict(_UNAVAILABLE_AUTHENTICATION)
+    return dict(_NO_ATTEMPT_AUTHENTICATION)
+
+
+def _role_entry(
+    role: RunRole,
+    run: dict[str, Any],
+    *,
+    candidate_db_id: int,
+    candidate_public_id: str,
+) -> dict[str, Any]:
+    """ONE role's entry: its own scope facts, its authentication and its extension.
+
+    The scoped identity is DECLARED by this reader -- the numeric candidate row and
+    the public slug it was asked about -- and printed BESIDE the identity the retained
+    payload carries, rather than in place of it. The two are different facts: a
+    caller that reached this read with a numeric row reference must be able to see
+    that the extension it received was matched against that exact row.
+    """
+    snapshot = run.get("snapshot")
+    if not isinstance(snapshot, dict):
+        snapshot = _absent_role_snapshot("no_retained_extension_for_this_run")
+    identity = snapshot.get("identity")
+    identity = identity if isinstance(identity, dict) else None
+    attempt = run.get("attempt")
+    scoped_attempt_identity = (
+        attempt.get("attempt_id")
+        if isinstance(attempt, dict) and isinstance(attempt.get("attempt_id"), str)
+        else None
+    )
+    available = snapshot.get("available") is True
+    backtest_id = run.get("backtest_id")
+    stage = run.get("stage")
+    if not isinstance(stage, str) or not stage:
+        stage = identity.get("stage") if identity else None
+    return {
+        "role": role.value,
+        "label": ROLE_SNAPSHOT_LABELS[role],
+        "stage": stage,
+        "scoped_candidate_db_id": candidate_db_id,
+        "scoped_candidate_id": candidate_public_id,
+        "backtest_id": backtest_id if isinstance(backtest_id, int) else None,
+        # The two identities are DIFFERENT facts and both are carried. `run_identity`
+        # and `attempt_identity` describe the extension that was actually returned --
+        # and are `None` when nothing matched, so a reader can never read a matched
+        # identity out of an absence. `scoped_attempt_identity` is the authenticated
+        # attempt THIS reader resolved for the role, which is what the association was
+        # matched against and is reported even when the extension is absent.
+        "run_identity": identity.get("run_identity") if identity else None,
+        "attempt_identity": identity.get("attempt_identity") if identity else None,
+        "scoped_attempt_identity": scoped_attempt_identity,
+        "availability": "available" if available else "unavailable",
+        "unavailable_reason": None if available else snapshot.get("unavailable_reason"),
+        "unavailable_detail": None if available else snapshot.get("unavailable_detail"),
+        "authentication": _role_authentication(run, snapshot),
+        "snapshot": snapshot,
+    }
+
+
+def _candidate_scope_refusal(
+    conn: sqlite3.Connection,
+    *,
+    candidate_db_id: int,
+    candidate_public_id: str,
+) -> str | None:
+    """The reason this (numeric row, public slug) pair cannot be read, or `None`.
+
+    The candidate is declared TWICE to this read: the numeric row the association
+    is matched against, and the public slug the caller asked about. The ONLY
+    authority on whether those two name one candidate is the `candidates` record, so
+    the pair is checked HERE -- against that record, BEFORE any role is projected.
+
+    Without this check the numeric row alone answers for whatever the slug names: a
+    slug naming a DIFFERENT candidate would return that candidate's extensions under
+    the caller's own public identity, which is one candidate's values served as
+    another's answer. A mismatch, or a numeric row with no record at all, is a
+    refusal with its own reason and no values from either candidate.
+    """
+    row = conn.execute(
+        "SELECT candidate_id FROM candidates WHERE id=?", (candidate_db_id,)
+    ).fetchone()
+    if row is None:
+        return "no_candidate_record_for_the_requested_numeric_row"
+    if str(row[0]) != candidate_public_id:
+        return "candidate_public_id_does_not_match_the_numeric_candidate_row"
+    return None
+
+
+def _role_runs(
+    conn: sqlite3.Connection,
+    *,
+    candidate_db_id: int,
+    candidate_public_id: str,
+    artifact_root: Path | None,
+) -> dict[RunRole, dict[str, Any]]:
+    """The three runs of ONE candidate, resolved the narrative's own way.
+
+    When a recorded final evaluation exists, its ``_detail`` projection supplies all
+    three runs -- including the single authenticated final-OOS attempt selector -- so
+    this read cannot disagree with the narrative it is served beside. Otherwise the
+    initial-IS stage binding, the accepted shortlist/revalidation attempt and the
+    candidate's OWN committed final-OOS evidence are read directly through
+    :func:`_final_oos_authentication` -- the SAME reader the narrative resolves its
+    final run with -- and the SAME :func:`_attach_role_snapshots` attaches the
+    extensions. Both paths therefore delegate to one projection, and a candidate
+    whose completed evaluation is not projected yet still answers honestly from its
+    own persisted evidence instead of reporting a fabricated absence.
+    """
+    item = get_final_evaluation(conn, candidate_public_id)
+    if item is not None and str(item.candidate_id) == str(candidate_public_id):
+        detail = _detail(conn, item, artifact_root)
+        return {
+            RunRole.INITIAL_IS: detail["exploratory_is"],
+            RunRole.SELECTED_IS: detail["selected_model4_is"],
+            RunRole.FINAL_OOS: detail["final_oos"],
+        }
+    exploratory = _stage_run(
+        conn, candidate_db_id, "in-sample", ROLE_SNAPSHOT_LABELS[RunRole.INITIAL_IS], "M1"
+    )
+    selected = _selected_revalidation(conn, candidate_db_id, artifact_root)
+    scope = conn.execute(
+        "SELECT p.campaign_id FROM candidates c "
+        "JOIN campaigns p ON p.id=c.campaign_id WHERE c.id=?",
+        (candidate_db_id,),
+    ).fetchone()
+    if scope is None:
+        # No candidate record to scope a campaign by, so nothing is resolved and no
+        # campaign identity is invented for it.
+        final = _unavailable_run(ROLE_SNAPSHOT_LABELS[RunRole.FINAL_OOS], None)
+    else:
+        final, _ = _final_oos_authentication(
+            conn,
+            candidate_db_id=candidate_db_id,
+            candidate_public_id=candidate_public_id,
+            campaign_id=str(scope[0]),
+            selected_context=selected.get("receipt_context", {}),
+            label=ROLE_SNAPSHOT_LABELS[RunRole.FINAL_OOS],
+        )
+    # The persisted stage is set by the COMMON final resolver above, so the
+    # before-approval and after-approval reads of this role cannot disagree, and a
+    # candidate with no matching association is never given an unconditional label.
+    _attach_role_snapshots(
+        conn,
+        candidate_db_id=candidate_db_id,
+        exploratory_is=exploratory,
+        selected=selected,
+        final=final,
+    )
+    return {
+        RunRole.INITIAL_IS: exploratory,
+        RunRole.SELECTED_IS: selected,
+        RunRole.FINAL_OOS: final,
+    }
+
+
+def role_snapshots(
+    conn: sqlite3.Connection,
+    *,
+    candidate_db_id: int,
+    candidate_public_id: str,
+    artifact_root: Path | None = None,
+) -> dict[str, Any]:
+    """The three RunRole retained extensions of ONE candidate, SELECT-only.
+
+    This is the PUBLIC read model the API dossier and the standalone report both
+    consume, and it recomputes nothing: every role's projection comes from the SAME
+    reader the narrative uses, over the same run the narrative resolved, through the
+    same :func:`_attach_role_snapshots`, so the API, the dossier and the page cannot
+    disagree about a value, a basis or a version.
+
+    The candidate is declared TWICE and both are carried: `candidate_db_id` is the
+    numeric row the association is matched against, and `candidate_public_id` is the
+    slug the caller asked about. That pair is CHECKED against the `candidates`
+    record before any role is projected -- the numeric row alone would silently
+    answer for whatever the slug names -- so a slug naming a different candidate, or
+    a numeric row with no record, is refused with its own reason and NO role values,
+    rather than served one candidate's extension under the other's identity.
+
+    `roles` is an ORDERED LIST, not a mapping: the three entries appear in
+    :data:`ROLE_SNAPSHOT_ROLE_ORDER` and a consumer renders them in place, so no
+    surface depends on JSON object key order to keep its own order. A role with no
+    readable extension reports ``unavailable`` with its persisted reason, never
+    another role's row, never another candidate's, and never a zero.
+    """
+    refusal = _candidate_scope_refusal(
+        conn, candidate_db_id=candidate_db_id, candidate_public_id=candidate_public_id
+    )
+    if refusal is None:
+        runs = _role_runs(
+            conn,
+            candidate_db_id=candidate_db_id,
+            candidate_public_id=candidate_public_id,
+            artifact_root=artifact_root,
+        )
+        roles = [
+            _role_entry(
+                role,
+                runs[role],
+                candidate_db_id=candidate_db_id,
+                candidate_public_id=candidate_public_id,
+            )
+            for role in ROLE_SNAPSHOT_ROLE_ORDER
+        ]
+    else:
+        # A refused scope answers with the refusal and carries NO values: no run, no
+        # backtest, no identity, no metric -- from this candidate or from any other.
+        roles = [
+            _role_entry(
+                role,
+                {"snapshot": _absent_role_snapshot(refusal)},
+                candidate_db_id=candidate_db_id,
+                candidate_public_id=candidate_public_id,
+            )
+            for role in ROLE_SNAPSHOT_ROLE_ORDER
+        ]
+    return {
+        "available": any(entry["availability"] == "available" for entry in roles),
+        "label": ROLE_SNAPSHOT_BLOCK_LABEL,
+        "note": ROLE_SNAPSHOT_BLOCK_NOTE,
+        "columns": dict(ROLE_SNAPSHOT_COLUMNS),
+        "identity_labels": dict(ROLE_SNAPSHOT_IDENTITY_LABELS),
+        "context_labels": dict(ROLE_SNAPSHOT_CONTEXT_LABELS),
+        "roles": roles,
+    }
 
 
 class _SourceUnavailable(ValueError):

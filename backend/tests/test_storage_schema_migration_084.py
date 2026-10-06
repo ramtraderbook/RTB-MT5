@@ -14,7 +14,7 @@ def test_084_replaces_only_the_drive_recovery_predecessor_guard() -> None:
         apply_migrations(conn, target_version=84)
 
         assert current_version(conn) == 84
-        assert latest_version() == 90
+        assert latest_version() >= 84
         trigger = conn.execute(
             "SELECT sql FROM sqlite_master WHERE type='trigger' "
             "AND name='drive_recoveries_valid_predecessor'"

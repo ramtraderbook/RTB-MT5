@@ -1,6 +1,6 @@
 # Unify IS and OOS result metrics, persistence and presentation without changing decisions
 
-**Decision date:** 2026-09-25. **Status:** planning approved; not implemented or runtime-verified.
+**Decision date:** 2026-09-25. **Status:** implementation partially verified; visual acceptance remains open. See `odd/tasks/model1-is-results.md` for bounded runtime evidence and unresolved checks.
 **Owner:** user-directed implementation by Pi, followed by an independent implementation audit.
 
 **Approved scope revision, 2026-09-25:** this consolidated plan supersedes the initial-Model1-only
@@ -9,7 +9,15 @@ descriptive comparison. The filename and feature identity remain stable for exis
 The user approved the complete expanded delivery and retained the explicit future deferrals below.
 This document records scope and design; it does not authorize an MT5 run, campaign continuation,
 OOS consumption, production database migration, deployment, trading, or a change of delivery policy.
-The planning session only inspected source and recorded this plan. An existing Pi task must not be interrupted.
+The original planning session only inspected source and recorded this plan; subsequent bounded implementation and verification are tracked in `odd/tasks/model1-is-results.md`. This plan does not itself establish whole-feature completion.
+
+**User clarification, 2026-09-25:** the target is professional global metrics over each complete test
+window, separately for initial IS, selected IS and final OOS. The monthly example illustrated a future
+comparison; it is not a requirement for new monthly series, rates, dashboards or normalization.
+The displayed completed-trade count means one provable opening-through-full-close operation, counted once.
+Native trade/deal counts retain their own definitions. This revision also requires a dedicated factual
+backtesting module document with concise `CLAUDE.md` and general-guide links during Pi's implementation,
+not in this planning session.
 
 ## Objective and success condition
 
@@ -23,6 +31,7 @@ and recovery seams under test doubles -> isolated database close/reopen -> API -
 existing standalone report and applicable final-report sections all identify the same snapshot,
 metric basis, values, provenance and availability. The selected-IS/final-OOS comparison consumes those snapshots.
 Rounding and language may differ by presenter; semantic values and evidence identity must not.
+The operator guide must explain the implemented results and navigation accurately, with verified links.
 Initial Model1, selected IS and final OOS remain separate; completing Model1 alone is not delivery.
 Selected IS is normally authenticated Model4, but the actual model must come from evidence, never the role label.
 
@@ -77,7 +86,9 @@ never silently upgrade it to a selected/revalidated Model4 result.
 Apply the following consistently to each role wherever evidence supports the metric:
 
 1. Persist/expose the existing enriched summary and reusable net/gross economics, costs, streaks,
-   durations, temporal/directional breakdowns, statistical panels, and their quality/availability indicators.
+   durations, supported breakdowns, statistical panels, and their quality/availability indicators.
+   Global summaries cover the exact full test window. Preserve supported temporal panels without adding
+   new monthly analytics, annual/monthly averages or time-normalized metrics to this delivery.
 2. Preserve native original Total Deals independently of reconstructed deal counts.
 3. Add separately named **maximum relative balance drawdown percent and its associated money amount**.
 4. Add native **equity absolute drawdown amount**, **maximum monetary equity drawdown and its
@@ -88,6 +99,10 @@ Apply the following consistently to each role wherever evidence supports the met
    including orders when a reused analysis depends on them.
 7. Integrate existing screens/reports; keep four-card summaries if useful and add visible grouped detail sections.
 8. Add a descriptive selected-IS versus final-OOS view with per-metric comparability and separate curves.
+9. Add a distinctly defined completed-round-trip count where full lifecycle evidence proves it; keep
+   original native Total Trades/Total Deals and existing summary/gate fields unchanged and separately labeled.
+10. Create a comprehensive dedicated IS/OOS module document, with concise links from `CLAUDE.md`
+    and the existing general operator guide, verified against implemented behavior (section H).
 
 Wire existing initial ingestion, selected shortlist/revalidation producers and recoveries, and final professional
 OOS producer/recovery paths to the shared snapshot service without expanding signed canonical report payloads.
@@ -134,7 +149,7 @@ values yield explicit inconclusive extension metrics, while existing required/op
 
 Each metric entry, or its referenced versioned registry definition, declares:
 - Stable identifier, display meaning, unit/currency, source (`native_mt5` or `rtb_derived`), and value.
-- Formula/algorithm version and basis: gross/net, balance/equity, deal/trade/slice, clock, and observation window.
+- Formula/algorithm version and basis: gross/net, balance/equity, native trade/deal, paired slice or completed round trip, clock, and observation window.
 - Availability (`available`, `unavailable`, `not_applicable`, or `inconclusive`) with a machine-readable reason.
 - Applicable sample size and quality flags; do not attach a misleading universal sample size to every metric.
 
@@ -152,6 +167,9 @@ receipt references only where supported by existing evidence; preserve the suppo
 Do not infer these from filenames, directory names, stage labels, current candidate parameters or current profiles.
 An unavailable/unauthenticated historical context is explicitly legacy/unverified, not retrospectively authenticated.
 Do not rerun or reauthorize old campaigns to populate missing fields.
+Preserve exact configured and observed window bounds and their clock meanings where known, rather than
+inferring the full test period from first/last trades. Retain this evidence for future approved analysis;
+it does not require new calendar-month coverage, frequency series or period normalization now.
 
 ### C. Raw evidence and persistence
 
@@ -186,9 +204,34 @@ Use existing pairing validity, ambiguous-deal, orphan and concurrent-position di
 For partial closes/reversals/close-by, state the actual counting unit and mark unsupported attribution inconclusive.
 Never force a metric by dropping inconvenient deals, assuming position linkage, or converting an empty sample to a win.
 
+**Completed-trade contract:** one operation runs from its provable opening through full closure and is
+counted once. An entry and an exit are not two trades; partial-close slices are not separate completed
+operations. Introduce an additive, explicitly named derived count (for example `completed_trade_count`)
+for the user-facing completed-trade headline. Preserve native Total Trades/Total Deals and existing
+`total_trades`/`trade_count` fields with their original bases, hash inputs, gate and objective semantics.
+Do not relabel them as completed round trips unless their actual evidence proves that convention.
+
+Reuse existing pairing and cost economics; aggregate slices into a full closed lifecycle only when
+source identity, ordered volumes and closure evidence support that association. Positions still open
+at the observation end are incomplete, excluded from the completed count and visibly reported as such.
+Ambiguous linkage, reversals, concurrent positions or incomplete coverage must not become an invented
+lifecycle or a zero count: expose unavailable/inconclusive with reason. Report incomplete counts only
+where provable. Retain existing slice/native-based statistics with explicit denominators; do not silently
+rebase win rates, averages, durations or costs onto the new headline count. This bounded derivation is
+not an unrelated pairing, position-telemetry or execution-engine redesign.
+
+| Synthetic lifecycle evidence | Completed operations | Native deal events in this example |
+| --- | --- | --- |
+| One entry, one full exit | 1 | 2 |
+| One entry, two partial exits that fully close the position | 1 | 3 |
+| One entry, position remains open at observation end | 0 completed; 1 incomplete if proven | 1 |
+| Identity cannot resolve the opening-to-closing association | Unavailable/inconclusive, not 0 | Preserve the evidenced native count separately |
+
+These examples define the derived operation count, not a universal MT5 Total Trades convention.
+
 | Case | Required behavior |
 | --- | --- |
-| No trades | Count zero; undefined conditional averages/ratios unavailable; valid deposit/provenance retained |
+| Complete evidence proves no completed operations | Completed count zero; incomplete positions reported separately if present; undefined conditional averages/ratios unavailable; deposit/provenance retained |
 | Gains only / losses only | Preserve measured values; absent opposite-side mean and undefined ratios remain explicit |
 | Zero P&L / zero drawdown | Zero is retained; division by zero is undefined, never infinity or fabricated superiority |
 | Missing optional native metric | Unavailable with reason; do not substitute balance for equity or reconstructed for native |
@@ -205,7 +248,17 @@ The React dossier, standalone report, and final report's initial-IS, selected-IS
 read the same role-specific snapshots. Preserve historical fallback source/absence indicators.
 Do not build a competing results viewer. Preserve Spanish UI copy where the project already uses Spanish;
 new technical identifiers, documentation and comments are English unless an existing convention requires otherwise.
-GET/UI reads perform no migration, ingestion, backfill, snapshot regeneration, tester launch or database write.
+Keep the existing Reports index -> candidate -> IS / OOS / IS+OOS workflow. Place expanded grouped metrics
+inside those backtest sections, with initial Model1 separately identifiable; retain later sensitivity,
+robustness and Monte Carlo sections and their existing functions as distinct modules.
+GET/UI reads preserve logical result and schema immutability: no application data/schema writes,
+migrations, ingestion, backfills, metric/snapshot recalculation or regeneration, artifact publication/file writes,
+application-initiated checkpoint/journal-mode changes, or tester/process launches.
+The only filesystem exception is SQLite-native coordination of the exact declared source through its
+`-wal`/`-shm` files during genuinely read-only `mode=ro`/`query_only` connections. It does not cover
+application-written sidecars, arbitrary matching suffixes, appended application transactions, stale results,
+`immutable=1`/`nolock` on mutable sources, or disabled safety checks. Native coordination effects do not
+authorize logical result mutations; fresh committed data and transaction snapshot semantics remain intact.
 
 ### F. Descriptive selected-IS versus final-OOS comparison
 
@@ -256,6 +309,49 @@ including approved/rejected candidates and representative unavailable/partial st
 Screenshots support visual proof; they never replace numeric, provenance or persistence assertions.
 If required rendered checks are unavailable, report pending/partial rather than claiming the delivery complete.
 
+### H. Required dedicated backtesting module document
+
+> **Status (verified 2026-10-05, dispatch ctx_3979f5685e34):** `docs/BACKTESTING.md` now EXISTS
+> (83,983 bytes) as the canonical detailed module reference and is linked from `CLAUDE.md:55` and
+> `docs/GUIA_DE_USO.md:777,873`. It covers the three run roles, the descriptive IS+OOS comparison,
+> the metric vocabulary and the full metric catalog. The earlier source-map claim "not yet created"
+> was stale and is corrected above. Section H's content/verification contract below remains the
+> authority for whether it FULLY satisfies AC23 (anchor/navigation and no-duplicated-formula checks
+> are verified in the AC reconciliation, not asserted here).
+
+Pi must create `docs/BACKTESTING.md` as the single canonical detailed technical/user reference for the
+backtesting IS/OOS module. The scoped documentation inspection found no existing equivalent dedicated
+manual, and this path was absent. Recheck before implementation and preserve any concurrent documentation.
+This dedicated document, not merely a subsection of the general guide, is a required delivery artifact.
+Use professional English for the new document under the repository's default artifact-language rule.
+
+Add concise references from `CLAUDE.md` and `docs/GUIA_DE_USO.md` to `docs/BACKTESTING.md`.
+The general guide's sections 11 (understanding tests) and 14 (observing/exporting/auditing) provide existing
+navigation integration points: retain a short Spanish summary/link there rather than duplicating formulas
+or the full module manual. Keep one authoritative detail source and reconcile contradictory summaries.
+The CLAUDE addition is a locator, not a second manual or a change of operating permissions.
+No guide, module document or CLAUDE change is made by this planning session.
+
+Write for a user/operator who did not develop RTB. Required coverage:
+- Purpose and responsibilities: what MT5 executes/reports versus what RTB parses, derives, stores and presents.
+- Actual stage flow and eligibility: initial Model1 IS, selected/revalidated IS, final OOS and descriptive
+  comparison; distinguish execution model, EA chart timeframe, test windows and clock provenance.
+- Every displayed metric: definition, formula or native source, units, gross/net and balance/equity basis,
+  completed-operation/native-deal/native-trade/slice denominator, availability and useful interpretation limits.
+- Evidence -> persistence -> API -> existing UI flow, identity/version traceability, practical Reports
+  navigation for approved/rejected candidates, and how to find initial versus selected IS without substitution.
+- Legacy/missing evidence, no trades, still-open/partial or ambiguous lifecycles, unsupported attribution,
+  balance curves versus native equity scalars, and per-metric comparison/reset-capital limitations.
+- Execution safety/current gates, reproducibility and verification limits, actual capabilities/noncapabilities,
+  and deferred multi-metric demo/live monitoring without profitability or automatic edge-loss promises.
+- Verified links to existing sensitivity, robustness and Monte Carlo documentation as separate modules;
+  explain their relationship without expanding their implementation or duplicating authoritative methodology.
+
+Document implemented/evidenced behavior separately from legacy limitations and planned/deferred features.
+Use labeled synthetic examples or captured examples with provenance; never describe this plan as runtime proof.
+Validate navigation, metric coverage, formulas/count examples, current gate descriptions and local links/anchors
+against the final tested candidate. Do not launch production services or campaigns merely to illustrate the guide.
+
 ## Implementation sequence for Pi
 
 This is a plan, not a completed task list. Upon starting authorized implementation, Pi should create
@@ -269,18 +365,61 @@ Continue through happy-path units without repeated approval requests; stop only 
 
 | Unit | Outcome and accompanying proof | Rollback boundary |
 | --- | --- | --- |
-| 1. Shared contract and parser extension | Typed optional native additions, units/statuses, distinct DD pairs and role identity; fixture/edge-case tests and old canonical payload/hash proof | New extension parser/domain only |
+| 1. Shared contract and parser extension | Typed optional native additions, units/statuses, distinct DD pairs, role identity and provable completed-lifecycle count; fixture/edge-case/count-basis tests and old canonical payload/hash proof | New extension parser/domain only |
 | 2. Initial IS durable vertical slice | Additive schema/repository, raw evidence, reusable derivations, pure API and basic existing presentation for initial IS; atomicity, replay, reopen and legacy tests | Extension association/service/projection only; original rows preserved |
 | 3. Selected IS and final OOS integration | Same service/contract in existing selected shortlist/revalidation and final professional producer/recovery seams; role/run collision, exactly-once replay and receipt/seal compatibility tests using fakes | New integration hooks only; original signed payloads and research execution unchanged |
 | 4. Professional all-role presentation | Organized dossier/standalone/final details, explicit selectors/provenance, responsive accessible states for each role; functional/rendering tests | Extension sections and shared presentation wiring only |
 | 5. Descriptive comparative view | Per-metric comparability, signed-unit differences, source context, overlap caveats and separate curves; missing/mismatch/zero/negative/reset-capital tests | Comparative read model/view only; individual snapshots unchanged |
-| 6. Integrated and visual acceptance | All roles through producer/recovery, reopen/API/all surfaces, all tabs and approved/rejected states; isolated rendered screenshots, numeric assertions, compatibility/safety evidence and docs | Test/docs and extension integration, not unrelated work |
+| 6. Integrated and visual acceptance | All roles through producer/recovery, reopen/API/all surfaces, all tabs and approved/rejected states; isolated rendered screenshots, lifecycle-count assertions and compatibility/safety evidence | Test and extension integration, not unrelated work |
+| 7. Dedicated module document and final handoff | Create docs/BACKTESTING.md covering section H and add concise CLAUDE/general-guide links; verify metric coverage, examples, navigation, implemented/legacy/future distinctions and links against the tested candidate | Dedicated document and concise guide/CLAUDE references only; no operating-policy changes or other-module rewrites |
 
 Keep tests and documentation with each coherent behavior. About 400 authored changed lines per task is
 an advisory planning heuristic, not a cap or reason to omit tests, minify, or split a coherent behavior artificially.
 Record actual progress only after observing the outcome and applicable checks; checkboxes are not approvals.
 
 ## Acceptance and verification matrix
+
+### Current bounded renderer evidence (2026-10-04; not whole-module acceptance)
+
+The isolated current-renderer check under `.rtb-oos-visual-check/run-output-01/` through `run-output-03/` completed four distinct standalone/final-results × desktop/mobile cases. Final `run-output-03/result.json` SHA-256 `ce80c86e913959a6f365aee4d548e3f1b9bd7502246d2da005982c0b6e9b9ed5` contains 82 unique checks: 77 PASS, 5 inherited FAIL, none pending. Standalone is a labelled synthetic UI fixture rendered by the real pure emitter from preserved measurement samples with a coherent declared window; it is not authenticated strategy performance. Final-results uses pinned current assets and captured API payloads. The historical EURUSD/D1 OOS HTML was not passed off as current. Complete commands, source hashes, screenshots, partial-run/unknown browser-disconnect history, and the eight-finding matrix belong in `odd/tasks/model1-is-results.md`; Root must retain a separately verified S2 archive of these new runs before cleanup.
+
+The bounded findings are: standalone mobile effective chart labels **7.093px**, below the 9px review criterion; final-results mobile labels **10px**; neither measured mobile page overflows horizontally. Both standalone last-point tooltips strictly escape the chart's top by **0.0078125px**, but a fractional rectangle failure alone does not establish visibly clipped content. The remaining two standalone-mobile selection FAILs are **harness artifacts**: the fixture's samples sit 23 hours within the declared window and their markers align with data-domain X, not the plot edges the harness incorrectly asserted. Final-results tooltip chart/viewport checks passed on both viewport classes; identical first samples across runs make first-run attribution ambiguous, not an invented `final_oos` identity. Do not turn either fixture's rendered numbers into an authenticated InitialM1/selectedM4/final-OOS financial claim.
+
+This historical four-case result is partial evidence for AC17/AC18, **not** their closure. A later bounded correction of the standalone chart floor is recorded separately below. IS+OOS comparison, all three role contexts, approved/rejected/legacy/partial states, keyboard and local-scroll access, focus, contrast, non-color cues and full-page visual review still require their own applicable proof; static source sharing does not certify them.
+
+**Later standalone correction (2026-10-04):** `frontend/report/shared/base.css` and `frontend/report/backtest/page.test.js` were changed for the mobile tick floor and scoped narrow/desktop layout. Independent `npm run test -- report` with the SHA-verified retained `RTB_U4B_REOPEN_PROOF` prerequisite passed **471/471** (16 files, exit 0). A fresh synthetic fixture emitted by the real renderer and inspected with isolated Playwright passed **74/74** checks at 390×844, 320×640 and 1440×900: minimum effective tick **9.1461px** on both mobile widths (unchanged 9px criterion), no document horizontal overflow, all six first/last pointer and tooltip identities, and nine hashed PNGs. The full-width desktop chart remained 1090px; small charts returned to their prior 608px SVG width. Evidence is `.rtb-oos-visual-check/mobile-tick-fix-01/run-output-04/result.json` SHA-256 `9e59721a875b46fa93d374b66a4088ab4685989a2b2e4e1328efb7f484d9e2cc`; its manifest lists the screenshots. This fixture has no InitialM1/selectedM4/final-OOS authority. The final-results asset closure was unchanged, not newly browser-tested. AC17/18/20 and whole-module completion remain **partial**.
+
+The AC01–AC23 crosswalk below separates prior bounded implementation evidence from each dated visual measurement. Historical VC04 reported 188 reporting + 277 capture + 421 UI = **886 functional passes**, plus its own Ruff/build proof, bound to its candidate rather than the later fixture. Those historical counts are not a new 886-test result and do not certify accessibility or all current browser scenarios.
+
+| AC | Current evidence classification | Remaining boundary |
+| --- | --- | --- |
+| 01 | Prior bounded U1 parser evidence; not rerun | Distinct DD-event pairing remains bound to prior tests, not this UI capture. |
+| 02 | Prior bounded U1 optional-value evidence; not rerun | Browser fixture does not sweep missing/nonfinite cases. |
+| 03 | Prior bounded U1 economics/pairing evidence; not rerun | No new native deal calculation. |
+| 04 | Prior bounded U3 signed-evidence compatibility; not rerun | Synthetic UI fixture grants no receipt or approval. |
+| 05 | Prior bounded U2/U3 three-role identity evidence; not rerun | Never substitute the fixture for an InitialM1/selectedM4/OOS row. |
+| 06 | Prior bounded U2/U3 reopen evidence; not rerun | No real database opened during visual work. |
+| 07 | Prior bounded U2/U3 replay/recovery evidence; not rerun | No drive or OOS replay executed. |
+| 08 | Prior bounded U2/U3 rollback/duplicate evidence; not rerun | No storage mutation attempted. |
+| 09 | Prior bounded U2/U3 legacy-read evidence; not rerun | Browser fixture does not authenticate legacy evidence. |
+| 10 | Prior bounded read-only GET evidence; not rerun | Isolated static routing is not a fresh SQL trace. |
+| 11 | Prior bounded U4b.4 three-surface/reopen equality; this capture checks two presentation surfaces | Other roles and surfaces retain their separate proof obligation. |
+| 12 | Prior bounded optional-sink producer evidence; not rerun | Pure emitter fixture is not a producer run. |
+| 13 | Prior bounded U5 metric-specific comparability; not rerun | IS+OOS comparison was not rendered here. |
+| 14 | Prior bounded U5 delta-label evidence; not rerun | No current comparison delta sampled. |
+| 15 | Prior bounded U5 separate-curve evidence; not rerun | No current comparison curve sampled. |
+| 16 | **Rendered role/state evidence added** (ctx_501d3c9638c1): React dossier `react-run-02` 768 PASS/0 FAIL and report `run-output-06` 723 PASS/0 FAIL cover initial/selected/final + IS+OOS comparison and approved/rejected/legacy/missing/one-run/partial/loading/error/empty on synthetic fixtures | Lifecycle/authenticated-role variants and exhaustive per-role metric comparison (bounded 6/role) remain open; synthetic, not authenticated. |
+| 17 | **Partial current rendered evidence**; standalone 7.093px→9.1461px correction retained; new section-screenshot coverage inspected at 1440/390/320; a genuine 320px React availability overflow was fixed (`role-availability` wrap) | Named open finding: re-emitted final_oos synthetic equity trace is invisible because its captured curve (2019-20) precedes its captured OOS window (2021-22) — a synthetic-data coherence artifact, not a render bug; uncapped full-page/section-budget cells remain PENDING. |
+| 18 | **Rendered accessibility evidence added**: keyboard stage nav, local table/chart scroll where actually overflowing, focus-visible, contrast measured (0 pending), non-color textual state, deliberate loading/error/empty with consumed response digests | Screen-reader certification and the exhaustive unknown-paint adjudication remain out of scope/open. |
+| 19 | Boundary respected by this task: no real DB, MT5, OOS, trades or decision change | Historical broader scope tests not rerun. |
+| 20 | **Partial delivery proof**: old FAILs retained; this round adds `react-run-02`/`run-output-06` result manifests, section-screenshot hashes, product-fix hashes and a PASS/FAIL/PENDING matrix | PENDING screenshot/section cells, the final_oos coherence finding and the bounded-metric/screen-reader gaps remain; not a whole-module pass. |
+| 21 | Prior bounded full-lifecycle trade counting evidence; not rerun | Fixture numbers do not establish native deal accounting anew. |
+| 22 | Prior bounded full-window metrics evidence; not rerun | Fixture window was intentionally relabelled for presentation, not financial authority. |
+| 23 | Historical U7 documentation structurally Root-accepted | This update adds only the bounded visual status; links/content still governed by the established doc tests. |
+
+> **Supersession note (2026-10-05) — documentation only; this is NOT new runtime validation, and NO suite was re-run to produce it.** The table directly above is the dated 2026-10-04 renderer record, and its AC16/AC17/AC18/AC20 rows still read their evidence as partial. That is left in place verbatim and every historical status, hash and locator above is preserved unchanged — this note annotates, it does not rewrite or delete. For the CURRENT status of record, read the accepted AC01–AC23 matrix at `odd/tasks/model1-is-results.md` §"AC01–23 evidence reconciliation — ctx_6ca431677929" (its status line reads **23 PASS · 0 PARTIAL**), granted as bounded **local functional** acceptance by Root's 2026-10-05 closure disposition at the top of that same file. The two documents disagree because they are dated measurements of different rounds, not because the rows above were ever wrong: where this table says partial and that matrix says PASS, the matrix is current and this table is history. Nothing here is a native review receipt, deployment authorization, profitability claim or live-MT5 validation, and no acceptance scope is changed by this note.
+
+Root independently copied and SHA-checked **126 files / 11,849,959 bytes** into retained `S2/evidence/current-oos-ui-01/repo-local-final-02/`, including `evidence-manifest-run03.json` SHA-256 `c02c2c968b5052dd8b42d594ae986c03771d3f54cea6eca34db9e9a0d48cebbd` and three run roots. The earlier `repo-local-final-01/` remains an immutable pre-run archive. `.rtb-oos-visual-check/` still exists because cleanup was blocked before process creation by execution policy; no deletion retry belongs to this task.
 
 All execution below belongs to future implementation, using local captured fixtures/test doubles and temporary databases.
 Do not run production MT5 or open/migrate the real `research.db` or its backups as part of validation.
@@ -296,7 +435,7 @@ Do not run production MT5 or open/migrate the real `research.db` or its backups 
 | AC07 | Replay/recovery is idempotent | Initial, selected and final seams converge on one extension; exact replay no-op, conflicting replay refused, no reexecution/OOS spend |
 | AC08 | Failure rollback is safe | Fail before/inside association and across artifact registration; no partial committed snapshot or broken reference; duplicate-race behavior |
 | AC09 | Legacy evidence stays honest | Old immutable rows/payloads untouched; absent extension/artifact, unknown clocks/models and unauthenticated historical selected-IS fallback explicit |
-| AC10 | Reads are pure | SQL tracing/authorizer and filesystem/process doubles show no migration, backfill, regeneration, write or tester launch on GET/render |
+| AC10 | Reads preserve logical result immutability | SQL tracing/authorizer and filesystem/process controls show no forbidden application write, migration, backfill, regeneration, checkpoint/journal change or launch on GET/render; distinguish exact-source SQLite-native WAL/SHM coordination and prove fresh committed reads with transaction snapshot semantics |
 | AC11 | All surfaces agree | Every role after reopen in API, dossier, standalone and applicable final sections uses identical snapshot/basis/availability; only documented display rounding |
 | AC12 | Reporting is optional | Producer/ingestion/recovery fixtures with report sink disabled still persist/load complete available snapshots |
 | AC13 | Comparability is metric-specific | Valid and mismatched/unknown units, versions, currency, models, parameters, horizon/exposure/capital/risk cases preserve originals and return reasoned `not_comparable` |
@@ -307,6 +446,9 @@ Do not run production MT5 or open/migrate the real `research.db` or its backups 
 | AC18 | Interaction/accessibility holds | Keyboard stage selector/local table scroll, focus/contrast, non-color-only meanings; deliberate loading/empty/error states and functional assertions |
 | AC19 | Scope/operations remain unchanged | No real DB/MT5/OOS use, no new predictive/edge verdict or threshold, no sensitivity/grid expansion; existing decision outcomes unchanged |
 | AC20 | Delivery proof is complete | Relevant test/static/build results, exact changed+untracked candidate evidence, screenshot artifacts, all failures/skips/unavailable checks; visual gaps leave delivery partial |
+| AC21 | Completed trades count full lifecycles once | All-role fixture/reopen/API/render assertions: entry + exit = 1 completed/2 deals; entry + two closing slices = 1 completed/3 deals; open-at-end excluded and marked incomplete; ambiguous identity unavailable, not zero; native/legacy counts and statistical denominators unchanged |
+| AC22 | Metrics retain the approved full-window scope | Global metrics bind each run's exact test window and evidenced clock; raw ordered deals remain reproducible; existing temporal panels preserved without new monthly series/rates, annual/monthly averages or normalization |
+| AC23 | Dedicated module documentation is accurate and discoverable | docs/BACKTESTING.md exists as canonical detailed IS/OOS reference covering every displayed metric and section H topic against implemented evidence; synthetic/captured provenance labeled; Reports navigation and local module links/anchors validated; concise CLAUDE and general-guide links resolve without duplicated formulas or policy changes |
 
 Verified runner/config references (commands below are proposed verification, not executed results):
 - Repository root: `./.venv/Scripts/python.exe -m pytest -q -m "not mt5live and not real_terminal" <focused test paths>`.
@@ -367,6 +509,8 @@ evidence, rendered screenshots with role/viewport/state, remaining limitations, 
 and the next step for independent audit. Identify the exact tested source candidate, including modified
 and relevant untracked files and their hashes; a clean-HEAD reference alone does not identify a dirty tested tree.
 Map evidence to AC01-AC20 and distinguish numeric, structural, functional and visual checks.
+Include AC21-AC23 evidence, the completed-trade definition and limitations, and the verified operator-guide
+locator. Guide completion is required; a plan, raw metric inventory or undocumented UI is not its substitute.
 Distinguish implemented, tested, unavailable and deferred; no blanket claims of perfection or profitability.
 
 ## Source map
@@ -384,7 +528,29 @@ Distinguish implemented, tested, unavailable and deferred; no blanket claims of 
 - `frontend/src/pages/FinalResultsPage.tsx` and `frontend/report/final-results/`: existing final-result surfaces and their rendering tests.
 - `frontend/e2e/results-interpretation.spec.ts`, `frontend/playwright.config.ts`, `frontend/vite.config.ts`: isolation patterns and current proxy/server constraints, not permission to launch them.
 - `backend/tests/fixtures/tester_reports/real_backtest_report.htm`: captured native report; not proof of all MT5 layouts.
+- `docs/GUIA_DE_USO.md`, sections 11 and 14: existing general operator guide and Reports navigation; concise future link to the dedicated module document.
+- `docs/BACKTESTING.md`: **exists and is the canonical detailed module reference** (83,983 bytes, verified this dispatch). It covers the three run roles (`initial_is`/`selected_is`/`final_oos`), the descriptive IS+OOS comparison, the metric vocabulary and the full metric catalog, and is linked from `CLAUDE.md` and `docs/GUIA_DE_USO.md`. The earlier "required new dedicated module document, not yet created" note was stale; content and verification contract in H remain authoritative.
+- `docs/DEFERRED_WORK.md`: canonical separately owned scope/deferment register; this plan does not edit it.
 
 **Next step:** Pi implements all approved sequential slices when its current unrelated work is complete;
-the planning/audit session then reviews the actual candidate and AC01-AC20 evidence. Initial Model1-only
-completion, raw JSON-only exposure, or missing mandatory visual proof is partial delivery, not completion.
+the planning/audit session then reviews the actual candidate and AC01-AC23 evidence. Initial Model1-only
+completion, raw JSON-only exposure, missing mandatory visual proof or an unfinished operator guide is partial delivery.
+
+## Pi handoff amendment — full-window metrics and completed operations
+
+**Authoritative clarification, 2026-09-25:** this amendment supersedes any prior chat/prompt interpretation
+that requested new monthly frequency analytics. Deliver professional global full-test-window metrics for
+initial IS, selected IS and final OOS, plus the existing descriptive IS+OOS comparison; preserve supported
+temporal panels, but add no monthly/annual averages, new monthly dashboard or normalization by assumption.
+Completed trades mean provable full round trips counted once, including partial exits only once on full
+closure; open operations are incomplete, ambiguity is unavailable, and native/legacy counts remain distinct.
+Apply section D and AC21 without changing legacy economics, canonical identities, gates or objectives.
+
+Keep expanded details in the existing Reports -> candidate -> IS/OOS/IS+OOS sections and retain
+sensitivity/robustness/Monte Carlo as separate modules. Create section H's dedicated factual
+`docs/BACKTESTING.md`, verified against actual implemented behavior, with concise links from `CLAUDE.md`
+and `docs/GUIA_DE_USO.md`. The dedicated document owns full module detail; a general-guide subsection alone
+does not satisfy delivery, and other modules are linked rather than rewritten.
+Future multi-metric demo/live monitoring remains deferred until the stated prerequisites and explicit approval.
+All original safety, isolation, testing, compatibility and user-owned delivery-authority requirements above
+remain in force. This amendment adds no runtime authority or second workflow; this session edits only this plan.

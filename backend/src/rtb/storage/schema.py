@@ -5962,6 +5962,183 @@ BEGIN SELECT RAISE(ABORT,'strategy library pending reuse subject is invalid'); E
 """
 
 
+_MIGRATION_091_BACKTEST_SNAPSHOTS = """
+-- Additive durable extension for retained backtest evidence. One row per
+-- (original run, stage, attempt, role, schema/calculation version), carrying
+-- the retained raw native report AND both typed payloads, so the evidence and
+-- its derivations commit together with the run they describe or not at all.
+--
+-- Nothing historical changes: this is CREATE-only on names no earlier migration
+-- uses, and no existing row is migrated, repinned or backfilled. A run persisted
+-- before this migration simply has no extension row, which the read path reports
+-- as an explicit absence rather than inventing one.
+CREATE TABLE backtest_snapshots (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    backtest_id INTEGER NOT NULL REFERENCES backtests (id),
+    candidate_id TEXT NOT NULL CHECK (length(trim(candidate_id)) > 0),
+    run_identity TEXT NOT NULL CHECK (length(trim(run_identity)) > 0),
+    stage TEXT NOT NULL CHECK (length(trim(stage)) > 0),
+    -- '' means "no attempt": the identity column is NOT NULL so SQLite's own
+    -- UNIQUE can treat an absent attempt as ONE identity. A NULL column would be
+    -- distinct from itself in a UNIQUE index, letting the initial role -- whose
+    -- attempt is genuinely absent -- be inserted twice; an expression index over
+    -- COALESCE would fix that and is refused by the rowid/identity audit, which
+    -- cannot recreate an expression identity from column metadata.
+    attempt_identity TEXT NOT NULL CHECK (
+        attempt_identity = '' OR length(trim(attempt_identity)) > 0),
+    role TEXT NOT NULL CHECK (role IN ('initial_is','selected_is','final_oos')),
+    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+    calculation_version TEXT NOT NULL CHECK (length(trim(calculation_version)) > 0),
+    rich_calculation_version TEXT NOT NULL CHECK (length(trim(rich_calculation_version)) > 0),
+    report_sha256 TEXT NOT NULL CHECK (
+        length(report_sha256) = 64 AND report_sha256 NOT GLOB '*[^0-9a-f]*'),
+    snapshot_content_sha256 TEXT NOT NULL CHECK (
+        length(snapshot_content_sha256) = 64
+        AND snapshot_content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    rich_content_sha256 TEXT NOT NULL CHECK (
+        length(rich_content_sha256) = 64 AND rich_content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    raw_report BLOB NOT NULL CHECK (length(raw_report) > 0),
+    evidence_locator TEXT NOT NULL CHECK (length(trim(evidence_locator)) > 0),
+    snapshot_json TEXT NOT NULL CHECK (length(snapshot_json) > 0),
+    rich_json TEXT NOT NULL CHECK (length(rich_json) > 0),
+    snapshot_created_at_utc TEXT NOT NULL CHECK (
+        snapshot_created_at_utc GLOB '????-??-??T??:??:??*Z'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    -- The identity scope is the ORIGINAL RUN plus stage/attempt/role/version, never
+    -- the candidate alone: the same candidate legitimately carries an initial-IS, a
+    -- selected-IS and a final-OOS extension at once.
+    UNIQUE (backtest_id, stage, attempt_identity, role, schema_version,
+            calculation_version, rich_calculation_version)
+) STRICT;
+
+CREATE TRIGGER backtest_snapshots_no_update BEFORE UPDATE ON backtest_snapshots
+BEGIN SELECT RAISE(ABORT,'backtest snapshots are write-once'); END;
+CREATE TRIGGER backtest_snapshots_no_delete BEFORE DELETE ON backtest_snapshots
+BEGIN SELECT RAISE(ABORT,'backtest snapshots are append-only'); END;
+-- The rowid arm carries NEW.id > 0 for the reason migration 028 repaired five
+-- tables over: an INSERT that omits the rowid gives a BEFORE INSERT trigger the
+-- placeholder -1, so an unqualified `id = NEW.id` arm would match a planted
+-- non-positive rowid and refuse every later legitimate insert. Every column of
+-- the UNIQUE identity gets its own equality arm, because the explicit identity
+-- audit derives the guarded set from the live schema and refuses a guard that
+-- does not cover it.
+CREATE TRIGGER backtest_snapshots_no_reinsert BEFORE INSERT ON backtest_snapshots
+WHEN EXISTS (
+    SELECT 1 FROM backtest_snapshots
+    WHERE (NEW.id > 0 AND id = NEW.id)
+       OR (backtest_id = NEW.backtest_id AND stage = NEW.stage
+           AND attempt_identity = NEW.attempt_identity AND role = NEW.role
+           AND schema_version = NEW.schema_version
+           AND calculation_version = NEW.calculation_version
+           AND rich_calculation_version = NEW.rich_calculation_version))
+BEGIN SELECT RAISE(ABORT,'backtest snapshot identity is write-once'); END;
+"""
+
+
+_MIGRATION_092_SNAPSHOT_CANDIDATE_IDENTITY = """
+-- Change `model1-is-results`: the retained-extension identity is CANDIDATE-scoped.
+--
+-- Why this is required, in the codebase's own terms: `rtb.storage.ingest.run_hash()`
+-- covers the strategy binding, the metrics and the full ordered deal list -- and NOT
+-- the candidate -- so two candidates can legitimately be bound to ONE canonical
+-- `backtests` row (`ingest_report()` is idempotent per run identity and adds the
+-- second candidate's stage association to the existing run). Migration 091's
+-- identity omitted the candidate, so that shared run could carry at most ONE
+-- extension: the second candidate's own, legitimately evidenced initial extension
+-- collided with the first one's identity, the writer refused it as a conflicting
+-- payload, and the refusal propagated out of the deduped ingest transaction and
+-- blocked the driver. The identity gains the candidate; nothing else about the
+-- table changes.
+--
+-- A table-level UNIQUE lives in SQLite's implicit autoindex, which cannot be
+-- dropped, so the table is REBUILT: the new shape is created beside it, every row
+-- is copied VERBATIM (id, every payload byte, all three digests and both
+-- timestamps unchanged), the old table is dropped, the new one takes its name, and
+-- the write-once guards are recreated around the candidate-scoped identity. The
+-- canonical retained evidence is therefore untouched by this migration; only the
+-- identity scope it is unique under changes.
+CREATE TABLE backtest_snapshots_v92 (
+    id INTEGER PRIMARY KEY CHECK (id > 0),
+    backtest_id INTEGER NOT NULL REFERENCES backtests (id),
+    candidate_id TEXT NOT NULL CHECK (length(trim(candidate_id)) > 0),
+    run_identity TEXT NOT NULL CHECK (length(trim(run_identity)) > 0),
+    stage TEXT NOT NULL CHECK (length(trim(stage)) > 0),
+    -- '' means "no attempt": the identity column is NOT NULL so SQLite's own
+    -- UNIQUE can treat an absent attempt as ONE identity. A NULL column would be
+    -- distinct from itself in a UNIQUE index, letting the initial role -- whose
+    -- attempt is genuinely absent -- be inserted twice; an expression index over
+    -- COALESCE would fix that and is refused by the rowid/identity audit, which
+    -- cannot recreate an expression identity from column metadata.
+    attempt_identity TEXT NOT NULL CHECK (
+        attempt_identity = '' OR length(trim(attempt_identity)) > 0),
+    role TEXT NOT NULL CHECK (role IN ('initial_is','selected_is','final_oos')),
+    schema_version INTEGER NOT NULL CHECK (schema_version >= 1),
+    calculation_version TEXT NOT NULL CHECK (length(trim(calculation_version)) > 0),
+    rich_calculation_version TEXT NOT NULL CHECK (length(trim(rich_calculation_version)) > 0),
+    report_sha256 TEXT NOT NULL CHECK (
+        length(report_sha256) = 64 AND report_sha256 NOT GLOB '*[^0-9a-f]*'),
+    snapshot_content_sha256 TEXT NOT NULL CHECK (
+        length(snapshot_content_sha256) = 64
+        AND snapshot_content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    rich_content_sha256 TEXT NOT NULL CHECK (
+        length(rich_content_sha256) = 64 AND rich_content_sha256 NOT GLOB '*[^0-9a-f]*'),
+    raw_report BLOB NOT NULL CHECK (length(raw_report) > 0),
+    evidence_locator TEXT NOT NULL CHECK (length(trim(evidence_locator)) > 0),
+    snapshot_json TEXT NOT NULL CHECK (length(snapshot_json) > 0),
+    rich_json TEXT NOT NULL CHECK (length(rich_json) > 0),
+    snapshot_created_at_utc TEXT NOT NULL CHECK (
+        snapshot_created_at_utc GLOB '????-??-??T??:??:??*Z'),
+    recorded_at_utc TEXT NOT NULL CHECK (recorded_at_utc GLOB '????-??-??T??:??:??*Z'),
+    -- The identity scope is the CANDIDATE that retained the extension plus the
+    -- original run, stage, attempt, role and versions. The candidate is part of it
+    -- because the run identity deliberately is not candidate-specific: one run may
+    -- be shared by two candidates, and each may retain its own extension. The same
+    -- candidate still legitimately carries an initial-IS, a selected-IS and a
+    -- final-OOS extension at once, because those differ by stage/role.
+    UNIQUE (candidate_id, backtest_id, stage, attempt_identity, role, schema_version,
+            calculation_version, rich_calculation_version)
+) STRICT;
+
+INSERT INTO backtest_snapshots_v92 (
+    id, backtest_id, candidate_id, run_identity, stage, attempt_identity, role,
+    schema_version, calculation_version, rich_calculation_version, report_sha256,
+    snapshot_content_sha256, rich_content_sha256, raw_report, evidence_locator,
+    snapshot_json, rich_json, snapshot_created_at_utc, recorded_at_utc)
+SELECT
+    id, backtest_id, candidate_id, run_identity, stage, attempt_identity, role,
+    schema_version, calculation_version, rich_calculation_version, report_sha256,
+    snapshot_content_sha256, rich_content_sha256, raw_report, evidence_locator,
+    snapshot_json, rich_json, snapshot_created_at_utc, recorded_at_utc
+FROM backtest_snapshots;
+
+DROP TABLE backtest_snapshots;
+ALTER TABLE backtest_snapshots_v92 RENAME TO backtest_snapshots;
+
+CREATE TRIGGER backtest_snapshots_no_update BEFORE UPDATE ON backtest_snapshots
+BEGIN SELECT RAISE(ABORT,'backtest snapshots are write-once'); END;
+CREATE TRIGGER backtest_snapshots_no_delete BEFORE DELETE ON backtest_snapshots
+BEGIN SELECT RAISE(ABORT,'backtest snapshots are append-only'); END;
+-- The rowid arm carries NEW.id > 0 for the reason migration 028 repaired five
+-- tables over: an INSERT that omits the rowid gives a BEFORE INSERT trigger the
+-- placeholder -1, so an unqualified `id = NEW.id` arm would match a planted
+-- non-positive rowid and refuse every later legitimate insert. Every column of the
+-- UNIQUE identity -- now including the candidate -- gets its own equality arm,
+-- because the explicit identity audit derives the guarded set from the live schema
+-- and refuses a guard that does not cover it.
+CREATE TRIGGER backtest_snapshots_no_reinsert BEFORE INSERT ON backtest_snapshots
+WHEN EXISTS (
+    SELECT 1 FROM backtest_snapshots
+    WHERE (NEW.id > 0 AND id = NEW.id)
+       OR (candidate_id = NEW.candidate_id
+           AND backtest_id = NEW.backtest_id AND stage = NEW.stage
+           AND attempt_identity = NEW.attempt_identity AND role = NEW.role
+           AND schema_version = NEW.schema_version
+           AND calculation_version = NEW.calculation_version
+           AND rich_calculation_version = NEW.rich_calculation_version))
+BEGIN SELECT RAISE(ABORT,'backtest snapshot identity is write-once'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6053,6 +6230,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (88, _MIGRATION_088_STRATEGY_LIBRARY_NATIVE_SEMANTIC_ATTESTATION),
                     (89, _MIGRATION_089_STRATEGY_LIBRARY_NATIVE_SMOKE_RECEIPT),
                     (90, _MIGRATION_090_STRATEGY_LIBRARY_PENDING_REUSE),
+                    (91, _MIGRATION_091_BACKTEST_SNAPSHOTS),
+                    (92, _MIGRATION_092_SNAPSHOT_CANDIDATE_IDENTITY),
 )
 
 

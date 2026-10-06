@@ -918,7 +918,7 @@ class TestMigration087Schema:
             assert current_version(conn) == 86
             apply_migrations(conn)
 
-            assert current_version(conn) == latest_version() == 90
+            assert current_version(conn) == latest_version()
             assert verify_migration_attestation(conn).verdict == "verified"
             assert audit_non_positive_rowids(conn).verdict == "clean"
             assert {
@@ -952,7 +952,7 @@ class TestMigration087Schema:
         fresh = db.connect(fresh_path)
         try:
             assert _canonical_schema_sha256(upgraded) == _canonical_schema_sha256(fresh)
-            assert current_version(upgraded) == latest_version() == 90
+            assert current_version(upgraded) == latest_version()
             for connection in (upgraded, fresh):
                 assert verify_migration_attestation(connection).verdict == "verified"
                 assert audit_non_positive_rowids(connection).verdict == "clean"
@@ -967,7 +967,7 @@ class TestMigration087Schema:
             assert current_version(conn) == 87
             apply_migrations(conn)
 
-            assert current_version(conn) == latest_version() == 90
+            assert current_version(conn) == latest_version()
             assert verify_migration_attestation(conn).verdict == "verified"
             assert audit_non_positive_rowids(conn).verdict == "clean"
             assert conn.execute(
@@ -3206,7 +3206,7 @@ class TestMigration089Schema:
             assert current_version(conn) == 88
             apply_migrations(conn)
 
-            assert current_version(conn) == latest_version() == 90
+            assert current_version(conn) == latest_version()
             assert verify_migration_attestation(conn).verdict == "verified"
             assert audit_non_positive_rowids(conn).verdict == "clean"
             assert {

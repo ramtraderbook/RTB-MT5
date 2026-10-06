@@ -67,6 +67,7 @@ from rtb.api.models import (
     ProfessionalAttemptProjection,
     ProfessionalEvidenceProjection,
     ProfessionalProfileProjection,
+    RoleSnapshotsProjection,
     SensitivityResultResponse,
     StagedSearchCostProjection,
     StoredExecutionProfileResponse,
@@ -109,6 +110,7 @@ from rtb.storage.campaigns import (
     validate_campaign_declaration,
 )
 from rtb.storage.divergence_decisions import DivergenceDecisionRepository
+from rtb.storage.final_results_report import role_snapshots as candidate_role_snapshots
 from rtb.storage.funnel import ExecutionFidelityRepository, FunnelCalibrationRepository
 from rtb.storage.repositories import BacktestRepository
 from rtb.storage.screening import ScreeningRepository
@@ -906,6 +908,33 @@ def _professional_evidence_projection(
     )
 
 
+def _candidate_role_snapshots(
+    conn: sqlite3.Connection, candidate: Candidate
+) -> RoleSnapshotsProjection | None:
+    """The three run roles of ONE candidate, scoped by THAT candidate's own record.
+
+    The numeric row reference and the public slug are read TOGETHER off the candidate
+    row this request was already resolved against -- never off the request path, and
+    never one re-derived from the other -- so the retained-extension read model can
+    never be asked about a pair the database does not itself assert. The reader
+    validates that pair again from its own `candidates` row before matching an
+    association, so a substituted or unchecked pair stops at an explicit absence
+    instead of being served another candidate's extension.
+
+    SELECT-only and additive, like every other read this route composes: it opens no
+    artifact, dispatches nothing, and reports a missing extension as absent.
+    """
+    if not isinstance(candidate.id, int) or not candidate.candidate_id:
+        return None
+    return RoleSnapshotsProjection.model_validate(
+        candidate_role_snapshots(
+            conn,
+            candidate_db_id=candidate.id,
+            candidate_public_id=candidate.candidate_id,
+        )
+    )
+
+
 def _candidate_dossier(
     conn: sqlite3.Connection, candidate: Candidate, campaign: Campaign
 ) -> CandidateDossierResponse:
@@ -974,6 +1003,7 @@ def _candidate_dossier(
         ),
         screening=ScreeningRepository(conn).get(candidate.id),
         screening_opt_in=campaign.screening_opt_in,
+        role_snapshots=_candidate_role_snapshots(conn, candidate),
         funnel_calibration=(
             FunnelCalibrationRepository(conn).summary(ExecutionFidelityRepository(conn).require(campaign.id))
             if conn.execute(
