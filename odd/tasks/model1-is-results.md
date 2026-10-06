@@ -3668,3 +3668,76 @@ config's only involvement (reserving destinations and configuring the JSON repor
 Nothing was staged, committed, pushed, installed, deleted or cleaned; no MT5, server, browser or
 database work; `frontend/node_modules/.vite`, `.vite-temp` and `.tmp` were inventoried, never edited.
 
+
+
+---
+
+## Main integration and publication — 2026-10-06
+
+Lineage `task_58c185a017da` (dispatches `ctx_23a12034c336`, `ctx_bee51206cd9d`, `ctx_2004d3275f30`,
+`ctx_08a5220a774d`, `ctx_c93b91fd8638`, `ctx_a7eddf975956`, `ctx_e2129a7c20d6`). This section records a
+DELIVERY, not new feature work: no source, test, or gate file changed here.
+
+### What was integrated
+
+| Item | Value |
+| --- | --- |
+| Merge commit | `17a0999d53c302a38c04a5c434d5d3efb369051d` |
+| Parents | `c5862b7d` (main, 2 main-only commits) then `db28fef8` (feature tip, 14 commits) |
+| Tree | `2c04661758f8f7be1acc942470a9d1a787c99ddc` — predicted by `git merge-tree` before any write, matched exactly |
+| Conflicts | 0. Overlapping paths `report/final-results/page.js` and `CandidateDetailPage.test.tsx` each took a third blob (`1ec6aa00`, `4c82a25d`), distinct from both parents |
+| Published | `refs/heads/main` on the configured HTTPS origin, non-force fast-forward `c5862b7d..17a0999d`; re-fetched immediately before push and the remote had not advanced |
+| Branch cleanup | remote `feat/auto-register-final-results` deleted only after the fresh `origin/main` proved containment of `db28fef8`, `c5862b7d` and the stale `48832384`; local branch deleted with `-d` after ROOT switched off it |
+| Registration repair | one stale `refs/heads/main` worktree registration removed, proven stale and byte-backed up first; no directory deleted, no global prune |
+
+### Measured against the lock-matching dependency set
+
+Publication required dependencies that match the merged lock, which meant one user-authorized
+confined `npm ci` (exit 0, 127 packages, all fetches on `registry.npmjs.org`, lifecycle scripts
+inspected before installing: none in the root manifest, only two darwin-only optional `fsevents`).
+Nine entries moved to the lock's values: `vitest` and the seven `@vitest/*` peers to 4.1.11, `undici`
+to 7.29.1; `vite` 8.1.5 and `jsdom` 29.1.1 unchanged. Everything after that install ran offline.
+
+* Focused merged/security checks on the paths main patched: 10, 60, 23 tests and the standalone
+  report collection 16 files / 475 tests — each exit 0.
+* Full required-seven gate on merged source: exit 0, 58 files, 1,101 tests, 0 skipped, 7/7 labels
+  passed and enforced, 0 offenders, exactly 1 producer call.
+* The classifier claim, which is the reason the dependency set mattered: on vitest 4.1.11 a focused
+  invocation still classifies `scheduled-suites` with its exact file filters and the full run
+  classifies `all-required` — no silent degradation to the fail-closed full gate. Independently
+  re-measured by the verifier, not taken from the worker.
+* One cold isolated build of merged source: exit 0, 70 modules, 415,820 B across three assets,
+  digests `6020fbe9…`, `67e6d4e4…`, `6371ae2a…` — byte-identical to the HEAD builds.
+* `ruff check` clean over 663 tracked Python files; `backend/tests/test_candidate_isolation.py` 19 passed.
+
+### Reused, not re-measured
+
+The 23-AC matrix, the full pytest suite, and every backend measurement behind this feature are
+carried over from the `db28fef8` evidence on the strength of ONE fact:
+`git diff --name-only db28fef8 17a0999d -- backend config docs scripts` is empty, so the merged tree's
+backend bytes are identical to what was already gated. No main-parent backend identity is claimed —
+`c5862b7d..17a0999d` over those prefixes is 50 paths, which is the feature's own delta. An earlier
+draft of this record asserted both parents were unchanged; an independent verifier refuted that, and
+the correction stands in `integration-01/VALIDATION-REPORT.md` §10.
+
+### Disclosed boundaries of this delivery
+
+* The isolated build copy duplicated the project `.venv` through a junction (651.5 MB) because the
+  five-path exclusion does not name it. Inside owned evidence space, ROOT's `.venv` untouched
+  (26,205 files, none modified during the window). Disk cost, not a boundary violation.
+* `git archive` yields a CRLF working tree, so the merged gate produced its OWN fresh capture
+  (14,429,767 B) instead of reusing the shared stamped capture (14,420,405 B). Not byte-comparable;
+  both passed the same seven labels with zero offenders.
+* One tool invocation attempted to locate agent state at a guessed path outside the project; it
+  failed, nothing was read, and the mailbox is the only sanctioned channel. Oversized stdout from
+  one earlier round spilled a harness log into the OS temp directory — subsequent runs redirected
+  child output to owned files.
+* No MT5 terminal, real backtest, campaign, database write, deployment, or OS/global configuration
+  change was involved in any part of this delivery.
+
+### State after publication
+
+`main` is `17a0999d` locally and remotely; ROOT is switched onto `main`; the 16 preserved dirty
+entries, the plan document at `8a3b059d…` and `docs/DEFERRED_WORK.md` at `eaaa082a…` are unchanged
+and uncommitted; every prior evidence tree, log and backup under `.rtb-oos-visual-check/` survives;
+no worktree directory was removed. Nothing remains open for this feature.
