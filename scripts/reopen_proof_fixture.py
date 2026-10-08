@@ -172,6 +172,8 @@ class References:
         self.capture: dict[str, list[Location]] = {}
         self.bindings: dict[str, list[str]] = {}
         self.loaders: dict[str, list[str]] = {}
+        self.capture_leaf_paths: dict[tuple[str, ...], list[Location]] = {}
+        self.top_level_leaf_paths: dict[tuple[str, ...], list[Location]] = {}
 
     def add(self, level: dict[str, list[Location]], key: str, location: Location) -> None:
         level.setdefault(key, []).append(location)
@@ -225,8 +227,146 @@ def _enclosing_label(lines: list[str], index: int) -> str:
     return "<outside any label>"
 
 
+def _path_parts(expression: str) -> tuple[str, ...] | None:
+    """Return a property path, accepting a loader call as its root."""
+    match = re.fullmatch(
+        r"[A-Za-z_$][\w$]*(?:\s*\(\s*\))?((?:\.[A-Za-z_][\w]*)+)",
+        expression.strip(),
+    )
+    if not match:
+        return None
+    return tuple(part for part in match.group(1).split(".") if part)
+
+
+def derive_references_from_text(relative: str, text: str) -> References:
+    """Derive one consumer's paths while retaining loader provenance and scope.
+
+    A consumer may contain an unrelated JSON loader and reuse names such as ``payload``.
+    The old line-wide scan merged those references.  This small lexical walk follows only
+    loader-derived bindings, including aliases, and chooses the loader that actually reads
+    ``capture``.  It is intentionally conservative: an unrecognised proof binding refuses
+    instead of shrinking the fixture.
+    """
+    references = References()
+    lines = text.splitlines()
+    loaders = sorted(name for name, body in _bodies(text).items() if _JSON_ARTIFACT.search(body))
+    if not loaders:
+        raise Refused(
+            f"no loader was recognised in {relative}: a loader is a function whose body parses "
+            "JSON read from disk. Refusing rather than silently narrowing the fixture."
+        )
+    references.loaders[relative] = loaders
+    loader_calls = "|".join(re.escape(name) for name in loaders)
+    direct = re.compile(
+        rf"(?<![\w$])(?:{loader_calls})\s*\(\s*\)((?:\.[A-Za-z_][\w]*)+)"
+    )
+    property_ref = re.compile(
+        r"(?<![\w$])([A-Za-z_$][\w$]*)(((?:\.[A-Za-z_][\w]*)+))"
+    )
+    bindings: dict[tuple[int, str], tuple[str, str, tuple[str, ...]]] = {}
+    raw: list[tuple[str, str, tuple[str, ...], Location]] = []
+    all_bindings: list[str] = []
+    depth = 0
+
+    def resolve(name: str) -> tuple[str, str, tuple[str, ...]] | None:
+        for candidate in range(depth, -1, -1):
+            value = bindings.get((candidate, name))
+            if value is not None:
+                return value
+        return None
+
+    def record(
+        origin: tuple[str, str, tuple[str, ...]],
+        path: tuple[str, ...],
+        location: Location,
+    ) -> None:
+        loader, level, prefix = origin
+        full = prefix + path
+        if level == "root" and full and full[0] == "capture":
+            raw.append((loader, "capture", full[1:], location))
+        else:
+            raw.append((loader, level, full, location))
+
+    for number, line in enumerate(lines):
+        location = Location(relative, number + 1, _enclosing_label(lines, number))
+        for match in direct.finditer(line):
+            record((match.group(0).split("(")[0].strip(), "root", ()),
+                   tuple(part for part in match.group(1).split(".") if part), location)
+
+        binding = _BINDING.match(line)
+        if binding:
+            name, expression = binding.group(1), binding.group(2).strip()
+            loader_match = re.fullmatch(rf"(?:{loader_calls})\s*\(\s*\)", expression)
+            loader_view = re.fullmatch(
+                rf"({loader_calls})\s*\(\s*\)((?:\.[A-Za-z_][\w]*)+)", expression
+            )
+            origin: tuple[str, str, tuple[str, ...]] | None = None
+            if loader_match:
+                loader = loader_match.group(0).split("(")[0].strip()
+                origin = (loader, "root", ())
+                all_bindings.append(f"{name} (root)")
+            elif loader_view:
+                origin = (
+                    loader_view.group(1),
+                    "root",
+                    tuple(part for part in loader_view.group(2).split(".") if part),
+                )
+                all_bindings.append(f"{name} (capture view)")
+            else:
+                parts = _path_parts(expression)
+                if parts:
+                    base = expression.split(".", 1)[0].strip()
+                    inherited = resolve(base)
+                    if inherited is not None:
+                        origin = (inherited[0], inherited[1], inherited[2] + parts)
+                        full_path = origin[2]
+                        if full_path:
+                            target = (
+                                references.capture_leaf_paths
+                                if full_path[0] == "capture"
+                                else references.top_level_leaf_paths
+                            )
+                            key_path = (
+                                full_path[1:] if full_path[0] == "capture" else full_path
+                            )
+                            target.setdefault(key_path, []).append(location)
+                        all_bindings.append(
+                            f"{name} ({'capture view' if origin[1] == 'capture' else 'alias'})"
+                        )
+            # A declaration that is not loader-derived still shadows an outer binding;
+            # retaining the outer provenance would count unrelated DTO fields as proof.
+            bindings[(depth, name)] = origin or ("", "unrelated", ())
+
+        for match in property_ref.finditer(line):
+            name, dotted = match.group(1), match.group(2)
+            origin = resolve(name)
+            if origin is not None:
+                record(origin, tuple(part for part in dotted.split(".") if part), location)
+        depth += line.count("{") - line.count("}")
+        depth = max(depth, 0)
+
+    proof_loaders = {loader for loader, level, path, _ in raw if level == "capture" and path}
+    if not proof_loaders:
+        raise Refused(
+            f"{relative} yielded no loader-provenance path rooted at `capture`; refusing rather "
+            "than writing a fixture from an unrelated JSON DTO."
+        )
+    for loader, level, path, location in raw:
+        if loader not in proof_loaders or not path:
+            continue
+        target = references.capture if level == "capture" else references.top_level
+        # The completeness contract is the first property below the proof root (or the
+        # capture view). Nested leaves are validated by the consumer itself; treating every
+        # chained property as a capture sibling would invent keys such as capture.roles.
+        references.add(target, path[0], location)
+    if not references.capture:
+        raise Refused(f"{relative} yielded no proof capture references")
+    references.bindings[relative] = _unique(all_bindings)
+    return references
+
+
 def derive_references() -> References:
-    """Read the three consumers and collect every key they read, per level."""
+    """Read the three consumers and collect only their proof-loader paths."""
     references = References()
     for relative in CONSUMERS:
         path = ROOT / relative
@@ -235,68 +375,17 @@ def derive_references() -> References:
                 f"the consumer {relative} is missing, so the key set it reads cannot be "
                 "derived; restore the file or remove it from CONSUMERS deliberately."
             )
-        text = path.read_text(encoding="utf-8")
-        lines = text.splitlines()
-
-        loaders = [name for name, body in _bodies(text).items() if _JSON_ARTIFACT.search(body)]
-        if not loaders:
-            raise Refused(
-                f"no loader was recognised in {relative}: a loader is a function whose body "
-                "parses JSON read from disk. Refusing rather than writing a core with keys "
-                "this consumer reads but the extractor no longer sees."
-            )
-        references.loaders[relative] = sorted(loaders)
-        loader_call = re.compile(
-            r"\b(?:" + "|".join(re.escape(name) for name in loaders) + r")\s*\(\s*\)"
-        )
-
-        # Two passes: a capture view may be bound before or after the root it views, so
-        # the roots are known first. `proof.capture` and `capturedProof().capture` are the
-        # same read and both are recognised above.
-        roots: list[str] = []
-        views: list[str] = []
-        for line in lines:
-            match = _BINDING.match(line)
-            if not match:
-                continue
-            name, expression = match.group(1), match.group(2).strip()
-            if re.fullmatch(loader_call.pattern, expression):
-                roots.append(name)
-        for line in lines:
-            match = _BINDING.match(line)
-            if not match:
-                continue
-            name, expression = match.group(1), match.group(2).strip()
-            if re.search(r"\.capture\s*$", expression) and (
-                loader_call.search(expression)
-                or expression.split(".")[0] in roots
-            ):
-                views.append(name)
-        if not roots and not views:
-            raise Refused(
-                f"{relative} yielded no binding to the artifact (loaders: {', '.join(loaders)}); "
-                "refusing rather than writing a core for a consumer the extractor cannot read."
-            )
-        references.bindings[relative] = [
-            *[f"{name} (root)" for name in _unique(roots)],
-            *[f"{name} (capture view)" for name in _unique(views)],
-        ]
-
-        for number, line in enumerate(lines):
-            for name in _unique(roots):
-                for key in _reference(name).findall(line):
-                    if key == "capture":
-                        continue
-                    references.add(
-                        references.top_level, key, Location(relative, number + 1,
-                                                            _enclosing_label(lines, number))
-                    )
-            for name in _unique(views):
-                for key in _reference(name).findall(line):
-                    references.add(
-                        references.capture, key, Location(relative, number + 1,
-                                                          _enclosing_label(lines, number))
-                    )
+        one = derive_references_from_text(relative, path.read_text(encoding="utf-8"))
+        for key, locations in one.top_level.items():
+            references.top_level.setdefault(key, []).extend(locations)
+        for key, locations in one.capture.items():
+            references.capture.setdefault(key, []).extend(locations)
+        for key, locations in one.capture_leaf_paths.items():
+            references.capture_leaf_paths.setdefault(key, []).extend(locations)
+        for key, locations in one.top_level_leaf_paths.items():
+            references.top_level_leaf_paths.setdefault(key, []).extend(locations)
+        references.bindings.update(one.bindings)
+        references.loaders.update(one.loaders)
     return references
 
 
@@ -408,6 +497,38 @@ def extract(source: dict) -> tuple[dict, References, list[str], list[str]]:
             + PRODUCE_COMMAND
             + _cites(references.capture, "capture", missing_capture)
         )
+
+    for path in sorted(references.capture_leaf_paths):
+        node: object = source["capture"]
+        for key in path:
+            if not isinstance(node, dict) or key not in node:
+                locations = "".join(
+                    f"\n      capture.{'.'.join(path)} <- {location}"
+                    for location in references.capture_leaf_paths[path]
+                )
+                raise Refused(
+                    "the source capture is missing referenced proof leaf `capture."
+                    + ".".join(path)
+                    + "`. This is a PARTIAL artifact; extract only from a full capture "
+                    + "produced by: " + PRODUCE_COMMAND + locations
+                )
+            node = node[key]
+
+    for path in sorted(references.top_level_leaf_paths):
+        node: object = source
+        for key in path:
+            if not isinstance(node, dict) or key not in node:
+                locations = "".join(
+                    f"\n      root.{'.'.join(path)} <- {location}"
+                    for location in references.top_level_leaf_paths[path]
+                )
+                raise Refused(
+                    "the source artifact is missing referenced proof leaf `root."
+                    + ".".join(path)
+                    + "`. This is a PARTIAL artifact; extract only from a full capture "
+                    + "produced by: " + PRODUCE_COMMAND + locations
+                )
+            node = node[key]
 
     core: dict = {key: source[key] for key in sorted(references.top_level)}
     if references.capture:
