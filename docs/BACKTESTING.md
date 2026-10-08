@@ -172,8 +172,13 @@ them undocumented; `time_utc` as a field name is not evidence of UTC. Naive
 broker-server or historical timestamps retain their reported calendar components
 without conversion. Catalogue entries carry no account-currency/observed-clock
 fact in the current API, so their amounts and mini-charts cannot claim USD or UTC.
-The evaluation journey uses the final run's evidenced account currency when
-present; otherwise its monetary values are not assigned a currency.
+Evaluation-journey rows have no stage-currency fact or authoritative common-currency
+binding in the current DTO. Their monetary amounts therefore remain unqualified
+even when the final run itself has an evidenced account currency. Two curves share
+one monetary and calendar axis only if both report the same evidenced currency
+and an explicitly supported common clock (currently UTC); an unknown clock on
+both sides is not proof of compatibility. Otherwise each run gets its own panel,
+scale, clock label and dates without silently aligning broker-server wall time.
 
 The primary completed-trade count is shown only when the retained run proves
 `completed_trade_count` on `completed_round_trip`. Without that proof, native

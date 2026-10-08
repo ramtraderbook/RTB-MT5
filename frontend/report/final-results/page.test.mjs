@@ -392,6 +392,88 @@ describe("final-results routes and chart inspection", () => {
     },
   ));
 
+  // These use the actual detail renderer and only the currency/clock facts exposed
+  // by retained run context. Journey rows have no such fact in the producer DTO.
+  const correctionRun = (role, currency, clock, timestamp) => {
+    const run = { available: true, label: role, metrics: { total_net_profit: 10, total_trades: 2 }, capital: { initial: 1000 },
+      balance: { available: true, samples: [
+        { time_utc: timestamp, balance: 1000, drawdown: 0 },
+        { time_utc: clock === "UTC" ? "2024-01-02T00:30:00Z" : "2024-01-02T00:30:00", balance: 1100, drawdown: -5 },
+      ] }, snapshot: roleFixture(role, 10) };
+    run.snapshot.context = { ...run.snapshot.context,
+      currency: currency ? { status: "available", value: currency } : { status: "unavailable", value: null },
+      observed_clock: clock ? { status: "available", value: clock } : { status: "unavailable", value: null } };
+    return run;
+  };
+  const correctionDetail = (selected, final) => ({ ...routeDetailPayload(OPERATIONAL_SOURCE),
+    identity: { strategy_id: "s1", symbol: "GBPJPY", timeframe: "H1" }, selected_is: selected, final_oos: final,
+    journey: [
+      { key: "sensitivity", kind: "robustness", available: true, baseline_net_profit: 10, grid_metrics_json: { available: true, value: [{ index: 0, net_profit: 10 }] } },
+      { key: "monte_carlo", kind: "robustness", available: true, real_max_drawdown: 5, result_json: { available: true, value: { profit_p50: 10, dd_p95: 5 } } },
+    ] });
+
+  it("W1 correction: journey monetary rows cannot borrow final-OOS GBP", () => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
+      correctionRun("selected_is", "EUR", "UTC", "2024-01-01T00:30:00Z"),
+      correctionRun("final_oos", "GBP", "UTC", "2024-01-01T00:30:00Z"),
+    )), { headers: { "Content-Type": "application/json" } }))),
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".journey")).not.toBeNull());
+      const journey = document.querySelector(".journey");
+      expect(journey.textContent).toContain("10");
+      expect(journey.textContent).toContain("divisa no documentada");
+      expect(journey.querySelector('.quantile-plot').getAttribute('aria-label')).toContain("divisa no documentada");
+      expect(journey.textContent).not.toMatch(/\bGBP\b|\bEUR\b/);
+      expect(document.querySelector("#runview .selected-context").textContent).toContain("GBP");
+    },
+  ));
+
+  it.each([
+    ["different currencies", "EUR", "UTC", "2024-01-01T00:30:00Z", "GBP", "UTC", "2024-01-01T00:30:00Z"],
+    ["missing currency", null, "UTC", "2024-01-01T00:30:00Z", "GBP", "UTC", "2024-01-01T00:30:00Z"],
+    ["different clocks", "GBP", "broker_server_naive_unknown_offset", "2024-01-01T00:30:00", "GBP", "UTC", "2024-01-01T00:30:00Z"],
+    ["same unknown clock", "GBP", "broker_server_naive_unknown_offset", "2024-01-01T00:30:00", "GBP", "broker_server_naive_unknown_offset", "2024-01-01T00:30:00"],
+  ])("W1 correction: %s require independent money and calendar panels", (_name, isCurrency, isClock, isTime, oosCurrency, oosClock, oosTime) => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
+      correctionRun("selected_is", isCurrency, isClock, isTime), correctionRun("final_oos", oosCurrency, oosClock, oosTime),
+    )), { headers: { "Content-Type": "application/json" } }))),
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='combined']")).not.toBeNull());
+      document.querySelector("[data-view='combined']").click();
+      expect(document.querySelectorAll(".independent-chart")).toHaveLength(2);
+      const panels = [...document.querySelectorAll(".combined-run-chart-host")];
+      expect(panels).toHaveLength(2);
+      expect(panels.map((panel) => panel.querySelectorAll(".balance-path").length)).toEqual([1, 1]);
+      for (const [index, panel] of panels.entries()) {
+        panel.querySelector("svg.result-chart").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+        const output = panel.querySelector("output").textContent;
+        expect(output).toContain(index ? oosCurrency : isCurrency || "divisa no documentada");
+        expect(output).toContain(index && oosClock === "UTC" || !index && isClock === "UTC" ? "UTC" : "reloj del servidor del bróker; desfase desconocido");
+      }
+    },
+  ));
+
+  it("W1 correction: matching evidenced GBP and UTC can share a combined chart", () => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
+      correctionRun("selected_is", "GBP", "UTC", "2024-01-01T00:30:00Z"),
+      correctionRun("final_oos", "GBP", "UTC", "2024-01-02T00:30:00Z"),
+    )), { headers: { "Content-Type": "application/json" } }))),
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='combined']")).not.toBeNull());
+      document.querySelector("[data-view='combined']").click();
+      expect(document.querySelectorAll(".independent-chart")).toHaveLength(0);
+      expect(document.querySelectorAll(".combined-chart-host .balance-path")).toHaveLength(2);
+      expect(document.querySelector(".combined-chart-host .chart-pane-title").textContent).toContain("GBP");
+      expect(document.querySelector(".combined-chart-host svg.result-chart").getAttribute("aria-label")).toContain("UTC");
+    },
+  ));
+
   it("announces the catalogue wait on a visible live region and settles it on an empty result", () => {
     let release = () => {};
     return withShell(
