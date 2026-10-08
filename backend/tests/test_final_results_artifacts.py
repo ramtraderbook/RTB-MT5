@@ -152,6 +152,37 @@ def test_documented_metrics_separate_missing_invalid_and_declared_costs() -> Non
     assert metrics["costs.survives"]["value"] is True
 
 
+def test_unsupported_only_costs_do_not_advertise_available_metrics(tmp_path: Path) -> None:
+    target = write_report(tmp_path)
+    contents = target.read_text(encoding="utf-8")
+    target.write_text(
+        contents.replace(
+            '"costs": null',
+            '"costs": {"unknown_future_cost": 10, "model": {"unknown_model_cost": 5}}',
+        ),
+        encoding="utf-8",
+    )
+    run = historical_report(tmp_path, IDENTITY)
+    assert run["available"] is True
+    documented = run["documented_metrics"]
+    costs = next(group for group in documented["groups"] if group["key"] == "costs")
+    assert costs["metrics"] == []
+    assert documented["availability"]["costs"] == "unavailable"
+
+    invalid = _documented_metrics({"summary": {}, "costs": {"total_cost": "not-measured"}})
+    invalid_group = next(group for group in invalid["groups"] if group["key"] == "costs")
+    assert invalid_group["metrics"][0]["status"] == "unavailable"
+    assert invalid["availability"]["costs"] == "unavailable"
+
+    for input_costs in ({"total_cost": 0}, {"model": {"slippage_pips_per_side": 0}}):
+        projection = _documented_metrics({"summary": {}, "costs": input_costs})
+        group = next(group for group in projection["groups"] if group["key"] == "costs")
+        assert len(group["metrics"]) == 1
+        assert group["metrics"][0]["status"] == "available"
+        assert group["metrics"][0]["value"] == 0
+        assert projection["availability"]["costs"] == "available"
+
+
 def test_verified_foreign_corrupt_sibling_does_not_hide_one_matching_report(
     tmp_path: Path,
 ) -> None:

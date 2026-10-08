@@ -308,6 +308,35 @@ def test_missing_optional_chart_and_legacy_stage_evidence_stays_explicit(tmp_pat
     assert true_wfo["unavailable_reason"] == "true walk-forward was not persisted"
 
 
+def test_missing_opening_keeps_first_retained_balance_derived_in_api(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        candidate = conn.execute(
+            "SELECT id FROM candidates WHERE candidate_id='cand_approved'"
+        ).fetchone()[0]
+        backtest_id = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=?", (candidate,)
+        ).fetchone()[0]
+        assert conn.execute(
+            "SELECT 1 FROM backtest_openings WHERE backtest_id=?", (backtest_id,)
+        ).fetchone() is None
+        conn.execute(
+            "INSERT INTO deals (backtest_id,seq,time_utc,deal_ticket,symbol,type,direction,"
+            "volume,price,commission,swap,profit,balance) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (backtest_id, 1, "2024-01-02T00:00:00Z", 91, "EURUSD", "buy", "in", 0.1,
+             1.0, 0.0, 0.0, 20.0, 120.0),
+        )
+    before = database.read_bytes()
+    run = _client(database, tmp_path).get("/final-results-report/cand_approved").json()["final_oos"]
+    assert run["balance"]["samples"][0]["balance"] == 120.0
+    assert run["capital"] == {
+        "available": True, "initial": 120.0,
+        "at_utc": "2024-01-02T00:00:00Z", "derived": True,
+    }
+    assert database.read_bytes() == before
+
+
 def test_realized_balance_series_seeds_opening_and_tracks_drawdown() -> None:
     import sqlite3
 

@@ -293,7 +293,9 @@ def _documented_metrics(data: dict[str, Any]) -> dict[str, Any]:
         },
         "groups": groups,
         "records": {"trades": trade_records, "histogram": histogram, "breakdowns": breakdowns},
-        "availability": {"costs": "available" if costs else "unavailable"},
+        "availability": {"costs": "available" if any(
+            metric["status"] == "available" for metric in cost_metrics
+        ) else "unavailable"},
     }
 
 

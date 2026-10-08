@@ -160,6 +160,48 @@ describe("final-results routes and chart inspection", () => {
       expect(payload.historical_reported_oos.balance.samples).toHaveLength(76);
     });
   });
+  it("reads archived summary scalars without a snapshot but does not admit an invalid snapshot through fallback", async () => {
+    const payload = structuredClone(capturedApiDto());
+    expect(payload.selected_is.snapshot).toBeFalsy();
+    expect(payload.selected_is.documented_metrics.summary.available).toBe(true);
+    const legacyNet = payload.selected_is.documented_metrics.summary.values.find((item) => item.field === "net_profit").value;
+    const fetchDetail = () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } })));
+    await withShell(fetchDetail, async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatSpanishNumber(legacyNet));
+      expect(document.querySelector("#runview").textContent).toContain("identidad de bytes, no autenticación de ejecución");
+    });
+    payload.selected_is.snapshot = { available: true, identity: { role: "final_oos", schema_version: 99 }, summary: payload.selected_is.documented_metrics.summary };
+    await withShell(fetchDetail, async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit']")).toBeNull();
+    });
+  });
+
+  it("labels a missing-opening run's first retained balance as derived, not a documented deposit", async () => {
+    const payload = structuredClone(capturedApiDto());
+    payload.final_oos.capital = { available: true, initial: 120, at_utc: "2024-01-02T00:00:00Z", derived: true };
+    payload.final_oos.balance = { available: true, samples: [{ time_utc: "2024-01-02T00:00:00Z", balance: 120, drawdown: 0 }] };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='oos']").click();
+      const context = document.querySelector("#runview");
+      expect(context.querySelector(".chart-legend").textContent).toContain("Primer balance conservado (derivado): 120");
+      expect(context.textContent).not.toContain("Capital inicial: 120");
+      expect(context.textContent).not.toContain("Capital inicial persistido: 120");
+      document.querySelector("[data-view='combined']").click();
+      expect(document.querySelector("#runview .comparison-card:last-child").textContent).toContain("Primer balance conservado");
+    });
+  });
+
   it("keeps two archived partial closing deals as rows, not two completed cycles", async () => {
     const payload = structuredClone(capturedApiDto());
     const historical = payload.historical_reported_oos;

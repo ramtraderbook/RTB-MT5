@@ -912,8 +912,12 @@ recorded clock without relabelling it UTC. A historical IS artifact is rendered 
 under its own curve; a historical OOS artifact without an execution key is a separate,
 clearly labelled run inside the OOS view and never replaces, borrows from, or combines
 with the authenticated/current OOS run. Artifact identity hashes identify bytes only;
-they are not execution receipts. Missing optional values, including null costs, remain
+they are not execution receipts. A legacy archive with no extension can still show
+independently readable documented scalars; an invalid or wrong-role extension is not
+rescued by that fallback. Missing optional values, including null costs, remain
 unavailable rather than becoming zero or an invented equity/drawdown measurement.
+A nonempty costs object with only unsupported keys or invalid known fields also
+reports costs unavailable; measured zero in a supported field remains available.
 The projection distinguishes a missing field from a present invalid value; when the
 report documents a cost adjustment, it preserves the declared model's units and
 keeps the original reported figures separate from hypothetical slippage-adjusted
@@ -1043,10 +1047,13 @@ economic metric.
 
 ### 8.5 Curves, capital and the result nobody computes
 
-- Each run keeps **its own** persisted initial capital and its own window. The
-  comparison shows both, and where the capitals differ the chart places the two curves
-  in **separate panels with their own monetary scale** rather than overlaying them on
-  one axis.
+- Each run keeps **its own** capital evidence and its own window. When
+  `backtest_openings` has no row, `capital.initial` is the **derived balance of the
+  first retained deal**, not a verified opening deposit; the UI names that level
+  “Primer balance conservado (derivado)” without changing its numeric value or
+  inventing an earlier level. The comparison shows each reference, and when
+  references differ the chart places the curves in **separate panels with their
+  own monetary scale** rather than overlaying them on one axis.
 - An IS endpoint is never connected to an OOS start: that would be fictitious
   continuous equity. When both curves are drawn on one calendar they are visually
   separate lines, and the marker at the OOS start identifies a date, not a capital
