@@ -118,6 +118,33 @@ it("cycles coincident overlapping samples by tap without losing keyboard selecti
   expect(output.hidden).toBe(false);
 }));
 
+it("treats one touch pointerdown plus touchstart as one coincident-sample tap", () => withDom((document, window) => {
+  const host = document.getElementById("host");
+  const left = sampleRun("IS");
+  const right = sampleRun("OOS");
+  right.balance.samples[0].balance = 500;
+  renderCombinedChart(host, left, right, { reportedCalendar: false });
+  const chart = host.querySelector("svg.result-chart");
+  Object.defineProperty(chart, "getBoundingClientRect", { value: () => ({ left: 0, width: 700 }) });
+  const clientX = Number(chart.dataset.plotLeft);
+  const output = host.querySelector("output");
+  const oneTap = () => {
+    const pointer = new window.Event("pointerdown", { bubbles: true });
+    Object.defineProperties(pointer, { clientX: { value: clientX }, pointerType: { value: "touch" } });
+    chart.dispatchEvent(pointer);
+    const touch = new window.Event("touchstart", { bubbles: true });
+    Object.defineProperty(touch, "touches", { value: [{ clientX }] });
+    chart.dispatchEvent(touch);
+  };
+  oneTap();
+  expect(output.textContent).toContain("IS");
+  oneTap();
+  expect(output.textContent).toContain("OOS");
+  expect(output.textContent).toContain("500");
+  chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  expect(output.textContent).toContain("IS");
+}));
+
 const timezones = ["UTC", "America/New_York"];
 
 it("anchors the compact preview tooltip within its plot rather than below the catalogue card", () => withDom((document, window) => {

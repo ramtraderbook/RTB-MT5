@@ -88,6 +88,7 @@ function inspection(charts, host, output, segments, x, balanceY, ddY, balanceMar
   const ordered = segments.flatMap((segment) => segment.samples.map((point) => ({ segment, point }))).sort((a, b) => timeValue(a.point) - timeValue(b.point));
   let position = -1;
   let selectedSegment = null;
+  let handledTouchPointerDown = false;
   const update = (selection) => {
     markerVisible(balanceMarker, !!selection); if (ddMarker) markerVisible(ddMarker, !!selection);
     crosshairs.forEach((line) => markerVisible(line, !!selection));
@@ -120,9 +121,20 @@ function inspection(charts, host, output, segments, x, balanceY, ddY, balanceMar
       event.type === "pointerdown" || event.type === "touchstart" ? selectedSegment : null));
   };
   charts.forEach((chart) => {
-    chart.addEventListener("pointermove", pointer); chart.addEventListener("pointerdown", pointer);
-    chart.addEventListener("touchstart", pointer, { passive: true });
+    chart.addEventListener("pointermove", pointer);
+    chart.addEventListener("pointerdown", (event) => {
+      handledTouchPointerDown = event.pointerType === "touch";
+      pointer(event);
+    });
+    chart.addEventListener("touchstart", (event) => {
+      // One gesture emits both pointerdown and touchstart on modern browsers.
+      if (handledTouchPointerDown) { handledTouchPointerDown = false; return; }
+      pointer(event); // Touch-only fallback still works without Pointer Events.
+    }, { passive: true });
     chart.addEventListener("touchmove", pointer, { passive: true });
+    chart.addEventListener("touchend", () => { handledTouchPointerDown = false; });
+    chart.addEventListener("pointerup", () => { handledTouchPointerDown = false; });
+    chart.addEventListener("pointercancel", () => { handledTouchPointerDown = false; });
     chart.addEventListener("pointerleave", (event) => {
       // Touch pointers leave on release; the tapped sample remains selected.
       if (event.pointerType !== "touch") update(null);

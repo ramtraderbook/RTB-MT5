@@ -208,6 +208,26 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
+  it("does not call the captured historical first retained balance timestamp a deposit", async () => {
+    const payload = capturedApiDto();
+    for (const kind of ["historical_reported_is", "historical_reported_oos"]) {
+      expect(payload[kind].capital.source).toBe("first_recorded_curve_sample");
+      expect(payload[kind].documented_metrics.summary.timestamps.find((item) => item.field === "balance_series_starts_at")?.status).toBe("available");
+    }
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      for (const [view, kind] of [["is", "historical_reported_is"], ["oos", "historical_reported_oos"]]) {
+        document.querySelector(`[data-view='${view}']`).click();
+        const row = document.querySelector(`.historical-metrics[data-historical-kind='${kind}'] [data-field='balance_series_starts_at']`);
+        expect(row).not.toBeNull();
+        expect(row.querySelector("dt").textContent).toBe("Inicio de la serie de balance (primera muestra conservada)");
+        expect(row.textContent).not.toContain("depósito inicial");
+      }
+    });
+  });
+
   it("keeps two archived partial closing deals as rows, not two completed cycles", async () => {
     const payload = structuredClone(capturedApiDto());
     const historical = payload.historical_reported_oos;
