@@ -166,7 +166,22 @@ result. Section 8 gives the per-metric policy.
 | Account currency | Context fact `currency`, read from the report's `Currency:` label | Monetary metrics carry the currency only when it was evidenced |
 
 A missing clock, window or currency is `unavailable` with a machine-readable
-reason. It is never filled with a plausible default.
+reason. It is never filled with a plausible default. Final-results charts use the
+run's evidenced account currency and observed clock, otherwise explicitly name
+them undocumented; `time_utc` as a field name is not evidence of UTC. Naive
+broker-server or historical timestamps retain their reported calendar components
+without conversion. Catalogue entries carry no account-currency/observed-clock
+fact in the current API, so their amounts and mini-charts cannot claim USD or UTC.
+The evaluation journey uses the final run's evidenced account currency when
+present; otherwise its monetary values are not assigned a currency.
+
+The primary completed-trade count is shown only when the retained run proves
+`completed_trade_count` on `completed_round_trip`. Without that proof, native
+`total_trades` is labelled as an MT5 count, while historical `trade_count` with
+`closing_deal_rows` is labelled as reported closing deals. Two partial exits can
+be two closing rows for one completed opening lifecycle. The displayed
+`max_drawdown_percent` is the percentage **at the maximum monetary balance-DD
+event**; a distinct peak can have the largest relative percentage.
 
 ---
 

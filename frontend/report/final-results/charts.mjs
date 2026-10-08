@@ -146,7 +146,7 @@ function watchSize(container, render, width) {
   });
   container._chartObserver = observer; observer.observe(container);
 }
-function render(container, runs, { mini = false, combined = false, phase = "is", currencyLabel = "USD", clockLabel = "UTC", dateFormatter = formatSpanishDate, reportedCalendar = false } = {}) {
+function render(container, runs, { mini = false, combined = false, phase = "is", currencyLabel = "divisa no documentada", clockLabel = "reloj no documentado", dateFormatter = reportedCalendarDate, reportedCalendar = true } = {}) {
   if (!container) return null;
   const timeValue = (sample) => time(sample, reportedCalendar);
   const segments = runs.map((run, index) => ({ run, phase: combined ? (index ? "oos" : "is") : phase, label: run?.label || "Ejecución registrada", samples: readSamples(run) }));
@@ -175,13 +175,13 @@ function render(container, runs, { mini = false, combined = false, phase = "is",
     const title = document.createElement("p"); title.className = "chart-pane-title";
     title.textContent = `Balance realizado · ${currencyLabel} · línea discontinua: capital inicial`; balanceHost.append(title);
   }
-  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}`);
+  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}; ${currencyLabel}; ${clockLabel}`);
   if (mini) balanceChart.classList.add("mini-chart");
   let drawdownChart = null;
   if (!mini) {
     const host = document.createElement("div"); host.className = "drawdown-panel";
     const label = document.createElement("p"); label.className = "chart-pane-title drawdown-label"; label.textContent = `Drawdown monetario · ${currencyLabel} · cero discontinuo · propio de cada ejecución`; host.append(label); container.append(host);
-    drawdownChart = chartSvg(host, width, ddHeight, left, "Drawdown monetario; flechas para inspeccionar las mismas muestras", true);
+    drawdownChart = chartSvg(host, width, ddHeight, left, `Drawdown monetario; ${currencyLabel}; ${clockLabel}; flechas para inspeccionar las mismas muestras`, true);
     axes(balanceChart, width, height, left, balanceDomain.ticks, y, start, end, x, false, dateFormatter);
     axes(drawdownChart, width, ddHeight, left, ddDomain.ticks, ddY, start, end, x, true, dateFormatter);
     drawdownChart.append(svg("line", { x1: left, x2: width - RIGHT, y1: ddY(0), y2: ddY(0), class: "drawdown-zero" }));

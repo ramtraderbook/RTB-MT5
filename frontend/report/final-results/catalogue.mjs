@@ -5,7 +5,10 @@ export function renderCatalogueCharts(host, items) {
   host.querySelectorAll(".mini-chart-host").forEach((chartHost) => {
     const item = byResultKey.get(chartHost.dataset.resultKey);
     if (!item) return;
-    renderMiniChart(chartHost, { label: "OOS final", balance: item.mini_series, verdict: item.verdict }, { phase: "oos" });
+    // Catalogue rows expose no account-currency or observed-clock evidence.
+    renderMiniChart(chartHost, { label: "OOS final", balance: item.mini_series, verdict: item.verdict }, {
+      phase: "oos", currencyLabel: "divisa no documentada", clockLabel: "reloj no documentado", reportedCalendar: true,
+    });
   });
 }
 
