@@ -860,6 +860,13 @@ to prevent: no entry attached; an entry attached whose own extension is unreadab
 entry whose identity is not this report's own (a wiring defect, not an absence); and an
 entry written under an unsupported version (not read, and not partially read).
 
+The separate standalone base-vs-optimized comparison preserves all nineteen
+`PerformanceSummary` fields. Its trade and deal counts show a numeric variant-minus-base
+difference without claiming that more or fewer is better; both directions remain
+neutral. The four timestamps show their original values but no numeric difference:
+subtracting them would produce a duration, not another timestamp or monetary delta.
+This comparison does not pool runs or decide which strategy wins.
+
 ### 7.3 The final-results report: catalogue, detail, and the IS/OOS views
 
 `GET /reports/final-results.html` — `http://127.0.0.1:8010/reports/final-results.html`
