@@ -197,6 +197,12 @@ describe("final-results routes and chart inspection", () => {
       expect(context.querySelector(".chart-legend").textContent).toContain("Primer balance conservado (derivado): 120");
       expect(context.textContent).not.toContain("Capital inicial: 120");
       expect(context.textContent).not.toContain("Capital inicial persistido: 120");
+      // The archived report starts at its first retained curve sample, not at a
+      // verified opening deposit; its technical summary must not upgrade that fact.
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview .historical-metrics").textContent).toContain("no autentica el depósito inicial");
+      expect(document.querySelector("#runview .historical-metrics").textContent).not.toContain("es el depósito inicial");
+      document.querySelector("[data-view='oos']").click();
       document.querySelector("[data-view='combined']").click();
       expect(document.querySelector("#runview .comparison-card:last-child").textContent).toContain("Primer balance conservado");
     });
@@ -1834,6 +1840,25 @@ describe("retained extension detail for every declared run role", () => {
     }
   });
 
+  it("shows retained measure units, refusal reasons and consequential metric quality at their own entries", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const run = roleRun("final_oos");
+    run.snapshot.groups[0].metrics[0].quality_flags = ["currency_unavailable"];
+    run.snapshot.groups[0].metrics[0].curve_basis = "balance";
+    run.snapshot.groups[0].metrics[0].window_basis = "full_report_window";
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("final-oos", run);
+    const measures = host.querySelector("[data-panel='paired_net_significance'] [data-row='interval']");
+    expect(measures.textContent).toContain("Porcentaje");
+    expect(measures.textContent).toContain("undefined_for_this_sample");
+    const metric = host.querySelector("[data-group='economy'] [data-metric='net_profit']");
+    expect(metric.textContent).toContain("currency_unavailable");
+    expect(metric.textContent).toContain("full_report_window");
+    expect(metric.textContent).toContain("balance");
+  });
+
   it.each(RUN_ROLE_IDS)("refuses to present a %s payload under a phase it does not own", async (role) => {
     const { phaseSnapshotHtml } = await import("./page.js");
     const foreignRole = RUN_ROLE_IDS.find((candidate) => candidate !== role);
@@ -2691,6 +2716,11 @@ describe("descriptive selected-IS versus final-OOS comparison", () => {
     expect(section.dataset.comparisonBasis).toBe("not_proven");
     const table = section.querySelector("table.comparison-table");
     expect(table).not.toBeNull();
+    const disclosure = section.querySelector("details.comparison-technical");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.contains(table)).toBe(true);
+    expect(disclosure.querySelector("summary").textContent).toContain("Comparación técnica completa");
     // The caption states the convention: a difference, not a verdict.
     expect(table.querySelector("caption").textContent).toContain("OOS final − IS seleccionado");
     expect(table.querySelector("caption").textContent).toContain("descriptiva");

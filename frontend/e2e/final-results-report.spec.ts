@@ -179,7 +179,8 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   await expectTextFragments(page.locator("#ejecuciones"), ["673,69 USD", "190", "859,67 USD", "189"]);
   await expectTextFragments(page.locator("#como-opera"), ["Cuándo entra", "Cuándo sale", "Cómo controla el riesgo", "Configuración seleccionada", "compra a Ask", "No vuelve a entrar en esa misma vela."]);
   await expectTextFragments(page.locator("#recorrido"), ["Optimización", "Sensibilidad", "Walk-forward", "Monte Carlo"]);
-  await expect(page.locator(".phase-card svg, .phase-card .unavailable")).toHaveCount(3);
+  await expect(page.locator(".phase-card")).toHaveCount(3);
+  await expect(page.locator(".phase-card[data-phase='exploratory-is'], .phase-card[data-phase='selected-is'], .phase-card[data-phase='final-oos']")).toHaveCount(3);
   const finalAuthenticated = pilotPayload.final_oos?.authentication?.status === "authenticated"
     && pilotPayload.final_oos?.receipt_context?.available === true
     && pilotPayload.final_oos?.receipt_context?.model === "M4";
@@ -290,7 +291,7 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   await expect(page.locator(".recorded-summary")).toContainText("Resultado económico persistido");
   await expect(page.locator("#runview")).toContainText("Modelo no autenticado");
   await expect(page.locator("#runview")).toContainText("Evidencia de ejecución registrada; modelo no autenticado.");
-  await expect(page.locator("#runview")).toContainText("Balance realizado en USD");
+  await expect(page.locator("#runview .chart-pane-title").first()).toContainText("Balance realizado");
   await expect(page.locator("#runview svg")).toHaveCount(2);
   await expect(page.locator("#runview svg.result-chart")).toHaveCount(2);
   await expect(page.locator("#runview svg.drawdown-chart")).toHaveCount(1);

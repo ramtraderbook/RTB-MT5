@@ -87,11 +87,13 @@ function tooltip(host) {
 function inspection(charts, host, output, segments, x, balanceY, ddY, balanceMarker, ddMarker, crosshairs, start, end, width, left, mini, currencyLabel, clockLabel, dateFormatter, timeValue) {
   const ordered = segments.flatMap((segment) => segment.samples.map((point) => ({ segment, point }))).sort((a, b) => timeValue(a.point) - timeValue(b.point));
   let position = -1;
+  let selectedSegment = null;
   const update = (selection) => {
     markerVisible(balanceMarker, !!selection); if (ddMarker) markerVisible(ddMarker, !!selection);
     crosshairs.forEach((line) => markerVisible(line, !!selection));
-    output.hidden = !selection; if (!selection) return;
+    output.hidden = !selection; if (!selection) { selectedSegment = null; return; }
     const { point, segment } = selection;
+    selectedSegment = segment;
     balanceMarker.classList.toggle("oos-marker", segment.phase === "oos");
     if (ddMarker) ddMarker.classList.toggle("oos-marker", segment.phase === "oos");
     position = ordered.findIndex((entry) => entry.point === point && entry.segment === segment);
@@ -114,7 +116,8 @@ function inspection(charts, host, output, segments, x, balanceY, ddY, balanceMar
     const viewX = (clientX - box.left) * width / box.width;
     if (viewX < left || viewX > width - RIGHT) { update(null); return; }
     const instant = start + (end - start) * (viewX - left) / (width - left - RIGHT);
-    update(selectCombinedSegment(segments, instant, timeValue));
+    update(selectCombinedSegment(segments, instant, timeValue,
+      event.type === "pointerdown" || event.type === "touchstart" ? selectedSegment : null));
   };
   charts.forEach((chart) => {
     chart.addEventListener("pointermove", pointer); chart.addEventListener("pointerdown", pointer);
@@ -150,6 +153,12 @@ function render(container, runs, { mini = false, combined = false, phase = "is",
   if (!container) return null;
   const timeValue = (sample) => time(sample, reportedCalendar);
   const segments = runs.map((run, index) => ({ run, phase: combined ? (index ? "oos" : "is") : phase, label: run?.label || "Ejecución registrada", samples: readSamples(run) }));
+  const isDerived = (run) => run?.capital?.derived === true || run?.capital?.source === "first_recorded_curve_sample";
+  const baselineLabel = runs.some(isDerived)
+    ? runs.every(isDerived)
+      ? "primer balance conservado (derivado)"
+      : "capital inicial y primer balance conservado (derivado), según cada ejecución"
+    : "capital inicial";
   if (segments.some((segment) => !segment.samples.length)) {
     unavailable(container, combined ? "La comparación requiere ambas series persistidas; no se fabrica una curva combinada." : runs[0]?.balance?.unavailable_reason); return null;
   }
@@ -173,9 +182,9 @@ function render(container, runs, { mini = false, combined = false, phase = "is",
   const balanceHost = document.createElement("div"); balanceHost.className = "balance-panel"; container.append(balanceHost);
   if (!mini) {
     const title = document.createElement("p"); title.className = "chart-pane-title";
-    title.textContent = `Balance realizado · ${currencyLabel} · línea discontinua: capital inicial`; balanceHost.append(title);
+    title.textContent = `Balance realizado · ${currencyLabel} · línea discontinua: ${baselineLabel}`; balanceHost.append(title);
   }
-  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}; ${currencyLabel}; ${clockLabel}`);
+  const balanceChart = chartSvg(balanceHost, width, height, left, `${segments.map((s) => s.label).join(" y ")}: ${mini ? "mini curva de balance realizado" : "balance realizado; flechas para inspeccionar muestras, inicio y fin para saltar"}; ${currencyLabel}; ${clockLabel}; línea discontinua: ${baselineLabel}`);
   if (mini) balanceChart.classList.add("mini-chart");
   let drawdownChart = null;
   if (!mini) {

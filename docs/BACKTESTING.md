@@ -822,9 +822,10 @@ Nothing here is a second viewer. These are the surfaces that already exist.
 
 `GET /reports/index.html` — reachable from the running API at
 `http://127.0.0.1:8010/reports/index.html` — lists every generated report grouped by
-candidate, newest group first, with four headline numbers per run taken from the
-report's own metrics sidecar (profit factor, max drawdown percent, stagnation days,
-trade count), and a link to the final-results report at the top of the page.
+candidate, newest group first, with five nullable headline numbers per run taken
+from the report's own metrics sidecar (profit factor, return / maximum drawdown,
+maximum drawdown percent, stagnation days, trade count); unavailable values remain
+dashes. The top of the page links to the final-results report.
 
 Each group carries a **provenance badge** that separates a report emitted by the
 pipeline from an exploratory, hand-driven one. This matters when you count: a
@@ -1049,10 +1050,13 @@ economic metric.
 
 - Each run keeps **its own** capital evidence and its own window. When
   `backtest_openings` has no row, `capital.initial` is the **derived balance of the
-  first retained deal**, not a verified opening deposit; the UI names that level
+  first retained deal**, not a verified opening deposit; a historical archive may
+  likewise supply only `first_recorded_curve_sample`. The UI names either level
   “Primer balance conservado (derivado)” without changing its numeric value or
-  inventing an earlier level. The comparison shows each reference, and when
-  references differ the chart places the curves in **separate panels with their
+  inventing an earlier level. The dashed baseline's caption likewise says
+  “primer balance conservado (derivado)” for such a run, including its compact
+  preview; when two curves mix proven and derived references it names both.
+  The comparison shows each reference, and when references differ the chart places the curves in **separate panels with their
   own monetary scale** rather than overlaying them on one axis.
 - An IS endpoint is never connected to an OOS start: that would be fictitious
   continuous equity. When both curves are drawn on one calendar they are visually

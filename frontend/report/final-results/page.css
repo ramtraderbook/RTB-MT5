@@ -240,7 +240,7 @@ main.wrap { padding-bottom: 64px; }
 .chart-area { fill: var(--balance); fill-opacity: .1; }
 .chart-area.oos-path { fill: var(--comparison); } .chart-area.drawdown-area { fill: var(--drawdown); }
 @media (max-width: 760px) { .brand { flex-wrap: wrap; gap: 10px; padding-block: 12px; } .brand .brand-context { display: none; } .header-actions { gap: 12px; } .header-actions > a { display: none; } .optimization-visual { grid-template-columns: 1fr; } .strategy-description { font-size: 22px; } }
-@media (max-width: 420px) { .optimization-heatmap { border-spacing: 2px; } .heatmap-cell { min-width: 35px; padding: 7px 2px; } .heatmap-cell strong { font-size: 11px; } .heatmap-cell small { font-size: 8px; } .selected-parameters .parameter-map { gap: 8px; } .selected-parameters .parameter-map > div { padding: 10px; } }
+@media (max-width: 420px) { .optimization-heatmap { border-spacing: 2px; } .heatmap-cell { min-width: 35px; padding: 7px 2px; } .heatmap-cell strong { font-size: 11px; } .heatmap-cell small { font-size: 9px; } .selected-parameters .parameter-map { gap: 8px; } .selected-parameters .parameter-map > div { padding: 10px; } }
 
 .quality-warning { display: block; margin-top: 10px; background: var(--negative-ground); border-color: var(--warning); }
 .quality-warning > strong { display: block; margin-bottom: 3px; color: var(--warning); }
@@ -356,7 +356,7 @@ input::placeholder { color: var(--muted); opacity: 1; }
 .comparison-reason-label { display: block; color: var(--text); font-size: 11px; overflow-wrap: anywhere; }
 .comparison-own-evidence { border-top-style: dotted; }
 .comparison-table-region { margin-top: 16px; max-width: 100%; overflow-x: auto; border: 1px solid var(--line); border-radius: 5px; }
-.comparison-table-region:focus-visible { outline: 3px solid var(--focus); outline-offset: 3px; }
+.comparison-table-region:focus-visible, .historical-records-scroll:focus-visible, .heatmap-wrap:focus-visible, .summary-table-group:focus-visible { outline: 3px solid var(--focus); outline-offset: -3px; }
 /* Four columns at 390px leave each one too narrow to hold a word, which broke
  * labels into fragments and stacked the rows. The table keeps a readable width of
  * its own and the region that owns it scrolls locally under keyboard control;
@@ -452,7 +452,7 @@ a { text-underline-offset: 4px; }
 #coverage { gap: 8px; margin-top: 8px; }
 #coverage-note { color: var(--warning); }
 .coverage-item { background: var(--paper); }
-.coverage-item.unavailable { background: var(--negative-ground); }
+.coverage-item.unavailable { background: var(--surface); }
 .pipeline-map-note { margin-bottom: 17px; border-color: var(--line); }
 form { grid-template-columns: minmax(190px, 2fr) repeat(3, minmax(105px, 1fr)) auto auto; gap: 10px; padding: 15px; border-color: var(--grid); }
 form label { min-width: 0; font-size: 13px; }
@@ -496,7 +496,7 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 .detail-head h1 { font-size: clamp(28px, 2.3vw, 32px); }
 .detail-meta { margin: 5px 0 0; font-size: 13px; }
 .notice, .notice.rejected { border: 1px solid var(--line); border-radius: 6px; background: var(--surface); color: var(--text); }
-.notice.quality-warning { border-color: var(--warning); background: var(--negative-ground); color: var(--heading); }
+.notice.quality-warning { border-color: var(--warning); background: var(--surface); color: var(--heading); }
 .section-nav { gap: 24px; margin: 0 0 19px; padding: 4px 0 0; }
 .section-nav a { min-height: 44px; display: inline-flex; align-items: center; font-size: 13px; text-decoration: none; }
 .section-nav a:hover { color: var(--heading); text-decoration: underline; }
@@ -523,11 +523,11 @@ form button:not([type="reset"]):hover { border-color: var(--heading); background
 .chart-area.drawdown-area { fill: var(--drawdown); fill-opacity: .19; }
 .chart-tick { font-size: 12px; }
 .summary-tables { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 22px 0 26px; }
-.summary-table-group { padding: 0; border: 0; border-radius: 0; background: transparent; overflow-x: visible; }
+.summary-table-group { padding: 0; border: 0; border-radius: 0; background: transparent; overflow-x: auto; }
 .summary-table-group h3 { padding-bottom: 10px; border-bottom: 1px solid var(--line); font: 600 16px var(--serif); }
 .summary-table-group table { table-layout: fixed; }
 .summary-table-group th { width: 52%; padding-right: 16px; overflow-wrap: anywhere; font-weight: 500; }
-.historical-oos-notice { border-left-color: var(--warning); background: var(--negative-ground); }
+.historical-oos-notice { border-left-color: var(--warning); background: var(--surface); }
 .historical-run-card { box-shadow: none; }
 .registered-curve-disclosure { background: var(--paper); }
 .phase-grid { gap: 12px; }
