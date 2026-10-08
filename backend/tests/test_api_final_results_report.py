@@ -2,7 +2,9 @@ from __future__ import annotations
 
 # ruff: noqa: E501
 import json
+import os
 import re
+import shutil
 import sqlite3
 from pathlib import Path
 from urllib.parse import urljoin
@@ -906,7 +908,7 @@ def test_identity_bound_historical_report_is_source_scoped_read_only_and_json_sa
     root = tmp_path / "artifacts"
     target = root / "reports" / "cand_approved" / "in-sample-one.html"
     target.parent.mkdir(parents=True)
-    data = {"identity": {"candidate_id": "cand_approved", "campaign_id": "camp_approved", "design_id": "historical-design", "code_sha256": "b" * 64, "symbol": identity["symbol"], "period": identity["timeframe"], "stage": "in-sample", "deposit": 100000}, "summary": {"net_profit": 155.3, "trade_count": 130, "max_drawdown": 215.1, "final_balance": 100155.3}, "curve": [["2024-01-01 00:00:00", 100000, 0], ["2024-02-01 00:00:00", 100155.3, 0]]}
+    data = {"identity": {"candidate_id": "cand_approved", "campaign_id": "camp_approved", "design_id": "historical-design", "code_sha256": "b" * 64, "symbol": identity["symbol"], "period": identity["timeframe"], "stage": "in-sample", "window_from": "2020-01-01", "window_to": "2021-01-01", "deposit": 100000}, "summary": {"net_profit": 155.3, "trade_count": 130, "max_drawdown": 215.1, "final_balance": 100155.3}, "curve": [["2020-01-01 00:00:00", 100000, 0], ["2021-01-01 00:00:00", 100155.3, 0]]}
     def persist(value: str) -> None:
         target.write_text('<script id="report-data" type="application/json">' + value + '</script>', encoding="utf-8")
     registry = tmp_path / "sources.json"
@@ -923,11 +925,28 @@ def test_identity_bound_historical_report_is_source_scoped_read_only_and_json_sa
     assert payload["selected_is"]["capital"]["initial"] == 100000
     assert payload["selected_is"]["model"] is None
     assert payload["selected_model4_is"]["available"] is False
+    from rtb.report_archive_binding import encode_binding, make_binding
+
+    sibling = target.with_name("in-sample-zero.html")
+    sibling.write_text('<script id="report-data">{broken}</script>', encoding="utf-8")
+    sibling_identity = dict(data["identity"], design_id="foreign-design")
+    binding = make_binding(root / "reports", sibling, sibling.read_bytes(), sibling_identity)
+    sidecar = sibling.with_suffix(".identity.json")
+    sidecar.write_text(encode_binding(binding), encoding="utf-8")
+    assert client.get("/final-results-report/sources/operational/cand_approved").json()["selected_is"]["available"] is True
+    sidecar.write_bytes(b"{bad binding}")
+    assert client.get("/final-results-report/sources/operational/cand_approved").json()["selected_is"]["available"] is False
+    sibling.unlink()
+    sidecar.unlink()
     for corrupted in ["1e309", "9" * 400, "NaN"]:
         persist(json.dumps(data).replace('"deposit": 100000', '"deposit": ' + corrupted))
         response = client.get("/final-results-report/sources/operational/cand_approved")
         assert response.status_code == 200
-        assert response.json()["selected_is"]["available"] is False
+        if corrupted == "NaN":
+            assert response.json()["selected_is"]["available"] is True
+            assert response.json()["selected_is"]["capital"]["source"] == "first_recorded_curve_sample"
+        else:
+            assert response.json()["selected_is"]["available"] is False
         assert client.get("/final-results-report").json()["total"] == 2
     assert database.read_bytes() == before
 
@@ -949,6 +968,119 @@ def _multi_source_registry(tmp_path: Path, scoped_campaign_id: str) -> Path:
         encoding="utf-8",
     )
     return config
+
+
+def test_api_projects_both_actual_captured_archives_through_readonly_get(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """The unchanged production identity wiring finds both captured archives."""
+    import hashlib
+
+    from rtb.api import routes
+
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    captures = {
+        "in-sample": json.loads((Path(__file__).parent / "fixtures" / "historical_metrics" / "captured-is-report-data.json").read_text(encoding="utf-8")),
+        "out-of-sample": json.loads((Path(__file__).parent / "fixtures" / "historical_metrics" / "captured-oos-report-data.json").read_text(encoding="utf-8")),
+    }
+    actual_candidate = captures["in-sample"]["identity"]["candidate_id"]
+    actual_campaign = captures["in-sample"]["identity"]["campaign_id"]
+    actual_design = captures["in-sample"]["identity"]["design_id"]
+    actual_code = captures["in-sample"]["identity"]["code_sha256"]
+    import sqlite3
+
+    with sqlite3.connect(database) as conn:
+        candidate_db_id, campaign_db_id, strategy_id = conn.execute(
+            "SELECT c.id,c.campaign_id,c.lineage_strategy_id FROM candidates c WHERE c.candidate_id='cand_approved'"
+        ).fetchone()
+        for table in ("campaigns", "candidates", "backtests"):
+            for (trigger,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)
+            ).fetchall():
+                conn.execute(f'DROP TRIGGER "{trigger}"')
+        conn.execute("PRAGMA foreign_keys=OFF")
+        conn.execute("UPDATE campaigns SET campaign_id=?, train_start_utc=?, train_end_utc=?, oos_start_utc=?, oos_end_utc=? WHERE id=?", (actual_campaign, "2018-01-01T00:00:00", "2023-12-31T23:59:59", "2024-01-01T00:00:00", "2026-08-04T23:59:59", campaign_db_id))
+        conn.execute("UPDATE candidates SET candidate_id=? WHERE id=?", (actual_candidate, candidate_db_id))
+        conn.execute("UPDATE backtests SET symbol='XAUUSD', timeframe='H4' WHERE strategy_id=?", (strategy_id,))
+        for (trigger,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='strategy_designs'"
+        ).fetchall():
+            conn.execute(f'DROP TRIGGER "{trigger}"')
+        conn.execute("INSERT INTO strategy_designs (design_id,campaign_id,design_json,status,candidate_id,code_sha256,created_at_utc) VALUES (?,?,?, 'GENERATED',?,?, '2024-01-01T00:00:00Z')", (actual_design, campaign_db_id, '{}', actual_candidate and candidate_db_id, actual_code))
+        conn.commit()
+    fixture_root = Path(__file__).parent / "fixtures" / "historical_metrics" / "actual-reports" / "reports" / actual_candidate
+    artifact_root = tmp_path / "artifacts"
+    report_root = artifact_root / "reports" / actual_candidate
+    report_root.mkdir(parents=True)
+    for name in ("in-sample-20260805-035944.html", "out-of-sample-20260805-040137.html"):
+        shutil.copyfile(fixture_root / name, report_root / name)
+    registry = tmp_path / "sources.json"
+    registry.write_text(json.dumps({"schema_version": 1, "sources": [{"id": "operational", "label": "Operational", "database": "api", "artifact_root": "artifacts"}]}), encoding="utf-8")
+    monkeypatch.setattr(routes.final_results, "_REPO_ROOT", tmp_path)
+    before = hashlib.sha256(database.read_bytes()).digest()
+    client = TestClient(create_app(ApiSettings(db_path=database, registry_path=tmp_path / "terminals.yaml", final_results_sources_path=registry)), base_url="http://127.0.0.1")
+    response = client.get(f"/final-results-report/sources/operational/{actual_candidate}")
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["candidate_id"] == actual_candidate
+    assert body["historical_reported_is"]["kind"] == "historical_reported_is"
+    assert body["historical_reported_oos"]["kind"] == "historical_reported_oos"
+    assert body["historical_reported_is"]["metrics"]["total_net_profit"] == 3046.61
+    assert body["historical_reported_oos"]["metrics"]["total_net_profit"] == 3038.87
+    assert body["historical_reported_is"]["artifact_provenance"]["identity"] == captures["in-sample"]["identity"]
+    assert body["historical_reported_oos"]["artifact_provenance"]["identity"] == captures["out-of-sample"]["identity"]
+    assert body["historical_reported_is"]["window"]["to_utc"] == "2023-12-31"
+    assert body["historical_reported_oos"]["window"]["to_utc"] == "2026-08-04"
+    output = os.environ.get("RTB_CAPTURED_API_DTO_OUTPUT")
+    if output:
+        source_documents = []
+        for stage, name in (("in-sample", "in-sample-20260805-035944.html"), ("out-of-sample", "out-of-sample-20260805-040137.html")):
+            source_path = fixture_root / name
+            source_documents.append({
+                "stage": stage,
+                "filename": name,
+                "sha256": hashlib.sha256(source_path.read_bytes()).hexdigest(),
+                "identity": captures[stage]["identity"],
+            })
+        dto = {
+            "schema_id": "rtb.final-results.captured-api-dto",
+            "schema_version": 1,
+            "source_documents": source_documents,
+            "source_identity": {
+                "candidate_id": actual_candidate,
+                "campaign_id": actual_campaign,
+                "design_id": actual_design,
+                "code_sha256": actual_code,
+            },
+            "dto_sha256": hashlib.sha256(
+                json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            ).hexdigest(),
+            "dto": body,
+        }
+        Path(output).write_text(json.dumps(dto, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+    else:
+        artifact_path = Path(__file__).parent / "fixtures" / "historical_metrics" / "captured-api-dto.json"
+        artifact = json.loads(artifact_path.read_text(encoding="utf-8"))
+        schema = json.loads((artifact_path.parent / "captured-api-dto.schema.json").read_text(encoding="utf-8"))
+        assert artifact["schema_id"] == schema["$id"] == "rtb.final-results.captured-api-dto"
+        assert artifact["schema_version"] == schema["properties"]["schema_version"]["const"] == 1
+        assert artifact["source_identity"] == {
+            "candidate_id": actual_candidate,
+            "campaign_id": actual_campaign,
+            "design_id": actual_design,
+            "code_sha256": actual_code,
+        }
+        for document in artifact["source_documents"]:
+            stage = document["stage"]
+            source_path = fixture_root / document["filename"]
+            assert document["identity"] == captures[stage]["identity"]
+            assert document["sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()
+        assert artifact["dto"] == body
+        assert artifact["dto_sha256"] == hashlib.sha256(
+            json.dumps(body, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        ).hexdigest()
+    assert hashlib.sha256(database.read_bytes()).digest() == before
 
 
 def test_source_scoped_typed_detail_is_confined_and_keeps_operational_endpoints(

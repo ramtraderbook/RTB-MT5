@@ -1,5 +1,5 @@
 import { sourceLabel, strategyTitle, assetName, rawDisclosure, parameterDisclosure, journeyPresentation, strategyPresentation } from "./presentation.mjs";
-import { renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
+import { renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate } from "./charts.mjs";
 import { bindCardNavigation, renderCatalogueCharts } from "./catalogue.mjs";
 import { formatSpanishDate, formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, escapeState, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
@@ -20,6 +20,7 @@ const SNAPSHOT_UNITS = {
   count: "Recuento",
   ratio: "Ratio",
   days: "Días",
+  boolean: "Conclusión booleana",
 };
 const SNAPSHOT_FACTS = [
   ["model", "Modelo de ejecución"],
@@ -65,7 +66,9 @@ function snapshotNumber(value) {
 // difference the whole extension exists to keep: a real zero is a result and stays
 // a zero.
 function snapshotMeasured(value, status) {
-  return status === "available" ? snapshotNumber(value) : "—";
+  if (status !== "available") return "—";
+  if (typeof value === "boolean") return value ? "Sí" : "No";
+  return snapshotNumber(value);
 }
 
 // The existing 19-field `PerformanceSummary`, under the names the operator table
@@ -137,15 +140,67 @@ function populationNote(population) {
   return label ? ` — ${escapeText(label)}` : "";
 }
 
-function summaryFieldRow(item) {
-  const available = item.status === "available";
-  const currency = item.currency ? ` ${escapeText(item.currency)}` : "";
-  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(summaryFieldLabel(item.field))}<small class="snapshot-id">${escapeText(item.field)}</small></dt><dd><span class="snapshot-summary-value">${snapshotMeasured(item.value, item.status)}${currency}</span> <small class="snapshot-unit">${escapeText(snapshotUnitLabel(item.unit))}</small><span class="snapshot-badge${available ? " available" : ""}">${escapeText(snapshotStatusLabel(item.status))}</span><small class="snapshot-id">${escapeText(item.basis)} · ${escapeText(item.population)}${populationNote(item.population)}</small><small class="snapshot-reason">${escapeText(item.reason)}</small></dd></div>`;
+function summaryReason(item, technical = false) {
+  return item.status !== "available" && item.reason ? `<small class="snapshot-reason">${escapeText(technical ? item.reason : snapshotReasonText(item.reason))}</small>` : "";
 }
 
-function summaryTimeRow(item) {
-  const available = item.status === "available";
-  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(summaryFieldLabel(item.field))}<small class="snapshot-id">${escapeText(item.field)}</small></dt><dd><span class="snapshot-summary-value">${available ? escapeText(item.value) : "—"}</span><span class="snapshot-badge${available ? " available" : ""}">${escapeText(snapshotStatusLabel(item.status))}</span><small class="snapshot-id">reloj: ${escapeText(item.clock || "sin reloj evidenciado")}</small><small class="snapshot-reason">${escapeText(item.reason)}</small></dd></div>`;
+function summaryUnitSuffix(unit) {
+  return { percent: " %", ratio: " ×", days: " días", count: "" }[unit] || "";
+}
+
+function humanClockLabel(clock) {
+  const token = String(clock || "").toLowerCase();
+  if (token === "utc" || token.includes("utc") && !token.includes("historical") && !token.includes("report_timestamp")) return "UTC declarado";
+  if (token.includes("historical") || token.includes("report_timestamp") || token.includes("calendar")) return "Calendario reportado; huso horario no documentado";
+  return clock ? "Reloj declarado por el informe" : "Reloj no documentado";
+}
+
+function humanWindowReason(reason) {
+  return reason ? snapshotReasonText(reason) : "Ventana medida documentada por el informe.";
+}
+
+function summaryFieldRow(item, technical = false) {
+  const currency = item.currency ? ` ${escapeText(item.currency)}` : "";
+  const population = item.population && item.population !== "not_applicable" ? snapshotPopulationLabel(item.population) : "";
+  const metadata = technical
+    ? `<small class="snapshot-id">${escapeText(item.field)} · ${escapeText(item.basis || "base no declarada")} · ${escapeText(population || item.population || "población no documentada")} (${escapeText(item.population || "población no documentada")})</small>`
+    : population ? `<small class="snapshot-context-note">${escapeText(population)}</small>` : "";
+  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(summaryFieldLabel(item.field))}</dt><dd><span class="snapshot-summary-value">${snapshotMeasured(item.value, item.status)}${currency}${summaryUnitSuffix(item.unit)}</span><small class="snapshot-unit">${escapeText(snapshotUnitLabel(item.unit))}</small>${metadata}${summaryReason(item, technical)}</dd></div>`;
+}
+
+function reportedCalendarParts(value) {
+  const match = typeof value === "string" && value.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(Z|[+-]\d{2}:\d{2})?)?$/);
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = match[4] == null ? null : Number(match[4]);
+  const minute = match[5] == null ? null : Number(match[5]);
+  const second = match[6] == null ? 0 : Number(match[6]);
+  const offsetHour = match[7] && match[7] !== "Z" ? Number(match[7].slice(1, 3)) : 0;
+  const offsetMinute = match[7] && match[7] !== "Z" ? Number(match[7].slice(4, 6)) : 0;
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  const daysInMonth = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+  if (month < 1 || month > 12 || day < 1 || day > daysInMonth[month - 1] || (hour !== null && (hour > 23 || minute > 59 || second > 59)) || offsetHour > 23 || offsetMinute > 59) return null;
+  return { year, month, day, hour, minute };
+}
+
+function reportedCalendarLabel(value) {
+  const parts = reportedCalendarParts(value);
+  if (!parts) return "Fecha no disponible";
+  return `${String(parts.day).padStart(2, "0")}/${String(parts.month).padStart(2, "0")}/${parts.year}${parts.hour == null ? "" : ` ${String(parts.hour).padStart(2, "0")}:${String(parts.minute).padStart(2, "0")}`}`;
+}
+
+function reportedCalendarValidityReason(value) {
+  return reportedCalendarParts(value) ? "" : "Fecha no disponible: formato de fecha inválido.";
+}
+
+function summaryTimeRow(item, technical = false) {
+  const valid = item.status === "available" && reportedCalendarParts(item.value);
+  const value = item.status === "available" ? reportedCalendarLabel(item.value) : "—";
+  const invalidReason = item.status === "available" && !valid ? `<small class="snapshot-reason">${reportedCalendarValidityReason(item.value)}</small>` : "";
+  const metadata = technical ? `<small class="snapshot-id">timestamp original: ${escapeText(item.value || "no documentado")} · reloj original: ${escapeText(item.clock || "no documentado")}</small>` : "";
+  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(summaryFieldLabel(item.field))}</dt><dd><span class="snapshot-summary-value">${escapeText(value)}</span><small class="snapshot-id">${escapeText(humanClockLabel(item.clock))}</small>${invalidReason}${metadata}${summaryReason(item, technical)}</dd></div>`;
 }
 
 /**
@@ -155,16 +210,20 @@ function summaryTimeRow(item) {
  * exists so every field of the table the program already computes has a visible
  * place, including the four timestamps.
  */
-export function summarySectionHtml(snapshot) {
+export function summarySectionHtml(snapshot, technical = false) {
   const summary = snapshot?.summary;
   if (!summary || !summary.available) {
     return `<section class="snapshot-summary" data-summary-available="false"><p class="snapshot-reason">Resumen de 19 campos no disponible: ${escapeText(summary?.unavailable_reason || "la extensión no conserva el resumen")}</p></section>`;
   }
   const context = summary.time_context || {};
   const windowText = context.window_from && context.window_to
-    ? `${escapeText(context.window_from)} → ${escapeText(context.window_to)}`
-    : `Sin ventana medida declarada (${escapeText(context.window_reason || "motivo no disponible")})`;
-  return `<section class="snapshot-summary" data-summary-available="true"><dl class="snapshot-summary-values">${summary.values.map(summaryFieldRow).join("")}</dl><h6 class="snapshot-subhead">Ventanas temporales del informe</h6><dl class="snapshot-summary-times">${summary.timestamps.map(summaryTimeRow).join("")}</dl><dl class="snapshot-time-context"><div><dt>Reloj de las marcas temporales</dt><dd>${escapeText(context.clock || "sin reloj evidenciado")}<small class="snapshot-reason">${escapeText(context.clock_reason || "motivo no disponible")}</small></dd></div><div><dt>Ventana medida de esta ejecución</dt><dd>${windowText}<small class="snapshot-status">${escapeText(snapshotStatusLabel(context.window_status))}</small><small class="snapshot-id">${escapeText(context.window_reason || "motivo no disponible")}</small></dd></div></dl><p class="snapshot-reason">El inicio de la serie de balance es el depósito inicial y no la primera operación; ambas marcas se conservan separadas y sin convertir a UTC.</p></section>`;
+    ? `${escapeText(reportedCalendarLabel(context.window_from))} → ${escapeText(reportedCalendarLabel(context.window_to))}`
+    : `Sin ventana medida declarada (${escapeText(humanWindowReason(context.window_reason))})`;
+  const rawClock = technical && context.clock ? `<small class="snapshot-id">Reloj original: ${escapeText(context.clock)}</small>` : "";
+  const rawClockReason = technical && context.clock_reason ? `<small class="snapshot-id">Motivo original: ${escapeText(context.clock_reason)}</small>` : "";
+  const rawWindowReason = technical && context.window_reason ? `<small class="snapshot-id">Motivo original: ${escapeText(context.window_reason)}</small>` : "";
+  const rawWindow = technical && context.window_from && context.window_to ? `<small class="snapshot-id">Ventana original: ${escapeText(context.window_from)} → ${escapeText(context.window_to)}</small>` : "";
+  return `<section class="snapshot-summary" data-summary-available="true"><dl class="snapshot-summary-values">${summary.values.map((item) => summaryFieldRow(item, technical)).join("")}</dl><h6 class="snapshot-subhead">Ventanas temporales del informe</h6><dl class="snapshot-summary-times">${summary.timestamps.map((item) => summaryTimeRow(item, technical)).join("")}</dl><dl class="snapshot-time-context"><div><dt>Reloj de las marcas temporales</dt><dd>${escapeText(humanClockLabel(context.clock))}<small class="snapshot-reason">${escapeText(technical ? context.clock_reason || "Reloj conservado según el registro." : "Se conserva el reloj original sin convertirlo a otra zona horaria.")}</small>${rawClock}${rawClockReason}</dd></div><div><dt>Ventana medida de esta ejecución</dt><dd>${windowText}${context.window_status && context.window_status !== "available" ? `<small class="snapshot-status">${escapeText(snapshotStatusLabel(context.window_status))}</small>` : ""}<small class="snapshot-reason">${escapeText(technical ? context.window_reason || "Ventana declarada por el informe." : humanWindowReason(context.window_reason))}</small>${rawWindow}${rawWindowReason}</dd></div></dl><p class="snapshot-reason">El inicio de la serie de balance es el depósito inicial y no la primera operación; ambas marcas se conservan separadas y sin convertir a UTC.</p></section>`;
 }
 
 export function snapshotStatusLabel(status) {
@@ -179,8 +238,8 @@ function snapshotFactRow(key, label, fact) {
   // The reason is ALWAYS stated: a fact the retained context does not evidence is
   // shown as a dash with why it is unavailable, never as a zero and never as a
   // plausible-looking value.
-  const reason = `<small class="snapshot-reason">${escapeText(fact?.reason || "motivo no declarado en el contexto retenido")}</small>`;
-  const status = fact?.status ? `<small class="snapshot-status">${escapeText(snapshotStatusLabel(fact.status))}</small>` : "";
+  const reason = fact?.status !== "available" ? `<small class="snapshot-reason">${escapeText(fact?.reason || "motivo no declarado en el contexto retenido")}</small>` : "";
+  const status = fact?.status && fact.status !== "available" ? `<small class="snapshot-status">${escapeText(snapshotStatusLabel(fact.status))}</small>` : "";
   const value = fact?.value == null ? "—" : escapeText(fact.value);
   // The fact's OWN provenance is displayed whenever the retained payload carries one,
   // under the same `snapshot-id` class the other surfaces use for it, and NOTHING is
@@ -198,11 +257,12 @@ function snapshotMetricEntry(metric) {
     ? ""
     : `<small class="snapshot-id">n = ${escapeText(metric.sample_size)} · ${escapeText(metric.sample_basis)}${populationNote(metric.sample_basis)}</small>`;
   const currency = metric.currency ? ` ${escapeText(metric.currency)}` : "";
-  return `<div class="snapshot-metric" data-metric="${escapeText(metric.identifier)}"><div class="snapshot-metric-head"><span class="snapshot-metric-meaning">${escapeText(metric.meaning)}</span><span class="snapshot-metric-value">${snapshotMeasured(metric.value, metric.status)}${currency}<small class="snapshot-unit">${escapeText(snapshotUnitLabel(metric.unit))}</small></span></div><p class="snapshot-metric-meta"><span class="snapshot-badge${available ? " available" : ""}">${escapeText(snapshotStatusLabel(metric.status))}</span><small class="snapshot-id">${escapeText(metric.identifier)}</small><small class="snapshot-id">${escapeText(metric.source)} · ${escapeText(metric.basis)} · ${escapeText(metric.formula_version)} · ${escapeText(metric.count_basis)}${populationNote(metric.count_basis)}</small>${reason}${sample}</p></div>`;
+  const status = available ? "" : `<span class="snapshot-badge">${escapeText(snapshotStatusLabel(metric.status))}</span>`;
+  return `<div class="snapshot-metric" data-metric="${escapeText(metric.identifier)}"><div class="snapshot-metric-head"><span class="snapshot-metric-meaning">${escapeText(metric.meaning)}</span><span class="snapshot-metric-value">${snapshotMeasured(metric.value, metric.status)}${currency}<small class="snapshot-unit">${escapeText(snapshotUnitLabel(metric.unit))}</small></span></div><p class="snapshot-metric-meta">${status}<small class="snapshot-id">${escapeText(metric.identifier)}</small><small class="snapshot-id">${escapeText(metric.source)} · ${escapeText(metric.basis)} · ${escapeText(metric.formula_version)} · ${escapeText(metric.count_basis)}${populationNote(metric.count_basis)}</small>${reason}${sample}</p></div>`;
 }
 
 function snapshotGroup(group) {
-  return `<section class="snapshot-group" data-group="${escapeText(group.key)}"><h5>${escapeText(group.label)}</h5><div class="snapshot-metrics">${group.metrics.map(snapshotMetricEntry).join("")}</div></section>`;
+  return `<details class="snapshot-group" data-group="${escapeText(group.key)}"><summary><h5>${escapeText(group.label)}</h5></summary><div class="snapshot-metrics">${group.metrics.map(snapshotMetricEntry).join("")}</div></details>`;
 }
 
 function snapshotPanel(panel) {
@@ -210,7 +270,8 @@ function snapshotPanel(panel) {
   const flags = panel.flags.map((flag) => `<li data-flag="${escapeText(flag.identifier)}">${escapeText(flag.meaning)}: <strong>${flag.value == null ? "—" : flag.value ? "Sí" : "No"}</strong> <small class="snapshot-reason">${escapeText(flag.reason)}</small></li>`).join("");
   const list = panel.rows.length ? `<ul class="snapshot-rows">${rows}</ul>` : "";
   const flagList = panel.flags.length ? `<ul class="snapshot-flags">${flags}</ul>` : "";
-  return `<section class="snapshot-panel" data-panel="${escapeText(panel.key)}"><h5>${escapeText(panel.label)} <small>${escapeText(snapshotStatusLabel(panel.status))}</small></h5><p class="snapshot-reason">${escapeText(panel.reason)}</p>${list}${flagList}</section>`;
+  const status = panel.status !== "available" ? ` <small>${escapeText(snapshotStatusLabel(panel.status))}</small>` : "";
+  return `<section class="snapshot-panel" data-panel="${escapeText(panel.key)}"><h5>${escapeText(panel.label)}${status}</h5>${panel.status !== "available" && panel.reason ? `<p class="snapshot-reason">${escapeText(panel.reason)}</p>` : ""}${list}${flagList}</section>`;
 }
 
 // The existing narrative phases, each DECLARED with the RunRole it owns and the
@@ -235,6 +296,18 @@ export const SNAPSHOT_SUPPORTED_VERSIONS = Object.freeze({
   calculation: "backtest-snapshot-v1",
   rich: "backtest-rich-v1",
 });
+
+function snapshotAdmission(phase, run) {
+  const expectedRole = snapshotExpectedRole(phase);
+  const snapshot = run?.snapshot;
+  const identity = snapshot?.identity || null;
+  const declaredRole = identity?.role;
+  if (!expectedRole || !snapshot?.available || !identity || declaredRole !== expectedRole) return { accepted: false, expectedRole, snapshot, identity, declaredRole };
+  const supported = identity.schema_version === SNAPSHOT_SUPPORTED_VERSIONS.schema
+    && identity.calculation_version === SNAPSHOT_SUPPORTED_VERSIONS.calculation
+    && identity.rich_calculation_version === SNAPSHOT_SUPPORTED_VERSIONS.rich;
+  return { accepted: supported, expectedRole, snapshot, identity, declaredRole };
+}
 
 export function snapshotExpectedRole(phase) {
   return SNAPSHOT_PHASE_CONTRACT[phase]?.role || null;
@@ -269,8 +342,25 @@ function snapshotScope(phase, role, expectedRole) {
   return `data-snapshot-phase="${escapeText(phase)}" data-snapshot-role="${escapeText(role == null ? expectedRole : role)}" data-snapshot-expected-role="${escapeText(expectedRole)}"`;
 }
 
-function snapshotAbsenceBlock(phase, role, expectedRole, reason) {
-  return `<div class="snapshot-block snapshot-absent" ${snapshotScope(phase, role, expectedRole)} data-snapshot-available="false"><p class="snapshot-reason">${escapeText(reason)}</p></div>`;
+const SNAPSHOT_REASON_LABELS = {
+  no_authenticated_attempt_binding_for_this_role: "No existe un intento autenticado vinculado a este rol.",
+  final_oos_authentication_unavailable: "La autenticación profesional del OOS final no está disponible.",
+  unknown_authentication_status: "El estado de autenticación de esta ejecución es desconocido; no se presenta como autenticado.",
+  authenticated_professional_source_is_unresolved: "La fuente profesional autenticada de esta ejecución no está resuelta.",
+  final_oos_snapshot_missing: "El snapshot ampliado del OOS final no está disponible.",
+  extension_not_registered: "Esta ejecución no conserva el detalle ampliado de evidencia.",
+  no_cost_model_was_declared_for_this_run: "Este informe no declara un modelo de costes.",
+};
+
+function snapshotReasonText(reason) {
+  const source = String(reason || "");
+  const token = Object.keys(SNAPSHOT_REASON_LABELS).find((candidate) => source === candidate || source.includes(candidate));
+  return SNAPSHOT_REASON_LABELS[token] || "La evidencia ampliada no está disponible para esta ejecución.";
+}
+
+function snapshotAbsenceBlock(phase, role, expectedRole, reason, detail = reason) {
+  const technical = detail ? `<details class="snapshot-technical"><summary>Motivo técnico</summary><small class="snapshot-id">${escapeText(detail)}</small></details>` : "";
+  return `<div class="snapshot-block snapshot-absent" ${snapshotScope(phase, role, expectedRole)} data-snapshot-available="false"><p class="snapshot-reason">${escapeText(snapshotReasonText(reason))}</p>${technical}</div>`;
 }
 
 /**
@@ -285,24 +375,24 @@ function snapshotAbsenceBlock(phase, role, expectedRole, reason) {
 export function phaseSnapshotHtml(phase, run) {
   const expectedRole = snapshotExpectedRole(phase);
   if (!expectedRole) {
-    return snapshotAbsenceBlock(phase, null, "sin rol declarado", `Detalle ampliado no disponible: esta vista no declara la fase solicitada (${phase}).`);
+    return snapshotAbsenceBlock(phase, null, "sin rol declarado", "phase_not_supported", `Detalle ampliado no disponible: esta vista no declara la fase solicitada (${phase}).`);
   }
   const snapshot = run?.snapshot;
   if (!snapshot) {
-    return snapshotAbsenceBlock(phase, expectedRole, expectedRole, "Esta ejecución no conserva el detalle ampliado de evidencia (extensión no registrada). La ausencia no se reemplaza por ceros ni por otra ejecución.");
+    return snapshotAbsenceBlock(phase, expectedRole, expectedRole, "extension_not_registered", "Esta ejecución no conserva el detalle ampliado de evidencia (extensión no registrada). La ausencia no se reemplaza por ceros ni por otra ejecución.");
   }
-  const identity = snapshot.identity || null;
-  const declaredRole = identity?.role;
+  const admission = snapshotAdmission(phase, run);
+  const identity = admission.identity;
+  const declaredRole = admission.declaredRole;
   if (!snapshot.available) {
+    const reason = snapshot.unavailable_reason || "evidencia_ausente";
     const detail = snapshot.unavailable_detail ? ` (${snapshot.unavailable_detail})` : "";
-    return snapshotAbsenceBlock(phase, declaredRole, expectedRole, `Detalle ampliado no disponible: ${snapshot.unavailable_reason || "evidencia ausente"}${detail}`);
+    return snapshotAbsenceBlock(phase, declaredRole, expectedRole, reason, `${reason}${detail}`);
   }
   if (!identity || declaredRole !== expectedRole) {
     return `<div class="snapshot-block snapshot-mismatch" ${snapshotScope(phase, declaredRole, expectedRole)} data-snapshot-available="false"><p class="snapshot-reason">Detalle ampliado no presentado: el rol declarado por el registro (${escapeText(declaredRole ?? "sin rol declarado")}) no es el rol de esta fase (${escapeText(expectedRole)}). No se muestran valores de otra ejecución.</p></div>`;
   }
-  if (identity.schema_version !== SNAPSHOT_SUPPORTED_VERSIONS.schema
-    || identity.calculation_version !== SNAPSHOT_SUPPORTED_VERSIONS.calculation
-    || identity.rich_calculation_version !== SNAPSHOT_SUPPORTED_VERSIONS.rich) {
+  if (!admission.accepted) {
     return `<div class="snapshot-block snapshot-unsupported" ${snapshotScope(phase, declaredRole, expectedRole)} data-snapshot-available="false"><p class="snapshot-reason">Detalle ampliado no presentado: versión no soportada por esta vista (esquema ${escapeText(identity.schema_version)}, cálculo ${escapeText(identity.calculation_version)}, cálculo enriquecido ${escapeText(identity.rich_calculation_version)}). Sus valores no se interpretan.</p></div>`;
   }
   const evidence = snapshot.evidence || {};
@@ -310,7 +400,7 @@ export function phaseSnapshotHtml(phase, run) {
   const contextFacts = { ...context, capital: initialCapitalFact(run, context) };
   const factRows = SNAPSHOT_FACTS.map(([key, label]) => snapshotFactRow(key, label, contextFacts[key])).join("");
   const notes = (snapshot.notes || []).map((note) => `<li>${escapeText(note)}</li>`).join("");
-  return `<div class="snapshot-block" ${snapshotScope(phase, declaredRole, expectedRole)} data-snapshot-available="true"><header class="snapshot-head"><h4>Detalle ampliado del ${escapeText(snapshotPhaseHeading(phase))}</h4><p class="snapshot-reason">Snapshot ${escapeText(identity.schema_version)} · cálculo ${escapeText(identity.calculation_version)} · ${escapeText(identity.rich_calculation_version)}</p><p class="snapshot-role-note">El encabezado nombra la fase y el modelo para el que existe; el modelo medido solo se informa en el contexto cuando la evidencia lo declara.</p></header><dl class="snapshot-identity">${[["Candidato", identity.candidate_id], ["Rol", identity.role], ["Etapa", identity.stage], ["Intento", identity.attempt_identity ?? "No aplica"], ["Identidad de la ejecución", identity.run_identity]].map(([label, value]) => `<div><dt>${escapeText(label)}</dt><dd>${escapeText(value)}</dd></div>`).join("")}</dl><dl class="snapshot-evidence">${[["SHA-256 del informe", evidence.report_sha256], ["SHA-256 de los bytes retenidos", evidence.raw_report_sha256], ["Bytes retenidos", evidence.raw_report_byte_length], ["SHA-256 del contenido retenido", evidence.snapshot_content_sha256], ["SHA-256 del contenido enriquecido", evidence.rich_content_sha256], ["Localizador de evidencia", evidence.evidence_locator], ["Creado", evidence.snapshot_created_at_utc], ["Registrado", evidence.recorded_at_utc], ["Generaciones persistidas", evidence.persisted_generations]].map(([label, value]) => `<div><dt>${escapeText(label)}</dt><dd>${escapeText(value)}</dd></div>`).join("")}</dl><h5 class="snapshot-subhead">Contexto, ventana y reloj</h5><dl class="snapshot-context">${factRows}</dl><h5 class="snapshot-subhead">Resumen de 19 campos (PerformanceSummary)</h5>${summarySectionHtml(snapshot)}<h5 class="snapshot-subhead">Métricas agrupadas</h5><div class="snapshot-groups">${(snapshot.groups || []).map(snapshotGroup).join("")}</div><h5 class="snapshot-subhead">Paneles estructurados</h5><div class="snapshot-panels">${(snapshot.panels || []).map(snapshotPanel).join("")}</div>${notes ? `<ul class="snapshot-notes">${notes}</ul>` : ""}</div>`;
+  return `<div class="snapshot-block" ${snapshotScope(phase, declaredRole, expectedRole)} data-snapshot-available="true"><details class="technical-catalog"><summary>Definición y procedencia del detalle ampliado</summary><header class="snapshot-head"><h4>Detalle ampliado del ${escapeText(snapshotPhaseHeading(phase))}</h4><p class="snapshot-reason">El modelo medido solo se informa en el contexto cuando la evidencia lo declara.</p></header><h5 class="snapshot-subhead">Resumen de 19 campos (PerformanceSummary)</h5>${summarySectionHtml(snapshot, true)}<h5 class="snapshot-subhead">Métricas agrupadas</h5><div class="snapshot-groups">${(snapshot.groups || []).map(snapshotGroup).join("")}</div><h5 class="snapshot-subhead">Paneles estructurados</h5><div class="snapshot-panels">${(snapshot.panels || []).map(snapshotPanel).join("")}</div>${notes ? `<ul class="snapshot-notes">${notes}</ul>` : ""}<details class="snapshot-technical"><summary>Contexto y evidencia técnica</summary><p class="snapshot-reason">Contrato: esquema ${escapeText(identity.schema_version)} · cálculo ${escapeText(identity.calculation_version)} · cálculo enriquecido ${escapeText(identity.rich_calculation_version)}</p><dl class="snapshot-identity">${[["Candidato", identity.candidate_id], ["Rol", identity.role], ["Etapa", identity.stage], ["Intento", identity.attempt_identity ?? "No aplica"], ["Identidad de la ejecución", identity.run_identity]].map(([label, value]) => `<div><dt>${escapeText(label)}</dt><dd>${escapeText(value)}</dd></div>`).join("")}</dl><dl class="snapshot-evidence">${[["SHA-256 del informe", evidence.report_sha256], ["SHA-256 de los bytes retenidos", evidence.raw_report_sha256], ["Bytes retenidos", evidence.raw_report_byte_length], ["SHA-256 del contenido retenido", evidence.snapshot_content_sha256], ["SHA-256 del contenido enriquecido", evidence.rich_content_sha256], ["Localizador de evidencia", evidence.evidence_locator], ["Creado", evidence.snapshot_created_at_utc], ["Registrado", evidence.recorded_at_utc], ["Generaciones persistidas", evidence.persisted_generations]].map(([label, value]) => `<div><dt>${escapeText(label)}</dt><dd>${escapeText(value)}</dd></div>`).join("")}</dl><h5 class="snapshot-subhead">Contexto, ventana y reloj</h5><dl class="snapshot-context">${factRows}</dl></details></details></div>`;
 }
 
 // ---------------------------------------------------------------------------
@@ -744,10 +834,18 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return node.innerHTML;
   };
   const number = (value, suffix = "") => (typeof value === "number" ? `${formatSpanishNumber(value)}${suffix}` : "No disponible");
-  const money = (value) => number(value, " USD");
+  const money = (value, currency = null) => number(value, currency ? ` ${currency}` : "");
+  const isHistorical = (run) => run?.kind === "historical_reported_is" || run?.kind === "historical_reported_oos";
+  const runCurrency = (run) => run?.currency?.status === "available" ? run.currency.value : run?.receipt_context?.currency?.status === "available" ? run.receipt_context.currency.value : null;
+  const historicalAmount = (run, value) => number(value, runCurrency(run) ? ` ${runCurrency(run)}` : "");
+  const amountUnit = () => "Balance realizado";
+  const currencyContext = (run) => runCurrency(run) ? `Divisa: ${runCurrency(run)}` : "Divisa no documentada";
+  const chartOptions = (run, extra = {}) => isHistorical(run)
+    ? { ...extra, currencyLabel: "divisa no documentada", clockLabel: "reloj original conservado; huso horario desconocido", dateFormatter: reportedCalendarDate, reportedCalendar: true }
+    : extra;
   const humanDate = formatSpanishDate;
   const windowText = (window) => window?.from_utc && window?.to_utc
-    ? `${humanDate(window.from_utc)} → ${humanDate(window.to_utc)}`
+    ? `${window?.timezone_status === "unknown" || window?.clock === "historical_report_timestamp_as_recorded" ? reportedCalendarDate(window.from_utc) : humanDate(window.from_utc)} → ${window?.timezone_status === "unknown" || window?.clock === "historical_report_timestamp_as_recorded" ? reportedCalendarDate(window.to_utc) : humanDate(window.to_utc)}`
     : "Fechas no disponibles";
   const knownLimitation = (value) => ({
     "Balance samples are realized balance, not floating equity.": "Las muestras de balance son balance realizado, no equity flotante.",
@@ -755,11 +853,12 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     "report files are not database-bound evidence in this projection": "Los archivos de informe no son evidencia vinculada a la base de datos en esta proyección.",
   }[value] || value || "Limitación no disponible");
   const authenticatedM4 = (run) => run?.authentication?.status === "authenticated" && run?.receipt_context?.available === true && run.receipt_context.model === "M4";
-  const runTitle = (base, run) => authenticatedM4(run) ? `${base} M4 autenticado` : `${base} · modelo no autenticado`;
   const selectedTitle = (run) => run?.kind === "historical_reported_is" ? "IS histórico documentado" : run?.curve_authentication?.status === "authenticated" ? "IS revalidado M4 autenticado" : "IS seleccionado · curva de etapa";
   const selectedRun = (payload) => payload.selected_is || payload.selected_model4_is;
   const runWindow = (run) => run?.receipt_context?.available ? run.receipt_context.effective_window : run?.window || (run?.balance?.samples?.length ? { from_utc: run.balance.samples[0].time_utc, to_utc: run.balance.samples.at(-1).time_utc } : null);
-  const runProof = (run) => run?.kind === "historical_reported_is" ? "Informe histórico vinculado por identidad; no es una revalidación M4 ni un recibo autenticado." : run?.curve_authentication?.status === "authenticated" ? "Curva vinculada al intento y al informe del recibo autenticado." : run?.curve_authentication?.status === "candidate_stage_only" ? "Curva registrada de la etapa; no se verificó su vínculo con el recibo del intento." : run?.model === "M4" ? "Ejecución M4 autenticada." : "Evidencia de ejecución registrada; modelo no autenticado.";
+  const runProof = (run) => run?.kind === "historical_reported_is" ? "Informe histórico vinculado por identidad; no es una revalidación M4 ni un recibo autenticado." : run?.curve_authentication?.status === "authenticated" ? "Curva vinculada al intento y al informe del recibo autenticado." : run?.curve_authentication?.status === "candidate_stage_only" ? "Curva registrada de la etapa; no se verificó su vínculo con el recibo del intento." : run?.model === "M4" && run?.authentication?.status === "authenticated" ? "Ejecución M4 autenticada." : "La autenticación de esta ejecución no está disponible; sus métricas no se presentan como evidencia profesional.";
+  const runAvailabilityReason = (run) => snapshotReasonText(run?.unavailable_reason || run?.authentication?.reason || run?.receipt_context?.reason);
+  const runTitle = (base, run) => authenticatedM4(run) ? `${base} M4 autenticado` : base === "OOS final" ? `${base} · autenticación no disponible` : `${base} · modelo no autenticado`;
   const hasCurve = (run) => Boolean(run?.balance?.available && run.balance.samples?.length);
 
 
@@ -779,7 +878,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   // clears a newer wait or lands a stale failure on top of it.
   const WAITING_CATALOGUE = "Cargando el catálogo de resultados…";
   const WAITING_DETAIL = "Cargando el informe de estrategia…";
-  const catalogueStatusText = () => (state.total ? `${state.total} evaluaciones coincidentes · resultados OOS en USD` : "Sin coincidencias con estos filtros");
+  const catalogueStatusText = () => (state.total ? `${state.total} evaluaciones coincidentes` : "Sin coincidencias con estos filtros");
   // Ownership follows the REQUESTED route, not what happens to be visible: the
   // catalogue section stays on screen while a detail route is being fetched, so
   // `!catalogue.hidden` would let an abandoned catalogue request announce over the
@@ -851,9 +950,10 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const title = strategyTitle(item);
     const detailHref = `?${new URLSearchParams({ ...Object.fromEntries(state.query), source: item.source?.id || "operational", candidate: item.candidate_id })}`;
     return `<article class="card" aria-label="Informe de ${escape(item.strategy_id)}">
-      <div class="card-top"><span class="kicker">${escape(sourceLabel(item.source))} · ${escape(item.symbol)} / ${escape(item.timeframe)}</span>${badge(item.verdict)}</div>
+      <div class="card-identity"><div class="card-top"><span class="kicker">${escape(sourceLabel(item.source))} · ${escape(item.symbol)} / ${escape(item.timeframe)}</span></div>
       <h3><a href="${escape(detailHref)}">${escape(title)}</a></h3>
-      <p class="card-sub">${escape(`${item.symbol} · ${item.timeframe}`)} · Evaluada ${escape(humanDate(runDate))}</p>
+      <p class="card-sub">${escape(`${item.symbol} · ${item.timeframe}`)} · Evaluada ${escape(humanDate(runDate))}</p></div>
+      <div class="card-verdict">${badge(item.verdict)}</div>
       <div class="card-middle"><div><span class="metric-label">Beneficio neto · OOS final</span><p class="metric">${money(metrics.total_net_profit)}</p></div>
         <div class="mini-chart-host" data-result-key="${escape(item.result_key || item.candidate_id)}"></div></div>
       <dl class="card-stats"><div><dt>Beneficio / DD monetario máx.</dt><dd>${number(metrics.return_to_max_drawdown, " ×")}</dd></div><div><dt>Drawdown máximo</dt><dd>${number(metrics.max_drawdown_percent, " %")}<small>${money(metrics.max_drawdown)}</small></dd></div><div><dt>Operaciones</dt><dd>${number(metrics.total_trades)}</dd></div></dl>
@@ -869,7 +969,9 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       const key = `${assetName(item.symbol)} · ${item.symbol}`;
       grouped.set(key, [...(grouped.get(key) || []), item]);
     });
-    host.innerHTML = [...grouped].map(([key, items]) => `<section class="group"><div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span>${items.length} mostradas</span></div><div class="cards">${items.map(card).join("")}</div></section>`).join("");
+    host.innerHTML = grouped.size
+      ? `<div class="catalogue-columns" aria-hidden="true"><span>Estrategia</span><span>Veredicto</span><span>Neto · OOS</span><span>Retorno/DD · DD máximo · Operaciones</span><span>Informe</span></div>${[...grouped].map(([key, items]) => `<section class="group"><div class="group-heading"><h2>${escape(key)}</h2><span class="group-line" aria-hidden="true"></span><span>${items.length} mostradas</span></div><div class="cards">${items.map(card).join("")}</div></section>`).join("")}`
+      : '<p class="catalogue-empty">No hay estrategias para estos filtros.</p>';
     setBusy("cards", false);
     // The catalogue's own count belongs to the catalogue route: while a detail route
     // is the requested one, a late catalogue settle must not overwrite its state.
@@ -907,25 +1009,171 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     return `<dl class="${className}">${rows.map(([label, value]) => `<div><dt>${escape(label)}</dt><dd>${escape(value)}</dd></div>`).join("")}</dl>`;
   }
 
-  function metricStrip(metrics, capital, title, model) {
-    return `<dl class="metric-strip"><div class="metric-item" data-metric="net-profit"><dt>Beneficio neto · ${escape(title)}</dt><dd><span class="metric-value">${money(metrics.total_net_profit)}</span><small>Capital inicial: ${money(capital.initial)}</small></dd></div><div class="metric-item" data-metric="return-to-max-drawdown"><dt>Beneficio / DD monetario máx.</dt><dd><span class="metric-value">${number(metrics.return_to_max_drawdown, " ×")}</span><small>${money(metrics.max_drawdown)} de DD monetario máx.</small></dd></div><div class="metric-item" data-metric="max-drawdown-percent"><dt>Drawdown máximo asociado</dt><dd><span class="metric-value">${number(metrics.max_drawdown_percent, " %")}</span><small>Porcentaje del descenso máximo</small></dd></div><div class="metric-item" data-metric="closed-trades"><dt>Operaciones cerradas</dt><dd><span class="metric-value">${number(metrics.total_trades)}</span><small>${escape(model || "Modelo no autenticado")}</small></dd></div></dl>`;
+  const PRIMARY_SUMMARY_FIELDS = [
+    ["net_profit", "Beneficio neto"],
+    ["profit_factor", "Factor de beneficio"],
+    ["max_drawdown_percent", "Drawdown máximo"],
+    ["completed_trade_count", "Número de operaciones"],
+    ["max_stagnation_days", "Estancamiento"],
+    ["expected_payoff", "Resultado medio"],
+    ["win_rate_percent", "Acierto por deal de cierre"],
+    ["return_to_max_drawdown", "Retorno/DD máx."],
+  ];
+  const SUMMARY_TABLE_GROUPS = [
+    ["rentabilidad", "Rentabilidad", ["gross_profit", "gross_loss", "final_balance", "average_win", "average_loss", ["average_net_win", "extremes.average_net_win"], ["average_net_loss", "extremes.average_net_loss"], ["largest_win", "extremes.largest_win"], ["largest_loss", "extremes.largest_loss"]]],
+    ["riesgo", "Riesgo", ["max_drawdown", ["balance_drawdown_maximal_percent", "max_drawdown_percent"], "max_stagnation_days", "balance_drawdown_relative_percent", "equity_drawdown_maximal_percent", "equity_drawdown_relative_percent", ["max_win_streak", "extremes.max_win_streak"], ["max_loss_streak", "extremes.max_loss_streak"]]],
+    ["operaciones", "Operaciones y duración", ["trade_count", "deal_count", "native_total_trades", "native_total_deals", "paired_win_count", "significance.win_count", ["net_win_rate_percent", "extremes.net_win_rate_percent"], ["average_hold_days", "extremes.average_hold_days"], ["median_hold_days", "extremes.median_hold_days"]]],
+  ];
+  const SUPPORT_LABELS = {
+    trade_count: "Deals de cierre", deal_count: "Filas de deals", native_total_trades: "Operaciones según MT5",
+    native_total_deals: "Deals según MT5", paired_win_count: "Tramos netos ganadores", "significance.win_count": "Tramos netos ganadores",
+    max_drawdown_percent: "DD máximo del balance", balance_drawdown_maximal_percent: "DD máximo del balance",
+    balance_drawdown_relative_percent: "DD relativo del balance", equity_drawdown_maximal_percent: "DD máximo de equity",
+    equity_drawdown_relative_percent: "DD relativo de equity", max_win_streak: "Mayor racha ganadora por tramo",
+    "extremes.max_win_streak": "Mayor racha ganadora por tramo", max_loss_streak: "Mayor racha perdedora por tramo",
+    "extremes.max_loss_streak": "Mayor racha perdedora por tramo", net_win_rate_percent: "Acierto neto por tramo",
+    "extremes.net_win_rate_percent": "Acierto neto por tramo", average_hold_days: "Duración media por tramo",
+    "extremes.average_hold_days": "Duración media por tramo", median_hold_days: "Duración mediana por tramo",
+    "extremes.median_hold_days": "Duración mediana por tramo", average_net_win: "Ganancia neta media por tramo",
+    "extremes.average_net_win": "Ganancia neta media por tramo", average_net_loss: "Pérdida neta media por tramo",
+    "extremes.average_net_loss": "Pérdida neta media por tramo", largest_win: "Mayor ganancia neta por tramo",
+    "extremes.largest_win": "Mayor ganancia neta por tramo", largest_loss: "Mayor pérdida neta por tramo",
+    "extremes.largest_loss": "Mayor pérdida neta por tramo",
+  };
+  const humanBasis = (basis, field) => ({
+    signed_economics: ({
+      gross_profit: "importe bruto de ganancias",
+      gross_loss: "importe bruto de pérdidas",
+      average_win: "promedio de ganancias",
+      average_loss: "promedio de pérdidas",
+      expected_payoff: "resultado medio por operación",
+      net_profit: "resultado neto del informe",
+    })[field] || "importe con signo del informe",
+    absolute_account_currency: field === "final_balance" ? "importe de cierre del balance" : "importe de la cuenta",
+    balance_series: "curva de balance realizado",
+    reported_deal_rows: "filas de operaciones informadas",
+    closing_deal_rows: "deals de cierre",
+    nonnegative_ratio: "relación de resultados",
+  }[basis] || "resultado documentado");
+  const summaryQualifier = (item) => {
+    if (item.status !== "available") return snapshotReasonText(item.reason);
+    const basis = humanBasis(item.basis, item.field);
+    const population = item.population === "not_applicable" ? "" : snapshotPopulationLabel(item.population);
+    return population ? `${basis} · ${population}` : basis;
+  };
+  const admittedSummary = (run, phase) => {
+    const admission = snapshotAdmission(phase, run);
+    if (admission.accepted && admission.snapshot?.summary?.available) return admission.snapshot.summary;
+    if (!run?.snapshot && run?.documented_metrics?.available && run.documented_metrics.summary?.available) return run.documented_metrics.summary;
+    return null;
+  };
+  const summaryDisplay = (item) => {
+    if (item.status !== "available") return "—";
+    if (typeof item.value === "boolean") return item.value ? "Sí" : "No";
+    if (typeof item.value === "number") return `${formatSpanishNumber(item.value)}${summaryUnitSuffix(item.unit)}${item.currency ? ` ${escape(item.currency)}` : ""}`;
+    return item.value == null ? "—" : escape(item.value);
+  };
+  const summaryTone = (item) => {
+    if (item.status !== "available" || !["net_profit", "gross_profit", "gross_loss", "expected_payoff", "average_win", "average_loss"].includes(item.field) || typeof item.value !== "number") return "neutral";
+    return item.value > 0 ? "positive" : item.value < 0 ? "negative" : "neutral";
+  };
+  const summaryRow = (item) => `<tr class="summary-table-row tone-${summaryTone(item)}" data-summary-table-field="${escape(item.field)}"><th scope="row">${escape(SUPPORT_LABELS[item.field] || summaryFieldLabel(item.field))}</th><td><strong>${summaryDisplay(item)}</strong><small>${escape(summaryQualifier(item))}</small></td></tr>`;
+  const admittedGroups = (run, phase) => {
+    const admission = snapshotAdmission(phase, run);
+    if (admission.accepted) return admission.snapshot.groups || [];
+    return !run?.snapshot && run?.documented_metrics?.available ? run.documented_metrics.groups || [] : [];
+  };
+  const supportingMetric = (metric) => ({
+    ...metric, field: metric.identifier, population: metric.count_basis,
+  });
+  const operationMetric = (run, phase) => {
+    const metric = admittedGroups(run, phase).flatMap((group) => group.metrics || [])
+      .find((item) => item.identifier === "completed_trade_count" && item.basis === "completed_round_trip" && item.source === "rtb_derived");
+    if (metric) return supportingMetric(metric);
+    const reported = isHistorical(run) && run?.authentication?.status === "recorded_only"
+      ? admittedSummary(run, phase)?.values?.find((item) => item.field === "trade_count"
+        && item.status === "available" && item.unit === "count"
+        && item.population === "closing_deal_rows" && item.count_basis === "closing_deal_rows"
+        && Number.isSafeInteger(item.value) && item.value >= 0)
+      : null;
+    return reported ? { ...reported, field: "completed_trade_count", reportedClosingDeals: true } : {
+      field: "completed_trade_count", status: "unavailable", value: null,
+      reason: "El informe no documenta ciclos completos de apertura a cierre.",
+    }; 
+  };
+
+  function primarySummaryCards(run, title, phase) {
+    const summary = admittedSummary(run, phase);
+    if (!summary?.available) return "";
+    const values = new Map((summary.values || []).map((item) => [item.field, item]));
+    const cards = PRIMARY_SUMMARY_FIELDS.map(([field, label]) => {
+      const item = field === "completed_trade_count" ? operationMetric(run, phase) : values.get(field);
+      if (!item) return "";
+      const qualifier = field === "return_to_max_drawdown" && item.status === "available"
+        ? "Beneficio neto / DD monetario máximo del balance; no anualizado."
+        : item.reportedClosingDeals
+          ? "Conteo del informe: cierres contabilizados."
+          : field === "completed_trade_count" && item.status !== "available"
+            ? "No documentado: los deals de cierre no prueban ciclos completos."
+            : summaryQualifier(item);
+      const display = field === "completed_trade_count" && item.status !== "available" ? "No documentado" : summaryDisplay(item);
+      return `<div class="summary-card tone-${summaryTone(item)}" data-summary-field="${escape(field)}"><dt>${escape(label)}</dt><dd><span>${display}</span><small>${escape(qualifier)}</small></dd></div>`;
+    }).filter(Boolean).join("");
+    return cards ? `<section class="primary-summary" aria-label="Resumen principal · ${escape(title)}"><div class="snapshot-head"><h3>Resumen principal · ${escape(title)}</h3></div><dl class="summary-cards">${cards}</dl></section>` : "";
   }
 
-  function runCard(run, title, summary = null, phase = "is") {
-    if (!run?.available) return `<section id="resultado" class="result-view">${summary ? metricStrip(summary.metrics || {}, {}, "OOS registrado") : ""}<section class="panel result-panel"><h2>${escape(title)}</h2><p class="unavailable">No hay una ejecución vinculada disponible para esta fase. La evidencia ausente no se sustituye por ceros.</p>${rawDisclosure("Detalle de disponibilidad", run)}</section></section>`;
+  function summaryTablesHtml(run, phase) {
+    const summary = admittedSummary(run, phase);
+    if (!summary?.available) return "";
+    const values = new Map((summary.values || []).map((item) => [item.field, item]));
+    const groups = admittedGroups(run, phase);
+    const metrics = new Map(groups.flatMap((group) => group.metrics || []).map((metric) => [metric.identifier, supportingMetric(metric)]));
+    const tables = SUMMARY_TABLE_GROUPS.map(([key, label, fields]) => {
+      // Native groups use bare identifiers; documented historical groups prefix their key.
+      // Choose one evidenced source spelling per field, retaining its original identity and status.
+      const rows = fields.map((field) => (Array.isArray(field) ? field : [field])
+        .map((identifier) => metrics.get(identifier) || values.get(identifier)).find(Boolean))
+        .filter(Boolean).map(summaryRow);
+      if (!rows.length) return "";
+      return `<section class="summary-table-group" data-summary-group="${key}"><h3>${label}</h3><table><caption>${label}</caption><tbody>${rows.join("")}</tbody></table></section>`;
+    });
+    return `<section class="summary-tables" aria-label="Detalle resumido de métricas">${tables.filter(Boolean).join("")}</section>`;
+  }
+
+  function historicalOosContext(run) {
+    return `<aside class="historical-oos-notice" role="note"><strong>OOS histórico documentado disponible</strong><span>Es una medición archivada separada; no autentica ni sustituye el OOS final profesional.</span><a href="#historical-oos-panel" data-focus-target="historical-oos-panel">Ver su panel de métricas y curva</a></aside>${historicalRunCard(run)}`;
+  }
+
+  function historicalRunCard(run, phase = "oos") {
+    if (!run?.available) return "";
+    const window = runWindow(run);
+    const isOos = phase === "oos";
+    const title = isOos ? "OOS histórico documentado" : "IS histórico documentado";
+    const relation = isOos ? "OOS registrado" : "IS seleccionado";
+    return `<section id="${isOos ? "historical-oos-panel" : "historical-is-panel"}" tabindex="-1" class="panel historical-run-card" data-historical-role="${isOos ? "final_oos" : "selected_is"}" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><div class="panel-heading"><div><h2>${title}</h2><p>${escape(windowText(window))} · ejecución separada de ${relation}</p></div><span class="chart-unit">${amountUnit(run)}</span></div><p class="selected-context">Este informe conserva su propia curva, ventana y métricas. No sustituye la ejecución registrada ni se combina con ella. Su identidad de bytes no autentica una ejecución; ${currencyContext(run)} · reloj original conservado.</p>${primarySummaryCards(run, title, phase)}<div class="chart-layout"><div class="historical-run-chart-host" data-historical-kind="${escapeText(run.kind || "historical_reported")}"></div><aside class="chart-reading"><div class="context-block"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, run.metrics?.final_balance)}</strong><p>Resultado del informe histórico</p></div><div class="context-block"><span class="kicker">Ventana propia</span><strong>${escape(windowText(window))}</strong><p>Identidad declarada por el informe · reloj original conservado</p></div></aside></div>${summaryTablesHtml(run, phase)}${documentedMetricsHtml(run, `Métricas históricas del ${isOos ? "OOS" : "IS"}`)}</section>`;
+  }
+
+  function runCard(run, title, summary = null, phase = "is", documentedSibling = null) {
+    const snapshotPhase = phase === "oos" ? "final-oos" : "selected-is";
+    if (!run?.available) return `<section id="resultado" class="result-view">${phase === "oos" && documentedSibling?.available ? historicalOosContext(documentedSibling) : ""}<section class="panel result-panel"><h2>${escape(title)}</h2><p class="unavailable">${escape(runAvailabilityReason(run))} La evidencia ausente no se sustituye por ceros.</p>${phaseSnapshotHtml(snapshotPhase, run)}${rawDisclosure("Detalle de disponibilidad", run)}</section></section>`;
     const metrics = run.metrics || {}, capital = run.capital || {}, context = run.receipt_context || {};
     const window = runWindow(run);
-    return `<section id="resultado" class="result-view"><p class="selected-context">${escape(runProof(run))} ${escape(windowText(window))}${!context.available && !run.window && window ? " · fechas de las muestras" : ""}.</p>${metricStrip(metrics, capital, title, run.model)}
-      <section class="panel chart-panel"><div class="panel-heading"><div><h2>${hasCurve(run) ? "El recorrido del balance" : "Resultado documentado"}</h2><p>${escape(title)} · ${escape(windowText(window))}</p></div><span class="chart-unit">Balance realizado en USD</span></div>
-      ${hasCurve(run) ? `<div class="chart-legend"><span><i class="legend-line ${phase === "oos" ? "oos" : ""}"></i>${escape(title)}</span><span><i class="legend-line reset"></i>Capital inicial: ${money(capital.initial)}</span></div><div class="chart-layout"><div class="run-chart-host"></div><aside class="chart-reading"><div class="context-block"><span class="kicker">Balance al cierre</span><strong>${money(metrics.final_balance)}</strong><p>Resultado de balance realizado</p></div><div class="context-block"><span class="kicker">Ventana</span><strong>${escape(windowText(window))}</strong><p>${context.available || run.window ? "Fechas de la ejecución registrada" : "Extremos de las muestras conservadas"}</p></div><div class="context-block secondary-evidence"><span class="kicker">Factor de beneficio</span><strong>${number(metrics.profit_factor)}</strong></div></aside></div><p class="chart-note">Inspeccione con puntero, toque o teclado · fechas UTC. Balance realizado, no equity flotante.</p>` : '<p class="unavailable">Hay métricas registradas, pero no muestras de balance vinculadas. No se dibuja una curva estimada.</p>'}
-      ${parameterDisclosure(run)}${rawDisclosure("Evidencia técnica de la ejecución", run)}</section></section>`;
+    const separateHistoricalSibling = documentedSibling?.available && run.kind !== documentedSibling.kind;
+    const deferRegisteredCurve = separateHistoricalSibling && hasCurve(run) && hasCurve(documentedSibling);
+    const registeredCurveLabel = run.authentication?.status === "authenticated"
+      ? "Ver curva registrada · ejecución autenticada separada"
+      : "Ver curva registrada sin autenticación · ejecución separada";
+    return `<section id="resultado" class="result-view">${phase === "oos" && separateHistoricalSibling ? historicalOosContext(documentedSibling) : ""}<p class="selected-context">${escape(runProof(run))} · ${escape(windowText(window))} · ${escape(currencyContext(run))}${!context.available && !run.window && window ? " · fechas de las muestras" : ""}.</p>${primarySummaryCards(run, title, snapshotPhase)}
+      ${deferRegisteredCurve ? `<details class="registered-curve-disclosure"><summary>${registeredCurveLabel}</summary>` : ""}<section class="panel chart-panel"><div class="panel-heading"><div><h2>${hasCurve(run) ? "El recorrido del balance" : "Resultado documentado"}</h2><p>${escape(title)} · ${escape(windowText(window))}</p></div><span class="chart-unit">${amountUnit(run)}</span></div>
+      ${hasCurve(run) ? `<div class="chart-legend"><span><i class="legend-line ${phase === "oos" ? "oos" : ""}"></i>${escape(title)}</span><span><i class="legend-line reset"></i>Capital inicial: ${historicalAmount(run, capital.initial)}</span></div><div class="chart-layout"><div class="run-chart-host"></div><aside class="chart-reading"><div class="context-block"><span class="kicker">Balance al cierre</span><strong>${historicalAmount(run, metrics.final_balance)}</strong><p>Resultado de balance realizado</p></div><div class="context-block"><span class="kicker">Ventana</span><strong>${escape(windowText(window))}</strong><p>${context.available || run.window ? "Fechas de la ejecución registrada" : "Extremos de las muestras conservadas"}</p></div><div class="context-block secondary-evidence"><span class="kicker">Factor de beneficio</span><strong>${number(metrics.profit_factor)}</strong></div></aside></div><p class="chart-note">Inspeccione con puntero, toque o teclado · ${isHistorical(run) ? "reloj original conservado; huso horario desconocido" : "fechas UTC"}. Balance realizado, no equity flotante.</p>` : '<p class="unavailable">Hay métricas registradas, pero no muestras de balance vinculadas. No se dibuja una curva estimada.</p>'}
+      </section>${deferRegisteredCurve ? "</details>" : ""}${summaryTablesHtml(run, snapshotPhase)}${phaseSnapshotHtml(snapshotPhase, run)}${documentedMetricsHtml(run, title)}${parameterDisclosure(run)}${rawDisclosure("Evidencia técnica de la ejecución", run)}</section>${phase === "is" && separateHistoricalSibling ? historicalRunCard(documentedSibling, "is") : ""}</section>`;
   }
 
   function combined(payload) {
     const runs = [[selectedTitle(selectedRun(payload)), selectedRun(payload)], [runTitle("OOS final", payload.final_oos), payload.final_oos]];
     const curves = runs.filter(([, run]) => hasCurve(run));
     const separate = curves.length === 2 && curves.every(([,run]) => Number.isFinite(run.capital?.initial)) && curves[0][1].capital.initial !== curves[1][1].capital.initial;
-    return `<section id="resultado" class="result-view"><p class="selected-context">Cada ejecución conserva su propio capital, fechas y drawdown. No existe una estadística global de cuenta ni una cuenta continua. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.</p><div class="comparison-cards">${runs.map(([title, run]) => run?.available ? `<section class="comparison-card"><div><strong>${escape(title)}</strong><span>${escape(windowText(runWindow(run)))}</span></div>${definitionList([["Neto", money(run.metrics?.total_net_profit)], ["DD máximo", money(run.metrics?.max_drawdown)], ["Operaciones", number(run.metrics?.total_trades)], ["Capital inicial", money(run.capital?.initial)]], "comparison-metrics")}</section>` : `<section class="comparison-card"><strong>${escape(title)}</strong><p class="unavailable">Sin ejecución vinculada disponible.</p></section>`).join("")}</div>${comparisonSectionHtml(payload, { left: runs[0][0], right: runs[1][0] })}<section class="panel chart-panel"><div class="panel-heading"><div><h2>${curves.length === 2 ? "Balance IS y OOS" : curves.length === 1 ? "Una curva documentada" : "Sin curvas vinculadas"}</h2><p>${curves.length === 2 ? (separate ? "Capitales distintos: cada panel conserva su escala monetaria y su ventana." : "Curvas separadas sobre el mismo calendario; no forman una cuenta continua.") : curves.length === 1 ? "Solo se muestra la serie disponible; no se reconstruye la fase ausente." : "Se conservan las métricas disponibles; no se fabrica una curva combinada."}</p></div></div>${curves.length ? `<div class="chart-legend">${curves.map(([title, run]) => `<span><i class="legend-line ${run === payload.final_oos ? "oos" : ""}"></i>${escape(title)}</span>`).join("")}</div>` : ""}<div class="combined-chart-host">${separate ? curves.map(([title],i) => `<section class="independent-chart"><h3>${escape(title)}</h3><div class="combined-run-chart-host" data-run-index="${i}"></div></section>`).join("") : ""}${!curves.length ? '<p class="unavailable">No hay muestras vinculadas; no se fabrica una curva combinada.</p>' : ""}</div>${curves.length === 2 && !separate ? '<p class="chart-note">Las líneas base corresponden al capital de cada prueba. El marcador vertical identifica el inicio del OOS, no una transferencia de capital ni un salto de una cuenta.</p>' : ""}</section></section>`;
+    return `<section id="resultado" class="result-view"><p class="selected-context">Cada ejecución conserva su propio capital, fechas y drawdown. No existe una estadística global de cuenta ni una cuenta continua. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística.</p><div class="comparison-cards">${runs.map(([title, run]) => run?.available ? `<section class="comparison-card"><div><strong>${escape(title)}</strong><span>${escape(windowText(runWindow(run)))}</span></div>${definitionList([["Neto", historicalAmount(run, run.metrics?.total_net_profit)], ["DD máximo", historicalAmount(run, run.metrics?.max_drawdown)], ["Operaciones", number(run.metrics?.total_trades)], ["Capital inicial", historicalAmount(run, run.capital?.initial)]], "comparison-metrics")}</section>` : `<section class="comparison-card"><strong>${escape(title)}</strong><p class="unavailable">Sin ejecución vinculada disponible.</p></section>`).join("")}</div>${comparisonSectionHtml(payload, { left: runs[0][0], right: runs[1][0] })}<section class="panel chart-panel"><div class="panel-heading"><div><h2>${curves.length === 2 ? "Balance IS y OOS" : curves.length === 1 ? "Una curva documentada" : "Sin curvas vinculadas"}</h2><p>${curves.length === 2 ? (separate ? "Capitales distintos: cada panel conserva su escala monetaria y su ventana." : "Curvas separadas sobre el mismo calendario; no forman una cuenta continua.") : curves.length === 1 ? "Solo se muestra la serie disponible; no se reconstruye la fase ausente." : "Se conservan las métricas disponibles; no se fabrica una curva combinada."}</p></div></div>${curves.length ? `<div class="chart-legend">${curves.map(([title, run]) => `<span><i class="legend-line ${run === payload.final_oos ? "oos" : ""}"></i>${escape(title)} · ${escape(amountUnit(run))}</span>`).join("")}</div>` : ""}<div class="combined-chart-host">${separate ? curves.map(([title],i) => `<section class="independent-chart"><h3>${escape(title)}</h3><div class="combined-run-chart-host" data-run-index="${i}"></div></section>`).join("") : ""}${!curves.length ? '<p class="unavailable">No hay muestras vinculadas; no se fabrica una curva combinada.</p>' : ""}</div>${curves.length === 2 && !separate ? '<p class="chart-note">Las líneas base corresponden al capital de cada prueba. El marcador vertical identifica el inicio del OOS, no una transferencia de capital ni un salto de una cuenta.</p>' : ""}</section></section>`;
   }
 
   function recordedSummary(summary) {
@@ -934,10 +1182,63 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   }
 
   function phaseCard(phase, title, run) {
-    if (!run?.available) return "";
     const expectedRole = snapshotExpectedRole(phase);
-    const snapshotDetail = phaseSnapshotHtml(phase, run);
-    return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>${money(run.metrics?.total_net_profit)}</h3><p>${escape(windowText(runWindow(run)))}</p><p class="phase-trades">Operaciones cerradas: <strong>${number(run.metrics?.total_trades)}</strong></p>${hasCurve(run) ? `<div class="phase-mini-chart-host" data-phase="${phase}"></div><p class="mini-caption">Balance realizado · USD<br>Capital inicial: ${money(run.capital?.initial)}</p>` : '<p class="unavailable">Métricas disponibles; curva no conservada.</p>'}<p class="muted">${escape(runProof(run))}</p>${snapshotDetail}</section>`;
+    const reference = phase === "exploratory-is"
+      ? `<a href="#ejecuciones">Métricas iniciales documentadas en esta tarjeta</a>`
+      : `<a href="#resultado" data-open-view="${phase === "final-oos" ? "oos" : "is"}">Ver curva y métricas de esta ejecución</a>`;
+    if (!run?.available) return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>—</h3><p class="unavailable">La ejecución de esta fase no está disponible. No se sustituyen sus métricas ni su extensión retenida.</p><p class="phase-snapshot-reference">${reference}</p></section>`;
+    const initialDetail = phase === "exploratory-is" ? snapshotDisclosure(phase, run) : "";
+    return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>${historicalAmount(run, run.metrics?.total_net_profit)}</h3><p>${escape(windowText(runWindow(run)))}</p><p class="phase-trades">Operaciones cerradas: <strong>${number(run.metrics?.total_trades)}</strong></p>${phase === "exploratory-is" && hasCurve(run) ? `<div class="phase-mini-chart-host" data-phase="${phase}"></div><p class="mini-caption">${escape(amountUnit(run))}<br>Capital inicial: ${historicalAmount(run, run.capital?.initial)}</p>` : !hasCurve(run) ? '<p class="unavailable">Métricas disponibles; curva no conservada.</p>' : ''}<p class="muted">${escape(runProof(run))}</p>${initialDetail}<p class="phase-snapshot-reference">${reference}</p></section>`;
+  }
+
+  function snapshotDisclosure(phase, run) {
+    const html = phaseSnapshotHtml(phase, run);
+    if (html.includes('data-snapshot-available="false"')) return html;
+    return `<details class="snapshot-disclosure"><summary>Ver métricas completas de ${escapeText(snapshotPhaseHeading(phase))}</summary>${html}</details>`;
+  }
+
+  function documentedMetricMeaning(identifier) {
+    const token = String(identifier || "").split(".").at(-1);
+    const labels = { average_hold_days: "Duración media", median_hold_days: "Duración mediana", largest_loss: "Mayor pérdida", largest_win: "Mayor ganancia", max_loss_streak: "Racha máxima de pérdidas", max_win_streak: "Racha máxima de ganancias", payoff_ratio: "Ratio de payoff", net_win_rate_percent: "Tasa de acierto neta", breakeven_win_rate_percent: "Tasa de equilibrio", confidence_low_percent: "Límite inferior de confianza", confidence_high_percent: "Límite superior de confianza", margin_in_standard_errors: "Margen en errores estándar", margin_percentage_points: "Margen en puntos porcentuales", standard_error_percentage_points: "Error estándar en puntos porcentuales", observed_win_rate_percent: "Tasa de acierto observada", trade_count: "Operaciones registradas", n: "Recuento", net: "Resultado neto", wins: "Ganadoras", commission: "Comisión", spread: "Spread", slippage: "Slippage", crosses_breakeven: "Cruza el punto de equilibrio", measurable: "Medible", normal_approximation_adequate: "Aproximación normal adecuada" };
+    return labels[token] || token.replaceAll("_", " ");
+  }
+
+  function documentedRecordsHtml(records) {
+    if (!records || typeof records !== "object") return "";
+    const known = [["trades", "Operaciones documentadas", ["number", "side", "entry_time", "exit_time", "hold_days", "gross", "net", "commission", "swap", "volume", "is_orphan"]], ["histogram", "Distribución de resultados", ["lo", "hi", "n"]]];
+    const tables = known.map(([key, title, columns]) => {
+      const rows = Array.isArray(records[key]) ? records[key] : [];
+      if (!rows.length) return "";
+      return `<details class="historical-records"><summary>${escapeText(title)} · ${rows.length} filas</summary><div class="historical-records-scroll"><table><thead><tr>${columns.map((column) => `<th scope="col">${escapeText(column.replaceAll("_", " "))}</th>`).join("")}</tr></thead><tbody>${rows.map((row) => `<tr>${columns.map((column) => `<td>${escapeText(row?.[column] == null ? "—" : row[column])}</td>`).join("")}</tr>`).join("")}</tbody></table></div></details>`;
+    }).join("");
+    const breakdownValue = (value) => {
+      if (value == null) return "—";
+      if (typeof value === "boolean") return value ? "Sí" : "No";
+      if (typeof value === "number") return snapshotNumber(value);
+      if (typeof value === "string") return escapeText(value);
+      if (Array.isArray(value)) return value.length ? `<ul class="historical-breakdown-list">${value.map((item) => `<li>${breakdownValue(item)}</li>`).join("")}</ul>` : "0 filas documentadas";
+      return `<dl class="historical-breakdown-nested">${Object.entries(value).map(([label, item]) => `<div><dt>${escapeText(documentedMetricMeaning(label))}</dt><dd>${breakdownValue(item)}</dd></div>`).join("") || "<div><dd>No hay valores documentados</dd></div>"}</dl>`;
+    };
+    const breakdownRows = (key, value) => {
+      const rows = Array.isArray(value) ? value : value && typeof value === "object" ? [value] : [{ value }];
+      const objectRows = rows.filter((row) => row && typeof row === "object" && !Array.isArray(row));
+      const columns = objectRows.length ? [...new Set(objectRows.flatMap((row) => Object.keys(row)))] : ["value"];
+      const body = rows.map((row) => `<tr>${columns.map((column) => `<td>${breakdownValue(column === "value" ? row : row?.[column])}</td>`).join("")}</tr>`).join("");
+      return `<details class="historical-records"><summary>${escapeText(documentedMetricMeaning(key))} · ${rows.length} filas</summary><div class="historical-records-scroll"><table class="historical-breakdown-table"><caption>${escapeText(documentedMetricMeaning(key))}</caption><thead><tr>${columns.map((column) => `<th scope="col" data-breakdown-field="${escapeText(column)}">${escapeText(documentedMetricMeaning(column))}</th>`).join("")}</tr></thead><tbody>${body || `<tr><td colspan="${columns.length}">0 filas documentadas</td></tr>`}</tbody></table></div></details>`;
+    };
+    const breakdowns = records.breakdowns && typeof records.breakdowns === "object" ? Object.entries(records.breakdowns).map(([key, value]) => breakdownRows(key, value)).join("") : "";
+    return tables + breakdowns;
+  }
+
+  function documentedMetricsHtml(run, title) {
+    const documented = run?.documented_metrics;
+    if (!documented?.available) return "";
+    const groups = (documented.groups || []).map((group) => {
+      const metrics = (group.metrics || []).map((metric) => ({ ...metric, meaning: documentedMetricMeaning(metric.identifier) }));
+      if (metrics.length) return snapshotGroup({ ...group, metrics });
+      return `<section class="snapshot-panel snapshot-group-empty" data-group="${escapeText(group.key)}"><h5>${escapeText(group.label)} <small>No disponible</small></h5><p class="snapshot-reason">${escapeText(snapshotReasonText(group.reason || (group.key === "costs" ? "no_cost_model_was_declared_for_this_run" : "no_metrics_retained_for_this_group")))}</p></section>`;
+    }).join("");
+    return `<section class="historical-metrics" data-historical-kind="${escapeText(run.kind || "historical_reported")}"><details class="technical-catalog"><summary>Definición y procedencia · catálogo completo</summary><header class="snapshot-head"><h3>${escapeText(title || run.label || "Resultado histórico documentado")}</h3><p class="snapshot-reason">Valores copiados del informe histórico; identidad de bytes, no autenticación de ejecución. Los costes no documentados permanecen no disponibles.</p></header><h4 class="snapshot-subhead">Resumen técnico de 19 campos</h4>${summarySectionHtml({ summary: documented.summary }, true)}<h4 class="snapshot-subhead">Grupos documentados</h4><div class="snapshot-groups">${groups}</div>${documentedRecordsHtml(documented.records)}</details></section>`;
   }
 
   function renderDetail(payload) {
@@ -956,20 +1257,44 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ${strategyPresentation(payload)}${journeyPresentation(payload.journey || [])}
       <section id="evidencia" class="section"><header class="section-heading"><span>04</span><h2>Evidencia y límites de lectura</h2></header><div class="evidence-grid"><section class="panel"><h3>Identidad y trazabilidad</h3><p>Los identificadores, recibos y métricas originales se conservan sin recortes. La autenticación se informa por ejecución.</p><details><summary>Resumen final registrado</summary>${recordedSummary(payload.recorded_summary)}</details>${rawDisclosure("Identidad y valores originales", { identity: payload.identity, source: payload.source, campaign_id: payload.campaign_id, recorded_summary: payload.recorded_summary })}${rawDisclosure("Evidencia técnica completa del informe", payload)}</section><section class="panel"><h3>Ausencia explícita, no ceros</h3><ul>${(payload.limitations || ["La evidencia ausente no está disponible y no se reemplaza por cero."]).map((item) => `<li>${escape(knownLimitation(item))}</li>`).join("")}</ul><p>Balance realizado, no equity flotante. Son ejecuciones separadas; esta evidencia no permite afirmar independencia estadística. No se calculan métricas globales.</p></section></div></section>`;
     const phaseRuns = { "exploratory-is": payload.exploratory_is, "selected-is": { ...isRun, label: selectedTitle(isRun) }, "final-oos": { ...payload.final_oos, verdict: payload.verdict } };
-    detail.querySelectorAll(".phase-mini-chart-host").forEach((host) => renderMiniChart(host, phaseRuns[host.dataset.phase], { phase: host.dataset.phase === "final-oos" ? "oos" : "is" }));
+    detail.querySelectorAll(".phase-mini-chart-host").forEach((host) => { const run = phaseRuns[host.dataset.phase]; renderMiniChart(host, run, chartOptions(run, { phase: host.dataset.phase === "final-oos" ? "oos" : "is" })); });
     const show = (view) => {
       const selectedRun = view === "is" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, verdict: payload.verdict };
       detail.querySelectorAll("[data-view]").forEach((button) => button.setAttribute("aria-pressed", String(button.dataset.view === view)));
-      byId("runview").innerHTML = view === "combined" ? combined(payload) : runCard(selectedRun, view === "is" ? selectedTitle(selectedRun) : runTitle("OOS final", selectedRun), view === "oos" ? payload.recorded_summary : null, view);
+      byId("runview").innerHTML = view === "combined" ? combined(payload) : runCard(selectedRun, view === "is" ? selectedTitle(selectedRun) : runTitle("OOS final", selectedRun), view === "oos" ? payload.recorded_summary : null, view, view === "oos" ? payload.historical_reported_oos : payload.historical_reported_is);
       if (view === "combined") {
         const host = detail.querySelector(".combined-chart-host");
-        if (host.querySelector(".combined-run-chart-host")) host.querySelectorAll(".combined-run-chart-host").forEach((part) => renderRunChart(part, part.dataset.runIndex === "0" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos), verdict: payload.verdict }, { phase: part.dataset.runIndex === "0" ? "is" : "oos" }));
-        else if (hasCurve(isRun) && hasCurve(payload.final_oos)) renderCombinedChart(host, { ...isRun, label: selectedTitle(isRun) }, { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos) });
-        else if (hasCurve(isRun) || hasCurve(payload.final_oos)) renderRunChart(host, hasCurve(isRun) ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos), verdict: payload.verdict }, { phase: hasCurve(isRun) ? "is" : "oos" });
+        if (host.querySelector(".combined-run-chart-host")) host.querySelectorAll(".combined-run-chart-host").forEach((part) => { const run = part.dataset.runIndex === "0" ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos), verdict: payload.verdict }; renderRunChart(part, run, chartOptions(run, { phase: part.dataset.runIndex === "0" ? "is" : "oos" })); });
+        else if (hasCurve(isRun) && hasCurve(payload.final_oos)) renderCombinedChart(host, { ...isRun, label: selectedTitle(isRun) }, { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos) }, isHistorical(isRun) ? { currencyLabel: "divisas no declaradas / ejecuciones separadas", clockLabel: "reloj propio de cada ejecución; no se convierte", dateFormatter: reportedCalendarDate, reportedCalendar: true } : {});
+        else if (hasCurve(isRun) || hasCurve(payload.final_oos)) { const run = hasCurve(isRun) ? { ...isRun, label: selectedTitle(isRun) } : { ...payload.final_oos, label: runTitle("OOS final", payload.final_oos), verdict: payload.verdict }; renderRunChart(host, run, chartOptions(run, { phase: hasCurve(isRun) ? "is" : "oos" })); }
       }
-      else renderRunChart(detail.querySelector(".run-chart-host"), selectedRun, { phase: view });
+      else {
+        const registeredDisclosure = detail.querySelector("#runview .registered-curve-disclosure");
+        if (registeredDisclosure) {
+          registeredDisclosure.addEventListener("toggle", () => {
+            if (!registeredDisclosure.open || registeredDisclosure.dataset.rendered === "true") return;
+            renderRunChart(registeredDisclosure.querySelector(".run-chart-host"), selectedRun, chartOptions(selectedRun, { phase: view }));
+            registeredDisclosure.dataset.rendered = "true";
+          });
+        } else renderRunChart(detail.querySelector(".run-chart-host"), selectedRun, chartOptions(selectedRun, { phase: view }));
+        detail.querySelectorAll(".historical-run-chart-host").forEach((historicalHost) => {
+          const historicalRun = historicalHost.dataset.historicalKind === "historical_reported_is"
+            ? payload.historical_reported_is : payload.historical_reported_oos;
+          renderRunChart(historicalHost, historicalRun, chartOptions(historicalRun, { phase: historicalRun?.kind === "historical_reported_is" ? "is" : "oos" }));
+        });
+      }
     };
     detail.querySelectorAll("[data-view]").forEach((button) => { button.onclick = () => show(button.dataset.view); });
+    detail.querySelectorAll("[data-open-view]").forEach((link) => { link.onclick = () => show(link.dataset.openView); });
+    detail.onclick = (event) => {
+      const link = event.target && typeof event.target.closest === "function" ? event.target.closest("[data-focus-target]") : null;
+      if (!link || !detail.contains(link)) return;
+      const target = byId(link.dataset.focusTarget);
+      if (!target) return;
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+      target.scrollIntoView({ behavior: window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ? "auto" : "smooth", block: "start" });
+    };
     show("oos");
   }
 

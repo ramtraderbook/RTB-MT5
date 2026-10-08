@@ -1,13 +1,13 @@
 # Deferred work: canonical project status
 
-**Updated:** 2026-09-25. **Authority:** this is the project-wide current-status register.
+**Updated:** 2026-09-28. **Authority:** this is the project-wide current-status register.
 It consolidates existing decisions; it does not authorize implementation or runtime activity.
 
 ## Read this first
 
 - D1-D5 remain deferred. The delivered strategy library does not close D2.
-- Percent ranges, SPP statistics, profile diagnostics and existing per-strategy Reports integration are approved work, not deferrals.
-- Expanded joint-parameter robustness is **pending user decision**, not accepted or silently deferred.
+- Percent ranges, SPP statistics, profile diagnostics, existing per-strategy Reports integration and bounded optimizer selection up to a configurable maximum of 1000 distinct backtests are approved work, not deferrals.
+- Keep the existing execution engine and all declared relevant axes, including seven or more: full valid space within cap, reproducible distinct full-space sampling above cap without blocking solely on count (P2). Expanded joint-robustness testing remains **explicitly deferred** (P1); it is not the newly approved bounded optimizer selection.
 - Monte Carlo enhancements remain deferred. Future demo/live work complements the existing audit.
 - Runtime, database, MT5, campaign, OOS, trading and remote permissions never follow from an entry here.
 
@@ -34,11 +34,11 @@ The source map below is a bounded documentation/source inspection, not a fresh r
 
 | ID | Status / scope | Boundary and source |
 | --- | --- | --- |
-| A1 | Approved active: percent-based ranges, SPP statistics, optimization-profile diagnostics, professional existing per-strategy Reports integration | Engram #9168. Not implemented by this documentation work; use the existing UI, not a parallel report application. |
+| A1 | Approved active: percent-based ranges, SPP statistics, optimization-profile diagnostics, professional existing per-strategy Reports integration, P2 bounded selection and a sensitivity-phase guide with concise agent reference | Engram #9168/#9202 and no-runtime-AI decision **#9213**; [seven-task implementation design and Pi instructions](../odd/tasks/optimization-profile-spp.md), T0-T6 unchecked (guide and concise `CLAUDE.md` link pending; local implementation/testing and delivery/runtime permissions remain distinct). Not implemented by this documentation work; retain the execution engine and existing UI, not a parallel report application. |
 | A2 | Approved plan: unified initial Model1 IS, selected/revalidated IS, final OOS snapshots and descriptive comparison | S4, approved scope. Planning approval is not implementation, migration or runtime proof. |
 | A3 | Approved operational follow-up: make the reusable library usable with authentic Turtle provenance and bounded reuse | S3 and S9. Separately owned operation, not D1-D5; follow its latest user authority and live blockers. |
-| P1 | Pending decision: expanded joint-parameter robustness | Engram #9168. Joint combinations can expose interactions but increase search/runtime cost; percent-range or one-at-a-time diagnostics do not settle this design choice. Request the user's decision before expanding scope. |
-| P2 | Undecided proposal: configurable maximum-tests ceiling of 1000 | Engram #9168 and current consolidation instruction. Not an accepted default, guaranteed safe runtime, or sufficient coverage. Actual count and time-budget policy still need design. |
+| P1 | Deferred by explicit user decision: expanded joint-parameter robustness; keep existing combinatorial optimization | Engram #9168, retained by latest decision **#9202** (2026-09-25); [scope and tracking](../odd/tasks/optimization-profile-spp.md). Extra joint-robustness testing is deferred, not P2's approved bounded selection within existing optimization. Joint combinations can expose interactions but increase search/runtime cost; percent ranges, five-level OAT (balanced proposal) or partial sampling do not prove joint robustness. Reopening expansion requires a new explicit user decision. |
+| P2 | Approved active: configurable maximum of 1000 distinct optimization/profile backtests with nonblocking bounded selection | Latest accepted decision **#9202** supersedes former proposal #9196 (now updated). Maximum, not minimum; retain every declared relevant axis including seven or more, with no hard six-parameter ceiling. Evaluate all unique valid Cartesian combinations within cap; above cap plan a reproducible distinct sample spread across the full space up to cap, explicitly partial, without blocking solely on count, dropping axes, lexicographic first-N truncation or materializing an enormous space first. The linked plan specifies versioned baseline/antipode plus deterministic full-space sampling, seed/identity and additive compatibility with legacy default 100/schema ceiling 2000 and overflow rejection; implementation/tests are pending, balanced marginal coverage is not guaranteed. Preserve frozen configurations/fingerprints/resume and in-flight campaigns, genuine validation/safety/authorization/fault blockers and per-metric coverage/provenance accounting. Limited coverage alone is not strategy FAIL or proof of robust PASS; no timing promise or new Model1 benchmark. |
 
 ## Authoring D1-D5
 
@@ -94,7 +94,7 @@ All rows below require separate authorization; prerequisite completion alone doe
 | ID | Deferred topic | Reopening condition / boundary | Source |
 | --- | --- | --- | --- |
 | R1 | Monte Carlo enhancements | Explicit bounded scope; already-shipped engines, fan chart and hardening are not reopened. | Engram #9168; S5 closure |
-| R2 | Richer sensitivity/robustness outputs beyond A1 and uniform rich snapshots for every optimization point | Reconcile exact remaining scope with A1; P1 remains undecided. Do not defer approved statistics/diagnostics or infer approval of every grid-point snapshot. | S4, deferred section; #9168 |
+| R2 | Richer sensitivity/robustness outputs beyond A1 and uniform rich snapshots for every optimization point | Reconcile exact remaining scope with A1/P2; P1 expansion is explicitly deferred. Do not defer approved statistics/diagnostics or bounded optimizer selection, or infer approval of every grid-point snapshot. | S4, deferred section; #9168/#9202 |
 | R3 | Predictive/control bands, new edge-loss statistical engine, new suspension/approval thresholds | Sensitivity/robustness result improvements must finish AND the user must explicitly approve the future scope. | S4, sequencing decision |
 | R4 | System B raw-deal retention redesign and enhanced demo/live comparison | Separately approved evidence/presentation design that complements the existing audit; no automatic trading shutdown. | S4; S8 audit tooling; #9168 |
 | R5 | Regular mark-to-market equity telemetry, daily-return and annualized risk-adjusted calculations | Explicit collection/methodology scope; native equity-DD scalars are not an equity time series. | S4 |
@@ -152,6 +152,17 @@ Other historical non-goals remain conditional, without invented priority or impl
 | O4 | Needs reconciliation: report/evidence colocation | Engram #7179 expressly left it open; no current packaging closure established in this mapping. Do not inspect/move generated evidence without scope. | Engram #7179 |
 | O5 | Needs reconciliation: broader multiprocess lease/profile selection | Global executable-uniqueness diagnosis is partly superseded by Job-filtered selection; confirm remaining profile-probe closure, not arbitrary PID adoption. | Engram #7179/#7206/#7209; backend/src/rtb/tester/process.py |
 
+### O6 - Long MT5 run visibility and completion notifications
+
+**Status:** deferred by explicit user decision, 2026-09-28. Documentation only; no implementation or runtime activity authorized.
+**Problem / benefit:** users should see whether MT5 is executing, results are being collected, the pipeline is continuing, or a human decision is required, without watching the terminal or prompting the agent.
+**Verified baseline:** the read-only source audit found that native drive jobs already wait for MT5, collect and persist results, and continue through authorized stages independently of agent progress polling. Existing terminal notification files and conditional frontend polling are available. This is not proof that a particular live run completed; an unchanged milestone or a heartbeat is not measured tester progress.
+**Future scope:** first verify end-to-end continuation without agent polling; improve visible state and actionable stop reasons, reuse existing completion notifications, and assess optional Pi notification support rather than assuming it exists. Investigate a stalled transition only if reproduced.
+**Acceptance when reopened:** one authorized native run collects results and advances to the next permitted stage without chat prompts; its result is visible in the frontend, with a single completion notice and no duplicate dispatch. Distinguish failure, timeout and intentional screening/OOS stops; never bypass them or invent progress percentages.
+**Risks / limits:** stale or duplicate notices and unsupported agent integrations can mislead users. Do not add a parallel execution engine, queue or supervisor merely to address missing feedback; recovery redesign requires separate scope. Do not disturb an active backtest.
+**Reopen:** fresh explicit user authorization for the bounded verification and visibility/notification scope. D1-D5 remain unchanged and deferred.
+**Source / recovery:** user deferral in this conversation; source audit recorded in Engram #9380. Relevant paths: `backend/src/rtb/operator_jobs/{supervisor,progress,notifications}.py`, `backend/src/rtb/tester/backtest.py`, `backend/src/rtb/orchestrator/driver.py`, `frontend/src/pages/OperatorJobsPage.tsx`. Search Engram topic `deferred/mt5-run-visibility-notifications` or ask to resume **O6: long MT5 run visibility**.
+
 S9's activation record is separately maintained and may lag a newer operator instruction.
 Its earlier request for a manually supplied database path must not override the later selection of the standard launcher's configured database.
 The operational owner must reconcile the actual target and authority; this register neither selects it nor runs activation.
@@ -188,7 +199,7 @@ Source locations are document sections; old line numbers and runtime counts are 
 | S10 | [Cold-start pilot](../odd/tasks/production-cold-start-xauusd-pilot.md), F7 binding-recovery decision |
 | S11 | [Architecture](ARCHITECTURE.md), why System B audit is not an MCP tool |
 
-Latest accepted-scope source: **Engram #9168**, 2026-09-25; consolidation task/mirror: [T1](../odd/tasks/consolidate-deferred-work.md), #9170.
+Latest accepted-scope source: **Engram #9202**, 2026-09-25, superseding former proposal #9196 (now updated) for P2; #9168 retains the A1/P1 lineage. Consolidation task/mirror: [T1](../odd/tasks/consolidate-deferred-work.md), #9170.
 The source mapping is Orca report `msg_212749347671`; it inspected docs/source only, not operational evidence or databases.
 
 When a decision changes, update its row here and reconcile only the affected live scope notes.

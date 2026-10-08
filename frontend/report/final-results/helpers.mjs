@@ -57,21 +57,21 @@ export function facets(groups) {
   };
 }
 
-export function nearestInRange(series, instant) {
+export function nearestInRange(series, instant, timeParser = (sample) => parseUtcTime(sample.time_utc)) {
   if (!series.length) return null;
-  const first = parseUtcTime(series[0].time_utc);
-  const last = parseUtcTime(series.at(-1).time_utc);
+  const first = timeParser(series[0]);
+  const last = timeParser(series.at(-1));
   if (instant < first || instant > last) return null;
   return series.reduce((nearest, point) => (
-    Math.abs(parseUtcTime(point.time_utc) - instant) < Math.abs(parseUtcTime(nearest.time_utc) - instant)
+    Math.abs(timeParser(point) - instant) < Math.abs(timeParser(nearest) - instant)
       ? point
       : nearest
   ), series[0]);
 }
 
-export function selectCombinedSegment(segments, instant) {
+export function selectCombinedSegment(segments, instant, timeParser = (sample) => parseUtcTime(sample.time_utc)) {
   for (const segment of segments) {
-    const point = nearestInRange(segment.samples, instant);
+    const point = nearestInRange(segment.samples, instant, timeParser);
     if (point) return { segment, point };
   }
   return null;

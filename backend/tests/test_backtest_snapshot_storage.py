@@ -291,6 +291,56 @@ def test_extension_commits_with_the_run_and_survives_reopen(tmp_path: Path) -> N
         reopened.close()
 
 
+def test_projection_refuses_rich_payload_digest_mismatch_after_trigger_bypass(
+    tmp_path: Path,
+) -> None:
+    conn = _open(tmp_path)
+    run = _run(conn, suffix="rich-integrity")
+    result = _ingest(run, TWO_DEALS, snapshot=_write(run, TWO_DEALS))
+    row_id = snapshot_identity_rows(conn, result.backtest_id)[0].id
+    before = snapshot_projection(conn, result.backtest_id)
+    assert before["available"] is True
+    rich = json.loads(conn.execute(
+        "SELECT rich_json FROM backtest_snapshots WHERE id=?", (row_id,)
+    ).fetchone()[0])
+    rich["metrics"][0]["value"] = 999999
+    payload = json.dumps(rich, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("UPDATE backtest_snapshots SET rich_json=? WHERE id=?", (payload, row_id))
+    conn.execute("DROP TRIGGER backtest_snapshots_no_update")
+    conn.execute("UPDATE backtest_snapshots SET rich_json=? WHERE id=?", (payload, row_id))
+    conn.commit()
+    after = snapshot_projection(conn, result.backtest_id)
+    assert after["available"] is False
+    assert after["unavailable_reason"] == "persisted_rich_content_digest_mismatch"
+    values = [
+        metric.get("value") for group in after["groups"] for metric in group["metrics"]
+    ]
+    assert 999999 not in values
+    conn.close()
+
+
+def test_projection_snapshot_digest_mismatch_remains_unavailable(tmp_path: Path) -> None:
+    conn = _open(tmp_path)
+    run = _run(conn, suffix="snapshot-integrity")
+    result = _ingest(run, TWO_DEALS, snapshot=_write(run, TWO_DEALS))
+    row_id = snapshot_identity_rows(conn, result.backtest_id)[0].id
+    snapshot = json.loads(conn.execute(
+        "SELECT snapshot_json FROM backtest_snapshots WHERE id=?", (row_id,)
+    ).fetchone()[0])
+    snapshot["metrics"][0]["value"] = 999999
+    payload = json.dumps(snapshot, sort_keys=True, separators=(",", ":"))
+    with pytest.raises(sqlite3.IntegrityError, match="write-once"):
+        conn.execute("UPDATE backtest_snapshots SET snapshot_json=? WHERE id=?", (payload, row_id))
+    conn.execute("DROP TRIGGER backtest_snapshots_no_update")
+    conn.execute("UPDATE backtest_snapshots SET snapshot_json=? WHERE id=?", (payload, row_id))
+    conn.commit()
+    after = snapshot_projection(conn, result.backtest_id)
+    assert after["available"] is False
+    assert after["unavailable_reason"] == "persisted_snapshot_content_digest_mismatch"
+    conn.close()
+
+
 def test_identical_replay_is_a_no_op_that_preserves_the_first_creation(tmp_path: Path) -> None:
     conn = _open(tmp_path)
     run = _run(conn)

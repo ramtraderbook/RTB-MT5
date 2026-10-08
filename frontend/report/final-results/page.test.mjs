@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { JSDOM } from "jsdom";
 import { renderCatalogueCharts } from "./catalogue.mjs";
-import { renderCombinedChart, renderMiniChart, renderRunChart } from "./charts.mjs";
+import { renderCombinedChart, renderMiniChart, renderRunChart, reportedCalendarDate, reportedCalendarInstant } from "./charts.mjs";
 import { formatSpanishNumber } from "./format.mjs";
 import { catalogueQuery, facets, mergePage, requestPath, routeFromUrl } from "./helpers.mjs";
 
@@ -25,7 +25,236 @@ function chartRun(label = "OOS final M4") {
   return { label, balance: { available: true, samples } };
 }
 
+function capturedApiDto() {
+  const path = `${process.cwd()}/../backend/tests/fixtures/historical_metrics/captured-api-dto.json`;
+  const artifact = JSON.parse(readFileSync(path, "utf8"));
+  expect(artifact.schema_id).toBe("rtb.final-results.captured-api-dto");
+  expect(artifact.schema_version).toBe(1);
+  expect(artifact.dto_sha256).toMatch(/^[0-9a-f]{64}$/);
+  expect(artifact.source_documents.map(({ stage }) => stage)).toEqual(["in-sample", "out-of-sample"]);
+  expect(artifact.source_identity.candidate_id).toBe("20260805-xauusd-h4-macd-rsi-c001");
+  expect(artifact.dto.candidate_id).toBe(artifact.source_identity.candidate_id);
+  return artifact.dto;
+}
+
 describe("final-results routes and chart inspection", () => {
+  it("renders the actual captured IS and OOS reports through their own DOM cards", async () => {
+    const payload = capturedApiDto();
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260805-xauusd-h4-macd-rsi-c001");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      expect(document.querySelector("[data-view='oos']").textContent).toContain("OOS final");
+      expect(document.querySelector("#runview").textContent).toContain("3.038,87");
+      expect(document.querySelector("#runview").textContent).toContain("Divisa no documentada");
+      expect(document.querySelector("#runview .historical-run-card")).not.toBeNull();
+      expect(document.querySelector("[data-field='deal_count']").textContent).toContain("150");
+      expect(document.querySelector("[data-metric='significance.crosses_breakeven']").textContent).toContain("No");
+      expect(document.querySelector("[data-metric='significance.measurable']").textContent).toContain("Sí");
+      expect(document.querySelectorAll("[data-historical-kind='historical_reported_oos']")).not.toHaveLength(0);
+      const oosHistorical = document.querySelector("[data-historical-kind='historical_reported_oos']");
+      expect(oosHistorical.querySelectorAll(".historical-breakdown-table").length).toBeGreaterThanOrEqual(5);
+      expect(oosHistorical.querySelector(".historical-breakdown-table th[data-breakdown-field='n']")).not.toBeNull();
+      expect(oosHistorical.querySelector(".historical-breakdown-table th[data-breakdown-field='net']")).not.toBeNull();
+      expect(oosHistorical.querySelector(".historical-breakdown-table").textContent).not.toContain("[object Object]");
+      const historicalNotice = document.querySelector(".historical-oos-notice");
+      expect(historicalNotice).not.toBeNull();
+      expect(historicalNotice.querySelector("a").getAttribute("href")).toBe("#historical-oos-panel");
+      expect(document.querySelector("#historical-oos-panel").getAttribute("tabindex")).toBe("-1");
+      expect(document.querySelectorAll("#historical-oos-panel .summary-card").length).toBeGreaterThan(0);
+      const historicalOperations = document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']");
+      expect(historicalOperations.querySelector("dt").textContent).toBe("Número de operaciones");
+      expect(historicalOperations.querySelector("dd span").textContent).toBe("75");
+      expect(historicalOperations.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      expect(document.querySelector("#historical-oos-panel [data-summary-table-field='trade_count']").textContent).toContain("75");
+      expect(document.querySelector("#historical-oos-panel [data-summary-field='return_to_max_drawdown']").textContent).toContain("4,25 ×");
+      expect([...document.querySelectorAll("#historical-oos-panel .summary-table-group")].map((group) => group.querySelector("h3").textContent)).toEqual(["Rentabilidad", "Riesgo", "Operaciones y duración"]);
+      const historicalDd = document.querySelector("#historical-oos-panel [data-summary-group='riesgo'] [data-summary-table-field='max_drawdown_percent']");
+      expect(historicalDd.textContent).toContain("DD máximo del balance");
+      expect(historicalDd.textContent).toContain("6,64 %");
+      expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "max_drawdown_percent").basis).toBe("balance_maximal_money_event");
+      expect(document.querySelector("#historical-oos-panel [data-summary-table-field='extremes.average_hold_days']").textContent).toContain("4,05");
+      expect(document.querySelector("#historical-oos-panel [data-summary-table-field='extremes.max_loss_streak']").textContent).toContain("8");
+      expect(document.querySelector("#historical-oos-panel [data-summary-table-field='significance.win_count']").textContent).toContain("33");
+      const focusTarget = document.querySelector("#historical-oos-panel");
+      focusTarget.scrollIntoView = vi.fn();
+      historicalNotice.querySelector("a").click();
+      expect(document.activeElement).toBe(focusTarget);
+      expect(focusTarget.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview").textContent).toContain("3.046,61");
+      expect(document.querySelector("#runview [data-summary-field='completed_trade_count'] dt").textContent).toBe("Número de operaciones");
+      expect(document.querySelector("#runview [data-summary-field='completed_trade_count'] dd span").textContent).toBe("165");
+      expect(document.querySelector("#runview [data-summary-field='completed_trade_count'] dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      expect(payload.historical_reported_is.balance.samples).toHaveLength(166);
+      expect(document.querySelector("#runview .historical-run-card")).toBeNull();
+      expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
+      expect(document.querySelector("#runview .run-chart-host").closest("details")).toBeNull();
+      expect(document.querySelectorAll("#runview .run-chart-host .balance-path")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      expect(document.querySelector("#runview").textContent).toContain("reloj original conservado");
+      expect(document.querySelector("[data-field='deal_count']").textContent).toContain("330");
+      expect(document.querySelector("[data-metric='significance.crosses_breakeven']").textContent).toContain("Sí");
+      expect(document.querySelector("[data-metric='significance.measurable']").textContent).toContain("Sí");
+      expect(document.querySelector("[data-metric='extremes.payoff_ratio'] .snapshot-unit").textContent).toBe("Ratio");
+      expect(document.querySelector("[data-metric='significance.trade_count'] .snapshot-metric-meta").textContent).toContain("tramos emparejados");
+      expect(document.querySelectorAll("[data-historical-kind='historical_reported_is']")).not.toHaveLength(0);
+      const statusLabels = { available: "Disponible", unavailable: "No disponible", inconclusive: "Inconcluso", not_applicable: "No aplica" };
+      for (const role of ["historical_reported_is", "historical_reported_oos"]) {
+        document.querySelector(`[data-view='${role === "historical_reported_is" ? "is" : "oos"}']`).click();
+        const panel = document.querySelector(`.historical-metrics[data-historical-kind='${role}']`);
+        expect(panel).not.toBeNull();
+        const historicalCard = panel.closest(".historical-run-card");
+        const summaryOwner = historicalCard || panel.closest(".result-view");
+        const historicalSummary = summaryOwner.querySelector(".primary-summary");
+        const historicalChart = summaryOwner.querySelector(".chart-layout, .chart-panel");
+        const historicalTables = summaryOwner.querySelector(".summary-tables");
+        expect(historicalSummary.compareDocumentPosition(historicalChart) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(historicalChart.compareDocumentPosition(historicalTables) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        const technicalCatalog = panel.querySelector(".technical-catalog");
+        expect(technicalCatalog).not.toBeNull();
+        expect(technicalCatalog.open).toBe(false);
+        technicalCatalog.open = true;
+        const documented = payload[role].documented_metrics;
+        const summaryFields = [...documented.summary.values, ...documented.summary.timestamps];
+        const timestampFields = new Set(documented.summary.timestamps.map((item) => item.field));
+        const metrics = documented.groups.flatMap((group) => group.metrics);
+        expect(summaryFields.length + metrics.length).toBe(role === "historical_reported_is" ? 109 : 100);
+        const displayValue = (item) => item.status !== "available" ? "—" : typeof item.value === "boolean" ? (item.value ? "Sí" : "No") : typeof item.value === "number" ? formatSpanishNumber(item.value) : item.value == null ? "—" : item.value;
+        for (const item of summaryFields) {
+          const row = [...panel.querySelectorAll(".snapshot-summary-row")].find((candidate) => candidate.dataset.field === item.field);
+          expect(row, `${role} summary field ${item.field}`).not.toBeUndefined();
+          expect(row.textContent).toContain(displayValue(item));
+          if (!timestampFields.has(item.field) && item.status === "available" && item.basis) expect(row.textContent).toContain(item.basis);
+          if (timestampFields.has(item.field) && item.status === "available") expect(row.textContent).toContain(item.value);
+          if (item.status !== "available") expect(row.textContent).not.toContain(item.reason);
+        }
+        for (const metric of metrics) {
+          const node = [...panel.querySelectorAll("[data-metric]")].find((candidate) => candidate.dataset.metric === metric.identifier);
+          expect(node, `${role} metric ${metric.identifier}`).not.toBeUndefined();
+          if (metric.status !== "available") expect(node.textContent).toContain(statusLabels[metric.status]);
+          expect(node.textContent).toContain(displayValue(metric));
+          if (metric.status === "available" && metric.sample_size != null && metric.sample_basis) expect(node.textContent).toContain(metric.sample_basis);
+          if (metric.status !== "available") expect(node.textContent).toContain(metric.reason);
+        }
+        const costs = documented.groups.find((group) => group.key === "costs");
+        if (costs && costs.metrics.length === 0) expect(panel.querySelector("[data-group='costs'], [data-group='costs'] + .snapshot-group-empty").textContent).toContain("No disponible");
+        technicalCatalog.open = false;
+      }
+      document.querySelector("[data-view='oos']").click();
+      const roundtripNotice = document.querySelector(".historical-oos-notice [data-focus-target='historical-oos-panel']");
+      expect(roundtripNotice).not.toBeNull();
+      roundtripNotice.focus();
+      const roundtripTarget = document.querySelector("#historical-oos-panel");
+      roundtripTarget.scrollIntoView = vi.fn();
+      roundtripNotice.click();
+      expect(document.activeElement).toBe(roundtripTarget);
+      expect(roundtripTarget.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
+      expect(document.querySelectorAll(".run-chart-host .balance-path")).toHaveLength(0);
+      expect(document.querySelectorAll("#historical-oos-panel .historical-run-chart-host .balance-path")).toHaveLength(1);
+      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
+      expect(document.querySelectorAll("#runview .run-chart-host .balance-path")).toHaveLength(1);
+      expect(payload.historical_reported_oos.balance.samples).toHaveLength(76);
+    });
+  });
+  it("uses the archived XTIUSD count and separates its curve from authenticated OOS", async () => {
+    const path = `${process.cwd()}/../.rtb-oos-visual-check/final-results-metrics-redesign-01/correction-02/xtiusd-live-dto.json`;
+    const payload = JSON.parse(readFileSync(path, "utf8"));
+    const count = payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count");
+    expect(count).toMatchObject({ value: 31, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
+    expect(payload.final_oos.authentication.status).toBe("authenticated");
+    await withShell(() => vi.fn((url) => String(url).includes("/sources/")
+      ? Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))
+      : Promise.resolve(new Response(JSON.stringify(EMPTY_CATALOGUE), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      const card = document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']");
+      expect(card.querySelector("dt").textContent).toBe("Número de operaciones");
+      expect(card.querySelector("dd span").textContent).toBe("31");
+      expect(card.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      const historicalPanel = document.querySelector("#historical-oos-panel");
+      const primarySummary = historicalPanel.querySelector(".primary-summary");
+      const primaryCurve = historicalPanel.querySelector(".historical-run-chart-host");
+      const supportingGroups = historicalPanel.querySelector(".summary-tables");
+      const follows = document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING;
+      expect(primarySummary.querySelectorAll(".summary-card")).toHaveLength(8);
+      expect(primarySummary.compareDocumentPosition(primaryCurve) & follows).toBeTruthy();
+      expect(primaryCurve.compareDocumentPosition(supportingGroups) & follows).toBeTruthy();
+      expect([...supportingGroups.children].map((group) => group.dataset.summaryGroup)).toEqual(["rentabilidad", "riesgo", "operaciones"]);
+      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      expect(document.querySelector("#historical-oos-panel .historical-run-chart-host .balance-path")).not.toBeNull();
+      const disclosure = document.querySelector("#runview .registered-curve-disclosure");
+      expect(disclosure).not.toBeNull();
+      expect(disclosure.open).toBe(false);
+      expect(disclosure.querySelector("summary").textContent).toContain("ejecución autenticada separada");
+      expect(disclosure.querySelector(".run-chart-host svg")).toBeNull();
+      disclosure.open = true;
+      disclosure.dispatchEvent(new Event("toggle"));
+      expect(disclosure.querySelector(".run-chart-host .balance-path")).not.toBeNull();
+      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
+      expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+    });
+  });
+  it("keeps a contrasting native final-OOS curve separate from the captured DTO", async () => {
+    const payload = capturedApiDto();
+    payload.final_oos = {
+      ...payload.final_oos,
+      label: "OOS final M4",
+      model: "M4",
+      metrics: { ...payload.final_oos.metrics, total_net_profit: 1000, total_trades: 2, final_balance: 2000 },
+      capital: { initial: 1000 },
+      balance: { available: true, samples: [
+        { time_utc: "2025-01-01T00:00:00Z", balance: 1000, drawdown: 0 },
+        { time_utc: "2025-06-30T00:00:00Z", balance: 2000, drawdown: 0 },
+      ] },
+    };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260805-xauusd-h4-macd-rsi-c001");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      const registeredCurve = document.querySelector("#runview .registered-curve-disclosure");
+      expect(registeredCurve).not.toBeNull();
+      expect(registeredCurve.open).toBe(false);
+      expect(registeredCurve.querySelector("summary").textContent).toContain("sin autenticación");
+      expect(registeredCurve.querySelector(".run-chart-host svg")).toBeNull();
+      registeredCurve.open = true;
+      registeredCurve.dispatchEvent(new Event("toggle"));
+      expect(registeredCurve.querySelectorAll(".run-chart-host .balance-path")).toHaveLength(1);
+      expect(document.querySelector("#historical-oos-panel .historical-run-chart-host .balance-path")).not.toBeNull();
+      expect(document.querySelector("#runview .selected-context").textContent).toContain("Divisa no documentada");
+      expect(document.querySelector("#runview .chart-panel").textContent).not.toContain("3.038,87");
+      expect(document.querySelector("#runview").textContent).toContain("3.038,87");
+      expect(document.querySelectorAll("[data-historical-kind='historical_reported_oos']")).not.toHaveLength(0);
+    });
+  });
+  it("renders the captured historical IS contract once under its own curve", () => {
+    const payload = capturedApiDto();
+    return withShell(() => vi.fn((url) => String(url).includes("/sources/") ? Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } })) : Promise.resolve(new Response(JSON.stringify(EMPTY_CATALOGUE), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260805-xauusd-h4-macd-rsi-c001");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      const view = document.querySelector("#runview");
+      expect(view.querySelectorAll(".historical-metrics")).toHaveLength(1);
+      expect(view.querySelectorAll("[data-field]")).toHaveLength(19);
+      expect(view.querySelector("[data-field='profit_factor'] .snapshot-unit").textContent).toBe("Ratio");
+      expect(view.querySelector("[data-field='trade_count'] .snapshot-unit").textContent).toBe("Recuento");
+      expect(view.querySelector("[data-field='max_stagnation_days'] .snapshot-unit").textContent).toBe("Días");
+      expect(view.textContent).toContain("No");
+      expect(view.querySelector(".run-chart-host")).not.toBeNull();
+      expect(view.querySelector(".historical-run-card")).toBeNull();
+      expect(view.querySelector(".registered-curve-disclosure")).toBeNull();
+      expect(view.querySelector(".run-chart-host").closest("details")).toBeNull();
+      expect(view.querySelectorAll(".run-chart-host .balance-path")).toHaveLength(1);
+      expect(view.querySelectorAll(".balance-path")).toHaveLength(1);
+      expect(view.querySelector(".historical-metrics").compareDocumentPosition(view.querySelector(".run-chart-host")) & document.defaultView.Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+    });
+  });
   it("uses source-qualified direct routes while reserving section hashes for navigation", () => {
     const route = routeFromUrl("/reports/final-results.html?symbol=EURUSD&source=pilot&candidate=candidate-1#recorrido");
     const query = catalogueQuery({ get: (key) => ({ search: "ema", symbol: "EURUSD", timeframe: "H1", verdict: "" })[key] }, route.query);
@@ -100,6 +329,8 @@ describe("final-results routes and chart inspection", () => {
         release();
         await vi.waitFor(() => expect(cards.hasAttribute("aria-busy")).toBe(false));
         expect(status.textContent).toBe("Sin coincidencias con estos filtros");
+        expect(cards.querySelector(".catalogue-columns")).toBeNull();
+        expect(cards.textContent).toContain("No hay estrategias para estos filtros.");
       },
     );
   });
@@ -297,6 +528,30 @@ describe("final-results routes and chart inspection", () => {
     expect(link.getAttribute("href")).toBe("#candidate");
   }));
 
+  it("uses reported calendar components for historical labels independent of host timezone", () => withDom((document, window) => {
+    const raw = "2026-08-03 23:58:59";
+    expect(reportedCalendarDate(raw)).toBe("03/08/2026");
+    expect(reportedCalendarInstant(raw)).toBe(Date.UTC(2026, 7, 3, 23, 58, 59));
+    const host = document.getElementById("host");
+    const run = { kind: "historical_reported_oos", label: "OOS histórico", balance: { available: true, samples: [{ time_utc: "2026-08-03 23:58:59", balance: 100, drawdown: 0 }, { time_utc: "2026-08-04 00:00:00", balance: 101, drawdown: 0 }] } };
+    renderRunChart(host, run, { currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido", dateFormatter: reportedCalendarDate, reportedCalendar: true });
+    const chart = host.querySelector("svg");
+    chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(host.querySelector("output").textContent).toContain("2026-08-04 00:00:00");
+    expect([...host.querySelectorAll("[data-axis-label='date']")].map((node) => node.textContent)).toContain("04/08/2026");
+    expect(host.querySelector("output").textContent).not.toContain("UTC");
+  }));
+
+  it("keeps historical chart labels unknown instead of inventing USD or UTC", () => withDom((document, window) => {
+    const host = document.getElementById("host");
+    renderRunChart(host, chartRun(), { currencyLabel: "divisa no declarada", clockLabel: "reloj original; huso horario desconocido" });
+    const chart = host.querySelector("svg");
+    chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+    expect(host.querySelector("output").textContent).toContain("divisa no declarada");
+    expect(host.querySelector("output").textContent).toContain("huso horario desconocido");
+    expect(host.querySelector("output").textContent).not.toContain(" USD");
+  }));
+
   it("renders synchronized balance and drawdown inspection with keyboard and Escape", () => withDom((document, window) => {
     const host = document.getElementById("host");
     renderRunChart(host, chartRun());
@@ -308,15 +563,20 @@ describe("final-results routes and chart inspection", () => {
     expect(host.querySelector("output").textContent).toMatch(/Drawdown monetario: -10 USD/);
     balance.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(true);
-    expect(drawdown.getAttribute("role")).toBe("presentation");
-    expect(drawdown.hasAttribute("aria-label")).toBe(false);
-    expect(drawdown.hasAttribute("tabindex")).toBe(false);
-    expect(balance.getAttribute("aria-label")).toMatch(/sincroniza el drawdown/);
+    expect(drawdown.getAttribute("role")).toBe("img");
+    expect(drawdown.getAttribute("aria-label")).toMatch(/Drawdown monetario/);
+    expect(drawdown.getAttribute("tabindex")).toBe("0");
+    expect(balance.getAttribute("aria-label")).toMatch(/balance realizado/);
     expect(host.querySelectorAll(".chart-tick").length).toBeGreaterThan(2);
     expect(drawdown.classList.contains("drawdown-chart")).toBe(true);
+    expect(host.querySelector(".balance-panel .chart-pane-title").textContent).toContain("capital inicial");
+    expect(host.querySelector(".drawdown-panel .chart-pane-title").textContent).toContain("cero discontinuo");
+    expect(host.querySelector(".drawdown-zero")).not.toBeNull();
+    expect(balance.getAttribute("height")).toBe("300");
+    expect(drawdown.getAttribute("height")).toBe("150");
     const plotLeft = Number(balance.getAttribute("data-plot-left"));
     const yLabels = balance.querySelectorAll(".chart-y-tick");
-    expect(plotLeft).toBeGreaterThan(80);
+    expect(plotLeft).toBeGreaterThan(60);
     expect([...yLabels].every((label) => label.getAttribute("text-anchor") === "end" && Number(label.getAttribute("x")) < plotLeft)).toBe(true);
     expect(balance.querySelector(".balance-path").getAttribute("d")).toMatch(new RegExp(`^M${plotLeft}\\.`));
   }));
@@ -467,6 +727,12 @@ describe("final-results visual DOM contracts", () => {
     window.history.pushState(null, "", "/reports/final-results.html");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.waitFor(() => expect(document.querySelector(".card-middle")).not.toBeNull());
+    const financialColumns = document.querySelector("#cards .catalogue-columns");
+    expect(financialColumns).not.toBeNull();
+    expect([...financialColumns.children].map((cell) => cell.textContent)).toEqual(["Estrategia", "Veredicto", "Neto · OOS", "Retorno/DD · DD máximo · Operaciones", "Informe"]);
+    expect(document.querySelectorAll("#cards .card-identity")).toHaveLength(2);
+    expect(document.querySelectorAll("#cards .card-verdict .badge")).toHaveLength(2);
+    expect(document.querySelectorAll("#cards .card-middle .mini-chart-host")).toHaveLength(2);
     expect(document.querySelector("#coverage").textContent).toContain("Base operativa");
     expect(document.querySelector("#coverage-note").textContent).toContain("Cobertura parcial");
     const detailLink = document.querySelector(".card-link");
@@ -480,8 +746,8 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector(".group-heading .group-line")).not.toBeNull();
     expect(document.querySelector(".chart-tooltip").hidden).toBe(true);
     const rejectedCard = document.querySelector("[data-result-key='operational:20260804-xauusd-h4-macd-rsi-c001']").closest(".card");
-    expect(rejectedCard.textContent).toContain("-45,57 USD");
-    expect(rejectedCard.textContent).toContain("45,57 USD");
+    expect(rejectedCard.textContent).toContain("-45,57");
+    expect(rejectedCard.textContent).toContain("45,57");
     expect(rejectedCard.textContent).toContain("0,46 %");
     expect(rejectedCard.querySelector(".card-bottom").textContent).toContain("OOS final");
     expect(rejectedCard.querySelector(".card-bottom").textContent).not.toContain("sin modelo autenticado");
@@ -510,52 +776,188 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector(".notice").textContent).toContain("Motivo registrado");
     expect(document.querySelector(".section-nav")).not.toBeNull();
     expect(document.querySelectorAll("#detail h1")).toHaveLength(1);
-    expect(document.querySelectorAll(".phase-card .phase-mini-chart-host")).toHaveLength(3);
-    expect(document.querySelectorAll(".phase-card svg, .phase-card .unavailable")).toHaveLength(3);
+    expect(document.querySelectorAll(".phase-card .phase-mini-chart-host")).toHaveLength(1);
+    expect(document.querySelectorAll(".phase-card [data-open-view]")).toHaveLength(2);
     const phaseCards = [...document.querySelectorAll(".phase-card")];
     expect(phaseCards.map((card) => card.querySelector(".phase-trades").textContent)).toEqual([
       "Operaciones cerradas: 189",
       "Operaciones cerradas: 190",
       "Operaciones cerradas: 96",
     ]);
-    // The SAME role-aware block serves every existing phase, and each block carries a
-    // value ONLY that role measured. The card is chosen by the PHASE: a payload whose
-    // own role claim disagrees is reported, never presented under another heading.
     expect(phaseCards.map((card) => card.dataset.phase)).toEqual(["exploratory-is", "selected-is", "final-oos"]);
     const roleSentinel = { "exploratory-is": 4111.5, "selected-is": 4222.5, "final-oos": 4333.5 };
+    const roleByPhase = { "exploratory-is": "initial_is", "selected-is": "selected_is", "final-oos": "final_oos" };
     const roleHeading = {
       "exploratory-is": "Detalle ampliado del IS exploratorio M1",
       "selected-is": "Detalle ampliado del IS revalidado M4",
       "final-oos": "Detalle ampliado del OOS final M4",
     };
-    for (const card of phaseCards) {
-      const phase = card.dataset.phase;
-      const block = card.querySelector(".snapshot-block");
-      const role = block.dataset.snapshotRole;
-      expect(card.dataset.expectedSnapshotRole).toBe(role);
+    const initialBlock = document.querySelector(".phase-card[data-phase='exploratory-is'] .snapshot-block");
+    expect(initialBlock.dataset.snapshotRole).toBe(roleByPhase["exploratory-is"]);
+    expect(initialBlock.querySelector("[data-group='economy'] [data-metric='net_profit']").textContent).toContain(formatSpanishNumber(roleSentinel["exploratory-is"]));
+    expect(initialBlock.closest(".phase-card").querySelectorAll(".snapshot-block")).toHaveLength(1);
+    const assertSelectedSnapshot = (view, phase) => {
+      document.querySelector(`[data-view='${view}']`).click();
+      const block = document.querySelector("#runview .snapshot-block");
+      expect(document.querySelectorAll("#runview .snapshot-block")).toHaveLength(1);
       expect(block.dataset.snapshotPhase).toBe(phase);
+      expect(block.dataset.snapshotRole).toBe(roleByPhase[phase]);
       expect(block.dataset.snapshotAvailable).toBe("true");
       expect(block.querySelector(".snapshot-head h4").textContent).toBe(roleHeading[phase]);
       expect(block.querySelector("[data-group='economy'] [data-metric='net_profit']").textContent).toContain(formatSpanishNumber(roleSentinel[phase]));
-      expect(block.querySelector(".snapshot-identity").textContent).toContain(`candidate-${role}`);
-      expect(block.querySelector(".snapshot-identity").textContent).toContain(`run-${role}`);
+      expect(document.querySelector("#runview .primary-summary")).not.toBeNull();
+      expect(document.querySelector("#runview .primary-summary").textContent).not.toContain("[object Object]");
+      expect(block.querySelector(".snapshot-head").textContent).not.toContain("backtest-rich-v1");
+      expect(block.querySelector(".snapshot-technical")).not.toBeNull();
       const clock = block.querySelector(".snapshot-summary-times [data-field='first_trade_at']");
       expect(clock.textContent).toContain("broker_server_naive_unknown_offset");
       expect(clock.textContent).not.toContain("UTC");
       for (const [otherPhase, sentinel] of Object.entries(roleSentinel)) {
         if (otherPhase !== phase) expect(block.textContent).not.toContain(formatSpanishNumber(sentinel));
       }
-    }
+      expect(block.querySelectorAll(".snapshot-group")).toHaveLength(3);
+      expect(block.querySelectorAll(".snapshot-group > summary")).toHaveLength(3);
+      expect(block.querySelectorAll(".snapshot-group > summary").length).toBe(block.querySelectorAll("details.snapshot-group").length);
+      expect(block.querySelector(".snapshot-summary")).not.toBeNull();
+      expect(block.querySelector(".snapshot-groups")).not.toBeNull();
+      expect(block.closest("details.snapshot-disclosure")).toBeNull();
+      expect(block.querySelector(".snapshot-technical").open).toBe(false);
+      expect(block.querySelector(".snapshot-technical > summary").tagName).toBe("SUMMARY");
+    };
+    assertSelectedSnapshot("oos", "final-oos");
+    assertSelectedSnapshot("is", "selected-is");
+    expect(document.querySelector("#runview").textContent).not.toContain(formatSpanishNumber(roleSentinel["final-oos"]));
+    // Actual selector-driven absence/refusal states remain visible without opening a
+    // disclosure, and never borrow the initial or selected role's sentinel.
+    const finalSnapshot = detail.final_oos.snapshot;
+    detail.final_oos.snapshot = { ...finalSnapshot, available: false, unavailable_reason: "final_oos_snapshot_missing" };
+    document.querySelector("[data-view='oos']").click();
+    expect(document.querySelector("#runview .snapshot-block").dataset.snapshotAvailable).toBe("false");
+    expect(document.querySelector("#runview .snapshot-block").textContent).toContain("final_oos_snapshot_missing");
+    expect(document.querySelector("#runview .primary-summary")).toBeNull();
+    expect(document.querySelectorAll("#runview .snapshot-disclosure, #runview .snapshot-group")).toHaveLength(0);
+    expect(document.querySelector("#runview .snapshot-technical")).not.toBeNull();
+    expect(document.querySelector("#runview .snapshot-technical").open).toBe(false);
+    detail.final_oos.snapshot = { ...finalSnapshot, identity: { ...finalSnapshot.identity, role: "selected_is" } };
+    document.querySelector("[data-view='oos']").click();
+    expect(document.querySelector("#runview .snapshot-mismatch").textContent).toContain("no es el rol de esta fase");
+    expect(document.querySelectorAll("#runview .snapshot-metric")).toHaveLength(0);
+    expect(document.querySelector("#runview .primary-summary")).toBeNull();
+    detail.final_oos.snapshot = { ...finalSnapshot, identity: { ...finalSnapshot.identity, schema_version: 99 } };
+    document.querySelector("[data-view='oos']").click();
+    expect(document.querySelector("#runview .snapshot-unsupported").textContent).toContain("versión no soportada");
+    expect(document.querySelectorAll("#runview .snapshot-metric")).toHaveLength(0);
+    expect(document.querySelector("#runview .primary-summary")).toBeNull();
+    detail.final_oos.snapshot = finalSnapshot;
+    document.querySelector("[data-view='oos']").click();
+    expect(document.querySelector("#runview [data-metric='profit_factor']").textContent).toContain("No disponible");
+    expect(document.querySelector("#runview [data-metric='orphan_count']").textContent).toContain("0");
     expect(document.querySelector(".detail-meta").textContent).toContain("01 jul 2025");
     expect([...document.querySelectorAll("dl")].every((list) => [...list.children].every((row) => row.querySelector(":scope > dt") && row.querySelector(":scope > dd")))).toBe(true);
-    const headlineMetrics = document.querySelectorAll(".metric-strip > .metric-item");
-    expect(headlineMetrics).toHaveLength(4);
-    expect([...headlineMetrics].map((node) => node.dataset.metric)).toEqual(["net-profit", "return-to-max-drawdown", "max-drawdown-percent", "closed-trades"]);
-    expect(document.querySelectorAll(".metric-strip dt")).toHaveLength(4);
-    expect(document.querySelectorAll(".metric-strip dd")).toHaveLength(4);
-    expect([...headlineMetrics].every((item) => [...item.children].every((child) => ["DT", "DD"].includes(child.tagName)))).toBe(true);
-    expect(document.querySelectorAll(".metric-strip dd small")).toHaveLength(4);
-    expect(document.querySelector(".chart-reading .context-block strong").textContent).toContain("13.240 USD");
+    const baseSnapshot = detail.final_oos.snapshot;
+    const extraMetrics = [
+      ["balance_drawdown_maximal_percent", "native_mt5", "balance_maximal_money_event", "percent", 7.75],
+      ["balance_drawdown_relative_percent", "native_mt5", "balance_maximal_relative_event", "percent", 8.25],
+      ["equity_drawdown_maximal_percent", "native_mt5", "equity_maximal_money_event", "percent", 9.5],
+      ["equity_drawdown_relative_percent", "native_mt5", "equity_maximal_relative_event", "percent", null],
+      ["average_net_win", "rtb_derived", "signed_economics", "account_currency", 12.5],
+      ["average_net_loss", "rtb_derived", "signed_economics", "account_currency", -7.5],
+      ["largest_win", "rtb_derived", "signed_economics", "account_currency", 20.5],
+      ["largest_loss", "rtb_derived", "signed_economics", "account_currency", -11.5],
+      ["max_win_streak", "rtb_derived", "nonnegative_count", "count", 2],
+      ["max_loss_streak", "rtb_derived", "nonnegative_count", "count", 0],
+      ["net_win_rate_percent", "rtb_derived", "bounded_percentage", "percent", 44],
+      ["average_hold_days", "rtb_derived", "paired_duration", "days", 4.25],
+      ["median_hold_days", "rtb_derived", "paired_duration", "days", 2.5],
+    ].map(([identifier, source, basis, unit, value]) => ({ identifier, source, basis, unit, value, status: value === null ? "unavailable" : "available", reason: value === null ? "native_label_absent" : null, count_basis: source === "native_mt5" ? "not_applicable" : "paired_net_slices", currency: unit === "account_currency" ? "USD" : null }));
+    detail.final_oos.snapshot = { ...baseSnapshot, groups: [...baseSnapshot.groups, { key: "additional", label: "Medidas adicionales", metrics: extraMetrics }] };
+    document.querySelector("[data-view='oos']").click();
+    const headlineMetrics = document.querySelectorAll(".primary-summary .summary-card");
+    expect(headlineMetrics).toHaveLength(8);
+    expect([...headlineMetrics].map((node) => node.dataset.summaryField)).toEqual(["net_profit", "profit_factor", "max_drawdown_percent", "completed_trade_count", "max_stagnation_days", "expected_payoff", "win_rate_percent", "return_to_max_drawdown"]);
+    expect(document.querySelector("#runview [data-summary-field='completed_trade_count']").textContent).toContain("65");
+    expect(document.querySelector("#runview [data-summary-field='return_to_max_drawdown']").textContent).toContain("×");
+    expect(document.querySelector("#runview [data-summary-table-field='trade_count']")).not.toBeNull();
+    expect(document.querySelector("#runview [data-summary-table-field='final_balance']")).not.toBeNull();
+    const nativeDd = document.querySelector("#runview [data-summary-group='riesgo'] [data-summary-table-field='balance_drawdown_maximal_percent']");
+    expect(nativeDd.textContent).toContain("DD máximo del balance");
+    expect(nativeDd.textContent).toContain("7,75 %");
+    expect(document.querySelector("#runview [data-summary-table-field='balance_drawdown_relative_percent']").textContent).toContain("8,25 %");
+    expect(document.querySelector("#runview [data-summary-table-field='equity_drawdown_maximal_percent']").textContent).toContain("9,5 %");
+    expect(document.querySelector("#runview [data-summary-table-field='equity_drawdown_relative_percent']").textContent).toContain("—");
+    for (const [identifier, reading] of [["max_loss_streak", "0"], ["max_win_streak", "2"], ["average_net_win", "12,5"], ["average_net_loss", "-7,5"], ["largest_win", "20,5"], ["largest_loss", "-11,5"], ["net_win_rate_percent", "44 %"], ["average_hold_days", "4,25"], ["median_hold_days", "2,5"]]) {
+      expect(document.querySelector(`#runview [data-summary-table-field='${identifier}']`)?.textContent, identifier).toContain(reading);
+    }
+    expect(document.querySelector("#runview [data-summary-table-field='losing_trade_count']")).toBeNull();
+    expect([...headlineMetrics].every((item) => item.querySelector("dt") && item.querySelector("dd"))).toBe(true);
+    expect([...document.querySelectorAll("#runview .summary-table-group")].map((group) => group.dataset.summaryGroup)).toEqual(["rentabilidad", "riesgo", "operaciones"]);
+    expect(document.querySelectorAll(".summary-tables th").length).toBeGreaterThanOrEqual(7);
+    for (const summary of document.querySelectorAll("#runview .primary-summary")) {
+      const siblings = [];
+      for (let node = summary.nextElementSibling; node; node = node.nextElementSibling) siblings.push(node);
+      const chart = siblings.find((node) => node.classList.contains("chart-panel") || node.classList.contains("chart-layout"));
+      const tables = siblings.find((node) => node.classList.contains("summary-tables"));
+      expect(chart, "each summary belongs before its own chart").not.toBeUndefined();
+      expect(tables, "each summary has supporting tables").not.toBeUndefined();
+      expect(summary.compareDocumentPosition(chart) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(chart.compareDocumentPosition(tables) & document.defaultView.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    expect(document.querySelector(".chart-reading .context-block strong").textContent).toContain("13.240");
+    expect(document.querySelector(".selected-context").textContent).toContain("Divisa no documentada");
+    const visibleText = (root) => {
+      const visit = (node) => {
+        if (node.nodeType === 3) return node.nodeValue;
+        if (node.nodeType !== 1) return "";
+        if (node.tagName === "DETAILS" && !node.open) return [...node.children].filter((child) => child.tagName === "SUMMARY").map(visit).join(" ");
+        return [...node.childNodes].map(visit).join(" ");
+      };
+      return visit(root);
+    };
+    const defaultVisible = visibleText(document.querySelector("#runview"));
+    expect(defaultVisible).not.toContain("performance-summary-v1");
+    expect(defaultVisible).not.toContain("closing_deal_rows");
+    expect(defaultVisible).not.toContain("report_timestamp_without_utc_relabeling");
+    expect(defaultVisible).not.toContain("undefined_for_this_sample");
+    expect(document.querySelectorAll("#runview .primary-summary")).toHaveLength(1);
+    expect(document.querySelectorAll("#runview .summary-tables")).toHaveLength(1);
+    for (const technical of document.querySelectorAll("#runview .technical-catalog")) {
+      expect(technical.open).toBe(false);
+      technical.open = true;
+      expect(technical.textContent).toContain("performance-summary-v1");
+      technical.open = false;
+    }
+    for (const category of document.querySelectorAll("#runview .snapshot-group")) {
+      category.open = true;
+      expect(visibleText(document.querySelector("#runview"))).not.toContain("closing_deal_rows");
+      expect(visibleText(document.querySelector("#runview"))).not.toContain("report_timestamp_without_utc_relabeling");
+      category.open = false;
+    }
+    const rawClockTokens = ["report_timestamp_without_utc_relabeling", "broker_server_naive_unknown_offset", "summary_times_are_the_report_own_naive_broker_timestamps"];
+    for (const token of rawClockTokens) expect(defaultVisible).not.toContain(token);
+    const toneSummary = JSON.parse(JSON.stringify(finalSnapshot.summary));
+    const toneValues = new Map(toneSummary.values.map((item) => [item.field, item]));
+    toneValues.get("net_profit").value = -5;
+    toneValues.get("gross_profit").value = 5;
+    toneValues.get("gross_loss").value = -5;
+    toneValues.get("expected_payoff").value = 0;
+    toneValues.get("profit_factor").value = null;
+    toneValues.get("profit_factor").status = "unavailable";
+    toneValues.get("max_drawdown").value = 5;
+    toneValues.get("trade_count").value = 0;
+    toneValues.get("final_balance").value = 100;
+    detail.final_oos.snapshot = { ...finalSnapshot, summary: toneSummary };
+    document.querySelector("[data-view='oos']").click();
+    expect(document.querySelector("[data-summary-field='net_profit']").classList.contains("tone-negative")).toBe(true);
+    expect(document.querySelector("[data-summary-field='expected_payoff']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-field='profit_factor']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-field='completed_trade_count']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-field='return_to_max_drawdown']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-table-field='trade_count']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-table-field='final_balance']").classList.contains("tone-neutral")).toBe(true);
+    expect(document.querySelector("[data-summary-table-field='gross_profit']").classList.contains("tone-positive")).toBe(true);
+    expect(document.querySelector("[data-summary-table-field='gross_loss']").classList.contains("tone-negative")).toBe(true);
+    detail.final_oos.snapshot = finalSnapshot;
+    document.querySelector("[data-view='oos']").click();
     expect(document.querySelector("#como-opera").textContent).toContain("Verificado");
     expect(document.querySelector("#como-opera").textContent).toContain("Diseño de estrategia persistido");
     expect(document.querySelector("#como-opera").textContent).not.toContain("Estructurado disponible");
@@ -624,7 +1026,9 @@ describe("final-results visual DOM contracts", () => {
     expect(circularHtml.length).toBeLessThan(2000);
 
     const css = readFileSync(`${process.cwd()}/report/final-results/page.css`, "utf8");
-    expect(css).toContain("--section-index: #6f5f49");
+    expect(css).toContain("--section-index: #bcc7d2");
+    expect(css).toContain("--balance: #9ce5d3");
+    expect(css).toContain("--serif: \"Segoe UI\", \"Helvetica Neue\", sans-serif");
     expect(css).toMatch(/\.structured-value span\s*\{[^}]*overflow-wrap:\s*anywhere\s*;/);
     // The page may not acquire a fixed width that would push a 390px viewport into
     // horizontal overflow. Exactly one rule is allowed a readable fixed width -- the
@@ -638,19 +1042,68 @@ describe("final-results visual DOM contracts", () => {
     // otherwise pull the block below it up into the intro, which is the overlap a
     // waiting or failing catalogue used to produce.
     expect(css).not.toMatch(/\.counters\s*\{[^}]*margin:\s*-/);
+    expect(css.indexOf(".summary-cards {")).toBeLessThan(css.indexOf("@media (max-width: 760px) { .summary-cards"));
+    expect(css.indexOf(".historical-oos-notice {")).toBeLessThan(css.indexOf("@media (max-width: 760px) { .summary-cards"));
+    expect(css).toMatch(/\.historical-records-scroll\s*\{[^}]*min-width:\s*0/);
+    const designCss = css.slice(css.indexOf("/* OpenDesign T2"), css.indexOf("@media (max-width: 1100px) {", css.indexOf("/* OpenDesign T2")));
+    const lastPrimaryNumeric = designCss.lastIndexOf(".summary-card dd > span {");
+    const lastTableNumeric = css.lastIndexOf(".summary-table-group td strong {");
+    expect(designCss.slice(lastPrimaryNumeric, designCss.indexOf("}", lastPrimaryNumeric))).toContain("font-size: 29px");
+    expect(css.slice(lastTableNumeric, css.indexOf("}", lastTableNumeric))).toMatch(/font:\s*16px\/1\.25\s+"Segoe UI",\s*system-ui,\s*sans-serif/);
+    expect(designCss.slice(lastPrimaryNumeric, designCss.indexOf("}", lastPrimaryNumeric))).toContain("font-variant-numeric: tabular-nums");
+    expect(css.slice(lastTableNumeric, css.indexOf("}", lastTableNumeric))).toContain("font-variant-numeric: tabular-nums");
+    const tableValueRule = css.slice(lastTableNumeric, css.indexOf("}", lastTableNumeric));
+    const tableQualifierRuleStart = css.lastIndexOf(".summary-table-group td small {");
+    const tableQualifierRule = css.slice(tableQualifierRuleStart, css.indexOf("}", tableQualifierRuleStart));
+    const tableCellRuleStart = css.lastIndexOf(".summary-table-group th, .summary-table-group td {");
+    const tableCellRule = css.slice(tableCellRuleStart, css.indexOf("}", tableCellRuleStart));
+    const valueLineBox = 16 * 1.25;
+    const qualifierLineBox = 12 * 1.25;
+    const qualifierMargin = Number(tableQualifierRule.match(/margin-top:\s*(\d+)px/)[1]);
+    const verticalPadding = Number(tableCellRule.match(/padding:\s*(\d+)px\s+0/)[1]);
+    const effectiveShortRowHeight = valueLineBox + qualifierLineBox + qualifierMargin + verticalPadding * 2 + 2;
+    expect(effectiveShortRowHeight).toBeGreaterThanOrEqual(40);
+    expect(effectiveShortRowHeight).toBeLessThanOrEqual(52);
+    expect(tableValueRule).toContain("font: 16px/1.25");
+    expect(tableQualifierRule).toContain("font-size: 12px");
+    expect(tableQualifierRule).toContain("line-height: 1.25");
+    expect(css.slice(lastTableNumeric)).not.toMatch(/@media[\s\S]*\.summary-table-group td strong\s*\{/);
+    expect(css).toMatch(/\.technical-catalog[^}]*\.snapshot-id[^}]*font-size:\s*12px/);
+    expect(css).toMatch(/\.chart-reading p[^}]*font-size:\s*12px/);
+    expect(designCss).toMatch(/\.summary-tables\s*\{[^}]*grid-template-columns:\s*repeat\(3/);
+    expect(designCss).toMatch(/\.summary-table-group table\s*\{[^}]*table-layout:\s*fixed/);
+    expect(designCss).toMatch(/\.summary-table-group th\s*\{[^}]*padding-right:\s*1[2-9]px/);
+    const responsiveDesign = css.slice(css.indexOf("/* OpenDesign T2"));
+    expect(responsiveDesign).toMatch(/@media \(max-width: 1000px\)\s*\{[^@]*form\s*\{\s*grid-template-columns:\s*repeat\(2,\s*minmax\(0,\s*1fr\)\)/);
+    expect(responsiveDesign).toMatch(/@media \(max-width: 1000px\)[^@]*form label:last-of-type\s*\{\s*grid-column:\s*auto/);
+    expect(responsiveDesign).not.toMatch(/body\s*\{[^}]*overflow-x:\s*hidden/);
+    expect(responsiveDesign).toMatch(/@media \(max-width: 600px\)[\s\S]*\.summary-tables\s*\{[^}]*minmax\(0, 1fr\)/);
+    const tabletCardRules = responsiveDesign.slice(responsiveDesign.indexOf("@media (max-width: 850px)"), responsiveDesign.indexOf("@media (max-width: 600px)"));
+    expect(tabletCardRules).toMatch(/\.card\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;/);
+    expect(tabletCardRules).toMatch(/\.card-middle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/);
+    expect(tabletCardRules).toMatch(/\.card-identity,\s*\.card-verdict,\s*\.card-middle,\s*\.card-stats,\s*\.card-bottom,\s*\.card\s*>\s*details\s*\{[^}]*grid-column:\s*1\s*;[^}]*grid-row:\s*auto/);
+    expect(tabletCardRules).toMatch(/\.card-stats\s*\{[^}]*min-width:\s*0/);
+    const narrowCardRules = responsiveDesign.slice(responsiveDesign.indexOf("@media (max-width: 600px)"));
+    expect(narrowCardRules).not.toMatch(/\.card-middle\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s+minmax\(/);
+    const mobileTwoColumn = css.lastIndexOf("@media (max-width: 420px)");
+    expect(css.slice(mobileTwoColumn)).toMatch(/\.summary-cards\s*\{[^}]*repeat\(2/);
+    expect(css.slice(mobileTwoColumn)).not.toMatch(/\.summary-cards\s*\{[^}]*repeat\(1/);
+    expect(css).toMatch(/\.summary-table-group\s*\{[^}]*min-width:\s*0/);
 
     window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=20260804-xauusd-h4-macd-rsi-c001#recorrido");
     window.dispatchEvent(new PopStateEvent("popstate"));
     await vi.waitFor(() => expect(document.querySelector("#detail h1").textContent).toBe("MACD RSI"));
     expect(document.querySelectorAll("#detail h1")).toHaveLength(1);
-    expect(document.querySelectorAll(".phase-card")).toHaveLength(0);
+    expect(document.querySelectorAll(".phase-card")).toHaveLength(3);
     expect(document.querySelectorAll(".phase-card .phase-trades")).toHaveLength(0);
+    expect(document.querySelectorAll(".phase-card .unavailable").length).toBeGreaterThanOrEqual(2);
     expect(document.querySelector("#detail .badge").textContent).toContain("Rechazada");
     expect(document.querySelector(".recorded-summary").textContent).toContain("Resultado económico persistido");
-    expect(document.querySelector(".recorded-summary").textContent).toContain("-25 USD");
-    expect(document.querySelector("#runview .unavailable").textContent).toContain("No hay una ejecución vinculada disponible");
+    expect(document.querySelector(".recorded-summary").textContent).toContain("-25");
+    expect(document.querySelector(".recorded-summary").textContent).not.toContain("-25 USD");
+    expect(document.querySelector("#runview .unavailable").textContent).toContain("La evidencia ampliada no está disponible para esta ejecución");
     expect(document.querySelector("#runview svg")).toBeNull();
-    expect(document.querySelector("[data-view='oos']").textContent).toContain("modelo no autenticado");
+    expect(document.querySelector("[data-view='oos']").textContent).toContain("autenticación no disponible");
     expect(document.querySelector("[data-view='oos']").textContent).not.toContain("M4");
     // The phase selector is a named container of the three buttons, not an unnamed
     // div: the name is what a screen reader announces before the controls.
@@ -676,14 +1129,19 @@ describe("final-results visual DOM contracts", () => {
     };
     await reopenRejected();
     document.querySelector("[data-view='is']").click();
-    expect(document.querySelector(".metric-strip").textContent).toContain("155,3 USD");
+    expect(document.querySelector(".primary-summary")).toBeNull();
+    expect(document.querySelector("#runview").textContent).not.toContain("155,3 USD");
+    expect(document.querySelector("#runview").textContent).toContain("Divisa no documentada");
     expect(document.querySelector("[data-view='is']").textContent).toBe("IS histórico documentado");
-    // The fallback's own card states the absence of a retained extension instead of
-    // borrowing the selected role's block or the initial run's evidence.
+    // The selected view states the historical fallback's absent extension instead of
+    // borrowing the initial run's evidence. Documented phase cards contain no duplicate
+    // full metric block.
     const fallbackCard = document.querySelector(".phase-card[data-phase='selected-is']");
-    expect(fallbackCard.querySelector(".snapshot-block").dataset.snapshotAvailable).toBe("false");
-    expect(fallbackCard.querySelector(".snapshot-block").textContent).toContain("extensión no registrada");
-    expect(fallbackCard.querySelectorAll(".snapshot-metric")).toHaveLength(0);
+    expect(fallbackCard.querySelectorAll(".snapshot-block")).toHaveLength(0);
+    document.querySelector("[data-view='is']").click();
+    expect(document.querySelector("#runview .snapshot-block").dataset.snapshotAvailable).toBe("false");
+    expect(document.querySelector("#runview .snapshot-block").textContent).toContain("extensión no registrada");
+    expect(document.querySelectorAll("#runview .snapshot-metric")).toHaveLength(0);
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
     expect(document.querySelectorAll("#runview .chart-legend span")).toHaveLength(1);
@@ -698,7 +1156,8 @@ describe("final-results visual DOM contracts", () => {
     document.querySelector("[data-view='combined']").click();
     expect(document.querySelectorAll(".combined-run-chart-host")).toHaveLength(2);
     expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
-    expect(document.querySelector("#runview").textContent).toContain("100.000 USD");
+    expect(document.querySelector("#runview .comparison-card").textContent).toContain("100.000");
+    expect(document.querySelector("#runview .comparison-card").textContent).not.toContain("100.000 USD");
     expect(document.querySelector("#runview .reset-marker")).toBeNull();
     expect(document.querySelector("#runview .comparison-panel").dataset.comparisonAvailable).toBe("false");
   });
@@ -857,7 +1316,7 @@ describe("retained extension detail renderer", () => {
     const host = document.createElement("div");
     host.innerHTML = phaseSnapshotHtml("exploratory-is", snapshotPayload());
     expect(host.querySelector(".snapshot-block").dataset.snapshotAvailable).toBe("true");
-    expect(host.querySelector(".snapshot-head").textContent).toContain("backtest-rich-v1");
+    expect(host.querySelector(".snapshot-technical").textContent).toContain("backtest-rich-v1");
     expect(host.querySelectorAll(".snapshot-metric")).toHaveLength(4);
     const economy = host.querySelector("[data-group='economy']");
     expect(economy.querySelector("[data-metric='net_profit']").textContent).toContain("1234,5 USD");
@@ -982,6 +1441,32 @@ describe("retained extension detail renderer", () => {
     expect(section.textContent).toContain("no la primera operación");
   });
 
+  it("rejects malformed reported timestamps and preserves calendar components across host timezones", async () => {
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const originalTZ = process.env.TZ;
+    try {
+      for (const timezone of ["UTC", "America/New_York"]) {
+        process.env.TZ = timezone;
+        const payload = snapshotPayload();
+        payload.snapshot.summary.timestamps[0].value = "2024-02-31T25:61:00Z";
+        const host = document.createElement("div");
+        host.innerHTML = phaseSnapshotHtml("exploratory-is", payload);
+        const firstTrade = host.querySelector("[data-field='first_trade_at']");
+        expect(firstTrade.textContent).toContain("Fecha no disponible");
+        expect(firstTrade.textContent).toContain("formato de fecha inválido");
+        expect(firstTrade.textContent).not.toContain("31/02/2024");
+        expect(firstTrade.textContent).toContain("2024-02-31T25:61:00Z");
+        const stable = snapshotPayload();
+        const stableHost = document.createElement("div");
+        stableHost.innerHTML = phaseSnapshotHtml("exploratory-is", stable);
+        expect(stableHost.querySelector("[data-field='first_trade_at']").textContent).toContain("01/01/2024 00:02");
+      }
+    } finally {
+      if (originalTZ === undefined) delete process.env.TZ;
+      else process.env.TZ = originalTZ;
+    }
+  });
+
   it("never labels an unavailable value as a measured zero", async () => {
     vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: false, status: 503, json: () => Promise.resolve({}) })));
     const { phaseSnapshotHtml } = await import("./page.js");
@@ -1103,8 +1588,8 @@ describe("retained extension detail for every declared run role", () => {
     expect(block.dataset.snapshotPhase).toBe(phase);
     expect(block.dataset.snapshotAvailable).toBe("true");
     expect(block.querySelector(".snapshot-head h4").textContent).toBe(`Detalle ampliado del ${heading}`);
-    expect(block.querySelector(".snapshot-head").textContent).toContain("backtest-snapshot-v1");
-    expect(block.querySelector(".snapshot-head").textContent).toContain("backtest-rich-v1");
+    expect(block.querySelector(".snapshot-technical").textContent).toContain("backtest-snapshot-v1");
+    expect(block.querySelector(".snapshot-technical").textContent).toContain("backtest-rich-v1");
     const identity = block.querySelector(".snapshot-identity").textContent;
     expect(identity).toContain(role);
     expect(identity).toContain(`candidate-${role}`);
@@ -1514,10 +1999,10 @@ describe("the genuinely captured chain in the existing narrative sections", () =
       expect(identityText).toContain(String(identity.run_identity));
       expect(identityText).toContain(identity.attempt_identity ?? "No aplica");
       // The three contract versions this retained row was written under.
-      const head = section.querySelector(".snapshot-head").textContent;
-      expect(head).toContain(String(identity.schema_version));
-      expect(head).toContain(identity.calculation_version);
-      expect(head).toContain(identity.rich_calculation_version);
+      const technical = section.querySelector(".snapshot-technical").textContent;
+      expect(technical).toContain(String(identity.schema_version));
+      expect(technical).toContain(identity.calculation_version);
+      expect(technical).toContain(identity.rich_calculation_version);
       // EVERY declared context fact travels: each one is carried by this role's own
       // extension AND rendered from its own value or its own explicit absence.
       for (const name of declared) {

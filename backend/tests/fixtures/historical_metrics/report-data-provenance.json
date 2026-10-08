@@ -1,0 +1,12 @@
+[
+  {
+    "source": "in-sample-20260805-035944.html",
+    "fixture": "in-sample-20260805-035944.json",
+    "sha256": "b6f3161c09819d99ab35711fd0e15262582c5810f6f226b590d4e9d7229a36ee"
+  },
+  {
+    "source": "out-of-sample-20260805-040137.html",
+    "fixture": "out-of-sample-20260805-040137.json",
+    "sha256": "72b48e5bff9e02720e66ad57a7780b4c9b38a808023c4541bd6ef8449531b58f"
+  }
+]

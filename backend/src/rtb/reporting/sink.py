@@ -44,6 +44,7 @@ import logging
 import math
 import os
 import re
+import tempfile
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -52,6 +53,7 @@ from typing import Any, Protocol, cast
 
 from rtb.analytics.performance import PerformanceSummary
 from rtb.flow.diagnostics import SignalEvalRecord
+from rtb.report_archive_binding import encode_binding, make_binding
 from rtb.reporting.analysis import assemble_analysis
 from rtb.reporting.cli import (
     format_approval_measurement,
@@ -369,6 +371,53 @@ class ReportWriter:
             handle.write(document)
         return path
 
+    def _write_new_backtest(self, path: Path, document: str) -> Path:
+        """Publish a complete new page atomically without replacing a collision."""
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary: Path | None = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="wb", prefix=".report-", suffix=".tmp", dir=path.parent, delete=False
+            ) as handle:
+                temporary = Path(handle.name)
+                handle.write(document.encode("utf-8"))
+            os.link(temporary, path)  # Atomic no-replace publication on the same volume.
+            return path
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
+
+    def _publish_identity(
+        self, path: Path, document: str, identity: RunIdentity,
+        role_snapshot: dict[str, Any] | None,
+    ) -> None:
+        """Optional local byte binding; failure never reverses a measured run."""
+        try:
+            block = _REPORT_DATA.search(document)
+            if block is None:
+                raise ValueError("report-data block absent")
+            payload = json.loads(block.group(1))
+            producer_identity = {key: getattr(identity, key) for key in (
+                "candidate_id", "campaign_id", "design_id", "code_sha256", "symbol",
+                "period", "stage", "window_from", "window_to", "in_sample_from",
+                "in_sample_to", "out_of_sample_from", "out_of_sample_to",
+            )}
+            if any(
+                payload["identity"].get(key) != value
+                for key, value in producer_identity.items()
+            ):
+                raise ValueError("rendered report disagrees with producer identity")
+            role = payload.get("role_snapshot")
+            entry = role_snapshot if isinstance(role, dict) and role.get("available") else None
+            binding = make_binding(
+                self.root, path, path.read_bytes(), producer_identity, entry
+            )
+            self._write(path.with_suffix(".identity.json"), encode_binding(binding), atomic=True)
+        except (OSError, ValueError, KeyError, TypeError):
+            logging.getLogger(__name__).warning(
+                "report identity binding unavailable for %s", path, exc_info=True
+            )
+
     def emit_backtest(
         self,
         report: BacktestReport,
@@ -419,17 +468,18 @@ class ReportWriter:
             orphan_policy=orphan_policy,
         )
         search_cost = search_cost_of(analysis, trial_count=trial_count)
-        path = self._write(
-            self._target(identity, generated_at, "backtest"),
-            render_backtest_page(
-                analysis,
-                generated_at=generated_at,
-                cost_model=cost_model,
-                trial_count=trial_count,
-                search_cost=search_cost,
-                role_snapshot=role_snapshot,
-            ),
+        document = render_backtest_page(
+            analysis,
+            generated_at=generated_at,
+            cost_model=cost_model,
+            trial_count=trial_count,
+            search_cost=search_cost,
+            role_snapshot=role_snapshot,
         )
+        path = self._write_new_backtest(
+            self._target(identity, generated_at, "backtest"), document
+        )
+        self._publish_identity(path, document, identity, role_snapshot)
         self._write_metrics(
             path,
             analysis.summary,

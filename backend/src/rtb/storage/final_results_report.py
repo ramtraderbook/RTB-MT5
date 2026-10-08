@@ -982,11 +982,24 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
             "oos_end_utc": campaign[3],
         }
     design = _design(conn, item.candidate_id)
-    historical = historical_report(artifact_root, {
+    def report_window(value: object) -> str | None:
+        return str(value)[:10] if isinstance(value, str) and value else None
+
+    historical_identity = {
         "candidate_id": item.candidate_id, "campaign_id": item.campaign_id,
         "design_id": design.get("design_id"), "code_sha256": design.get("code_sha256"),
-        "symbol": item.symbol, "period": item.timeframe, "stage": "in-sample",
+        "symbol": item.symbol, "period": item.timeframe,
+    }
+    historical = historical_report(artifact_root, {
+        **historical_identity, "stage": "in-sample",
+        "window_from": report_window(campaign[0]) if campaign else None,
+        "window_to": report_window(campaign[1]) if campaign else None,
     }) if not selected["available"] else {"available": False}
+    historical_oos = historical_report(artifact_root, {
+        **historical_identity, "stage": "out-of-sample",
+        "window_from": report_window(campaign[2]) if campaign else None,
+        "window_to": report_window(campaign[3]) if campaign else None,
+    })
     selected_display = selected if selected["available"] else historical if historical.get("available") else selected
     entry = design.get("behavior", {}).get("entry_description", {})
     summary = entry.get("value") if entry.get("available") else None
@@ -1010,6 +1023,7 @@ def _detail(conn: sqlite3.Connection, item: FinalEvaluation, artifact_root: Path
         "selected_model4_is": selected,
         "selected_is": selected_display,
         "historical_reported_is": historical,
+        "historical_reported_oos": historical_oos,
         "exploratory_is": exploratory_is,
         "journey": journey,
         "documents": {

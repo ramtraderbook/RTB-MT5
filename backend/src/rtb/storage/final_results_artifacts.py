@@ -6,17 +6,19 @@ import hashlib
 import json
 import math
 import re
-from datetime import datetime
+from datetime import date, datetime, time
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
+from rtb.backtest_snapshot_contract import METRIC_DEFINITIONS, RICH_METRIC_DEFINITIONS
 from rtb.native_report import (
     BacktestReport,
     _decode_report_bytes,
     _parse_html_rows,
     parse_report_bytes,
 )
+from rtb.report_archive_binding import read_binding, safe_archive_path
 from rtb.report_errors import ReportParseError
 
 MAX_BYTES = 32 * 1024 * 1024
@@ -40,6 +42,259 @@ class ReportDataParser(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         if tag == "script":
             self.active = False
+
+
+def _reject_duplicate_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate report-data JSON key")
+        result[key] = value
+    return result
+
+
+_SUMMARY_FIELDS = (
+    "net_profit", "gross_profit", "gross_loss", "profit_factor",
+    "return_to_max_drawdown", "trade_count", "deal_count", "max_drawdown",
+    "max_drawdown_percent", "max_stagnation_days", "expected_payoff",
+    "win_rate_percent", "average_win", "average_loss", "final_balance",
+)
+_SIGNIFICANCE_DEFINITIONS = {
+    "breakeven_win_rate_percent": "breakeven_win_rate_percent",
+    "confidence_high_percent": "significance_confidence_high_percent",
+    "confidence_low_percent": "significance_confidence_low_percent",
+    "margin_in_standard_errors": "significance_margin_in_standard_errors",
+    "margin_percentage_points": "significance_margin_percentage_points",
+    "observed_win_rate_percent": "observed_win_rate_percent",
+    "payoff_ratio": "payoff_ratio",
+    "standard_error_percentage_points": "significance_standard_error_percentage_points",
+    "trade_count": "trade_count",
+    "win_count": "paired_win_count",
+}
+_BOOLEAN_FIELDS = {
+    "crosses_breakeven", "measurable", "normal_approximation_adequate",
+    "is_free", "survives", "has_unchargeable_volume",
+}
+_COST_MODEL_UNITS = {
+    "slippage_pips_per_side": "pips", "pip_value_per_lot": "account_currency_per_pip_per_lot",
+    "commission_per_lot_per_order": "account_currency_per_lot_per_order",
+    "declared_spread_pips": "pips", "is_free": "boolean",
+}
+_COST_UNITS = {
+    "trade_count": "count", "total_cost": "account_currency",
+    "mean_cost_per_trade": "account_currency_per_trade",
+    "reported_net_profit": "account_currency", "adjusted_net_profit": "account_currency",
+    "reported_expectancy": "account_currency_per_trade",
+    "adjusted_expectancy": "account_currency_per_trade",
+    "reported_profit_factor": "ratio", "adjusted_profit_factor": "ratio",
+    "reported_win_rate_percent": "percent", "adjusted_win_rate_percent": "percent",
+    "reported_payoff_ratio": "ratio", "adjusted_payoff_ratio": "ratio",
+    "reported_breakeven_win_rate_percent": "percent",
+    "adjusted_breakeven_win_rate_percent": "percent",
+    "trades_flipped_to_loss": "count", "trades_with_unchargeable_volume": "count",
+    "has_unchargeable_volume": "boolean", "expectancy_cost_share_percent": "percent",
+    "survives": "boolean",
+}
+
+
+def _typed_metric_value(identifier: str, value: Any, unit: str) -> tuple[bool, Any]:
+    """Accept only the scalar type declared by this report surface."""
+    if identifier.rsplit(".", 1)[-1] in _BOOLEAN_FIELDS:
+        return (isinstance(value, bool), value if isinstance(value, bool) else None)
+    if value is None or isinstance(value, (str, bool)) or not finite(value):
+        return False, None
+    if unit == "count" and (not isinstance(value, int) or value < 0):
+        return False, None
+    return True, value
+
+
+_EXTRA_SEMANTICS = {
+    "observed_win_rate_percent": (
+        "percent", "historical_report_data", "reported_significance", "paired_net_slices"
+    ),
+    "payoff_ratio": (
+        "ratio", "historical_report_data", "reported_significance", "paired_net_slices"
+    ),
+}
+
+
+def _semantics(identifier: str) -> tuple[str, str, str, str]:
+    extra = _EXTRA_SEMANTICS.get(identifier)
+    if extra is not None:
+        return extra
+    native_drawdown = {
+        "max_drawdown": "balance_drawdown_maximal_amount",
+        "max_drawdown_percent": "balance_drawdown_maximal_percent",
+    }
+    definition = RICH_METRIC_DEFINITIONS.get(identifier)
+    if definition is not None:
+        return (
+            definition.unit.value,
+            definition.source,
+            definition.basis,
+            definition.count_basis,
+        )
+    native = METRIC_DEFINITIONS[native_drawdown[identifier]]
+    return (native.unit, native.source, native.basis, "not_applicable")
+_SUMMARY_TIMES = (
+    ("first_trade_at", "first_trade_at"),
+    ("last_trade_at", "last_trade_at"),
+    ("balance_series_starts_at", "balance_series_starts_at"),
+    ("balance_series_ends_at", "balance_series_ends_at"),
+)
+
+
+def _metric_item(
+    identifier: str, value: Any, unit: str, source: str, basis: str, population: str,
+    *, present: bool = True,
+) -> dict[str, Any]:
+    available, typed_value = _typed_metric_value(identifier, value, unit)
+    return {
+        "identifier": identifier,
+        "field": identifier,
+        "population": population,
+        "meaning": identifier,
+        "value": typed_value if available else None,
+        "status": "available" if available else "unavailable",
+        "unit": unit,
+        "source": source,
+        "basis": basis,
+        "formula_version": "reported_native_or_existing_summary",
+        "count_basis": population,
+        "sample_basis": population,
+        "sample_size": None,
+        "reason": (None if available else
+                   "historical report contains an invalid value for this field" if present else
+                   "historical report did not document this field"),
+    }
+
+
+def _documented_metrics(data: dict[str, Any]) -> dict[str, Any]:
+    summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+    values = [
+        _metric_item(key, summary.get(key), *_semantics(key), present=key in summary)
+        for key in _SUMMARY_FIELDS
+    ]
+    timestamps = [{
+        "field": key,
+        "value": summary.get(source) if isinstance(summary.get(source), str) else None,
+        "status": "available" if isinstance(summary.get(source), str) else "unavailable",
+        "clock": "report_timestamp_without_utc_relabeling",
+        "reason": (
+            None if isinstance(summary.get(source), str)
+            else "historical report did not document this timestamp"
+        ),
+    } for key, source in _SUMMARY_TIMES]
+    groups: list[dict[str, Any]] = []
+    for key, label, source in (
+        ("extremes", "Extremos, rachas y duración", "extremes"),
+        ("significance", "Significancia descriptiva", "significance"),
+    ):
+        source_values = data.get(source) if isinstance(data.get(source), dict) else {}
+        groups.append({
+            "key": key,
+            "label": label,
+            "metrics": [],
+        })
+        if key == "significance":
+            for name, value in source_values.items():
+                if not isinstance(name, str):
+                    continue
+                if name in _BOOLEAN_FIELDS:
+                    groups[-1]["metrics"].append(_metric_item(
+                        f"{key}.{name}", value, "boolean", "historical_report_data",
+                        "typed_conclusion", "not_applicable",
+                    ))
+                    continue
+                identifier = _SIGNIFICANCE_DEFINITIONS.get(name)
+                if identifier is not None:
+                    semantics = _semantics(identifier)
+                    population = (
+                        "paired_net_slices"
+                        if name in {"trade_count", "win_count"}
+                        else semantics[3]
+                    )
+                    groups[-1]["metrics"].append(_metric_item(
+                        f"{key}.{name}", value, semantics[0], semantics[1], semantics[2], population
+                    ))
+        else:
+            for name, value in source_values.items():
+                if isinstance(name, str) and name in RICH_METRIC_DEFINITIONS:
+                    groups[-1]["metrics"].append(_metric_item(
+                        f"{key}.{name}", value, *_semantics(name)
+                    ))
+    for key, label in (
+        ("by_side", "Desglose por lado"),
+        ("by_duration", "Desglose por duración"),
+        ("by_weekday", "Desglose por día"),
+        ("by_year", "Desglose por año"),
+    ):
+        rows = data.get(key) if isinstance(data.get(key), list) else []
+        metrics: list[dict[str, Any]] = []
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            row_key = str(row.get("key", "sin-clave"))
+            for field, identifier in (
+                ("n", "trade_count"), ("net", "net_profit"), ("wins", "paired_win_count")
+            ):
+                if field in row:
+                    semantics = _semantics(identifier)
+                    population = "paired_net_slices" if field in {"n", "wins"} else semantics[3]
+                    metrics.append(_metric_item(
+                        f"{key}.{row_key}.{field}",
+                        row.get(field),
+                        semantics[0], semantics[1], semantics[2], population,
+                    ))
+        groups.append({"key": key, "label": label, "metrics": metrics})
+    costs = data.get("costs") if isinstance(data.get("costs"), dict) else {}
+    model = costs.get("model") if isinstance(costs.get("model"), dict) else {}
+    cost_metrics = [
+        _metric_item(
+            f"costs.model.{name}", model[name], unit, "historical_report_data",
+            "declared_cost_assumption", "not_applicable",
+        ) for name, unit in _COST_MODEL_UNITS.items() if name in model
+    ]
+    cost_metrics.extend(
+        _metric_item(
+            f"costs.{name}", costs[name], unit, "historical_report_data",
+            "reported_tester_net" if name.startswith("reported_") else
+            "hypothetical_slippage_adjustment" if name.startswith("adjusted_") else
+            "declared_cost_adjustment",
+            "paired_net_slices" if name != "trade_count" else "trades",
+        ) for name, unit in _COST_UNITS.items() if name in costs
+    )
+    groups.append({"key": "costs", "label": "Costes declarados", "metrics": cost_metrics})
+    trade_records = []
+    for trade in data.get("trades", []) if isinstance(data.get("trades"), list) else []:
+        if not isinstance(trade, dict):
+            continue
+        trade_records.append({key: trade.get(key) for key in (
+            "number", "side", "entry_time", "exit_time", "hold_days", "gross", "net",
+            "commission", "swap", "volume", "is_orphan"
+        ) if key in trade})
+    histogram = data.get("histogram") if isinstance(data.get("histogram"), list) else []
+    breakdowns = {
+        key: data.get(key)
+        for key in ("monthly", "by_side", "by_duration", "by_weekday", "by_year")
+        if data.get(key) is not None
+    }
+    return {
+        "available": True,
+        "summary": {
+            "available": True, "values": values, "timestamps": timestamps,
+            "time_context": {
+                "clock": "report_timestamp_without_utc_relabeling",
+                "window_status": "available",
+                "window_from": data.get("identity", {}).get("window_from"),
+                "window_to": data.get("identity", {}).get("window_to"),
+                "window_reason": "copied from the report identity",
+            },
+        },
+        "groups": groups,
+        "records": {"trades": trade_records, "histogram": histogram, "breakdowns": breakdowns},
+        "availability": {"costs": "available" if costs else "unavailable"},
+    }
 
 
 def confined(root: Path, *parts: str) -> Path:
@@ -74,46 +329,124 @@ def finite_json_number(value: str) -> float | int:
     return parsed
 
 
+def _parse_report_time(
+    value: Any, *, label: str, upper_date_is_inclusive: bool = False
+) -> datetime:
+    if not isinstance(value, str):
+        raise ValueError(f"{label} is not a timestamp")
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        parsed_date = date.fromisoformat(value)
+        return datetime.combine(
+            parsed_date,
+            time.max if upper_date_is_inclusive else time.min,
+        )
+    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if parsed.tzinfo is not None and parsed.utcoffset() is None:
+        raise ValueError(f"{label} has an invalid timezone")
+    return parsed
+
+
 def historical_report(root: Path | None, expected: dict[str, Any]) -> dict[str, Any]:
+    """Read one identity-matched HTML report without authenticating an execution.
+
+    The report-data block is a documented historical artifact.  It may enrich the
+    existing role view, but it never supplies an execution key, model or receipt and
+    therefore never replaces a persisted professional run.
+    """
     absent = {
         "available": False,
         "unavailable_reason": "identity-bound historical report is unavailable",
     }
-    if root is None or not all(isinstance(value, str) and value for value in expected.values()):
+    if root is None or not isinstance(expected, dict):
         return absent
     try:
-        candidate = expected["candidate_id"]
+        candidate = expected.get("candidate_id")
+        stage = expected.get("stage")
         if not isinstance(candidate, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", candidate):
             return absent
-        directory = confined(root, "reports", candidate)
+        if stage not in {"in-sample", "out-of-sample"}:
+            return absent
+        directory = root / "reports" / candidate
+        safe_archive_path(root, directory)
         matches = []
-        for path in directory.glob("in-sample-*.html"):
-            path = confined(root, str(path.relative_to(root.resolve())))
+        for path in sorted(directory.glob(f"{stage}-*.html")):
+            safe_archive_path(root, path)
+            path = confined(root, str(path.relative_to(root)))
             raw = read_bytes(path)
+            binding = read_binding(root / "reports", path, raw)
+            bound_identity = binding["identity"] if binding is not None else None
+            proven_foreign = bool(bound_identity and any(
+                value is not None and expected.get(key) is not None and value != expected[key]
+                for key, value in bound_identity.items() if key in expected
+            ))
             parser = ReportDataParser()
-            parser.feed(raw.decode("utf-8-sig"))
-            if len(parser.blocks) != 1:
+            if proven_foreign:
+                # Classify readable identity without letting unrelated nonfinite
+                # numeric fields hide a contradiction with the byte binding.
+                number = object()
+                try:
+                    parser.feed(raw.decode("utf-8-sig"))
+                    if len(parser.blocks) != 1:
+                        continue
+                    preview = json.loads(
+                        parser.blocks[0], object_pairs_hook=_reject_duplicate_keys,
+                        parse_float=lambda _, marker=number: marker,
+                        parse_int=lambda _, marker=number: marker,
+                        parse_constant=lambda _, marker=number: marker,
+                    )
+                except (UnicodeDecodeError, ValueError, TypeError, IndexError):
+                    continue  # Genuinely unreadable foreign report, byte-bound elsewhere.
+                embedded = preview.get("identity") if isinstance(preview, dict) else None
+                if not isinstance(embedded, dict):
+                    continue
+                if any(embedded.get(key) != value for key, value in bound_identity.items()):
+                    return absent
+                continue
+            try:
+                parser.feed(raw.decode("utf-8-sig"))
+                if len(parser.blocks) != 1:
+                    return absent
+                data = json.loads(
+                    parser.blocks[0],
+                    object_pairs_hook=_reject_duplicate_keys,
+                    parse_float=finite_json_number,
+                    parse_int=finite_json_number,
+                    parse_constant=lambda value: float(value),
+                )
+            except (UnicodeDecodeError, ValueError, TypeError, IndexError):
                 return absent
-            data = json.loads(
-                parser.blocks[0],
-                parse_float=finite_json_number,
-                parse_int=finite_json_number,
-                parse_constant=lambda value: (_ for _ in ()).throw(
-                    ValueError(f"non-finite JSON constant: {value}")
-                ),
-            )
-            identity = data.get("identity", {})
+            if not isinstance(data, dict) or not isinstance(data.get("identity"), dict):
+                return absent
+            identity = data["identity"]
+            if bound_identity is not None and any(
+                identity.get(key) != value for key, value in bound_identity.items()
+            ):
+                return absent
             if any(identity.get(key) != value for key, value in expected.items()):
                 continue
-            summary, curve = data["summary"], data["curve"]
-            if not isinstance(curve, list) or not curve:
+            summary, curve = data.get("summary"), data.get("curve")
+            if not isinstance(summary, dict) or not isinstance(curve, list) or not curve:
+                return absent
+            window_from = _parse_report_time(identity.get("window_from"), label="window_from")
+            window_to = _parse_report_time(
+                identity.get("window_to"),
+                label="window_to",
+                upper_date_is_inclusive=True,
+            )
+            if window_from > window_to:
                 return absent
             samples = []
             previous = None
             for point in curve:
-                if len(point) != 3 or not finite(point[1]) or not finite(point[2]):
+                if not isinstance(point, list) or len(point) != 3 or not isinstance(point[0], str):
                     return absent
-                instant = datetime.fromisoformat(point[0])
+                if not finite(point[1]) or not finite(point[2]):
+                    return absent
+                instant = _parse_report_time(point[0], label="curve sample")
+                if (instant.tzinfo is not None) != (window_from.tzinfo is not None):
+                    return absent
+                if instant < window_from or instant > window_to:
+                    return absent
                 if previous is not None and instant < previous:
                     return absent
                 previous = instant
@@ -123,67 +456,75 @@ def historical_report(root: Path | None, expected: dict[str, Any]) -> dict[str, 
                 if finite(identity.get("deposit"))
                 else samples[0]["balance"]
             )
-            if samples[0]["balance"] != initial or samples[-1]["balance"] != summary.get(
-                "final_balance"
+            if (
+                samples[0]["balance"] != initial
+                or samples[-1]["balance"] != summary.get("final_balance")
             ):
                 return absent
             metric_keys = {
-                "total_net_profit": "net_profit",
-                "total_trades": "trade_count",
-                "gross_profit": "gross_profit",
-                "gross_loss": "gross_loss",
-                "profit_factor": "profit_factor",
-                "expected_payoff": "expected_payoff",
-                "max_drawdown": "max_drawdown",
-                "max_drawdown_percent": "max_drawdown_percent",
+                "total_net_profit": "net_profit", "total_trades": "trade_count",
+                "gross_profit": "gross_profit", "gross_loss": "gross_loss",
+                "profit_factor": "profit_factor", "expected_payoff": "expected_payoff",
+                "max_drawdown": "max_drawdown", "max_drawdown_percent": "max_drawdown_percent",
                 "return_to_max_drawdown": "return_to_max_drawdown",
                 "final_balance": "final_balance",
             }
-            metrics = {
-                target: summary.get(source) if finite(summary.get(source)) else None
-                for target, source in metric_keys.items()
-            }
-            if any(
-                metrics[key] is None for key in ("total_net_profit", "total_trades", "max_drawdown")
-            ):
-                return absent
-            matches.append(
-                {
-                    "available": True,
-                    "label": "IS histÃ³rico documentado",
-                    "kind": "historical_reported_is",
-                    "backtest_id": None,
-                    "model": None,
-                    "authentication": {"status": "recorded_only", "available": False},
-                    "curve_authentication": {"status": "artifact_identity_only", "available": True},
-                    "receipt_context": {"available": False},
-                    "metrics": metrics,
-                    "balance": {"available": True, "kind": "realized_balance", "samples": samples},
-                    "capital": {
-                        "available": True,
-                        "initial": initial,
-                        "at_utc": samples[0]["time_utc"],
-                        "source": "reported_deposit"
+            metrics = {}
+            for target, source in metric_keys.items():
+                unit, _, _, _ = _semantics(source)
+                available, typed_value = _typed_metric_value(target, summary.get(source), unit)
+                metrics[target] = typed_value if available else None
+            matches.append({
+                "available": True,
+                "label": (
+                    "IS histórico documentado"
+                    if stage == "in-sample" else "OOS histórico documentado"
+                ),
+                "kind": (
+                    "historical_reported_is"
+                    if stage == "in-sample" else "historical_reported_oos"
+                ),
+                "backtest_id": None,
+                "model": None,
+                "authentication": {"status": "recorded_only", "available": False},
+                "curve_authentication": {"status": "artifact_identity_only", "available": True},
+                "receipt_context": {"available": False},
+                "metrics": metrics,
+                "balance": {"available": True, "kind": "realized_balance", "samples": samples},
+                "capital": {
+                    "available": True, "initial": initial,
+                    "at_utc": samples[0]["time_utc"],
+                    "source": (
+                        "reported_deposit"
                         if finite(identity.get("deposit"))
-                        else "first_recorded_curve_sample",
-                    },
-                    "window": {
-                        "from_utc": identity.get("window_from"),
-                        "to_utc": identity.get("window_to"),
-                    },
-                    "artifact_provenance": {
-                        "kind": "candidate_identity_bound_historical_report",
-                        "sha256": hashlib.sha256(raw).hexdigest(),
-                        "identity": identity,
-                        "limitation": (
-                            "Recorded report identity, not an authenticated "
-                            "execution receipt or database backtest link."
-                        ),
-                    },
-                }
-            )
+                        else "first_recorded_curve_sample"
+                    ),
+                },
+                "window": {
+                    "from_utc": identity.get("window_from"),
+                    "to_utc": identity.get("window_to"),
+                    "clock": "historical_report_timestamp_as_recorded",
+                    "timezone_status": "unknown",
+                },
+                "currency": {
+                    "status": "unknown",
+                    "value": None,
+                    "reason": "historical report does not declare currency",
+                },
+                "documented_metrics": _documented_metrics(data),
+                "artifact_provenance": {
+                    "kind": "candidate_identity_bound_historical_report",
+                    "sha256": hashlib.sha256(raw).hexdigest(),
+                    "identity": identity,
+                    "execution_key_available": False,
+                    "limitation": (
+                        "Identidad y bytes del informe; no es un recibo de "
+                        "ejecución autenticado ni un enlace de backtest."
+                    ),
+                },
+            })
         return matches[0] if len(matches) == 1 else absent
-    except OSError, ValueError, TypeError, KeyError, IndexError, AttributeError:
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
         return absent
 
 

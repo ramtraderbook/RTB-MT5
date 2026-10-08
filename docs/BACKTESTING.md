@@ -860,8 +860,8 @@ catalogue, a section navigation bar, a notice carrying the recorded verdict and 
 
 | View element | What it is |
 | --- | --- |
-| Phase selector | Three buttons in the `.selector` control **above** `#runview`, one per view: the final OOS run, the selected/main IS run, and a combined "IS + OOS" period view. Selecting one **replaces the contents of** the `#runview` container below it; the selected button is the one whose `aria-pressed` is true. The `#ejecuciones` cards further down are a separate block, not part of this control |
-| `#ejecuciones` — "Ejecuciones documentadas" | **Three grouped phase cards** in a fixed order: the initial exploratory M1 IS, the selected/revalidated IS, and the final OOS. A card is rendered only when that role's run is available; inside a rendered card, an absent or unreadable retained extension is stated with its own reason rather than filled |
+| Phase selector | Three buttons in the `.selector` control **above** `#runview`, one per view: the final OOS run, the selected/main IS run, and a combined "IS + OOS" period view. Selecting one **replaces the contents of** the `#runview` container below it; the selected button is the one whose `aria-pressed` is true. The selected IS/OOS view places its retained summary and category headings beneath that run's curve; individual metric groups and technical context use keyboard-accessible collapsible disclosures. The `#ejecuciones` cards further down are a separate reference block, not part of this control |
+| `#ejecuciones` — "Ejecuciones documentadas" | **Three grouped phase cards** in a fixed order: the initial exploratory M1 IS, the selected/revalidated IS, and the final OOS. Cards remain visible when a phase is unavailable and state that absence. They keep compact headline metrics and links to the full selected IS/OOS view; they do not duplicate the retained metric blocks. The initial M1 metrics remain available in its documented card only |
 | `#como-opera` — "Cómo opera" | The strategy's entry, exit and risk rules from the persisted design, plus the selected configuration and its origin |
 | `#recorrido` — "Del hallazgo a la prueba final" | The evaluation journey: optimization, sensitivity, classic walk-forward, Monte Carlo, plus a collapsed execution-coverage block listing recorded professional attempts with their verdicts and receipt authentication |
 | `#evidencia` — "Evidencia y límites de lectura" | Identity and traceability, the recorded summary, the raw technical evidence, and the read limitations |
@@ -874,12 +874,44 @@ there; it never occupies a selected-IS column and it is not part of the combined
 IS + OOS view.
 
 **Step 3 — finding initial versus selected IS without substituting one for the other.**
-Use the three cards. The card labelled as the exploratory initial M1 IS is the
-full-window baseline; the card labelled as the revalidated/selected IS is the run the
-funnel promoted. Each card states the authentication it actually has and the
-limitations recorded for it. If the selected card shows no retained detail, that
-absence is the answer: the read path does not fill it from the initial run, from the
-latest available measurement, or from a sibling execution.
+Use the documented cards for the initial M1 headline and run reference, then use the
+phase selector's **IS revalidado** button for selected-IS metrics. The selector's OOS
+button likewise places final-OOS metrics beneath the OOS curve. Each selected view states
+its units, source, basis and availability; technical hashes and context stay in its
+collapsible evidence disclosures. If a selected or final snapshot is absent, unsupported,
+or role-mismatched, that absence is shown in the selected view: the read path does not
+fill it from the initial run, from the latest available measurement, or from a sibling execution.
+
+**Documented historical reports are additive only.** A report-data artifact selected by
+candidate, stage, identity and exact window may provide its own realized curve, the
+nineteen summary fields, and explicitly recorded groups. Its units and populations come
+from the existing metric-definition registries; ratios, counts, durations, account
+currency, percentages, and typed boolean conclusions are never inferred from names.
+The summary contract uses `field` and `population`, and timestamps retain the report's
+recorded clock without relabelling it UTC. A historical IS artifact is rendered once
+under its own curve; a historical OOS artifact without an execution key is a separate,
+clearly labelled run inside the OOS view and never replaces, borrows from, or combines
+with the authenticated/current OOS run. Artifact identity hashes identify bytes only;
+they are not execution receipts. Missing optional values, including null costs, remain
+unavailable rather than becoming zero or an invented equity/drawdown measurement.
+The projection distinguishes a missing field from a present invalid value; when the
+report documents a cost adjustment, it preserves the declared model's units and
+keeps the original reported figures separate from hypothetical slippage-adjusted
+figures. Commission and spread declarations are disclosure, not a second charge.
+
+New backtest pages publish a separate versioned `<stem>.identity.json` after the
+complete HTML. It records the producer's known identity, the relative archive path,
+byte length and SHA-256 of the actual page. Optional role/run/attempt identifiers
+remain absent unless explicitly supplied and scoped. This unkeyed local binding
+establishes byte consistency, **not** execution authentication or tamper resistance
+against an actor who can replace both files. The historical reader still accepts
+valid legacy pages without a sidecar under the existing strict identity check.
+Only a byte-verified binding to a different identity can exclude an unreadable
+sibling; missing, stale or contradictory metadata cannot justify exclusion.
+A matching binding never bypasses embedded identity, window, metric or curve
+validation, and duplicate matches still refuse admission. Reading never backfills
+metadata. Paths with detected links/reparse points are refused, but filesystem
+resolution alone cannot prevent concurrent Windows reparse-point replacement.
 
 ### 7.4 The React dossier
 

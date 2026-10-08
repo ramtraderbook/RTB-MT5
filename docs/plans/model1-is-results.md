@@ -116,17 +116,18 @@ In particular, an existing 95% win-rate confidence interval is not a future-perf
 
 ## Explicitly deferred, not canceled
 
-**Scope reconciliation, 2026-09-25 (Engram #9168):** percent ranges, SPP statistics,
-optimization-profile diagnostics and professional integration in the existing per-strategy Reports UI
-are separately approved work, not covered by the earlier blanket robustness deferral and not implemented
-by this plan update. Expanded joint-parameter robustness remains **pending user decision**;
-Monte Carlo enhancements remain deferred. A configurable maximum-tests ceiling of 1000 is only an
-undecided proposal, not a default or a runtime/coverage guarantee; count and time-budget policy need design.
-Use the [canonical status register](../DEFERRED_WORK.md) for current scope ownership and remaining decisions.
+**Scope reconciliation, 2026-09-25 (latest decision, Engram #9202):** the
+[canonical status register](../DEFERRED_WORK.md) owns current scope status. Its separately approved A1/P2
+work covers percent ranges, SPP statistics, optimization-profile diagnostics, existing Reports integration,
+bounded selection with a configurable maximum of 1000 distinct optimization/profile backtests, and a
+sensitivity-phase guide. That work is not implemented by this plan and is not a new requirement here.
+Expanded joint-parameter robustness (P1) is explicitly **deferred**, while existing combinatorial
+optimization is preserved; it is distinct from approved bounded selection. Monte Carlo enhancements
+remain deferred. The approved ceiling is a maximum, not a minimum, runtime promise or implemented default.
 
 The following remain accepted future directions, outside the first delivery:
-- Richer sensitivity/robustness results beyond that exact approved subset, and uniform rich snapshots for every optimization grid point; no decision on joint expansion is inferred.
-- Predictive/control bands, a new edge-loss statistical engine, and new suspension/approval thresholds.
+- Richer sensitivity/robustness results beyond that exact approved subset, and uniform rich snapshots for every optimization grid point; additional joint robustness remains explicitly deferred.
+- Future multi-metric demo/live compatibility monitoring, predictive/control bands, a new edge-loss statistical engine, and new suspension/approval thresholds; no count-only classifier or statistical method is selected here.
 - System B raw-deal retention redesign and demo/live comparison enhancements that complement the existing audit, without automatic trading shutdown.
 - Regular mark-to-market equity telemetry and daily-return/annualized risk-adjusted calculations.
 - R-multiple measurement and live slippage instrumentation.

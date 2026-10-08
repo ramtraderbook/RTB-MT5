@@ -26,7 +26,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from rtb.backtest_snapshot_contract import RunRole
+from rtb.backtest_snapshot_contract import (
+    Availability,
+    BacktestSnapshot,
+    RichAnalysis,
+    RunRole,
+    rich_content_sha256,
+    snapshot_content_sha256,
+)
 from rtb.campaign.states import CandidateState
 from rtb.native_report import parse_report_bytes
 from rtb.orchestrator import driver
@@ -35,15 +42,19 @@ from rtb.orchestrator.errors import UnsupportedEntryStateError
 from rtb.reporting import ReportWriter
 from rtb.storage import backtest_snapshots, db, final_results_report
 from rtb.storage.backtest_snapshots import (
+    SnapshotAssociation,
     SnapshotEvidenceError,
+    record_snapshot,
     snapshot_identity_rows,
     snapshot_projection,
 )
 from rtb.storage.campaigns import CandidateRepository
 from rtb.storage.errors import StorageError
 from rtb.storage.final_results_report import role_snapshots
-from rtb.storage.ingest import IngestResult
+from rtb.storage.ingest import CandidateStageBinding, IngestResult, StrategyBinding
+from tests.test_api_final_results import _candidate
 from tests.test_backtest_snapshot import render_native_report
+from tests.test_backtest_snapshot_storage import _write as _snapshot_write
 from tests.test_orchestrator_driver import (
     _SAFE_USAGE,
     FakeTester,
@@ -190,6 +201,242 @@ def _committed_in_sample_run(conn: sqlite3.Connection, candidate) -> tuple[int, 
 # --------------------------------------------------------------------------- #
 # The happy path, with and without reporting
 # --------------------------------------------------------------------------- #
+
+
+def test_reopens_committed_initial_is_without_redispatching_the_tester(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    path = tmp_path / "resume.db"
+    conn = db.connect(path)
+    campaign, candidate, strategy, _ = _smoke_ready(conn, "u2_is_resume")
+    binding = StrategyBinding(strategy.strategy_id, strategy.version, strategy.magic_number,
+                              "EURUSD", "M15")
+    fake = FakeTester([_make_profitable_report(), _make_profitable_report()])
+    kwargs = dict(
+        approved=_approved_target(), campaign=campaign, candidate=candidate, binding=binding,
+        params={}, artifacts=_artifacts(), configs=_configs(), usage=_SAFE_USAGE,
+        now_fn=_now_fn_factory(), deps=fake.deps(),
+    )
+    original = driver.record_backtest_result
+
+    def fail_after_ingest(*_args: object, **_kwargs: object) -> object:
+        assert conn.execute("SELECT COUNT(*) FROM backtest_snapshots").fetchone() == (1,)
+        raise RuntimeError("synthetic fault after ingest commit")
+
+    monkeypatch.setattr(driver, "record_backtest_result", fail_after_ingest)
+    with pytest.raises(RuntimeError, match="after ingest commit"):
+        driver._step_smoke_test_passed(conn, **kwargs)
+    assert len(fake.calls) == 1
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.SMOKE_TEST_PASSED.value
+    )
+    first_rows = conn.execute("SELECT id, run_hash FROM backtests").fetchall()
+    first_snapshots = conn.execute(
+        "SELECT backtest_id, snapshot_content_sha256, raw_report FROM backtest_snapshots"
+    ).fetchall()
+    conn.close()
+
+    monkeypatch.setattr(driver, "record_backtest_result", original)
+    reopened = db.connect(path)
+    try:
+        resumed_candidate = CandidateRepository(reopened).get(candidate.candidate_id)
+        driver._step_smoke_test_passed(reopened, **{**kwargs, "candidate": resumed_candidate})
+        assert len(fake.calls) == 1
+        assert CandidateRepository(reopened).get(candidate.candidate_id).state == (
+            CandidateState.BACKTESTED.value
+        )
+        assert reopened.execute("SELECT id, run_hash FROM backtests").fetchall() == first_rows
+        assert reopened.execute(
+            "SELECT backtest_id, snapshot_content_sha256, raw_report FROM backtest_snapshots"
+        ).fetchall() == first_snapshots
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("tamper", ["foreign", "tampered", "incomplete"])
+def test_retained_initial_is_evidence_fails_closed_before_tester(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tamper: str,
+) -> None:
+    path = tmp_path / f"negative-{tamper}.db"
+    conn = db.connect(path)
+    campaign, candidate, strategy, _ = _smoke_ready(conn, f"u2_is_{tamper}")
+    binding = StrategyBinding(strategy.strategy_id, strategy.version, strategy.magic_number,
+                              "EURUSD", "M15")
+    first_fake = FakeTester([_make_profitable_report()])
+    kwargs = dict(
+        approved=_approved_target(), campaign=campaign, candidate=candidate, binding=binding,
+        params={}, artifacts=_artifacts(), configs=_configs(), usage=_SAFE_USAGE,
+        now_fn=_now_fn_factory(), deps=first_fake.deps(),
+    )
+    monkeypatch.setattr(
+        driver, "record_backtest_result",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("stop after ingest")),
+    )
+    with pytest.raises(RuntimeError, match="stop after ingest"):
+        driver._step_smoke_test_passed(conn, **kwargs)
+    conn.close()
+
+    reopened = db.connect(path)
+    try:
+        reopened.execute("DROP TRIGGER backtest_snapshots_no_update")
+        if tamper == "foreign":
+            reopened.execute(
+                "UPDATE backtest_snapshots SET candidate_id='foreign-candidate'"
+            )
+        elif tamper == "tampered":
+            reopened.execute("UPDATE backtest_snapshots SET raw_report=x'00'")
+        else:
+            reopened.execute("DROP TRIGGER backtest_snapshots_no_delete")
+            reopened.execute("DELETE FROM backtest_snapshots")
+        reopened.commit()
+        resumed = CandidateRepository(reopened).get(candidate.candidate_id)
+        second_fake = FakeTester([_make_profitable_report()])
+        with pytest.raises(SnapshotEvidenceError):
+            driver._step_smoke_test_passed(
+                reopened, **{**kwargs, "candidate": resumed, "deps": second_fake.deps()}
+            )
+        assert len(second_fake.calls) == 0
+        assert resumed.state == CandidateState.SMOKE_TEST_PASSED.value
+    finally:
+        reopened.close()
+
+
+def test_resume_scopes_initial_projection_when_same_run_has_foreign_extension(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign, candidate, strategy, _ = _smoke_ready(conn, "u2_is_scoped_resume")
+    binding = StrategyBinding(strategy.strategy_id, strategy.version, strategy.magic_number,
+                              "EURUSD", "M15")
+    fake = FakeTester([_make_profitable_report()])
+    kwargs = dict(
+        approved=_approved_target(), campaign=campaign, candidate=candidate, binding=binding,
+        params={}, artifacts=_artifacts(), configs=_configs(), usage=_SAFE_USAGE,
+        now_fn=_now_fn_factory(), deps=fake.deps(),
+    )
+    monkeypatch.setattr(
+        driver, "record_backtest_result",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("stop after ingest")),
+    )
+    with pytest.raises(RuntimeError, match="stop after ingest"):
+        driver._step_smoke_test_passed(conn, **kwargs)
+    monkeypatch.undo()
+    backtest_id, run_identity = _committed_in_sample_run(conn, candidate)
+    foreign = _candidate(conn, campaign.id, "u2_is_scoped_foreign",
+                         lineage_strategy_id=strategy.strategy_id)
+    # A second role under another candidate is a valid extension of this canonical run.
+    first_record = snapshot_identity_rows(conn, backtest_id)[0]
+    run_view = SimpleNamespace(
+        conn=conn, binding=binding,
+        stage=CandidateStageBinding(
+            candidate_id=candidate.id, stage="in-sample",
+            recorded_at_utc=first_record.recorded_at_utc, inputs_json="{}",
+            evaluation_from_utc=campaign.train_start_utc,
+            evaluation_to_utc=driver._in_sample_upper_bound(campaign).isoformat(),
+        ),
+        candidate_id=candidate.candidate_id, candidate_db_id=candidate.id,
+    )
+    foreign_snapshot = _snapshot_write(
+        run_view, first_record.raw_report, role=RunRole.SELECTED_IS,
+        attempt="foreign-attempt", candidate_id=foreign.candidate_id,
+    )
+    record_snapshot(conn, backtest_id=backtest_id, candidate_db_id=foreign.id,
+                    recorded_at_utc="2020-03-01T00:00:00Z", write=foreign_snapshot,
+                    expected_stage="in-sample")
+    report, reused = driver._retained_initial_is_report(
+        conn, campaign=campaign, candidate=candidate, binding=binding, params={},
+    )
+    assert report.metrics.total_trades > 0
+    assert reused.backtest_id == backtest_id
+    exact = snapshot_projection(
+        conn, backtest_id,
+        association=SnapshotAssociation(
+            role=RunRole.INITIAL_IS, stage="in-sample", attempt_identity=None,
+            candidate_id=candidate.candidate_id, run_identity=run_identity,
+        ),
+    )
+    assert exact["available"] is True
+    with pytest.raises(SnapshotEvidenceError, match="parameters do not match"):
+        driver._retained_initial_is_report(
+            conn, campaign=campaign, candidate=candidate, binding=binding,
+            params={"period": 99},
+        )
+    contradictory_campaign = dataclasses.replace(
+        campaign, train_end_utc="2021-02-01T00:00:00Z",
+    )
+    with pytest.raises(SnapshotEvidenceError, match="window end does not match"):
+        driver._retained_initial_is_report(
+            conn, campaign=contradictory_campaign, candidate=candidate,
+            binding=binding, params={},
+        )
+
+
+def test_resume_refuses_rehashed_contradictory_initial_context(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    campaign, candidate, strategy, _ = _smoke_ready(conn, "u2_is_context_resume")
+    binding = StrategyBinding(strategy.strategy_id, strategy.version, strategy.magic_number,
+                              "EURUSD", "M15")
+    fake = FakeTester([_make_profitable_report()])
+    kwargs = dict(
+        approved=_approved_target(), campaign=campaign, candidate=candidate, binding=binding,
+        params={}, artifacts=_artifacts(), configs=_configs(), usage=_SAFE_USAGE,
+        now_fn=_now_fn_factory(), deps=fake.deps(),
+    )
+    monkeypatch.setattr(
+        driver, "record_backtest_result",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("stop after ingest")),
+    )
+    with pytest.raises(RuntimeError, match="stop after ingest"):
+        driver._step_smoke_test_passed(conn, **kwargs)
+    monkeypatch.undo()
+    backtest_id, run_identity = _committed_in_sample_run(conn, candidate)
+    row = snapshot_identity_rows(conn, backtest_id)[0]
+    raw_snapshot, raw_rich = conn.execute(
+        "SELECT snapshot_json, rich_json FROM backtest_snapshots WHERE id=?", (row.id,)
+    ).fetchone()
+    snapshot = BacktestSnapshot.model_validate_json(raw_snapshot)
+    rich = RichAnalysis.model_validate_json(raw_rich)
+    contradiction = snapshot.context.configured_start.model_copy(
+        update={
+            "value": "1999-01-01T00:00:00Z",
+            "status": Availability.AVAILABLE,
+            "source_ref": "test:contradictory-context",
+        }
+    )
+    mutated_snapshot = snapshot.model_copy(
+        update={
+            "context": snapshot.context.model_copy(update={"configured_start": contradiction})
+        }
+    )
+    mutated_rich = rich.model_copy(
+        update={"snapshot_content_sha256": snapshot_content_sha256(mutated_snapshot)}
+    )
+    conn.execute("DROP TRIGGER backtest_snapshots_no_update")
+    conn.execute(
+        "UPDATE backtest_snapshots SET snapshot_json=?, rich_json=?, "
+        "snapshot_content_sha256=?, rich_content_sha256=? WHERE id=?",
+        (
+            mutated_snapshot.model_dump_json(), mutated_rich.model_dump_json(),
+            snapshot_content_sha256(mutated_snapshot), rich_content_sha256(mutated_rich), row.id,
+        ),
+    )
+    conn.commit()
+    projection = snapshot_projection(
+        conn, backtest_id,
+        association=SnapshotAssociation(
+            role=RunRole.INITIAL_IS, stage="in-sample", attempt_identity=None,
+            candidate_id=candidate.candidate_id, run_identity=run_identity,
+        ),
+    )
+    assert projection["available"] is True
+    with pytest.raises(SnapshotEvidenceError, match="window start does not match"):
+        driver._retained_initial_is_report(
+            conn, campaign=campaign, candidate=candidate, binding=binding, params={},
+        )
+    assert len(fake.calls) == 1
+    assert CandidateRepository(conn).get(candidate.candidate_id).state == (
+        CandidateState.SMOKE_TEST_PASSED.value
+    )
 
 
 def test_initial_run_persists_its_extension_without_a_report_sink(conn: sqlite3.Connection) -> None:
