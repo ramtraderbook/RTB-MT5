@@ -877,6 +877,58 @@ def test_zero_drawdown_ratio_stays_undefined_not_infinite(tmp_path: Path) -> Non
     assert payload["return_to_max_drawdown"] is None
 
 
+def test_negative_persisted_drawdown_keeps_raw_evidence_and_hides_ratio_on_read_only_get(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        backtest_id = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=("
+            "SELECT id FROM candidates WHERE candidate_id='cand_approved')"
+        ).fetchone()[0]
+        for (trigger,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='backtests'"
+        ):
+            conn.execute(f'DROP TRIGGER "{trigger}"')
+        conn.execute("UPDATE backtests SET max_drawdown=-5.0 WHERE id=?", (backtest_id,))
+    before = database.read_bytes()
+
+    response = _client(database, tmp_path).get("/final-results-report/cand_approved")
+
+    assert response.status_code == 200
+    run = response.json()["final_oos"]
+    assert run["metrics"]["max_drawdown"] == -5.0
+    assert run["metrics"]["return_to_max_drawdown"] is None
+    assert run["authentication"]["status"] == "recorded_only"
+    assert database.read_bytes() == before
+
+
+def test_final_results_ratio_controls_remain_truthful_for_valid_zero_missing_and_nonfinite_drawdown(
+    tmp_path: Path,
+) -> None:
+    for value, expected in ((5.0, 5.0), (0.0, None), (None, None), (float("inf"), None)):
+        database = tmp_path / f"catalog-{value}.db"
+        _seed_catalog(database)
+        with sqlite3.connect(database) as conn:
+            backtest_id = conn.execute(
+                "SELECT backtest_id FROM oos_results WHERE candidate_id=("
+                "SELECT id FROM candidates WHERE candidate_id='cand_approved')"
+            ).fetchone()[0]
+            for (trigger,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='backtests'"
+            ):
+                conn.execute(f'DROP TRIGGER "{trigger}"')
+            conn.execute("UPDATE backtests SET max_drawdown=? WHERE id=?", (value, backtest_id))
+
+        response = _client(database, tmp_path).get("/final-results-report/cand_approved")
+
+        assert response.status_code == 200
+        metrics = response.json()["final_oos"]["metrics"]
+        assert metrics["max_drawdown"] is None if value is None or value == float("inf") else metrics["max_drawdown"] == value
+        assert metrics["return_to_max_drawdown"] == expected
+
+
 def test_schema_v2_auto_discovery_exposes_terminal_results_and_source_detail(
     tmp_path: Path, monkeypatch
 ) -> None:

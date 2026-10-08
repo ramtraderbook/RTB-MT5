@@ -1334,6 +1334,37 @@ def test_a_close_and_reopen_serves_this_evidence_through_the_real_get_route(
     assert payload["selected_is"]["snapshot"]["identity"]["role"] == "selected_is"
 
 
+def test_archive_selected_report_keeps_invalid_drawdown_raw_and_ratio_unavailable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    capture = drive_real_three_role_capture(tmp_path / "archive-invalid-dd")
+    conn = db.connect(capture.database)
+    try:
+        unavailable = {
+            "label": "IS revalidado", "available": False,
+            "unavailable_reason": "bound backtest is unavailable",
+            "metrics": {"total_net_profit": 0.0, "total_trades": 0},
+            "balance": {"kind": "realized_balance", "samples": [], "available": False},
+            "attempt": None,
+        }
+        monkeypatch.setattr(report_projection, "_run", lambda *args, **kwargs: unavailable.copy())
+        monkeypatch.setattr(
+            report_projection,
+            "archived_selected_report",
+            lambda *args, **kwargs: _case_report("zero_completed", operations=0, max_drawdown=-5.0),
+        )
+
+        selected = report_projection._selected_revalidation(
+            conn, capture.candidate_db_id, capture.jobs_root,
+        )
+    finally:
+        conn.close()
+
+    assert selected["available"] is True
+    assert selected["metrics"]["max_drawdown"] == -5.0
+    assert selected["metrics"]["return_to_max_drawdown"] is None
+
+
 def test_a_role_never_answers_with_another_roles_extension(
     conn: sqlite3.Connection, tmp_path: Path,
 ) -> None:
