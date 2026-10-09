@@ -639,9 +639,12 @@ class TestAuthenticatedSuccessfulFlows:
         )
         is_report = _make_profitable_report(n_trades=40)
         oos_report = _make_profitable_report(n_trades=55, max_drawdown=10.0)
+        # Named so the ACTUAL dispatch record stays inspectable below: the persisted
+        # initial-IS context is checked against what this fake was really asked to run.
+        is_tester = FakeTester([is_report])
         outcome, funnel = _authenticated_run(
             conn, campaign=campaign, candidate=candidate, strategy=strategy,
-            fake=FakeTester([is_report]), report=oos_report,
+            fake=is_tester, report=oos_report,
         )
 
         assert outcome.kind is OutcomeKind.APPROVED
@@ -726,8 +729,39 @@ class TestAuthenticatedSuccessfulFlows:
         assert committed_initial_is is not None, (
             "the initial in-sample run was never bound to its candidate stage"
         )
+        # INDEPENDENT CONTEXT CHECK, ahead of the identity check below. The persisted
+        # context is compared against what the tester was ACTUALLY asked to run
+        # (`fake.calls[0]` is this drive's full in-sample dispatch) and against the
+        # canonical window derivation -- never against itself, or the row would simply
+        # certify whatever it happens to hold. `candidate.params_json` is deliberately
+        # not consulted: after optimization it holds the SELECTED cell, not the inputs
+        # this in-sample dispatch was made with.
+        from rtb.orchestrator.driver import _in_sample_upper_bound
+
+        initial_is_call = is_tester.calls[0]
+        assert json.loads(committed_initial_is[2]) == initial_is_call.inputs == _PARAMS
+        assert committed_initial_is[3] == campaign.train_start_utc
+        assert committed_initial_is[4] == initial_is_call.to_date.isoformat()
+        assert committed_initial_is[4] == _in_sample_upper_bound(campaign).isoformat()
+        assert initial_is_call.from_date.isoformat() == campaign.train_start_utc[:10]
         is_backtest = BacktestRepository(conn).get(committed_initial_is[0])
         assert is_backtest is not None
+        # The identity is re-derived from those INDEPENDENT values, not read back from
+        # the row under test: effective inputs + window actually dispatched must
+        # reproduce the retained run hash.
+        independently_derived_stage = CandidateStageBinding(
+            candidate_id=candidate.id,
+            stage="in-sample",
+            recorded_at_utc=committed_initial_is[1],
+            inputs_json=json.dumps(
+                initial_is_call.inputs, sort_keys=True, separators=(",", ":")
+            ),
+            evaluation_from_utc=campaign.train_start_utc,
+            evaluation_to_utc=_in_sample_upper_bound(campaign).isoformat(),
+        )
+        assert run_hash(is_report, binding, independently_derived_stage) == is_backtest.run_hash, (
+            "the dispatched inputs and window must reproduce the retained identity"
+        )
         initial_is_stage = CandidateStageBinding(
             candidate_id=candidate.id,
             stage="in-sample",
