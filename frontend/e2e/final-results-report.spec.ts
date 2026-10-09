@@ -375,3 +375,234 @@ test("FRC-05: standalone final-results report accepts registered real sources wi
   expect(ordinaryFailures).toEqual([]);
   expect(viteAssets).toEqual([]);
 });
+
+// ---------------------------------------------------------------------------
+// F3 controlled fixture acceptance — ADDITIVE.
+//
+// These tests run against the OWNED deterministic preview (stdlib server under
+// `.rtb-oos-visual-check/frontend-closure-02/f2-f3/`) using the tracked captured payload's
+// inner `dto` member. They are selected with `--grep 'F3 controlled'`, so the native-pilot
+// FRC-05 test above stays byte-for-byte unchanged and is never executed here: its inputs
+// are the operational/pilot databases, which this acceptance must not read.
+//
+// Every curve count asserted below is a BALANCE PATH count (`.balance-path`), never a raw
+// `svg` count — the earlier reading counted chart decorations and overstated the curves.
+// ---------------------------------------------------------------------------
+const f3Source = "controlled-xauusd";
+const f3Candidate = "20260805-xauusd-h4-macd-rsi-c001";
+const f3Detail = `/reports/final-results.html?source=${f3Source}&candidate=${f3Candidate}`;
+
+type F3Evidence = { traffic: string[]; foreign: string[]; pageErrors: string[]; consoleErrors: string[] };
+
+function f3Observe(page: Page, baseOrigin: string, evidence: F3Evidence): void {
+  page.on("request", (request) => {
+    evidence.traffic.push(request.url());
+    if (new URL(request.url()).origin !== baseOrigin) evidence.foreign.push(request.url());
+  });
+  page.on("pageerror", (error) => evidence.pageErrors.push(error.message));
+  page.on("console", (message) => { if (message.type() === "error") evidence.consoleErrors.push(message.text()); });
+}
+
+async function f3NoOverflow(page: Page): Promise<{ scrollWidth: number; clientWidth: number }> {
+  const dimensions = await page.evaluate(() => ({
+    scrollWidth: document.documentElement.scrollWidth,
+    clientWidth: document.documentElement.clientWidth,
+  }));
+  expect(dimensions.scrollWidth).toBeLessThanOrEqual(dimensions.clientWidth);
+  return dimensions;
+}
+
+test.describe("F3 controlled", () => {
+  test("F3 controlled: desktop role views, keyboard/pointer inspection and the table", async ({ page }, testInfo) => {
+    test.setTimeout(90_000);
+    const baseURL = testInfo.project.use.baseURL;
+    if (typeof baseURL !== "string") throw new Error("The owned F3 baseURL must be configured.");
+    const evidence: F3Evidence = { traffic: [], foreign: [], pageErrors: [], consoleErrors: [] };
+    f3Observe(page, new URL(baseURL).origin, evidence);
+
+    await page.goto(f3Detail, { waitUntil: "networkidle" });
+    await expect(page.locator("#runview")).toBeVisible();
+    const desktopWidths = await f3NoOverflow(page);
+
+    const views: Record<string, { pressed: string | null; paths: number; text: string; reasons: string[] }> = {};
+    for (const view of ["oos", "is", "combined"] as const) {
+      const button = page.locator(`.selector button[data-view='${view}']`);
+      await expect(button).toHaveCount(1);
+      await button.click();
+      await page.waitForTimeout(250);
+      const host = view === "combined"
+        ? "#runview .combined-chart-host .balance-path"
+        : "#runview .run-chart-host .balance-path";
+      views[view] = {
+        pressed: await button.getAttribute("aria-pressed"),
+        paths: await page.locator(host).count(),
+        text: (await page.locator("#runview").innerText()).slice(0, 1200),
+        reasons: await page.locator("#runview .unavailable").allInnerTexts(),
+      };
+      await page.screenshot({ path: testInfo.outputPath(`f3-controlled-desktop-${view}.png`), fullPage: true });
+    }
+
+    expect(views.oos.pressed).toBe("true");
+    expect(views.is.pressed).toBe("true");
+    expect(views.combined.pressed).toBe("true");
+    // Honest role counts, read from the captured payload rather than assumed: the documented
+    // OOS view carries no curve, and the documented IS and combined views do.
+    expect(views.oos.paths).toBe(0);
+    expect(views.oos.text).toContain("75");
+    expect(views.oos.reasons.length).toBeGreaterThan(0);
+    expect(views.is.paths).toBeGreaterThan(0);
+    expect(views.is.text).toContain("165");
+    expect(views.combined.paths).toBeGreaterThan(0);
+    expect(views.combined.text).toMatch(/No existe una estad.stica global de cuenta|estad/i);
+
+    // Keyboard inspection on the IS curve, which is the view that actually carries one.
+    await page.locator(".selector button[data-view='is']").click();
+    const chart = page.locator("#runview .run-chart-host svg[tabindex='0']").first();
+    await expect(chart).toBeVisible();
+    await chart.focus();
+    await page.keyboard.press("Home");
+    const tooltip = page.locator("#runview .chart-tooltip").first();
+    await expect(tooltip).toBeVisible();
+    const firstSample = await tooltip.innerText();
+    await page.keyboard.press("End");
+    const lastSample = await tooltip.innerText();
+    expect(firstSample).not.toBe(lastSample);
+    await page.keyboard.press("Escape");
+    await expect(tooltip).toBeHidden();
+    // Pointer inspection on the same curve.
+    await chart.hover({ position: { x: 120, y: 60 } });
+    await expect(tooltip).toBeVisible();
+    await page.screenshot({ path: testInfo.outputPath("f3-controlled-desktop-is-keyboard.png"), fullPage: true });
+
+    // The report's tables live INSIDE a collapsed `#runview details`, so counting
+    // `#runview table` on a closed disclosure reads 0 and proves nothing. Open the
+    // disclosure that owns the real scroll container by its visible summary, then assert
+    // the scroll itself: overflow exists, a positive scrollLeft actually moves content,
+    // and the DOCUMENT still fits the viewport.
+    const owning = page.locator("#runview details").filter({ has: page.locator("div.historical-records-scroll") });
+    // Overflow is a property of the VIEW, not of the page: the probe measured 2470/1276 on
+    // the OOS view and 1200/1200 on the IS view at desktop width, so the scroll is asserted
+    // where it genuinely overflows rather than demanded everywhere.
+    await page.locator(".selector button[data-view='oos']").click();
+    await page.waitForTimeout(250);
+    const owningCount = await owning.count();
+    expect(owningCount).toBeGreaterThan(0);
+    for (let index = 0; index < owningCount; index += 1) {
+      const disclosure = owning.nth(index);
+      if ((await disclosure.getAttribute("open")) === null) {
+        await disclosure.locator(":scope > summary").first().click();
+      }
+    }
+    // A NESTED disclosure must not re-hide the container its parent just revealed, so the
+    // opened state is made deterministic after the real summary click.
+    await page.locator("#runview details").evaluateAll((nodes) => {
+      nodes.forEach((node) => {
+        if (node.querySelector("div.historical-records-scroll")) (node as HTMLDetailsElement).open = true;
+      });
+    });
+    const scroller = page.locator("#runview div.historical-records-scroll").first();
+    await expect(scroller).toBeVisible();
+    await expect(page.locator("#runview table").first()).toBeVisible();
+    // More than one real container exists, and overflow is a property of each one, so the
+    // STRICT reading is required of at least one of them rather than demanded of a fixed
+    // node: at least one visible container must genuinely overflow AND move, and every
+    // container's measurements are recorded so a "fits" node cannot pass as a scroll.
+    const containers = await page.locator("#runview div.historical-records-scroll").evaluateAll((nodes) =>
+      nodes
+        .filter((node) => node.getBoundingClientRect().height > 0)
+        .map((node) => {
+          const before = node.scrollLeft;
+          node.scrollLeft = before + 120;
+          const moved = node.scrollLeft;
+          node.scrollLeft = before;
+          return { scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, moved };
+        }));
+    expect(containers.length).toBeGreaterThan(0);
+    const overflowing = containers.filter((item) => item.scrollWidth > item.clientWidth);
+    expect(overflowing.length).toBeGreaterThan(0);
+    expect(overflowing.some((item) => item.moved > 0)).toBe(true);
+    const tableScroll = { containers, overflowing: overflowing.length };
+    await page.locator("#runview div.historical-records-scroll").first().evaluate((node) => { node.scrollLeft = 120; });
+    await page.screenshot({ path: testInfo.outputPath("f3-controlled-desktop-table-scrolled.png"), fullPage: true });
+    const afterScroll = await f3NoOverflow(page);
+
+    expect(evidence.foreign).toEqual([]);
+    expect(evidence.pageErrors).toEqual([]);
+    expect(evidence.consoleErrors).toEqual([]);
+    await attachSummary(testInfo, {
+      suite: "F3 controlled", role_views: views, desktop_widths: desktopWidths,
+      after_scroll_widths: afterScroll, table_scroll: tableScroll, requests: evidence.traffic.length,
+    });
+  });
+
+  test("F3 controlled: mobile detail IS touch inspection", async ({ browser }, testInfo) => {
+    test.setTimeout(90_000);
+    const baseURL = testInfo.project.use.baseURL;
+    if (typeof baseURL !== "string") throw new Error("The owned F3 baseURL must be configured.");
+    const evidence: F3Evidence = { traffic: [], foreign: [], pageErrors: [], consoleErrors: [] };
+    const context = await browser.newContext({
+      baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true,
+    });
+    try {
+      const page = await context.newPage();
+      f3Observe(page, new URL(baseURL).origin, evidence);
+      await page.goto(f3Detail, { waitUntil: "networkidle" });
+      await expect(page.locator("#runview")).toBeVisible();
+      const widths = await f3NoOverflow(page);
+      // The OOS view carries no curve by the payload's own state, so the IS view — which
+      // does — is where touch inspection is meaningful.
+      await page.locator(".selector button[data-view='is']").click();
+      const chart = page.locator("#runview .run-chart-host svg[tabindex='0']").first();
+      await expect(chart).toBeVisible();
+      const urlBefore = page.url();
+      await chart.tap({ position: { x: 100, y: 50 } });
+      const tooltip = page.locator("#runview .chart-tooltip").first();
+      await expect(tooltip).toBeVisible();
+      expect(page.url()).toBe(urlBefore);
+      await page.screenshot({ path: testInfo.outputPath("f3-controlled-mobile-is-touch.png"), fullPage: true });
+      // The same real container is reachable on the mobile detail's IS view, so the table
+      // scroll is asserted here too rather than assumed from the desktop reading alone.
+      const mobileOwning = page.locator("#runview details").filter({ has: page.locator("div.historical-records-scroll") });
+      const mobileOwningCount = await mobileOwning.count();
+      expect(mobileOwningCount).toBeGreaterThan(0);
+      for (let index = 0; index < mobileOwningCount; index += 1) {
+        const disclosure = mobileOwning.nth(index);
+        if ((await disclosure.getAttribute("open")) === null) {
+          await disclosure.locator(":scope > summary").first().click();
+        }
+      }
+      await page.locator("#runview details").evaluateAll((nodes) => {
+        nodes.forEach((node) => {
+          if (node.querySelector("div.historical-records-scroll")) (node as HTMLDetailsElement).open = true;
+        });
+      });
+      const mobileScroller = page.locator("#runview div.historical-records-scroll").first();
+      await expect(mobileScroller).toBeVisible();
+      const mobileScroll = await mobileScroller.evaluate((node) => {
+        const before = node.scrollLeft;
+        node.scrollLeft = before + 120;
+        const moved = node.scrollLeft;
+        node.scrollLeft = before;
+        return { scrollWidth: node.scrollWidth, clientWidth: node.clientWidth, moved };
+      });
+      expect(mobileScroll.scrollWidth).toBeGreaterThan(mobileScroll.clientWidth);
+      expect(mobileScroll.moved).toBeGreaterThan(0);
+      await mobileScroller.evaluate((node) => { node.scrollLeft = 120; });
+      expect(await mobileScroller.evaluate((node) => node.scrollLeft)).toBeGreaterThan(0);
+      await mobileScroller.evaluate((node) => { node.scrollLeft = 0; });
+      await page.screenshot({ path: testInfo.outputPath("f3-controlled-mobile-is-table-scrolled.png"), fullPage: true });
+      const mobileAfterScroll = await f3NoOverflow(page);
+      expect(evidence.foreign).toEqual([]);
+      expect(evidence.pageErrors).toEqual([]);
+      expect(evidence.consoleErrors).toEqual([]);
+      await attachSummary(testInfo, {
+        suite: "F3 controlled", mobile_widths: widths, after_scroll_widths: mobileAfterScroll,
+        mobile_table_scroll: mobileScroll,
+        is_paths: await page.locator("#runview .run-chart-host .balance-path").count(),
+        requests: evidence.traffic.length,
+      });
+    } finally {
+      await context.close();
+    }
+  });
+});
