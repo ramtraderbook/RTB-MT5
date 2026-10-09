@@ -244,8 +244,10 @@ def derive_references_from_text(relative: str, text: str) -> References:
     A consumer may contain an unrelated JSON loader and reuse names such as ``payload``.
     The old line-wide scan merged those references.  This small lexical walk follows only
     loader-derived bindings, including aliases, and chooses the loader that actually reads
-    ``capture``.  It is intentionally conservative: an unrecognised proof binding refuses
-    instead of shrinking the fixture.
+    ``capture``.  BOTH the sibling keys and the nested leaf paths are filtered by that same
+    loader provenance: a leaf a binding with no proof-loader origin produced is not a proof
+    requirement, while a proof loader's own nested leaf stays one.  It is intentionally
+    conservative: an unrecognised proof binding refuses instead of shrinking the fixture.
     """
     references = References()
     lines = text.splitlines()
@@ -265,6 +267,10 @@ def derive_references_from_text(relative: str, text: str) -> References:
     )
     bindings: dict[tuple[int, str], tuple[str, str, tuple[str, ...]]] = {}
     raw: list[tuple[str, str, tuple[str, ...], Location]] = []
+    # Nested-leaf candidates carry the loader that produced them, exactly as `raw` does,
+    # because a leaf is only a PROOF leaf when a proof loader derived it. Collected here and
+    # filtered below, since which loaders read `capture` is known only after the walk.
+    leaf_paths: list[tuple[str, bool, tuple[str, ...], Location]] = []
     all_bindings: list[str] = []
     depth = 0
 
@@ -321,15 +327,14 @@ def derive_references_from_text(relative: str, text: str) -> References:
                         origin = (inherited[0], inherited[1], inherited[2] + parts)
                         full_path = origin[2]
                         if full_path:
-                            target = (
-                                references.capture_leaf_paths
-                                if full_path[0] == "capture"
-                                else references.top_level_leaf_paths
+                            leaf_paths.append(
+                                (
+                                    origin[0],
+                                    full_path[0] == "capture",
+                                    full_path[1:] if full_path[0] == "capture" else full_path,
+                                    location,
+                                )
                             )
-                            key_path = (
-                                full_path[1:] if full_path[0] == "capture" else full_path
-                            )
-                            target.setdefault(key_path, []).append(location)
                         all_bindings.append(
                             f"{name} ({'capture view' if origin[1] == 'capture' else 'alias'})"
                         )
@@ -359,6 +364,17 @@ def derive_references_from_text(relative: str, text: str) -> References:
         # capture view). Nested leaves are validated by the consumer itself; treating every
         # chained property as a capture sibling would invent keys such as capture.roles.
         references.add(target, path[0], location)
+    for loader, captured, key_path, location in leaf_paths:
+        # The SAME provenance rule the sibling maps above already apply: a nested leaf an
+        # unrelated binding or a loader that never reads the proof produced is not a proof
+        # requirement, and demanding it refuses a genuine complete capture. A leaf a proof
+        # loader DID derive stays a requirement, by its exact nested path.
+        if loader not in proof_loaders:
+            continue
+        leaf_target = (
+            references.capture_leaf_paths if captured else references.top_level_leaf_paths
+        )
+        leaf_target.setdefault(key_path, []).append(location)
     if not references.capture:
         raise Refused(f"{relative} yielded no proof capture references")
     references.bindings[relative] = _unique(all_bindings)

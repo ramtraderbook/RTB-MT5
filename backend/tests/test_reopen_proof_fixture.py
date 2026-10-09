@@ -157,3 +157,80 @@ function proofCase() {
     references = module.derive_references_from_text("synthetic.test.mjs", source)
     assert set(references.top_level) == set()
     assert set(references.capture) == {"narrative_blocks"}
+
+
+def test_dto_alias_never_becomes_a_proof_leaf_requirement(tmp_path: Path) -> None:
+    """A complete capture stays extractable when an UNRELATED loader field is read.
+
+    Two loaders in one consumer is the shape that made the real accepted capture
+    unextractable: the API DTO yielded a top-level leaf path (`capital`) while the proof
+    reference yielded the capture leaves. A leaf requirement must carry the SAME loader
+    provenance the sibling maps already carry, and a genuine proof nested leaf must stay
+    a requirement. `extract()` itself is the entry point exercised here.
+    """
+    module = fixture_module()
+    source_text = """
+function capturedApiDto() { return JSON.parse(readFileSync(dtoPath, "utf8")); }
+function capturedProof() { return JSON.parse(readFileSync(proofPath, "utf8")); }
+const dto = capturedApiDto();
+const dtoCapital = dto.capital;
+const proof = capturedProof();
+const view = proof.capture;
+const roles = view.roles;
+const items = roles.items;
+export function render() { return [dtoCapital, items]; }
+"""
+    references = module.derive_references_from_text("synthetic.test.mjs", source_text)
+    assert set(references.top_level) == set()
+    assert set(references.top_level_leaf_paths) == set()
+    assert set(references.capture) == {"roles"}
+    assert set(references.capture_leaf_paths) == {(), ("roles",), ("roles", "items")}
+
+    module.CONSUMERS = ("synthetic.test.mjs",)
+    module.ROOT = tmp_path
+    consumer = tmp_path / "synthetic.test.mjs"
+    consumer.write_text(source_text, encoding="utf-8")
+    try:
+        core, _, _, _ = module.extract({"capture": {"roles": {"items": [1]}}})
+        assert core == {"capture": {"roles": {"items": [1]}}}
+        # The genuine proof nested leaf is still required, by its exact path.
+        with pytest.raises(module.Refused, match=r"capture\.roles\.items"):
+            module.extract({"capture": {"roles": {}}})
+    finally:
+        consumer.unlink()
+
+
+def test_nonproof_binding_cannot_add_a_capture_leaf_requirement(tmp_path: Path) -> None:
+    """A capture-rooted leaf that no PROOF loader produced is not a requirement.
+
+    The contamination control for the other leaf map: here a binding with no loader
+    provenance at all reads a `.capture.<leaf>` shape. It must not make `capture.roles`
+    a demand, while the proof loader's own `source` leaf must remain one.
+    """
+    module = fixture_module()
+    source_text = """
+function capturedProof() { return JSON.parse(readFileSync(proofPath, "utf8")); }
+const dtoBlock = { capture: { roles: [{ role: "initial_is" }] } };
+const dtoView = dtoBlock.capture;
+const dtoRoles = dtoView.roles;
+const proof = capturedProof();
+const view = proof.capture;
+const source = view.source;
+export function render() { return [dtoRoles, source]; }
+"""
+    references = module.derive_references_from_text("synthetic.test.mjs", source_text)
+    assert set(references.top_level) == set()
+    assert set(references.capture) == {"source"}
+    assert set(references.capture_leaf_paths) == {(), ("source",)}
+
+    module.CONSUMERS = ("synthetic.test.mjs",)
+    module.ROOT = tmp_path
+    consumer = tmp_path / "synthetic.test.mjs"
+    consumer.write_text(source_text, encoding="utf-8")
+    try:
+        core, _, _, _ = module.extract({"capture": {"source": "real_three_role_driver_capture"}})
+        assert core == {"capture": {"source": "real_three_role_driver_capture"}}
+        with pytest.raises(module.Refused, match=r"capture\.source"):
+            module.extract({"capture": {}})
+    finally:
+        consumer.unlink()
