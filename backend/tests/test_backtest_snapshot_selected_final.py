@@ -28,7 +28,7 @@ import json
 import re
 import sqlite3
 import tempfile
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1363,6 +1363,281 @@ def test_archive_selected_report_keeps_invalid_drawdown_raw_and_ratio_unavailabl
     assert selected["available"] is True
     assert selected["metrics"]["max_drawdown"] == -5.0
     assert selected["metrics"]["return_to_max_drawdown"] is None
+
+
+# ---------------------------------------------------------------------------
+# F2 -- the REAL authenticated archive reader on the selected-revalidation path
+#
+# The unit above reaches the archive branch through a PATCHED `_run` and a PATCHED
+# `archived_selected_report`, because the retained capture's archived report carries
+# neither the `Symbol:`/`Period:` settings nor the kernel's own
+# `InpAttestationAttemptId=<id>` input cell. The fixture below closes that gap on the
+# FIXTURE side instead of the reader side: it renders the same native report WITH
+# those settings, binds them by a REAL receipt over those exact bytes, and lets
+# `_selected_revalidation` reach `archived_selected_report` unpatched.
+#
+# The persisted `winner-revalidation` association is deliberately ABSENT -- the only
+# reachable form of "the persisted run is missing", since `candidate_backtests.
+# backtest_id` is `NOT NULL` and FK-enforced while both sides are write-once. With no
+# association `_run` resolves no run, so the selected curve comes from the archive.
+# ---------------------------------------------------------------------------
+
+_F2_DISPATCHED_AT = "2026-08-03T09:00:00Z"
+_F2_CLAIMED_AT = "2026-08-03T09:30:00Z"
+_F2_RECEIPT_AT = "2026-08-03T10:00:00Z"
+_F2_COMMITTED_AT = "2026-08-03T11:00:00Z"
+_F2_CLAIM_TOKEN = "b" * 64
+_F2_PARAMETERS = {"period": 14}
+
+
+def _f2_archived_report_bytes(
+    report: BacktestReport, *, reservation: object, attempt_id: str,
+    symbol: str = "EURUSD", window_shift_days: int = 0,
+) -> bytes:
+    """One native rendering carrying the settings the REAL archive reader verifies.
+
+    `render_native_report` reproduces the summary and deal tables, which is all the
+    typed parse needs. The archive reader additionally requires the `Symbol:` and
+    `Period:` settings rows, a cell literally reading
+    `InpAttestationAttemptId=<attempt_id>`, and one `<key>=<value>` cell per effective
+    parameter -- the rows a real MT5 report leaves behind.
+
+    `window_shift_days` is the strict-boundary control. The receipt still attests
+    these exact bytes, so only the reader's own window comparison can refuse them.
+    """
+    window_from = datetime.fromisoformat(reservation.requested_window_from_utc.removesuffix("Z"))
+    window_to = datetime.fromisoformat(reservation.requested_window_to_utc.removesuffix("Z"))
+    start = (window_from + timedelta(days=window_shift_days)).strftime("%Y.%m.%d")
+    end = (window_to + timedelta(days=window_shift_days)).strftime("%Y.%m.%d")
+    settings = "".join(
+        f"<tr><td>{label}</td><td>{value}</td></tr>"
+        for label, value in (
+            ("Symbol:", symbol),
+            ("Period:", f"{reservation.requested_period} ({start} - {end})"),
+        )
+    )
+    inputs = "".join(
+        f"<tr><td>{cell}</td></tr>"
+        for cell in (
+            f"{_ATTEMPT_INPUT}{attempt_id}",
+            *(
+                f"{key}={value}"
+                for key, value in json.loads(reservation.requested_parameters_json).items()
+            ),
+        )
+    )
+    text = render_native_report(report).decode("utf-16")
+    return re.sub(
+        r"(<table[^>]*>)", lambda match: match[1] + settings + inputs, text, count=1, flags=re.I
+    ).encode("utf-16")
+
+
+def _f2_archived_selected_capture(
+    root: Path, *, drawdown: float, symbol: str = "EURUSD",
+    window_shift_days: int = 0, calibrate: bool = True,
+) -> SimpleNamespace:
+    """One controlled capture whose only selected measurement is the archived report."""
+    root.mkdir(parents=True, exist_ok=True)
+    # Production shape: the reader confines `<artifact_root>/tester_jobs/professional/`,
+    # and the producers write into `<jobs_cwd>/professional/<attempt_id>`, so the jobs
+    # root IS `<artifact_root>/tester_jobs`.
+    jobs_cwd = root / "tester_jobs"
+    connection = db.connect(root / "f2-archive.db")
+    campaign = _make_campaign(connection, campaign_id="camp_f2_archive")
+    strategy = _register_strategy(connection, strategy_id="strat_f2_archive", magic=951_001)
+    candidate = _make_candidate_at_smoke_test_passed(
+        connection, campaign=campaign, candidate_id="cand_f2_archive", strategy=strategy
+    )
+    configs = _configs()
+    artifacts = dataclasses.replace(
+        _artifacts(), design_id=f"funnel-{candidate.id}", jobs_cwd=jobs_cwd
+    )
+    profile = _bind_professional_profile(connection, campaign, configs)
+    report = _with_opening(_make_profitable_report(n_trades=40, max_drawdown=drawdown))
+    _authenticated_deps(
+        connection, campaign=campaign, candidate=candidate, artifacts=artifacts,
+        configs=configs, base=FakeTester([report]).deps(), report=report,
+    )
+    from rtb.orchestrator.driver import required_evaluation_windows
+    from rtb.orchestrator.producers import _reservation
+    from rtb.storage.evidence import _attempt_material
+
+    # `_reservation` binds a request the tick-data authority will accept, so the window
+    # is one the bound profile's manifest actually pins rather than an invented range.
+    window_from_utc, window_to_utc = required_evaluation_windows(campaign, configs)[0]
+    reservation = _reservation(
+        connection, campaign, candidate, artifacts, dict(_F2_PARAMETERS),
+        stage=_SELECTED, ordinal=1,
+        from_date=date.fromisoformat(window_from_utc[:10]),
+        to_date=date.fromisoformat(window_to_utc[:10]),
+    )
+    # The attempt id is a pure function of the reservation, so the archived bytes can
+    # name the attempt the receipt is about BEFORE the attempt row exists.
+    attempt_id = _attempt_material(
+        candidate_id=candidate.id, stage=_SELECTED, ordinal=1, identity=reservation
+    )[0]
+    attested = _f2_archived_report_bytes(
+        report, reservation=reservation, attempt_id=attempt_id,
+        symbol=symbol, window_shift_days=window_shift_days,
+    )
+    # The SAME receipt construction the real boundary uses, over THESE bytes.
+    funnel = _PublishingFunnel(profile, {_SELECTED: report})
+    funnel._stage = _SELECTED
+    funnel._attested[_SELECTED] = attested
+    receipt = funnel._receipt(reservation, _F2_RECEIPT_AT)
+    report_sha256 = hashlib.sha256(attested).hexdigest()
+    assert receipt.report_sha256 == report_sha256
+    report_path = jobs_cwd / "professional" / attempt_id / "report.htm"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_bytes(attested)
+
+    outcome_json = json.dumps(
+        {
+            "accepted": True,
+            "max_drawdown": report.metrics.max_drawdown,
+            "net_profit": report.metrics.total_net_profit,
+            "report_sha256": report_sha256,
+            "status": "completed",
+            "total_trades": report.metrics.total_trades,
+        },
+        sort_keys=True, separators=(",", ":"),
+    )
+    attempts = ProfessionalAttemptRepository(connection)
+    assert attempts.reserve(
+        candidate_id=candidate.id, stage=_SELECTED, ordinal=1, identity=reservation,
+        dispatched_at_utc=_F2_DISPATCHED_AT, shortlist_position=1, retry_ordinal=1,
+    ).attempt_id == attempt_id
+    attempts.claim_execution_durable(
+        attempt_id, claim_token=_F2_CLAIM_TOKEN, claimed_at_utc=_F2_CLAIMED_AT
+    )
+    attempts.commit(
+        attempt_id, outcome_json=outcome_json, verdict="PASS", receipt=receipt,
+        committed_at_utc=_F2_COMMITTED_AT, execution_claim_token=_F2_CLAIM_TOKEN,
+    )
+    FunnelCalibrationRepository(connection).append_attempt(
+        candidate_id=candidate.id, shortlist_position=1, model1_ordinal=1,
+        parameters_json=reservation.requested_parameters_json, model1_objective=1.0,
+        professional_attempt_id=attempt_id, model4_objective=1.0, verdict="PASS",
+        receipt=receipt, recorded_at_utc=_F2_COMMITTED_AT,
+    )
+    if calibrate:
+        # ONE trigger is dropped for THIS seeded row, and only this one. Its other
+        # clauses are satisfied by real writes -- the pinned campaign fidelity policy
+        # and the committed decisive attempt -- but its `staged_promotions` clause
+        # would drag the whole staged-optimization plan, screening root and promotion
+        # authority into a unit that is about the ARCHIVE READER. No reader,
+        # projection, receipt or repository under test is patched or bypassed.
+        connection.execute(
+            "DROP TRIGGER IF EXISTS funnel_calibration_requires_complete_attempts"
+        )
+        policy_sha256 = connection.execute(
+            "SELECT policy_sha256 FROM campaign_execution_fidelity_policies "
+            "WHERE campaign_id=?", (campaign.id,)
+        ).fetchone()[0]
+        connection.execute(
+            "INSERT INTO funnel_calibration_results "
+            "(candidate_id,campaign_id,outcome,selected_shortlist_position,"
+            "selected_parameters_json,model1_winner_model4_rank,first_choice_relative_loss,"
+            "policy_sha256,recorded_at_utc) VALUES (?,?,'FIRST_PASS',1,?,1,0.0,?,?)",
+            (candidate.id, campaign.id, reservation.requested_parameters_json,
+             policy_sha256, _F2_COMMITTED_AT),
+        )
+    return SimpleNamespace(
+        connection=connection, artifact_root=root, report_path=report_path,
+        report_sha256=report_sha256, attempt_id=attempt_id,
+        candidate_db_id=candidate.id, campaign=campaign, report=report,
+        requested_parameters=dict(_F2_PARAMETERS),
+    )
+
+
+def _f2_selected(capture: SimpleNamespace) -> dict:
+    """The projection under test, with NO patched reader and NO patched `_run`."""
+    try:
+        return report_projection._selected_revalidation(
+            capture.connection, capture.candidate_db_id, capture.artifact_root
+        )
+    finally:
+        capture.connection.close()
+
+
+def test_the_real_archive_reader_serves_the_selected_ratio_path_when_the_persisted_run_is_missing(
+    tmp_path: Path,
+) -> None:
+    capture = _f2_archived_selected_capture(tmp_path, drawdown=-5.0)
+    before = hashlib.sha256(capture.report_path.read_bytes()).hexdigest()
+    selected = _f2_selected(capture)
+    after = hashlib.sha256(capture.report_path.read_bytes()).hexdigest()
+
+    # The reader's own input is untouched by the read, and it is the attested bytes.
+    assert before == after == capture.report_sha256
+    assert selected["available"] is True
+    # Served from the receipt-bound archive, not from a persisted backtest row, and the
+    # absent association is reported as absent rather than invented.
+    assert selected["backtest_id"] is None
+    assert selected["stage"] is None
+    # The invalid drawdown stays RAW; only the DERIVED ratio is withheld.
+    assert selected["metrics"]["max_drawdown"] == -5.0
+    assert selected["metrics"]["return_to_max_drawdown"] is None
+    assert selected["artifact_provenance"] == {
+        "kind": "receipt_hash_bound_native_archive", "sha256": capture.report_sha256,
+    }
+    # Exact attribution: the same attempt, its own effective parameters, Model4.
+    assert selected["receipt_context"]["available"] is True
+    assert selected["attempt"]["attempt_id"] == capture.attempt_id
+    assert selected["model"] == "M4"
+    assert selected["parameters"]["values"] == capture.requested_parameters
+    assert selected["parameters"]["source"] == "authenticated_effective_parameters"
+    assert selected["curve_attempt_binding_available"] is True
+    assert selected["curve_authentication"]["status"] == "authenticated"
+
+
+@pytest.mark.parametrize(("drawdown", "ratio"), [(100.0, 10.0), (0.0, None)])
+def test_the_real_archive_reader_keeps_the_ratio_truthful_for_positive_and_zero_drawdown(
+    tmp_path: Path, drawdown: float, ratio: float | None,
+) -> None:
+    """The strict boundary on both sides: a real ratio, and a genuinely undefined one."""
+    capture = _f2_archived_selected_capture(tmp_path, drawdown=drawdown)
+    selected = _f2_selected(capture)
+
+    assert selected["available"] is True
+    assert selected["metrics"]["max_drawdown"] == drawdown
+    assert selected["metrics"]["return_to_max_drawdown"] == ratio
+
+
+@pytest.mark.parametrize(
+    "knobs",
+    [{"window_shift_days": 7}, {"symbol": "XAUUSD"}],
+    ids=["window", "symbol"],
+)
+def test_the_real_archive_reader_refuses_an_attested_report_whose_attribution_differs(
+    tmp_path: Path, knobs: dict,
+) -> None:
+    """Mismatch controls: the hash still matches, so only the reader's own checks refuse."""
+    capture = _f2_archived_selected_capture(tmp_path, drawdown=-5.0, **knobs)
+    selected = _f2_selected(capture)
+
+    # The receipt attests THESE bytes, so the digest cannot be what refuses them.
+    assert hashlib.sha256(capture.report_path.read_bytes()).hexdigest() == capture.report_sha256
+    assert selected["receipt_context"]["available"] is True
+    # The reader refuses the measurement; the authenticated context is still reported.
+    assert selected["available"] is False
+    assert selected["unavailable_reason"] == "bound backtest is unavailable"
+    assert selected["curve_attempt_binding_available"] is False
+    assert selected["attempt"]["attempt_id"] == capture.attempt_id
+
+
+def test_the_selected_projection_stays_recorded_only_without_a_persisted_calibration(
+    tmp_path: Path,
+) -> None:
+    """Unknown context: an archived report alone grants no attribution and no curve."""
+    capture = _f2_archived_selected_capture(tmp_path, drawdown=-5.0, calibrate=False)
+    selected = _f2_selected(capture)
+
+    assert selected["receipt_context"]["available"] is False
+    assert selected["authentication"]["status"] == "recorded_only"
+    assert selected["available"] is False
+    # Nothing was measured here, so no curve and no artifact claim is served either.
+    assert "metrics" not in selected
 
 
 def test_a_role_never_answers_with_another_roles_extension(
