@@ -4653,9 +4653,11 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
         monkeypatch, db_path=rtb_db_path, workspace_root=tmp_path / "generation",
         fake_mt5=fake_mt5, campaign_id=seed.campaign_id,
     )
+    import sys
+
     import rtb.campaign_creation as campaign_creation
-    import rtb.mcp.research_workflow as workflow
     import rtb.operator_jobs.admission as admission
+    import rtb.operator_jobs.supervisor as supervisor
     class _CampaignClock(datetime):
         @classmethod
         def now(cls, _tz=None):
@@ -4667,12 +4669,16 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
     config["optimization"]["promotion_shortlist_k"] = 2
     config_path.write_text(json.dumps(config), encoding="utf-8")
     profile = config_path
-    # These are the isolated durable-admission seams; no subprocess is launched.
+    # Fail before a detached owner is created if the test's launch seam regresses.
+    def refuse_detached_handoff(_self, *_args):
+        raise AssertionError("screening test reached the real detached-owner handoff")
+    monkeypatch.setattr(supervisor.DetachedOwnerLauncher, "handoff", refuse_detached_handoff)
     context = next(cell.cell_contents for cell in server._tool_definitions["drive_candidate"].handler.__closure__  # type: ignore[attr-defined]
                    if type(cell.cell_contents).__name__ == "ResearchWorkflowContext")
     object.__setattr__(context, "pipeline_profile_root", config_path.parent)
     object.__setattr__(context, "registry_path", tmp_path / "terminals.yaml")
-    monkeypatch.setattr(workflow, "launch_job", lambda *_args: None)
+    launch_requests: list[tuple[Path, str, tuple[str, ...]]] = []
+    object.__setattr__(context, "launch_fn", lambda db_path, job_id, args: launch_requests.append((db_path, job_id, args)))
     monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
     monkeypatch.setattr(admission, "_validate", lambda _arguments: None)
     _patch_orchestrator_boundaries(
@@ -4771,6 +4777,17 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
             "candidate_id": candidate_id, "terminal_id": "research_01", "profile": profile.name,
             "oos_spend_confirmed": True,
         }))
+        assert len(launch_requests) == 1
+        launched_db, launched_job_id, launched_args = launch_requests[0]
+        assert launched_db == rtb_db_path.resolve() and launched_db.is_relative_to(tmp_path)
+        assert launched_job_id == results["drive_candidate"]["job_id"]
+        assert launched_args[:5] == (
+            str(Path(sys.executable).resolve()), "-m", "rtb.orchestrator", "--candidate-id", candidate_id,
+        )
+        assert launched_args[launched_args.index("--db") + 1] == str(launched_db)
+        assert launched_args[launched_args.index("--terminal-id") + 1] == "research_01"
+        assert launched_args[launched_args.index("--config") + 1] == str(config_path)
+        assert launched_args[launched_args.index("--oos-spend-confirmed") + 1] == "true"
         document, _ = orchestrator_main._drive(_orchestrator_argv(
             candidate_id=candidate_id, db_path=rtb_db_path, config_path=config_path,
             workspace_root=tmp_path / "generation", oos_spend_confirmed=True,
