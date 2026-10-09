@@ -60,5 +60,9 @@ This file and its Engram mirror must be read back and reported with observation 
 **Tracker-only checkpoint (2026-10-09).** D3 landed as two commits on the allowed paths only:
 `e5a0438f49a20df9752a55ea07599e0c10e9ac80` (`test(final-results): restore bound snapshot and
 initial-is oracles`) and `57329302c81aa6ab5e927eedded166ac35d991af` (`test(final-results): bind
-initial-is identity to the dispatched context`). The D4 commit SHA is recorded at a later tracker-only
-checkpoint rather than inside its own commit.
+initial-is identity to the dispatched context`). D4 landed as
+`daa1fc07f0206be475edb9e1753949dd52ac30f1` (`test(final-results): preserve legacy receipt and
+selected ingest test contracts`), also on exact allowed tracked paths only. This tracker-only checkpoint
+records the work-unit identities after their commits without a self-referential commit hash. D5–D7
+and independent functional verification remain pending; no native pilot, RDD review or publication
+was performed.
