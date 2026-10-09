@@ -37,6 +37,46 @@ function capturedApiDto() {
   return artifact.dto;
 }
 
+/* THE MOCK REGISTERED RUN — and "mock" in the name is load-bearing.
+ *
+ * It is built HERE, it carries only mock identifiers and a mock currency, and its one job is to
+ * make the page render the AUTHENTICATED branch of the registered-run disclosure beside the
+ * captured historical curve. It is NOT the captured XAUUSD run, NOT a native attempt, NOT a
+ * receipt, NOT an operator decision and NOT historical evidence. The label that uses it asserts
+ * the captured fixture's own `recorded_only` status and its own count of 75 in the same breath,
+ * so the simulation can never be read as authenticating that captured history. */
+function mockAuthenticatedRegisteredRun() {
+  return {
+    available: true,
+    kind: "mock_ui_branch_run",
+    label: "Ejecución registrada simulada (rama UI)",
+    model: "M4",
+    stage: "final-oos",
+    symbol: "MOCKUI",
+    timeframe: "M15",
+    authentication: { available: true, status: "authenticated", limitation: null, mock_only: true },
+    curve_authentication: { status: "authenticated", mock_only: true },
+    attempt: { attempt_id: "mock-attempt-ui-branch-0001" },
+    profile: { profile_id: "mock-profile-ui-branch-0001" },
+    receipt_context: {
+      available: true,
+      model: "M4",
+      mock_only: true,
+      currency: { status: "available", value: "MOCKCUR" },
+      observed_clock: { status: "available", value: "utc" },
+      effective_window: { from_utc: "2025-01-01", to_utc: "2025-06-30" },
+      receipt_reference: { status: "available", value: "mock-receipt-ui-branch-0001" },
+    },
+    metrics: { total_net_profit: 1000, total_trades: 2, final_balance: 2000, profit_factor: 1.5, max_drawdown: 100 },
+    final_balance: 2000,
+    capital: { available: true, initial: 1000, at_utc: "2025-01-01T00:00:00Z" },
+    balance: { available: true, kind: "realized_balance", samples: [
+      { time_utc: "2025-01-01T00:00:00Z", balance: 1000, drawdown: 0 },
+      { time_utc: "2025-06-30T00:00:00Z", balance: 2000, drawdown: 0 },
+    ] },
+  };
+}
+
 describe("final-results routes and chart inspection", () => {
   it("renders the actual captured IS and OOS reports through their own DOM cards", async () => {
     const payload = capturedApiDto();
@@ -245,28 +285,32 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
-  it("keeps an authenticated run's own curve apart from the archived report's own count", async () => {
-    /* DETERMINISTIC AND TRACKED: the committed captured DTO is the ONLY observation here,
-     * with the two facts this page must keep apart made explicit -- the registered run is
-     * authenticated and carries its own curve, while the archived report keeps a closing-deal
-     * count of its OWN (31, never the registered run's 75). Nothing machine-local is read: the
-     * label this replaces resolved a capture that lives on one workstation only, so a clean
-     * checkout could not run it at all. */
+  it("keeps the captured archived count and a simulated authenticated run apart", async () => {
+    /* PROVENANCE FIRST, and from the TRACKED fixture: the archived XAUUSD report keeps its OWN
+     * closing-deal count of 75 and its registered run is `recorded_only`. Neither is overridden
+     * anywhere in this label, and the count is asserted AGAIN after the render to prove this test
+     * never rewrote it. Nothing machine-local is read: the label this replaces resolved a capture
+     * that lives on one workstation only, so a clean checkout could not run it at all.
+     *
+     * The authenticated branch of the disclosure is exercised with the TEST-ONLY SYNTHETIC run
+     * from `mockAuthenticatedRegisteredRun()`, whose `authenticated` status is a UI BRANCH
+     * SIMULATION and not native or historical evidence -- which is exactly why the captured run's
+     * own `recorded_only` status is asserted here beside it. */
     const payload = structuredClone(capturedApiDto());
     const archivedCount = payload.historical_reported_oos.documented_metrics.summary.values
       .find((item) => item.field === "trade_count");
-    archivedCount.value = 31;
-    expect(archivedCount).toMatchObject({ value: 31, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
-    payload.final_oos = {
-      ...payload.final_oos,
-      authentication: { available: true, status: "authenticated" },
-      capital: { available: true, initial: 1000, at_utc: "2025-01-01T00:00:00Z" },
-      balance: { available: true, kind: "realized_balance", samples: [
-        { time_utc: "2025-01-01T00:00:00Z", balance: 1000, drawdown: 0 },
-        { time_utc: "2025-06-30T00:00:00Z", balance: 1750, drawdown: 0 },
-      ] },
-    };
-    expect(payload.final_oos.authentication.status).toBe("authenticated");
+    expect(archivedCount).toMatchObject({ value: 75, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
+    expect(payload.final_oos.authentication.status).toBe("recorded_only");
+    const mockRun = mockAuthenticatedRegisteredRun();
+    expect(mockRun.authentication.status).toBe("authenticated");
+    // The mock is NOT the captured run: every identity it carries is its own, and it inherits
+    // nothing from the captured payload.
+    expect(mockRun.attempt.attempt_id).toMatch(/^mock-/);
+    expect(mockRun.profile.profile_id).toMatch(/^mock-/);
+    expect(mockRun.receipt_context.receipt_reference.value).toMatch(/^mock-/);
+    expect(mockRun.candidate_id).toBeUndefined();
+    expect(mockRun.symbol).not.toBe(payload.final_oos.symbol);
+    payload.final_oos = mockRun;
     await withShell(() => vi.fn((url) => String(url).includes("/sources/")
       ? Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))
       : Promise.resolve(new Response(JSON.stringify(EMPTY_CATALOGUE), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
@@ -275,7 +319,7 @@ describe("final-results routes and chart inspection", () => {
       await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
       const card = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
       expect(card.querySelector("dt").textContent).toBe("Deals de cierre informados");
-      expect(card.querySelector("dd span").textContent).toBe("31");
+      expect(card.querySelector("dd span").textContent).toBe("75");
       expect(card.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
       const historicalPanel = document.querySelector("#historical-oos-panel");
       const primarySummary = historicalPanel.querySelector(".primary-summary");
@@ -297,9 +341,21 @@ describe("final-results routes and chart inspection", () => {
       disclosure.dispatchEvent(new Event("toggle"));
       expect(disclosure.querySelector(".run-chart-host .balance-path")).not.toBeNull();
       expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
+      // The captured fixture is STILL the tracked one after this render: its count was never
+      // rewritten, the archived panel showed that captured 75, and the authenticated label
+      // belongs to the separate mock -- which the page states in its own visible terms, since
+      // the simulated run's currency is the mock token and never a real one.
+      expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count").value).toBe(75);
+      expect(document.querySelector("#historical-oos-panel [data-summary-field='trade_count'] dd span").textContent).toBe("75");
+      const registeredContext = document.querySelector("#resultado > .selected-context");
+      expect(registeredContext.textContent).toContain("MOCKCUR");
+      expect(registeredContext.textContent).not.toContain("XAUUSD");
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
       expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      // ...and the payload's registered run is the MOCK, never the captured run relabelled.
+      expect(payload.final_oos.authentication.status).toBe("authenticated");
+      expect(payload.final_oos.receipt_context.receipt_reference.value).toMatch(/^mock-/);
     });
   });
   it("keeps a contrasting native final-OOS curve separate from the captured DTO", async () => {
