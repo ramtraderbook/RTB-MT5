@@ -709,8 +709,39 @@ class TestAuthenticatedSuccessfulFlows:
             "SELECT COUNT(*) FROM candidate_backtests WHERE candidate_id=? "
             "AND stage='winner-revalidation'", (candidate.id,),
         ).fetchone()[0] == 1
-        is_backtest = BacktestRepository(conn).get_by_run_hash(run_hash(is_report, binding))
+        # THE INITIAL IN-SAMPLE RUN IS RE-READ FROM ITS COMMITTED CANDIDATE STAGE,
+        # never re-derived from a bare `run_hash(report, binding)`. The drive binds this
+        # stage with its effective inputs and evaluation window, and `run_hash` folds
+        # exactly that context into the identity (`ingest.py` execution_context), so a
+        # bare hash is the digest of a DIFFERENT document -- a key that never existed.
+        # The retained candidate-stage row is the oracle for the canonical contextual
+        # identity, and its distinctness from the selected revalidation and the OOS
+        # look is what the assertions below protect.
+        committed_initial_is = conn.execute(
+            "SELECT backtest_id, recorded_at_utc, inputs_json, evaluation_from_utc, "
+            "evaluation_to_utc FROM candidate_backtests "
+            "WHERE candidate_id = ? AND stage = 'in-sample'",
+            (candidate.id,),
+        ).fetchone()
+        assert committed_initial_is is not None, (
+            "the initial in-sample run was never bound to its candidate stage"
+        )
+        is_backtest = BacktestRepository(conn).get(committed_initial_is[0])
         assert is_backtest is not None
+        initial_is_stage = CandidateStageBinding(
+            candidate_id=candidate.id,
+            stage="in-sample",
+            recorded_at_utc=committed_initial_is[1],
+            inputs_json=committed_initial_is[2],
+            evaluation_from_utc=committed_initial_is[3],
+            evaluation_to_utc=committed_initial_is[4],
+        )
+        assert is_backtest.run_hash == run_hash(is_report, binding, initial_is_stage), (
+            "the retained initial-IS row must restate its canonical contextual identity"
+        )
+        assert is_backtest.run_hash != run_hash(is_report, binding), (
+            "the context-free hash is not this run's identity"
+        )
         assert oos.backtest_id != is_backtest.id
         real_deals = DealRepository(conn).list_for_backtest(mc.backtest_id)
         assert len(real_deals) == 80

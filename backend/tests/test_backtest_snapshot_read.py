@@ -50,8 +50,10 @@ from rtb.api.deps import ApiSettings
 from rtb.backtest_snapshot_contract import (
     SUMMARY_NUMERIC_FIELDS,
     SUMMARY_TIMESTAMP_FIELDS,
+    RichAnalysis,
     RunRole,
     SnapshotIdentity,
+    rich_content_sha256,
 )
 from rtb.native_report import parse_report_bytes
 from rtb.reporting.models import RunIdentity
@@ -220,21 +222,61 @@ def test_raw_digest_mismatch_is_an_honest_absence(tmp_path: Path) -> None:
     )
 
 
-def test_rich_payload_bound_to_another_snapshot_is_an_honest_absence(tmp_path: Path) -> None:
-    conn, _candidate_id, backtest_id = _seeded(tmp_path, with_extension=True)
-    row_id = snapshot_identity_rows(conn, backtest_id)[0].id
+def _tamper_rich_snapshot_reference(conn: sqlite3.Connection, row_id: int) -> str:
+    """Point the persisted rich payload at a foreign snapshot identity.
+
+    Returns the tampered JSON TEXT so each caller decides what to persist; this
+    helper deliberately does NOT hash anything, because the two cases below differ
+    in exactly that: one stays self-consistent and one does not.
+    """
     rich = json.loads(conn.execute(
         "SELECT rich_json FROM backtest_snapshots WHERE id=?", (row_id,)
     ).fetchone()[0])
     rich["snapshot_content_sha256"] = "0" * 64
+    return json.dumps(rich)
+
+
+def test_rich_payload_bound_to_another_snapshot_is_an_honest_absence(tmp_path: Path) -> None:
+    """A SELF-CONSISTENT rich payload for a different snapshot is still absence.
+
+    The tampered payload is re-hashed with the canonical `rich_content_sha256` and
+    the row's own digest is updated with it, so the content-digest guard cannot
+    answer for the binding guard: the refusal below is the binding check's, reached
+    on evidence that is internally consistent. The write-once trigger is dropped for
+    this one test-owned statement, exactly as its two neighbours above do.
+    """
+    conn, _candidate_id, backtest_id = _seeded(tmp_path, with_extension=True)
+    row_id = snapshot_identity_rows(conn, backtest_id)[0].id
+    tampered = RichAnalysis.model_validate_json(_tamper_rich_snapshot_reference(conn, row_id))
     conn.execute("DROP TRIGGER backtest_snapshots_no_update")
-    conn.execute("UPDATE backtest_snapshots SET rich_json=? WHERE id=?",
-                 (json.dumps(rich), row_id))
+    conn.execute(
+        "UPDATE backtest_snapshots SET rich_json=?, rich_content_sha256=? WHERE id=?",
+        (tampered.to_json(), rich_content_sha256(tampered), row_id),
+    )
     projection = snapshot_projection(conn, backtest_id)
     assert projection["available"] is False
     assert projection["unavailable_reason"] == (
         "persisted_rich_payload_is_bound_to_a_different_snapshot"
     )
+    # The evidence that EXISTS stays visible even when the typed payload is refused.
+    assert projection["evidence"]["raw_report_sha256"] == hashlib.sha256(REPORT_BYTES).hexdigest()
+
+
+def test_tampered_rich_payload_without_rehashing_is_an_honest_absence(tmp_path: Path) -> None:
+    """NEGATIVE CONTROL for the node above: corruption WITHOUT re-hashing stops early.
+
+    Nothing recomputes the digest here, so the very first rich-payload check refuses
+    and the binding check is never reached. Without this arm, the binding assertion
+    above would be satisfied by the digest guard and would prove nothing about it.
+    """
+    conn, _candidate_id, backtest_id = _seeded(tmp_path, with_extension=True)
+    row_id = snapshot_identity_rows(conn, backtest_id)[0].id
+    conn.execute("DROP TRIGGER backtest_snapshots_no_update")
+    conn.execute("UPDATE backtest_snapshots SET rich_json=? WHERE id=?",
+                 (_tamper_rich_snapshot_reference(conn, row_id), row_id))
+    projection = snapshot_projection(conn, backtest_id)
+    assert projection["available"] is False
+    assert projection["unavailable_reason"] == "persisted_rich_content_digest_mismatch"
 
 
 # --------------------------------------------------------------------------- #

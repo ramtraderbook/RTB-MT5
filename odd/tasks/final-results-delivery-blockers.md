@@ -1,0 +1,54 @@
+# Final-results delivery blockers — bounded test repair
+
+**Status:** D3 complete with focused evidence, independent verification pending; D4–D7 pending. Delivery remains blocked. **Owner:** this Pi worker for D3–D4; root orchestrates independent verification and delivery. **Authorization:** the user's existing explicit authorization to diagnose and correct final-results publication blockers; no new production behavior, RDD, native MT5, release, or remote mutation is granted by this document.
+
+## Objective and scope
+
+Restore four deterministic backend test contracts without weakening production evidence. Branch-owned oracles: rich-payload digest versus binding (ordinal 1206) and contextual initial-IS run identity (4750). Inherited malformed doubles: legacy receipt with absent post-run evidence (4602) and selected-revalidation transaction connection (4709). The old quiet full-suite output has no node IDs or exit; the ordinal mapping is **tentative** (matching count/selection is not proof of old execution order), while focused reproductions are direct evidence. Distinct from the older [closure tracker](final-results-closure-blockers.md); do not rewrite historical evidence.
+
+| Old marker | Current disposition | Authority |
+|---:|---|---|
+| 824 | Passed isolated and module context; old-suite failure unexplained | D6 |
+| 1206 | Reproduced HEAD red, base green; digest guard preempts stale binding oracle | D3 |
+| 4300 | Module-context timed-join liveness red, mechanism unresolved | D5 |
+| 4602 | Reproduced HEAD and base red; legacy receipt double omitted an attribute that must be `None` | D4 |
+| 4709 | `[False]` red on `object()` connection, `[True]` green; inherited test double | D4 |
+| 4750 | HEAD red/base-driver green; bare hash omits persisted initial-IS execution context | D3 |
+| 5093, 5094 | Both arms pass focused; old-suite failures unexplained | D6 |
+
+Evidence: [first diagnosis](../../.rtb-oos-visual-check/final-results-delivery-02/diagnosis/DIAGNOSIS.md) (SHA-256 `22ddcbdba5d5b5702f54b1823da687578b613f692cccb5aef5a47472df2d65f6`) and [second diagnosis](../../.rtb-oos-visual-check/final-results-delivery-02/diagnosis-02/DIAGNOSIS.md) (SHA-256 `4f7dc57e6772f0170df6353fdb3744fee2f2a4a2a3a3acbeaf97ec01332e8af1`). The second report corrects the first's overclaim about old execution order and locates the 4750 initial-IS hash mismatch. Preserve all prior reports and captures.
+
+## Route and review load
+
+Multi-file write trigger fires (three non-trivial test modules): one delegated writer thread, D3 then D4; root retains coordination and independent verification. Forecast **180–300 authored changed lines** (additions + deletions, including tests/docs) for this repair; report the actual count and rationale if it differs. The 400-line task review guideline is advisory, never a size-only stop or rework trigger; existing publication PR policy and feature-branch-chain choice remain unchanged. This document selects no new PR strategy. Only `backend/tests/test_backtest_snapshot_read.py`, `backend/tests/test_orchestrator_integration.py`, `backend/tests/test_orchestrator_driver.py`, this task file, and `.rtb-oos-visual-check/final-results-delivery-02/fixes/**` may change. No production source application change is expected. Tracked branch/index began clean at `d36cdb5c48bd0c730d46082381b50a7460abcc98`; `main` and `origin/main` were `4cdae76a192cef9a901300597d4164f157bf9d0b`.
+
+## Tasks and evidence
+
+- [x] **D1 — Map initial markers.** First read-only diagnosis and four focused reproductions; ordinal map tentative, no full-suite verdict.
+- [x] **D2 — Diagnose remaining markers and legacy representation.** Second read-only diagnosis; 4300 reproduced in module context; 824/5093/5094 passed focused, not proven stable.
+- [x] **D3 — Correct branch-owned test oracles (work unit A).** RED on both named nodes before edits; preserve independent rich-digest corruption refusal and rehashed-foreign-payload binding refusal; derive initial-IS readback from committed candidate-stage context and retain selected/OOS distinctions and replay checks. Then focused GREEN and supporting modules, scoped Ruff and diff check; independent verification stays pending. Rollback only `test_backtest_snapshot_read.py`, `test_orchestrator_integration.py` and D3 task evidence, not production guards. Conventional commit after observed proof; record its full SHA here in a later checkpoint.
+
+  **Evidence (D3).** Plan and honest deviation record: `fixes/D3-RUN-PLAN.md`. Owned watchdog: `fixes/D3/harness/run_owned.py`. Runtime identities: `diagnosis-02/runtime-manifest.json` (HEAD `d36cdb5c`, prior capture, read-only) and `fixes/D3/green-runtime-manifest.json` (`green_matches_live: true`). **RED** (valid, correct bytes, 2 failed): `fixes/D3/logs/08-red-valid.{log,xml,identity.json,verdict.json}` on `fixes/D3/runtime-red-baseline`, a byte copy of the prior capture. The earlier `fixes/D3/runtime-red` (`git archive`) tree and `logs/01-red.*` are retained as **INVALID**, because `core.autocrlf=true` and `.gitattributes` made archive bytes differ from the checkout (`ingest.py` 26240 vs 26234 bytes) and the untracked taskdoc was absent. **GREEN** (3 passed: binding, new digest negative control, full chain): `fixes/D3/logs/09-green-pair.*` on `fixes/D3/runtime-green`. **Support:** `logs/15-support-read-module-livetree.*` 28 passed (the earlier `logs/10-*` failed only because a staged copy cannot satisfy a live-root import-graph assertion; retained and explained), `logs/11-support-storage-module.*` 45 passed, `logs/12-support-initial-is.*` 1 passed. **Gates:** `logs/13-ruff.*` All checks passed; `logs/14-git-diff-check.*` exit 0. **Rollback boundary (conceptual; no checkout/restore/reset executed):** the two test modules, this document's D3 section and `fixes/**`; no production guard, migration or schema object is touched. **Observed count:** `git diff --numstat` 47/5 and 32/1 = **79 insertions + 6 deletions (85 authored lines)**, below the 180–300 forecast. Production source/config hashes unchanged (`logs/production-hashes-before.txt` vs `-after.txt`). **Test-first ordering deviation reported:** the first RED ran pre-edit but on invalid archive bytes; RED was re-proved on correct bytes *after* the edits existed, at 13:51:57Z, and that chronology is stated rather than smoothed. Independent functional verification remains **pending**.
+- [ ] **D4 — Repair inherited malformed test doubles (work unit B).** RED on legacy final-OOS and selected-revalidation `[False]` before edits. Set `post_run_evidence=None` without inventing reservation/bytes/window; use a faithful transaction-capable connection for `[False]`, retain `[True]` early-return meaning. Then named GREEN, scoped Ruff and diff check; independent verification stays pending. Rollback only the D4 changes in `test_orchestrator_driver.py` and D4 task evidence. Conventional commit after observed proof; record full SHA here in a later checkpoint.
+- [ ] **D5 — Diagnose watchdog liveness root.** OUT of this writer; one module-context failure cannot distinguish scheduling from deadlock; do not merely lengthen `join(1)`.
+- [ ] **D6 — Bounded whole-candidate regression/order evidence.** OUT of this writer; 824/5093/5094 old `F` markers remain unexplained and full backend gate has no verdict.
+- [ ] **D7 — Publication, merge and synchronization requirements.** OUT of this writer; privacy/size/issue policy and applicable local gates remain root-owned. No PR/push/merge claimed.
+
+## Verification contract for D3–D4
+
+Before **each** command, record argv, cwd, start/deadline, owned PID and runtime/hash identity under `.rtb-oos-visual-check/final-results-delivery-02/fixes/**`; stage byte-faithful tracked-only source to an owned runtime, confine temp/cache/JUnit/logs there, prove exact test/helper side effects use fakes and owned tmp/DB. Pin `.venv/Scripts/python.exe -B -m pytest -v --tb=short -p no:cacheprovider`; each actual invocation ≤180 seconds with exact-owned watchdog/reap, actor checkpoint ≤20 minutes. A failed/timed-out command is not green; no full suite/frontend/browser/native/operational probes or unapproved installation. Commands (selectors may share a single bounded invocation only if all named outcomes remain individually visible):
+
+| Unit | Selectors / gate |
+|---|---|
+| D3 RED and GREEN | `backend/tests/test_backtest_snapshot_read.py::test_rich_payload_bound_to_another_snapshot_is_an_honest_absence`; `backend/tests/test_orchestrator_integration.py::TestAuthenticatedSuccessfulFlows::test_full_chain_persists_evidence_and_dispatches_models` |
+| D3 support | `backend/tests/test_backtest_snapshot_read.py`; `backend/tests/test_backtest_snapshot_storage.py`; `backend/tests/test_backtest_snapshot_initial_is.py::test_reopens_committed_initial_is_without_redispatching_the_tester` (separate bounded commands) |
+| D4 RED and GREEN | `backend/tests/test_orchestrator_driver.py::test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch`; `backend/tests/test_orchestrator_driver.py::test_selected_revalidation_ingests_only_accepted_second_position` (both arms) |
+| Both | `.venv/Scripts/python.exe -m ruff check backend/tests/test_backtest_snapshot_read.py backend/tests/test_orchestrator_integration.py backend/tests/test_orchestrator_driver.py`; `git diff --check` |
+
+Test-fixture correction is not new product behavior: record existing RED and fixture-bound GREEN without inventing a new product RED. Any new test node must be named and executed. Functional runtime evidence is these bounded pytest cases; broader acceptance remains D6. After each work unit update this file and its Engram mirror, read both back, then commit only allowed tracked paths with a conventional message (no AI attribution). A later tracker-only checkpoint may record the commit's identity without manufacturing a self-referential commit. Verify production source/config hashes unchanged. RDD is **OFF/unmanaged** and no native review is planned; a real native pilot is excluded from this task. Independent functional verification and delivery gates remain **pending**.
+
+## Coordinator checkpoint
+
+This file and its Engram mirror must be read back and reported with observation ID, file SHA and task count before any test/source writes. **WAIT for explicit root GO**; the coordinator cannot answer a local user prompt.
+
+**D3 checkpoint (2026-10-09).** Mirror read back before work at Engram observation **11290** (project `rtb-mt5`, topic key `odd/final-results-delivery-blockers/tasks`); root GO granted 13:43Z. Three advisory statements confirmed and corrected in this round: the 400-line review figure is a guideline, never a size-only stop; RDD is OFF/unmanaged; no native review or pilot is planned. The D3 execution record above and this section's re-mirror are the statements added during the round. The full commit SHA is recorded at the next tracker-only checkpoint.
