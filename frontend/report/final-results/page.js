@@ -159,13 +159,30 @@ function humanWindowReason(reason) {
   return reason ? snapshotReasonText(reason) : "Ventana medida documentada por el informe.";
 }
 
+// The state of a retained fact is STATED, whatever it is, and `available` is drawn with
+// the page's own neutral badge (`.snapshot-badge.available`, the same one the comparison
+// cells use). Omitting the label for `available` left a measured row indistinguishable from
+// a row whose state had never been stated at all, and the surfaces that read this page
+// require the label for EVERY state. A refusal keeps its reason beside the badge exactly as
+// before, and a measured zero stays a zero: only the label is restored here.
+function summaryStatusBadge(status) {
+  return `<span class="snapshot-badge${status === "available" ? " available" : ""}">${escapeText(snapshotStatusLabel(status))}</span>`;
+}
+
 function summaryFieldRow(item, technical = false) {
   const currency = item.currency ? ` ${escapeText(item.currency)}` : "";
-  const population = item.population && item.population !== "not_applicable" ? snapshotPopulationLabel(item.population) : "";
+  // The population is labelled whenever the registry declares one, `not_applicable`
+  // INCLUDED. Suppressing that token's Spanish label was a rewrite regression: the surfaces
+  // that read this page have required the label whenever `snapshotPopulationLabel()` yields
+  // one since the feature's own commit, where this row rendered `populationNote(item.population)`
+  // with no exception, and `snapshotPopulationLabel("not_applicable")` is still mapped. The
+  // raw token stays beside the label in the technical line, so nothing is hidden by it, and
+  // an undeclared or unknown token still labels nothing.
+  const population = snapshotPopulationLabel(item.population);
   const metadata = technical
     ? `<small class="snapshot-id">${escapeText(item.field)} · ${escapeText(item.basis || "base no declarada")} · ${escapeText(population || item.population || "población no documentada")} (${escapeText(item.population || "población no documentada")})</small>`
     : population ? `<small class="snapshot-context-note">${escapeText(population)}</small>` : "";
-  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(summaryFieldLabel(item.field))}</dt><dd><span class="snapshot-summary-value">${snapshotMeasured(item.value, item.status)}${currency}${summaryUnitSuffix(item.unit)}</span><small class="snapshot-unit">${escapeText(snapshotUnitLabel(item.unit))}</small>${metadata}${summaryReason(item, technical)}</dd></div>`;
+  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(summaryFieldLabel(item.field))}</dt><dd><span class="snapshot-summary-value">${snapshotMeasured(item.value, item.status)}${currency}${summaryUnitSuffix(item.unit)}</span><small class="snapshot-unit">${escapeText(snapshotUnitLabel(item.unit))}</small>${summaryStatusBadge(item.status)}${metadata}${summaryReason(item, technical)}</dd></div>`;
 }
 
 function reportedCalendarParts(value) {
@@ -203,7 +220,7 @@ function summaryTimeRow(item, technical = false, derivedOpening = false) {
   const value = item.status === "available" ? reportedCalendarLabel(item.value) : "—";
   const invalidReason = item.status === "available" && !valid ? `<small class="snapshot-reason">${reportedCalendarValidityReason(item.value)}</small>` : "";
   const metadata = technical ? `<small class="snapshot-id">timestamp original: ${escapeText(item.value || "no documentado")} · reloj original: ${escapeText(item.clock || "no documentado")}</small>` : "";
-  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(label)}</dt><dd><span class="snapshot-summary-value">${escapeText(value)}</span><small class="snapshot-id">${escapeText(humanClockLabel(item.clock))}</small>${invalidReason}${metadata}${summaryReason(item, technical)}</dd></div>`;
+  return `<div class="snapshot-summary-row" data-field="${escapeText(item.field)}"><dt>${escapeText(label)}</dt><dd><span class="snapshot-summary-value">${escapeText(value)}</span><small class="snapshot-id">${escapeText(humanClockLabel(item.clock))}</small>${summaryStatusBadge(item.status)}${invalidReason}${metadata}${summaryReason(item, technical)}</dd></div>`;
 }
 
 /**
@@ -226,7 +243,7 @@ export function summarySectionHtml(snapshot, technical = false, derivedOpening =
   const rawClockReason = technical && context.clock_reason ? `<small class="snapshot-id">Motivo original: ${escapeText(context.clock_reason)}</small>` : "";
   const rawWindowReason = technical && context.window_reason ? `<small class="snapshot-id">Motivo original: ${escapeText(context.window_reason)}</small>` : "";
   const rawWindow = technical && context.window_from && context.window_to ? `<small class="snapshot-id">Ventana original: ${escapeText(context.window_from)} → ${escapeText(context.window_to)}</small>` : "";
-  return `<section class="snapshot-summary" data-summary-available="true"><dl class="snapshot-summary-values">${summary.values.map((item) => summaryFieldRow(item, technical)).join("")}</dl><h6 class="snapshot-subhead">Ventanas temporales del informe</h6><dl class="snapshot-summary-times">${summary.timestamps.map((item) => summaryTimeRow(item, technical, derivedOpening)).join("")}</dl><dl class="snapshot-time-context"><div><dt>Reloj de las marcas temporales</dt><dd>${escapeText(humanClockLabel(context.clock))}<small class="snapshot-reason">${escapeText(technical ? context.clock_reason || "Reloj conservado según el registro." : "Se conserva el reloj original sin convertirlo a otra zona horaria.")}</small>${rawClock}${rawClockReason}</dd></div><div><dt>Ventana medida de esta ejecución</dt><dd>${windowText}${context.window_status && context.window_status !== "available" ? `<small class="snapshot-status">${escapeText(snapshotStatusLabel(context.window_status))}</small>` : ""}<small class="snapshot-reason">${escapeText(technical ? context.window_reason || "Ventana declarada por el informe." : humanWindowReason(context.window_reason))}</small>${rawWindow}${rawWindowReason}</dd></div></dl><p class="snapshot-reason">${derivedOpening ? "La primera muestra conservada no autentica el depósito inicial ni una marca anterior; se conserva su valor y reloj sin inferir un origen." : "La serie conserva la apertura registrada y no la primera operación como origen; las marcas se conservan sin convertirlas a UTC."}</p></section>`;
+  return `<section class="snapshot-summary" data-summary-available="true"><dl class="snapshot-summary-values">${summary.values.map((item) => summaryFieldRow(item, technical)).join("")}</dl><h6 class="snapshot-subhead">Ventanas temporales del informe</h6><dl class="snapshot-summary-times">${summary.timestamps.map((item) => summaryTimeRow(item, technical, derivedOpening)).join("")}</dl><dl class="snapshot-time-context"><div><dt>Reloj de las marcas temporales</dt><dd>${escapeText(humanClockLabel(context.clock))}<small class="snapshot-reason">${escapeText(technical ? context.clock_reason || "Reloj conservado según el registro." : "Se conserva el reloj original sin convertirlo a otra zona horaria.")}</small>${rawClock}${rawClockReason}</dd></div><div><dt>Ventana medida de esta ejecución</dt><dd>${windowText}${context.window_status ? summaryStatusBadge(context.window_status) : ""}<small class="snapshot-reason">${escapeText(technical ? context.window_reason || "Ventana declarada por el informe." : humanWindowReason(context.window_reason))}</small>${rawWindow}${rawWindowReason}</dd></div></dl><p class="snapshot-reason">${derivedOpening ? "La primera muestra conservada no autentica el depósito inicial ni una marca anterior; se conserva su valor y reloj sin inferir un origen." : "La serie conserva la apertura registrada y no la primera operación como origen; las marcas se conservan sin convertirlas a UTC."}</p></section>`;
 }
 
 export function snapshotStatusLabel(status) {
@@ -260,7 +277,7 @@ function snapshotMetricEntry(metric) {
     ? ""
     : `<small class="snapshot-id">n = ${escapeText(metric.sample_size)} · ${escapeText(metric.sample_basis)}${populationNote(metric.sample_basis)}</small>`;
   const currency = metric.currency ? ` ${escapeText(metric.currency)}` : "";
-  const status = available ? "" : `<span class="snapshot-badge">${escapeText(snapshotStatusLabel(metric.status))}</span>`;
+  const status = summaryStatusBadge(metric.status);
   const flags = Array.isArray(metric.quality_flags) && metric.quality_flags.length
     ? `<small class="snapshot-reason">Calidad: ${metric.quality_flags.map(escapeText).join(" · ")}</small>` : "";
   return `<div class="snapshot-metric" data-metric="${escapeText(metric.identifier)}"><div class="snapshot-metric-head"><span class="snapshot-metric-meaning">${escapeText(metric.meaning)}</span><span class="snapshot-metric-value">${snapshotMeasured(metric.value, metric.status)}${currency}<small class="snapshot-unit">${escapeText(snapshotUnitLabel(metric.unit))}</small></span></div><p class="snapshot-metric-meta">${status}<small class="snapshot-id">${escapeText(metric.identifier)}</small><small class="snapshot-id">${escapeText(metric.source)} · ${escapeText(metric.basis)} · ${escapeText(metric.formula_version)} · ${escapeText(metric.count_basis)}${populationNote(metric.count_basis)} · ${escapeText(metric.curve_basis)} · ${escapeText(metric.window_basis)}</small>${reason}${flags}${sample}</p></div>`;

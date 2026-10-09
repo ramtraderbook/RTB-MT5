@@ -245,11 +245,27 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
-  it("uses the archived XTIUSD count and separates its curve from authenticated OOS", async () => {
-    const path = `${process.cwd()}/../.rtb-oos-visual-check/final-results-metrics-redesign-01/correction-02/xtiusd-live-dto.json`;
-    const payload = JSON.parse(readFileSync(path, "utf8"));
-    const count = payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count");
-    expect(count).toMatchObject({ value: 31, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
+  it("keeps an authenticated run's own curve apart from the archived report's own count", async () => {
+    /* DETERMINISTIC AND TRACKED: the committed captured DTO is the ONLY observation here,
+     * with the two facts this page must keep apart made explicit -- the registered run is
+     * authenticated and carries its own curve, while the archived report keeps a closing-deal
+     * count of its OWN (31, never the registered run's 75). Nothing machine-local is read: the
+     * label this replaces resolved a capture that lives on one workstation only, so a clean
+     * checkout could not run it at all. */
+    const payload = structuredClone(capturedApiDto());
+    const archivedCount = payload.historical_reported_oos.documented_metrics.summary.values
+      .find((item) => item.field === "trade_count");
+    archivedCount.value = 31;
+    expect(archivedCount).toMatchObject({ value: 31, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
+    payload.final_oos = {
+      ...payload.final_oos,
+      authentication: { available: true, status: "authenticated" },
+      capital: { available: true, initial: 1000, at_utc: "2025-01-01T00:00:00Z" },
+      balance: { available: true, kind: "realized_balance", samples: [
+        { time_utc: "2025-01-01T00:00:00Z", balance: 1000, drawdown: 0 },
+        { time_utc: "2025-06-30T00:00:00Z", balance: 1750, drawdown: 0 },
+      ] },
+    };
     expect(payload.final_oos.authentication.status).toBe("authenticated");
     await withShell(() => vi.fn((url) => String(url).includes("/sources/")
       ? Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))
@@ -2167,6 +2183,14 @@ function visibleMeasured(cell) {
   return clone.textContent ?? "";
 }
 
+/* The unit suffix the PAGE ITSELF declares for a metric's unit, in the exact spelling
+ * `summaryFieldRow` renders into the same cell (`summaryUnitSuffix`: " %", " ×", " días",
+ * and nothing for a count or an account currency). The map is restated here rather than
+ * imported because this guard must stay independent of the presenter it checks, and a unit
+ * this map does not declare earns NO suffix -- an unknown unit is accepted with the numeral
+ * alone, never with a word attached. */
+const METRIC_UNIT_SUFFIXES = Object.freeze({ percent: " %", ratio: " ×", days: " días", count: "" });
+
 /* The number a reader sees, parsed back out of the page's own Spanish display format
  * (`.` thousands, `,` decimal), or `null` when the cell holds NO numeric representation.
  * `null` is the point: stripping a dash, an empty cell or a word down to an empty string
@@ -2177,16 +2201,24 @@ function visibleNumber(text, metric) {
    * and nothing wider: a four-digit number is printed UNGROUPED ("1525") while five digits
    * and up are grouped in threes ("12.345,5"), "," carries at most two decimals, a numeric
    * body is always present (so a blank, an em-dash or a word is refused instead of being
-   * parsed to 0), a count carries no decimals, and the only suffix allowed is the metric's
-   * OWN currency -- appended exactly when the payload records one, so an unrelated suffix
-   * ("57 ops", "1.234,50 EUR") is refused. A grouped numeral is accepted only when EVERY
+   * parsed to 0), a count carries no decimals, and the only two suffixes allowed are the
+   * metric's OWN currency and then its OWN declared unit suffix -- each stripped only when
+   * the payload/metric declares it, and only in the order the row renders them. Nothing
+   * else is ever stripped, so a suffix belonging to a DIFFERENT unit ("999 %" on a ratio),
+   * an unrelated word ("57 ops") or an invented currency ("1.234,50 EUR") is refused by the
+   * letter test and the numeral test below. A grouped numeral is accepted only when EVERY
    * group past the first is exactly three digits. */
   const value = String(text);
   const currency = metric && metric.currency ? ` ${metric.currency}` : "";
+  const declaredSuffix = metric ? (METRIC_UNIT_SUFFIXES[metric.unit] ?? "") : "";
   let body = value;
-  if (currency && value.endsWith(currency)) {
-    body = value.slice(0, value.length - currency.length);
-  } else if (/[A-Za-z]/.test(value)) {
+  /* Stripped in REVERSE render order (currency then unit suffix is what the row prints),
+   * so "1.234,50 USD" and "999 ×" both reduce to the numeral and anything carrying a foreign
+   * suffix keeps it -- and is then refused by the two tests below. */
+  for (const own of [declaredSuffix, currency]) {
+    if (own && body.endsWith(own)) body = body.slice(0, body.length - own.length);
+  }
+  if (/[A-Za-z]/.test(body)) {
     return null;
   }
   const decimals = metric && metric.unit === "count" ? "" : "(?:,\\d{1,2})?";
@@ -2195,15 +2227,58 @@ function visibleNumber(text, metric) {
   return Number(body.replace(/\./g, "").replace(",", "."));
 }
 
+/* The date and clock a row must DISPLAY for a persisted stamp, specified here from the
+ * payload's own calendar fields rather than read back from the code under test: an
+ * expectation that asked the page what it renders would agree with any rendering at all, so
+ * this oracle is INDEPENDENT of the presenter it checks. `YYYY-MM-DDTHH:MM[:SS]` maps to
+ * `DD/MM/YYYY HH:MM`, verbatim in the REPORTED clock -- no timezone is applied and no UTC
+ * conversion happens, so a shifted clock fails exactly like a wrong date. */
+function displayedCalendarLabel(raw) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(raw ?? ""));
+  return match ? `${match[3]}/${match[2]}/${match[1]} ${match[4]}:${match[5]}` : "Fecha no disponible";
+}
+
 /* The page's own promise, checked against its own payload: a refused value is a dash with
  * no digits in it and never a fabricated number, a count is shown as its own integer, and
- * a money or ratio figure is shown to the two decimals this presenter declares. */
-function expectVisibleValue(cellText, metric) {
+ * a money or ratio figure is shown to the two decimals this presenter declares.
+ *
+ * WHAT MUST BE PRESENT IS DECLARED, NOT OPTIONAL. `visibleNumber` only PARSES, and a parser
+ * that strips a declared suffix when it happens to be there would accept a cell that omits
+ * it -- which is how a value can lose the currency it was measured in and still read as a
+ * number. So the suffixes are checked HERE, before the amount: the cell must end with the
+ * currency the payload declares and with the unit suffix the page declares for the metric's
+ * own unit, in that order; and it must carry NEITHER when the payload declares neither. A
+ * foreign currency, a foreign unit and an invented word are all refused.
+ *
+ * `unitSuffixInValue` states WHERE the page declares the unit for this surface, because the
+ * two surfaces differ and neither is changed here: a summary ROW prints it inside the value
+ * cell (so it is required there), while a metric CARD prints it in its own nested
+ * `.snapshot-unit` label (so a suffix in the card's value cell would be a fabrication and is
+ * refused instead). Both directions are strict; no renderer changed. */
+function expectVisibleValue(cellText, metric, { unitSuffixInValue = false } = {}) {
   const text = String(cellText);
   if (metric.status !== "available") {
     expect(text.startsWith("—")).toBe(true);
     expect(text).not.toMatch(/[0-9]/);
     return;
+  }
+  const declaredCurrency = metric.currency ? ` ${metric.currency}` : "";
+  const declaredSuffix = METRIC_UNIT_SUFFIXES[metric.unit] ?? "";
+  const tail = `${declaredCurrency}${unitSuffixInValue ? declaredSuffix : ""}`;
+  expect(text.endsWith(tail), `"${text}" does not end with its declared "${tail}"`).toBe(true);
+  const body = tail ? text.slice(0, text.length - tail.length) : text;
+  // Nothing beyond the declared tail: a fabricated currency, an unrelated word or a suffix
+  // that belongs to another unit leaves letters -- or a known unit token -- in the body.
+  expect(body).not.toMatch(/[A-Za-z]/);
+  for (const [unit, token] of Object.entries(METRIC_UNIT_SUFFIXES)) {
+    if (!token || unit === metric.unit) continue;
+    expect(body.endsWith(token), `"${text}" carries the ${unit} suffix`).toBe(false);
+  }
+  if (!unitSuffixInValue) {
+    // A card states its unit in the nested label; a suffix in the value cell is invented.
+    for (const token of Object.values(METRIC_UNIT_SUFFIXES)) {
+      if (token) expect(text.endsWith(token), `the value cell carries a unit suffix "${token}"`).toBe(false);
+    }
   }
   const visible = visibleNumber(text, metric);
   expect(visible, `no numeric value was displayed for ${text}`).not.toBeNull();
@@ -2307,7 +2382,7 @@ describe("the genuinely captured chain in the existing narrative sections", () =
         const row = section.querySelector(`[data-field="${item.field}"]`);
         expect(row, `no summary row was rendered for ${item.field}`).not.toBeNull();
         const cell = row.querySelector(".snapshot-summary-value");
-        expectVisibleValue(visibleMeasured(cell), item);
+        expectVisibleValue(visibleMeasured(cell), item, { unitSuffixInValue: true });
         expect(row.querySelector(".snapshot-unit").textContent)
           .toContain(snapshotUnitLabel(item.unit));
         expect(row.textContent).toContain(snapshotStatusLabel(item.status));
@@ -2326,7 +2401,18 @@ describe("the genuinely captured chain in the existing narrative sections", () =
         const row = section.querySelector(`[data-field="${item.field}"]`);
         expect(row, `no summary timestamp was rendered for ${item.field}`).not.toBeNull();
         const cell = row.querySelector(".snapshot-summary-value").textContent;
-        expect(cell).toBe(item.status === "available" ? String(item.value) : "—");
+        /* EXACT equality against the independent oracle above, never containment: a label for
+         * another day or a shifted clock cannot pass as this row's value, and no timezone is
+         * applied to the reported clock. */
+        expect(cell).toBe(item.status === "available" ? displayedCalendarLabel(item.value) : "—");
+        if (item.status === "available") {
+          /* The raw persisted stamp is UNCHANGED and still required in this row's own
+           * technical metadata, beside the clock the stamp was reported on, so the label the
+           * cell shows never replaces the provenance. */
+          expect(cell).not.toBe(String(item.value));
+          expect(row.textContent).toContain(`timestamp original: ${item.value}`);
+          expect(row.textContent).toContain(`reloj original: ${item.clock || "no documentado"}`);
+        }
         if (item.clock) expect(row.textContent).toContain(String(item.clock));
       }
       // ...and the clock and the exact window it was read over.
@@ -2536,6 +2622,8 @@ describe("the genuinely captured chain in the existing narrative sections", () =
     const money = { unit: "account_currency", currency: "USD" };
     const ratio = { unit: "ratio", currency: null };
     const count = { unit: "count", currency: null };
+    const percent = { unit: "percent", currency: null };
+    const days = { unit: "days", currency: null };
     expect(visibleNumber(formatSpanishNumber(1234.5), ratio)).toBe(1234.5);
     expect(visibleNumber(formatSpanishNumber(0), ratio)).toBe(0);
     expect(visibleNumber(formatSpanishNumber(-5), ratio)).toBe(-5);
@@ -2553,6 +2641,55 @@ describe("the genuinely captured chain in the existing narrative sections", () =
     expect(visibleNumber("1.000", ratio)).toBe(1000);
     expect(visibleNumber("1.234,50 USD", money)).toBe(1234.5);
     expect(visibleNumber("-1.234,50 USD", money)).toBe(-1234.5);
+    // The metric's OWN declared unit suffix, exactly as `summaryFieldRow` renders it into
+    // the same cell: accepted for its own unit, and NOT for any other. This is the
+    // regression for the one mismatch this guard had -- a ratio value the page prints as
+    // "999 ×" -- and it keeps the anti-fabrication property: a foreign or invented suffix
+    // is refused rather than tolerated.
+    expect(visibleNumber("999 ×", ratio)).toBe(999);
+    expect(visibleNumber("-50 ×", ratio)).toBe(-50);
+    expect(visibleNumber("100 %", percent)).toBe(100);
+    expect(visibleNumber("0,08 días", days)).toBe(0.08);
+    expect(visibleNumber("999 %", ratio)).toBeNull();
+    expect(visibleNumber("100 ×", percent)).toBeNull();
+    expect(visibleNumber("0,08 ×", days)).toBeNull();
+    expect(visibleNumber("999 puntos", ratio)).toBeNull();
+    expect(visibleNumber("999 ×", { unit: "invented_unit", currency: null })).toBeNull();
+    expect(visibleNumber("999 × USD", ratio)).toBeNull();
+    // The PARSER itself still refuses a currency/metric token nobody declared, which is the
+    // half `expectVisibleValue` must not have to carry alone.
+    expect(visibleNumber("999 USD", ratio)).toBeNull();
+    expect(visibleNumber("999 EUR", ratio)).toBeNull();
+    expect(visibleNumber("999 ×", money)).toBeNull();
+    // DIRECT controls for the declared suffix, in BOTH directions. The positive case is the
+    // cell this page really renders for a declared ratio in USD: currency and unit suffix,
+    // in that order. Every omission and every substitution is refused, so a cell cannot lose
+    // the currency it was measured in, cannot drop its own unit, and cannot borrow another's.
+    const declaredRatio = { unit: "ratio", currency: "USD", status: "available", value: 999 };
+    expect(() => expectVisibleValue("999 USD ×", declaredRatio, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("999 ×", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 USD", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 USD %", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 EUR ×", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("1.000 USD ×", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 USD puntos", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    // Undeclared means ABSENT: a ratio with no currency may not grow one, and a declared
+    // percent may not lose its own suffix.
+    expect(() => expectVisibleValue("999 USD ×", { ...ratio, status: "available", value: 999 }, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 ×", { ...ratio, status: "available", value: 999 }, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("100 %", { ...percent, status: "available", value: 100 }, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("100", { ...percent, status: "available", value: 100 }, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("0,08 días", { ...days, status: "available", value: 0.08 }, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("0,08 ×", { ...days, status: "available", value: 0.08 }, { unitSuffixInValue: true })).toThrow();
+    // The metric CARD states its unit in its own nested label, so the same values are
+    // checked there with the suffix REQUIRED to be absent from the value cell.
+    expect(() => expectVisibleValue("999 USD", declaredRatio)).not.toThrow();
+    expect(() => expectVisibleValue("999", { ...ratio, status: "available", value: 999 })).not.toThrow();
+    expect(() => expectVisibleValue("999 ×", { ...ratio, status: "available", value: 999 })).toThrow();
+    expect(() => expectVisibleValue("999 USD ×", declaredRatio)).toThrow();
+    expect(() => expectVisibleValue("999 EUR", declaredRatio)).toThrow();
+    expect(() => expectVisibleValue("31", { ...count, status: "available", value: 30 })).toThrow();
+    expect(() => expectVisibleValue("31", { ...count, status: "available", value: 31 })).not.toThrow();
     expect(visibleNumber("", ratio)).toBeNull();
     expect(visibleNumber("—", ratio)).toBeNull();
     expect(visibleNumber("abc0xyz", ratio)).toBeNull();
@@ -2564,6 +2701,25 @@ describe("the genuinely captured chain in the existing narrative sections", () =
     expect(visibleNumber("57,5", count)).toBeNull();
     expect(visibleNumber("1.234,50 EUR", money)).toBeNull();
     expect(visibleNumber("1.234,50USD", money)).toBeNull();
+  });
+
+  it("computes the displayed timestamp from the payload's own reported calendar fields", () => {
+    /* NEGATIVE CONTROLS for the timestamp oracle: a wrong date, a shifted clock, the raw
+     * stamp itself and an unparsable value are all refused, so the exact-equality assertion
+     * above cannot be satisfied by a label that merely resembles the right one. */
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).toBe("01/01/2020 00:00");
+    expect(displayedCalendarLabel("2024-12-31T23:58:59")).toBe("31/12/2024 23:58");
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe(displayedCalendarLabel("2020-01-02T00:00:00"));
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe("02/01/2020 00:00");
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe(displayedCalendarLabel("2020-01-01T03:00:00"));
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe("01/01/2020 03:00");
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe("2020-01-01T00:00:00");
+    // A declared offset is DISPLAYED, never applied: the reported clock is preserved and the
+    // stamp is not silently converted into another timezone.
+    expect(displayedCalendarLabel("2020-01-01T00:00:00+03:00")).toBe("01/01/2020 00:00");
+    expect(displayedCalendarLabel("2020-01-01 00:00:00")).toBe("01/01/2020 00:00");
+    expect(displayedCalendarLabel("no documentado")).toBe("Fecha no disponible");
+    expect(displayedCalendarLabel(undefined)).toBe("Fecha no disponible");
   });
 });
 
