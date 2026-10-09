@@ -2448,7 +2448,12 @@ def test_profiled_funnel_driver_oos_binds_once_and_resume_does_not_redispatch(
     # test exists to hold.
     monkeypatch.setattr(driver_module.FinalOosRepository, "active_attempt", lambda *_a, **_k: SimpleNamespace(attempt_id="attempt"))
     monkeypatch.setattr(driver_module.ProfessionalAttemptRepository, "require_passing_attempt", lambda *_a, **_k: SimpleNamespace(receipt_json="{}", receipt_sha256="receipt", outcome_json="{}"))
-    monkeypatch.setattr(driver_module.TesterExecutionReceipt, "from_json", lambda *_a: SimpleNamespace(report_sha256="report"))
+    # LEGACY SHAPE, built faithfully: `post_run_evidence` is PRESENT with value `None`,
+    # which is what an extension-free receipt carries (`TesterExecutionReceipt.
+    # post_run_evidence: PostRunEvidence | None = None`). Omitting the attribute entirely
+    # is not a legacy receipt -- it is a different object that no production reader can
+    # consume. Nothing else is filled in: no reservation, no window, no raw bytes.
+    monkeypatch.setattr(driver_module.TesterExecutionReceipt, "from_json", lambda *_a: SimpleNamespace(report_sha256="report", post_run_evidence=None))
     monkeypatch.setattr(driver_module.FinalOosRepository, "append_binding", lambda *_a, **_k: None)
     monkeypatch.setattr(driver_module, "_require_profiled_final_oos_binding", lambda *_a, **_k: None)
     monkeypatch.setattr(driver_module, "_step_out_of_sample_passed", lambda *_a, **_k: (_ for _ in ()).throw(StopAfterOos))
@@ -6468,8 +6473,14 @@ def test_selected_revalidation_ingests_only_accepted_second_position(
         old_outcome.pop("report")
         attempt.outcome_json = json.dumps(old_outcome)
     timestamps: list[str] = []
+    # A REAL CONNECTION, because the normal path opens `transaction(conn)` and `object()`
+    # has no `in_transaction`: the test would fail on the connection rather than on the
+    # contract it exists to hold. An empty in-memory database is faithful -- every
+    # collaborator that would read from it is monkeypatched, no schema is implied, and no
+    # tester evidence is invented. The legacy arm returns before `transaction` is reached.
+    conn = sqlite3.connect(":memory:")
     result = driver._selected_revalidation_backtest_id(
-        object(), candidate=SimpleNamespace(id=11), binding=object(),
+        conn, candidate=SimpleNamespace(id=11), binding=object(),
         selected_parameters_json=selected, require_report=False,
         now_fn=lambda: timestamps.append("2020-03-01T00:00:00Z") or timestamps[-1],
     )
