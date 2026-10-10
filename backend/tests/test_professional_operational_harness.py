@@ -78,21 +78,59 @@ def test_native_terminal_verdict_rejects_mismatched_or_nonterminal_outcome(defec
 
 def test_cli_timeout_preserves_partial_streams_and_records_failure(tmp_path):
     import sys
+    import threading
+    import time
 
     from tests.professional_operational_harness import run_cli_owned
+
+    # The only evidence surface the observation callback reads: the child's real
+    # unbuffered stdout/stderr files under their helper-defined names. No process
+    # lifecycle is inspected, stubbed or mocked.
+    observed_streams = {
+        "partial-out": tmp_path / "drive.stdout.log",
+        "partial-err": tmp_path / "drive.stderr.log",
+    }
     events = []
     def record(event, **details):
         events.append((event, details))
+
+    def observe_flushed_partial_streams_before_timeout():
+        """Require the REAL child to have flushed both lines before the timer arms.
+
+        Condition observation only: no fixed sleep stands in for the assertion,
+        and the readiness bound is this test's own monotonic budget. A line still
+        absent at the bound fails loudly, rather than letting the timeout alone
+        produce the appearance of an observed partial stream.
+        """
+        yield_to_child = threading.Event()  # never set; wait() only yields
+        deadline = time.monotonic() + 15.0
+        missing = dict(observed_streams)
+        while missing:
+            for marker, path in list(missing.items()):
+                if path.exists() and marker in path.read_text(encoding="utf-8", errors="replace"):
+                    del missing[marker]
+            if missing:
+                assert time.monotonic() < deadline, (
+                    f"child did not flush {sorted(missing)} before the timeout window; "
+                    "only the two test-owned stream files are observed"
+                )
+                yield_to_child.wait(0.01)
+
     with pytest.raises((TimeoutError, __import__("subprocess").TimeoutExpired)):
+        # The child's 2.0s pre-emission delay is controlled stimulus: it cannot
+        # print before the 1s timer, so the readiness hook below is load-bearing.
         run_cli_owned(
             [sys.executable, "-c",
-             "import sys,time; print('partial-out',flush=True); "
+             "import sys,time; time.sleep(2.0); print('partial-out',flush=True); "
              "print('partial-err',file=sys.stderr,flush=True); time.sleep(30)"],
             tmp_path, record, timeout=1.0,
+            before_timeout=observe_flushed_partial_streams_before_timeout,
         )
-    assert "partial-out" in (tmp_path / "drive.stdout.log").read_text()
-    assert "partial-err" in (tmp_path / "drive.stderr.log").read_text()
+    assert "partial-out" in observed_streams["partial-out"].read_text()
+    assert "partial-err" in observed_streams["partial-err"].read_text()
     assert any(event == "drive_timeout" for event, _ in events)
+    assert any(event == "drive_failure" and details.get("timed_out") is True
+               for event, details in events)
 
 
 def test_plan_identifiers_pass_native_creation_and_workspace_contracts(tmp_path):

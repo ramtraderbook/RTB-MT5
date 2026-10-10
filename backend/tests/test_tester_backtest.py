@@ -310,6 +310,42 @@ def _extract_report_name(ini_path: Path) -> str:
     raise AssertionError(f"no Report= line found in {ini_path}")
 
 
+@pytest.fixture(autouse=True)
+def _no_real_process_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Autouse isolation for EVERY test in this file: replaces ONLY the
+    production `PowerShellProcessLister.list_processes` OBSERVATION with a
+    deterministic synthetic inventory (nothing is reported running).
+
+    Every test below is a FAKE-RUNNER unit test — it injects a
+    `ProcessRunner` double and never spawns a real terminal — yet
+    `run_backtest()` still reaches `process.launch()`, whose
+    already-running-terminal preflight constructs
+    `PowerShellProcessLister()` whenever no `process_lister` is injected.
+    Left real, that shells out to a live PowerShell `Get-CimInstance`
+    query against the ACTUAL machine on every call, so a genuine
+    `terminal64.exe` running for any unrelated reason — or a fail-closed
+    enumeration error/timeout — makes these unit tests fail
+    non-deterministically. This is the same hazard
+    `test_tester_process.py`'s own `_no_real_process_enumeration`
+    fixture closes for that file.
+
+    Deliberately narrow, and that is the point: it patches the METHOD on
+    the real production class instead of replacing the class or
+    monkeypatching `process.launch()` itself. `launch()` still
+    constructs the genuine `PowerShellProcessLister`, and the
+    preflight's match classification, foreign-refusal path and own-pid
+    bounded wait all still run unchanged. Only the inventory
+    observation is synthetic, so every negative/refusal assertion below
+    (`fake_runner.calls == []` for a launch refused BEFORE the terminal
+    is spawned) keeps its full meaning rather than being satisfied by
+    an inert `launch()`."""
+
+    def _no_processes(self: object, image_name: str) -> list[tuple[int, str]]:
+        return []
+
+    monkeypatch.setattr(process.PowerShellProcessLister, "list_processes", _no_processes)
+
+
 class FakeBacktestRunner:
     """`ProcessRunner` double simulating `terminal64.exe`'s REAL
     `--portable` tester-mode behavior: on success it writes
