@@ -727,6 +727,118 @@ def _structural_check(source: object, design: StrategyDesign) -> tuple[str, ...]
     return tuple(messages)
 
 
+def _certified_success_resume(
+    design: StrategyDesign,
+    candidate_id: str,
+    deps: GenerationDeps,
+    *,
+    workspace_root: str | Path,
+    workspace_segment: str,
+    kernel_root_path: Path,
+    kernel_hashes: Mapping[str, str],
+    kernel_version: str,
+) -> GenerationResult | None:
+    """Reuse one candidate's SUCCEEDED generation instead of scaffolding over it.
+
+    JD-001 (`odd/tasks/initial-authoring-corrections.md`, round 1).
+    `_scaffold_project_owned()` PURGES the workspace -- the compile receipt,
+    every `Experts/*.mq5`/`*.ex5`, `traceability.json` and
+    `diagnostic_log.txt` -- and the resume branch that used to run after it
+    then read the purged `.ex5` back as success authority. This runs BEFORE
+    the scaffold and BEFORE the loop's `_abort()` wrapper, and is READ-ONLY
+    until every check passes.
+
+    `None` means "not this candidate's terminal success", so the ordinary
+    fresh/unfinished path continues unchanged: a different candidate's
+    attempt, an absent attempt, `ALLOCATED` (uncertain authoring ownership)
+    and `SEEDED` (in-flight, not terminal) keep their existing routing.
+
+    Every failure REFUSES rather than repairing: the canonical
+    generation-input fingerprint must still equal the persisted one, the
+    persisted seed must still be intact, the authored `.mq5` must still be
+    the bytes that seed records, the `.ex5` digest must still be its
+    committed code authority, and the kernel copies must still be the
+    audited kernel. Nothing is re-pinned, recompiled or deleted -- in
+    particular a refusal must NOT reach `_abort()`, whose
+    unlink-and-quarantine cleanup belongs to an ACTIVE fresh attempt.
+
+    The compile receipt is deliberately NOT re-checked here: `freeze_and_mint`
+    already enforces it, and `rtb.flow` imports FROM this module, so a
+    second copy could not even share the real rule.
+    """
+    repository = deps.authority_repository
+    assert repository is not None
+    assert deps.authority_design_id is not None
+    assert deps.authority_now_fn is not None
+    prior = repository.latest(deps.authority_design_id)
+    if prior is None or prior.candidate_key != candidate_id or prior.state != "SUCCEEDED":
+        return None
+
+    project_dir = _owned_project_paths(workspace_root, workspace_segment)
+    _require_safe_layout_paths(project_dir, design)
+    mq5_path = project_dir / "Experts" / f"{design.strategy_id}.mq5"
+    ex5_path = mq5_path.with_suffix(".ex5")
+
+    persisted_input = prior.generation_input_sha256
+    current_input = _generation_input_sha256(
+        design, candidate_id, deps.authority_design_id, kernel_hashes, kernel_version
+    )
+    if persisted_input != current_input:
+        raise GenerationConfigError(
+            f"persisted generation input {persisted_input!r} for candidate "
+            f"{candidate_id!r} no longer matches this design and kernel "
+            f"({current_input!r}); refusing to reuse an attempt generated from a "
+            "different input"
+        )
+    seed = repository.seed(prior.attempt_id)
+    if not mq5_path.is_file() or mq5_path.read_bytes() != seed.source_text.encode("utf-8"):
+        raise GenerationConfigError(
+            f"certified source {mq5_path} is missing or is no longer the bytes its "
+            f"persisted seed records; refusing to reuse attempt {prior.attempt_id}"
+        )
+    code_sha256 = repository.code_sha256(prior.attempt_id)
+    if code_sha256 is None or not ex5_path.is_file():
+        raise GenerationConfigError(
+            f"certified binary {ex5_path} is missing; refusing to reuse attempt "
+            f"{prior.attempt_id} -- recompiling is not a substitute, MQL5 builds are "
+            "not byte-reproducible"
+        )
+    if hashlib.sha256(ex5_path.read_bytes()).hexdigest() != code_sha256:
+        raise GenerationConfigError(
+            f"certified binary {ex5_path} no longer matches the code authority of "
+            f"attempt {prior.attempt_id}; refusing to reuse it"
+        )
+    _verify_kernel_integrity(project_dir, kernel_root_path, kernel_hashes)
+
+    repository.finish_success(
+        attempt_id=prior.attempt_id, ex5_path=ex5_path, recorded_at_utc=deps.authority_now_fn()
+    )
+    repository.select_success(
+        candidate_key=candidate_id,
+        attempt_id=prior.attempt_id,
+        recorded_at_utc=deps.authority_now_fn(),
+    )
+    _write_manifest(
+        project_dir,
+        candidate_id=candidate_id,
+        design=design,
+        kernel_version=kernel_version,
+        kernel_hashes=kernel_hashes,
+        status="generated",
+        attempts=prior.ordinal,
+        ex5_sha256=code_sha256,
+    )
+    return GenerationResult(
+        kind=GenerationOutcomeKind.GENERATED,
+        project_dir=project_dir,
+        attempts=prior.ordinal,
+        repairs={},
+        ex5_path=ex5_path,
+        failed_stage=None,
+        feedback_history=(),
+    )
+
+
 def _run_generation_loop_owned(
     design: StrategyDesign,
     candidate_id: str,
@@ -752,6 +864,36 @@ def _run_generation_loop_owned(
     quarantines the scaffolded workspace (`manifest.status="aborted"`,
     the `.ex5` unlinked) before propagating unchanged; see `_abort()`'s
     own docstring."""
+    workspace_segment = candidate_id if workspace_id is None else workspace_id
+    kernel_root_path = Path(kernel_root)
+    # W5 (design.md ledger): seeded here so every closure below has a
+    # bound value before the loop's first iteration; RE-READ at the top
+    # of every iteration inside the loop (below) -- a `kernel_root`
+    # revised MID-LOOP (a kernel version bump landing between two
+    # attempts of the SAME run) was previously undetected even though
+    # the design's own "Loop State Machine" section already promises
+    # every iteration re-verifies against the kernel.
+    kernel_hashes = _kernel_hashes(kernel_root_path)
+    kernel_version = _read_kernel_version(kernel_root_path)
+    if deps.authority_repository is not None:
+        # JD-001: resolved BEFORE `_scaffold_project_owned()` (which
+        # PURGES the workspace) and before the `_abort()` wrapper below,
+        # so this candidate's own certified success is reused instead of
+        # being deleted and then read back as missing evidence.
+        if deps.authority_design_id is None or deps.authority_now_fn is None:
+            raise GenerationConfigError("generation authority context is incomplete")
+        resumed = _certified_success_resume(
+            design,
+            candidate_id,
+            deps,
+            workspace_root=workspace_root,
+            workspace_segment=workspace_segment,
+            kernel_root_path=kernel_root_path,
+            kernel_hashes=kernel_hashes,
+            kernel_version=kernel_version,
+        )
+        if resumed is not None:
+            return resumed
     project_dir = _scaffold_project_owned(
         design,
         candidate_id,
@@ -759,7 +901,6 @@ def _run_generation_loop_owned(
         kernel_root=kernel_root,
         workspace_id=workspace_id,
     )
-    kernel_root_path = Path(kernel_root)
     # W5 (design.md ledger): seeded here so every closure below has a
     # bound value before the loop's first iteration; RE-READ at the top
     # of every iteration inside the loop (below) -- a `kernel_root`
@@ -1015,34 +1156,13 @@ def _run_generation_loop_owned(
                             tuple(feedback_history),
                         )
                 elif prior.state == "SUCCEEDED":
-                    deps.authority_repository.finish_success(
-                        attempt_id=prior.attempt_id,
-                        ex5_path=prior_ex5,
-                        recorded_at_utc=deps.authority_now_fn(),
-                    )
-                    deps.authority_repository.select_success(
-                        candidate_key=candidate_id,
-                        attempt_id=prior.attempt_id,
-                        recorded_at_utc=deps.authority_now_fn(),
-                    )
-                    _write_manifest(
-                        project_dir,
-                        candidate_id=candidate_id,
-                        design=design,
-                        kernel_version=kernel_version,
-                        kernel_hashes=kernel_hashes,
-                        status="generated",
-                        attempts=prior.ordinal,
-                        ex5_sha256=hashlib.sha256(prior_ex5.read_bytes()).hexdigest(),
-                    )
-                    return GenerationResult(
-                        GenerationOutcomeKind.GENERATED,
-                        project_dir,
-                        prior.ordinal,
-                        dict(repairs),
-                        prior_ex5,
-                        None,
-                        tuple(feedback_history),
+                    # JD-001: this candidate's terminal success is resolved by
+                    # `_certified_success_resume()` BEFORE the scaffold, so
+                    # reaching here would be a fresh attempt under existing
+                    # authority.
+                    raise GenerationConfigError(
+                        "terminal successful generation attempt reached the fresh-attempt "
+                        "loop; refusing to regenerate under existing authority"
                     )
 
         while attempt < limits.max_code_attempts:
