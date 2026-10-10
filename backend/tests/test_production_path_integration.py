@@ -4656,8 +4656,11 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
     import sys
 
     import rtb.campaign_creation as campaign_creation
+    import rtb.m1_capacity as m1_capacity
     import rtb.operator_jobs.admission as admission
     import rtb.operator_jobs.supervisor as supervisor
+    from rtb.process_inventory import ProcessInfo
+
     class _CampaignClock(datetime):
         @classmethod
         def now(cls, _tz=None):
@@ -4681,6 +4684,38 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
     object.__setattr__(context, "launch_fn", lambda db_path, job_id, args: launch_requests.append((db_path, job_id, args)))
     monkeypatch.setattr(admission, "_deadline", lambda _campaign: "2030-01-01T00:00:00Z")
     monkeypatch.setattr(admission, "_validate", lambda _arguments: None)
+    # Both host dependencies of admission are OBSERVED, never replaced: the
+    # terminal inventory it reads, and the `<terminal>/Config/common.ini` its
+    # real M1 capacity policy parses. Each seam records what was asked for, so
+    # no refusal below can pass by never consulting it, and neither seam ever
+    # opens the host path -- the inventory is test-owned data and the real
+    # parser is handed a test-owned file.
+    attached_terminal = ProcessInfo(71, _terminal_config().path, "terminal64.exe", "now")
+    visible_terminals: list[ProcessInfo] = [attached_terminal]
+    inventory_observations: list[tuple[ProcessInfo, ...]] = []
+
+    def observe_terminals() -> tuple[ProcessInfo, ...]:
+        inventory_observations.append(tuple(visible_terminals))
+        return tuple(visible_terminals)
+
+    fake_config_ini = Path(_terminal_config().path).parent / "Config" / "common.ini"
+    owned_common_ini = tmp_path / "owned-terminal" / "Config" / "common.ini"
+    owned_common_ini.parent.mkdir(parents=True, exist_ok=True)
+    capacity_reads: list[Path] = []
+    real_declared_capacity = m1_capacity._declared_capacity
+
+    def declare_owned_max_bars(value: int) -> None:
+        """Declare MaxBars in the test-owned UTF-16 file; the REAL parser reads it back."""
+        owned_common_ini.write_text(f"[Charts]\nMaxBars={value}\n", encoding="utf-16")
+        assert real_declared_capacity(owned_common_ini) == value
+
+    def observed_declared_capacity(common_ini: Path) -> int:
+        capacity_reads.append(Path(common_ini))
+        return real_declared_capacity(owned_common_ini)
+
+    monkeypatch.setattr(admission, "list_terminal_processes", observe_terminals)
+    monkeypatch.setattr(m1_capacity, "_declared_capacity", observed_declared_capacity)
+    declare_owned_max_bars(100_000)
     _patch_orchestrator_boundaries(
         monkeypatch, tester=_full_chain_tester(professional=True), compiler=FakeCompiler([Path("fake.ex5")]),
         professional_tmp_path=tmp_path,
@@ -4773,10 +4808,68 @@ def test_one_session_screening_acceptance_dispatches_the_real_server(
         # blocker the preview reports.
         assert library_preview["executable"] is False
         assert library_preview["blockers"][-1].startswith("technical_qualification")
-        results["drive_candidate"] = _payload(server.dispatch("drive_candidate", {
+        # Three drives through the SAME candidate, terminal, profile and OOS
+        # confirmation: two real refusals, then the admitted one. Every answer
+        # below comes from the real admission authority; only the two host
+        # observations are test-owned.
+        same_drive = {
             "candidate_id": candidate_id, "terminal_id": "research_01", "profile": profile.name,
             "oos_spend_confirmed": True,
-        }))
+        }
+        # 1. The test-owned common.ini declares 100000 bars. The REAL policy
+        # derives required = 516 days x 1440 = 743040 from the campaign's own
+        # 2018-01-01 -> 2019-06-01 pre-OOS span, so the real threshold refuses.
+        refused_by_capacity = _payload(server.dispatch("drive_candidate", dict(same_drive)))
+        assert refused_by_capacity == {
+            "status": "error",
+            "error": admission.AdmissionInvalidRequestError.__name__,
+            "message": (
+                "owned terminal M1 capacity is insufficient: "
+                "declared=100000, required=743040"
+            ),
+            "ok": False,
+        }, refused_by_capacity
+        assert launch_requests == [], launch_requests
+        with db.connect(rtb_db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+        assert capacity_reads == [fake_config_ini], capacity_reads
+        # Only the DECLARATION changes: the same real policy now passes, so the
+        # next attempt reaches the inventory guard instead.
+        declare_owned_max_bars(5_000_000)
+        # 2. The inventory denies: the exact refusal a host with a running
+        # terminal produces, provable without depending on this machine.
+        refused_while_attached = _payload(server.dispatch("drive_candidate", dict(same_drive)))
+        assert refused_while_attached == {
+            "status": "error",
+            "error": admission.AdmissionConflictError.__name__,
+            "message": "selected terminal is already attached; close it yourself before driving",
+            "ok": False,
+        }, refused_while_attached
+        assert launch_requests == [], launch_requests
+        with db.connect(rtb_db_path) as conn:
+            assert conn.execute("SELECT COUNT(*) FROM operator_jobs").fetchone()[0] == 0
+            assert conn.execute(
+                "SELECT COUNT(*) FROM operator_jobs WHERE candidate_public_id=?", (candidate_id,)
+            ).fetchone()[0] == 0
+        assert capacity_reads == [fake_config_ini, fake_config_ini], capacity_reads
+        # 3. Only now is the terminal released for observation.
+        visible_terminals.clear()
+        results["drive_candidate"] = _payload(server.dispatch("drive_candidate", dict(same_drive)))
+        admitted_drive = results["drive_candidate"]
+        assert admitted_drive.get("ok") is True, admitted_drive
+        assert set(admitted_drive) == {"ok", "job_id", "state", "candidate_id"}, admitted_drive
+        assert admitted_drive["state"] == "queued", admitted_drive
+        assert admitted_drive["candidate_id"] == candidate_id, admitted_drive
+        assert isinstance(admitted_drive["job_id"], str), admitted_drive
+        assert admitted_drive["job_id"], admitted_drive
+        # Both seams really delivered their observations, in order: without this
+        # they could be bypassed and every assertion above would still hold.
+        assert inventory_observations, "terminal observation seam was never read"
+        assert inventory_observations[0] == (attached_terminal,), inventory_observations
+        assert inventory_observations[-1] == (), inventory_observations
+        assert capacity_reads == [
+            fake_config_ini, fake_config_ini, fake_config_ini
+        ], capacity_reads
         assert len(launch_requests) == 1
         launched_db, launched_job_id, launched_args = launch_requests[0]
         assert launched_db == rtb_db_path.resolve() and launched_db.is_relative_to(tmp_path)
