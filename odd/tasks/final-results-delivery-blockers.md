@@ -96,7 +96,7 @@ Root GO Orca `task_d1295d1e8276`/`ctx_95c57aa03709`, HEAD `5f61a514b9eab88ff9938
 
 - [x] Controlled RED: unchanged helper plus test-owned child delay 2s before both real flushes, timeout1s, owned exact node native exit1/JUnit **1F/0E**, `partial-out in ''` and both drive logs empty; Job natural active0. [Owner/JUnit/logs](../../.rtb-oos-visual-check/final-results-delivery-02/project-only-closure/timeout-streams/runs/diagnostic-red/). This proves missing readiness under controlled input, not the earlier whole-order cause.
 - [x] Test-only opt-in callback observes both real child outputs within 15s before the same 1s timer arms; default 10800s helper call remains immediate. Owned corrected default module native exit0/JUnit **31P/0F/0E/1 deselected**, child logs retain both markers, Job natural active0; scoped Ruff and diff0. Tracked production/terminals config Git-normalized blobs match HEAD; [owned GREEN](../../.rtb-oos-visual-check/final-results-delivery-02/project-only-closure/timeout-streams/runs/final-module/).
-- [ ] Mirror/read back tracker, commit test/helper+tracker only on passing focused checks; record evidence and leave D6/D7 open for root's fresh independent/full gate.
+- [x] Scoped test/helper+tracker work-unit commit `0b0a39f4958156ee005c13a188fc708664a0154d` after RED/GREEN/Ruff/diff. Full evidence: [D6.3 result](../../.rtb-oos-visual-check/final-results-delivery-02/project-only-closure/timeout-streams/RESULT.md). Tracker/memory readback and tracker-only checkpoint committed separately; **D6/D7 remain open** pending root's fresh independent and complete default backend gate, then conditional frontend/lint.
 
 ## Verification contract for D3–D4
 
