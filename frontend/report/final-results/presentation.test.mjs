@@ -45,6 +45,18 @@ describe("typed final report presentation", () => {
     expect(node.textContent).toContain("Una configuración registrada");
     expect(node.textContent).toContain("No hay una grilla multidimensional");
   });
+  it("renders journey amounts without an unsupported account currency and uses evidenced GBP", () => {
+    const rows = [{ key: "sensitivity", available: true, baseline_net_profit: 25, grid_metrics_json: { value: [{ index: 0, net_profit: 25 }] } },
+      { key: "monte_carlo", available: true, real_max_drawdown: 12, result_json: { value: { profit_p10: -5, profit_p90: 30, dd_p95: 12 } } }];
+    const unknown = host(journeyPresentation(rows));
+    expect(unknown.textContent).not.toContain("USD");
+    expect(unknown.querySelector('.quantile-plot').getAttribute('aria-label')).not.toContain('USD');
+    const pounds = host(journeyPresentation(rows, { currency: "GBP" }));
+    expect(pounds.textContent).toContain("GBP");
+    expect(pounds.querySelector('.quantile-plot').getAttribute('aria-label')).toContain('GBP');
+    expect(pounds.textContent).not.toContain("USD");
+  });
+
   it("uses CSP-safe proportional SVG bars and persisted Monte Carlo percentiles", () => {
     const node = host(journeyPresentation([{ key: "sensitivity", available: true, grid_metrics_json: { value: [{ index: 0, offset: 0, net_profit: 50 }, { index: 1, net_profit: -100 }] } }, { key: "monte_carlo", available: true, result_json: { value: { n_simulations: 1000, profit_p10: -15, profit_p50: 23, profit_p90: 50, dd_p95: 42 } } }]));
     expect(node.querySelectorAll("[style]")).toHaveLength(0);

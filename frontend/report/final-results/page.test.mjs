@@ -62,15 +62,16 @@ describe("final-results routes and chart inspection", () => {
       expect(historicalNotice.querySelector("a").getAttribute("href")).toBe("#historical-oos-panel");
       expect(document.querySelector("#historical-oos-panel").getAttribute("tabindex")).toBe("-1");
       expect(document.querySelectorAll("#historical-oos-panel .summary-card").length).toBeGreaterThan(0);
-      const historicalOperations = document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']");
-      expect(historicalOperations.querySelector("dt").textContent).toBe("Número de operaciones");
+      const historicalOperations = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
+      expect(historicalOperations.querySelector("dt").textContent).toBe("Deals de cierre informados");
+      expect(historicalOperations.dataset.summaryField).toBe("trade_count");
       expect(historicalOperations.querySelector("dd span").textContent).toBe("75");
       expect(historicalOperations.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
       expect(document.querySelector("#historical-oos-panel [data-summary-table-field='trade_count']").textContent).toContain("75");
       expect(document.querySelector("#historical-oos-panel [data-summary-field='return_to_max_drawdown']").textContent).toContain("4,25 ×");
       expect([...document.querySelectorAll("#historical-oos-panel .summary-table-group")].map((group) => group.querySelector("h3").textContent)).toEqual(["Rentabilidad", "Riesgo", "Operaciones y duración"]);
       const historicalDd = document.querySelector("#historical-oos-panel [data-summary-group='riesgo'] [data-summary-table-field='max_drawdown_percent']");
-      expect(historicalDd.textContent).toContain("DD máximo del balance");
+      expect(historicalDd.textContent).toContain("DD monetario máximo");
       expect(historicalDd.textContent).toContain("6,64 %");
       expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "max_drawdown_percent").basis).toBe("balance_maximal_money_event");
       expect(document.querySelector("#historical-oos-panel [data-summary-table-field='extremes.average_hold_days']").textContent).toContain("4,05");
@@ -83,9 +84,9 @@ describe("final-results routes and chart inspection", () => {
       expect(focusTarget.scrollIntoView).toHaveBeenCalledWith({ behavior: "smooth", block: "start" });
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview").textContent).toContain("3.046,61");
-      expect(document.querySelector("#runview [data-summary-field='completed_trade_count'] dt").textContent).toBe("Número de operaciones");
-      expect(document.querySelector("#runview [data-summary-field='completed_trade_count'] dd span").textContent).toBe("165");
-      expect(document.querySelector("#runview [data-summary-field='completed_trade_count'] dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
+      expect(document.querySelector("#runview [data-summary-field='trade_count'] dt").textContent).toBe("Deals de cierre informados");
+      expect(document.querySelector("#runview [data-summary-field='trade_count'] dd span").textContent).toBe("165");
+      expect(document.querySelector("#runview [data-summary-field='trade_count'] dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
       expect(payload.historical_reported_is.balance.samples).toHaveLength(166);
       expect(document.querySelector("#runview .historical-run-card")).toBeNull();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
@@ -159,6 +160,23 @@ describe("final-results routes and chart inspection", () => {
       expect(payload.historical_reported_oos.balance.samples).toHaveLength(76);
     });
   });
+  it("keeps two archived partial closing deals as rows, not two completed cycles", async () => {
+    const payload = structuredClone(capturedApiDto());
+    const historical = payload.historical_reported_oos;
+    const closingRows = historical.documented_metrics.summary.values.find((item) => item.field === "trade_count");
+    closingRows.value = 2; // Two partial exits can close one opening lifecycle.
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#historical-oos-panel .primary-summary")).not.toBeNull());
+      const card = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
+      expect(card.querySelector("dt").textContent).toBe("Deals de cierre informados");
+      expect(card.querySelector("dd span").textContent).toBe("2");
+      expect(document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']")).toBeNull();
+      expect(document.querySelector("#historical-oos-panel .phase-trades")).toBeNull();
+    });
+  });
+
   it("uses the archived XTIUSD count and separates its curve from authenticated OOS", async () => {
     const path = `${process.cwd()}/../.rtb-oos-visual-check/final-results-metrics-redesign-01/correction-02/xtiusd-live-dto.json`;
     const payload = JSON.parse(readFileSync(path, "utf8"));
@@ -171,8 +189,8 @@ describe("final-results routes and chart inspection", () => {
       window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
       window.dispatchEvent(new window.PopStateEvent("popstate"));
       await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
-      const card = document.querySelector("#historical-oos-panel [data-summary-field='completed_trade_count']");
-      expect(card.querySelector("dt").textContent).toBe("Número de operaciones");
+      const card = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
+      expect(card.querySelector("dt").textContent).toBe("Deals de cierre informados");
       expect(card.querySelector("dd span").textContent).toBe("31");
       expect(card.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
       const historicalPanel = document.querySelector("#historical-oos-panel");
@@ -310,6 +328,69 @@ describe("final-results routes and chart inspection", () => {
       dom.window.close();
     }
   }
+
+  it("renders evidenced GBP and non-UTC broker clock across catalogue and native detail", () => withShell(
+    () => {
+      const run = { available: true, label: "OOS final", metrics: { total_net_profit: 100, max_drawdown: 90, max_drawdown_percent: 9, total_trades: 2, final_balance: 1100 }, capital: { initial: 1000 },
+        balance: { available: true, samples: [{ time_utc: "2024-01-01T10:00:00", balance: 1000, drawdown: 0 }, { time_utc: "2024-01-02T10:00:00", balance: 1100, drawdown: -90 }] }, snapshot: roleFixture("final_oos", 100) };
+      run.snapshot.context = { ...run.snapshot.context, currency: { status: "available", value: "GBP" }, observed_clock: { status: "available", value: "broker_server_naive_unknown_offset" } };
+      run.snapshot.groups[1].metrics[0].value = 1; // One completed lifecycle despite two closing rows.
+      run.snapshot.summary = withSummaryField(run.snapshot.summary, "max_drawdown_percent", { value: 9, basis: "balance_maximal_money_event" });
+      run.snapshot.groups[0].metrics.push({ ...run.snapshot.groups[0].metrics[0], identifier: "balance_drawdown_relative_percent", unit: "percent", currency: null, value: 14, basis: "balance_relative_peak_event" });
+      const detail = { ...routeDetailPayload(OPERATIONAL_SOURCE), final_oos: run, recorded_summary: { metrics: { ...run.metrics } }, identity: { symbol: "GBPJPY", timeframe: "H1", strategy_id: "s1" } };
+      const item = { result_key: "operational:s1", candidate_id: "s1", strategy_id: "s1", symbol: "GBPJPY", timeframe: "H1", source: OPERATIONAL_SOURCE, metrics: run.metrics, mini_series: run.balance };
+      return vi.fn(() => Promise.resolve(new Response(JSON.stringify(location.search.includes("candidate=") ? detail : { ...EMPTY_CATALOGUE, total: 1, items: [item] }), { headers: { "Content-Type": "application/json" } })));
+    },
+    async (document, window) => {
+      await vi.waitFor(() => expect(document.querySelector(".card")).not.toBeNull());
+      expect(document.querySelector(".card-middle .metric").textContent).not.toMatch(/USD|GBP/);
+      const mini = document.querySelector(".mini-chart");
+      mini.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      expect(document.querySelector(".mini-chart-host output").textContent).toContain("divisa no documentada");
+      expect(document.querySelector(".mini-chart-host output").textContent).toContain("reloj no documentado");
+      expect(document.querySelector(".mini-chart-host output").textContent).not.toMatch(/\bUTC\b|USD/);
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".phase-card")).not.toBeNull());
+      const phase = document.querySelector('.phase-card[data-phase="final-oos"]');
+      expect(phase.querySelector(".phase-trades").textContent).toContain("Ciclos completos: 1");
+      expect(phase.querySelector(".phase-trades").textContent).not.toContain("2");
+      expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dt').textContent).toContain("DD monetario máximo");
+      expect(document.querySelector('#runview [data-summary-field="max_drawdown_percent"] dd').textContent).toContain("9 %");
+      expect(document.querySelector('#runview [data-summary-table-field="balance_drawdown_relative_percent"]').textContent).toContain("14 %");
+      const chart = document.querySelector("#runview svg.result-chart");
+      chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      const output = document.querySelector("#runview output").textContent;
+      expect(output).toContain("GBP");
+      expect(output).toContain("reloj del servidor del bróker; desfase desconocido");
+      expect(output).not.toMatch(/\bUTC\b|USD/);
+    },
+  ));
+
+  it("does not infer a native clock or account currency from time_utc keys", () => withShell(
+    () => {
+      const run = { available: true, label: "OOS final", metrics: { total_net_profit: 25, total_trades: 2 }, capital: { initial: 100 },
+        balance: { available: true, samples: [{ time_utc: "2024-01-01T23:00:00", balance: 100, drawdown: 0 }, { time_utc: "2024-01-02T01:00:00", balance: 125, drawdown: -2 }] }, snapshot: roleFixture("final_oos", 25) };
+      run.snapshot.context = { ...run.snapshot.context, currency: { status: "unavailable", value: null }, observed_clock: { status: "unavailable", value: null } };
+      run.snapshot.summary.values.filter((item) => item.unit === "account_currency").forEach((item) => { item.currency = null; });
+      run.snapshot.groups.flatMap((group) => group.metrics).filter((item) => item.unit === "account_currency").forEach((item) => { item.currency = null; });
+      return vi.fn(() => Promise.resolve(new Response(JSON.stringify({ ...routeDetailPayload(OPERATIONAL_SOURCE), final_oos: run }), { headers: { "Content-Type": "application/json" } })));
+    },
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=unknown-clock");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#runview svg.result-chart")).not.toBeNull());
+      const chart = document.querySelector("#runview svg.result-chart");
+      chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+      const output = document.querySelector("#runview output").textContent;
+      expect(output).toContain("divisa no documentada");
+      expect(output).toContain("reloj no documentado");
+      expect(output).not.toMatch(/\bUTC\b|USD/);
+      expect(document.querySelector("#runview .chart-note").textContent).not.toContain("fechas UTC");
+      expect(document.querySelector("#runview").textContent).not.toContain("USD");
+      expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Ciclos completos: 65");
+    },
+  ));
 
   it("announces the catalogue wait on a visible live region and settles it on an empty result", () => {
     let release = () => {};
@@ -524,7 +605,7 @@ describe("final-results routes and chart inspection", () => {
     expect(chart.getAttribute("tabindex")).toBe("0");
     chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(false);
-    expect(host.querySelector("output").textContent).toContain("05 ene 2024");
+    expect(host.querySelector("output").textContent).toContain("05/01/2024");
     expect(link.getAttribute("href")).toBe("#candidate");
   }));
 
@@ -560,7 +641,7 @@ describe("final-results routes and chart inspection", () => {
     balance.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
     const markers = host.querySelectorAll(".chart-marker");
     expect(markers[0].getAttribute("cx")).toBe(markers[1].getAttribute("cx"));
-    expect(host.querySelector("output").textContent).toMatch(/Drawdown monetario: -10 USD/);
+    expect(host.querySelector("output").textContent).toMatch(/Drawdown monetario: -10 divisa no documentada/);
     balance.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     expect(host.querySelector("output").hidden).toBe(true);
     expect(drawdown.getAttribute("role")).toBe("img");
@@ -589,9 +670,9 @@ describe("final-results routes and chart inspection", () => {
     const left = Number(balance.dataset.plotLeft);
     const right = Number(balance.dataset.plotRight);
     balance.dispatchEvent(new window.MouseEvent("pointerdown", { clientX: 10 + left, bubbles: true }));
-    expect(host.querySelector("output").textContent).toContain("01 ene 2024");
+    expect(host.querySelector("output").textContent).toContain("01/01/2024");
     balance.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 10 + 700 - right, bubbles: true }));
-    expect(host.querySelector("output").textContent).toContain("05 ene 2024");
+    expect(host.querySelector("output").textContent).toContain("05/01/2024");
     expect(balance.querySelector(".chart-marker").getAttribute("cx")).toBe(drawdown.querySelector(".chart-marker").getAttribute("cx"));
     expect(balance.getAttribute("viewBox").split(" ").slice(0, 3).join(" ")).toBe(drawdown.getAttribute("viewBox").split(" ").slice(0, 3).join(" "));
   }));
@@ -622,7 +703,7 @@ describe("final-results routes and chart inspection", () => {
     expect(chart.getAttribute("viewBox")).toMatch(/^0 0 1000 /);
     chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 30 + 104 + (1000 - 104 - 18) * 0.1 }));
     expect(host.querySelector("output").dataset.sampleTime).toBe("2024-01-02T00:00:00");
-    expect(host.querySelector("output").textContent).toContain("130 USD");
+    expect(host.querySelector("output").textContent).toContain("130 divisa no documentada");
     chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX: 31 }));
     expect([...host.querySelectorAll(".chart-marker")].every((marker) => marker.getAttribute("visibility") === "hidden")).toBe(true);
 
@@ -729,7 +810,7 @@ describe("final-results visual DOM contracts", () => {
     await vi.waitFor(() => expect(document.querySelector(".card-middle")).not.toBeNull());
     const financialColumns = document.querySelector("#cards .catalogue-columns");
     expect(financialColumns).not.toBeNull();
-    expect([...financialColumns.children].map((cell) => cell.textContent)).toEqual(["Estrategia", "Veredicto", "Neto · OOS", "Retorno/DD · DD máximo · Operaciones", "Informe"]);
+    expect([...financialColumns.children].map((cell) => cell.textContent)).toEqual(["Estrategia", "Veredicto", "Neto · OOS", "Retorno/DD · DD asociado · Recuento MT5", "Informe"]);
     expect(document.querySelectorAll("#cards .card-identity")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-verdict .badge")).toHaveLength(2);
     expect(document.querySelectorAll("#cards .card-middle .mini-chart-host")).toHaveLength(2);
@@ -780,9 +861,9 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelectorAll(".phase-card [data-open-view]")).toHaveLength(2);
     const phaseCards = [...document.querySelectorAll(".phase-card")];
     expect(phaseCards.map((card) => card.querySelector(".phase-trades").textContent)).toEqual([
-      "Operaciones cerradas: 189",
-      "Operaciones cerradas: 190",
-      "Operaciones cerradas: 96",
+      "Ciclos completos: 65",
+      "Ciclos completos: 65",
+      "Ciclos completos: 65",
     ]);
     expect(phaseCards.map((card) => card.dataset.phase)).toEqual(["exploratory-is", "selected-is", "final-oos"]);
     const roleSentinel = { "exploratory-is": 4111.5, "selected-is": 4222.5, "final-oos": 4333.5 };
@@ -880,7 +961,7 @@ describe("final-results visual DOM contracts", () => {
     expect(document.querySelector("#runview [data-summary-table-field='trade_count']")).not.toBeNull();
     expect(document.querySelector("#runview [data-summary-table-field='final_balance']")).not.toBeNull();
     const nativeDd = document.querySelector("#runview [data-summary-group='riesgo'] [data-summary-table-field='balance_drawdown_maximal_percent']");
-    expect(nativeDd.textContent).toContain("DD máximo del balance");
+    expect(nativeDd.textContent).toContain("DD del evento de DD monetario máximo");
     expect(nativeDd.textContent).toContain("7,75 %");
     expect(document.querySelector("#runview [data-summary-table-field='balance_drawdown_relative_percent']").textContent).toContain("8,25 %");
     expect(document.querySelector("#runview [data-summary-table-field='equity_drawdown_maximal_percent']").textContent).toContain("9,5 %");
