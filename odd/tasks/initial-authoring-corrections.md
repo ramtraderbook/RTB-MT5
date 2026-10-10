@@ -46,11 +46,11 @@ Intermediate failed checks were not waived: U1 cumulative callback recorder need
 ./.venv/Scripts/python.exe -m ruff check backend/src/rtb/flow/generation.py backend/tests/test_autonomous_compile_handoff.py backend/tests/test_flow_generation.py
 ```
 
-Final logs: `implementation/u2b-handoff.log` (14 passed, exit 0, 11.07s), `u2b-regression.log` (227 passed, exit 0, 68.04s), `u2b-lint.log` (clean, exit 0). All selected tests passed; no skips or waivers. Earlier logs retain RED, intermediate fixture failures and rechecks. Whole backend suite/live checks intentionally not run; root final independent verification is pending.
+Final logs: `implementation/u2b-handoff.log` (14 passed, exit 0, 11.07s), `u2b-regression.log` (227 passed, exit 0, 68.04s), `u2b-lint.log` (clean, exit 0). All selected tests passed; no skips or waivers. Earlier logs retain RED, intermediate fixture failures and rechecks. Whole backend suite/live checks intentionally not run; round-1 root independent verification is recorded below.
 
 Coverage includes both certified states; canonical input, missing/drifted source, EX5 and kernel; ALLOCATED and unfinished foreign-input refusal before mutation; valid unfinished seed replay without another codegen; junction refusal; exact binary/receipt/telemetry preservation; no duplicate generation; and mint refusal for missing/drifted receipts. The SEEDED crash is staged with synthetic repository-seam exceptions, not a real process crash. Receipt checks remain in the existing mint verifier, not duplicated in generation.
 
-Read-only ASSESS was unassessable: unrelated untracked inventory exceeded the native 8,388,608-byte limit (316,687 entries initially; 316,698 at final read-only assessment). Its fail-closed high-risk plan requires independent verification, fulfilled by delegated functional checks; root final verification still pending. No native review START or switch change.
+Read-only ASSESS was unassessable: unrelated untracked inventory exceeded the native 8,388,608-byte limit (316,687 entries initially; 316,698 at final read-only assessment). Its fail-closed high-risk plan requires independent verification, fulfilled by delegated functional checks and the root verification recorded below. No native review START or switch change.
 
 ## JD-002 characterization
 
@@ -68,4 +68,14 @@ Historical blocked test-only draft and `implementation/BLOCKED.md` remain preser
 
 One source writer at a time; retained writer completed all four units. Functional commands were delegated to `gentle-ai-verify`; an independent bounded artifact writer prepared JD-002 after source writer completion, then a fresh verifier exercised it. No extra judge/refuter actor was launched. Parent performed only bounded structural/state/evidence readbacks and the final read-only probe metadata capture.
 
-Full mirror: Engram #11415, topic `odd/initial-authoring-corrections/tasks`, project `rtb-mt5`. Supported CLI fallback uses its own `manual-save-rtb-mt5` identity; no fabricated/borrowed runtime registration. Bug-fix evidence #11420; JD-002 discovery #11421. Reconcile document/mirror and review current scope before resuming root T2. Final evidence/bookkeeping commit identity is recorded in `implementation/REPORT.md` after commit; no source changes follow it.
+Full mirror: Engram #11415, topic `odd/initial-authoring-corrections/tasks`, project `rtb-mt5`. Supported CLI fallback uses its own `manual-save-rtb-mt5` identity; no fabricated/borrowed runtime registration. Bug-fix evidence #11420; JD-002 discovery #11421. Earlier note above is historical; T2 is now complete. Final round-1 root evidence and the tracker-only commit are recorded below; no source changes followed the code-end commit.
+
+
+## Root round-1 closeout
+
+- Root completed two fresh blind Astra xhigh / gpt-6.1-sol xhigh re-judgments against the frozen ledger and three-path immutable delta. Both returned `findings: []` and explicitly confirmed JD-001 closure: certified resume precedes scaffold generation (`generation.py:905-924`), same-input/source/binary/kernel checks remain in force, and abort cleanup stays outside the certified resume path. No new severe fix defect was identified. The original ledger was not modified.
+- JD-002 remains suspect and unresolved. JD-003 through JD-006 remain four INFO items; no contradiction was found. This does not establish end-to-end admission proof or resolve JD-002 semantics.
+- Root independently ran the exact tracker checks: handoff 14 passed (10.99s), regression 227 passed (67.97s), Ruff clean; all exited 0. `JD002_PROBE.py` separately returned 14 rows (exit 0, 0.754s), characterizing predicates only; it did not execute mint/generation. Root repeated the source diff spot check: empty.
+- The source/code end is `3b52e0a608c4e40aac6f14f0c41aad60be8e5990`, based on `846b2f5d810920a0be00ca9a4b550ec39d97e128`; delta SHA256 is `e52b4f5a751567e2f92f558498968f73e497abbbfb775641a787030b78e31507`. Four coherent code units remain the review slices. Bookkeeping tree `8862ee05d93b8b277a83e6690821710b85f0bf75` matched.
+- Phase verdict: **ESCALATED**, because JD-002 remains a severe suspect. The scoped JD-001 fix is accepted; next useful evidence is a bounded offline end-to-end admission regression before any semantic policy correction. Full suite/live checks were intentionally not run. RDD remains OFF; no approval, receipt, or publication is claimed.
+- Detailed root evidence: `.rtb-oos-visual-check/authoring-judgment-846b2f5/implementation/ROOT_FINAL_REPORT.md`.
