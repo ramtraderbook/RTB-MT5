@@ -5,7 +5,7 @@ export const escapeHtml = (value) => String(value == null ? "No disponible" : va
 const e = escapeHtml;
 const n = (value, suffix = "") => Number.isFinite(value) ? `${formatSpanishNumber(value)}${suffix}` : "No disponible";
 const percentage = (value) => Number.isFinite(value) ? n(value * 100, " %") : "No disponible";
-const money = (value) => n(value, " USD");
+const money = (value, currency) => n(value, currency ? ` ${currency}` : "");
 export function fieldValue(field) {
   if (field?.available === false) return null;
   const value = field?.value ?? field;
@@ -52,12 +52,12 @@ function windowText(window) {
   const to = window?.to_utc || window?.to_date;
   return Number.isFinite(parseUtcTime(from)) && Number.isFinite(parseUtcTime(to)) ? `${formatSpanishDate(from)} → ${formatSpanishDate(to)}` : "Fechas no disponibles";
 }
-function bars(entries, label) {
+function bars(entries, label, currency) {
   if (!entries.length) return '<p class="unavailable">No hay valores comparables persistidos.</p>';
   const extent = Math.max(...entries.map((row) => Math.abs(row.value)), 1);
-  return `<div class="evidence-bars" role="group" aria-label="${e(label)}">${entries.map((row) => `<div class="evidence-bar"><div><strong>${e(row.label)}</strong>${row.note ? `<small>${e(row.note)}</small>` : ""}</div><svg class="bar-track" aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="10" class="bar-ground"/><rect x="0" y="0" width="${Math.abs(row.value) / extent * 100}" height="10" class="${row.value < 0 ? "negative" : "positive"}"/></svg><b>${e(money(row.value))}</b></div>`).join("")}</div>`;
+  return `<div class="evidence-bars" role="group" aria-label="${e(label)}">${entries.map((row) => `<div class="evidence-bar"><div><strong>${e(row.label)}</strong>${row.note ? `<small>${e(row.note)}</small>` : ""}</div><svg class="bar-track" aria-hidden="true" viewBox="0 0 100 10" preserveAspectRatio="none"><rect x="0" y="0" width="100" height="10" class="bar-ground"/><rect x="0" y="0" width="${Math.abs(row.value) / extent * 100}" height="10" class="${row.value < 0 ? "negative" : "positive"}"/></svg><b>${e(money(row.value, currency))}</b></div>`).join("")}</div>`;
 }
-function optimization(row) {
+function optimization(row, currency) {
   return (row.passes || []).map((pass) => {
     const points = array(pass.grid_points_json), metrics = array(pass.grid_metrics_json), scores = array(pass.scores_json);
     const indexed = points.map((point, position) => {
@@ -73,33 +73,33 @@ function optimization(row) {
     const excluded = indexed.filter((item) => item.state === "excluded").length;
     const scored = indexed.filter((item) => item.state === "scored").length;
     const status = (item) => ({ scored: "Puntuación", excluded: "Excluida: beneficio no positivo", unscored: "Medida sin puntuación", unmeasured: "Medición no disponible" }[item.state]);
-    const metricText = (item) => `Neto ${money(net(item.metric))} · DD ${money(item.metric?.max_drawdown)} · ${n(item.metric?.total_trades)} operaciones`;
-    const cell = (item) => `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}" tabindex="0" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric)) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`;
+    const metricText = (item) => `Neto ${money(net(item.metric), currency)} · DD ${money(item.metric?.max_drawdown, currency)} · ${n(item.metric?.total_trades)} operaciones según MT5`;
+    const cell = (item) => `<div class="heatmap-cell" data-grid-cell="${item.position}" data-state="${item.state}" data-selected="${item.selected}" tabindex="0" aria-label="${e(Object.entries(item.point.params || {}).map(([k,v]) => `${parameterLabel(k)} ${v}`).join(', '))}; ${e(status(item))}${item.selected ? '; seleccionada' : ''}; ${e(metricText(item))}"><strong>${Number.isFinite(item.score) ? n(item.score, pass.objective_name === "net_profit_over_max_drawdown" ? " ×" : "") : Number.isFinite(net(item.metric)) ? money(net(item.metric), currency) : "—"}</strong><small>${item.selected ? "★ Seleccionada" : item.state === "excluded" ? "Excluida" : item.state === "scored" ? "Puntuación" : "Sin puntuación"}</small><span class="cell-evidence">${e(metricText(item))}</span></div>`;
     let visual;
     if (dimensions.length === 2) {
       const [x, y] = dimensions;
-      visual = `<div class="heatmap-wrap"><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><th scope="col">${e(parameterLabel(y.key))} ↓ / ${e(parameterLabel(x.key))} →</th>${x.values.map((value) => `<th scope="col">${e(typeof value === "number" ? n(value) : value)}</th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row">${e(typeof yv === "number" ? n(yv) : yv)}</th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table><p class="heatmap-legend">★ Configuración elegida · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en USD; no equivalen a pruebas fallidas.</p></div>`;
+      visual = `<div class="heatmap-wrap" role="region" aria-label="Mapa de configuraciones medidas" tabindex="0"><table class="optimization-heatmap"><caption>Mapa de configuraciones medidas</caption><thead><tr><th scope="col">${e(parameterLabel(y.key))} ↓ / ${e(parameterLabel(x.key))} →</th>${x.values.map((value) => `<th scope="col">${e(typeof value === "number" ? n(value) : value)}</th>`).join("")}</tr></thead><tbody>${y.values.map((yv) => `<tr><th scope="row">${e(typeof yv === "number" ? n(yv) : yv)}</th>${x.values.map((xv) => { const matches = indexed.filter((item) => item.point.params?.[x.key] === xv && item.point.params?.[y.key] === yv); return `<td>${matches.length ? matches.map(cell).join("") : '<span class="muted">Sin punto</span>'}</td>`; }).join("")}</tr>`).join("")}</tbody></table><p class="heatmap-legend">★ Configuración elegida · puntuada: objetivo disponible · excluida: fuera de selección. Las celdas excluidas muestran el beneficio neto en ${e(currency || "divisa no documentada")}; no equivalen a pruebas fallidas.</p></div>`;
     } else {
       visual = `<div class="optimization-points" role="group" aria-label="Puntos de optimización">${indexed.map((item) => `<div class="optimization-point ${item.selected ? "selected" : ""}" data-selected="${item.selected}" data-state="${item.state}"><span>Punto ${e(item.position + 1)}${item.selected ? " · seleccionado" : ""}</span><strong>${e(n(item.score))}</strong><small>${e(status(item))}</small><p>${e(metricText(item))}</p>${parameterTable(item.point.params)} </div>`).join("") || '<p class="unavailable">Puntos no disponibles.</p>'}</div>`;
     }
     return `<div class="journey-visual optimization-visual"><div><h4>${points.length === 1 ? "Una configuración registrada" : `${points.length} configuraciones comparadas`}</h4><p>${points.length === 1 ? "No hay una grilla multidimensional que comparar: se conserva el único punto medido." : `${measured} mediciones · ${scored} puntuadas · ${excluded} excluidas de selección.`}</p>${facts([["Objetivo", pass.objective_name === "net_profit_over_max_drawdown" ? "Beneficio / DD monetario máx." : humanize(pass.objective_name)], ["Mejor puntuación", n(pass.best_score)], ["Resultado", result(pass.passed)]])}</div>${visual}</div>`;
   }).join("") || '<p class="unavailable">No hay pasadas persistidas.</p>';
 }
-function sensitivity(row) {
+function sensitivity(row, currency) {
   const metrics = array(row.grid_metrics_json), points = array(row.grid_points_json);
   const entries = metrics.filter((m) => Number.isFinite(net(m))).map((m, i) => {
     const point = points.find((p) => p.index === m.index) || points[i];
     const name = m.param_name ?? point?.param_name;
     return { label: name ? `${parameterLabel(name)}: ${point?.params?.[name] ?? "valor no disponible"}` : (m.offset === 0 || point?.offset === 0 ? "Configuración base" : `Variante ${i + 1}`), value: net(m) };
   });
-  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} mediciones conservadas. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes")}</div>`;
+  return `<div class="journey-visual"><div><h4>La base frente a sus variantes</h4><p>${metrics.length} mediciones conservadas. El beneficio no sustituye el criterio de robustez.</p>${facts([["Beneficio base", money(row.baseline_net_profit, currency)], ["Fracción robusta", percentage(row.robust_point_fraction)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio de la configuración base y variantes", currency)}</div>`;
 }
-function walkForward(row) {
+function walkForward(row, currency) {
   const metrics = array(row.fold_metrics_json), windows = array(row.fold_windows_json);
   const entries = metrics.filter((m) => Number.isFinite(net(m))).map((m, i) => ({ label: `Ventana ${(m.index ?? i) + 1}`, note: windowText(windows.find((w) => w.index === m.index) || windows[i] || m), value: net(m) }));
-  return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>${metrics.length} ventanas con métricas. Cada barra conserva el resultado de su propia ventana.</p>${facts([["Fracción rentable", percentage(row.profitable_fold_fraction)], ["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward")}</div>`;
+  return `<div class="journey-visual"><div><h4>Ventanas sucesivas dentro de muestra</h4><p>${metrics.length} ventanas con métricas. Cada barra conserva el resultado de su propia ventana.</p>${facts([["Fracción rentable", percentage(row.profitable_fold_fraction)], ["Mayor aporte de una ventana", percentage(row.max_fold_profit_share)], ["Resultado", result(row.passed)]])}</div>${bars(entries, "Beneficio por ventana walk-forward", currency)}</div>`;
 }
-function monteCarlo(row) {
+function monteCarlo(row, currency) {
   const data = fieldValue(row.result_json) || {};
   const percentiles = [["P10", data.profit_p10], ["P50", data.profit_p50], ["P90", data.profit_p90]].filter(([, value]) => Number.isFinite(value));
   const drawdowns = [["P50", data.dd_p50], ["P80", data.dd_p80], ["P90", data.dd_p90], ["P95", data.dd_p95]].filter(([, value]) => Number.isFinite(value));
@@ -114,9 +114,9 @@ function monteCarlo(row) {
     const labelAnchors = entries.map(([,value]) => x(value));
     const collides = labelAnchors.some((value, index) => index > 0 && value - labelAnchors[index - 1] < 78);
     const labelX = (index) => collides ? 40 + (index / Math.max(1, entries.length - 1)) * 320 : labelAnchors[index];
-    return `<svg class="quantile-plot" data-measure="${measure}" viewBox="0 0 400 80" role="img" aria-label="${e(label)}: ${e(entries.map(([key,value]) => `${key} ${money(value)}`).join('; '))}"><line x1="40" x2="360" y1="35" y2="35" class="quantile-range"/>${entries.map(([key,value],i) => `<g data-quantile="${key}"><circle cx="${x(value)}" cy="35" r="5"/><text x="${labelX(i)}" y="${i % 2 ? 70 : 14}" text-anchor="${i === 0 ? 'start' : i === entries.length - 1 ? 'end' : 'middle'}">${key}: ${n(value)}</text></g>`).join("")}</svg>`;
+    return `<svg class="quantile-plot" data-measure="${measure}" viewBox="0 0 400 80" role="img" aria-label="${e(label)}: ${e(entries.map(([key,value]) => `${key} ${money(value, currency)}`).join('; '))}"><line x1="40" x2="360" y1="35" y2="35" class="quantile-range"/>${entries.map(([key,value],i) => `<g data-quantile="${key}"><circle cx="${x(value)}" cy="35" r="5"/><text x="${labelX(i)}" y="${i % 2 ? 70 : 14}" text-anchor="${i === 0 ? 'start' : i === entries.length - 1 ? 'end' : 'middle'}">${key}: ${n(value)}</text></g>`).join("")}</svg>`;
   };
-  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · USD</h4>${quantilePlot(percentiles, "Cuantiles del beneficio en USD")}<div class="percentile-row">${percentiles.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div><h4>Drawdown · USD</h4>${quantilePlot(drawdowns, "Cuantiles del drawdown en USD", "drawdown")}<div class="percentile-row" data-measure="drawdown">${drawdowns.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div></div></div>`;
+  return `<div class="journey-visual"><div><h4>Otra secuencia, otro resultado</h4><p>${Number.isFinite(data.n_simulations) ? `${n(data.n_simulations)} simulaciones registradas.` : "Número de simulaciones no disponible."} Percentiles persistidos, no una distribución reconstruida.</p>${facts([["DD observado", money(row.real_max_drawdown, currency)], ["Probabilidad de cierre negativo", percentage(data.prob_end_negative)], ["Resultado", result(row.passed)]])}</div><div class="percentile-summary"><h4>Beneficio · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(percentiles, `Cuantiles del beneficio en ${currency || "divisa no documentada"}`)}<div class="percentile-row">${percentiles.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div><h4>Drawdown · ${e(currency || "divisa no documentada")}</h4>${quantilePlot(drawdowns, `Cuantiles del drawdown en ${currency || "divisa no documentada"}`, "drawdown")}<div class="percentile-row" data-measure="drawdown">${drawdowns.map(([label, value]) => `<div><span>${label}</span><strong>${n(value)}</strong></div>`).join("") || '<p class="unavailable">Percentiles no disponibles.</p>'}</div></div></div>`;
 }
 const STAGES = { optimization: "Optimización", sensitivity: "Sensibilidad", classic_walk_forward: "Walk-forward clásico", true_walk_forward: "Walk-forward con reoptimización", monte_carlo: "Monte Carlo", professional_attempts: "Verificación de ejecución" };
 export function journeyPresentation(rows) {

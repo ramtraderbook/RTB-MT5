@@ -57,24 +57,28 @@ export function facets(groups) {
   };
 }
 
-export function nearestInRange(series, instant) {
+export function nearestInRange(series, instant, timeParser = (sample) => parseUtcTime(sample.time_utc)) {
   if (!series.length) return null;
-  const first = parseUtcTime(series[0].time_utc);
-  const last = parseUtcTime(series.at(-1).time_utc);
+  const first = timeParser(series[0]);
+  const last = timeParser(series.at(-1));
   if (instant < first || instant > last) return null;
   return series.reduce((nearest, point) => (
-    Math.abs(parseUtcTime(point.time_utc) - instant) < Math.abs(parseUtcTime(nearest.time_utc) - instant)
+    Math.abs(timeParser(point) - instant) < Math.abs(timeParser(nearest) - instant)
       ? point
       : nearest
   ), series[0]);
 }
 
-export function selectCombinedSegment(segments, instant) {
-  for (const segment of segments) {
-    const point = nearestInRange(segment.samples, instant);
-    if (point) return { segment, point };
-  }
-  return null;
+export function selectCombinedSegment(segments, instant, timeParser = (sample) => parseUtcTime(sample.time_utc), previousSegment = null) {
+  const candidates = segments.map((segment) => ({ segment, point: nearestInRange(segment.samples, instant, timeParser) }))
+    .filter(({ point }) => point != null);
+  if (!candidates.length) return null;
+  const distance = ({ point }) => Math.abs(timeParser(point) - instant);
+  const minimum = Math.min(...candidates.map(distance));
+  const nearest = candidates.filter((candidate) => distance(candidate) === minimum);
+  // Repeated taps on coincident samples cycle the phase; moving the pointer still
+  // picks the nearest observed sample on either compatible run.
+  return nearest.find(({ segment }) => segment !== previousSegment) || nearest[0];
 }
 
 export function clampTooltip(left, width, viewportWidth) {

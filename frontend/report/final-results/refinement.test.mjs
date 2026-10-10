@@ -27,7 +27,15 @@ describe("report refinement reader contracts", () => {
     expect(host.textContent).toContain("25 mediciones");
     expect(host.textContent).toContain("16 excluidas");
     expect(host.querySelectorAll(".optimization-point")).toHaveLength(0);
-    expect(host.querySelector('.heatmap-cell[data-state="excluded"] strong').textContent).toContain("USD");
+    const excludedNet = host.querySelector('.heatmap-cell[data-state="excluded"] strong');
+    // The excluded cell shows the RAW signed amount. This label used to demand "USD" from a
+    // pass that declares no currency at all, which the presenter stopped satisfying when it
+    // stopped inventing one: the expectation was obsolete, not a missing behaviour. The
+    // amount stays signed, two decimals of the presenter's own grammar, and the currency
+    // basis is stated once by the map's legend instead of being guessed per cell.
+    expect(excludedNet.textContent).toContain("-50");
+    expect(excludedNet.textContent).not.toContain("USD");
+    expect(host.querySelector(".heatmap-legend").textContent).toContain("divisa no documentada");
     expect(host.querySelector('.heatmap-cell[data-state="scored"] strong').textContent).toContain("×");
     expect(host.querySelector(".optimization-heatmap").textContent).toContain("1,5");
   });

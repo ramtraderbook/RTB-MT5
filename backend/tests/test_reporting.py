@@ -19,10 +19,12 @@ than around its module list, so a test that fails names a defect:
 from __future__ import annotations
 
 import copy
+import hashlib
 import inspect
 import json
 import os
 import re
+from dataclasses import replace
 from datetime import datetime
 from html.parser import HTMLParser
 from pathlib import Path
@@ -76,6 +78,7 @@ from rtb.reporting.integrity import (
 from rtb.reporting.models import GridPoint, GridSummary
 from rtb.reporting.sink import scan_reports
 from rtb.reporting.trades import build_balance_curve, count_concurrent_same_side
+from rtb.storage.final_results_artifacts import historical_report
 from rtb.tester.report import BacktestMetrics, BacktestReport
 from rtb.tester.report import TesterDeal as _TesterDeal
 
@@ -641,6 +644,82 @@ class TestReportWriter:
         assert outcome.page_path.read_bytes() == render_backtest_page(
             outcome.analysis, generated_at=CLOCK
         ).encode("utf-8")
+
+    def test_backtest_publication_binds_its_actual_bytes_and_known_identity(
+        self, tmp_path: Path
+    ) -> None:
+        writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+        report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+        outcome = writer.emit_backtest(report, IDENTITY)
+        sidecar = outcome.page_path.with_suffix(".identity.json")
+        binding = json.loads(sidecar.read_text(encoding="utf-8"))
+        assert binding["version"] == 1
+        assert binding["path"] == "cand-001/in-sample-20260803-120000.html"
+        assert binding["size"] == len(outcome.page_path.read_bytes())
+        assert binding["sha256"] == hashlib.sha256(outcome.page_path.read_bytes()).hexdigest()
+        assert binding["identity"]["candidate_id"] == "cand-001"
+        assert binding["identity"]["stage"] == "in-sample"
+        assert binding["run_identity"] is None
+        assert binding["attempt_identity"] is None
+        assert binding["role"] is None
+
+    def test_emitted_page_and_binding_are_readable_without_a_database(
+        self, tmp_path: Path
+    ) -> None:
+        identity = replace(
+            IDENTITY, campaign_id="campaign-a", design_id="design-a",
+            code_sha256="a" * 64, window_from="2024-01-01", window_to="2024-12-31",
+        )
+        writer = ReportWriter(root=tmp_path / "reports", clock=lambda: CLOCK)
+        report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+        outcome = writer.emit_backtest(report, identity)
+        assert outcome.page_path.with_suffix(".identity.json").exists()
+        expected = {
+            "candidate_id": "cand-001", "campaign_id": "campaign-a",
+            "design_id": "design-a", "code_sha256": "a" * 64,
+            "symbol": "EURUSD", "period": "D1", "stage": "in-sample",
+        }
+        result = historical_report(tmp_path, expected)
+        assert result["available"] is True
+        assert result["documented_metrics"]["summary"]["available"] is True
+
+    def test_identity_publication_failure_keeps_the_report_and_measurement(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+        original = ReportWriter._write
+
+        def fail_identity(
+            self: ReportWriter, path: Path, document: str, *, atomic: bool = False
+        ) -> Path:
+            if path.name.endswith(".identity.json"):
+                raise OSError("synthetic identity publication failure")
+            return original(self, path, document, atomic=atomic)
+
+        monkeypatch.setattr(ReportWriter, "_write", fail_identity)
+        report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+        outcome = writer.emit_backtest(report, IDENTITY)
+        assert outcome.page_path.is_file()
+        assert not outcome.page_path.with_suffix(".identity.json").exists()
+        assert outcome.analysis is not None
+
+    def test_a_publication_collision_cannot_replace_an_existing_report(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)
+        report = _report(_round_trip(1, profit=5.0, entry_day=2, exit_day=4), trades=1, net=5.0)
+        original_link = os.link
+
+        def race(source: Path, destination: Path) -> None:
+            Path(destination).write_bytes(b"other publisher")
+            original_link(source, destination)
+
+        monkeypatch.setattr(os, "link", race)
+        with pytest.raises(FileExistsError):
+            writer.emit_backtest(report, IDENTITY)
+        target = tmp_path / "cand-001" / "in-sample-20260803-120000.html"
+        assert target.read_bytes() == b"other publisher"
+        assert not target.with_suffix(".identity.json").exists()
 
     def test_the_cli_block_carries_a_working_file_url(self, tmp_path: Path) -> None:
         writer = ReportWriter(root=tmp_path, clock=lambda: CLOCK)

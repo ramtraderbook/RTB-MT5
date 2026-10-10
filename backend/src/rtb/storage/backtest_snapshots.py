@@ -808,6 +808,12 @@ def snapshot_projection(
     except ValueError:
         base["unavailable_reason"] = "persisted_snapshot_payload_is_malformed"
         return base
+    if record.snapshot_content_sha256 != snapshot_content_sha256(snapshot):
+        base["unavailable_reason"] = "persisted_snapshot_content_digest_mismatch"
+        return base
+    if record.rich_content_sha256 != rich_content_sha256(rich):
+        base["unavailable_reason"] = "persisted_rich_content_digest_mismatch"
+        return base
     # THE PAYLOAD'S OWN CLAIMS ARE NOT AUTHORITY, and two candidates may legitimately
     # share one canonical run. EVERY field of the persisted identity -- candidate, run,
     # role, stage, the normalized attempt and all three versions -- must be the one the

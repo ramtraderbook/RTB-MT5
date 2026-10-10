@@ -283,9 +283,12 @@ describe("the comparison page", () => {
     expect(drawdownDelta.className).toContain("neg");
   });
 
-  it("leaves a neutral metric uncoloured", () => {
+  it("shows a numeric count difference without judging whether more trades is better", () => {
     render(payload());
     const trades = metricRows()[4];
+    expect(trades.children[1].textContent).toBe("126");
+    expect(trades.children[2].textContent).toBe("130");
+    expect(trades.children[3].textContent).toBe("+4");
     expect(trades.children[3].className.trim()).toBe("ink");
   });
 

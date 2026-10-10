@@ -10,6 +10,7 @@ import sys
 import tempfile
 import threading
 import uuid
+from collections.abc import Callable
 from contextlib import chdir
 from dataclasses import dataclass
 from pathlib import Path
@@ -246,8 +247,17 @@ def validate_native_result(stdout, exit_code, *, candidate_id, campaign_id, pers
     return document
 
 
-def run_cli_owned(argv, evidence, record, *, timeout):
-    """File-backed child output from launch; timeout closes only its authenticated Job."""
+def run_cli_owned(
+    argv, evidence, record, *, timeout, before_timeout: Callable[[], None] | None = None,
+):
+    """File-backed child output from launch; timeout closes only its authenticated Job.
+
+    `before_timeout` optionally runs after the child resumes and before the timer
+    arms, so a caller observing a condition (a flushed partial stream) does not
+    spend its window waiting; `None` arms the timer immediately, as before. A
+    failing hook flows through the existing failure recorder and `finally`
+    close() -- never a timeout receipt, and never a signal of its own.
+    """
     from rtb.owned_process import OwnedProcessLauncher
     stdout, stderr = evidence / "drive.stdout.log", evidence / "drive.stderr.log"
     stdout.touch(exist_ok=False)
@@ -274,6 +284,8 @@ def run_cli_owned(argv, evidence, record, *, timeout):
     timer = threading.Timer(timeout, expire)
     try:
         owned.resume()
+        if before_timeout is not None:
+            before_timeout()
         timer.start()
         code, wrapper_out, wrapper_err = owned.communicate_tree(tree_timeout=30.0)
         (evidence / "drive-wrapper.stdout.log").write_text(wrapper_out, encoding="utf-8")

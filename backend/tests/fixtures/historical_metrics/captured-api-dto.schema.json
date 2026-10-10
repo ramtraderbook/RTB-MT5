@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rtb.final-results.captured-api-dto",
+  "type": "object",
+  "required": ["schema_id", "schema_version", "source_documents", "source_identity", "dto_sha256", "dto"],
+  "properties": {
+    "schema_id": {"const": "rtb.final-results.captured-api-dto"},
+    "schema_version": {"const": 1},
+    "source_documents": {
+      "type": "array",
+      "minItems": 2,
+      "items": {
+        "type": "object",
+        "required": ["stage", "filename", "sha256", "identity"],
+        "properties": {
+          "stage": {"enum": ["in-sample", "out-of-sample"]},
+          "filename": {"type": "string"},
+          "sha256": {"pattern": "^[0-9a-f]{64}$"},
+          "identity": {"type": "object"}
+        }
+      }
+    },
+    "source_identity": {"type": "object"},
+    "dto_sha256": {"pattern": "^[0-9a-f]{64}$"},
+    "dto": {"type": "object"}
+  }
+}

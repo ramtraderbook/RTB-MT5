@@ -1222,6 +1222,124 @@ def _professional_snapshot_write(
     )
 
 
+def _retained_initial_is_report(
+    conn: sqlite3.Connection,
+    *,
+    campaign: Campaign,
+    candidate: Candidate,
+    binding: StrategyBinding,
+    params: Mapping[str, object],
+) -> tuple[BacktestReport, IngestResult] | None:
+    """Authenticate a committed initial-IS report before any tester dispatch.
+
+    An absent candidate-stage association means this is the first drive. Once the
+    association exists, every retained identity and the persisted raw bytes must
+    authenticate; incomplete or foreign evidence raises rather than falling back to
+    a fresh external execution.
+    """
+    from rtb.backtest_snapshot_contract import Availability, BacktestSnapshot, RunRole
+    from rtb.native_report import parse_report_bytes
+    from rtb.storage.backtest_snapshots import (
+        SnapshotAssociation,
+        SnapshotEvidenceError,
+        snapshot_identity_rows,
+        snapshot_projection,
+    )
+
+    evidence = CandidateBacktestRepository(conn).get_evidence(candidate.id, "in-sample")
+    if evidence is None:
+        return None
+    backtest = BacktestRepository(conn).get(evidence.backtest_id)
+    if (
+        backtest.strategy_id != binding.strategy_id
+        or backtest.strategy_version != binding.version
+        or backtest.magic_number != binding.magic_number
+        or backtest.symbol != binding.symbol
+        or backtest.timeframe != binding.timeframe
+    ):
+        raise SnapshotEvidenceError("retained initial in-sample evidence has a foreign binding")
+    records = snapshot_identity_rows(conn, backtest.id)
+    matching = [
+        record for record in records
+        if record.candidate_id == candidate.candidate_id
+        and record.stage == "in-sample"
+        and record.role == RunRole.INITIAL_IS.value
+        and record.attempt_identity is None
+    ]
+    if len(matching) != 1:
+        raise SnapshotEvidenceError(
+            "retained initial in-sample evidence is absent or ambiguous"
+        )
+    record = matching[0]
+    if record.run_identity != backtest.run_hash:
+        raise SnapshotEvidenceError("retained initial in-sample run identity does not match")
+    if hashlib.sha256(record.raw_report).hexdigest() != record.report_sha256:
+        raise SnapshotEvidenceError("retained initial in-sample raw bytes are tampered")
+    row = conn.execute(
+        "SELECT snapshot_json FROM backtest_snapshots WHERE id=?", (record.id,)
+    ).fetchone()
+    try:
+        snapshot = BacktestSnapshot.model_validate_json(row[0] if row else "")
+        report = parse_report_bytes(record.raw_report)
+    except (TypeError, ValueError) as exc:
+        raise SnapshotEvidenceError(
+            "retained initial in-sample evidence is malformed"
+        ) from exc
+    projection = snapshot_projection(
+        conn,
+        backtest.id,
+        association=SnapshotAssociation(
+            role=RunRole.INITIAL_IS,
+            stage="in-sample",
+            attempt_identity=None,
+            candidate_id=candidate.candidate_id,
+            run_identity=backtest.run_hash,
+        ),
+    )
+    if not projection["available"]:
+        raise SnapshotEvidenceError(
+            "retained initial in-sample snapshot integrity is unavailable"
+        )
+    context_facts = (
+        ("timeframe", snapshot.context.timeframe, binding.timeframe),
+        ("window start", snapshot.context.configured_start, campaign.train_start_utc),
+        ("window end", snapshot.context.configured_end, campaign.train_end_utc),
+    )
+    for label, fact, expected in context_facts:
+        if fact.status is not Availability.AVAILABLE or fact.value != expected:
+            raise SnapshotEvidenceError(
+                f"retained initial in-sample {label} does not match"
+            )
+    if snapshot.identity.candidate_id != candidate.candidate_id:
+        raise SnapshotEvidenceError("retained initial in-sample snapshot names a foreign candidate")
+    if snapshot.identity.run_identity != backtest.run_hash:
+        raise SnapshotEvidenceError("retained initial in-sample snapshot identity is foreign")
+    expected_params = json.dumps(params, sort_keys=True, separators=(",", ":"))
+    if evidence.inputs_json != expected_params:
+        raise SnapshotEvidenceError("retained initial in-sample parameters do not match")
+    expected_from = campaign.train_start_utc
+    expected_to = _in_sample_upper_bound(campaign).isoformat()
+    if (
+        evidence.evaluation_from_utc != expected_from
+        or evidence.evaluation_to_utc != expected_to
+    ):
+        raise SnapshotEvidenceError("retained initial in-sample window does not match")
+    expected_run_hash = run_hash(
+        report, binding,
+        CandidateStageBinding(
+            candidate.id, "in-sample", record.recorded_at_utc,
+            inputs_json=expected_params,
+            evaluation_from_utc=expected_from,
+            evaluation_to_utc=expected_to,
+        ),
+    )
+    if expected_run_hash != backtest.run_hash:
+        raise SnapshotEvidenceError("retained initial in-sample report digest does not match")
+    return report, IngestResult(
+        backtest_id=backtest.id, created=False, run_hash=backtest.run_hash,
+    )
+
+
 def _step_smoke_test_passed(
     conn: sqlite3.Connection,
     *,
@@ -1245,6 +1363,26 @@ def _step_smoke_test_passed(
     data for the standard adjacent-window campaign shape (`train_end_utc`'s
     calendar day == `oos_start_utc`'s own calendar day)."""
     _refuse_if_campaign_closed(conn, campaign=campaign, dispatch="a real in-sample backtest")
+    retained = _retained_initial_is_report(
+        conn, campaign=campaign, candidate=candidate, binding=binding, params=params,
+    )
+    if retained is not None:
+        report, ingested = retained
+        record_backtest_result(
+            conn, campaign=campaign, candidate=candidate, usage=usage,
+            report=report, now_utc=now_fn(), reason="backtest:reused-retained-initial-is",
+        )
+        _emit_backtest_report(
+            deps, report, conn=conn, campaign=campaign, candidate=candidate,
+            artifacts=artifacts, stage="in-sample",
+            window_from=_parse_date(campaign.train_start_utc),
+            window_to=_in_sample_upper_bound(campaign),
+            role_snapshot=(
+                _committed_initial_is_role_snapshot(conn, candidate=candidate, ingested=ingested)
+                if deps.report_sink is not None else None
+            ),
+        )
+        return
     cwd = artifacts.jobs_cwd / "insample" if artifacts.jobs_cwd is not None else None
     _reserve_execution(
         deps, kind="MODEL1", candidate=candidate, stage="in-sample",
@@ -1267,6 +1405,9 @@ def _step_smoke_test_passed(
         candidate_id=candidate.id,
         stage="in-sample",
         recorded_at_utc=recorded_at_utc,
+        inputs_json=json.dumps(params, sort_keys=True, separators=(",", ":")),
+        evaluation_from_utc=campaign.train_start_utc,
+        evaluation_to_utc=_in_sample_upper_bound(campaign).isoformat(),
     )
     # THE RETAINED EXTENSION IS BUILT FROM THE BYTES THIS DISPATCH PRODUCED, and it
     # is built BEFORE anything is written: a mismatch or a malformed addition
