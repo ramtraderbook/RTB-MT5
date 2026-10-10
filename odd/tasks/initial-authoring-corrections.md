@@ -2,8 +2,8 @@
 
 ## State
 
-- [x] **T1 — JD-001 RED/GREEN and writer self-verification.** Completed at code commit `3b52e0a608c4e40aac6f14f0c41aad60be8e5990`; root review remains pending.
-- [ ] **T2 — Root scoped re-judgment and independent verification.** Pending, root-owned. Do not launch additional judges/refuters/4R or native RDD. This item is not satisfied by local functional checks.
+- [x] **T1 - JD-001 RED/GREEN and writer self-verification.** Completed at code commit `3b52e0a608c4e40aac6f14f0c41aad60be8e5990`; root scoped re-judgment is recorded below.
+- [x] **T2 - Root scoped re-judgment and independent verification.** Completed in round 1; evidence and limits are recorded below. No additional judges/refuters/4R or native RDD were launched.
 - [x] **T3 — JD-002 offline characterization.** Fourteen synthetic rows observed, report delivered under owned artifacts, no production semantic correction. Evidence/bookkeeping committed; root must decide the observation contract.
 
 ## Authority and boundaries
