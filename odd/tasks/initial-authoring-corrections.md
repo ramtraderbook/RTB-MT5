@@ -4,7 +4,7 @@
 
 - [x] **T1 — JD-001 RED/GREEN and writer self-verification.** Completed at code commit `3b52e0a608c4e40aac6f14f0c41aad60be8e5990`; root review remains pending.
 - [ ] **T2 — Root scoped re-judgment and independent verification.** Pending, root-owned. Do not launch additional judges/refuters/4R or native RDD. This item is not satisfied by local functional checks.
-- [x] **T3 — JD-002 offline characterization.** Fourteen synthetic rows observed, report delivered under owned artifacts, no production semantic correction. Evidence/bookkeeping commit pending; root must decide the observation contract.
+- [x] **T3 — JD-002 offline characterization.** Fourteen synthetic rows observed, report delivered under owned artifacts, no production semantic correction. Evidence/bookkeeping committed; root must decide the observation contract.
 
 ## Authority and boundaries
 
@@ -50,7 +50,7 @@ Final logs: `implementation/u2b-handoff.log` (14 passed, exit 0, 11.07s), `u2b-r
 
 Coverage includes both certified states; canonical input, missing/drifted source, EX5 and kernel; ALLOCATED and unfinished foreign-input refusal before mutation; valid unfinished seed replay without another codegen; junction refusal; exact binary/receipt/telemetry preservation; no duplicate generation; and mint refusal for missing/drifted receipts. The SEEDED crash is staged with synthetic repository-seam exceptions, not a real process crash. Receipt checks remain in the existing mint verifier, not duplicated in generation.
 
-Read-only ASSESS was unassessable: unrelated untracked inventory exceeded the native 8,388,608-byte limit (316,687 entries). Its fail-closed high-risk plan requires independent verification, fulfilled by delegated functional checks; root final verification still pending. No native review START or switch change.
+Read-only ASSESS was unassessable: unrelated untracked inventory exceeded the native 8,388,608-byte limit (316,687 entries initially; 316,698 at final read-only assessment). Its fail-closed high-risk plan requires independent verification, fulfilled by delegated functional checks; root final verification still pending. No native review START or switch change.
 
 ## JD-002 characterization
 
