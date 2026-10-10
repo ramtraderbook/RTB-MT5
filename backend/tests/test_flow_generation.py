@@ -294,6 +294,20 @@ def _structured_design() -> StrategyDesign:
 
 
 _GOOD_SOURCE = _read_fixture("good.mq5")
+# JD-002: a design that declares ANY `expected_exit` acceptance example and
+# whose source never references the literal `exit` key fails the
+# FAIL-severity `EXIT_EXPECTATION_UNREFERENCED` static check
+# (`rtb.flow.staticcheck`) -- an UNFULFILLABLE declaration. `good.mq5` alone
+# never references it, so the zero-match fixtures below use this variant: a
+# string literal's CONTENT survives into `comment_free_view` (unlike a
+# comment), satisfying `\bexit\b` without disturbing any other static-check
+# row `good.mq5` already passes. Mirrors the identical fixture in
+# `test_flow_verification.py` -- the exit reference must satisfy the SAME
+# static rule at both gates, never weaken it.
+_GOOD_SOURCE_WITH_EXIT_REFERENCE = _GOOD_SOURCE.replace(
+    "input int FastPeriod = 10;",
+    'input int FastPeriod = 10;\n\nstring g_exit_note = "exit";',
+)
 _STRUCTURAL_BAD_SOURCE = "// missing every kernel include and every reserved input\nvoid OnTick(){}"
 _STATIC_BAD_SOURCE = _read_fixture("bad_newbar_gate.mq5")
 
@@ -1357,6 +1371,97 @@ class TestSemanticStageEvidenceFloorAgreesWithMintGate:
 
         assert result.kind is GenerationOutcomeKind.GENERATED
         assert result.repairs[GenerationStage.SEMANTIC] == 0
+
+
+# -- JD-002 (`odd/tasks/initial-authoring-corrections.md`): the generation
+# loop's own SEMANTIC gate must refuse a design whose DECLARED exit claim no
+# observed bar ever matched. The shared predicate is
+# `unobserved_declared_exit_ids()` in `rtb.flow.semantics` -- the same
+# one-predicate discipline audit finding F8 established -- and its own
+# behaviour is pinned by `test_flow_semantics.py`; this file pins what the
+# NATIVE loop does with it.
+def _declared_exit_zero_match_design(*, expected_exit: bool) -> StrategyDesign:
+    """`_structured_design()`'s satisfied entry example plus ONE declared exit
+    example whose condition key (`slow_ma`) no observed bar ever carries -- so
+    it can only land at `ExampleVerdict.NOT_OBSERVED`, never at
+    `EXIT_UNOBSERVED` (which needs condition-matching bars that never carried
+    the `exit` key). Both polarities are declared: `False` is as much a claim
+    as `True`."""
+    base = _structured_design()
+    return base.model_copy(
+        update={
+            "acceptance_examples": base.acceptance_examples
+            + (
+                AcceptanceExample(
+                    example_id="ex-exit",
+                    given="slow MA crosses back below the prior bar's value",
+                    expect="the position is closed",
+                    conditions={"slow_ma": 9.9999},
+                    expected_exit=expected_exit,
+                ),
+            )
+        }
+    )
+
+
+class TestSemanticStageDeclaredExitZeroMatch:
+    """JD-002 at the generation loop: the SAME design that reaches
+    `GENERATED` today (one satisfied example clears the evidence floor, the
+    outcome is `VERIFIED`, structural checks pass) carries a declared exit
+    claim with ZERO matching bars. This is a REPAIRABLE evidence gap, so it
+    must travel the ordinary per-stage repair/feedback path -- never a
+    deterministic exhaustion -- and the loop must fail at SEMANTIC instead of
+    reporting success for proof nobody produced."""
+
+    @pytest.mark.parametrize("expected_exit", [True, False])
+    def test_declared_exit_zero_match_fails_the_semantic_gate(
+        self, tmp_path: Path, expected_exit: bool
+    ) -> None:
+        design = _declared_exit_zero_match_design(expected_exit=expected_exit)
+        # Every external boundary is faked; the diagnostic TEXT is parsed by
+        # the REAL `parse_diagnostic_log()` and evaluated by the REAL
+        # `evaluate_semantics()` inside the loop, so the assertion below is
+        # about production's own verdict, never a substitution.
+        generator = _FakeGenerator(
+            [_GOOD_SOURCE_WITH_EXIT_REFERENCE, _GOOD_SOURCE_WITH_EXIT_REFERENCE]
+        )
+        compiler = _FakeCompiler([True, True])
+        smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)] * 2)
+        # TWO distinct bars matching `ex-entry` ONLY: `ex-exit`'s `slow_ma`
+        # condition key never appears, so its claim is never exercised.
+        entry_only_log = _make_two_bar_verifying_log(
+            conditions={"fast_ma": 1.2345}, signal="long"
+        )
+        diagnostic = _FakeDiagnostic([entry_only_log, entry_only_log])
+        deps = GenerationDeps(
+            generate_mq5_fn=generator,
+            compile_fn=compiler,
+            smoke_fn=smoke,
+            diagnostic_backtest_fn=diagnostic,
+        )
+        limits = GenerationLimits(
+            max_code_attempts=10,
+            max_compile_repairs=5,
+            max_static_repairs=5,
+            max_smoke_repairs=5,
+            max_semantic_repairs=1,
+        )
+
+        result = run_generation_loop(
+            design,
+            "cand-declared-exit-zero-match",
+            deps,
+            limits,
+            workspace_root=tmp_path / "generation",
+            kernel_root=_KERNEL_ROOT,
+        )
+
+        assert result.kind is GenerationOutcomeKind.GENERATION_FAILED
+        assert result.failed_stage is GenerationStage.SEMANTIC
+        assert result.repairs[GenerationStage.SEMANTIC] == 1
+        feedback = generator.received_feedback[1][0]
+        assert feedback.stage is GenerationStage.SEMANTIC
+        assert any("ex-exit" in message for message in feedback.messages)
 
 
 class TestSemanticStageParseErrorConsumesRepairBudget:

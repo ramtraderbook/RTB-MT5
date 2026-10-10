@@ -2666,7 +2666,7 @@ class TestExampleExitEvidenceCountsSurfacedAtEveryPayloadSite:
 
 
 def _exit_and_entry_design(
-    *, strategy_id: str = "verify-exit-and-entry-design-01"
+    *, strategy_id: str = "verify-exit-and-entry-design-01", expected_exit: bool = True
 ) -> StrategyDesign:
     """A design carrying TWO structured examples over DISJOINT condition
     keys: `ex-entry` (an ordinary long-signal example, no exit claim) and
@@ -2707,7 +2707,7 @@ def _exit_and_entry_design(
                 given="slow MA crosses back below the prior bar's value",
                 expect="the position is closed",
                 conditions={"slow_ma": 9.9999},
-                expected_exit=True,
+                expected_exit=expected_exit,
             ),
         ),
     )
@@ -2730,10 +2730,28 @@ def _exit_unobserved_alongside_verified_entry_diagnostic_log() -> str:
     )
 
 
+def _declared_exit_zero_match_diagnostic_log() -> str:
+    """JD-002's ZERO-MATCH shape, one step past
+    `_exit_unobserved_alongside_verified_entry_diagnostic_log()`: TWO records
+    matching `ex-entry`'s condition (clearing THAT example's floor) and NO
+    record carrying `ex-exit`'s `slow_ma` key AT ALL -- so the declared exit
+    claim is never exercised, and its verdict can only be
+    `ExampleVerdict.NOT_OBSERVED`, never the `EXIT_UNOBSERVED` the sibling
+    log produces."""
+    return "\n".join(
+        (
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{_KERNEL_VERSION}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;"
+            "signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+        )
+    )
+
+
 class TestMintBlocksAnUnobservedExitExpectation:
     """Every declared exit claim is mandatory evidence at the closing gate."""
 
-    def test_design_mints_while_its_only_exit_example_stays_exit_unobserved(
+    def test_design_is_refused_while_its_only_exit_example_stays_exit_unobserved(
         self, conn: sqlite3.Connection, tmp_path: Path
     ) -> None:
         design = _exit_and_entry_design(strategy_id="exit-unobserved-still-mints-01")
@@ -2770,6 +2788,62 @@ class TestMintBlocksAnUnobservedExitExpectation:
         assert result["unobserved_exit_example_ids"] == ["ex-exit"]
         assert result["example_match_counts"] == {"ex-entry": 2, "ex-exit": 1}
         assert result["example_exit_evidence_counts"] == {"ex-exit": 0}
+
+    @pytest.mark.parametrize("expected_exit", [True, False])
+    def test_declared_exit_zero_match_is_refused_before_any_candidate_row(
+        self, conn: sqlite3.Connection, tmp_path: Path, expected_exit: bool
+    ) -> None:
+        """JD-002: the same refusal, for a declared exit claim that no
+        observed bar ever MATCHED.
+
+        The diagnostic evaluation here is `VERIFIED` (the entry example is
+        genuinely satisfied on two distinct bars), so this rejection cannot
+        come from the outcome branch, the evidence floor or a structural
+        violation -- the only fact standing between this design and a minted
+        candidate is the missing exit proof. `expected_exit` is parametrized
+        because `False` is a declaration too.
+        """
+        token = f"declared-exit-zero-match-{str(expected_exit).lower()}"
+        design_id = f"design-{token}"
+        design = _exit_and_entry_design(
+            strategy_id=f"verify-{token}", expected_exit=expected_exit
+        )
+        campaign = _register_and_author(
+            conn,
+            tmp_path,
+            design=design,
+            design_id=design_id,
+            source=_GOOD_SOURCE_WITH_EXIT_REFERENCE,
+        )
+        _write_fake_ex5(tmp_path, design_id, design.strategy_id)
+        workspace = _verification_workspace(conn, tmp_path)
+        deps = _make_deps(
+            diagnostic_fn=lambda ex5_path, inputs: (
+                _declared_exit_zero_match_diagnostic_log()
+            )
+        )
+        before_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+
+        result = freeze_and_mint(
+            workspace,
+            deps,
+            design_id=design_id,
+            campaign_id=campaign.campaign_id,
+            candidate_id=f"cand-{token}",
+            generation=1,
+            complexity_score=1.0,
+            now_utc="2020-02-02T00:00:00Z",
+            usage_fn=_usage_fn,
+        )
+
+        assert result["status"] == "rejected"
+        assert result["stage"] == "semantic"
+        assert result["outcome"] == "VERIFIED"
+        assert result["unobserved_exit_example_ids"] == ["ex-exit"]
+        assert result["example_match_counts"] == {"ex-entry": 2, "ex-exit": 0}
+        assert result["example_exit_evidence_counts"] == {"ex-exit": 0}
+        after_candidates = conn.execute("SELECT COUNT(*) FROM candidates").fetchone()[0]
+        assert after_candidates == before_candidates
 
 
 class TestKernelIntegrityReVerifiedByEveryVerifyFunction:

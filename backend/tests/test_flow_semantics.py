@@ -47,6 +47,7 @@ from rtb.flow.semantics import (
     evaluate_semantics,
     longest_continuous_exposure_bars,
     reaches_the_evidence_floor,
+    unobserved_declared_exit_ids,
 )
 
 _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "diagnostics"
@@ -2446,3 +2447,191 @@ class TestExitReportsTheRecordNotTheBar:
         )
 
         assert evaluation.example_verdicts["claims-the-record"] is ExampleVerdict.REFUTED
+
+
+# -- JD-002 (`odd/tasks/initial-authoring-corrections.md`): a DECLARED exit
+# claim that NO observed bar ever matched is MISSING PROOF, not a satisfied
+# claim. `unobserved_declared_exit_ids()` is the ONE predicate both native
+# gates consult, so it is pinned HERE against the REAL `evaluate_semantics()`
+# lattice, before the two gate-level units assert what each gate does with it.
+# The zero-match shape is the deliberate one: `ex-exit` declares a condition
+# key (`slow_ma`) no observed bar carries, so it can only land at
+# `ExampleVerdict.NOT_OBSERVED` -- never `EXIT_UNOBSERVED`, which needs
+# condition-matching bars that never carried the `exit` key.
+def _exit_claim(**overrides: object) -> AcceptanceExample:
+    """A declared-exit example (`ex-exit` by default). `expected_exit` is part
+    of the DEFAULTS, not something a caller must remember: `conditions` with no
+    expectation at all is not a constructible `AcceptanceExample`, so a helper
+    named `_exit_claim` must never be able to build one -- the polarity is left
+    to the caller. Its prose is deliberately generic -- what these tests are
+    about is the exit claim and the condition key, never the sentence."""
+    fields: dict[str, object] = dict(
+        example_id="ex-exit",
+        given="a declared exit claim",
+        expect="the record carries the exit reading",
+        conditions={"slow_ma": 9.9999},
+        expected_exit=True,
+    )
+    fields.update(overrides)
+    return _example(**fields)
+
+
+def _two_bars_matching(
+    conditions: dict[str, float], *, exit_reported: bool | None = None
+) -> tuple[SignalEvalRecord, ...]:
+    """TWO distinct bars matching ONE condition set -- two, because
+    `MINIMUM_VERIFIED_MATCHING_BARS` is 2, so `VERIFIED` and the evidence
+    floor are reachable from this one fixture."""
+    return (
+        _record(
+            sequence=1,
+            bar_time="2024.01.02 09:45:00",
+            conditions=conditions,
+            signal=SignalDecision.LONG,
+            exit_reported=exit_reported,
+        ),
+        _record(
+            sequence=2,
+            bar_time="2024.01.02 10:00:00",
+            conditions=conditions,
+            signal=SignalDecision.LONG,
+            exit_reported=exit_reported,
+        ),
+    )
+
+
+class TestDeclaredExitZeroMatchIsMissingProof:
+    """JD-002: `unobserved_declared_exit_ids()` must report a declared exit
+    claim whose example matched NO observed bar at all -- not only the
+    `EXIT_UNOBSERVED` case where matching bars existed but never carried the
+    `exit` key. Without that arm a design can be `VERIFIED` by one satisfied
+    example while another declared exit claim was never exercised at all, and
+    both native gates accept it."""
+
+    @pytest.mark.parametrize("expected_exit", [True, False])
+    def test_declared_exit_zero_match_is_reported_missing(
+        self, expected_exit: bool
+    ) -> None:
+        entry = _example(
+            example_id="ex-entry", conditions={"fast_ma": 1.2345}, expected_long_signal=True
+        )
+        evaluation = evaluate_semantics(
+            _design(acceptance_examples=(entry, _exit_claim(expected_exit=expected_exit))),
+            _two_bars_matching({"fast_ma": 1.2345}),
+        )
+
+        # The lattice itself is UNCHANGED: the satisfied example alone makes
+        # the outcome VERIFIED, which is exactly why the missing proof has to
+        # be surfaced by the shared predicate rather than by the outcome.
+        assert evaluation.outcome is SemanticOutcome.VERIFIED
+        assert evaluation.example_verdicts["ex-entry"] is ExampleVerdict.VERIFIED
+        assert evaluation.example_verdicts["ex-exit"] is ExampleVerdict.NOT_OBSERVED
+        assert unobserved_declared_exit_ids(evaluation) == ("ex-exit",)
+
+    @pytest.mark.parametrize("expected_exit", [True, False])
+    def test_declared_exit_zero_match_with_zero_records_is_reported_missing(
+        self, expected_exit: bool
+    ) -> None:
+        """An empty diagnostic log is the same missing proof one step more
+        extreme: the outcome degrades to INCONCLUSIVE and the claim is STILL
+        reported, never silently dropped."""
+        evaluation = evaluate_semantics(
+            _design(acceptance_examples=(_exit_claim(expected_exit=expected_exit),)), ()
+        )
+
+        assert evaluation.outcome is SemanticOutcome.INCONCLUSIVE
+        assert unobserved_declared_exit_ids(evaluation) == ("ex-exit",)
+
+    def test_declared_exit_zero_match_observed_false_is_not_flagged(self) -> None:
+        """Control -- the OBSERVED direction: one matching bar whose `exit`
+        reading AGREES leaves the claim evidenced, so it is not missing
+        proof."""
+        evaluation = evaluate_semantics(
+            _design(
+                acceptance_examples=(
+                    _exit_claim(expected_exit=False, conditions={"rsi": 27.0}),
+                )
+            ),
+            (_record(conditions={"rsi": 27.0}, exit_reported=False),),
+        )
+
+        assert evaluation.example_verdicts["ex-exit"] is ExampleVerdict.VERIFIED
+        assert unobserved_declared_exit_ids(evaluation) == ()
+
+    def test_declared_exit_zero_match_contrary_reading_is_refuted_not_flagged(self) -> None:
+        """Control -- a CONTRADICTED claim is a refutation, not a missing
+        proof: the outcome branch owns it, and reporting it here as well would
+        mislabel measured counter-evidence as absent evidence."""
+        evaluation = evaluate_semantics(
+            _design(
+                acceptance_examples=(
+                    _exit_claim(expected_exit=True, conditions={"rsi": 27.0}),
+                )
+            ),
+            (_record(conditions={"rsi": 27.0}, exit_reported=False),),
+        )
+
+        assert evaluation.outcome is SemanticOutcome.REFUTED
+        assert unobserved_declared_exit_ids(evaluation) == ()
+
+    def test_declared_exit_zero_match_missing_key_is_still_exit_unobserved(self) -> None:
+        """Control -- the pre-existing arm: two condition-matching bars that
+        never carried the `exit` key stay `EXIT_UNOBSERVED` and stay
+        reported."""
+        evaluation = evaluate_semantics(
+            _design(
+                acceptance_examples=(
+                    _exit_claim(expected_exit=True, conditions={"rsi": 27.0}),
+                )
+            ),
+            _two_bars_matching({"rsi": 27.0}),
+        )
+
+        assert evaluation.example_verdicts["ex-exit"] is ExampleVerdict.EXIT_UNOBSERVED
+        assert unobserved_declared_exit_ids(evaluation) == ("ex-exit",)
+
+    def test_declared_exit_zero_match_unmatched_non_exit_example_is_never_flagged(
+        self,
+    ) -> None:
+        """Control -- scope: an unmatched example that declares NO exit claim
+        is ordinary `NOT_OBSERVED` evidence and must never be reported here."""
+        entry = _example(
+            example_id="ex-entry", conditions={"fast_ma": 1.2345}, expected_long_signal=True
+        )
+        no_claim = _example(
+            example_id="ex-no-exit-claim",
+            conditions={"slow_ma": 9.9999},
+            expected_long_signal=True,
+        )
+        evaluation = evaluate_semantics(
+            _design(acceptance_examples=(entry, no_claim)),
+            _two_bars_matching({"fast_ma": 1.2345}),
+        )
+
+        assert evaluation.example_verdicts["ex-no-exit-claim"] is ExampleVerdict.NOT_OBSERVED
+        assert unobserved_declared_exit_ids(evaluation) == ()
+
+    def test_declared_exit_zero_match_leaves_the_existential_floor_alone(self) -> None:
+        """Control -- the evidence floor is EXISTENTIAL (any ONE `VERIFIED`
+        example resting on two or more bars, here an ORDINARY entry example
+        with no exit claim at all) and the zero-match arm must not turn it
+        universal: the unmatched DECLARED exit claim is reported by its own
+        predicate while `reaches_the_evidence_floor()` still answers about the
+        evidence that WAS measured."""
+        evaluation = evaluate_semantics(
+            _design(
+                acceptance_examples=(
+                    _example(
+                        example_id="ex-satisfied",
+                        conditions={"rsi": 27.0},
+                        expected_long_signal=True,
+                    ),
+                    _exit_claim(example_id="ex-unmatched", expected_exit=True),
+                )
+            ),
+            _two_bars_matching({"rsi": 27.0}, exit_reported=True),
+        )
+
+        assert evaluation.outcome is SemanticOutcome.VERIFIED
+        assert reaches_the_evidence_floor(evaluation)
+        assert unobserved_declared_exit_ids(evaluation) == ("ex-unmatched",)
