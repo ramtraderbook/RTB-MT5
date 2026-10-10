@@ -756,13 +756,13 @@ def _certified_success_resume(
     selected -- never recompiled, never re-pinned.
 
     `None` means "continue on the ordinary path", so fresh routing is
-    untouched: a different candidate's attempt, an absent attempt, a
+    untouched: a different candidate's attempt, an absent attempt, and a
     `SEEDED` attempt with NO code authority (an unfinished seed, whose source
-    may legitimately be absent because the crash preceded the write) and an
-    `ALLOCATED` attempt (uncertain authoring ownership, refused by the
-    fresh-attempt loop as before) all keep their existing behaviour. A
-    persisted generation input that no longer matches this
-    design/candidate/kernel is REFUSED here, before any workspace mutation.
+    may legitimately be absent because the crash preceded the write) all keep
+    their existing behaviour. An `ALLOCATED` attempt (uncertain authoring
+    ownership), and a persisted generation input that no longer matches this
+    design/candidate/kernel -- for an unfinished seed too -- are REFUSED here,
+    before any workspace mutation.
 
     Every failure REFUSES rather than repairing: the persisted seed must
     still be intact, the authored `.mq5` must still be the bytes that seed
@@ -782,10 +782,15 @@ def _certified_success_resume(
     prior = repository.latest(deps.authority_design_id)
     if prior is None or prior.candidate_key != candidate_id:
         return None
+    if prior.state == "ALLOCATED":
+        # Uncertain authoring ownership: refused HERE, so the workspace of an
+        # attempt nobody has accounted for is neither purged nor rewritten on
+        # this path.
+        raise GenerationConfigError(
+            "allocated generation attempt has uncertain authoring ownership; "
+            "explicitly abort it before retry"
+        )
     if prior.state not in {"SEEDED", "SUCCEEDED"}:
-        # `ALLOCATED` (uncertain authoring ownership) keeps the refusal it
-        # already had in the fresh-attempt loop rather than being re-routed
-        # here.
         return None
     persisted_input = prior.generation_input_sha256
     current_input = _generation_input_sha256(
@@ -1135,11 +1140,6 @@ def _run_generation_loop_owned(
                 raise GenerationConfigError("generation authority context is incomplete")
             prior = deps.authority_repository.latest(deps.authority_design_id)
             if prior is not None and prior.candidate_key == candidate_id:
-                if prior.state == "ALLOCATED":
-                    raise GenerationConfigError(
-                        "allocated generation attempt has uncertain authoring ownership; "
-                        "explicitly abort it before retry"
-                    )
                 if prior.state == "SEEDED":
                     seed = deps.authority_repository.seed(prior.attempt_id)
                     source = seed.source_text
