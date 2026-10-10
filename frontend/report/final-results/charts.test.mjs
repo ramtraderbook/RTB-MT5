@@ -59,6 +59,92 @@ it("keeps combined account baselines and inspection within their own source wind
   expect(host.querySelectorAll(".drawdown-chart, .chart-pane-title, .chart-crosshair")).toHaveLength(0);
 }));
 
+it("does not call a derived first retained balance an opening in full, mini or combined chart labels", () => withDom((document) => {
+  const host = document.getElementById("host");
+  const derived = sampleRun("OOS"); derived.capital.derived = true;
+  renderRunChart(host, derived);
+  expect(host.querySelector(".chart-pane-title").textContent).toContain("primer balance conservado (derivado)");
+  expect(host.querySelector("svg.result-chart").getAttribute("aria-label")).toContain("primer balance conservado (derivado)");
+  renderMiniChart(host, derived);
+  expect(host.querySelector("svg.result-chart").getAttribute("aria-label")).toContain("primer balance conservado (derivado)");
+  const ordinary = sampleRun("IS", 2);
+  renderCombinedChart(host, ordinary, derived);
+  expect(host.querySelector(".chart-pane-title").textContent).toContain("capital inicial y primer balance conservado (derivado)");
+  const archived = sampleRun("IS histórico");
+  archived.capital = { initial: 100, source: "first_recorded_curve_sample" };
+  renderRunChart(host, archived);
+  expect(host.querySelector(".chart-pane-title").textContent).toContain("primer balance conservado (derivado)");
+}));
+
+it("selects the nearest phase inside overlapping compatible segments, not always the first", () => withDom((document, window) => {
+  const host = document.getElementById("host");
+  const left = sampleRun("IS");
+  const right = sampleRun("OOS");
+  right.balance.samples = [
+    { time_utc: "2024-01-01T12:00:00Z", balance: 500, drawdown: 0 },
+    { time_utc: "2024-01-02T12:00:00Z", balance: 450, drawdown: -50 },
+  ];
+  renderCombinedChart(host, left, right, { reportedCalendar: false });
+  const chart = host.querySelector("svg.result-chart");
+  Object.defineProperty(chart, "getBoundingClientRect", { value: () => ({ left: 0, width: 700 }) });
+  const x = Number(chart.dataset.plotLeft) + (700 - Number(chart.dataset.plotLeft) - Number(chart.dataset.plotRight)) / 3;
+  chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX: x, bubbles: true }));
+  expect(host.querySelector("output").textContent).toContain("OOS");
+  expect(host.querySelector("output").textContent).toContain("500");
+  chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX: Number(chart.dataset.plotLeft), bubbles: true }));
+  expect(host.querySelector("output").textContent).toContain("IS");
+}));
+
+it("cycles coincident overlapping samples by tap without losing keyboard selection", () => withDom((document, window) => {
+  const host = document.getElementById("host");
+  const left = sampleRun("IS");
+  const right = sampleRun("OOS");
+  right.balance.samples[0].balance = 500;
+  renderCombinedChart(host, left, right, { reportedCalendar: false });
+  const chart = host.querySelector("svg.result-chart");
+  Object.defineProperty(chart, "getBoundingClientRect", { value: () => ({ left: 0, width: 700 }) });
+  const clientX = Number(chart.dataset.plotLeft);
+  const output = host.querySelector("output");
+  chart.dispatchEvent(new window.MouseEvent("pointermove", { clientX, bubbles: true }));
+  expect(output.textContent).toContain("IS");
+  chart.dispatchEvent(new window.MouseEvent("pointerdown", { clientX, bubbles: true }));
+  expect(output.textContent).toContain("OOS");
+  expect(output.textContent).toContain("500");
+  const touch = new window.Event("touchstart", { bubbles: true });
+  Object.defineProperty(touch, "touches", { value: [{ clientX }] });
+  chart.dispatchEvent(touch);
+  expect(output.textContent).toContain("IS");
+  chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "End", bubbles: true }));
+  expect(output.hidden).toBe(false);
+}));
+
+it("treats one touch pointerdown plus touchstart as one coincident-sample tap", () => withDom((document, window) => {
+  const host = document.getElementById("host");
+  const left = sampleRun("IS");
+  const right = sampleRun("OOS");
+  right.balance.samples[0].balance = 500;
+  renderCombinedChart(host, left, right, { reportedCalendar: false });
+  const chart = host.querySelector("svg.result-chart");
+  Object.defineProperty(chart, "getBoundingClientRect", { value: () => ({ left: 0, width: 700 }) });
+  const clientX = Number(chart.dataset.plotLeft);
+  const output = host.querySelector("output");
+  const oneTap = () => {
+    const pointer = new window.Event("pointerdown", { bubbles: true });
+    Object.defineProperties(pointer, { clientX: { value: clientX }, pointerType: { value: "touch" } });
+    chart.dispatchEvent(pointer);
+    const touch = new window.Event("touchstart", { bubbles: true });
+    Object.defineProperty(touch, "touches", { value: [{ clientX }] });
+    chart.dispatchEvent(touch);
+  };
+  oneTap();
+  expect(output.textContent).toContain("IS");
+  oneTap();
+  expect(output.textContent).toContain("OOS");
+  expect(output.textContent).toContain("500");
+  chart.dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+  expect(output.textContent).toContain("IS");
+}));
+
 const timezones = ["UTC", "America/New_York"];
 
 it("anchors the compact preview tooltip within its plot rather than below the catalogue card", () => withDom((document, window) => {

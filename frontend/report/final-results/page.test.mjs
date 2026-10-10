@@ -37,6 +37,46 @@ function capturedApiDto() {
   return artifact.dto;
 }
 
+/* THE MOCK REGISTERED RUN — and "mock" in the name is load-bearing.
+ *
+ * It is built HERE, it carries only mock identifiers and a mock currency, and its one job is to
+ * make the page render the AUTHENTICATED branch of the registered-run disclosure beside the
+ * captured historical curve. It is NOT the captured XAUUSD run, NOT a native attempt, NOT a
+ * receipt, NOT an operator decision and NOT historical evidence. The label that uses it asserts
+ * the captured fixture's own `recorded_only` status and its own count of 75 in the same breath,
+ * so the simulation can never be read as authenticating that captured history. */
+function mockAuthenticatedRegisteredRun() {
+  return {
+    available: true,
+    kind: "mock_ui_branch_run",
+    label: "Ejecución registrada simulada (rama UI)",
+    model: "M4",
+    stage: "final-oos",
+    symbol: "MOCKUI",
+    timeframe: "M15",
+    authentication: { available: true, status: "authenticated", limitation: null, mock_only: true },
+    curve_authentication: { status: "authenticated", mock_only: true },
+    attempt: { attempt_id: "mock-attempt-ui-branch-0001" },
+    profile: { profile_id: "mock-profile-ui-branch-0001" },
+    receipt_context: {
+      available: true,
+      model: "M4",
+      mock_only: true,
+      currency: { status: "available", value: "MOCKCUR" },
+      observed_clock: { status: "available", value: "utc" },
+      effective_window: { from_utc: "2025-01-01", to_utc: "2025-06-30" },
+      receipt_reference: { status: "available", value: "mock-receipt-ui-branch-0001" },
+    },
+    metrics: { total_net_profit: 1000, total_trades: 2, final_balance: 2000, profit_factor: 1.5, max_drawdown: 100 },
+    final_balance: 2000,
+    capital: { available: true, initial: 1000, at_utc: "2025-01-01T00:00:00Z" },
+    balance: { available: true, kind: "realized_balance", samples: [
+      { time_utc: "2025-01-01T00:00:00Z", balance: 1000, drawdown: 0 },
+      { time_utc: "2025-06-30T00:00:00Z", balance: 2000, drawdown: 0 },
+    ] },
+  };
+}
+
 describe("final-results routes and chart inspection", () => {
   it("renders the actual captured IS and OOS reports through their own DOM cards", async () => {
     const payload = capturedApiDto();
@@ -160,6 +200,74 @@ describe("final-results routes and chart inspection", () => {
       expect(payload.historical_reported_oos.balance.samples).toHaveLength(76);
     });
   });
+  it("reads archived summary scalars without a snapshot but does not admit an invalid snapshot through fallback", async () => {
+    const payload = structuredClone(capturedApiDto());
+    expect(payload.selected_is.snapshot).toBeFalsy();
+    expect(payload.selected_is.documented_metrics.summary.available).toBe(true);
+    const legacyNet = payload.selected_is.documented_metrics.summary.values.find((item) => item.field === "net_profit").value;
+    const fetchDetail = () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } })));
+    await withShell(fetchDetail, async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit']").textContent).toContain(formatSpanishNumber(legacyNet));
+      expect(document.querySelector("#runview").textContent).toContain("identidad de bytes, no autenticación de ejecución");
+    });
+    payload.selected_is.snapshot = { available: true, identity: { role: "final_oos", schema_version: 99 }, summary: payload.selected_is.documented_metrics.summary };
+    await withShell(fetchDetail, async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview [data-summary-field='net_profit']")).toBeNull();
+    });
+  });
+
+  it("labels a missing-opening run's first retained balance as derived, not a documented deposit", async () => {
+    const payload = structuredClone(capturedApiDto());
+    payload.final_oos.capital = { available: true, initial: 120, at_utc: "2024-01-02T00:00:00Z", derived: true };
+    payload.final_oos.balance = { available: true, samples: [{ time_utc: "2024-01-02T00:00:00Z", balance: 120, drawdown: 0 }] };
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      document.querySelector("[data-view='oos']").click();
+      const context = document.querySelector("#runview");
+      expect(context.querySelector(".chart-legend").textContent).toContain("Primer balance conservado (derivado): 120");
+      expect(context.textContent).not.toContain("Capital inicial: 120");
+      expect(context.textContent).not.toContain("Capital inicial persistido: 120");
+      // The archived report starts at its first retained curve sample, not at a
+      // verified opening deposit; its technical summary must not upgrade that fact.
+      document.querySelector("[data-view='is']").click();
+      expect(document.querySelector("#runview .historical-metrics").textContent).toContain("no autentica el depósito inicial");
+      expect(document.querySelector("#runview .historical-metrics").textContent).not.toContain("es el depósito inicial");
+      document.querySelector("[data-view='oos']").click();
+      document.querySelector("[data-view='combined']").click();
+      expect(document.querySelector("#runview .comparison-card:last-child").textContent).toContain("Primer balance conservado");
+    });
+  });
+
+  it("does not call the captured historical first retained balance timestamp a deposit", async () => {
+    const payload = capturedApiDto();
+    for (const kind of ["historical_reported_is", "historical_reported_oos"]) {
+      expect(payload[kind].capital.source).toBe("first_recorded_curve_sample");
+      expect(payload[kind].documented_metrics.summary.timestamps.find((item) => item.field === "balance_series_starts_at")?.status).toBe("available");
+    }
+    await withShell(() => vi.fn(() => Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
+      window.history.pushState(null, "", `/reports/final-results.html?source=operational&candidate=${payload.candidate_id}`);
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
+      for (const [view, kind] of [["is", "historical_reported_is"], ["oos", "historical_reported_oos"]]) {
+        document.querySelector(`[data-view='${view}']`).click();
+        const row = document.querySelector(`.historical-metrics[data-historical-kind='${kind}'] [data-field='balance_series_starts_at']`);
+        expect(row).not.toBeNull();
+        expect(row.querySelector("dt").textContent).toBe("Inicio de la serie de balance (primera muestra conservada)");
+        expect(row.textContent).not.toContain("depósito inicial");
+      }
+    });
+  });
+
   it("keeps two archived partial closing deals as rows, not two completed cycles", async () => {
     const payload = structuredClone(capturedApiDto());
     const historical = payload.historical_reported_oos;
@@ -177,12 +285,32 @@ describe("final-results routes and chart inspection", () => {
     });
   });
 
-  it("uses the archived XTIUSD count and separates its curve from authenticated OOS", async () => {
-    const path = `${process.cwd()}/../.rtb-oos-visual-check/final-results-metrics-redesign-01/correction-02/xtiusd-live-dto.json`;
-    const payload = JSON.parse(readFileSync(path, "utf8"));
-    const count = payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count");
-    expect(count).toMatchObject({ value: 31, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
-    expect(payload.final_oos.authentication.status).toBe("authenticated");
+  it("keeps the captured archived count and a simulated authenticated run apart", async () => {
+    /* PROVENANCE FIRST, and from the TRACKED fixture: the archived XAUUSD report keeps its OWN
+     * closing-deal count of 75 and its registered run is `recorded_only`. Neither is overridden
+     * anywhere in this label, and the count is asserted AGAIN after the render to prove this test
+     * never rewrote it. Nothing machine-local is read: the label this replaces resolved a capture
+     * that lives on one workstation only, so a clean checkout could not run it at all.
+     *
+     * The authenticated branch of the disclosure is exercised with the TEST-ONLY SYNTHETIC run
+     * from `mockAuthenticatedRegisteredRun()`, whose `authenticated` status is a UI BRANCH
+     * SIMULATION and not native or historical evidence -- which is exactly why the captured run's
+     * own `recorded_only` status is asserted here beside it. */
+    const payload = structuredClone(capturedApiDto());
+    const archivedCount = payload.historical_reported_oos.documented_metrics.summary.values
+      .find((item) => item.field === "trade_count");
+    expect(archivedCount).toMatchObject({ value: 75, status: "available", population: "closing_deal_rows", count_basis: "closing_deal_rows" });
+    expect(payload.final_oos.authentication.status).toBe("recorded_only");
+    const mockRun = mockAuthenticatedRegisteredRun();
+    expect(mockRun.authentication.status).toBe("authenticated");
+    // The mock is NOT the captured run: every identity it carries is its own, and it inherits
+    // nothing from the captured payload.
+    expect(mockRun.attempt.attempt_id).toMatch(/^mock-/);
+    expect(mockRun.profile.profile_id).toMatch(/^mock-/);
+    expect(mockRun.receipt_context.receipt_reference.value).toMatch(/^mock-/);
+    expect(mockRun.candidate_id).toBeUndefined();
+    expect(mockRun.symbol).not.toBe(payload.final_oos.symbol);
+    payload.final_oos = mockRun;
     await withShell(() => vi.fn((url) => String(url).includes("/sources/")
       ? Promise.resolve(new Response(JSON.stringify(payload), { headers: { "Content-Type": "application/json" } }))
       : Promise.resolve(new Response(JSON.stringify(EMPTY_CATALOGUE), { headers: { "Content-Type": "application/json" } }))), async (document, window) => {
@@ -191,7 +319,7 @@ describe("final-results routes and chart inspection", () => {
       await vi.waitFor(() => expect(document.querySelector("#detail h1")).not.toBeNull());
       const card = document.querySelector("#historical-oos-panel [data-summary-field='trade_count']");
       expect(card.querySelector("dt").textContent).toBe("Deals de cierre informados");
-      expect(card.querySelector("dd span").textContent).toBe("31");
+      expect(card.querySelector("dd span").textContent).toBe("75");
       expect(card.querySelector("dd small").textContent).toBe("Conteo del informe: cierres contabilizados.");
       const historicalPanel = document.querySelector("#historical-oos-panel");
       const primarySummary = historicalPanel.querySelector(".primary-summary");
@@ -213,9 +341,21 @@ describe("final-results routes and chart inspection", () => {
       disclosure.dispatchEvent(new Event("toggle"));
       expect(disclosure.querySelector(".run-chart-host .balance-path")).not.toBeNull();
       expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(2);
+      // The captured fixture is STILL the tracked one after this render: its count was never
+      // rewritten, the archived panel showed that captured 75, and the authenticated label
+      // belongs to the separate mock -- which the page states in its own visible terms, since
+      // the simulated run's currency is the mock token and never a real one.
+      expect(payload.historical_reported_oos.documented_metrics.summary.values.find((item) => item.field === "trade_count").value).toBe(75);
+      expect(document.querySelector("#historical-oos-panel [data-summary-field='trade_count'] dd span").textContent).toBe("75");
+      const registeredContext = document.querySelector("#resultado > .selected-context");
+      expect(registeredContext.textContent).toContain("MOCKCUR");
+      expect(registeredContext.textContent).not.toContain("XAUUSD");
       document.querySelector("[data-view='is']").click();
       expect(document.querySelector("#runview .registered-curve-disclosure")).toBeNull();
       expect(document.querySelectorAll("#runview .balance-path")).toHaveLength(1);
+      // ...and the payload's registered run is the MOCK, never the captured run relabelled.
+      expect(payload.final_oos.authentication.status).toBe("authenticated");
+      expect(payload.final_oos.receipt_context.receipt_reference.value).toMatch(/^mock-/);
     });
   });
   it("keeps a contrasting native final-OOS curve separate from the captured DTO", async () => {
@@ -389,6 +529,88 @@ describe("final-results routes and chart inspection", () => {
       expect(document.querySelector("#runview .chart-note").textContent).not.toContain("fechas UTC");
       expect(document.querySelector("#runview").textContent).not.toContain("USD");
       expect(document.querySelector('.phase-card[data-phase="final-oos"] .phase-trades').textContent).toContain("Ciclos completos: 65");
+    },
+  ));
+
+  // These use the actual detail renderer and only the currency/clock facts exposed
+  // by retained run context. Journey rows have no such fact in the producer DTO.
+  const correctionRun = (role, currency, clock, timestamp) => {
+    const run = { available: true, label: role, metrics: { total_net_profit: 10, total_trades: 2 }, capital: { initial: 1000 },
+      balance: { available: true, samples: [
+        { time_utc: timestamp, balance: 1000, drawdown: 0 },
+        { time_utc: clock === "UTC" ? "2024-01-02T00:30:00Z" : "2024-01-02T00:30:00", balance: 1100, drawdown: -5 },
+      ] }, snapshot: roleFixture(role, 10) };
+    run.snapshot.context = { ...run.snapshot.context,
+      currency: currency ? { status: "available", value: currency } : { status: "unavailable", value: null },
+      observed_clock: clock ? { status: "available", value: clock } : { status: "unavailable", value: null } };
+    return run;
+  };
+  const correctionDetail = (selected, final) => ({ ...routeDetailPayload(OPERATIONAL_SOURCE),
+    identity: { strategy_id: "s1", symbol: "GBPJPY", timeframe: "H1" }, selected_is: selected, final_oos: final,
+    journey: [
+      { key: "sensitivity", kind: "robustness", available: true, baseline_net_profit: 10, grid_metrics_json: { available: true, value: [{ index: 0, net_profit: 10 }] } },
+      { key: "monte_carlo", kind: "robustness", available: true, real_max_drawdown: 5, result_json: { available: true, value: { profit_p50: 10, dd_p95: 5 } } },
+    ] });
+
+  it("W1 correction: journey monetary rows cannot borrow final-OOS GBP", () => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
+      correctionRun("selected_is", "EUR", "UTC", "2024-01-01T00:30:00Z"),
+      correctionRun("final_oos", "GBP", "UTC", "2024-01-01T00:30:00Z"),
+    )), { headers: { "Content-Type": "application/json" } }))),
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector(".journey")).not.toBeNull());
+      const journey = document.querySelector(".journey");
+      expect(journey.textContent).toContain("10");
+      expect(journey.textContent).toContain("divisa no documentada");
+      expect(journey.querySelector('.quantile-plot').getAttribute('aria-label')).toContain("divisa no documentada");
+      expect(journey.textContent).not.toMatch(/\bGBP\b|\bEUR\b/);
+      expect(document.querySelector("#runview .selected-context").textContent).toContain("GBP");
+    },
+  ));
+
+  it.each([
+    ["different currencies", "EUR", "UTC", "2024-01-01T00:30:00Z", "GBP", "UTC", "2024-01-01T00:30:00Z"],
+    ["missing currency", null, "UTC", "2024-01-01T00:30:00Z", "GBP", "UTC", "2024-01-01T00:30:00Z"],
+    ["different clocks", "GBP", "broker_server_naive_unknown_offset", "2024-01-01T00:30:00", "GBP", "UTC", "2024-01-01T00:30:00Z"],
+    ["same unknown clock", "GBP", "broker_server_naive_unknown_offset", "2024-01-01T00:30:00", "GBP", "broker_server_naive_unknown_offset", "2024-01-01T00:30:00"],
+  ])("W1 correction: %s require independent money and calendar panels", (_name, isCurrency, isClock, isTime, oosCurrency, oosClock, oosTime) => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
+      correctionRun("selected_is", isCurrency, isClock, isTime), correctionRun("final_oos", oosCurrency, oosClock, oosTime),
+    )), { headers: { "Content-Type": "application/json" } }))),
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='combined']")).not.toBeNull());
+      document.querySelector("[data-view='combined']").click();
+      expect(document.querySelectorAll(".independent-chart")).toHaveLength(2);
+      const panels = [...document.querySelectorAll(".combined-run-chart-host")];
+      expect(panels).toHaveLength(2);
+      expect(panels.map((panel) => panel.querySelectorAll(".balance-path").length)).toEqual([1, 1]);
+      for (const [index, panel] of panels.entries()) {
+        panel.querySelector("svg.result-chart").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Home", bubbles: true }));
+        const output = panel.querySelector("output").textContent;
+        expect(output).toContain(index ? oosCurrency : isCurrency || "divisa no documentada");
+        expect(output).toContain(index && oosClock === "UTC" || !index && isClock === "UTC" ? "UTC" : "reloj del servidor del bróker; desfase desconocido");
+      }
+    },
+  ));
+
+  it("W1 correction: matching evidenced GBP and UTC can share a combined chart", () => withShell(
+    () => vi.fn(() => Promise.resolve(new Response(JSON.stringify(correctionDetail(
+      correctionRun("selected_is", "GBP", "UTC", "2024-01-01T00:30:00Z"),
+      correctionRun("final_oos", "GBP", "UTC", "2024-01-02T00:30:00Z"),
+    )), { headers: { "Content-Type": "application/json" } }))),
+    async (document, window) => {
+      window.history.pushState(null, "", "/reports/final-results.html?source=operational&candidate=s1");
+      window.dispatchEvent(new window.PopStateEvent("popstate"));
+      await vi.waitFor(() => expect(document.querySelector("[data-view='combined']")).not.toBeNull());
+      document.querySelector("[data-view='combined']").click();
+      expect(document.querySelectorAll(".independent-chart")).toHaveLength(0);
+      expect(document.querySelectorAll(".combined-chart-host .balance-path")).toHaveLength(2);
+      expect(document.querySelector(".combined-chart-host .chart-pane-title").textContent).toContain("GBP");
+      expect(document.querySelector(".combined-chart-host svg.result-chart").getAttribute("aria-label")).toContain("UTC");
     },
   ));
 
@@ -1710,6 +1932,25 @@ describe("retained extension detail for every declared run role", () => {
     }
   });
 
+  it("shows retained measure units, refusal reasons and consequential metric quality at their own entries", async () => {
+    document.body.innerHTML = comparisonPageSkeleton();
+    vi.stubGlobal("fetch", vi.fn(() => Promise.resolve({ ok: true, json: () => Promise.resolve({ total: 0, counters: { total: 0, approved: 0, rejected: 0 }, source_coverage: [], groups: [], items: [] }) })));
+    const { phaseSnapshotHtml } = await import("./page.js");
+    const run = roleRun("final_oos");
+    run.snapshot.groups[0].metrics[0].quality_flags = ["currency_unavailable"];
+    run.snapshot.groups[0].metrics[0].curve_basis = "balance";
+    run.snapshot.groups[0].metrics[0].window_basis = "full_report_window";
+    const host = document.createElement("div");
+    host.innerHTML = phaseSnapshotHtml("final-oos", run);
+    const measures = host.querySelector("[data-panel='paired_net_significance'] [data-row='interval']");
+    expect(measures.textContent).toContain("Porcentaje");
+    expect(measures.textContent).toContain("undefined_for_this_sample");
+    const metric = host.querySelector("[data-group='economy'] [data-metric='net_profit']");
+    expect(metric.textContent).toContain("currency_unavailable");
+    expect(metric.textContent).toContain("full_report_window");
+    expect(metric.textContent).toContain("balance");
+  });
+
   it.each(RUN_ROLE_IDS)("refuses to present a %s payload under a phase it does not own", async (role) => {
     const { phaseSnapshotHtml } = await import("./page.js");
     const foreignRole = RUN_ROLE_IDS.find((candidate) => candidate !== role);
@@ -1998,6 +2239,14 @@ function visibleMeasured(cell) {
   return clone.textContent ?? "";
 }
 
+/* The unit suffix the PAGE ITSELF declares for a metric's unit, in the exact spelling
+ * `summaryFieldRow` renders into the same cell (`summaryUnitSuffix`: " %", " ×", " días",
+ * and nothing for a count or an account currency). The map is restated here rather than
+ * imported because this guard must stay independent of the presenter it checks, and a unit
+ * this map does not declare earns NO suffix -- an unknown unit is accepted with the numeral
+ * alone, never with a word attached. */
+const METRIC_UNIT_SUFFIXES = Object.freeze({ percent: " %", ratio: " ×", days: " días", count: "" });
+
 /* The number a reader sees, parsed back out of the page's own Spanish display format
  * (`.` thousands, `,` decimal), or `null` when the cell holds NO numeric representation.
  * `null` is the point: stripping a dash, an empty cell or a word down to an empty string
@@ -2008,16 +2257,24 @@ function visibleNumber(text, metric) {
    * and nothing wider: a four-digit number is printed UNGROUPED ("1525") while five digits
    * and up are grouped in threes ("12.345,5"), "," carries at most two decimals, a numeric
    * body is always present (so a blank, an em-dash or a word is refused instead of being
-   * parsed to 0), a count carries no decimals, and the only suffix allowed is the metric's
-   * OWN currency -- appended exactly when the payload records one, so an unrelated suffix
-   * ("57 ops", "1.234,50 EUR") is refused. A grouped numeral is accepted only when EVERY
+   * parsed to 0), a count carries no decimals, and the only two suffixes allowed are the
+   * metric's OWN currency and then its OWN declared unit suffix -- each stripped only when
+   * the payload/metric declares it, and only in the order the row renders them. Nothing
+   * else is ever stripped, so a suffix belonging to a DIFFERENT unit ("999 %" on a ratio),
+   * an unrelated word ("57 ops") or an invented currency ("1.234,50 EUR") is refused by the
+   * letter test and the numeral test below. A grouped numeral is accepted only when EVERY
    * group past the first is exactly three digits. */
   const value = String(text);
   const currency = metric && metric.currency ? ` ${metric.currency}` : "";
+  const declaredSuffix = metric ? (METRIC_UNIT_SUFFIXES[metric.unit] ?? "") : "";
   let body = value;
-  if (currency && value.endsWith(currency)) {
-    body = value.slice(0, value.length - currency.length);
-  } else if (/[A-Za-z]/.test(value)) {
+  /* Stripped in REVERSE render order (currency then unit suffix is what the row prints),
+   * so "1.234,50 USD" and "999 ×" both reduce to the numeral and anything carrying a foreign
+   * suffix keeps it -- and is then refused by the two tests below. */
+  for (const own of [declaredSuffix, currency]) {
+    if (own && body.endsWith(own)) body = body.slice(0, body.length - own.length);
+  }
+  if (/[A-Za-z]/.test(body)) {
     return null;
   }
   const decimals = metric && metric.unit === "count" ? "" : "(?:,\\d{1,2})?";
@@ -2026,15 +2283,58 @@ function visibleNumber(text, metric) {
   return Number(body.replace(/\./g, "").replace(",", "."));
 }
 
+/* The date and clock a row must DISPLAY for a persisted stamp, specified here from the
+ * payload's own calendar fields rather than read back from the code under test: an
+ * expectation that asked the page what it renders would agree with any rendering at all, so
+ * this oracle is INDEPENDENT of the presenter it checks. `YYYY-MM-DDTHH:MM[:SS]` maps to
+ * `DD/MM/YYYY HH:MM`, verbatim in the REPORTED clock -- no timezone is applied and no UTC
+ * conversion happens, so a shifted clock fails exactly like a wrong date. */
+function displayedCalendarLabel(raw) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(raw ?? ""));
+  return match ? `${match[3]}/${match[2]}/${match[1]} ${match[4]}:${match[5]}` : "Fecha no disponible";
+}
+
 /* The page's own promise, checked against its own payload: a refused value is a dash with
  * no digits in it and never a fabricated number, a count is shown as its own integer, and
- * a money or ratio figure is shown to the two decimals this presenter declares. */
-function expectVisibleValue(cellText, metric) {
+ * a money or ratio figure is shown to the two decimals this presenter declares.
+ *
+ * WHAT MUST BE PRESENT IS DECLARED, NOT OPTIONAL. `visibleNumber` only PARSES, and a parser
+ * that strips a declared suffix when it happens to be there would accept a cell that omits
+ * it -- which is how a value can lose the currency it was measured in and still read as a
+ * number. So the suffixes are checked HERE, before the amount: the cell must end with the
+ * currency the payload declares and with the unit suffix the page declares for the metric's
+ * own unit, in that order; and it must carry NEITHER when the payload declares neither. A
+ * foreign currency, a foreign unit and an invented word are all refused.
+ *
+ * `unitSuffixInValue` states WHERE the page declares the unit for this surface, because the
+ * two surfaces differ and neither is changed here: a summary ROW prints it inside the value
+ * cell (so it is required there), while a metric CARD prints it in its own nested
+ * `.snapshot-unit` label (so a suffix in the card's value cell would be a fabrication and is
+ * refused instead). Both directions are strict; no renderer changed. */
+function expectVisibleValue(cellText, metric, { unitSuffixInValue = false } = {}) {
   const text = String(cellText);
   if (metric.status !== "available") {
     expect(text.startsWith("—")).toBe(true);
     expect(text).not.toMatch(/[0-9]/);
     return;
+  }
+  const declaredCurrency = metric.currency ? ` ${metric.currency}` : "";
+  const declaredSuffix = METRIC_UNIT_SUFFIXES[metric.unit] ?? "";
+  const tail = `${declaredCurrency}${unitSuffixInValue ? declaredSuffix : ""}`;
+  expect(text.endsWith(tail), `"${text}" does not end with its declared "${tail}"`).toBe(true);
+  const body = tail ? text.slice(0, text.length - tail.length) : text;
+  // Nothing beyond the declared tail: a fabricated currency, an unrelated word or a suffix
+  // that belongs to another unit leaves letters -- or a known unit token -- in the body.
+  expect(body).not.toMatch(/[A-Za-z]/);
+  for (const [unit, token] of Object.entries(METRIC_UNIT_SUFFIXES)) {
+    if (!token || unit === metric.unit) continue;
+    expect(body.endsWith(token), `"${text}" carries the ${unit} suffix`).toBe(false);
+  }
+  if (!unitSuffixInValue) {
+    // A card states its unit in the nested label; a suffix in the value cell is invented.
+    for (const token of Object.values(METRIC_UNIT_SUFFIXES)) {
+      if (token) expect(text.endsWith(token), `the value cell carries a unit suffix "${token}"`).toBe(false);
+    }
   }
   const visible = visibleNumber(text, metric);
   expect(visible, `no numeric value was displayed for ${text}`).not.toBeNull();
@@ -2138,7 +2438,7 @@ describe("the genuinely captured chain in the existing narrative sections", () =
         const row = section.querySelector(`[data-field="${item.field}"]`);
         expect(row, `no summary row was rendered for ${item.field}`).not.toBeNull();
         const cell = row.querySelector(".snapshot-summary-value");
-        expectVisibleValue(visibleMeasured(cell), item);
+        expectVisibleValue(visibleMeasured(cell), item, { unitSuffixInValue: true });
         expect(row.querySelector(".snapshot-unit").textContent)
           .toContain(snapshotUnitLabel(item.unit));
         expect(row.textContent).toContain(snapshotStatusLabel(item.status));
@@ -2157,7 +2457,18 @@ describe("the genuinely captured chain in the existing narrative sections", () =
         const row = section.querySelector(`[data-field="${item.field}"]`);
         expect(row, `no summary timestamp was rendered for ${item.field}`).not.toBeNull();
         const cell = row.querySelector(".snapshot-summary-value").textContent;
-        expect(cell).toBe(item.status === "available" ? String(item.value) : "—");
+        /* EXACT equality against the independent oracle above, never containment: a label for
+         * another day or a shifted clock cannot pass as this row's value, and no timezone is
+         * applied to the reported clock. */
+        expect(cell).toBe(item.status === "available" ? displayedCalendarLabel(item.value) : "—");
+        if (item.status === "available") {
+          /* The raw persisted stamp is UNCHANGED and still required in this row's own
+           * technical metadata, beside the clock the stamp was reported on, so the label the
+           * cell shows never replaces the provenance. */
+          expect(cell).not.toBe(String(item.value));
+          expect(row.textContent).toContain(`timestamp original: ${item.value}`);
+          expect(row.textContent).toContain(`reloj original: ${item.clock || "no documentado"}`);
+        }
         if (item.clock) expect(row.textContent).toContain(String(item.clock));
       }
       // ...and the clock and the exact window it was read over.
@@ -2367,6 +2678,8 @@ describe("the genuinely captured chain in the existing narrative sections", () =
     const money = { unit: "account_currency", currency: "USD" };
     const ratio = { unit: "ratio", currency: null };
     const count = { unit: "count", currency: null };
+    const percent = { unit: "percent", currency: null };
+    const days = { unit: "days", currency: null };
     expect(visibleNumber(formatSpanishNumber(1234.5), ratio)).toBe(1234.5);
     expect(visibleNumber(formatSpanishNumber(0), ratio)).toBe(0);
     expect(visibleNumber(formatSpanishNumber(-5), ratio)).toBe(-5);
@@ -2384,6 +2697,55 @@ describe("the genuinely captured chain in the existing narrative sections", () =
     expect(visibleNumber("1.000", ratio)).toBe(1000);
     expect(visibleNumber("1.234,50 USD", money)).toBe(1234.5);
     expect(visibleNumber("-1.234,50 USD", money)).toBe(-1234.5);
+    // The metric's OWN declared unit suffix, exactly as `summaryFieldRow` renders it into
+    // the same cell: accepted for its own unit, and NOT for any other. This is the
+    // regression for the one mismatch this guard had -- a ratio value the page prints as
+    // "999 ×" -- and it keeps the anti-fabrication property: a foreign or invented suffix
+    // is refused rather than tolerated.
+    expect(visibleNumber("999 ×", ratio)).toBe(999);
+    expect(visibleNumber("-50 ×", ratio)).toBe(-50);
+    expect(visibleNumber("100 %", percent)).toBe(100);
+    expect(visibleNumber("0,08 días", days)).toBe(0.08);
+    expect(visibleNumber("999 %", ratio)).toBeNull();
+    expect(visibleNumber("100 ×", percent)).toBeNull();
+    expect(visibleNumber("0,08 ×", days)).toBeNull();
+    expect(visibleNumber("999 puntos", ratio)).toBeNull();
+    expect(visibleNumber("999 ×", { unit: "invented_unit", currency: null })).toBeNull();
+    expect(visibleNumber("999 × USD", ratio)).toBeNull();
+    // The PARSER itself still refuses a currency/metric token nobody declared, which is the
+    // half `expectVisibleValue` must not have to carry alone.
+    expect(visibleNumber("999 USD", ratio)).toBeNull();
+    expect(visibleNumber("999 EUR", ratio)).toBeNull();
+    expect(visibleNumber("999 ×", money)).toBeNull();
+    // DIRECT controls for the declared suffix, in BOTH directions. The positive case is the
+    // cell this page really renders for a declared ratio in USD: currency and unit suffix,
+    // in that order. Every omission and every substitution is refused, so a cell cannot lose
+    // the currency it was measured in, cannot drop its own unit, and cannot borrow another's.
+    const declaredRatio = { unit: "ratio", currency: "USD", status: "available", value: 999 };
+    expect(() => expectVisibleValue("999 USD ×", declaredRatio, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("999 ×", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 USD", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 USD %", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 EUR ×", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("1.000 USD ×", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 USD puntos", declaredRatio, { unitSuffixInValue: true })).toThrow();
+    // Undeclared means ABSENT: a ratio with no currency may not grow one, and a declared
+    // percent may not lose its own suffix.
+    expect(() => expectVisibleValue("999 USD ×", { ...ratio, status: "available", value: 999 }, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("999 ×", { ...ratio, status: "available", value: 999 }, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("100 %", { ...percent, status: "available", value: 100 }, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("100", { ...percent, status: "available", value: 100 }, { unitSuffixInValue: true })).toThrow();
+    expect(() => expectVisibleValue("0,08 días", { ...days, status: "available", value: 0.08 }, { unitSuffixInValue: true })).not.toThrow();
+    expect(() => expectVisibleValue("0,08 ×", { ...days, status: "available", value: 0.08 }, { unitSuffixInValue: true })).toThrow();
+    // The metric CARD states its unit in its own nested label, so the same values are
+    // checked there with the suffix REQUIRED to be absent from the value cell.
+    expect(() => expectVisibleValue("999 USD", declaredRatio)).not.toThrow();
+    expect(() => expectVisibleValue("999", { ...ratio, status: "available", value: 999 })).not.toThrow();
+    expect(() => expectVisibleValue("999 ×", { ...ratio, status: "available", value: 999 })).toThrow();
+    expect(() => expectVisibleValue("999 USD ×", declaredRatio)).toThrow();
+    expect(() => expectVisibleValue("999 EUR", declaredRatio)).toThrow();
+    expect(() => expectVisibleValue("31", { ...count, status: "available", value: 30 })).toThrow();
+    expect(() => expectVisibleValue("31", { ...count, status: "available", value: 31 })).not.toThrow();
     expect(visibleNumber("", ratio)).toBeNull();
     expect(visibleNumber("—", ratio)).toBeNull();
     expect(visibleNumber("abc0xyz", ratio)).toBeNull();
@@ -2395,6 +2757,25 @@ describe("the genuinely captured chain in the existing narrative sections", () =
     expect(visibleNumber("57,5", count)).toBeNull();
     expect(visibleNumber("1.234,50 EUR", money)).toBeNull();
     expect(visibleNumber("1.234,50USD", money)).toBeNull();
+  });
+
+  it("computes the displayed timestamp from the payload's own reported calendar fields", () => {
+    /* NEGATIVE CONTROLS for the timestamp oracle: a wrong date, a shifted clock, the raw
+     * stamp itself and an unparsable value are all refused, so the exact-equality assertion
+     * above cannot be satisfied by a label that merely resembles the right one. */
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).toBe("01/01/2020 00:00");
+    expect(displayedCalendarLabel("2024-12-31T23:58:59")).toBe("31/12/2024 23:58");
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe(displayedCalendarLabel("2020-01-02T00:00:00"));
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe("02/01/2020 00:00");
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe(displayedCalendarLabel("2020-01-01T03:00:00"));
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe("01/01/2020 03:00");
+    expect(displayedCalendarLabel("2020-01-01T00:00:00")).not.toBe("2020-01-01T00:00:00");
+    // A declared offset is DISPLAYED, never applied: the reported clock is preserved and the
+    // stamp is not silently converted into another timezone.
+    expect(displayedCalendarLabel("2020-01-01T00:00:00+03:00")).toBe("01/01/2020 00:00");
+    expect(displayedCalendarLabel("2020-01-01 00:00:00")).toBe("01/01/2020 00:00");
+    expect(displayedCalendarLabel("no documentado")).toBe("Fecha no disponible");
+    expect(displayedCalendarLabel(undefined)).toBe("Fecha no disponible");
   });
 });
 
@@ -2567,6 +2948,11 @@ describe("descriptive selected-IS versus final-OOS comparison", () => {
     expect(section.dataset.comparisonBasis).toBe("not_proven");
     const table = section.querySelector("table.comparison-table");
     expect(table).not.toBeNull();
+    const disclosure = section.querySelector("details.comparison-technical");
+    expect(disclosure).not.toBeNull();
+    expect(disclosure.open).toBe(false);
+    expect(disclosure.contains(table)).toBe(true);
+    expect(disclosure.querySelector("summary").textContent).toContain("Comparación técnica completa");
     // The caption states the convention: a difference, not a verdict.
     expect(table.querySelector("caption").textContent).toContain("OOS final − IS seleccionado");
     expect(table.querySelector("caption").textContent).toContain("descriptiva");

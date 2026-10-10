@@ -12,7 +12,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from rtb.analytics import return_to_max_drawdown
+from rtb.analytics import AnalyticsError, return_to_max_drawdown
 from rtb.backtest_snapshot_contract import RunRole
 from rtb.execution_receipt_snapshot import ExecutionReceiptSnapshot
 from rtb.final_results_sources import FinalResultsSource
@@ -140,7 +140,7 @@ def _run(
             if net_profit is not None and max_drawdown is not None
             else None
         )
-    except ValueError:
+    except (AnalyticsError, ValueError):
         return_to_drawdown = None
     balance = final_balance({"balance": series})
     return {
@@ -440,7 +440,13 @@ def _selected_revalidation(conn: sqlite3.Connection, candidate_db_id: int, artif
                 opening = (report.opening_balance, report.opening_balance_at.isoformat()) if report.opening_balance is not None and report.opening_balance_at else None
                 series = _balance_series([(deal.time.isoformat(), deal.balance) for deal in report.deals], opening)
                 metrics = asdict(report.metrics)
-                metrics["return_to_max_drawdown"] = return_to_max_drawdown(net_profit=metrics["total_net_profit"], max_drawdown=metrics["max_drawdown"])
+                try:
+                    metrics["return_to_max_drawdown"] = return_to_max_drawdown(
+                        net_profit=metrics["total_net_profit"],
+                        max_drawdown=metrics["max_drawdown"],
+                    )
+                except (AnalyticsError, ValueError):
+                    metrics["return_to_max_drawdown"] = None
                 metrics["final_balance"] = final_balance({"balance": series})["value"]
                 run.update(available=True, backtest_id=None, balance=series, metrics=metrics, capital={"available": opening is not None, "initial": report.opening_balance, "at_utc": opening[1] if opening else None}, artifact_provenance={"kind": "receipt_hash_bound_native_archive", "sha256": context["report_sha256"]})
                 run.pop("unavailable_reason", None)

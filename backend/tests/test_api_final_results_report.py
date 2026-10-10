@@ -308,6 +308,35 @@ def test_missing_optional_chart_and_legacy_stage_evidence_stays_explicit(tmp_pat
     assert true_wfo["unavailable_reason"] == "true walk-forward was not persisted"
 
 
+def test_missing_opening_keeps_first_retained_balance_derived_in_api(tmp_path: Path) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        candidate = conn.execute(
+            "SELECT id FROM candidates WHERE candidate_id='cand_approved'"
+        ).fetchone()[0]
+        backtest_id = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=?", (candidate,)
+        ).fetchone()[0]
+        assert conn.execute(
+            "SELECT 1 FROM backtest_openings WHERE backtest_id=?", (backtest_id,)
+        ).fetchone() is None
+        conn.execute(
+            "INSERT INTO deals (backtest_id,seq,time_utc,deal_ticket,symbol,type,direction,"
+            "volume,price,commission,swap,profit,balance) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            (backtest_id, 1, "2024-01-02T00:00:00Z", 91, "EURUSD", "buy", "in", 0.1,
+             1.0, 0.0, 0.0, 20.0, 120.0),
+        )
+    before = database.read_bytes()
+    run = _client(database, tmp_path).get("/final-results-report/cand_approved").json()["final_oos"]
+    assert run["balance"]["samples"][0]["balance"] == 120.0
+    assert run["capital"] == {
+        "available": True, "initial": 120.0,
+        "at_utc": "2024-01-02T00:00:00Z", "derived": True,
+    }
+    assert database.read_bytes() == before
+
+
 def test_realized_balance_series_seeds_opening_and_tracks_drawdown() -> None:
     import sqlite3
 
@@ -846,6 +875,58 @@ def test_zero_drawdown_ratio_stays_undefined_not_infinite(tmp_path: Path) -> Non
     # The fixture's max drawdown is exactly zero. The existing JSON contract
     # represents the ratio as null rather than inventing infinity.
     assert payload["return_to_max_drawdown"] is None
+
+
+def test_negative_persisted_drawdown_keeps_raw_evidence_and_hides_ratio_on_read_only_get(
+    tmp_path: Path,
+) -> None:
+    database = tmp_path / "catalog.db"
+    _seed_catalog(database)
+    with sqlite3.connect(database) as conn:
+        backtest_id = conn.execute(
+            "SELECT backtest_id FROM oos_results WHERE candidate_id=("
+            "SELECT id FROM candidates WHERE candidate_id='cand_approved')"
+        ).fetchone()[0]
+        for (trigger,) in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='backtests'"
+        ):
+            conn.execute(f'DROP TRIGGER "{trigger}"')
+        conn.execute("UPDATE backtests SET max_drawdown=-5.0 WHERE id=?", (backtest_id,))
+    before = database.read_bytes()
+
+    response = _client(database, tmp_path).get("/final-results-report/cand_approved")
+
+    assert response.status_code == 200
+    run = response.json()["final_oos"]
+    assert run["metrics"]["max_drawdown"] == -5.0
+    assert run["metrics"]["return_to_max_drawdown"] is None
+    assert run["authentication"]["status"] == "recorded_only"
+    assert database.read_bytes() == before
+
+
+def test_final_results_ratio_controls_remain_truthful_for_valid_zero_missing_and_nonfinite_drawdown(
+    tmp_path: Path,
+) -> None:
+    for value, expected in ((5.0, 5.0), (0.0, None), (None, None), (float("inf"), None)):
+        database = tmp_path / f"catalog-{value}.db"
+        _seed_catalog(database)
+        with sqlite3.connect(database) as conn:
+            backtest_id = conn.execute(
+                "SELECT backtest_id FROM oos_results WHERE candidate_id=("
+                "SELECT id FROM candidates WHERE candidate_id='cand_approved')"
+            ).fetchone()[0]
+            for (trigger,) in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='backtests'"
+            ):
+                conn.execute(f'DROP TRIGGER "{trigger}"')
+            conn.execute("UPDATE backtests SET max_drawdown=? WHERE id=?", (value, backtest_id))
+
+        response = _client(database, tmp_path).get("/final-results-report/cand_approved")
+
+        assert response.status_code == 200
+        metrics = response.json()["final_oos"]["metrics"]
+        assert metrics["max_drawdown"] is None if value is None or value == float("inf") else metrics["max_drawdown"] == value
+        assert metrics["return_to_max_drawdown"] == expected
 
 
 def test_schema_v2_auto_discovery_exposes_terminal_results_and_source_detail(

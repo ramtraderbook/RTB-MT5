@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import io
+import json
 import sqlite3
 import threading
 import time
 from collections import deque
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+
+import pytest
 
 from rtb.operator_jobs import watchdog
 from rtb.owned_process import (
@@ -15,6 +18,7 @@ from rtb.owned_process import (
     OwnedProcess,
     OwnedProcessMetadata,
 )
+from rtb.process_inventory import ProcessInfo
 from rtb.storage.operator_jobs import (
     OperatorJobProgress,
     OperatorJobProgressRepository,
@@ -108,8 +112,42 @@ def _running_job(conn: sqlite3.Connection, root: Path):
     return jobs.get(job.id), current, progress
 
 
+_FAKE_ROOT_PROCESS = ProcessInfo(
+    pid=123, executable_path="python.exe", command_line="owned-process-root",
+    started_at_utc="2026-08-26T10:00:00Z", parent_pid=0,
+)
+_FAKE_PROCESS_TREE_EVIDENCE = [{
+    "pid": 123, "parent_pid": 0, "executable": "python.exe",
+    "started_at_utc": "2026-08-26T10:00:00Z",
+}]
+
+
+@pytest.fixture
+def process_tree_seam(monkeypatch) -> list[int]:
+    """Supply deterministic process-tree evidence instead of live OS inventory.
+
+    `capture_stall_decision` reads the module-global `process_tree_info(job.pid)`,
+    which shells out to a `Get-CimInstance Win32_Process` snapshot of the WHOLE
+    machine — measured at ~0.8 s per call here, against a 1 s join budget in the
+    concurrency test. That function returns only the requested root PID and its
+    current descendants, so what the unit test paid for was the machine-wide
+    INVENTORY CALL and what the persisted evidence held was the selected rows
+    only (empty, for this absent fake PID). Patching the module-global the caller
+    resolves replaces that live call with rows the decision evidence must then
+    contain.
+    """
+    calls: list[int] = []
+
+    def _tree(root_pid: int) -> tuple[ProcessInfo, ...]:
+        calls.append(root_pid)
+        return (_FAKE_ROOT_PROCESS,) if root_pid == _FAKE_ROOT_PROCESS.pid else ()
+
+    monkeypatch.setattr(watchdog, "process_tree_info", _tree)
+    return calls
+
+
 def test_stall_evidence_is_persisted_and_read_back_before_kill_authority(
-    tmp_path: Path, monkeypatch,
+    tmp_path: Path, process_tree_seam: list[int],
 ) -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
@@ -139,9 +177,13 @@ def test_stall_evidence_is_persisted_and_read_back_before_kill_authority(
     assert "cpu_samples" in event.evidence_json
     assert "process_tree" in event.evidence_json
     assert "log_tails" in event.evidence_json
+    assert process_tree_seam == [123]
+    assert json.loads(event.evidence_json)["process_tree"] == _FAKE_PROCESS_TREE_EVIDENCE
 
 
-def test_watchdog_can_sample_while_communicate_tree_waits(tmp_path: Path, monkeypatch) -> None:
+def test_watchdog_can_sample_while_communicate_tree_waits(
+    tmp_path: Path, process_tree_seam: list[int],
+) -> None:
     conn = sqlite3.connect(":memory:", check_same_thread=False)
     apply_migrations(conn)
     job, current, progress = _running_job(conn, tmp_path)
@@ -211,6 +253,10 @@ def test_watchdog_can_sample_while_communicate_tree_waits(tmp_path: Path, monkey
         assert not sampler.is_alive()
         assert sampled == [True]
         assert adapter.concurrent_adapter_calls == []
+        assert process_tree_seam == [123]
+        event = repository.latest_event(job.id)
+        assert event is not None and event.decision == "TERMINATE_REQUESTED"
+        assert json.loads(event.evidence_json)["process_tree"] == _FAKE_PROCESS_TREE_EVIDENCE
     finally:
         adapter.allow_exit.set()
         communication.join(1)
@@ -218,7 +264,9 @@ def test_watchdog_can_sample_while_communicate_tree_waits(tmp_path: Path, monkey
     assert not communication.is_alive()
 
 
-def test_progress_during_evidence_sampling_disarms_termination(tmp_path: Path) -> None:
+def test_progress_during_evidence_sampling_disarms_termination(
+    tmp_path: Path, process_tree_seam: list[int],
+) -> None:
     conn = sqlite3.connect(":memory:")
     apply_migrations(conn)
     job, current, progress = _running_job(conn, tmp_path)
@@ -242,4 +290,5 @@ def test_progress_during_evidence_sampling_disarms_termination(tmp_path: Path) -
         job=job, owned=Owned(), progress=current, policy=policy,
         progress_repository=progress, watchdog_repository=repository, wait=wait,
     )
+    assert process_tree_seam == [123]
     assert repository.latest_event(job.id).decision == "DISARMED_PROGRESS_RESUMED"

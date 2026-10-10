@@ -5,6 +5,8 @@ import json
 import subprocess
 import sys
 
+import pytest
+
 from rtb.storage.final_results_report import _attempt_parameters
 
 
@@ -52,6 +54,45 @@ def test_receipt_row_hash_and_canonical_identity_must_match() -> None:
         "causal_authority_sha256": "4" * 64,
     }.items():
         assert authenticate_receipt_row(Snapshot(), "a" * 64, {**identity, field: value})["available"] is False
+
+
+@pytest.mark.parametrize(
+    ("net_profit", "max_drawdown", "expected_raw", "expected_ratio"),
+    ((25.0, 5.0, 5.0, 5.0), (25.0, 0.0, 0.0, None),
+     (25.0, None, None, None), (25.0, float("inf"), None, None),
+     (25.0, -5.0, -5.0, None)),
+)
+def test_run_keeps_invalid_persisted_drawdown_raw_but_ratio_unavailable(
+    net_profit: float, max_drawdown: float | None, expected_raw: float | None,
+    expected_ratio: float | None,
+) -> None:
+    import sqlite3
+
+    from rtb.storage import final_results_report as report_projection
+
+    conn = sqlite3.connect(":memory:")
+    conn.execute(
+        "CREATE TABLE backtests (id INTEGER PRIMARY KEY, symbol TEXT, timeframe TEXT, "
+        "ingested_at_utc TEXT, total_net_profit REAL, gross_profit REAL, gross_loss REAL, "
+        "profit_factor REAL, max_drawdown REAL, max_drawdown_percent REAL, total_trades REAL, "
+        "expected_payoff REAL)"
+    )
+    conn.execute(
+        "CREATE TABLE deals (backtest_id INTEGER, time_utc TEXT, balance REAL, seq INTEGER)"
+    )
+    conn.execute(
+        "CREATE TABLE backtest_openings (backtest_id INTEGER, opening_balance REAL, "
+        "opening_balance_at_utc TEXT)"
+    )
+    conn.execute(
+        "INSERT INTO backtests VALUES (1,'EURUSD','H1','2024-01-01',?,?,?,?,?,?,?,?)",
+        (net_profit, 40.0, -15.0, 1.5, max_drawdown, 2.5, 12, 2.0),
+    )
+
+    run = report_projection._run(conn, 1, label="OOS")
+
+    assert run["metrics"]["max_drawdown"] == expected_raw
+    assert run["metrics"]["return_to_max_drawdown"] == expected_ratio
 
 
 def test_storage_final_results_projection_does_not_import_tester() -> None:

@@ -180,8 +180,9 @@ METRIC_SPECS: tuple[MetricSpec, ...] = (
 )
 """Every one of `PerformanceSummary`'s nineteen fields, in reading order.
 
-ALL NINETEEN, deliberately -- including the four timestamps and the two
-counts, which carry no delta. A comparison that shows only the fields
+ALL NINETEEN, deliberately -- including the four timestamps, which
+carry no numeric delta, and the two counts, whose numeric differences
+have no improvement direction. A comparison that shows only the fields
 which moved is a comparison that decided for the reader which fields
 matter, and the traded range moving is exactly the kind of change a
 metric table hides: two runs with identical net profit over different

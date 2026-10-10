@@ -172,8 +172,13 @@ them undocumented; `time_utc` as a field name is not evidence of UTC. Naive
 broker-server or historical timestamps retain their reported calendar components
 without conversion. Catalogue entries carry no account-currency/observed-clock
 fact in the current API, so their amounts and mini-charts cannot claim USD or UTC.
-The evaluation journey uses the final run's evidenced account currency when
-present; otherwise its monetary values are not assigned a currency.
+Evaluation-journey rows have no stage-currency fact or authoritative common-currency
+binding in the current DTO. Their monetary amounts therefore remain unqualified
+even when the final run itself has an evidenced account currency. Two curves share
+one monetary and calendar axis only if both report the same evidenced currency
+and an explicitly supported common clock (currently UTC); an unknown clock on
+both sides is not proof of compatibility. Otherwise each run gets its own panel,
+scale, clock label and dates without silently aligning broker-server wall time.
 
 The primary completed-trade count is shown only when the retained run proves
 `completed_trade_count` on `completed_round_trip`. Without that proof, native
@@ -817,9 +822,10 @@ Nothing here is a second viewer. These are the surfaces that already exist.
 
 `GET /reports/index.html` — reachable from the running API at
 `http://127.0.0.1:8010/reports/index.html` — lists every generated report grouped by
-candidate, newest group first, with four headline numbers per run taken from the
-report's own metrics sidecar (profit factor, max drawdown percent, stagnation days,
-trade count), and a link to the final-results report at the top of the page.
+candidate, newest group first, with five nullable headline numbers per run taken
+from the report's own metrics sidecar (profit factor, return / maximum drawdown,
+maximum drawdown percent, stagnation days, trade count); unavailable values remain
+dashes. The top of the page links to the final-results report.
 
 Each group carries a **provenance badge** that separates a report emitted by the
 pipeline from an exploratory, hand-driven one. This matters when you count: a
@@ -853,6 +859,13 @@ nothing. It distinguishes four states, and collapsing any two is the defect it e
 to prevent: no entry attached; an entry attached whose own extension is unreadable; an
 entry whose identity is not this report's own (a wiring defect, not an absence); and an
 entry written under an unsupported version (not read, and not partially read).
+
+The separate standalone base-vs-optimized comparison preserves all nineteen
+`PerformanceSummary` fields. Its trade and deal counts show a numeric variant-minus-base
+difference without claiming that more or fewer is better; both directions remain
+neutral. The four timestamps show their original values but no numeric difference:
+subtracting them would produce a duration, not another timestamp or monetary delta.
+This comparison does not pool runs or decide which strategy wins.
 
 ### 7.3 The final-results report: catalogue, detail, and the IS/OOS views
 
@@ -907,8 +920,12 @@ recorded clock without relabelling it UTC. A historical IS artifact is rendered 
 under its own curve; a historical OOS artifact without an execution key is a separate,
 clearly labelled run inside the OOS view and never replaces, borrows from, or combines
 with the authenticated/current OOS run. Artifact identity hashes identify bytes only;
-they are not execution receipts. Missing optional values, including null costs, remain
+they are not execution receipts. A legacy archive with no extension can still show
+independently readable documented scalars; an invalid or wrong-role extension is not
+rescued by that fallback. Missing optional values, including null costs, remain
 unavailable rather than becoming zero or an invented equity/drawdown measurement.
+A nonempty costs object with only unsupported keys or invalid known fields also
+reports costs unavailable; measured zero in a supported field remains available.
 The projection distinguishes a missing field from a present invalid value; when the
 report documents a cost adjustment, it preserves the declared model's units and
 keeps the original reported figures separate from hypothetical slippage-adjusted
@@ -1038,10 +1055,16 @@ economic metric.
 
 ### 8.5 Curves, capital and the result nobody computes
 
-- Each run keeps **its own** persisted initial capital and its own window. The
-  comparison shows both, and where the capitals differ the chart places the two curves
-  in **separate panels with their own monetary scale** rather than overlaying them on
-  one axis.
+- Each run keeps **its own** capital evidence and its own window. When
+  `backtest_openings` has no row, `capital.initial` is the **derived balance of the
+  first retained deal**, not a verified opening deposit; a historical archive may
+  likewise supply only `first_recorded_curve_sample`. The UI names either level
+  “Primer balance conservado (derivado)” without changing its numeric value or
+  inventing an earlier level. The dashed baseline's caption likewise says
+  “primer balance conservado (derivado)” for such a run, including its compact
+  preview; when two curves mix proven and derived references it names both.
+  The comparison shows each reference, and when references differ the chart places the curves in **separate panels with their
+  own monetary scale** rather than overlaying them on one axis.
 - An IS endpoint is never connected to an OOS start: that would be fictitious
   continuous equity. When both curves are drawn on one calendar they are visually
   separate lines, and the marker at the OOS start identifies a date, not a capital
