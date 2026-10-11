@@ -7,9 +7,9 @@
 - [x] **T3 — JD-002 offline characterization.** Fourteen synthetic rows observed, report delivered under owned artifacts, no production semantic correction. Evidence/bookkeeping committed; root must decide the observation contract.
 - [x] **T4 - User-authorized JD002 incomplete declared-exit proof fix.** COMPLETE at `f3b3b5ee3811604fb533a149c6e7846f2d22f020`: native generation/mint RED before one shared-helper correction, normalized GREEN and focused regression observed; separate explicit bug-fix authority, not retrospective paired confirmation or another Judgment Day round.
 - [x] **T5 - Independent root verification of T4.** COMPLETE: independent Codex verifier confirmed the frozen fix and repeated all four authorized checks; evidence below.
-- [ ] **T6 - Final delivery verification gates.** BLOCKED - REQUIRED GATE FAILURE: the full default backend suite ran once and failed one required test (`backend/tests/test_api_final_results_report.py::test_api_projects_both_actual_captured_archives_through_readonly_get`, exit 1). Every other applicable ordinary check was observed, but a required failure keeps T6 open. T6a (below) repaired that required failure and is locally committed; ROOT independent/final proof for T6 remains PENDING. This is not a blanket green release, not a full-gate waiver, and the full suite was not rerun.
-- [x] **T6a - Bounded archive checkout-integrity correction.** COMPLETE at `23fcf28cfbc7516f8d53b782e7f15f43398ae437`: focused RED, identical-command GREEN, whole-module regression, effective `text: unset`, unchanged index blob IDs and an isolated checkout proof were all observed. Evidence below and under `implementation/delivery/fixture-remediation/`. Parent T6 remains open for root independent verification and final gate selection.
-- [ ] **T7 - Authorized sequential publication and local sync.** BLOCKED / NOT STARTED - T6 did not close, so no issue, PR, push, merge, commit or local sync began.
+- [x] **T6 - Final delivery verification gates.** COMPLETE (proportionate closure, precisely qualified). Historical full default backend suite: 9797 passed / 1 failed / 1 skipped / 14 deselected; the single failure was the archive raw-byte assertion, repaired under T6a and re-observed as a green 30-test module regression. Closure rests on that historical full run plus the repaired module, the independent parent check of the exact `.gitattributes` + tracker delta, four archive checkout byte-identity proofs, unchanged archive index entries/manifests/tests, and clean tracked state with `git diff --check` exit 0. Explicitly NOT claimed: no full-suite rerun, no frontend rerun, no static-check rerun, and no all-green full-suite result. The historical failure stays recorded as history and is never relabelled.
+- [x] **T6a - Bounded archive checkout-integrity correction.** COMPLETE at `23fcf28cfbc7516f8d53b782e7f15f43398ae437`: focused RED, identical-command GREEN, whole-module regression, effective `text: unset`, unchanged index blob IDs and an isolated checkout proof were all observed. Evidence below and under `implementation/delivery/fixture-remediation/`. Parent T6 stayed open for root independent verification; it is now closed under the qualified retry recorded below.
+- [x] **T7 - Authorized sequential publication and local main source sync - SOURCE COMPLETE.** Slices 1-7 landed as seven sequential preserved-history merge-commit PRs (#245-#251) on chain budgets 217/438/142/486/85/455/167, closing approved issue #244. The final source checkpoint is `main809b0ee50c2f803e04bb473c5a00f1f6f57807a5` (tree `f9deba48d0df753073fb19fa6b10af503baae880`, identical to source endpoint `f4f1c8e8`), and local `main` was fast-forward advanced to it, so source publication and local main source sync are observed. Types were exactly `type:refactor` #245; `type:bug` #246, #247, #248, #250, #251; `type:docs` #249, with approved size exceptions used only by #246 (438), #248 (486) and #250 (455) - never the aggregate. Exactly ONE unit remains: a final docs-only closeout that commits this tracker's own T7 closure text on `docs/initial-authoring-delivery-closeout` from `809b0ee5` and then repeats the normal fast-forward sync. Per the root instruction, NOT claimed before its own observation and never to be asserted here: the docs-commit SHA, the docs PR number, the post-docs local `main` SHA, post-docs local/remote equality, or a tracked-clean working tree. The post-docs receipt lives in the untracked delivery `REPORT.md` and Engram, so this immutable tracker records the known source completion and never a future hash. Full table, ancestry reads and the operative current state are appended at the end of this file.
 
 ## Authority and boundaries
 
@@ -165,12 +165,17 @@ Rollback: remove the two added `-text` rules and this tracker's T6a progress tex
 return to their original Git bytes. No source, digest, manifest, test or Git-config rollback is
 involved, and no global or local Git configuration was changed.
 
-Commit is PENDING and no identity is fabricated here. Intended content is `.gitattributes` plus this
-tracker, whose earlier uncommitted delivery history belongs to the same feature, with Conventional
-message `fix(fixtures): preserve hash-pinned report archive bytes`. Root independent verification and
-the final delivery gate follow the parent-recorded commit.
+Commit is no longer pending: it landed as `23fcf28cfbc7516f8d53b782e7f15f43398ae437` with content
+`.gitattributes` plus this tracker (whose earlier uncommitted delivery history belongs to the same feature)
+and Conventional message `fix(fixtures): preserve hash-pinned report archive bytes`. Root independent
+verification and the final delivery gate are recorded under the qualified retry below.
 
 ## T6-T7 delivery authority and progress
+
+**Historical scope note.** This section and the two subsections below describe rounds that PRECEDED
+publication. Every "nothing published yet", "no issue", "T7 remains PENDING" and "T7 waits for T6"
+statement in them is historical rather than operative; the actual published outcome is appended at the end
+of this file.
 
 - Dispatch `task_c98489f45455` / `ctx_80fdbd31ca18`, same Pi session `01a11dc8-1f55-7579-9bea-9d62cd299b6e`.
 - Final scoped blind rejudgment 2 of 2 (Engram #11436): both fresh judges returned empty findings and explicitly closed JD001 and JD002 on immutable `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` versus `846b2f5d810920a0be00ca9a4b550ec39d97e128`. Four historical INFO items remain untouched; this is not full-phase or trading approval.
@@ -183,11 +188,11 @@ the final delivery gate follow the parent-recorded commit.
 
 ### T6 observed state (partial) and remaining work
 
-- T6 remains IN PROGRESS; T7 remains PENDING. Three of the four T6 checks are observed clean: backend Ruff `.venv/Scripts/python.exe -m ruff check backend/src backend/tests` exit0 wall0.140 `All checks passed!`; scoped Pyright `node .venv/Lib/site-packages/pyright/dist/index.js --project pyproject.toml` exit0 wall0.525 `0 errors, 0 warnings, 0 informations`; offline lock `uv --offline lock --check --python ./.venv/Scripts/python.exe --no-python-downloads --no-build` exit0 wall0.037 with empty stdout and stderr `Resolved 120 packages in 1ms`. Exact commands, stdout, stderr, exit and wall metadata are in `implementation/delivery/static-checks.json` and the sibling `ruff.log` / `pyright.log` / `lock.log`; no timestamps were invented.
+- T6 remains IN PROGRESS; T7 remains PENDING at that round (historical - both advanced later). Three of the four T6 checks are observed clean: backend Ruff `.venv/Scripts/python.exe -m ruff check backend/src backend/tests` exit0 wall0.140 `All checks passed!`; scoped Pyright `node .venv/Lib/site-packages/pyright/dist/index.js --project pyproject.toml` exit0 wall0.525 `0 errors, 0 warnings, 0 informations`; offline lock `uv --offline lock --check --python ./.venv/Scripts/python.exe --no-python-downloads --no-build` exit0 wall0.037 with empty stdout and stderr `Resolved 120 packages in 1ms`. Exact commands, stdout, stderr, exit and wall metadata are in `implementation/delivery/static-checks.json` and the sibling `ruff.log` / `pyright.log` / `lock.log`; no timestamps were invented.
 - Safety qualification: all three are non-mutating; the lock check is offline verification only. No install, dependency update, `npm ci`, `npm audit`, end-to-end suite or network build was run, and the documented `uv` pin `0.12.5` is unchanged. Bundled Pyright avoids the Python launcher's Node download fallback. Declared installed toolchain: Python 3.14.4, pytest 9.1.1, Ruff 0.16.3, Pyright 1.1.411, node 24.14.1, npm 11.11.0, uv 0.12.17. Risky environment variables `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` and `RTB_U4B_REOPEN_PROOF` were absent.
 - Still pending, so T6 cannot close: full default backend `pytest`; frontend `npm test`, lint and build; and the fresh frontend proof destination, whose technical resolution is pending. No frontend test has been run, so no capture was produced.
 - Frontend isolation is not currently available. The gate's owned tree is hardcoded to `.rtb-oos-visual-check/delivery-commits-01/`, so `RTB_U4B_GATE_DIR` cannot point at `implementation/delivery`, and the default capture directory already holds an unrelated capture (`u4b-reopen-proof.json` 14420561 bytes, `gate-producer.log` 606 bytes, `gate-stamp.json` absent; readback-verified). A bare run would set that capture aside as `<name>.stale-<stamp>` copies. Proposed and NOT created: `.rtb-oos-visual-check/delivery-commits-01/authoring-846b2f5-gate-01/` producing `u4b-reopen-proof.json`, `gate-producer.log`, `gate-stamp.json`, `tmp/**`, `vitest-report-<uuid>.json`, `vite-cache/**`, plus the suite's own fresh `gate-selftest-*` fixtures under the owned root.
-- T7 preconditions re-verified readback-only: HEAD `067bdceb7917c18b917cf7b24c9b4b1b62ddf644`, original `main` `846b2f5d810920a0be00ca9a4b550ec39d97e128`, ancestry 11 ahead / 0 behind. The six endpoint budgets were re-derived by range diff and match 217/438/142/486/85/455 exactly; no endpoint moved and no issue was created. T1-T5 and the four historical INFO items remain untouched, and the `.rtb-oos-visual-check/delivery-commits-01/integration-01/wt` worktree remains preserved.
+- T7 preconditions re-verified readback-only: HEAD `067bdceb7917c18b917cf7b24c9b4b1b62ddf644`, original `main` `846b2f5d810920a0be00ca9a4b550ec39d97e128`, ancestry 11 ahead / 0 behind. The six endpoint budgets were re-derived by range diff and match 217/438/142/486/85/455 exactly; no endpoint moved and no issue was created at that pass (historical; issue #244 was created later). T1-T5 and the four historical INFO items remain untouched, and the `.rtb-oos-visual-check/delivery-commits-01/integration-01/wt` worktree remains preserved.
 - Provenance: the three observed check results were transcribed verbatim from the T6 default-check run. This bookkeeping pass performed only read-only readback and did not re-execute those commands; no failure was waived and no gate was weakened. These checks rest on focused `pytest` with a fake tester, temporary databases and a `FastAPI` `TestClient` - not a browser, live MT5 or a real compiler - so they are not a whole-suite safety claim.
 
 ### T6 final observed state (blocked by a required gate failure) and T7 consequence
@@ -266,7 +271,114 @@ Routing incident (recorded once): a prior writer created a new untracked 400-byt
 Root `lstat` confirms the path is absent and source is unchanged. No further touches or deletions were
 performed. This is not an exhaustive claim that all untracked paths are pristine.
 
-T7 consequence: blocked. No issue, PR, push, merge, commit or local sync began. The six immutable
-review endpoints and their budgets remain `217/438/142/486/85/455`, with the approved size exceptions
-for the 438-, 486- and 455-line slices unused. The approved issue-creation fallback was never
-exercised.
+T7 consequence at that round: blocked. No issue, PR, push, merge, commit or local sync had begun
+(historical - all seven slices were published later; see the end of this file). The six immutable review
+endpoints and their budgets remain `217/438/142/486/85/455`, and the approved size exceptions for the
+438-, 486- and 455-line slices were used by the published #246, #248 and #250. The approved
+issue-creation fallback was never exercised.
+
+## T6 closure and T7 publication preparation (retry, supersedes the blocked status above)
+
+Published issue: https://github.com/ramtraderbook/RTB-MT5/issues/244 (`status:approved`, `type:bug`).
+
+Retry dispatch `task_c98489f45455` / `ctx_41425eb4669a`, same Pi session. The historical reports above are
+retained verbatim; this section appends the superseding status rather than erasing the blocked record.
+Nothing below re-runs a check, and no historical failure is relabelled.
+
+### T6 - COMPLETE, proportionately
+
+- Evidence of record: the historical full default backend suite (`9797 passed / 1 failed / 1 skipped /
+  14 deselected`), plus the repaired module `backend/tests/test_api_final_results_report.py` at `30 passed`
+  after the T6a correction. The single historical failure is retained as history.
+- Independent parent correction check: the exact `.gitattributes` + tracker delta verified byte-for-byte,
+  four archive checkout byte-identity proofs (both archives across an isolated default checkout and an
+  explicit `core.autocrlf=true` checkout), archive index entries and manifests/tests unchanged, tracked
+  mutations empty, `git diff --check` exit 0.
+- NOT claimed: no full-suite rerun, no frontend rerun, no static-check rerun, no all-green full-suite
+  result, no gate waiver. T6 is closed on the recorded history plus the repair evidence, not on a fresh
+  whole-suite pass.
+
+### T7 retry preparation (historical)
+
+The prepared seven-slice plan and incremental progress entries are superseded by the actual outcome table below. Exact per-PR files, line counts, labels and merge validations remain in `implementation/delivery/publication/pr-01.json` through `pr-07-validation.json`; no original historical proof or safety case is removed.
+
+### Tooling notes (this retry pass)
+
+- A read-only `jq` parse of a delivery JSON failed because the tool call was truncated by the read tool's
+  size limit, not because the document was invalid; the query was corrected to a key-filtered form and the
+  same file then parsed cleanly. No check was re-executed as a result.
+- A parent tool invocation with no task identifier was rejected, and the parent recovered the task list
+  read-only before continuing. No state was mutated.
+- Neither tooling incident executed any check and neither performed any remote mutation; they are recorded
+  once here so the delivery record does not read as a clean run of every attempted tool call.
+
+
+
+
+
+
+
+## T7 source publication - actual outcome (operative current state)
+
+This section supersedes every earlier T7-status sentence in this file; those remain above as history and are
+labelled historical. T1-T6a, the historical full-suite failure and the four INFO items are unchanged, and no
+test, build or check was re-run in this bookkeeping pass.
+
+Approved issue `#244` (`status:approved`, `type:bug`) was created and then CLOSED automatically by the
+terminal slice PR `#251`, whose body carried `Closes #244`. Seven sequential preserved-history merge-commit
+PRs:
+
+| # | PR | Endpoint head | Lines | Type | Merge commit | Merge parents (main + head) |
+|---|---|---|---:|---|---|---|
+| 1 | #245 | `8a1bada01d77a01731fcbb20d407a833355a340b` | 217 | `type:refactor` | `5f455cdd448856bf0668da8e2a445d4bf7c2c206` | `846b2f5d` + `8a1bada0` |
+| 2 | #246 | `9920c8a5fea8abcf9542fe13a4eec1283f01d168` | 438 | `type:bug` (size exception) | `5cf4f3df4ee5cd3303145e4f5ce7337f6487e50a` | `5f455cdd` + `9920c8a5` |
+| 3 | #247 | `25ec07e410d9f24bf16d7e908b9ade7a4273e7c4` | 142 | `type:bug` | `fda4219d33e570bcbc3fb442ac785c20d47562c0` | `5cf4f3df` + `25ec07e4` |
+| 4 | #248 | `3b52e0a608c4e40aac6f14f0c41aad60be8e5990` | 486 | `type:bug` (size exception) | `30d3780d45583b1866c9a830f65b7a9f6509ca41` | `fda4219d` + `3b52e0a6` |
+| 5 | #249 | `a16e07cfdd42b0f992f409ea87ff83a090afd2ae` | 85 | `type:docs` | `e2a46dd2c3a048acb9dc272f3a88aac2a5099335` | `30d3780d` + `a16e07cf` |
+| 6 | #250 | `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` | 455 | `type:bug` (size exception) | `82b0b02b507d5b5855f32528cdec9bc31e0cafac` | `e2a46dd2` + `067bdceb` |
+| 7 | #251 | `f4f1c8e844119606f5843a8d34002c5812e633cd` | 167 | `type:bug` | `809b0ee50c2f803e04bb473c5a00f1f6f57807a5` | `82b0b02b` + `f4f1c8e8` |
+
+Machine-readable copy: `implementation/delivery/publication/seven-source-merges.json`.
+
+Read-only verification for this pass (no tests, no builds, no network, no Git mutation; the untracked
+repository root already held unrelated paths - including a root `HEAD/` directory that makes a bare
+`git diff HEAD` ambiguous - so explicit revisions were used):
+
+- `git log --oneline --reverse 846b2f5d..HEAD` lists the original eleven non-merge endpoints (`8a1bada0`,
+  `9920c8a5`, `25ec07e4`, `3b52e0a6`, `9b61f0d7`, `8862ee05`, `1384c702`, `a16e07cf`, `f3b3b5ee`,
+  `26188aa8`, `067bdceb`), then the T6a fixture commit `23fcf28c`, the slice-7 endpoint `f4f1c8e8`, and
+  finally the seven merge commits down to `809b0ee5`.
+- `git merge-base --is-ancestor` returned YES for all thirteen non-merge commits: the eleven original ones
+  plus `23fcf28c` and `f4f1c8e8`.
+- `git rev-list --parents -n 1` for each of the seven merge commits returned exactly the expected
+  previous-main + endpoint parents tabulated above.
+- `git rev-parse 809b0ee5^{tree}` and `git rev-parse f4f1c8e8^{tree}` are both
+  `f9deba48d0df753073fb19fa6b10af503baae880`, and `git diff --name-status 067bdceb f4f1c8e8` is exactly
+  `.gitattributes` plus this tracker. The final source delta beyond `067bdceb` is therefore authorized
+  material only, with no source-code change.
+- Local sync: `HEAD`, local `main` and `origin/main` are all `809b0ee5`. The local branch was advanced by a
+  normal non-forced fetch fast-forward and the authored tracker edits were preserved across the switch to
+  `main`; the `--ff-only` merge reported already up to date. Exactly one tracked change exists now and it
+  is this tracker (bookkeeping), so no tracked-clean claim is made before its own commit.
+- Checks and CI: every PR carried zero check runs and zero statuses; the aggregate pending state is NOT
+  green and no CI result is claimed. Local gates remain the sole authority.
+
+Incident (recorded once, with no result inferred): a codemode tool call hit the host's 600-second deadline
+and cancelled the slice-2 publication attempt with no result. Read-only reconciliation found no remote ref
+and no PR for that attempt, so no partial remote mutation existed and nothing was created. Native host
+confirmation was honored. Coordinator chronology: `msg_5db` preceded the later human selection reply
+`msg_2a2`, and one explicit visible continuation then succeeded. There was no silent replay and no approval
+bypass; the heartbeat gap was a blocked host tool deadline, recorded as such rather than as a background
+loop.
+
+Remaining, exactly one unit: the final docs-only closeout that commits this tracker text (the T7 checkbox,
+the historical labels and this section) on `docs/initial-authoring-delivery-closeout` from `809b0ee5`, then
+repeats the normal fast-forward sync. NOT claimed here, and never to be asserted before its own observation:
+the docs commit SHA, the docs PR number, the post-docs local `main` SHA, post-docs local/remote equality, or
+a tracked-clean tree. The post-docs receipt lives in the untracked delivery `REPORT.md` and in Engram, so
+this immutable tracker records the known source completion and never a future hash.
+
+Still not authorized and not performed by this pass: source/test/config edits, tests, builds, formatters,
+installs, dependency or lock changes, network audit, browser end-to-end, live MT5/compiler/OOS, operational
+database access, mutating normalizers, new judges, native RDD switch changes, destructive Git, forced
+updates, squash/rebase, branch deletion and autoqueue. RDD remains OFF.
