@@ -1870,7 +1870,7 @@ class TestJunctionBelowProjectDirRejected:
         victim.write_bytes(b"VICTIM FILE MUST SURVIVE")
         ex5_path = outside_dir / f"{design.strategy_id}.ex5"
         ex5_path.write_bytes(_CERTIFIED_EX5)
-        attempt_id = _persist_attempt(conn, design, ex5_path=ex5_path)
+        attempt_id = _persist_attempt(conn, design, ex5_path=ex5_path, state="SUCCEEDED")
         deps, _generator, compiler = _authority_deps(conn)
 
         with pytest.raises(ProjectLayoutError):
@@ -2740,15 +2740,15 @@ def _persist_attempt(
     design: StrategyDesign,
     *,
     ex5_path: Path,
+    state: str,
     candidate_key: str = _AUTHORITY_CANDIDATE,
     fingerprint: str | None = None,
 ) -> str:
-    """Persist one SUCCEEDED attempt in production's own write order.
+    """Persist one CERTIFIED attempt in production's own write order.
 
-    Allocate, seed, committed code authority, and only then the success
-    status -- so the certified state a resume reuses is one a real run
-    reaches. The input fingerprint comes from production's OWN rule, never a
-    second formula maintained here.
+    `SEEDED` stops at the committed code authority (the crash window between
+    it and the success status); `SUCCEEDED` finishes that same sequence. The
+    input fingerprint comes from production's OWN rule, never a second formula.
     """
     repository = GenerationAttemptRepository(conn)
     if fingerprint is None:
@@ -2777,9 +2777,10 @@ def _persist_attempt(
         ex5_sha256=hashlib.sha256(ex5_path.read_bytes()).hexdigest(),
         recorded_at_utc=_AUTHORITY_NOW,
     )
-    repository.finish_success(
-        attempt_id=attempt.attempt_id, ex5_path=ex5_path, recorded_at_utc=_AUTHORITY_NOW
-    )
+    if state == "SUCCEEDED":
+        repository.finish_success(
+            attempt_id=attempt.attempt_id, ex5_path=ex5_path, recorded_at_utc=_AUTHORITY_NOW
+        )
     return attempt.attempt_id
 
 
@@ -2832,11 +2833,14 @@ def _run_authority_loop(
 class TestGenerationAuthorityResume:
     """JD-001 round 1: certified authority is reused, never purged first."""
 
-    def test_certified_attempt_resumes_without_recompiling(self, tmp_path: Path) -> None:
+    @pytest.mark.parametrize("state", ["SEEDED", "SUCCEEDED"])
+    def test_certified_attempt_resumes_without_recompiling(
+        self, tmp_path: Path, state: str
+    ) -> None:
         design = _structured_design()
         conn = _authority_conn(tmp_path, design)
         workspace_root, project_dir, ex5_path = _authority_workspace(tmp_path, design)
-        attempt_id = _persist_attempt(conn, design, ex5_path=ex5_path)
+        attempt_id = _persist_attempt(conn, design, ex5_path=ex5_path, state=state)
         deps, generator, compiler = _authority_deps(conn)
         evidence = _evidence_bytes(project_dir)
 
@@ -2865,9 +2869,10 @@ class TestGenerationAuthorityResume:
         assert generator.received_feedback == []
         assert compiler.calls == []
 
+    @pytest.mark.parametrize("state", ["SEEDED", "SUCCEEDED"])
     @pytest.mark.parametrize("fault", ["foreign_input", "ex5_drifted", "ex5_missing"])
     def test_mismatched_or_missing_certified_evidence_fails_closed(
-        self, tmp_path: Path, fault: str
+        self, tmp_path: Path, state: str, fault: str
     ) -> None:
         design = _structured_design()
         conn = _authority_conn(tmp_path, design)
@@ -2876,6 +2881,7 @@ class TestGenerationAuthorityResume:
             conn,
             design,
             ex5_path=ex5_path,
+            state=state,
             fingerprint="f" * 64 if fault == "foreign_input" else None,
         )
         if fault == "ex5_drifted":
@@ -2892,4 +2898,4 @@ class TestGenerationAuthorityResume:
         assert _evidence_bytes(project_dir) == evidence
         assert generator.received_feedback == []
         assert compiler.calls == []
-        assert _attempt_rows(conn) == [(attempt_id, 1, "SUCCEEDED")]
+        assert _attempt_rows(conn) == [(attempt_id, 1, state)]

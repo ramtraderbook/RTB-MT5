@@ -738,7 +738,7 @@ def _certified_success_resume(
     kernel_hashes: Mapping[str, str],
     kernel_version: str,
 ) -> GenerationResult | None:
-    """Reuse one candidate's SUCCEEDED generation instead of scaffolding over it.
+    """Reuse one candidate's certified generation instead of scaffolding over it.
 
     JD-001 (`odd/tasks/initial-authoring-corrections.md`, round 1).
     `_scaffold_project_owned()` PURGES the workspace -- the compile receipt,
@@ -748,18 +748,27 @@ def _certified_success_resume(
     the scaffold and BEFORE the loop's `_abort()` wrapper, and is READ-ONLY
     until every check passes.
 
-    `None` means "not this candidate's terminal success", so the ordinary
-    fresh/unfinished path continues unchanged: a different candidate's
-    attempt, an absent attempt, `ALLOCATED` (uncertain authoring ownership)
-    and `SEEDED` (in-flight, not terminal) keep their existing routing.
+    BOTH crash windows are resolved here, for the SAME candidate only:
+    `SUCCEEDED` (certification completed) and `SEEDED` with a committed code
+    authority (the crash landed between that commit and the success status).
+    Either way the workspace's source, binary and kernel are validated against
+    the persisted seed/authority and the attempt is then finished and
+    selected -- never recompiled, never re-pinned.
 
-    Every failure REFUSES rather than repairing: the canonical
-    generation-input fingerprint must still equal the persisted one, the
-    persisted seed must still be intact, the authored `.mq5` must still be
-    the bytes that seed records, the `.ex5` digest must still be its
-    committed code authority, and the kernel copies must still be the
-    audited kernel. Nothing is re-pinned, recompiled or deleted -- in
-    particular a refusal must NOT reach `_abort()`, whose
+    `None` means "continue on the ordinary path", so fresh routing is
+    untouched: a different candidate's attempt, an absent attempt, a
+    `SEEDED` attempt with NO code authority (an unfinished seed, whose source
+    may legitimately be absent because the crash preceded the write) and an
+    `ALLOCATED` attempt (uncertain authoring ownership, refused by the
+    fresh-attempt loop as before) all keep their existing behaviour. A
+    persisted generation input that no longer matches this
+    design/candidate/kernel is REFUSED here, before any workspace mutation.
+
+    Every failure REFUSES rather than repairing: the persisted seed must
+    still be intact, the authored `.mq5` must still be the bytes that seed
+    records, the `.ex5` digest must still be its committed code authority, and
+    the kernel copies must still be the audited kernel. Nothing is deleted --
+    in particular a refusal must NOT reach `_abort()`, whose
     unlink-and-quarantine cleanup belongs to an ACTIVE fresh attempt.
 
     The compile receipt is deliberately NOT re-checked here: `freeze_and_mint`
@@ -771,14 +780,13 @@ def _certified_success_resume(
     assert deps.authority_design_id is not None
     assert deps.authority_now_fn is not None
     prior = repository.latest(deps.authority_design_id)
-    if prior is None or prior.candidate_key != candidate_id or prior.state != "SUCCEEDED":
+    if prior is None or prior.candidate_key != candidate_id:
         return None
-
-    project_dir = _owned_project_paths(workspace_root, workspace_segment)
-    _require_safe_layout_paths(project_dir, design)
-    mq5_path = project_dir / "Experts" / f"{design.strategy_id}.mq5"
-    ex5_path = mq5_path.with_suffix(".ex5")
-
+    if prior.state not in {"SEEDED", "SUCCEEDED"}:
+        # `ALLOCATED` (uncertain authoring ownership) keeps the refusal it
+        # already had in the fresh-attempt loop rather than being re-routed
+        # here.
+        return None
     persisted_input = prior.generation_input_sha256
     current_input = _generation_input_sha256(
         design, candidate_id, deps.authority_design_id, kernel_hashes, kernel_version
@@ -790,14 +798,28 @@ def _certified_success_resume(
             f"({current_input!r}); refusing to reuse an attempt generated from a "
             "different input"
         )
+    code_sha256 = repository.code_sha256(prior.attempt_id)
+    if code_sha256 is None:
+        # An UNFINISHED seed -- the crash landed before the code authority was
+        # committed. It is not certified evidence and has nothing to reuse, so
+        # the ordinary path continues and replays this stored seed as the
+        # source instead of regenerating it. The source on disk may
+        # legitimately be ABSENT (the crash can precede its write), so nothing
+        # here demands it: the stored seed is the authority for those bytes.
+        return None
+
+    project_dir = _owned_project_paths(workspace_root, workspace_segment)
+    _require_safe_layout_paths(project_dir, design)
+    mq5_path = project_dir / "Experts" / f"{design.strategy_id}.mq5"
+    ex5_path = mq5_path.with_suffix(".ex5")
+
     seed = repository.seed(prior.attempt_id)
     if not mq5_path.is_file() or mq5_path.read_bytes() != seed.source_text.encode("utf-8"):
         raise GenerationConfigError(
             f"certified source {mq5_path} is missing or is no longer the bytes its "
             f"persisted seed records; refusing to reuse attempt {prior.attempt_id}"
         )
-    code_sha256 = repository.code_sha256(prior.attempt_id)
-    if code_sha256 is None or not ex5_path.is_file():
+    if not ex5_path.is_file():
         raise GenerationConfigError(
             f"certified binary {ex5_path} is missing; refusing to reuse attempt "
             f"{prior.attempt_id} -- recompiling is not a substitute, MQL5 builds are "
@@ -1118,7 +1140,6 @@ def _run_generation_loop_owned(
                         "allocated generation attempt has uncertain authoring ownership; "
                         "explicitly abort it before retry"
                     )
-                prior_ex5 = mq5_path.with_suffix(".ex5")
                 if prior.state == "SEEDED":
                     seed = deps.authority_repository.seed(prior.attempt_id)
                     source = seed.source_text
@@ -1126,34 +1147,15 @@ def _run_generation_loop_owned(
                     attempt = prior.ordinal
                     mq5_path.write_bytes(source.encode("utf-8"))
                     if deps.authority_repository.code_sha256(prior.attempt_id) is not None:
-                        deps.authority_repository.finish_success(
-                            attempt_id=prior.attempt_id,
-                            ex5_path=prior_ex5,
-                            recorded_at_utc=deps.authority_now_fn(),
-                        )
-                        deps.authority_repository.select_success(
-                            candidate_key=candidate_id,
-                            attempt_id=prior.attempt_id,
-                            recorded_at_utc=deps.authority_now_fn(),
-                        )
-                        _write_manifest(
-                            project_dir,
-                            candidate_id=candidate_id,
-                            design=design,
-                            kernel_version=kernel_version,
-                            kernel_hashes=kernel_hashes,
-                            status="generated",
-                            attempts=attempt,
-                            ex5_sha256=hashlib.sha256(prior_ex5.read_bytes()).hexdigest(),
-                        )
-                        return GenerationResult(
-                            GenerationOutcomeKind.GENERATED,
-                            project_dir,
-                            attempt,
-                            dict(repairs),
-                            prior_ex5,
-                            None,
-                            tuple(feedback_history),
+                        # JD-001: a seed that ALREADY holds a committed code
+                        # authority is the crash window
+                        # `_certified_success_resume()` resolves BEFORE the
+                        # scaffold; reaching here would rebuild over certified
+                        # bytes and re-read a purged `.ex5` as success.
+                        raise GenerationConfigError(
+                            "seeded generation attempt with committed code authority reached "
+                            "the fresh-attempt loop; refusing to regenerate under existing "
+                            "authority"
                         )
                 elif prior.state == "SUCCEEDED":
                     # JD-001: this candidate's terminal success is resolved by
