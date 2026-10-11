@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T1 independent verification / local closure). **Status:** T0 committed, **2 of 7 tasks complete**; T1 independently verified and locally committed; T2-T6 pending.
+**Updated:** 2026-10-11 (T2 self-verification checkpoint). **Status:** T0/T1 independently verified and locally committed, **2 of 7 tasks complete**; T2 implemented/self-tested, unchecked pending independent check/commit; T3-T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -13,11 +13,11 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 **Current authority:** the user authorized T0-T6 local implementation and isolated tests, an isolated worktree on `feat/optimization-profile-spp`, feature-branch-chain local Conventional work-unit commits, Pi sole writer and Codex supervisor/verifier. This replaces historical plan-only authority, not operational exclusions. No push/PR/merge, runtime LLM calls/decisions, MT5/Model4/OOS, operational databases, campaigns/jobs, benchmarks, remote work or unrelated cleanup/refactors.
 
-**Current dispatch:** Close exact frozen T1 under `ctx_6978b25a483f` / `task_db2c7ea7b5da`, same Pi sole writer/session and explicit isolated-root cwd. Stage exactly19 Python paths plus task, authorized conventional local work-unit then minimal SHA tracking commit. No source/test change or T2 implementation; T2 map read-only. Preserve main/D1-D6/T0/legacy/untracked evidence; no runtime/operational/provider/network/publishing/RDD/settings/dependency work.
+**Current dispatch:** Close independently verified frozen T2 locally under task_36216c97117e/ctx_8deeffeafc2c, same Pi sole writer/session and isolated root/branch. Only task/t2-closure-* and read-only t3-scope-map.md edits; exact2 source/test hashes must not change. Stage only2 frozen Python paths+task, then minimal task-only SHA checkpoint. No T3 implementation/native RDD/operations/publishing.
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0 **implemented, independently verified and locally committed**; T1 independently verified and locally committed; T2-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0/T1 independently verified and locally committed; T2 pure statistics/accounting implemented/self-tested and source frozen, independent check/local commit pending; T3-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** Coordinator reviews read-only T2 scope map and issues new bounded dispatch before any T2 source/test write. T1 local source/custody observed; no deployment/operational/publishing authority.
+**Next:** Coordinator independently verifies frozen T2 against t2-self-verification-report.md and t2-frozen-sha256.json before any authorized local closure/commit. T2 stays unchecked; no source/test edits after freeze, T3 or deployment/operational/publishing authority.
 
 ## Historical checkpoint index (lossless local archive)
 
@@ -228,3 +228,25 @@ Exact pre-closure full task48377 characters/48389 UTF-8 bytes: `.optimization-pr
 - Post-source raw19 SHA256s and all committed canonical blobs equal independent frozen audit; index empty, main branch/base/tracked/index/untracked inventory unchanged; no hook mutation/failure. Actual explicit core.hooksPath is the standard shared hooks directory, inactive *.sample only; no hook/settings override.
 - T1 checked only after independent569+66/parent119, authorized source commit and custody were observed; T0/T1 complete,2/7. Minimal docs checkpoint records source SHA, avoiding self-SHA recursion; its own identity/counts live in t1-closure-report.md. T2-T6 pending; t2-scope-map.md is read-only, not implementation/admission.
 - Full task/#9182 readback exact after consolidation; historical archives preserve all removed duplicate text and self-report discrepancy. No full-suite repeat because source/test bytes unchanged; no native RDD authority or operations/publishing. Rollback exact T1 percentage unit only, preserving T0/legacy/data/readers/unrelated work; no rollback executed.
+
+## T2 admission checkpoint
+
+- Starting full task/#9182 exact39544 characters; HEAD2def276d28350b89c1eda49b7930c2a3d3b8e1fd, tracked/index clean, T0/T1 complete2/7. T2 remains unchecked/in progress; skills paths-injected, delegated writer route (coordinator dispatch to same Pi), no subordinate source writer.
+- Only pure additive D4 summaries/accounting plus new tests; already-admitted native data is upstream precondition, not a boolean/content-digest authority grant. Missing provenance/A/C/P remain unknown/unavailable. No existing producer/config/gate/promotion/identity change; T4 binding deferred.
+- Forecast advisory250-400: implementation/accounting/validation and adequate tests likely ~500-650 authored lines, explicit workload risk, exact two-source surfaces retained; no test omission, minification/cosmetic split or PR waiver. Native labels/ID membership are structural checks, not end-to-end authentication. No product choice reopened.
+- New admitted test command supplements unchanged T2-T3 matrix: `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_reporting_profile_evidence.py`; exact verification/footprint/failures and rollback go to t2-self-verification-report.md. Only new module/tests removable; existing measurements/readers/bytes preserved. No commit/T3 source in this dispatch.
+
+## T2 observed self-verification checkpoint
+
+- Only new reporting/profile_evidence.py/test_reporting_profile_evidence.py implemented;353+378=731 authored Python additions/-0 (above250-400 advisory and500-650 forecast, no omissions/minification/cosmetic split or PR waiver). Existing engines/gates/promotion/legacy output/types/fingerprints/resume/producer/UI untouched. Upstream authentication remains mandatory/T4 pending; structural IDs/population keys never grant authority.
+- Final unchanged four-file T2-T3 matrix286 passed in16.72s,1 pre-existing Starlette deprecation warning; new tests68 passed in1.38s; both exit0,0 failures/0 reported skips. Exact-path Ruff0/whitespace0; new-file no-index checks exit1 only added-file differences/stock LF->CRLF notices, no whitespace diagnostics. Initial11 E501 findings fixed before freeze; first44 tests passed, no fabricated RED. Read-only beyond-end offset corrected, no source impact.
+- Manual type7/CDF/MAD/population math, empty/singleton, overflow per affected scalar, tiny variance/finite SD, per-ID reason precedence/partition, unknown legacy null/counts/units/axes, foreign/malformed IDs/populations, retries unweighted and finite JSON verified. Scoped fail-on-call socket/process/SQLite/open/provider-import spies zero, stdlib import roots; not global no-AI/live/native authentication proof.
+- Additional synthetic7-axis5-level N78125/P500/A499/C250 and N78125/P1000/A999/C500 retain every axis/level, per-axis hit sumsP/C, sampled/partial; giant N10**400/P1/A0/C0 coverage exact strings. These are bound structural fixtures, not sampler balance/receipt/producer/execution proof. T3 adjacency/T4 authentication/emission/T5 UI/T6 guide excluded.
+- Final source/test rawSHA75773c2ec42f89488bbddc3f7903e7ecbe76e0845b9e8562bb75131f693ee8ea /62d0bad8c29aa03a0ce99fdbaf4d8bcd1eaced253df933df9ea29c9bb6c7dbf7; t2-frozen-sha256.json frozen before final checks, no source/test edits since. All1603 pre-existing tracked file bytes except owned task match custody; main ccf53428/main/tracked/index/untracked inventory unchanged, index empty, HEAD2def276d unchanged.
+- Exact commands/logs/seams/footprint/unknowns/rollback: .optimization-profile-spp-test/t2-self-verification-report.md plus t2-additional-probes.json and t2-custody-before.json. T2 unchecked/in progress pending independent coordinator verification and later authorized commit,2/7 complete; no commit/operational/remote/settings/dependency/native RDD action. Full backend/frontend/browser/live checks intentionally deferred. Rollback only additive T2 module/tests/checkpoint, preserve prior measurements/identities/readers/evidence/main; no rollback executed.
+
+## T2 independent verification / closure admission
+
+- Independent verify-t2/report.md:286 compatibility tests(15.04s),68 new tests(1.41s),285 independent assertions pass exit0, scoped external calls0; no blockers. Parent exact new-test68 exit0/1.33s per closure dispatch. Source353/test378=731 Python lines, unchanged hashes/blobs; above advisory, no scope/PR waiver.
+- Independent actual tracked enumeration1604=1603 protected+task; custody tracked_count1605 includes trailing empty NUL entry, not an extra file/code bug. DEFERRED_WORK historical all-pending wording remains informational and deferred to T6; no edit admitted.
+- Authorized closure source/tests+task work-unit, then task-only source-SHA checkpoint; T2 remains unchecked until source commit/custody observed. Structural/hash/whitespace only for identical reviewed bytes; no redundant suite repeat, source/test changes or T3 writes. RDD disabled/unmanaged; synthetic evidence not native authentication/T4/global no-AI/live proof. Details/commits/rollback in t2-closure-report.md.
