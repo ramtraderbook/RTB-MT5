@@ -11,10 +11,12 @@ out-of-tree `staging_root` is refused before anything is staged)."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 from pathlib import Path
 
@@ -25,6 +27,7 @@ from rtb.flow.adapters import _safe_rmtree, make_real_compile_fn
 from rtb.flow.deps import GenerationDeps, GenerationLimits, SmokeReport
 from rtb.flow.errors import (
     GenerationConfigError,
+    GenerationError,
     KernelIntegrityError,
     ProjectLayoutError,
     WorkspaceOwnershipError,
@@ -54,9 +57,11 @@ from rtb.flow.models import (
 )
 from rtb.registry.loader import TerminalRegistry
 from rtb.registry.models import Mode, TerminalConfig
+from rtb.storage.generation_attempts import GenerationAttemptRepository
 from rtb.tester.errors import CompileError, CompileLaunchError
 from rtb.tester.guard import approve
 from tests.conftest import read_kernel_version
+from tests.test_orchestrator_autonomous import _runtime_database
 
 # A minimal SIGNAL_EVAL diagnostic log whose semantic evaluation is
 # always NOT_APPLICABLE for `_design()`'s prose-only acceptance example
@@ -1844,6 +1849,38 @@ class TestJunctionBelowProjectDirRejected:
 
         assert victim.read_bytes() == b"VICTIM FILE MUST SURVIVE"
 
+    def test_certified_resume_still_refuses_a_junctioned_experts(self, tmp_path: Path) -> None:
+        """JD-001 (round 1) must not move the authority lookup ahead of
+        the path guards: a resume whose `Experts` is a junction is refused
+        exactly like a fresh scaffold, and nothing reachable through it is
+        deleted."""
+
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        design = _structured_design()
+        conn = _authority_conn(tmp_path, design)
+        workspace_root = tmp_path / "generation"
+        project_dir = workspace_root / _AUTHORITY_DESIGN_ID
+        outside_dir = tmp_path / "outside-experts-resume"
+        outside_dir.mkdir(parents=True)
+        project_dir.mkdir(parents=True)
+        self._mklink_junction(project_dir / "Experts", outside_dir)
+        victim = outside_dir / "victim.mq5"
+        victim.write_bytes(b"VICTIM FILE MUST SURVIVE")
+        ex5_path = outside_dir / f"{design.strategy_id}.ex5"
+        ex5_path.write_bytes(_CERTIFIED_EX5)
+        attempt_id = _persist_attempt(conn, design, ex5_path=ex5_path)
+        deps, _generator, compiler = _authority_deps(conn)
+
+        with pytest.raises(ProjectLayoutError):
+            _run_authority_loop(design, deps, workspace_root)
+
+        assert victim.read_bytes() == b"VICTIM FILE MUST SURVIVE"
+        assert ex5_path.read_bytes() == _CERTIFIED_EX5
+        assert compiler.calls == []
+        assert _attempt_rows(conn) == [(attempt_id, 1, "SUCCEEDED")]
+
 
 class TestReservedWindowsDeviceNameRejected:
     """D6 (design.md ledger): a Windows reserved device name (`con`,
@@ -2637,3 +2674,222 @@ def test_generation_input_fingerprint_tracks_candidate_design_and_kernel() -> No
     rotated = {**kernel_hashes, sorted(kernel_hashes)[0]: "0" * 64}
     assert base != digest(design, "cand-a", "design-a", rotated, kernel_version)
     assert base != digest(design, "cand-a", "design-a", kernel_hashes, kernel_version + "-next")
+
+
+# -- JD-001 (`odd/tasks/initial-authoring-corrections.md`, round 1): a
+# generation RESUME must reuse the attempt's own certified artifacts. The
+# defect is an ordering one -- the scaffold runs first and PURGES the
+# `.mq5`/`.ex5`, the compile receipt and the semantic evidence, and only
+# then does the authority lookup read the purged `.ex5` back as success
+# evidence. Every attempt below is persisted through the REAL
+# `GenerationAttemptRepository` write sequence, in the order production
+# performs it (allocation, seed, committed code authority, success status),
+# so the fixture cannot stage a state production could not reach. This unit
+# covers the TERMINAL `SUCCEEDED` window; the in-flight `SEEDED` window and
+# the `ALLOCATED` uncertainty stop are the next unit's (see
+# `.rtb-oos-visual-check/authoring-judgment-846b2f5/implementation/U2_PENDING_TESTS.md`).
+_AUTHORITY_DESIGN_ID = "design-generation-authority"
+_AUTHORITY_CANDIDATE = "cand-generation-authority"
+_AUTHORITY_NOW = "2026-08-11T00:00:00Z"
+_CERTIFIED_EX5 = b"certified-executable-bytes"
+_CERTIFIED_TRACEABILITY = b"certified traceability evidence"
+_CERTIFIED_DIAGNOSTIC_LOG = b"certified diagnostic log evidence"
+_INSTRUMENTED_SOURCE = "// instrumented source retained by its generation seed\n"
+_EVIDENCE_PATTERNS = (
+    "Experts/*.mq5",
+    "Experts/*.ex5",
+    "Include/RTB/*.mqh",
+    ".rtb-verification/compile-receipt.json",
+    "traceability.json",
+    "diagnostic_log.txt",
+)
+
+
+def _authority_conn(tmp_path: Path, design: StrategyDesign) -> sqlite3.Connection:
+    """A migrated database holding just the design row the authority needs."""
+    conn, campaign = _runtime_database(tmp_path / "generation-authority.sqlite3")
+    conn.execute(
+        "INSERT INTO strategy_designs (design_id,campaign_id,design_json,created_at_utc)"
+        " VALUES (?,?,?,?)",
+        (_AUTHORITY_DESIGN_ID, campaign.id, design.model_dump_json(), _AUTHORITY_NOW),
+    )
+    return conn
+
+
+def _authority_workspace(tmp_path: Path, design: StrategyDesign) -> tuple[Path, Path, Path]:
+    """One certified workspace built on the REAL scaffold's kernel copies."""
+    workspace_root = tmp_path / "generation"
+    project_dir = scaffold_project(
+        design,
+        _AUTHORITY_CANDIDATE,
+        workspace_root=workspace_root,
+        kernel_root=_KERNEL_ROOT,
+        workspace_id=_AUTHORITY_DESIGN_ID,
+    )
+    experts = project_dir / "Experts"
+    (experts / f"{design.strategy_id}.mq5").write_bytes(_INSTRUMENTED_SOURCE.encode())
+    ex5_path = experts / f"{design.strategy_id}.ex5"
+    ex5_path.write_bytes(_CERTIFIED_EX5)
+    (project_dir / "traceability.json").write_bytes(_CERTIFIED_TRACEABILITY)
+    (project_dir / "diagnostic_log.txt").write_bytes(_CERTIFIED_DIAGNOSTIC_LOG)
+    return workspace_root, project_dir, ex5_path
+
+
+def _persist_attempt(
+    conn: sqlite3.Connection,
+    design: StrategyDesign,
+    *,
+    ex5_path: Path,
+    candidate_key: str = _AUTHORITY_CANDIDATE,
+    fingerprint: str | None = None,
+) -> str:
+    """Persist one SUCCEEDED attempt in production's own write order.
+
+    Allocate, seed, committed code authority, and only then the success
+    status -- so the certified state a resume reuses is one a real run
+    reaches. The input fingerprint comes from production's OWN rule, never a
+    second formula maintained here.
+    """
+    repository = GenerationAttemptRepository(conn)
+    if fingerprint is None:
+        fingerprint = generation_module._generation_input_sha256(
+            design,
+            candidate_key,
+            _AUTHORITY_DESIGN_ID,
+            generation_module._kernel_hashes(_KERNEL_ROOT),
+            generation_module._read_kernel_version(_KERNEL_ROOT),
+        )
+    attempt = repository.allocate(
+        design_id=_AUTHORITY_DESIGN_ID,
+        candidate_key=candidate_key,
+        generation_input_sha256=fingerprint,
+        recorded_at_utc=_AUTHORITY_NOW,
+    )
+    seed = repository.append_seed(
+        attempt_id=attempt.attempt_id,
+        source_text=_INSTRUMENTED_SOURCE,
+        plan_json='{"dependencies":[]}',
+        recorded_at_utc=_AUTHORITY_NOW,
+    )
+    repository.append_code_authority(
+        attempt_id=attempt.attempt_id,
+        seed_sha256=seed.seed_sha256,
+        ex5_sha256=hashlib.sha256(ex5_path.read_bytes()).hexdigest(),
+        recorded_at_utc=_AUTHORITY_NOW,
+    )
+    repository.finish_success(
+        attempt_id=attempt.attempt_id, ex5_path=ex5_path, recorded_at_utc=_AUTHORITY_NOW
+    )
+    return attempt.attempt_id
+
+
+def _authority_deps(
+    conn: sqlite3.Connection,
+) -> tuple[GenerationDeps, _FakeGenerator, _FakeCompiler]:
+    """Authority-backed deps over verifying fakes, with call recorders."""
+    generator = _FakeGenerator([_GOOD_SOURCE])
+    compiler = _FakeCompiler([True])
+    smoke = _FakeSmoke([SmokeReport(passed=True, trades=5)])
+    diagnostic = _FakeDiagnostic([_make_two_bar_verifying_log(conditions={"fast_ma": 1.2345})])
+    deps = GenerationDeps(
+        generate_mq5_fn=generator, compile_fn=compiler, smoke_fn=smoke,
+        diagnostic_backtest_fn=diagnostic,
+        authority_repository=GenerationAttemptRepository(conn),
+        authority_design_id=_AUTHORITY_DESIGN_ID,
+        authority_now_fn=lambda: _AUTHORITY_NOW,
+    )
+    return deps, generator, compiler
+
+
+def _evidence_bytes(project_dir: Path) -> dict[str, bytes]:
+    """Every byte a resume must leave untouched, keyed by relative path."""
+    files = [path for pattern in _EVIDENCE_PATTERNS for path in sorted(project_dir.glob(pattern))]
+    return {path.relative_to(project_dir).as_posix(): path.read_bytes() for path in files}
+
+
+def _attempt_rows(conn: sqlite3.Connection) -> list[tuple]:
+    return conn.execute(
+        "SELECT attempt_id,ordinal,state FROM generation_attempts ORDER BY ordinal"
+    ).fetchall()
+
+
+def _run_authority_loop(
+    design: StrategyDesign,
+    deps: GenerationDeps,
+    workspace_root: Path,
+):
+    return run_generation_loop(
+        design,
+        _AUTHORITY_CANDIDATE,
+        deps,
+        _GENEROUS_LIMITS,
+        workspace_root=workspace_root,
+        kernel_root=_KERNEL_ROOT,
+        workspace_id=_AUTHORITY_DESIGN_ID,
+    )
+
+
+class TestGenerationAuthorityResume:
+    """JD-001 round 1: certified authority is reused, never purged first."""
+
+    def test_certified_attempt_resumes_without_recompiling(self, tmp_path: Path) -> None:
+        design = _structured_design()
+        conn = _authority_conn(tmp_path, design)
+        workspace_root, project_dir, ex5_path = _authority_workspace(tmp_path, design)
+        attempt_id = _persist_attempt(conn, design, ex5_path=ex5_path)
+        deps, generator, compiler = _authority_deps(conn)
+        evidence = _evidence_bytes(project_dir)
+
+        result = _run_authority_loop(design, deps, workspace_root)
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        assert result.ex5_path == ex5_path
+        assert generator.received_feedback == []
+        assert compiler.calls == []
+        assert _evidence_bytes(project_dir) == evidence
+        repository = GenerationAttemptRepository(conn)
+        assert repository.selected(_AUTHORITY_CANDIDATE).attempt_id == attempt_id
+        assert repository.code_sha256(attempt_id) == hashlib.sha256(_CERTIFIED_EX5).hexdigest()
+        assert _attempt_rows(conn) == [(attempt_id, 1, "SUCCEEDED")]
+
+        # Repeating the resume is idempotent, manifest included: the second
+        # pass rewrites the same status, attempt ordinal and digest, so
+        # nothing about the certified evidence moves.
+        manifest = (project_dir / "manifest.json").read_bytes()
+        second = _run_authority_loop(design, deps, workspace_root)
+
+        assert second.kind is GenerationOutcomeKind.GENERATED
+        assert second.ex5_path == ex5_path
+        assert _evidence_bytes(project_dir) == evidence
+        assert (project_dir / "manifest.json").read_bytes() == manifest
+        assert generator.received_feedback == []
+        assert compiler.calls == []
+
+    @pytest.mark.parametrize("fault", ["foreign_input", "ex5_drifted", "ex5_missing"])
+    def test_mismatched_or_missing_certified_evidence_fails_closed(
+        self, tmp_path: Path, fault: str
+    ) -> None:
+        design = _structured_design()
+        conn = _authority_conn(tmp_path, design)
+        workspace_root, project_dir, ex5_path = _authority_workspace(tmp_path, design)
+        attempt_id = _persist_attempt(
+            conn,
+            design,
+            ex5_path=ex5_path,
+            fingerprint="f" * 64 if fault == "foreign_input" else None,
+        )
+        if fault == "ex5_drifted":
+            ex5_path.write_bytes(b"substituted executable")
+        elif fault == "ex5_missing":
+            ex5_path.unlink()
+        deps, generator, compiler = _authority_deps(conn)
+        evidence = _evidence_bytes(project_dir)
+        expected = GenerationError if fault == "foreign_input" else (GenerationError, ValueError)
+
+        with pytest.raises(expected):
+            _run_authority_loop(design, deps, workspace_root)
+
+        assert _evidence_bytes(project_dir) == evidence
+        assert generator.received_feedback == []
+        assert compiler.calls == []
+        assert _attempt_rows(conn) == [(attempt_id, 1, "SUCCEEDED")]
