@@ -7,6 +7,9 @@
 - [x] **T3 — JD-002 offline characterization.** Fourteen synthetic rows observed, report delivered under owned artifacts, no production semantic correction. Evidence/bookkeeping committed; root must decide the observation contract.
 - [x] **T4 - User-authorized JD002 incomplete declared-exit proof fix.** COMPLETE at `f3b3b5ee3811604fb533a149c6e7846f2d22f020`: native generation/mint RED before one shared-helper correction, normalized GREEN and focused regression observed; separate explicit bug-fix authority, not retrospective paired confirmation or another Judgment Day round.
 - [x] **T5 - Independent root verification of T4.** COMPLETE: independent Codex verifier confirmed the frozen fix and repeated all four authorized checks; evidence below.
+- [ ] **T6 - Final delivery verification gates.** BLOCKED - REQUIRED GATE FAILURE: the full default backend suite ran once and failed one required test (`backend/tests/test_api_final_results_report.py::test_api_projects_both_actual_captured_archives_through_readonly_get`, exit 1). Every other applicable ordinary check was observed, but a required failure keeps T6 open. T6a (below) repaired that required failure and is VERIFIED pending its local work-unit commit; ROOT independent/final proof for T6 remains PENDING. This is not a blanket green release, not a full-gate waiver, and the full suite was not rerun.
+- [ ] **T6a - Bounded archive checkout-integrity correction.** VERIFIED - PENDING LOCAL WORK-UNIT COMMIT (checkbox stays unchecked until the parent observes the commit): focused RED, identical-command GREEN, whole-module regression, effective `text: unset`, unchanged index blob IDs and an isolated checkout proof were all observed. Evidence below and under `implementation/delivery/fixture-remediation/`. Parent T6 remains open for root independent verification and final gate selection.
+- [ ] **T7 - Authorized sequential publication and local sync.** BLOCKED / NOT STARTED - T6 did not close, so no issue, PR, push, merge, commit or local sync began.
 
 ## Authority and boundaries
 
@@ -109,3 +112,159 @@ Root-delegated independent verifier `verify_jd002` (gpt-6.1-sol, medium) inspect
 Before/after tracked differences against `26188aa872a2165d3433eab5b33f538f919eea86` were empty. Runtime AST in verification.py is unchanged after stripping docstrings, and production generation.py plus JD001 handoff tests have no T4 delta. Root repeated the explicit frozen-tree diff successfully. False declarations, declared-ID filtering, native gate execution, unchanged verdict lattice and existential floor were independently checked.
 
 JD002 is now reproduced and corrected under the later explicit bug-fix authorization; the earlier suspect status and ESCALATED judgment above are historical, not the current implementation status. No retrospective paired confirmation or whole-phase approval is claimed. All five scoped tasks are complete. Full suite and real MT5/compiler/operational checks remain intentionally unrun; RDD remains OFF and nothing was published.
+
+## T6a checkout-integrity authority
+
+Dispatch `task_5731ff549fee` / `ctx_0eabbc4dbd7d`, same primary Pi session. Baseline `067bdceb7917c18b917cf7b24c9b4b1b62ddf644`; existing uncommitted delivery tracking belongs to this feature. Engram #11444 authorizes only two exact archive `-text` rules in `.gitattributes` and binary-safe materialization of the two existing HTML files from verified baseline Git blobs. Before writing either file, both current byte sequences must equal only the expected LF-to-CRLF expansion of the trusted blobs; any other difference stops to preserve human edits. Expected digests, test assertions, manifests, other attributes and Git configuration stay unchanged; both HTML index blob IDs must remain unchanged.
+
+T6a acceptance: focused existing-test RED, identical-command GREEN, whole `test_api_final_results_report.py` regression, raw working SHA256 equals pinned/trusted blobs, effective `text: unset`, isolated checkout stability without touching unrelated paths, and `git diff --check`. Logs belong under `implementation/delivery/fixture-remediation/`. No full-suite rerun, publication, new judges, native review, live MT5/compiler, operational database or install. One small Conventional Commit includes only `.gitattributes` plus this tracker; root owns independent verification and any next delivery gate.
+
+### T6a verified evidence (local work-unit commit pending)
+
+Every check below ran in the foreground exactly once; captures live under
+`implementation/delivery/fixture-remediation/`. No test was added, weakened or re-pinned, and no full
+suite was rerun. The prior full-suite result (9797 passed, 1 failed, 1 skipped, 14 deselected, ~46 min)
+is retained as history and is not relabelled passed.
+
+| Check | Exact command | Exit | Wall (s) | Observed result |
+|---|---|---:|---:|---|
+| Focused RED | `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_final_results_report.py -k test_api_projects_both_actual_captured_archives_through_readonly_get` | 1 | 4.130310598760843 | 1 failed, 29 deselected; pytest 3.21s; observed `7f41a0ee...` against expected `b6f3161c...` |
+| Focused GREEN | same command, identical | 0 | 3.5113048031926155 | 1 passed, 29 deselected, 1 warning; pytest 2.62s |
+| Module regression | `./.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_final_results_report.py` | 0 | 39.60803309828043 | 30 passed, 1 warning; pytest 38.74s |
+
+The single warning is the pre-existing Starlette/httpx `TestClient` deprecation; no assertion was
+edited or relaxed.
+
+Attributes and blob proof (`materialization.json`, `checkout-proof.json` and its log):
+
+- `.gitattributes` gained only two comment lines plus two exact-path `-text` rules; the six previous
+  rules' raw prefix is byte-preserved (prefix SHA256 `2e139e33...` before and after, 323 -> 726 bytes).
+- Effective `git check-attr text` and `git check-attr --cached text` both report `unset` for the two
+  archives, and `git diff --check` exited 0.
+- Raw working SHA256 equals the pinned `captured-api-dto.json` digests and the trusted Git blobs:
+  in-sample `b6f3161c09819d99ab35711fd0e15262582c5810f6f226b590d4e9d7229a36ee` (243258 bytes), OOS
+  `72b48e5bff9e02720e66ad57a7780b4c9b38a808023c4541bd6ef8449531b58f` (207027 bytes). Each archive was
+  materialized only after its working copy matched exactly the LF-to-CRLF expansion of the trusted
+  blob (3527 expansions each, no other difference), and neither source blob, expected content nor any
+  Git configuration was changed.
+- Index blob IDs are unchanged before and after: `aa326614...` (IS) and `f22b5559...` (OOS), equal to
+  the HEAD blobs; the real index SHA256 `b13bb831...` is unchanged and tracked mutations are empty.
+- Isolated checkout proof used a temporary index holding exactly three entries (the updated
+  `.gitattributes` blob `37bb0e35...` plus the two archives at their original IDs) checked out into
+  `fixture-remediation/sandbox-b3664339f5e244c7a5aacbbb813534f4/{default,autocrlf-true}`; both
+  destinations preserved the expected bytes, so the rule holds under this machine's
+  `core.autocrlf=true`. The sandbox stays unique under the owned fixture-remediation root and is
+  retained; nothing outside it was cleaned up or deleted.
+- `git status` still shows a stale ` M` for the two archives (their recorded index stat sizes predate
+  the repair) while `git diff` for those paths is empty; the parent ensures only the attribute change
+  plus this tracker are staged and that source identity stays stable.
+
+Rollback: remove the two added `-text` rules and this tracker's T6a progress text; the two archives
+return to their original Git bytes. No source, digest, manifest, test or Git-config rollback is
+involved, and no global or local Git configuration was changed.
+
+Commit is PENDING and no identity is fabricated here. Intended content is `.gitattributes` plus this
+tracker, whose earlier uncommitted delivery history belongs to the same feature, with Conventional
+message `fix(fixtures): preserve hash-pinned report archive bytes`. Root independent verification and
+the final delivery gate follow the parent-recorded commit.
+
+## T6-T7 delivery authority and progress
+
+- Dispatch `task_c98489f45455` / `ctx_80fdbd31ca18`, same Pi session `01a11dc8-1f55-7579-9bea-9d62cd299b6e`.
+- Final scoped blind rejudgment 2 of 2 (Engram #11436): both fresh judges returned empty findings and explicitly closed JD001 and JD002 on immutable `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` versus `846b2f5d810920a0be00ca9a4b550ec39d97e128`. Four historical INFO items remain untouched; this is not full-phase or trading approval.
+- Later explicit user authority supersedes historical no-network/no-publication restrictions for configured GitHub account access to `ramtraderbook/RTB-MT5` only: scoped issue creation/approval, sequential preserved-history PR integration and local main sync. Approved size exceptions apply only to 438-, 486- and 455-line PRs, never the aggregate change.
+- Authorized edits: this tracker and `.rtb-oos-visual-check/authoring-judgment-846b2f5/implementation/delivery/**`. Production, tests and configuration remain frozen. No installs, dependency updates, mutating normalizers, new judges, RDD switch changes, live MT5/compiler/OOS/trading, operational database access or destructive Git.
+- T6 starts with default-test safety and installed-runner inspection. Full default backend pytest, backend Ruff, scoped Pyright and available offline lock validation; existing frontend test/lint/build applicability is recorded from actual policy. Any required failure/unavailability leaves T6 partial and blocks integration; no silent fix or waiver.
+- T7 waits for T6. Six immutable review endpoints remain `8a1bada01d77a01731fcbb20d407a833355a340b`, `9920c8a5fea8abcf9542fe13a4eec1283f01d168`, `25ec07e410d9f24bf16d7e908b9ade7a4273e7c4`, `3b52e0a608c4e40aac6f14f0c41aad60be8e5990`, `a16e07cfdd42b0f992f409ea87ff83a090afd2ae`, `067bdceb7917c18b917cf7b24c9b4b1b62ddf644` (217/438/142/486/85/455 lines). Only the final source PR closes the approved issue; earlier slices reference it.
+- Before each remote mutation, revalidate destination and expected identities. Unknown outcomes stop for read-only reconciliation, never blind retry. No forced update, squash/rebase, bypass, autoqueue or branch deletion; unrelated main advancement stops for root. Unrelated untracked data is retained without an exhaustive audit claim.
+- Delivery report and complete logs: `.rtb-oos-visual-check/authoring-judgment-846b2f5/implementation/delivery/REPORT.md`. Initial tracker changes are intentionally uncommitted so original six endpoints stay fixed; one later small documentation delivery may record verified closure.
+
+### T6 observed state (partial) and remaining work
+
+- T6 remains IN PROGRESS; T7 remains PENDING. Three of the four T6 checks are observed clean: backend Ruff `.venv/Scripts/python.exe -m ruff check backend/src backend/tests` exit0 wall0.140 `All checks passed!`; scoped Pyright `node .venv/Lib/site-packages/pyright/dist/index.js --project pyproject.toml` exit0 wall0.525 `0 errors, 0 warnings, 0 informations`; offline lock `uv --offline lock --check --python ./.venv/Scripts/python.exe --no-python-downloads --no-build` exit0 wall0.037 with empty stdout and stderr `Resolved 120 packages in 1ms`. Exact commands, stdout, stderr, exit and wall metadata are in `implementation/delivery/static-checks.json` and the sibling `ruff.log` / `pyright.log` / `lock.log`; no timestamps were invented.
+- Safety qualification: all three are non-mutating; the lock check is offline verification only. No install, dependency update, `npm ci`, `npm audit`, end-to-end suite or network build was run, and the documented `uv` pin `0.12.5` is unchanged. Bundled Pyright avoids the Python launcher's Node download fallback. Declared installed toolchain: Python 3.14.4, pytest 9.1.1, Ruff 0.16.3, Pyright 1.1.411, node 24.14.1, npm 11.11.0, uv 0.12.17. Risky environment variables `PYTEST_ADDOPTS`, `PYTEST_PLUGINS` and `RTB_U4B_REOPEN_PROOF` were absent.
+- Still pending, so T6 cannot close: full default backend `pytest`; frontend `npm test`, lint and build; and the fresh frontend proof destination, whose technical resolution is pending. No frontend test has been run, so no capture was produced.
+- Frontend isolation is not currently available. The gate's owned tree is hardcoded to `.rtb-oos-visual-check/delivery-commits-01/`, so `RTB_U4B_GATE_DIR` cannot point at `implementation/delivery`, and the default capture directory already holds an unrelated capture (`u4b-reopen-proof.json` 14420561 bytes, `gate-producer.log` 606 bytes, `gate-stamp.json` absent; readback-verified). A bare run would set that capture aside as `<name>.stale-<stamp>` copies. Proposed and NOT created: `.rtb-oos-visual-check/delivery-commits-01/authoring-846b2f5-gate-01/` producing `u4b-reopen-proof.json`, `gate-producer.log`, `gate-stamp.json`, `tmp/**`, `vitest-report-<uuid>.json`, `vite-cache/**`, plus the suite's own fresh `gate-selftest-*` fixtures under the owned root.
+- T7 preconditions re-verified readback-only: HEAD `067bdceb7917c18b917cf7b24c9b4b1b62ddf644`, original `main` `846b2f5d810920a0be00ca9a4b550ec39d97e128`, ancestry 11 ahead / 0 behind. The six endpoint budgets were re-derived by range diff and match 217/438/142/486/85/455 exactly; no endpoint moved and no issue was created. T1-T5 and the four historical INFO items remain untouched, and the `.rtb-oos-visual-check/delivery-commits-01/integration-01/wt` worktree remains preserved.
+- Provenance: the three observed check results were transcribed verbatim from the T6 default-check run. This bookkeeping pass performed only read-only readback and did not re-execute those commands; no failure was waived and no gate was weakened. These checks rest on focused `pytest` with a fake tester, temporary databases and a `FastAPI` `TestClient` - not a browser, live MT5 or a real compiler - so they are not a whole-suite safety claim.
+
+### T6 final observed state (blocked by a required gate failure) and T7 consequence
+
+Supersedes the "remaining work" list in the partial subsection above, which described this same round
+before the isolated frontend gate destination existed; that list is historical, not current state.
+T1-T5 remain complete and untouched, and the four historical INFO items remain untouched.
+
+Every check below ran exactly once in the foreground with complete captured stdout/stderr/exit/wall
+metadata in this delivery root. No check was repeated and no extra flag was added.
+
+| Check | Exact command | Exit | Wall (s) | Observed result |
+|---|---|---:|---:|---|
+| Backend suite | `./.venv/Scripts/python.exe -m pytest -q` | 1 | 2764.9742667004466 | 9797 passed, 1 failed, 1 skipped, 14 deselected, 1635 warnings; pytest-reported 2748.67s |
+| Frontend tests | `npm test` with isolated `RTB_U4B_GATE_DIR` | 0 | 137.4350012987852 | 59 files, 1133 tests passed, 0 pending, 0 failed; producer called once, all 7 required labels passed |
+| Frontend lint | `npm run lint` | 0 | 0.4415647014975548 | one pre-existing warning, not fixed (not authorized) |
+| Frontend build | `npm run build` | 0 | 4.549941997975111 | `tsc -b && vite build` succeeded |
+| Backend lint | `.venv/Scripts/python.exe -m ruff check backend/src backend/tests` | 0 | 0.140 | `All checks passed!` (plus an independent parent Ruff spot check, exit 0) |
+| Scoped types | `node .venv/Lib/site-packages/pyright/dist/index.js --project pyproject.toml` | 0 | 0.525 | `0 errors, 0 warnings, 0 informations` |
+| Offline lock | `uv --offline lock --check --python ./.venv/Scripts/python.exe --no-python-downloads --no-build` | 0 | 0.037 | stdout empty; stderr `Resolved 120 packages in 1ms` |
+
+Failing check detail: `backend/tests/test_api_final_results_report.py:1159` asserts
+`document["sha256"] == hashlib.sha256(source_path.read_bytes()).hexdigest()` and observed
+`7f41a0ee2e840c859c6cdaa360e04f4c5cb078647e94516699a362335ca22cd5` against expected
+`b6f3161c09819d99ab35711fd0e15262582c5810f6f226b590d4e9d7229a36ee`. Default `addopts` still exclude
+`mt5live`/`real_terminal`; quiet `-q` output named neither the single skip/reason nor the individual
+deselections, which stays explicitly unverified with no rerun or added flags. No baseline test was
+executed and no full suite was rerun.
+
+Bounded diagnosis (read-only):
+
+- Nine bounded Git blobs (tests, helpers, schema, JSON and the two HTML fixtures) are byte-identical at
+  `846b2f5d` and `067bdceb`. Several working copies contain checkout newline conversions; the failed
+  raw-byte assertion authenticates the two HTML archives specifically.
+- Both HTML raw Git blob hashes equal the manifest SHA; each working copy carries +3527 CRLF
+  expansions (in-sample 243258 -> 246785 bytes, out-of-sample 207027 -> 210554) inherited from
+  `core.autocrlf=true` (`file:C:/Program Files/Git/etc/gitconfig`), with `text`/`eol` unspecified for
+  both paths. Working raw SHA256 is `7f41a0ee...` (IS) and `f3765e46...` (OOS) against expected
+  `b6f3161c...` and `72b48e5b...`. An in-memory LF conversion of the working bytes matched expected
+  exactly; no data, source or config was written and no hash was repinned.
+- This explains the observed failure and a baseline input newline vulnerability. It does not show the
+  baseline ran green, and it is not a waiver.
+
+Root-needed future corrections (root owns the new scope and its verification; not executed here):
+
+- Root `.gitattributes` exists. A future correction should be scoped exactly to `.gitattributes` plus
+  the two HTML fixture paths, using root-scoped byte-preserving `-text` rules and trusted Git blob
+  materialization after validating the manifest SHA.
+- No expected-hash change, test weakening, broad attribute rule, global Git config change or report
+  regeneration.
+- Proposed and NOT run: `.venv/Scripts/python.exe -m pytest -q backend/tests/test_api_final_results_report.py::test_api_projects_both_actual_captured_archives_through_readonly_get`.
+  A module-first regression under new authority comes later. This required failure blocks merge even
+  though it is pre-existing; there is no silent waiver.
+
+Preserved state and limits: HEAD stays `067bdceb7917c18b917cf7b24c9b4b1b62ddf644`; local and origin
+`main` stay `846b2f5d810920a0be00ca9a4b550ec39d97e128`; ancestry is 11 ahead / 0 behind. Only this
+tracker is uncommitted, so tracked-clean and publication-complete are not claimed. Local binding,
+default gate proof/log and the unrelated `integration-01/wt` worktree metadata/hashes read back
+unchanged under the declared bounded preservation scope; no exhaustive untracked inventory claim is
+made. The fresh isolation gate `authoring-846b2f5-gate-01` was created by the checks (ordinary `dist`
+and caches approved) and the old default capture tree was not overwritten. Frontend evidence rests on a
+synthetic fake producer (fake tester, temporary DB, `FastAPI` `TestClient`), not a browser, live MT5 or
+a real compiler; React `act(...)` warnings are recorded in full in `frontend-test.stderr.log`. Nine
+authorized delegated heartbeats all exited 0 during the foreground suite; no orphan helper or
+background loop remained. A verifier console `cp1252` encoding error occurred only while printing the
+saved frontend-test summary after execution, never during gate execution or logging, and no check was
+repeated. A parent JSON read-tool 50KB truncation caused a non-mutating parse failure, after which the
+complete filtered diagnosis was used; it is a tooling note, not a failed functional check. Installed
+`uv` is 0.12.17 against the documented pin 0.12.5: unchanged, with no install or dependency update.
+Not run and not claimed: install, `uv sync`, `npm ci`, network audit, browser end-to-end, native
+compiler/MT5/OOS, operational database, source-mutating normalizer, new judges, native RDD switch.
+RDD remains OFF.
+
+Routing incident (recorded once): a prior writer created a new untracked 400-byte root typo
+`.rtb-oos-virtual-check-placeholder` outside the allowed paths; it was removed in the same work unit.
+Root `lstat` confirms the path is absent and source is unchanged. No further touches or deletions were
+performed. This is not an exhaustive claim that all untracked paths are pristine.
+
+T7 consequence: blocked. No issue, PR, push, merge, commit or local sync began. The six immutable
+review endpoints and their budgets remain `217/438/142/486/85/455`, with the approved size exceptions
+for the 438-, 486- and 455-line slices unused. The approved issue-creation fallback was never
+exercised.
