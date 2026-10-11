@@ -1819,6 +1819,31 @@ class TestJunctionBelowProjectDirRejected:
         assert victim_path.is_file()
         assert victim_path.read_bytes() == b"VICTIM FILE MUST SURVIVE"
 
+    def test_required_layout_paths_refuse_a_junctioned_experts(self, tmp_path: Path) -> None:
+        """The extracted guard still refuses a junction, standing on its own.
+
+        `_require_safe_layout_paths()` is what both the scaffold and (next
+        unit) resume validation call, so it has to refuse -- and refuse
+        BEFORE anything reachable through the junction is deleted --
+        regardless of which caller reaches it.
+        """
+        if os.name != "nt":
+            pytest.skip("directory junctions are a Windows-only construct")
+
+        design = _structured_design()
+        project_dir = tmp_path / "generation" / "design-layout-guard"
+        outside_dir = tmp_path / "outside-layout-guard"
+        outside_dir.mkdir(parents=True)
+        project_dir.mkdir(parents=True)
+        self._mklink_junction(project_dir / "Experts", outside_dir)
+        victim = outside_dir / "victim.mq5"
+        victim.write_bytes(b"VICTIM FILE MUST SURVIVE")
+
+        with pytest.raises(ProjectLayoutError):
+            generation_module._require_safe_layout_paths(project_dir, design)
+
+        assert victim.read_bytes() == b"VICTIM FILE MUST SURVIVE"
+
 
 class TestReservedWindowsDeviceNameRejected:
     """D6 (design.md ledger): a Windows reserved device name (`con`,
@@ -2589,3 +2614,26 @@ def test_professional_dependency_plan_refuses_noncausal_timeframe() -> None:
     source = "// RTB_DEPENDENCY RSI PERIOD_M2 handle 0 1 14"
     with pytest.raises(TickAttestationError, match="dependency plan is invalid"):
         parse_mql_dependency_plan(source)
+
+
+def test_generation_input_fingerprint_tracks_candidate_design_and_kernel() -> None:
+    """The canonical rule is the ONE definition of a generation input's identity.
+
+    A resume re-derives this digest to decide whether a persisted attempt may
+    be reused, so every input of the rule -- candidate, design, kernel hashes
+    and kernel version -- has to move it, and identical inputs must reproduce
+    it. Idempotence is asserted as well as sensitivity, because a digest that
+    drifted between two identical calls could never gate anything.
+    """
+    design = _structured_design()
+    kernel_hashes = generation_module._kernel_hashes(_KERNEL_ROOT)
+    kernel_version = generation_module._read_kernel_version(_KERNEL_ROOT)
+    digest = generation_module._generation_input_sha256
+
+    base = digest(design, "cand-a", "design-a", kernel_hashes, kernel_version)
+    assert base == digest(design, "cand-a", "design-a", kernel_hashes, kernel_version)
+    assert base != digest(design, "cand-b", "design-a", kernel_hashes, kernel_version)
+    assert base != digest(design, "cand-a", "design-b", kernel_hashes, kernel_version)
+    rotated = {**kernel_hashes, sorted(kernel_hashes)[0]: "0" * 64}
+    assert base != digest(design, "cand-a", "design-a", rotated, kernel_version)
+    assert base != digest(design, "cand-a", "design-a", kernel_hashes, kernel_version + "-next")

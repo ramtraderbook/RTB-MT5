@@ -466,6 +466,84 @@ def _write_manifest(
     )
 
 
+def _owned_project_paths(workspace_root: str | Path, workspace_segment: str) -> Path:
+    """Resolve one owned project directory, refusing every escape (D4/C3).
+
+    `reject_symlinked_design_root()` only ever inspects the LEAF
+    `project_dir`, so the intermediate-component check (`workspace_root`) and
+    the resolved-containment check live here. Extracted so every caller -- the
+    scaffold, and the pre-scaffold resume validation that follows -- runs the
+    SAME guard, never a second, weaker copy of it.
+    """
+    workspace_root_path = Path(workspace_root)
+    project_dir = reject_symlinked_design_root(
+        workspace_root_path, workspace_segment, error_type=ProjectLayoutError
+    )
+    _check_no_symlink_ancestor(project_dir, base=workspace_root_path, error_type=ProjectLayoutError)
+    resolved_workspace_root = workspace_root_path.resolve()
+    resolved_project_dir = project_dir.resolve()
+    if not resolved_project_dir.is_relative_to(resolved_workspace_root):
+        raise ProjectLayoutError(
+            f"scaffolded project directory {resolved_project_dir} would resolve outside "
+            f"workspace_root {resolved_workspace_root}; refusing to write."
+        )
+    return project_dir
+
+
+def _require_safe_layout_paths(project_dir: Path, design: StrategyDesign) -> None:
+    """Prove every write/delete target this loop touches is link-free (C3).
+
+    `base=project_dir` walking to a REPRESENTATIVE file under each target is
+    what makes the ancestor walk cover the reported attack surface:
+    `Experts` (where `Experts/<strategy_id>.{mq5,ex5}` are written and
+    unlinked every attempt), `Include` one level ABOVE `Include/RTB` and
+    `RTB` itself, and `.rtb-verification` (the receipt-unlink target).
+    Fail-closed, before anything is written, copied or deleted.
+    """
+    _check_no_symlink_ancestor(
+        project_dir / "Experts" / f"{design.strategy_id}.mq5",
+        base=project_dir,
+        error_type=ProjectLayoutError,
+    )
+    _check_no_symlink_ancestor(
+        project_dir / "Include" / "RTB" / _KERNEL_FILENAMES[0],
+        base=project_dir,
+        error_type=ProjectLayoutError,
+    )
+    _check_no_symlink_ancestor(
+        project_dir / ".rtb-verification" / "compile-receipt.json",
+        base=project_dir,
+        error_type=ProjectLayoutError,
+    )
+
+
+def _generation_input_sha256(
+    design: StrategyDesign,
+    candidate_id: str,
+    design_id: str,
+    kernel_hashes: Mapping[str, str],
+    kernel_version: str,
+) -> str:
+    """The canonical fingerprint of ONE generation input.
+
+    Extracted so the value PERSISTED at allocation and the value RE-DERIVED
+    when a persisted attempt is checked for reuse come from one rule, not two.
+    """
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "candidate_id": candidate_id,
+                "design": json.loads(design.model_dump_json()),
+                "design_id": design_id,
+                "kernel_hashes": dict(sorted(kernel_hashes.items())),
+                "kernel_version": kernel_version,
+            },
+            sort_keys=True,
+            separators=(",", ":"),
+        ).encode()
+    ).hexdigest()
+
+
 def _scaffold_project_owned(
     design: StrategyDesign,
     candidate_id: str,
@@ -537,46 +615,11 @@ def _scaffold_project_owned(
         )
     reject_reserved_windows_device_name(workspace_segment, error_type=ProjectLayoutError)
 
-    workspace_root_path = Path(workspace_root)
-    project_dir = reject_symlinked_design_root(
-        workspace_root_path, workspace_segment, error_type=ProjectLayoutError
-    )
-    # D4/C3: `reject_symlinked_design_root()` only ever inspects the LEAF
-    # `project_dir` itself -- this closes the intermediate-component gap
-    # (here, `workspace_root_path` -- `workspace_id` is a single path
-    # segment, so it is the only "intermediate" ancestor between
-    # `workspace_root` and the leaf).
-    _check_no_symlink_ancestor(project_dir, base=workspace_root_path, error_type=ProjectLayoutError)
-    resolved_workspace_root = workspace_root_path.resolve()
-    resolved_project_dir = project_dir.resolve()
-    if not resolved_project_dir.is_relative_to(resolved_workspace_root):
-        raise ProjectLayoutError(
-            f"scaffolded project directory {resolved_project_dir} would resolve outside "
-            f"workspace_root {resolved_workspace_root}; refusing to write."
-        )
+    project_dir = _owned_project_paths(workspace_root, workspace_segment)
 
     experts_dir = project_dir / "Experts"
     include_dir = project_dir / "Include" / "RTB"
-
-    # C3 (cross-agent Judgment Day round 1, parent-verification follow-up):
-    # checked BEFORE any `mkdir()`, unlink, or kernel copy below -- see
-    # this function's own docstring for why `base=project_dir` walking to
-    # a REPRESENTATIVE file actually written under each target is what
-    # makes the ancestor walk cover the exact reported attack surface
-    # (`Experts` itself; `Include` -- one level above `Include/RTB` --
-    # AND `RTB` itself, both covered by targeting a file under
-    # `include_dir`; `.rtb-verification`, the receipt-unlink target).
-    _check_no_symlink_ancestor(
-        experts_dir / f"{design.strategy_id}.mq5", base=project_dir, error_type=ProjectLayoutError
-    )
-    _check_no_symlink_ancestor(
-        include_dir / _KERNEL_FILENAMES[0], base=project_dir, error_type=ProjectLayoutError
-    )
-    _check_no_symlink_ancestor(
-        project_dir / ".rtb-verification" / "compile-receipt.json",
-        base=project_dir,
-        error_type=ProjectLayoutError,
-    )
+    _require_safe_layout_paths(project_dir, design)
 
     kernel_root_path = Path(kernel_root)
     kernel_hashes = _kernel_hashes(kernel_root_path)
@@ -1047,19 +1090,9 @@ def _run_generation_loop_owned(
                     parse_mql_dependency_plan,
                 )
 
-                generation_input = hashlib.sha256(
-                    json.dumps(
-                        {
-                            "candidate_id": candidate_id,
-                            "design": json.loads(design.model_dump_json()),
-                            "design_id": deps.authority_design_id,
-                            "kernel_hashes": dict(sorted(kernel_hashes.items())),
-                            "kernel_version": kernel_version,
-                        },
-                        sort_keys=True,
-                        separators=(",", ":"),
-                    ).encode()
-                ).hexdigest()
+                generation_input = _generation_input_sha256(
+                    design, candidate_id, deps.authority_design_id, kernel_hashes, kernel_version
+                )
                 authority = deps.authority_repository.allocate(
                     design_id=deps.authority_design_id,
                     candidate_key=candidate_id,
