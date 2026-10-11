@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T3 self-verification checkpoint). **Status:** T0/T1/T2 independently verified and locally committed, **3 of 7 tasks complete**; T3 implemented/self-tested, unchecked pending independent proof/commit; T4-T6 pending.
+**Updated:** 2026-10-11 (T3 verified local delivery). **Status:** T0/T1/T2/T3 independently verified and locally committed, **4 of 7 tasks complete**; T4-T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -13,11 +13,11 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 **Current authority:** the user authorized T0-T6 local implementation and isolated tests, an isolated worktree on `feat/optimization-profile-spp`, feature-branch-chain local Conventional work-unit commits, Pi sole writer and Codex supervisor/verifier. This replaces historical plan-only authority, not operational exclusions. No push/PR/merge, runtime LLM calls/decisions, MT5/Model4/OOS, operational databases, campaigns/jobs, benchmarks, remote work or unrelated cleanup/refactors.
 
-**Current dispatch:** task_ccff7a230581/ctx_69a6b4a4e320 closes independently verified frozen T3 locally, exact source/tests+task commit then task-only observed-SHA checkpoint; only task/t3-closure-* artifacts/t4-scope-map.md writes. No source/test edits/T4 implementation. Independent399+4291 assertions/parent113 accepted; T3 unchecked until source commit/custody observed.
+**Current dispatch:** task_ccff7a230581/ctx_69a6b4a4e320 closes independently verified frozen T3 locally, exact source/tests+task commit then task-only observed-SHA checkpoint; only task/t3-closure-* artifacts/t4-scope-map.md writes. No source/test edits/T4 implementation. Independent399+4291 assertions/parent113 accepted; T3 source commit/custody observed, checked4/7; T4 read-only map not admission.
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0/T1/T2 independently verified and locally committed; T3 pure D5 implemented/self-tested and frozen, independent proof/local commit pending; T4-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0/T1/T2/T3 independently verified and locally committed; T4-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -135,7 +135,7 @@ All tasks: **delegated direct**, one sequential writer (multi-file new logic/pre
 - [x] **T2 - Empirical SPP statistics and sample accounting** (250-400).
   Implement D4 pure summaries, extending medians independently of percent mode. Verify manual fixtures, reason precedence and distinct denominators. Rollback additive statistics, not measurements.
 
-- [ ] **T3 - Descriptive neighbourhood and isolated-peak diagnostics** (180-300).
+- [x] **T3 - Descriptive neighbourhood and isolated-peak diagnostics** (180-300).
   Implement D5 atop T2; prove peaks/ties/sparse/constant/boundary states and identical-input promotion/gate invariance. Rollback descriptions only.
 
 - [ ] **T4 - Versioned authenticated profile evidence** (250-400).
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** Observe authorized local T3 source commit/custody before checking T3, then read-only T4 map for fresh exact-path admission; no T4/deployment/operational/publishing authority.
+**Next:** Coordinator reviews t3-closure-report.md/t4-scope-map.md, then admits fresh bounded T4 paths before implementation; no T4/deployment/operational/publishing authority.
 
 ## Historical checkpoint index (lossless local archive)
 
@@ -224,3 +224,10 @@ Exact full pre-T3-closure task retained in `.optimization-profile-spp-test/t3-cl
 
 - verify-t3/report.md:399 required pytest(286+113),4291 independent synthetic assertions, no blockers; parent exactfocused113 exit0/1.65s accepted. Reconciled fulltask/#9182 beforewrites; source2 unchangedraw/canonicalblobs,588 Python additions/-0. Metadata-only checks, no redundant suites/RED/nativeRDD/operational/remote/publish work. Preserve pre-existing collapsed-Windows pytest untracked directory, neverstage/delete.
 - Exact full starting task archived before history consolidation in t3-closure-task-history.md; all unique commands/IDs/failures/source proofs remain there and original reports. Normative D1-D6/task bodies/matrix remain unchanged. Same Pi solewriter; paths-injected skills, feature-branch-chain local commits explicitly authorized, no PR-size waiver. CurrentT3 unchecked3/7 untilobservedcommit; T4 map is read-only/no admission.
+
+## T3 observed local delivery checkpoint
+
+- Source37d3582c98ed6530e1e13efc26ad22b520381efc (`feat(reporting): add descriptive lattice neighbour diagnostics`), parent8de7874917bd627065cd06adcfd9cdc4a7b3895e: exactly2 frozen Python+task,3files+607/-52; source218+370=588additions/-0,task+19/-52 includeslosslesshistoryindex. Rawsourceb2788f35/test67e9b048 andcanonical88a7b0d9/cba2bb16 matchfreeze/index/commit100644; source/test nevereditedduringclosure.
+- Independent399pytest+4291assertions/parent113exit0 accepted; metadata-only before/staged/source custody andwhitespace0,1605protectedpriorfiles/T2/main/oldevidence/untrackedinventory/hooks preserved. T3checkedonlyafterobservedcommit/custody,4/7; minimal task-onlycheckpointrecordsobservedsourceSHA, its ownSHA/countsin t3-closure-report.md. RDDdisabled/unmanaged/no lifecycle orredundantsuites.
+- Fullpreclosuretask archive48938chars/48948bytes exactSHA120bd445b6efb46cf3d654398a1d1162ef120af4fcc36dc669850533a2d73d0c; priorarchivesandreportsunchanged. Fulltask/#9182exactunder50000; D1-D6/taskbodies/matrixunchangedexceptT3checkbox. RollbackonlyadditiveT3module/tests/checkpoint, preserveT0-T2/legacy/readers/evidence/main, no rollbackexecuted.
+- t4-scope-map.md remainsread-only proposal: nativeModel1receiptreservation/window differsfromModel4dataset; sourcecounts/units/identitymustnotbe guessed, pre-sanitizecausemetadatacanrequireexplicitproducerpaths/nativeequalitycheck. NoT4implementation/authentication/emission/native/globalnoAI/live/jointOATproof. Fullbackend/frontend/browser/livechecks deferred; nooperationalDB/MT5/Model4/OOS/jobs/campaign/settings/dependencies/remote/publishing.
