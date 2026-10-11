@@ -440,6 +440,8 @@ class SensitivityView:
     that never happened.
     """
 
+    profile_evidence_json: str | None = None
+
     @property
     def curve_point_count(self) -> int:
         """The perturbed points only -- what the curves actually draw.
@@ -454,7 +456,10 @@ class SensitivityView:
         return sum(len(curve.points) for curve in self.curves)
 
 
-def sensitivity_view(result: object, config: object, identity: RunIdentity) -> SensitivityView:
+def sensitivity_view(
+    result: object, config: object, identity: RunIdentity, *,
+    profile_evidence_json: str | None = None,
+) -> SensitivityView:
     """Assemble the sensitivity reading, grouped BY PARAMETER.
 
     The engine emits a flat point list with a `param_name` on each; the
@@ -571,6 +576,7 @@ def sensitivity_view(result: object, config: object, identity: RunIdentity) -> S
     return SensitivityView(
         identity=identity,
         baseline_net_profit=baseline,
+        profile_evidence_json=profile_evidence_json,
         curves=curves,
         criteria=criteria,
         measured_count=int(
