@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T4 observed self-verification; no commit). **Status:** T0/T1/T2/T3 independently verified and locally committed, **4 of 7 tasks complete**; T4 self-verified pending independent verification/local commit; T5-T6 pending.
+**Updated:** 2026-10-11 (T4 observed local source closure). **Status:** T0-T4 independently verified and locally committed, **5 of 7 tasks complete**; T5-T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -13,11 +13,11 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 **Current authority:** the user authorized T0-T6 local implementation and isolated tests, an isolated worktree on `feat/optimization-profile-spp`, feature-branch-chain local Conventional work-unit commits, Pi sole writer and Codex supervisor/verifier. This replaces historical plan-only authority, not operational exclusions. No push/PR/merge, runtime LLM calls/decisions, MT5/Model4/OOS, operational databases, campaigns/jobs, benchmarks, remote work or unrelated cleanup/refactors.
 
-**Current dispatch:** task_382bc4382ba3/ctx_23bc32bafd63 closes independently verified frozen T4 locally from a4c6bdd78be552e0f0faaf3faee8678b41698be3, same Pi sole writer; only exact nine Python+task staging/local work-unit and task-only checkpoint authorized. No source changes/T5 implementation/T6/operations/publishing. T5 map is read-only; T4 unchecked4/7 until observed commit/custody.
+**Current dispatch:** task_382bc4382ba3/ctx_23bc32bafd63 closes independently verified frozen T4 locally from a4c6bdd78be552e0f0faaf3faee8678b41698be3, same Pi sole writer; only exact nine Python+task staging/local work-unit and task-only checkpoint authorized. No source changes/T5 implementation/T6/operations/publishing. T4 source commit/custody observed; T4 complete5/7. T5 map is read-only, exact implementation surfaces require fresh admission.
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0/T1/T2/T3 independently verified and locally committed; T4 self-verified pending independent verification/local commit; T5-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0-T4 independently verified and locally committed; T5-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -138,7 +138,7 @@ All tasks: **delegated direct**, one sequential writer (multi-file new logic/pre
 - [x] **T3 - Descriptive neighbourhood and isolated-peak diagnostics** (180-300).
   Implement D5 atop T2; prove peaks/ties/sparse/constant/boundary states and identical-input promotion/gate invariance. Rollback descriptions only.
 
-- [ ] **T4 - Versioned authenticated profile evidence** (250-400).
+- [x] **T4 - Versioned authenticated profile evidence** (250-400).
   Integrate D6/D3 into existing report emission/API; prove tamper refusal, old/new resume, optional versions, scalar availability and GET non-mutation. Rollback emission/exposure, preserve evidence.
 
 - [ ] **T5 - Professional per-strategy Reports integration** (250-450).
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** Coordinator independently verifies the frozen T4 candidate via t4-self-verification-report.md, then separately admits local closure. No T4 commit/T5/T6/deployment/operational/publishing authority.
+**Next:** T4 locally closed; coordinator reviews read-only t5-scope-map.md and admits exact T5 paths before implementation. T5/T6/deployment/operational/publishing remain unauthorized by this closure dispatch.
 
 ## Historical checkpoint index (lossless local archive)
 
@@ -254,3 +254,9 @@ Exact full pre-T3-closure task retained in `.optimization-profile-spp-test/t3-cl
 - Initial independent isolated-cwd collection/import failures, probe namespace/immutable fixture reuse, cp1252 diagnostic and raw-versus-canonical CRLF structural mismatch were harness errors, resolved without source changes; detailed report retains failures. Closure harness initially read Windows cp1252 rather than UTF-8 for old test AST; explicit UTF-8 corrected it. Existing core.hooksPath names the common Git hooks directory explicitly, initially refused by overly strict empty-config assumption; canonical equality plus only .sample files verified, no hook/config change or bypass.
 - Nine raw frozen hashes plus AST/canonical blobs match, 1600 nonowned tracked paths/old test bodies, 1595 physical-main tracked hashes and main/index/untracked inventory, 862 old evidence files and foreign collapsed-Windows untracked inventory protected by t4-closure-before.json. Empty unrelated index; hooks only samples/no active scripts, normal commits retain hooks. Source1133 authored Python lines (1128add/5del), within900-1250 forecast/above250-400 advisory, no PR waiver or cosmetic split.
 - No redundant unchanged-source suites/RED/nativeRDD lifecycle/toggle. RDD disabled/unmanaged clone_local, TDD off; functional acceptance rests on independent722/44 and parent193. Local behavior/tests Conventional commit plus task-only observed SHA checkpoint admitted; T4 unchecked until commit/custody. Rollback only admitted two new T4 Python files/seven narrow existing hunks and tracker, preserve T0-T3/old evidence/main/native identities/gates/storage/config/results. Full backend/frontend/browser/live checks and T5-T6 remain pending.
+
+## T4 observed local delivery checkpoint
+
+- Source **0bf905fcd8ee36e6970d83dd54713d315392fbe7** (`feat(reporting): bind authenticated profile evidence to reports`), parenta4c6bdd78be552e0f0faaf3faee8678b41698be3: exactlynine frozen Python+task,10files1156add/10del; source1128add/5del=1133,task28add/5del. No source edits duringclosure; all raw/AST/canonical100644index/commit match. Normal gitcommit exit0, existing common hooks directory has onlysamples/no activehooks, no bypass/configchange.
+- Before/staged/source custodypassed:1600 nonownedtracked/1595physicalmaintracked/862oldevidence hashes, originaltestbodies/mainbranch/index/untracked/foreignpytestpreserved. Independent722pytest+44controls/zeroexternalcalls andparent193 accepted; no redundantsuite/nativeRDD/RED/operations/publishing. T4checkedonlyafter observedsourcecommit/custody,5/7; task-only checkpoint records thisSHA, its ownSHA in t4-closure-report.md, not recursive tracker rewrites.
+- Fulltask/#9182 exactunder50000; normativeD1-D6/taskbodies/matrix unchanged exceptT4checkbox. Read-only T5scope map only, no implementation orproductdecision; fullbackend/frontend/browser/live andT5-T6pending. Rollbacktwo newT4files/seven narrowhunks/checkpoint only, retainT0-T3/nativeidentity/gates/storage/resultbytes/evidence/main; no rollbackexecuted.
