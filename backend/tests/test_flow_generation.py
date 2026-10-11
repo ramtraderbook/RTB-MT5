@@ -2695,6 +2695,8 @@ _CERTIFIED_EX5 = b"certified-executable-bytes"
 _CERTIFIED_TRACEABILITY = b"certified traceability evidence"
 _CERTIFIED_DIAGNOSTIC_LOG = b"certified diagnostic log evidence"
 _INSTRUMENTED_SOURCE = "// instrumented source retained by its generation seed\n"
+_SEEDED_SOURCE = "// RTB_DEPENDENCY SMA PERIOD_M15 g_ma_handle 0 1 10\n" + _GOOD_SOURCE
+_ORPHAN_SOURCE = b"orphan source belonging to no certified attempt"
 _EVIDENCE_PATTERNS = (
     "Experts/*.mq5",
     "Experts/*.ex5",
@@ -2742,13 +2744,18 @@ def _persist_attempt(
     ex5_path: Path,
     state: str,
     candidate_key: str = _AUTHORITY_CANDIDATE,
+    code_authority: bool = True,
     fingerprint: str | None = None,
 ) -> str:
-    """Persist one CERTIFIED attempt in production's own write order.
+    """Persist one attempt in production's own write order.
 
-    `SEEDED` stops at the committed code authority (the crash window between
-    it and the success status); `SUCCEEDED` finishes that same sequence. The
-    input fingerprint comes from production's OWN rule, never a second formula.
+    `ALLOCATED` is allocation alone; `SEEDED` adds the seed and (unless
+    `code_authority` is False) the committed code authority, never a success
+    status; `SUCCEEDED` finishes that sequence. An unfinished seed is seeded
+    with `_SEEDED_SOURCE` -- the dependency declaration
+    `run_static_checks(require_dependency_declarations=True)` demands -- so the
+    continuing path is exercised without weakening that policy. The input
+    fingerprint comes from production's OWN rule, never a second formula.
     """
     repository = GenerationAttemptRepository(conn)
     if fingerprint is None:
@@ -2765,18 +2772,22 @@ def _persist_attempt(
         generation_input_sha256=fingerprint,
         recorded_at_utc=_AUTHORITY_NOW,
     )
-    seed = repository.append_seed(
-        attempt_id=attempt.attempt_id,
-        source_text=_INSTRUMENTED_SOURCE,
-        plan_json='{"dependencies":[]}',
-        recorded_at_utc=_AUTHORITY_NOW,
-    )
-    repository.append_code_authority(
-        attempt_id=attempt.attempt_id,
-        seed_sha256=seed.seed_sha256,
-        ex5_sha256=hashlib.sha256(ex5_path.read_bytes()).hexdigest(),
-        recorded_at_utc=_AUTHORITY_NOW,
-    )
+    seed = None
+    if state in {"SEEDED", "SUCCEEDED"}:
+        seed = repository.append_seed(
+            attempt_id=attempt.attempt_id,
+            source_text=_INSTRUMENTED_SOURCE if code_authority else _SEEDED_SOURCE,
+            plan_json='{"dependencies":[]}',
+            recorded_at_utc=_AUTHORITY_NOW,
+        )
+    if code_authority:
+        assert seed is not None
+        repository.append_code_authority(
+            attempt_id=attempt.attempt_id,
+            seed_sha256=seed.seed_sha256,
+            ex5_sha256=hashlib.sha256(ex5_path.read_bytes()).hexdigest(),
+            recorded_at_utc=_AUTHORITY_NOW,
+        )
     if state == "SUCCEEDED":
         repository.finish_success(
             attempt_id=attempt.attempt_id, ex5_path=ex5_path, recorded_at_utc=_AUTHORITY_NOW
@@ -2870,7 +2881,18 @@ class TestGenerationAuthorityResume:
         assert compiler.calls == []
 
     @pytest.mark.parametrize("state", ["SEEDED", "SUCCEEDED"])
-    @pytest.mark.parametrize("fault", ["foreign_input", "ex5_drifted", "ex5_missing"])
+    @pytest.mark.parametrize(
+        "fault",
+        [
+            "foreign_input",
+            "ex5_drifted",
+            "ex5_missing",
+            "source_drifted",
+            "source_missing",
+            "kernel_drifted",
+            "kernel_missing",
+        ],
+    )
     def test_mismatched_or_missing_certified_evidence_fails_closed(
         self, tmp_path: Path, state: str, fault: str
     ) -> None:
@@ -2884,13 +2906,29 @@ class TestGenerationAuthorityResume:
             state=state,
             fingerprint="f" * 64 if fault == "foreign_input" else None,
         )
+        mq5_path = project_dir / "Experts" / f"{design.strategy_id}.mq5"
+        kernel_copy = project_dir / "Include" / "RTB" / generation_module._KERNEL_FILENAMES[0]
         if fault == "ex5_drifted":
             ex5_path.write_bytes(b"substituted executable")
         elif fault == "ex5_missing":
             ex5_path.unlink()
+        elif fault == "source_drifted":
+            mq5_path.write_bytes(_INSTRUMENTED_SOURCE.encode() + b"// drifted after certification")
+        elif fault == "source_missing":
+            mq5_path.unlink()
+        elif fault == "kernel_drifted":
+            kernel_copy.write_bytes(kernel_copy.read_bytes() + b"\n// kernel drift")
+        elif fault == "kernel_missing":
+            kernel_copy.unlink()
         deps, generator, compiler = _authority_deps(conn)
         evidence = _evidence_bytes(project_dir)
-        expected = GenerationError if fault == "foreign_input" else (GenerationError, ValueError)
+        expected = {
+            "foreign_input": GenerationError,
+            "source_drifted": GenerationError,
+            "source_missing": GenerationError,
+            "kernel_drifted": GenerationError,
+            "kernel_missing": GenerationError,
+        }.get(fault, (GenerationError, ValueError))
 
         with pytest.raises(expected):
             _run_authority_loop(design, deps, workspace_root)
@@ -2899,3 +2937,80 @@ class TestGenerationAuthorityResume:
         assert generator.received_feedback == []
         assert compiler.calls == []
         assert _attempt_rows(conn) == [(attempt_id, 1, state)]
+
+    @pytest.mark.parametrize("preflight", ["allocated", "unfinished_foreign_input"])
+    def test_preflight_refusal_never_touches_the_workspace(
+        self, tmp_path: Path, preflight: str
+    ) -> None:
+        """Both pre-scaffold refusals leave the workspace exactly as it was.
+
+        `allocated` is uncertain ownership; `unfinished_foreign_input` is a
+        seed whose persisted fingerprint no longer matches this design,
+        candidate and kernel even though no code authority exists yet. Neither
+        may purge or rewrite the workspace on its way out.
+        """
+        design = _structured_design()
+        conn = _authority_conn(tmp_path, design)
+        workspace_root, project_dir, ex5_path = _authority_workspace(tmp_path, design)
+        if preflight == "allocated":
+            attempt_id = _persist_attempt(
+                conn, design, ex5_path=ex5_path, state="ALLOCATED", code_authority=False
+            )
+            expected = pytest.raises(GenerationConfigError, match="uncertain authoring ownership")
+            row_state = "ALLOCATED"
+        else:
+            attempt_id = _persist_attempt(
+                conn,
+                design,
+                ex5_path=ex5_path,
+                state="SEEDED",
+                code_authority=False,
+                fingerprint="f" * 64,
+            )
+            expected = pytest.raises(GenerationError)
+            row_state = "SEEDED"
+        orphan = project_dir / "Experts" / "orphan-strategy.mq5"
+        orphan.write_bytes(_ORPHAN_SOURCE)
+        deps, generator, compiler = _authority_deps(conn)
+        evidence = _evidence_bytes(project_dir)
+
+        with expected:
+            _run_authority_loop(design, deps, workspace_root)
+
+        assert _evidence_bytes(project_dir) == evidence
+        assert orphan.read_bytes() == _ORPHAN_SOURCE
+        assert generator.received_feedback == []
+        assert compiler.calls == []
+        assert _attempt_rows(conn) == [(attempt_id, 1, row_state)]
+
+    def test_unfinished_seed_replays_its_stored_source_without_a_second_codegen(
+        self, tmp_path: Path
+    ) -> None:
+        """A seed with no code authority is not certified and has nothing to reuse.
+
+        The ordinary path continues, replaying the STORED seed as the source
+        (no second codegen, no new attempt). The source on disk is deliberately
+        absent: a crash can precede its write, and demanding it would refuse a
+        recovery the stored seed legitimately provides.
+        """
+        design = _structured_design()
+        conn = _authority_conn(tmp_path, design)
+        workspace_root, project_dir, ex5_path = _authority_workspace(tmp_path, design)
+        mq5_path = project_dir / "Experts" / f"{design.strategy_id}.mq5"
+        mq5_path.unlink()
+        attempt_id = _persist_attempt(
+            conn, design, ex5_path=ex5_path, state="SEEDED", code_authority=False
+        )
+        deps, generator, compiler = _authority_deps(conn)
+
+        result = _run_authority_loop(design, deps, workspace_root)
+
+        assert result.kind is GenerationOutcomeKind.GENERATED
+        assert result.attempts == 1
+        assert generator.received_feedback == []
+        assert len(compiler.calls) == 1
+        assert mq5_path.read_bytes() == _SEEDED_SOURCE.encode()
+        assert _attempt_rows(conn) == [(attempt_id, 1, "SUCCEEDED")]
+        assert GenerationAttemptRepository(conn).selected(_AUTHORITY_CANDIDATE).attempt_id == (
+            attempt_id
+        )
