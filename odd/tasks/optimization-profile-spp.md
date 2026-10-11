@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T0 local-commit preparation). **Status:** T0 independent verification passed; authorized local commit pending, **0 of 7 tasks complete**.
+**Updated:** 2026-10-11 (T0 committed checkpoint). **Status:** T0 independently verified and locally committed, **1 of 7 tasks complete**; T1-T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -13,11 +13,11 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 **Current authority:** the user authorized T0-T6 local implementation and isolated tests, an isolated worktree on `feat/optimization-profile-spp`, feature-branch-chain local Conventional work-unit commits, Pi sole writer and Codex supervisor/verifier. This replaces historical plan-only authority, not operational exclusions. No push/PR/merge, runtime LLM calls/decisions, MT5/Model4/OOS, operational databases, campaigns/jobs, benchmarks, remote work or unrelated cleanup/refactors.
 
-**Current dispatch:** Close verified T0 with local work-unit commit(s), then read-only map T1 under `ctx_b410c87f5f32` / `task_1fb035a22de3`; the user and Codex approved the additional `backend/src/rtb/optimization/staged_reconstruction.py` validation-only surface. Independent Codex verification and the parent spotcheck passed; local T0 commits are authorized. T0 remains unchecked until commit/readback; no T1 implementation in this dispatch. Base `ccf53428bda8f2d99cbbc27fc2299df69288a67b`; same Pi session `01a11dc0-4d18-773a-9525-804dda4e6634`. Subsequent writes need exact coordinator-dispatched surfaces. Use absolute worktree file paths and explicit shell cwd; registered same-clone root, no new Pi, settings edits or reload.
+**Current dispatch:** T0 source commit is closed; this focused evidence checkpoint records it, with read-only T1 mapping under `ctx_b410c87f5f32` / `task_1fb035a22de3`; the user and Codex approved the additional `backend/src/rtb/optimization/staged_reconstruction.py` validation-only surface. Independent Codex verification, parent spotcheck and local commit/readback passed; T0 is complete. No T1 implementation in this dispatch. Base `ccf53428bda8f2d99cbbc27fc2299df69288a67b`; same Pi session `01a11dc0-4d18-773a-9525-804dda4e6634`. Subsequent writes need exact coordinator-dispatched surfaces. Use absolute worktree file paths and explicit shell cwd; registered same-clone root, no new Pi, settings edits or reload.
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0 **implemented and independently verified, local commit pending**; T1-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0 **implemented, independently verified and locally committed**; T1-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -126,7 +126,7 @@ Supported center strictly above every neighbour -> `isolated_local_peak`, a desc
 
 All tasks: **delegated direct**, one sequential writer (multi-file new logic/preparatory reading), not SDD. D1-D6 are shared acceptance; checks below are future. Tests/docs travel with behavior. Rollback preserves old paths, raw outcomes and readers for already-persisted new identities.
 
-- [ ] **T0 - Bounded nonblocking planning and sampling** (250-450 advisory lines).
+- [x] **T0 - Bounded nonblocking planning and sampling** (250-450 advisory lines).
   Implement versioned config/absolute-domain foundation, D2-D3 planner, preflight/producer/reconstruction adapters and legacy identity proof. Percent remains explicitly unavailable until T1, not silently legacy. Verify bounded engine cardinality, promotion compatibility and mocked no-LLM path. Rollback new planning adapters only.
 
 - [ ] **T1 - Opt-in percentage ranges** (300-450).
@@ -170,7 +170,7 @@ Reuse fixtures, not fresh historical queries. Fake-execution tests prove softwar
 - User authorizes subsequent local Conventional work-unit commits for completed scoped behavior/tests/docs, no AI attribution/Co-Authored-By. This setup checkpoint has no commit. Record exact commit/range/rollback/checks/line counts at each implementation boundary. No push/PR/merge.
 - Future delivery checks effective native RDD; enabled -> exact native assessment/consent/receipt; disabled -> ordinary checks. No mode toggle, invented consent/PASS or checkbox-as-authority.
 - Before each task reconcile full file, full #9182 and current source. After observed checkpoint update/read back both complete versions; no summary mirror/duplicate task artifact. Complete only with outcome/check evidence and honest commit status; conflict -> preserve versions, ask once.
-- Current implementation commits/boundaries/count: **none / 0**. Planning edits do not complete T0.
+- Current source work-unit commit: **8497b951ba772cfb09cf671af30607085668cf4c** (`feat(optimization): add bounded frozen automatic profile planning`), parent/base `ccf53428bda8f2d99cbbc27fc2299df69288a67b`. Exact14 Python paths + task: 1321 additions/23 deletions; source/tests1110 authored lines, initial task234 additions. One separate docs-only checkpoint records this source SHA; its own SHA lives in the closure report rather than recursively rewriting this file. No PR-size exception or publication authority.
 
 ## Instruction for subsequent scoped Pi implementation
 
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** Commit the exact verified T0 bytes locally, record the source commit in one evidence-only checkpoint commit, then stop with read-only T1 surfaces. Local slice boundary: separate opt-in config/planner + shared authentication/adapters + deterministic compatibility tests; no source changes outside this slice. Design-ready is not implemented, tested, deployed or permission to execute.
+**Next:** T0 is committed; stop after the focused evidence checkpoint with the proposed exact read-only T1 surfaces. T1 implementation requires its next bounded dispatch. Local slice boundary: separate opt-in config/planner + shared authentication/adapters + deterministic compatibility tests; no source changes outside this slice. Design-ready is not implemented, tested, deployed or permission to execute.
 
 ## Isolated environment checkpoint
 
@@ -216,7 +216,7 @@ Audit checks: complete readback, seven unchanged unchecked IDs, relative links/s
 3. Scoped zero-LLM-call fixtures cannot prove global pipeline freedom from AI.
 ## T0 implementation, independent verification and delivery checkpoint
 
-- Exact worktree/branch/base/session preserved; closure dispatch `ctx_b410c87f5f32`, task `task_1fb035a22de3`. No T1 implementation. T0-T6 remain unchecked until the authorized local commit and checks are observed.
+- Exact worktree/branch/base/session preserved; closure dispatch `ctx_b410c87f5f32`, task `task_1fb035a22de3`. Source commit `8497b951ba772cfb09cf671af30607085668cf4c` and post-commit checks observed; T0 checked complete, T1-T6 pending, **1/7 complete**. No T1 source writes.
 - Separate closed `automatic-profile-v1` type/parser/API shape; explicit B1-1000, typed eligible allowlist/strategy revision/unit provenance. Legacy dataclasses/defaults/canonical bytes/order remain unchanged; percent modes explicitly unavailable until T1.
 - Rational absolute-domain/dedup foundation and exact `baseline-antipode-floyd-sha256-v1` selector, arbitrary-precision mixed-radix ranks, SHA256 stream/IDs, baseline/antipode reservation, marginal planned hits, full-domain varying promotion bounds and retained singleton provenance.
 - Frozen optional `profile_plan` in native schema2/3; producer/preflight/driver bind strategy/candidate and resume identity. Staged execution consumes persisted ordered parameters; regeneration only verifies. Shared reconstruction validation follows native SHA verification; campaign loss/readback routes use the same validator. No storage edit, engine/promotion/gate rewrite or schema migration.
@@ -229,6 +229,7 @@ Audit checks: complete readback, seven unchanged unchecked IDs, relative links/s
 - **Editing incident:** a tools.read 50KB truncation accidentally shortened the resume test file while appending; complete original was recovered from HEAD into untracked evidence and only owned helper/test extensions reapplied. No historical test tail remains deleted; focused legacy tests pass. Original main/operational data untouched.
 - **Evidence:** `.optimization-profile-spp-test/t0-self-verification-report.md`, t0-compatibility-check.log, t0-planner-check.log, t0-ruff-check.log, t0-diff-check.log, t0-api-layering.log; focused repair logs. Exact commands, paths/counts, restrictions and rollback are in that report.
 - **Independent proof:** `.optimization-profile-spp-test/verify-t0/report.md`: 283 compatibility tests passed (49.71s), 50 planner/promotion passed (1.47s), exact14-path Ruff/whitespace/import checks passed, independent SHA/mixed-radix/complement/huge-space/legacy AST probe passed with all43 historical resume tests preserved. No severe candidate-caused defect or missing scoped T0 proof found. Parent reran planner/promotion: exit0/50 passed (1.49s); scoped diff check exit0. Ordinary evidence under RDD disabled/unmanaged, not native review approval or global no-LLM proof.
-- **Local commit preparation:** inspected shared Git hooks directory (only inactive *.sample files); no active commit hooks, signing/fsmonitor overrides, or clean-filter attributes on owned paths. Stage only exact15 authorized paths (14 Python + this task), compare all staged modes/blobs and working-file hashes, then check HEAD and original main. No suites rerun if exact verified bytes remain unchanged.
-- **Pending/skipped:** local commit/readback and T1 surface mapping; full backend/frontend/browser/live checks deliberately not run for this T0-only dispatch; T1-T6 not started, no SPP/report/UI/docs completion claimed. No operational DB, campaign/job, MT5/Model4/OOS, benchmark, remote/provider work, settings/dependency change, RDD START/toggle, push/PR/merge.
+- **Local commit checks:** shared Git hooks directory contains only inactive *.sample files; no active commit hooks, signing/fsmonitor overrides or clean-filter attributes on owned paths. Source commit staged exactly15 authorized 100644 paths (14 Python + task), cached whitespace check exit0, all staged blobs equal expected Git identities. Post-commit all14 working raw SHA256s and committed blobs equal the verified pre-stage snapshot; no hook mutation or failure. Evidence `.optimization-profile-spp-test/t0-closure-bytecheck.py` / `t0-closure-bytes.json`; no suite repeat because code/test bytes are unchanged.
+- **Closure/T1 seam:** This focused checkpoint records the source SHA; its own commit identity and exact counts live in `.optimization-profile-spp-test/t0-closure-report.md` to avoid self-SHA recursion. Read-only T1 paths/tests are proposed in `.optimization-profile-spp-test/t1-scope-map.md`; next dispatch must bind native selected-stage OAT anchors separately from the initial frozen eligibility baseline, without relaxing T0 checks or repinning. No T1 source writes.
+- **Pending/skipped:** next bounded T1 implementation dispatch/anchor-contract resolution; full backend/frontend/browser/live checks deliberately not run for this T0-only dispatch; T1-T6 not started, no SPP/report/UI/docs completion claimed. No operational DB, campaign/job, MT5/Model4/OOS, benchmark, remote/provider work, settings/dependency change, RDD START/toggle, push/PR/merge.
 - **Rollback boundary:** exact T0 source/test changes and new profile modules only, retaining any reader needed for already-persisted identities and all unrelated/history/data. This dispatch persisted no new identities outside synthetic memory stores; no destructive rollback performed.
