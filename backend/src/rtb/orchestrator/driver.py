@@ -3312,7 +3312,42 @@ def _measure_sensitivity(
     now_fn: Callable[[], str],
     deps: TesterDeps,
 ) -> tuple[SensitivityResult, date, date]:
-    grid = generate_perturbation_grid(params, configs.sensitivity)
+    oat_plan = None
+    if getattr(configs.sensitivity, "mode", None) == "percentage-oat-v1":
+        from rtb.optimization.profile_plan import _typed, canonical
+        from rtb.sensitivity.profile_plan import build_percentage_oat_plan
+        from rtb.serialization import canonical_json_matches
+
+        native = CandidateRepository(conn).get(candidate.candidate_id)
+        effective = _resolve_effective_params(conn, native)
+        pinned = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        if (native.id != candidate.id or native.campaign_id != campaign.id
+                or native.lineage_strategy_id != configs.sensitivity.strategy_id
+                or binding.strategy_id != configs.sensitivity.strategy_id
+                or canonical(_typed(params)) != canonical(_typed(effective))
+                or canonical(_typed(json.loads(native.params_json))) != canonical(_typed(effective))
+                or pinned is None
+                or not canonical_json_matches(
+                    pinned.sensitivity_json, canonical_config_json(configs.sensitivity)
+                )):
+            raise GridSpecError("percentage OAT native candidate/anchor/config binding differs")
+        native_campaign = CampaignRepository(conn).get_by_row_id(native.campaign_id)
+        window_fields = ("train_start_utc", "train_end_utc", "oos_start_utc")
+        if (native_campaign.id != campaign.id
+                or native_campaign.campaign_id != campaign.campaign_id
+                or any(getattr(native_campaign, field) != getattr(campaign, field)
+                       for field in window_fields)):
+            raise GridSpecError("percentage OAT native campaign/window binding differs")
+        oat_plan = build_percentage_oat_plan(effective, configs.sensitivity, anchor_provenance={
+            "source": "native-current-candidate-and-selected-params",
+            "candidate_id": native.candidate_id, "campaign_id": native_campaign.campaign_id,
+            "strategy_id": native.lineage_strategy_id,
+            "strategy_revision_reference": configs.sensitivity.strategy_revision,
+            "evaluation_from_utc": native_campaign.train_start_utc,
+            "evaluation_to_utc": _in_sample_upper_bound(native_campaign).isoformat(),
+        })
+    grid = (oat_plan.grid() if oat_plan is not None
+            else generate_perturbation_grid(params, configs.sensitivity))
     cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
     train_start = _parse_date(campaign.train_start_utc)
     is_upper = _in_sample_upper_bound(campaign)
@@ -3378,7 +3413,8 @@ def _measure_sensitivity(
         persist_point_report_fn=_persist_point,
         before_dispatch=lambda point: _reserve_execution(
             deps, kind="MODEL1", candidate=candidate, stage="sensitivity",
-            subject=f"config={configs.sensitivity!r};point={point.index};params={dict(point.params)!r}",
+            subject=(f"config={configs.sensitivity!r};point={point.index};params={dict(point.params)!r}"
+                     + (f";oat_plan={oat_plan.envelope_json}" if oat_plan is not None else "")),
         ),
         cwd=cwd,
         **_model_kwargs(artifacts, configs, robustness=True),

@@ -244,6 +244,13 @@ def _build_section(section_name: str, section_type: type, raw_section: Any) -> A
         raise ConfigLoadError(
             f"section {section_name!r} must be a JSON object, got {type(raw_section).__name__}"
         )
+    if "mode" in raw_section and section_name in ("optimization", "sensitivity"):
+        from rtb.optimization.profile_config import parse_optimization_config
+        from rtb.sensitivity.profile_config import parse_sensitivity_config
+
+        parser = (parse_optimization_config if section_name == "optimization"
+                  else parse_sensitivity_config)
+        return parser(raw_section)
     known_fields = _known_field_names(section_type)
     unknown = set(raw_section) - known_fields
     if unknown:
