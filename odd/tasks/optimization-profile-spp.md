@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T2 self-verification checkpoint). **Status:** T0/T1 independently verified and locally committed, **2 of 7 tasks complete**; T2 implemented/self-tested, unchecked pending independent check/commit; T3-T6 pending.
+**Updated:** 2026-10-11 (T2 verified local delivery). **Status:** T0/T1/T2 independently verified and locally committed, **3 of 7 tasks complete**; T3-T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -17,7 +17,7 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0/T1 independently verified and locally committed; T2 pure statistics/accounting implemented/self-tested and source frozen, independent check/local commit pending; T3-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0/T1/T2 independently verified and locally committed; T3-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -132,7 +132,7 @@ All tasks: **delegated direct**, one sequential writer (multi-file new logic/pre
 - [x] **T1 - Opt-in percentage ranges** (300-450).
   Implement D1 ranges/type/unit/zero/negative/lattice/dedup rules and explicit OAT adapter atop T0. Prove legacy rejection versus new reported truncation, effective counts and all-axis retention. Rollback new percent construction, not historical config.
 
-- [ ] **T2 - Empirical SPP statistics and sample accounting** (250-400).
+- [x] **T2 - Empirical SPP statistics and sample accounting** (250-400).
   Implement D4 pure summaries, extending medians independently of percent mode. Verify manual fixtures, reason precedence and distinct denominators. Rollback additive statistics, not measurements.
 
 - [ ] **T3 - Descriptive neighbourhood and isolated-peak diagnostics** (180-300).
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** Coordinator independently verifies frozen T2 against t2-self-verification-report.md and t2-frozen-sha256.json before any authorized local closure/commit. T2 stays unchecked; no source/test edits after freeze, T3 or deployment/operational/publishing authority.
+**Next:** Coordinator reads t2-closure-report.md/t3-scope-map.md and admits a fresh bounded T3 dispatch before implementation. T2 verified source commit/custody observed; no T3 source, deployment/operational/publishing authority.
 
 ## Historical checkpoint index (lossless local archive)
 
@@ -250,3 +250,10 @@ Exact pre-closure full task48377 characters/48389 UTF-8 bytes: `.optimization-pr
 - Independent verify-t2/report.md:286 compatibility tests(15.04s),68 new tests(1.41s),285 independent assertions pass exit0, scoped external calls0; no blockers. Parent exact new-test68 exit0/1.33s per closure dispatch. Source353/test378=731 Python lines, unchanged hashes/blobs; above advisory, no scope/PR waiver.
 - Independent actual tracked enumeration1604=1603 protected+task; custody tracked_count1605 includes trailing empty NUL entry, not an extra file/code bug. DEFERRED_WORK historical all-pending wording remains informational and deferred to T6; no edit admitted.
 - Authorized closure source/tests+task work-unit, then task-only source-SHA checkpoint; T2 remains unchecked until source commit/custody observed. Structural/hash/whitespace only for identical reviewed bytes; no redundant suite repeat, source/test changes or T3 writes. RDD disabled/unmanaged; synthetic evidence not native authentication/T4/global no-AI/live proof. Details/commits/rollback in t2-closure-report.md.
+
+## T2 observed local delivery checkpoint
+
+- Sourceff41e3f7cb9c7d0b88e6f33ca097a34ceb7543a9 (`feat(reporting): add empirical profile statistics and sample accounting`), parent2def276d28350b89c1eda49b7930c2a3d3b8e1fd: exactly2 frozen Python+task,3files+758/-5; Python353+378=731 additions/-0. Independent286+68/285 assertions and parent68 accepted before commit; no redundant suite repeat for identical bytes.
+- Raw2SHA/canonical blobs/index modes100644 verified before/staged/aftercommit;1603 protected prior files, original main inventory and historical evidence/archives unchanged. Standard shared hook directory has inactive samples only; no hooks/settings override. Index/tracked clean after source commit. Stock LF->CRLF notices no drift.
+- T2 checked only after observed verified source commit/custody,3/7 complete. Minimal task-only checkpoint records this sourceSHA; its own SHA/counts go to t2-closure-report.md to avoid recursion. D1-D6/matrix unchanged, full mirror exact/below50000UTF8bytes. RDDdisabled/unmanaged; scoped synthetic checks not native/T4/global no-AI/live proof.
+- Read-only T3 map proposes minimal new pure module/tests, requiring fresh path admission before source writes. T3-T6/full/backend/frontend/browser/live remain pending, DEFERRED_WORK narrative reconciliation deferredT6. Rollback only additive T2 statistics/tests/checkpoint, preserve prior identities/measurements/readers/evidence/main; no rollback, push/PR/merge/operations executed.
