@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T1 independent verification / local closure). **Status:** T0 committed, **1 of 7 tasks complete**; T1 independently verified, unchecked pending observed authorized local commit; T2-T6 pending.
+**Updated:** 2026-10-11 (T1 independent verification / local closure). **Status:** T0 committed, **2 of 7 tasks complete**; T1 independently verified and locally committed; T2-T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -17,7 +17,7 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0 **implemented, independently verified and locally committed**; T1 independently verified, awaiting observed authorized local commit; T2-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0 **implemented, independently verified and locally committed**; T1 independently verified and locally committed; T2-T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -129,7 +129,7 @@ All tasks: **delegated direct**, one sequential writer (multi-file new logic/pre
 - [x] **T0 - Bounded nonblocking planning and sampling** (250-450 advisory lines).
   Implement versioned config/absolute-domain foundation, D2-D3 planner, preflight/producer/reconstruction adapters and legacy identity proof. Percent remains explicitly unavailable until T1, not silently legacy. Verify bounded engine cardinality, promotion compatibility and mocked no-LLM path. Rollback new planning adapters only.
 
-- [ ] **T1 - Opt-in percentage ranges** (300-450).
+- [x] **T1 - Opt-in percentage ranges** (300-450).
   Implement D1 ranges/type/unit/zero/negative/lattice/dedup rules and explicit OAT adapter atop T0. Prove legacy rejection versus new reported truncation, effective counts and all-axis retention. Rollback new percent construction, not historical config.
 
 - [ ] **T2 - Empirical SPP statistics and sample accounting** (250-400).
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** Observe authorized T1 commit/custody before T1 completion; return read-only T2 scope, no T2 source. Proof applies to exact frozen bytes only, not deployment/operations.
+**Next:** Coordinator reviews read-only T2 scope map and issues new bounded dispatch before any T2 source/test write. T1 local source/custody observed; no deployment/operational/publishing authority.
 
 ## Historical checkpoint index (lossless local archive)
 
@@ -221,3 +221,10 @@ Exact pre-closure full task48377 characters/48389 UTF-8 bytes: `.optimization-pr
 - Independent verify-t1/report.md: required300/119/150 exit0 (52.95/1.88/32.51s),66 probes exit0 (4.60s), independent raw/AST/legacy/import checks, no code blocker. Parent repeated exact four-file119 exit0 at17:15 per dispatch. Metadata-only closure needs hash/whitespace custody, not full-suite repeat.
 - Actual production +385/-19, tests +744/-0, total1148 Python lines, new OAT test323 lines. Low stale self-report746/1150/325 corrected only to744/1148/323; exact prior self-report in t1-closure-self-report-before.md, verifier discrepancy preserved.
 - T1 remains unchecked until commit/outcome/custody observed. Frozen19 hashes=t1-final-audit.json; closure commands/commits/rollback in t1-closure-report.md. RDD disabled/unmanaged/high-unassessable ordinary independent checking; no native lifecycle/toggle. T2 scope map is not admission/product reopening.
+
+## T1 observed local delivery checkpoint
+
+- Source commit `e2563ddb13ee2e79dc8207c9f0849306e9621862` (feat(optimization): add opt-in percentage domains and native OAT): exactly19 frozen Python paths plus task,20 files +1165/-67 including tracking consolidation; Python-only +1129/-19=1148. All modes100644; cached scope/whitespace/blob checks exit0.
+- Post-source raw19 SHA256s and all committed canonical blobs equal independent frozen audit; index empty, main branch/base/tracked/index/untracked inventory unchanged; no hook mutation/failure. Actual explicit core.hooksPath is the standard shared hooks directory, inactive *.sample only; no hook/settings override.
+- T1 checked only after independent569+66/parent119, authorized source commit and custody were observed; T0/T1 complete,2/7. Minimal docs checkpoint records source SHA, avoiding self-SHA recursion; its own identity/counts live in t1-closure-report.md. T2-T6 pending; t2-scope-map.md is read-only, not implementation/admission.
+- Full task/#9182 readback exact after consolidation; historical archives preserve all removed duplicate text and self-report discrepancy. No full-suite repeat because source/test bytes unchanged; no native RDD authority or operations/publishing. Rollback exact T1 percentage unit only, preserving T0/legacy/data/readers/unrelated work; no rollback executed.
