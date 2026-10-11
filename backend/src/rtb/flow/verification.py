@@ -1674,22 +1674,26 @@ def freeze_and_mint(
     semantics()`'s verdict lattice and `verify_semantic()`'s own advisory
     `outcome` remain UNCHANGED by this rule.
 
-    DISCLOSED RESIDUAL (bounded fix round, item 9, change
-    `rtb-flow-exit-verification`): a design declaring an `expected_exit`
-    acceptance example can still MINT with that exit expectation NEVER
-    observed. `ExampleVerdict.EXIT_UNOBSERVED` behaves exactly like
-    `NOT_OBSERVED` in `evaluate_semantics()`'s outcome aggregation (design
-    § "Non-VERIFIED, non-REFUTED case"), so a design whose ONLY structured
-    example is exit-only and stuck at `EXIT_UNOBSERVED` reads
-    `INCONCLUSIVE` overall and is rejected here -- but a design carrying
-    ANY OTHER `VERIFIED` example (entry/short evidence, say) that alone
-    clears the floor still mints, even while every `expected_exit`
-    example on the SAME design sits at `EXIT_UNOBSERVED` forever. This
-    mirrors the pre-existing, already-accepted `NOT_OBSERVED` precedent
-    exactly (a structured entry example that never matches does not block
-    minting on a design with other VERIFIED evidence either) and matches
-    this change's own spec -- it is INTENDED, not a gap this fix closes,
-    but it was disclosed nowhere until now."""
+    REQUIRED EXIT PROOF (change `rtb-flow-exit-verification`, residual
+    RETIRED by JD-002): EVERY declared `expected_exit` acceptance example
+    must have its claim actually EXERCISED. This gate refuses earlier in
+    this function through the shared predicate
+    `rtb.flow.semantics.unobserved_declared_exit_ids()`, which reports both
+    `ExampleVerdict.EXIT_UNOBSERVED` (matching bars existed but none carried
+    the `exit` key) and `ExampleVerdict.NOT_OBSERVED` (NO bar matched that
+    example at all). A declared claim no bar ever matched is INCOMPLETE
+    PROOF: it cannot satisfy the required exit proof, and it is not a
+    refutation -- `REFUTED` is a strategy refutation handled by the outcome
+    rejection, never by this predicate.
+
+    The evidence floor below is a SEPARATE condition and stays EXISTENTIAL:
+    ONE `VERIFIED` example resting on two or more distinct matching bars
+    clears it, and that example need not declare any exit claim at all.
+    Exit proof is per-declared-claim, so a design carrying other `VERIFIED`
+    evidence and one unexercised declared exit claim is still refused here
+    regardless of the floor. `evaluate_semantics()`'s verdict lattice, its
+    outcome aggregation and `verify_semantic()`'s advisory `outcome` remain
+    UNCHANGED."""
     record = StrategyDesignRepository(workspace.conn).get(design_id)
     if record is None or record.status != "DRAFTED":
         raise DesignNotDraftedError(

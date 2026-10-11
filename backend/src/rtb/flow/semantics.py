@@ -1194,7 +1194,17 @@ def reaches_the_evidence_floor(evaluation: SemanticEvaluation) -> bool:
 
 
 def unobserved_declared_exit_ids(evaluation: SemanticEvaluation) -> tuple[str, ...]:
-    """Return declared exit claims whose behavior was not observed.
+    """Return declared exit claims whose proof is INCOMPLETE.
+
+    A declared claim (`example.expected_exit is not None`) whose evidence
+    never exercised it is missing proof -- neither a satisfied claim nor a
+    refutation. Two verdicts mean exactly that: `EXIT_UNOBSERVED`, when
+    matching bars existed but NONE carried the `exit` key, and
+    `NOT_OBSERVED`, when NO bar matched that example at all, so its claim was
+    never exercised in the first place. `REFUTED` is deliberately NOT one of
+    them: that is a STRATEGY refutation, rejected by the outcome branch, and
+    reporting it here would mislabel measured counter-evidence as absent
+    evidence.
 
     This single predicate is shared by the generation repair loop and the
     closing mint gate so an exit claim cannot be accepted by one boundary
@@ -1210,5 +1220,6 @@ def unobserved_declared_exit_ids(evaluation: SemanticEvaluation) -> tuple[str, .
     return tuple(
         example_id
         for example_id, verdict in evaluation.example_verdicts.items()
-        if example_id in declared and verdict is ExampleVerdict.EXIT_UNOBSERVED
+        if example_id in declared
+        and verdict in (ExampleVerdict.EXIT_UNOBSERVED, ExampleVerdict.NOT_OBSERVED)
     )
