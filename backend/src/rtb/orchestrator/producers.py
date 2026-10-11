@@ -25,6 +25,8 @@ from rtb.optimization.config import OptimizationConfig, PromotionPolicyV1
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import OptimizationPointResult
 from rtb.optimization.objective import DEFAULT_OBJECTIVE_NAME, objective_from_config
+from rtb.optimization.profile_config import AutomaticProfileConfig
+from rtb.optimization.profile_plan import frozen_profile_plan
 from rtb.orchestrator.models import (
     OperatorDecisionRequiredError,
     TrueWalkForwardInconclusiveError,
@@ -535,7 +537,15 @@ def build_optimization_producer(
             projection.profile_id
         )
         profile = runtime_projection.runtime_profile
-        grid = generate_optimization_grid(parameters, config)
+        profile_plan = None
+        if isinstance(config, AutomaticProfileConfig):
+            if candidate.lineage_strategy_id != config.strategy_id:
+                raise ValueError("automatic profile strategy reference differs from candidate")
+            profile_plan = frozen_profile_plan(
+                StagedOptimizationRepository(conn), candidate.id, parameters, config,
+            )
+        grid = (profile_plan.grid() if profile_plan is not None
+                else generate_optimization_grid(parameters, config))
         by_parameters = {
             json.dumps(dict(point.params), sort_keys=True, separators=(",", ":")): point
             for point in grid
@@ -546,7 +556,7 @@ def build_optimization_producer(
                 str(max(point.params[axis.name] for point in grid)),
             )
             for axis in config.axes
-        }
+        } if profile_plan is None else profile_plan.normalization_bounds()
         policy = PromotionPolicyV1(
             config.promotion_quantum,
             bounds,
@@ -663,6 +673,7 @@ def build_optimization_producer(
                 execute=execute, now_fn=now_fn,
                 minimum_trades_per_point=config.min_trades_per_point,
                 screening_loss_validator=screening_loss,
+                **({"profile_plan": profile_plan.envelope()} if profile_plan is not None else {}),
             )
         return run_staged_optimization(
             StagedOptimizationRepository(conn), candidate_id=candidate.id,
@@ -670,6 +681,7 @@ def build_optimization_producer(
             execute=execute, now_fn=now_fn,
             minimum_trades_per_point=config.min_trades_per_point,
             screening_loss_validator=screening_loss,
+            **({"profile_plan": profile_plan.envelope()} if profile_plan is not None else {}),
             decisive_context={
                 "profile_sha256": runtime_projection.runtime_profile_sha256,
                 "window_from_utc": f"{campaign.train_start_utc[:10]}T00:00:00Z",

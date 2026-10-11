@@ -12,6 +12,8 @@ from rtb.campaign.limits import CampaignUsage
 from rtb.campaign.staged_optimization_gate import (
     evaluate_funnel_selection_gate,
     evaluate_staged_optimization_gate,
+    reconstruct_funnel_selection,
+    reconstruct_staged_optimization,
 )
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.orchestrator.staged_optimization import (
@@ -52,7 +54,7 @@ def _policy() -> PromotionPolicyV1:
 
 
 def _run(conn, calls, *, crash=None, receipt_model=4, decisive_scores=None, full_grid=False,
-         decisive_trades=10, decisive_drawdown=1):
+         decisive_trades=10, decisive_drawdown=1, points=None, profile_plan=None):
     def execute(stage, point, dispatch):
         calls.append((stage, point["p"], dispatch.attempt_ordinal))
         if crash == (stage, point["p"]):
@@ -73,6 +75,18 @@ def _run(conn, calls, *, crash=None, receipt_model=4, decisive_scores=None, full
             ),
         )
         if stage.startswith("SCREENING"):
+            if profile_plan is not None:
+                exploration = ExploratoryReservation(
+                    "cand-1", dispatch.dispatch_id, dispatch.plan_sha256, "1" * 64,
+                    "a" * 64, "b" * 64,
+                    json.dumps(point, sort_keys=True, separators=(",", ":")),
+                    "EURUSD", "M1", "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z",
+                    "c" * 64,
+                )
+                receipt = ExploratoryExecutionReceipt(
+                    1, exploration, 1, "M1_OHLC", "c" * 64, "c" * 64, "c" * 64,
+                    "d" * 64, "e" * 64, "f" * 64, "2026-08-27T00:00:00Z",
+                )
             return ({"objective": score, "selectable": True},
                     json.loads(receipt.canonical_json()))
         parameters_json = json.dumps(point, sort_keys=True, separators=(",", ":"))
@@ -128,7 +142,8 @@ def _run(conn, calls, *, crash=None, receipt_model=4, decisive_scores=None, full
 
     return run_staged_optimization(
         StagedOptimizationRepository(conn), candidate_id=1,
-        points=({"p": 0}, {"p": 1}, {"p": 2}),
+        points=points if points is not None else ({"p": 0}, {"p": 1}, {"p": 2}),
+        **({"profile_plan": profile_plan} if profile_plan is not None else {}),
         policy=dataclasses.replace(_policy(), shortlist_k=3) if full_grid else _policy(),
         execute=execute, now_fn=lambda: "2026-08-19T00:00:00.000000Z",
         decisive_context={
@@ -1499,3 +1514,169 @@ def test_nonfinite_decisive_metric_never_becomes_metric_rejection(value):
     conn = _db()
     with pytest.raises(ValueError):
         _run(conn, [], decisive_scores={0: value, 1: -5, 2: -3}, full_grid=True)
+
+
+def _automatic_fixture_plan():
+    from rtb.optimization.config import OptimizationAxis
+    from rtb.optimization.profile_config import AutomaticProfileConfig, EligibleParameter
+    from rtb.optimization.profile_plan import build_profile_plan
+
+    return build_profile_plan({"p": 1}, AutomaticProfileConfig(
+        axes=(OptimizationAxis("p", 1, 1),),
+        eligible_parameters=(EligibleParameter("p", "int", 1, 0, 2),),
+        strategy_id="fixture-strategy", strategy_revision="revision-1", max_grid_points=3,
+        min_trades_per_point=1, promotion_shortlist_k=2, promotion_minimum_k=2,
+        promotion_quantum="0.01", promotion_plateau_epsilon="100",
+    ))
+
+
+@pytest.mark.parametrize("schema", [2, 3])
+@pytest.mark.parametrize("checkpoint", ["saved", "sealed", "complete"])
+def test_automatic_profile_saved_sealed_and_complete_resume_keeps_native_points(
+    monkeypatch, schema, checkpoint,
+):
+    import socket
+    import subprocess
+    import sys
+    import types
+
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    external_calls = []
+
+    def forbidden(*args, **kwargs):
+        external_calls.append((args, kwargs))
+        raise AssertionError("no external operation admitted by this synthetic fixture")
+
+    monkeypatch.setattr(socket.socket, "connect", forbidden)
+    monkeypatch.setattr(subprocess, "Popen", forbidden)
+    for name in ("openai", "anthropic", "MetaTrader5"):
+        module = types.ModuleType(name)
+        module.__getattr__ = forbidden
+        monkeypatch.setitem(sys.modules, name, module)
+    conn, calls = _db(), []
+    assert all(row[2] == "" for row in conn.execute("PRAGMA database_list"))
+    plan = _automatic_fixture_plan()
+    points = tuple(dict(point.params) for point in plan.grid())
+    repo = StagedOptimizationRepository(conn)
+
+    def run():
+        if schema == 2:
+            return _run(conn, calls, points=points, profile_plan=plan.envelope())
+
+        def execute(stage, point, dispatch):
+            calls.append((stage, point["p"], dispatch.attempt_ordinal))
+            reservation = ExploratoryReservation(
+                "cand-1", dispatch.dispatch_id, dispatch.plan_sha256, "1" * 64,
+                "a" * 64, "b" * 64, json.dumps(point, sort_keys=True, separators=(",", ":")),
+                "EURUSD", "M1", "2025-01-01T00:00:00Z", "2025-02-01T00:00:00Z", "c" * 64,
+            )
+            receipt = ExploratoryExecutionReceipt(
+                1, reservation, 1, "M1_OHLC", "c" * 64, "c" * 64, "c" * 64,
+                "d" * 64, "e" * 64, "f" * 64, "2026-08-27T00:00:00Z",
+            )
+            return ({"objective": point["p"] + 1, "selectable": True,
+                     "net_profit": 5, "drawdown": 1, "trade_count": 10,
+                     "receipt_sha256": receipt.canonical_sha256(),
+                     "reservation_sha256": "a" * 64},
+                    json.loads(receipt.canonical_json()))
+
+        return run_funnel_selection(
+            repo, candidate_id=1, points=points, policy=_policy(),
+            execute=execute, now_fn=lambda: "2026-08-19T00:00:00.000000Z",
+            profile_plan=plan.envelope(),
+        )
+
+    method = {"saved": "dispatch", "sealed": "commit_outcome"}.get(checkpoint)
+    if method is not None:
+        original = getattr(StagedOptimizationRepository, method)
+        crashed = False
+
+        def interrupt(self, *args, **kwargs):
+            nonlocal crashed
+            if not crashed:
+                crashed = True
+                raise RuntimeError("fixture interruption")
+            return original(self, *args, **kwargs)
+
+        monkeypatch.setattr(StagedOptimizationRepository, method, interrupt)
+        with pytest.raises(RuntimeError, match="fixture interruption"):
+            run()
+        monkeypatch.setattr(StagedOptimizationRepository, method, original)
+    else:
+        run()
+    before = list(calls)
+    result = run()
+    assert calls[:len(before)] == before
+    assert len(calls) == (5 if schema == 2 else 3)
+    assert run() == result
+    assert len(calls) == (5 if schema == 2 else 3)
+    stored = repo.get_plan(1)
+    document = json.loads(stored.plan_json)
+    assert document["schema_version"] == schema
+    assert document["profile_plan"] == plan.envelope()
+    assert validate_profile_document(document).envelope() == plan.envelope()
+    # Direct storage typed reads execute the SAME reconstruction used by campaign.
+    if schema == 3:
+        assert reconstruct_funnel_selection(conn, 1, result)[0] == document
+    else:
+        assert reconstruct_staged_optimization(conn, 1, result)[0] == document
+        _gate(conn, result)
+        import rtb.optimization.staged_reconstruction as shared
+
+        original_validator = shared.validate_profile_document
+        validations = []
+
+        def validate(raw):
+            validations.append(raw)
+            return original_validator(raw)
+
+        monkeypatch.setattr(shared, "validate_profile_document", validate)
+        assert repo.storage_safe_lineage_snapshot(1)["integrity"] == "PASS"
+        assert len(validations) == 1
+
+        def refuse(raw):
+            validations.append(raw)
+            raise ValueError("tampered profile fixture")
+
+        monkeypatch.setattr(shared, "validate_profile_document", refuse)
+        assert repo.storage_safe_lineage_snapshot(1)["integrity"] == "INCONCLUSIVE"
+        assert len(validations) == 2
+    assert external_calls == []
+    conn.close()
+
+
+@pytest.mark.parametrize("schema", [2, 3])
+def test_shared_storage_and_campaign_reconstruction_refuse_tampered_profile(schema):
+    from rtb.optimization.profile_plan import canonical
+    from rtb.optimization.staged_reconstruction import (
+        reconstruct_funnel_promotion,
+        reconstruct_staged_result,
+    )
+
+    plan = _automatic_fixture_plan()
+    envelope = plan.envelope()
+    envelope["method"] = "unsupported"
+    document = {"schema_version": schema, "candidate_id": 1,
+                "points": [canonical(dict(point.params)) for point in plan.grid()],
+                "promotion_policy": json.loads(_policy().canonical_json()),
+                "profile_plan": envelope}
+    raw = canonical(document)
+    record = type("Plan", (), {"plan_json": raw,
+                               "plan_sha256": hashlib.sha256(raw.encode()).hexdigest()})()
+    conn = _db()
+    repo = StagedOptimizationRepository(conn)
+    repo.append_plan(1, raw, "now")
+    reconstruct = reconstruct_staged_result if schema == 2 else reconstruct_funnel_promotion
+    with pytest.raises(ValueError, match="profile"):
+        reconstruct(
+            plan_json=record.plan_json, plan_sha256=record.plan_sha256,
+            promotion_row=(), resolve=lambda *_: {},
+            **({"supplied": None} if schema == 2 else {}),
+        )
+    campaign = reconstruct_staged_optimization if schema == 2 else reconstruct_funnel_selection
+    with pytest.raises(ValueError, match="profile"):
+        campaign(conn, 1, record)
+    # Storage-safe projection reports absent terminal evidence as incomplete.
+    assert repo.storage_safe_lineage_snapshot(1)["integrity"] == "INCONCLUSIVE"
+    conn.close()

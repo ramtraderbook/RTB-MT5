@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 
 from rtb.optimization.config import PromotionPolicyV1
 from rtb.optimization.models import ScreeningPointV1, StagedOptimizationResult
+from rtb.optimization.profile_plan import validate_profile_document
 from rtb.optimization.promotion import promote_stable_diverse
 
 
@@ -24,6 +25,7 @@ def reconstruct_funnel_promotion(
     document = json.loads(plan_json)
     if plan_sha256 != hashlib.sha256(plan_json.encode()).hexdigest():
         raise ValueError("staged plan digest differs")
+    validate_profile_document(document)
     points = tuple(json.loads(raw) for raw in document["points"])
     policy = _policy(document["promotion_policy"])
     screening_rows = resolve("SCREENING_MODEL1_M1_OHLC", tuple(range(len(points))))

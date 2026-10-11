@@ -11,6 +11,8 @@ from typing import Protocol
 from rtb.candidate_states import CandidateState
 from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
+from rtb.optimization.profile_config import AutomaticProfileConfig
+from rtb.optimization.profile_plan import frozen_profile_plan
 from rtb.orchestrator.errors import OrchestratorError, UnusableRobustnessConfigError
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
@@ -20,6 +22,7 @@ from rtb.storage.campaigns import (
     Candidate,
     OptimizationResultRepository,
 )
+from rtb.storage.evidence import StagedOptimizationRepository
 from rtb.walkforward.config import WalkForwardConfig
 from rtb.walkforward.errors import FoldWindowError
 from rtb.walkforward.folds import generate_fold_windows, parse_utc_date
@@ -452,8 +455,15 @@ def verify_robustness_config_usable(
 
     if checks_optimization:
         try:
-            optimization_grid = generate_optimization_grid(params, configs.optimization)
-        except OptimizationGridError as exc:
+            if isinstance(configs.optimization, AutomaticProfileConfig):
+                if candidate.lineage_strategy_id != configs.optimization.strategy_id:
+                    raise OptimizationGridError("profile strategy reference differs from candidate")
+                optimization_grid = frozen_profile_plan(
+                    StagedOptimizationRepository(conn), candidate.id, params, configs.optimization,
+                ).grid()
+            else:
+                optimization_grid = generate_optimization_grid(params, configs.optimization)
+        except (OptimizationGridError, ValueError) as exc:
             raise _refuse("optimization", exc, at="own effective params") from exc
         # The candidate's OWN params go first, then the shifted points.
         # Order is load-bearing for the MESSAGE, not for the verdict --

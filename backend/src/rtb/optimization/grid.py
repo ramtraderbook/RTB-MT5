@@ -42,6 +42,8 @@ from collections.abc import Mapping
 from rtb.optimization.config import OptimizationConfig
 from rtb.optimization.errors import OptimizationGridError
 from rtb.optimization.models import OptimizationGridPoint
+from rtb.optimization.profile_config import AutomaticProfileConfig
+from rtb.optimization.profile_plan import build_profile_plan
 
 __all__ = ["generate_optimization_grid"]
 
@@ -72,6 +74,8 @@ def generate_optimization_grid(
 
     Raises `OptimizationGridError` -- fail-closed, BEFORE any point is
     generated -- per this module's docstring."""
+    if isinstance(config, AutomaticProfileConfig):
+        return build_profile_plan(base_params, config).grid()
     total = math.prod(2 * axis.n_steps + 1 for axis in config.axes)
     if total > config.max_grid_points:
         raise OptimizationGridError(
