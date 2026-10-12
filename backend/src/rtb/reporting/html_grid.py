@@ -281,6 +281,7 @@ _SKELETON = """<!doctype html>
     <p class="note tight">{grid_search_note}</p>
   </section>
 
+  <section class="panel" id="panel-profile" aria-labelledby="profile-h"></section>
   <section class="panel" id="panel-surface" aria-labelledby="surface-h">
     <header>
       <h2 id="surface-h">{sec_surface}</h2>

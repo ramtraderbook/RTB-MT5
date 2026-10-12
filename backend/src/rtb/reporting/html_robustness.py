@@ -391,6 +391,7 @@ _WALK_FORWARD = _HEAD + """
 """ + _FOOT
 
 _SENSITIVITY = _HEAD + """
+  <section class="panel" id="panel-profile" aria-labelledby="profile-h"></section>
   <section class="panel" id="panel-curves" aria-labelledby="curves-h">
     <header>
       <h2 id="curves-h">{sec_curves}</h2>

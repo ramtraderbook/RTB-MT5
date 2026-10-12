@@ -7,6 +7,7 @@
  * page. */
 
 import { beforeEach, describe, expect, it } from "vitest";
+import { oatProfileData } from "../../e2e/profile-evidence-fixture";
 import {
   COPY,
   FOOT,
@@ -24,6 +25,7 @@ import {
  * not query is invisible here. That is a real limit of these tests, now
  * stated in the fixture rather than denied by it. */
 const SKELETON = `${HEAD}
+    <section class="panel" id="panel-profile" aria-labelledby="profile-h"></section>
     <section class="panel" id="panel-curves" aria-labelledby="curves-h">
       <div class="grid2" id="curves"></div>
       <p class="absent" id="curves-absent" hidden></p>
@@ -189,5 +191,27 @@ describe("the sensitivity page", () => {
   it("never renders a missing copy key or an unsubstituted placeholder", () => {
     render(payload());
     assertCopyIsComplete(expect);
+  });
+});
+
+
+describe("separate OAT persisted profile in the real sensitivity page", () => {
+  it("retains measured-row descriptions without granting model or completion", () => {
+    render(payload({ profile_evidence: oatProfileData() }));
+    const host = document.getElementById("panel-profile");
+    expect(host.textContent).toContain(COPY.pe_oat);
+    expect(host.textContent).toContain("partial_provenance");
+    expect(host.textContent).toContain("measured_rows_only");
+    expect(host.textContent).toContain(COPY.pe_source_planned);
+    expect(host.textContent).toContain(COPY.pe_unknown);
+    expect(host.querySelectorAll("th:not([scope])")).toHaveLength(0);
+    for (let i = 0; i < 7; i++) expect(host.textContent).toContain("axis-" + i);
+    expect(rows()).toHaveLength(6);
+    assertCopyIsComplete(expect);
+  });
+  it.each([undefined, { schema_version: 2 }, { schema_version: true }])("keeps legacy or unknown evidence unavailable: %j", (profile_evidence) => {
+    render(payload({ profile_evidence }));
+    expect(document.getElementById("panel-profile").textContent).toContain(COPY.pe_unavailable);
+    expect(rows()).toHaveLength(6);
   });
 });
