@@ -2,7 +2,7 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-11 (T5 scoped implementation admission). **Status:** T0-T4 independently verified and locally committed, **5 of 7 tasks complete**; T5-T6 pending.
+**Updated:** 2026-10-12 (verified T5 local closure). **Status:** T0-T5 verified and locally committed, **6 of 7 tasks complete**; T6 pending.
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document).
 
 ## Outcome, authority and boundaries
@@ -17,7 +17,7 @@ Accepted #9168/A1, #9202/P2 and #9213: maximum **1000 distinct variants**, confi
 
 Exclude P1 expanded joint robustness, Monte Carlo enhancements, A2 full initial/selected/OOS snapshots, rich snapshots for every point, live edge-loss control and other phase guides. Preserve unrelated work and active campaigns. T6's `docs/SENSITIVITY-ANALYSIS.md` and short `CLAUDE.md` link remain future artifacts.
 
-**Verdict:** design closed; T0-T4 independently verified and locally committed; T5 self-verified, awaiting independent verification/local closure; T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
+**Verdict:** design closed; T0-T5 locally closed. T5 independent source review found no defect but its notifier dispatch remains partial/failed; user-authorized controlled offline rerun passed with unchanged frozen source. T6 unimplemented. No real-market measurements or measured optima. No remaining scoped product choice identified; local delivery ownership/chain are selected; exact dispatch scope and separate runtime permission remain gates. Global LLM freedom is **unverified**.
 
 ## Current evidence and compatibility seams
 
@@ -141,7 +141,7 @@ All tasks: **delegated direct**, one sequential writer (multi-file new logic/pre
 - [x] **T4 - Versioned authenticated profile evidence** (250-400).
   Integrate D6/D3 into existing report emission/API; prove tamper refusal, old/new resume, optional versions, scalar availability and GET non-mutation. Rollback emission/exposure, preserve evidence.
 
-- [ ] **T5 - Professional per-strategy Reports integration** (250-450).
+- [x] **T5 - Professional per-strategy Reports integration** (250-450).
   Implement D6 in existing renderer/Reports; prove hierarchy/legend, all axes, huge counts, sparse/legacy availability, visual/accessibility states. Rollback additive UI, retain navigation.
 
 - [ ] **T6 - Sensitivity phase guide and agent entry point** (120-220 docs).
@@ -188,7 +188,7 @@ Full starting task/#9182 matched **30324 characters**; injected skills loaded (`
 
 Audit checks: complete readback, seven unchanged unchecked IDs, relative links/source paths, scoped whitespace and exact full mirror readback; actual results go to coordinator. Only this file and affected A1/P2 register wording change, no new artifact. Rollback only these audit edits, preserving prior uncommitted work.
 
-**Next:** T4 locally closed; coordinator reviews read-only t5-scope-map.md and admits exact T5 paths before implementation. T5/T6/deployment/operational/publishing remain unauthorized by this closure dispatch.
+**Historical next:** T4 locally closed; coordinator reviews read-only t5-scope-map.md and admits exact T5 paths before implementation. T5/T6/deployment/operational/publishing remain unauthorized by this closure dispatch.
 
 ## Historical checkpoint index — lossless T5 archive
 
@@ -266,3 +266,13 @@ User authorized autonomous continuation after independent notifier incident. Rea
 ## T5 controlled offline proof — local source commit pending
 
 Fresh own runner t5-offline-20261012-controlled/runner.py executed by existing command verifier mv4igpny-r-zu55 exit0: effective offline=true/update_notifier=false/audit=false/fund=false before ANY npm, eight new npm logs zero fetch-attempt matches (scoped logs, not global network audit). Grid/dossier31+profile/sensitivity35 subsets; fullfrontend1154passed7documentedCOREskips/60files, prescribedbackend312passed, E2E6passed/51PNG including5x1440x900+5x360x800, lint/build/Ruff/whitespaceclean. All15raw/canonical/fiveAST +protected/main/oldevidence/task/index/foreign custody stable;670source lines unchanged, HEADd7f377eb/indexempty. Fresh widefull/narrowincomplete visual spot-check coherent at actual scrolled positions. Prior independent source review no defect/18probes/79PNG remains partialfailed from notifierGET; no redundant independent-review claim. t5-offline-report.md preserves every skip/warning/incident/proof limitation. Conditional exact15+task normal-hook local commit now admitted; T5 checkbox/status remains pending until observed commit, T6/fullbackend/operations/publishing deferred.
+
+## T5 observed local closure — 6/7
+
+Normal Conventional behavior commit **21402db03e921dbf8ba0a74046512ca67dc6e109** (`feat(reporting): render persisted profile evidence in reports`), parentd7f377ebd528df47681339eca26aa384a8719582. Exactly15frozen source/test paths +task, source668add2del=670authoredlines; fullcommit726add54del includes lossless task-history indexing. Staged/committed canonical blobs and workingraw/fiveAST unchanged;1598protected/1595main/6361prior evidence/maininventory/foreign unchanged, indexempty. No active nonsample hooks found; normal Gitcommit/nohookbypass/noattribution. Independent notifierGET incident remains partialfailed, not erased by clean controlled matrix. T5checkedONLYafterobservedcommit+custody; TDD/RDDoff/unmanaged, no inventednativeapproval.
+
+Task-only SHAcheckpoint follows; its own identity lives in t5-closure-report.md to avoid recursive task rewrite. Full file/#9182 exact under50000UTF8bytes; previous original/repetitivehistory losslessly archivedt5-closure-task-before.md, normativeD1-D6/seventaskbodies/matrix unchanged. Source rollbackboundary exactT5panel/helper/assets/COPY/additivecases/fixtures only, keepT4payload/auth/engines/gates/storage/identities/oldtests/main/evidence; no rollbackperformed. **Next:** read-only T6scope map, no docs/fullbackend/operations/publishing in this dispatch.
+
+## T6 read-only map checkpoint
+
+Mappedt6-scope-map.md: proposednewdocs/SENSITIVITY-ANALYSIS.md +shortCLAUDElink +explicitA1-onlyregistersynchronization; no docwrites/fullbackendcollection/run. Source/scopedtestfacts/limitations/fixtureopt-in-outputpreflight andprovisional25-60minforecast recorded, notpromise/currentcount. T6unchecked; futurewritingadmission required,6/7.
