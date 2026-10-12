@@ -13,7 +13,10 @@ import ast
 import copy
 import importlib.util
 import json
+import os
+import shutil
 import sys
+import tempfile
 from dataclasses import replace
 from pathlib import Path
 
@@ -33,6 +36,32 @@ from rtb.storage.campaigns import (
 from rtb.storage.repositories import Strategy
 from rtb.tracking import logger, store, translate
 from rtb.tracking.store import default_tracking_root, tracking_uri
+
+
+@pytest.fixture
+def rootless_tmp_path():
+    """Own a genuinely external layout even when pytest basetemp is in-repo."""
+    parent = Path(os.environ.get("RTB_TEST_ROOTLESS_TEMP", tempfile.gettempdir())).resolve()
+    for ancestor in (parent, *parent.parents):
+        assert not ((ancestor / "pyproject.toml").is_file()
+                    and (ancestor / "backend" / "src" / "rtb").is_dir()), ancestor
+    owned = Path(tempfile.mkdtemp(prefix="rtb-rootless-", dir=parent))
+    canonical = owned.resolve(strict=True)
+    identity = owned.stat()
+    marker = owned / ".rootless-owner"
+    token = owned.name
+    marker.write_text(token, encoding="utf-8")
+    try:
+        yield owned
+    finally:
+        # Preserve rather than delete if the exact owned directory changed.
+        assert not owned.is_symlink() and owned.resolve(strict=True) == canonical
+        assert canonical.parent == parent and owned.name.startswith("rtb-rootless-")
+        current = owned.stat()
+        assert (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino)
+        assert not marker.is_symlink() and marker.read_text(encoding="utf-8") == token
+        shutil.rmtree(owned)
+
 
 _TRACKING_SRC = Path(__file__).resolve().parents[2] / "backend" / "src" / "rtb" / "tracking"
 
@@ -243,13 +272,14 @@ class TestRepoRootAnchoring:
         assert nested.parents[4] != fake_repo
 
     def test_non_editable_install_layout_fails_closed_instead_of_anchoring_in_the_venv(
-        self, tmp_path: Path
+        self, rootless_tmp_path: Path
     ) -> None:
         """FIX-E2's actual defect: for a non-editable install with no
         repo above it, the old `parents[4]` arithmetic silently anchored
         the store at `<venv>/backend/var/mlruns`. The marker walk must
         raise instead -- and the assertion on `parents[4]` pins exactly
         which wrong location is now refused."""
+        tmp_path = rootless_tmp_path
         installed = tmp_path / "venv" / "Lib" / "site-packages" / "rtb" / "tracking" / "store.py"
         installed.parent.mkdir(parents=True)
         installed.write_text("", encoding="utf-8")
@@ -258,9 +288,12 @@ class TestRepoRootAnchoring:
         with pytest.raises(RuntimeError, match="repository marker"):
             store._resolve_repo_root(installed)
 
-    def test_a_partial_marker_match_is_not_accepted_as_a_repo_root(self, tmp_path: Path) -> None:
+    def test_a_partial_marker_match_is_not_accepted_as_a_repo_root(
+        self, rootless_tmp_path: Path
+    ) -> None:
         """A lone `pyproject.toml` (an unrelated Python project up the
         tree) must NOT satisfy the walk -- both markers are required."""
+        tmp_path = rootless_tmp_path
         unrelated = tmp_path / "other_project"
         module = unrelated / "somewhere" / "rtb" / "tracking" / "store.py"
         module.parent.mkdir(parents=True)
@@ -271,7 +304,7 @@ class TestRepoRootAnchoring:
             store._resolve_repo_root(module)
 
     def test_a_rootless_layout_is_still_importable_and_usable_with_an_explicit_root(
-        self, tmp_path: Path
+        self, rootless_tmp_path: Path
     ) -> None:
         """`phase-8-consolidated-audit R2`: the fail-closed marker walk
         must run LAZILY, never while the module is being imported.
@@ -284,6 +317,7 @@ class TestRepoRootAnchoring:
         impossible, and the error's own advertised remedy -- pass an
         explicit root -- could never be followed). Only the caller that
         actually asks for the default gets the RuntimeError."""
+        tmp_path = rootless_tmp_path
         orphan = tmp_path / "site-packages" / "rtb" / "tracking" / "store.py"
         orphan.parent.mkdir(parents=True)
         orphan.write_text(Path(store.__file__).read_text(encoding="utf-8"), encoding="utf-8")
