@@ -2,13 +2,18 @@
 
 **Repository locator:** `odd/tasks/optimization-profile-spp.md`
 **Authoritative worktree:** `C:/Users/Administrator/orca/workspaces/RTB-MT5/optimization-profile-spp`, branch `feat/optimization-profile-spp`. The preserved original untracked main copy is historical input, not the current checkpoint; resume from this worktree and exact #9182.
-**Updated:** 2026-10-13. **Current:** task_d803f4f8bc30 / ctx_8eb29026458e: authorized LOCAL DELIVERY on `feat/optimization-profile-spp`. R1/R2 are committed; task-only closeout is ready. Retained R1 97/97, R2 87/87 and DIRECT 8/7 evidence is not rerun or whole-feature/native assurance. Five raw source pins are unchanged; mode-100644 Git blobs use only root-approved existing CRLF-to-LF normalization. No source/config/hook/identity changes, new tests, cleanup or publication. RDD off; JD ESCALATED0/0 and high/unassessable assessment remain.
+**Updated:** 2026-10-13. **Current:** Root **JUDGMENT: APPROVED** for `28ebc2d3b606aa6b575c6202e330c023d2504ded`: 0 confirmed/suspect severe findings or severe contradictions, 2 original defects resolved, 13 INFO (11 historical + 2 new); one raw Pi outcome disagreement retained. All four rationales resolve original R1/R2. Original fix rounds 0/2; scoped rejudgment 1/2. R1/R2 were separately authorized, not retroactive consensus fixes.
 
-- [x] R1 `cb20ec1fd4840e6375a9624e1a7bfab7fc4ac5d4`, parent `c5eb4ef4f5ecece97d3151de711fb717a0f64b46`: three R1 source/test paths plus selective guide subsection; stage/commit/readback/pin checks exit 0. Rollback boundary: R1 only, separate authorization.
-- [x] R2 `e20d654bf98a8a2f238bf604745d542459652c78`, parent R1: binder, binding tests and remaining guide; stage/commit/readback/pin checks exit 0. Rollback boundary: R2 only, separate authorization.
-- [x] Final task bookkeeping prepared; its actual docs-only commit SHA/result and final clean checks are recorded externally after commit, avoiding recursive self-SHA amendment.
+**Historical boundary:** Original `c5eb4ef4f5ecece97d3151de711fb717a0f64b46` remains historically ESCALATED. Older JD votes, failures and limitations below the mirror heading remain unchanged history, not the current-target verdict.
 
-Parent owns Git commits after delegated document preparation. Full preimages and unresolved child-checker discrepancy are preserved in `r1-r2-delivery`; root independently accepted staged paths and normalized bytes. Actual final delivery receipt: `r1-r2-delivery/delivery-report.md`. No rollback performed; final independent acceptance follows.
+- [x] R1 local commit `cb20ec1fd4840e6375a9624e1a7bfab7fc4ac5d4`.
+- [x] R2 local commit `e20d654bf98a8a2f238bf604745d542459652c78`.
+- [x] Evidence bookkeeping committed as `28ebc2d3b606aa6b575c6202e330c023d2504ded`; no longer merely prepared.
+- [x] Root verified the exact 337-line original gap and immutable replacement query: 16 matches, exit 0. Historical live-query violation preserved.
+
+Two new WARNING/INFO items remain recorded, not automatically fixed: unused-import/F401 expectation and fail-closed refused-input error mapping. Ruff/HTTP were not run; no enforced CI gate established. Retained isolated synthetic 97/97 and 87/87 checks were not rerun; failed attempts remain. No whole-program/noLLM/operational or real-execution assurance; RDD off, no native receipt. Local rollback boundaries stay separately authorized. Push/PR/merge await exact remote authorization, not delivered.
+
+Authority/report: `.optimization-profile-spp-test/judgment-closeout-20261013/combined-ledger.json`; preparation/preimage receipt in `judgment-closeout-20261013/documentation/`.
 
 **Engram mirror:** exact observation **#9182**, topic `odd/optimization-profile-spp/tasks` (full document). Historical pre-tests verification: 39,394 characters, SHA-256 `1ee428bbdc9a711fb89836fd4f1ffad75fcb56040dbadb08b57a7a05fd214120`, receipt `product-fixes-preparation/mirror-9182-pre-tests.json`; its former pending wording is historical. Parent confirmed revision64/preimage equality: 42,556 characters / 42,582 bytes, SHA-256 `f70301a12c47000be4ab3543df5e1e0e1a58e1a3a2a5b9c933f048ede981afe6`. Parent must mirror this complete changed document and prove exact readback before dispatch settles; evidence locator `r1-permanent-direct-v2/mirror-final.json` is prospective, not worker-generated proof. Preserve no final LF; no stripping/normalization.
 
