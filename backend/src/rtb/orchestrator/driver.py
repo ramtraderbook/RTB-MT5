@@ -169,7 +169,6 @@ from rtb.causality import CausalityPreconditionError
 from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import RevalidationOutcome
-from rtb.flow.verification import TARGET_MAGIC_INPUT_NAME
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import FunnelSelectionResult, StagedOptimizationResult
@@ -2910,10 +2909,14 @@ def _emit_staged_optimization_grid(
         from rtb.orchestrator.profile_evidence_binding import bind_staged_profile_evidence
         from rtb.reporting.builders import grid_from_staged_evidence
 
-        profile_evidence = bind_staged_profile_evidence(
-            conn, candidate_id=candidate.id, result=result,
-            report_root=Path(artifacts.jobs_cwd or "backend/var/tester_jobs") / "exploratory",
-        )
+        try:
+            profile_evidence = bind_staged_profile_evidence(
+                conn, candidate_id=candidate.id, result=result,
+                report_root=Path(artifacts.jobs_cwd or "backend/var/tester_jobs") / "exploratory",
+            )
+        except Exception:
+            _LOG.exception("optional staged optimization profile evidence is unavailable")
+            profile_evidence = None
         summary = grid_from_staged_evidence(
             base_params=json.loads(result.winner_parameters_json),
             evidence=evidence,
