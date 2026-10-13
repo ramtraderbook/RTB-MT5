@@ -50,6 +50,22 @@ campaign window before building its plan; it does not accept a report's winner a
 [profile_evidence_binding.py](../backend/src/rtb/orchestrator/profile_evidence_binding.py)
 binds descriptions during report emission, rather than introducing another pipeline.
 
+The Model1 profile binder derives its expected window from the validated calendar
+prefixes of `train_start_utc` and `oos_start_utc`, normalized to UTC midnight `Z`
+with an exclusive end, matching the producer. Campaign declarations using `Z`,
+bare dates or `+00:00` therefore bind equivalently; the binder leaves persisted
+bytes unchanged. The existing Model4 inclusive previous-day-end branch remains
+distinct. Seven focused DIRECT R2 cases passed; the new full binding-module run
+passed 87 cases with zero failures, errors or skips, including those seven inputs.
+Final independent root receipt/source acceptance is COMPLETE, scoped ACCEPTED
+(R1 97/97; R2-03 87/87); recorded final seven-path diff exit 0, four CRLF warnings.
+This selected evidence is not whole-feature or current full-backend assurance. The unrelated observational OAT
+case at test line 513 uses genuine `unittest.TestCase().assertLogs` for
+`rtb.orchestrator.driver` at ERROR around the same production call; diagnostic,
+result-immutability and no-page assertions remain unchanged. No logging plugin,
+validator replacement or guard relaxation was needed. Earlier missing-fixture and
+pre-pytest phase-metadata failures remain preserved, not product failures.
+
 ## Prerequisites and frozen controls
 
 Human declarations supply strategy/revision, eligible parameter names, numeric type,
@@ -216,10 +232,14 @@ The controlled T5 software checks passed; seven documented CORE-only heavy-captu
 cases remain skipped because pages/narrative/lifecycle capture evidence is absent.
 The earlier independent notifier-network incident remains partial/failed evidence;
 a clean rerun is not a new independent source review or a global network audit.
-The final controlled full-backend matrix passed: 10,156 tests, one skipped backend
+The historical controlled full-backend matrix passed: 10,156 tests, one skipped backend
 publisher, 14 native live-test exclusions and 1,635 warnings. CORE-only scope does not
 admit the full publisher capture. [The task record](../odd/tasks/optimization-profile-spp.md)
 owns the exact current local commit/acceptance evidence and preserved incident history.
+No fresh full backend, frontend or browser suite was run for these corrections;
+compatibility deselection counts are unknown. Current native telemetry is bounded
+to three casts and three closed resources in docs-owned temporary/synthetic fixtures,
+not MT5 operations. It grants no demo/OOS or operational-database authority.
 Synthetic no-provider controls prove the scoped deterministic path, not global no-AI
 compliance, real MT5/Model4/OOS operation, calibration, profitability or future robustness.
 The mission, intent confirmation, human OOS/trading authority and safety rules in
