@@ -13,7 +13,11 @@ from rtb.jobs_root import DEFAULT_JOBS_ROOT
 from rtb.optimization.grid import OptimizationGridError, generate_optimization_grid
 from rtb.optimization.profile_config import AutomaticProfileConfig
 from rtb.optimization.profile_plan import frozen_profile_plan
-from rtb.orchestrator.errors import OrchestratorError, UnusableRobustnessConfigError
+from rtb.orchestrator.errors import (
+    InputBindingError,
+    OrchestratorError,
+    UnusableRobustnessConfigError,
+)
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
 from rtb.sensitivity.profile_config import PercentageOatConfig
@@ -186,6 +190,94 @@ def _resolve_effective_params(conn: sqlite3.Connection, current: Candidate) -> d
     if latest is None:
         return json.loads(current.params_json)
     return json.loads(latest.best_params_json)
+
+
+def _dispatch_parameters(
+    parameters: Mapping[str, object],
+    magic_number: int,
+    effective_inputs: Mapping[str, object] | None = None,
+    declared_parameter_names: frozenset[str] = frozenset(),
+) -> dict[str, object]:
+    """`parameters` with the target-owned magic overlaid, or a refusal.
+
+    A `parameters` map that already names a DIFFERENT `InpMagicNumber` is
+    refused rather than overwritten: nothing legitimate puts one there (the
+    kernel reserves the name and no design may declare it as a parameter), so a
+    value present and different means something upstream already decided an
+    identity, and silently replacing it would hide that.
+    """
+    from rtb.flow.verification import TARGET_MAGIC_INPUT_NAME
+
+    existing = parameters.get(TARGET_MAGIC_INPUT_NAME)
+    if existing is not None and existing != magic_number:
+        raise InputBindingError(
+            f"a dispatch of this candidate declares {TARGET_MAGIC_INPUT_NAME}={existing!r} "
+            f"while the target-owned strategy identity it was provisioned owns "
+            f"{magic_number!r}; the magic is native identity, resolved from the target's own "
+            "`strategies` row, and a disagreeing value is refused rather than replaced"
+        )
+    if effective_inputs is None:
+        return {**parameters, TARGET_MAGIC_INPUT_NAME: magic_number}
+    linked = dict(effective_inputs)
+    for name, value in parameters.items():
+        if name not in linked or (
+            name not in declared_parameter_names and linked[name] != value
+        ):
+            raise InputBindingError(
+                f"native dispatch input {name!r} is not authorized by the immutable linked "
+                "input contract"
+            )
+    return {
+        **linked,
+        **parameters,
+        TARGET_MAGIC_INPUT_NAME: magic_number,
+    }
+
+
+def auto_profile_baseline_parameters(
+    conn: sqlite3.Connection, candidate: Candidate,
+) -> dict[str, object]:
+    """Fresh automatic-profile baseline under the native dispatch authority.
+
+    Ordinary candidates retain their bare effective parameters. Linked reuse
+    authenticates the persisted subject and both immutable input links before
+    applying the same conflict-checking overlay used by native producers.
+    """
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+    from rtb.strategy_library.materialization import (
+        StrategyMagicBindingRefusedError,
+        StrategyReuseMagicAuthority,
+    )
+
+    parameters = _resolve_effective_params(conn, candidate)
+    record = StrategyDesignRepository(conn).get_by_candidate(candidate.id)
+    if record is None:
+        return parameters
+    authority = StrategyReuseMagicAuthority(conn)
+    try:
+        binding = authority.dispatch_binding(
+            design_id=record.design_id, campaign_row_id=candidate.campaign_id,
+        )
+        if binding is None:
+            return parameters
+        effective_inputs = authority.dispatch_effective_inputs(
+            design_id=record.design_id, campaign_row_id=candidate.campaign_id,
+            candidate_id=candidate.candidate_id,
+        )
+    except StrategyMagicBindingRefusedError as exc:
+        raise InputBindingError(str(exc)) from exc
+    if effective_inputs is None:
+        raise InputBindingError("linked reuse has no authenticated effective inputs")
+    from rtb.flow.models import StrategyDesign
+
+    try:
+        design = StrategyDesign.model_validate_json(record.design_json)
+        declared_names = frozenset(parameter.name for parameter in design.parameters)
+    except (TypeError, ValueError) as exc:
+        raise InputBindingError("linked reuse design declaration is invalid") from exc
+    return _dispatch_parameters(
+        parameters, binding.magic_number, effective_inputs, declared_names,
+    )
 
 
 def _fold_refusal_remedy(campaign: Campaign, in_sample_days: int | None) -> str:
@@ -460,7 +552,8 @@ def verify_robustness_config_usable(
                 if candidate.lineage_strategy_id != configs.optimization.strategy_id:
                     raise OptimizationGridError("profile strategy reference differs from candidate")
                 optimization_grid = frozen_profile_plan(
-                    StagedOptimizationRepository(conn), candidate.id, params, configs.optimization,
+                    StagedOptimizationRepository(conn), candidate.id,
+                    auto_profile_baseline_parameters(conn, candidate), configs.optimization,
                 ).grid()
             else:
                 optimization_grid = generate_optimization_grid(params, configs.optimization)

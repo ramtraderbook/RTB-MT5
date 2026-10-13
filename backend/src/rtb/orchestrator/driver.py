@@ -199,7 +199,9 @@ from rtb.orchestrator.models import (
     WinnerRevalidationTechnicalInconclusiveError,
 )
 from rtb.orchestrator.preflight import (
+    _dispatch_parameters,
     _resolve_effective_params,
+    auto_profile_baseline_parameters,
     verify_robustness_config_usable,
 )
 from rtb.orchestrator.producers import _report_from_payload
@@ -2641,7 +2643,8 @@ def _step_backtested(
         from rtb.storage.evidence import StagedOptimizationRepository
 
         grid = frozen_profile_plan(
-            StagedOptimizationRepository(conn), candidate.id, params, configs.optimization,
+            StagedOptimizationRepository(conn), candidate.id,
+            auto_profile_baseline_parameters(conn, candidate), configs.optimization,
         ).grid()
     trial_receipts = ()
     try:
@@ -4873,46 +4876,6 @@ def _step_monte_carlo_passed(
 # parameter set, not a native identity. It is therefore overlaid at the
 # DISPATCH boundary: on `run_backtest_fn`'s `inputs`, and on the `parameters` a
 # Model4 professional producer turns into its reservation and its tester run.
-
-
-def _dispatch_parameters(
-    parameters: Mapping[str, object],
-    magic_number: int,
-    effective_inputs: Mapping[str, object] | None = None,
-    declared_parameter_names: frozenset[str] = frozenset(),
-) -> dict[str, object]:
-    """`parameters` with the target-owned magic overlaid, or a refusal.
-
-    A `parameters` map that already names a DIFFERENT `InpMagicNumber` is
-    refused rather than overwritten: nothing legitimate puts one there (the
-    kernel reserves the name and no design may declare it as a parameter), so a
-    value present and different means something upstream already decided an
-    identity, and silently replacing it would hide that.
-    """
-    existing = parameters.get(TARGET_MAGIC_INPUT_NAME)
-    if existing is not None and existing != magic_number:
-        raise InputBindingError(
-            f"a dispatch of this candidate declares {TARGET_MAGIC_INPUT_NAME}={existing!r} "
-            f"while the target-owned strategy identity it was provisioned owns "
-            f"{magic_number!r}; the magic is native identity, resolved from the target's own "
-            "`strategies` row, and a disagreeing value is refused rather than replaced"
-        )
-    if effective_inputs is None:
-        return {**parameters, TARGET_MAGIC_INPUT_NAME: magic_number}
-    linked = dict(effective_inputs)
-    for name, value in parameters.items():
-        if name not in linked or (
-            name not in declared_parameter_names and linked[name] != value
-        ):
-            raise InputBindingError(
-                f"native dispatch input {name!r} is not authorized by the immutable linked "
-                "input contract"
-            )
-    return {
-        **linked,
-        **parameters,
-        TARGET_MAGIC_INPUT_NAME: magic_number,
-    }
 
 
 def _with_target_owned_magic(

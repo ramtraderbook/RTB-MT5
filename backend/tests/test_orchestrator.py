@@ -1394,3 +1394,812 @@ def test_the_provisioned_fixture_uses_a_reuse_campaign() -> None:
     """The fixture above really drives the campaign the reuse was bound to."""
     assert _CAMPAIGN_ID.startswith("2026")
     assert _TARGET_STRATEGY_ID == "reuse-target-h1"
+
+
+# R1 native reuse/profile regression fixture; external observations only are synthetic.
+def _profile_reuse_resume_synthetic_compile_fn(mq5_path: Path) -> Path:
+    """Synthetic fixture only: bind bytes to the actual current MQ5 source."""
+    import hashlib
+    ex5_path = mq5_path.with_suffix(".ex5")
+    ex5_path.write_bytes(b'R1-SYNTHETIC-EX5/v1\n' + hashlib.sha256(mq5_path.read_bytes()).digest())
+    assert ex5_path.read_bytes() == (
+        b'R1-SYNTHETIC-EX5/v1\n' + hashlib.sha256(mq5_path.read_bytes()).digest()
+    )
+    return ex5_path
+
+def _profile_reuse_resume_prepare_native_upstream(case_root: Path, *, monkeypatch):
+    """Future root-only builder; external observations are synthetic DI only.
+
+    No passed evidence, attestation or publication request is supplied by this
+    builder. Native verification owns every observation and its subject binding.
+    """
+    import os
+
+    case_root = case_root.resolve()
+    local = case_root / "localappdata"
+    assert not local.exists(), "case authority directory must start absent"
+    assert os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY") == "ab" * 32
+    assert not (case_root / "research.db").exists()
+    local.mkdir(parents=True)
+    monkeypatch.setenv("LOCALAPPDATA", str(local))
+    # All repository and test-module imports follow the isolation assertions.
+    import hashlib
+    from dataclasses import replace
+    from copy import deepcopy
+    from tests import test_strategy_library_publication as publication
+    from tests import test_strategy_library_preview as preview
+    from tests import test_strategy_library_materialization as materialization
+    from tests import test_mcp_strategy_library as library
+    from rtb.flow.verification import verify_compile, verify_static, verify_semantic, verify_smoke
+    from rtb.storage.campaigns import ExecutionProfileRepository
+    from rtb.storage.strategy_library import StrategyLibraryPublicationRepository
+
+    conn = publication.db.connect(":memory:")
+    campaign = publication._campaign(conn, campaign_id=preview._CAMPAIGN_ID)
+    profile_id, profile_input = preview._store_profile(conn)
+    ExecutionProfileRepository(conn).bind_once(
+        campaign.id, profile=profile_input, recorded_at_utc=publication._NOW,
+    )
+    design = publication._design(strategy_id="preview-fixture-strategy").model_copy(
+        update={"market": publication.MarketSpec(symbol="EURUSD", timeframe="H1")},
+    )
+    publication._register(
+        conn, case_root, design=design, design_id=preview._DESIGN_ID,
+        campaign=campaign, source=library._RETAINED_EMA_SOURCE,
+    )
+    service = publication._service(conn, case_root)
+    workspace = publication.VerificationWorkspace(
+        conn=conn, workspace_root=publication._workspace_root(case_root),
+        kernel_root=publication.DEFAULT_KERNEL_ROOT,
+    )
+    smoke_callbacks = []
+
+    def synthetic_smoke(ex5_path, inputs):
+        # Native claim MUST already exist before this external observation seam.
+        row = conn.execute(
+            "SELECT subject_source_sha256, subject_ex5_sha256 FROM "
+            "strategy_library_native_smoke_receipts WHERE design_id=? "
+            "AND phase='claimed' ORDER BY id DESC LIMIT 1", (preview._DESIGN_ID,),
+        ).fetchone()
+        assert row is not None, "native smoke must claim its subject before DI"
+        assert row[0] == hashlib.sha256(ex5_path.with_suffix(".mq5").read_bytes()).hexdigest()
+        assert row[1] == hashlib.sha256(ex5_path.read_bytes()).hexdigest()
+        smoke_callbacks.append((row[0], row[1]))
+        return publication._default_smoke_fn(ex5_path, inputs)
+
+    deps = publication.VerificationDeps(
+        compile_fn=_profile_reuse_resume_synthetic_compile_fn, smoke_fn=synthetic_smoke,
+        diagnostic_backtest_fn=publication._default_diagnostic_fn,
+    )
+    static = verify_static(workspace, design_id=preview._DESIGN_ID)
+    assert static["passed"] is True, static
+    compiled = verify_compile(workspace, deps, design_id=preview._DESIGN_ID)
+    assert compiled["status"] == "ok", compiled
+    smoke_sink = lambda request: service.record_native_smoke_evidence(
+        request, now_utc=library._CLOCK,
+    )
+    smoke = verify_smoke(workspace, deps, design_id=preview._DESIGN_ID,
+                         evidence_sink=smoke_sink)
+    assert smoke["passed"] is True, smoke
+    semantic = verify_semantic(workspace, deps, design_id=preview._DESIGN_ID)
+    assert semantic["outcome"] == "VERIFIED", semantic
+    # Owned diagnostic metadata only: the complete frozen publication design
+    # has FIXED_LOT=0.10, no lot clamps, no risk_per_trade, and max_positions=1.
+    # Preserve the narrower 0.01 lot minimum and all other contract fields.
+    # Deep-copy both metadata and entries; never mutate shared fixture globals.
+    metadata = deepcopy(replace(
+        publication._METADATA, supported_inputs=materialization._COMPLETE_CONTRACT,
+    ))
+    metadata = replace(metadata, supported_inputs=tuple(
+        replace(item, maximum=0.1 if item.name == "InpFixedLot" else 0.0)
+        if item.name in ("InpFixedLot", "InpRiskPerTrade") else item
+        for item in metadata.supported_inputs
+    ))
+    candidate_id = "20261012-eurusd-h1-r1-upstream-001"
+    minted = publication.freeze_and_mint(
+        workspace, deps, design_id=preview._DESIGN_ID,
+        campaign_id=campaign.campaign_id, candidate_id=candidate_id,
+        generation=1, complexity_score=1.0, now_utc=library._CLOCK,
+        usage_fn=publication._usage_fn,
+        publication_sink=service.mint_publication_sink(metadata=metadata),
+    )
+    assert minted["status"] == "minted", minted
+    # A failed callback is not a terminal PublicationResult. Preserve its
+    # entire original payload/cause rather than masking it in the parser.
+    assert minted["publication"].get("status") != "failed", minted["publication"]
+    result = publication.PublicationResult.from_payload(minted["publication"])
+    assert result.version_id is not None, minted
+    # Profile mint instruments/recompiles: qualify the actual retained subject,
+    # never borrow the pre-mint smoke receipt for its changed source.
+    smoke = verify_smoke(workspace, deps, design_id=preview._DESIGN_ID,
+                         evidence_sink=smoke_sink)
+    assert smoke["passed"] is True, smoke
+    qualification = service.qualification_for_version(result.version_id)
+    for kind in publication.LIBRARY_CHECK_KINDS:
+        assert qualification.state_of(kind) == "passed", qualification
+    provenance = service.resolve_provenance(
+        design_id=preview._DESIGN_ID, campaign_id=campaign.campaign_id,
+        candidate_id=candidate_id,
+    )
+    assert smoke_callbacks[-1] == (provenance.instrumented_source_sha256, provenance.ex5_sha256)
+    assert provenance.authored_source_sha256 == hashlib.sha256(
+        library._RETAINED_EMA_SOURCE.encode(),
+    ).hexdigest()
+    attestation = StrategyLibraryPublicationRepository(conn).native_semantic_attestation(
+        provenance.provenance_sha256,
+    )
+    assert attestation is not None
+    assert (attestation.design_id, attestation.campaign_id, attestation.candidate_id) == (
+        preview._DESIGN_ID, campaign.campaign_id, candidate_id,
+    )
+    assert attestation.attestation_sha256 == hashlib.sha256(
+        attestation.attestation_json.encode(),
+    ).hexdigest()
+    env = preview._Env(
+        conn=conn, tmp_path=case_root, campaign=campaign, profile_id=profile_id,
+        version_id=result.version_id, artifact_root=case_root / "library-artifacts",
+        kernel_root=publication.DEFAULT_KERNEL_ROOT,
+    )
+    assert library._blob_path(env, library._RETAINED_EMA_SOURCE).read_bytes() == (
+        library._RETAINED_EMA_SOURCE.encode()
+    )
+    candidate = publication.CandidateRepository(conn).get(candidate_id)
+    assert candidate is not None and candidate.lineage_strategy_id == design.strategy_id
+    materialization._register_target(env)
+    return env
+
+def _profile_reuse_resume_prepare_materialized_mint(case_root: Path, *, qualified_env, fake_mt5):
+    """Direct native materialization/verification/mint, with target-owned inputs.
+
+    fake_mt5 remains an unused compatibility argument: no connection is built.
+    No adapter/context, publication qualification seed or caller verdict exists.
+    """
+    import os
+
+    case_root = case_root.resolve()
+    local = case_root / "localappdata"
+    assert local.is_dir(), "launcher must create isolated per-case LOCALAPPDATA"
+    assert Path(os.environ["LOCALAPPDATA"]).resolve() == local
+    assert os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY") == "ab" * 32
+    import hashlib
+    from tests import test_mcp_strategy_library as library
+    from tests import test_strategy_library_materialization as materialization
+    from tests import test_strategy_library_publication as publication
+    from rtb.flow.verification import (
+        verify_compile, verify_static, verify_smoke, verify_semantic,
+        with_target_owned_magic,
+    )
+    from rtb.orchestrator.models import CandidateArtifacts
+    from rtb.storage.campaigns import CandidateRepository
+    from rtb.strategy_library.materialization import StrategyReuseMagicAuthority
+
+    env = qualified_env
+    assert env.tmp_path.resolve() == case_root
+    service = library._service(env.conn, case_root)
+    for kind in ("compile", "static", "smoke", "semantic"):
+        assert service.qualification_for_version(env.version_id).state_of(kind) == "passed"
+    # Actual campaign row and fixed original clock, no MCP envelope or binding.
+    materialized = materialization._service(env).materialize(
+        materialization._materialization_request(env),
+        campaign_row_id=env.campaign.id, now_utc=library._CLOCK,
+    )
+    assert materialized.design_id == library._TARGET_DESIGN_ID
+    assert materialized.version_id == env.version_id
+    assert library._source_path(env).read_bytes() == library._RETAINED_EMA_SOURCE.encode()
+    assert library._blob_path(env, library._RETAINED_EMA_SOURCE).read_bytes() == (
+        library._RETAINED_EMA_SOURCE.encode()
+    )
+    authority = StrategyReuseMagicAuthority(env.conn)
+    magic_number = authority(library._TARGET_DESIGN_ID)
+    assert magic_number is not None
+    assert magic_number == materialized.target_magic_number
+    verification_inputs = {}
+    smoke_subjects = []
+
+    def target_inputs(inputs):
+        # The unchanged flow helper implements the same input overlay as the
+        # former adapter; its authority is the actual materialized target row.
+        assert authority(library._TARGET_DESIGN_ID) == magic_number
+        effective = with_target_owned_magic(inputs, magic_number)
+        assert effective["InpMagicNumber"] == materialized.target_magic_number
+        return effective
+
+    def smoke_fn(ex5_path, inputs):
+        effective = target_inputs(inputs)
+        verification_inputs["smoke"] = dict(effective)
+        row = env.conn.execute(
+            "SELECT subject_source_sha256, subject_ex5_sha256 FROM "
+            "strategy_library_native_smoke_receipts WHERE design_id=? "
+            "AND phase='claimed' ORDER BY id DESC LIMIT 1", (library._TARGET_DESIGN_ID,),
+        ).fetchone()
+        assert row is not None, "native smoke must claim before the external seam"
+        subject = (hashlib.sha256(ex5_path.with_suffix(".mq5").read_bytes()).hexdigest(),
+                   hashlib.sha256(ex5_path.read_bytes()).hexdigest())
+        assert tuple(row) == subject
+        smoke_subjects.append(subject)
+        return publication._default_smoke_fn(ex5_path, effective)
+
+    def diagnostic_fn(ex5_path, inputs):
+        effective = target_inputs(inputs)
+        verification_inputs["semantic"] = dict(effective)
+        return library._default_diagnostic_fn(ex5_path, effective)
+
+    workspace = library._publication_workspace_root(case_root)
+    verification_workspace = library.VerificationWorkspace(
+        conn=env.conn, workspace_root=workspace, kernel_root=library.DEFAULT_KERNEL_ROOT,
+    )
+    deps = library.VerificationDeps(
+        compile_fn=_profile_reuse_resume_synthetic_compile_fn, smoke_fn=smoke_fn,
+        diagnostic_backtest_fn=diagnostic_fn,
+    )
+    smoke_sink = lambda request: service.record_native_smoke_evidence(
+        request, now_utc=library._CLOCK,
+    )
+    static = verify_static(verification_workspace, design_id=library._TARGET_DESIGN_ID)
+    assert static["passed"] is True, static
+    compiled = verify_compile(verification_workspace, deps, design_id=library._TARGET_DESIGN_ID)
+    assert compiled["status"] == "ok", compiled
+    smoke = verify_smoke(verification_workspace, deps, design_id=library._TARGET_DESIGN_ID,
+                         evidence_sink=smoke_sink)
+    assert smoke["passed"] is True, smoke
+    semantic = verify_semantic(verification_workspace, deps, design_id=library._TARGET_DESIGN_ID)
+    assert semantic["outcome"] == "VERIFIED", semantic
+    assert (workspace / library._TARGET_DESIGN_ID / ".rtb-verification" /
+            "compile-receipt.json").is_file()
+    minted = library.freeze_and_mint(
+        verification_workspace, deps, design_id=library._TARGET_DESIGN_ID,
+        campaign_id=library._PREVIEW_CAMPAIGN_ID,
+        candidate_id=library._MATERIALIZED_CANDIDATE,
+        generation=1, complexity_score=1.0, now_utc=library._CLOCK,
+        usage_fn=library._usage_fn,
+        publication_sink=service.mint_publication_sink(metadata=library._METADATA),
+    )
+    assert minted["status"] == "minted", minted
+    candidate = CandidateRepository(env.conn).get(library._MATERIALIZED_CANDIDATE)
+    assert candidate is not None
+    assert candidate.lineage_strategy_id == library._TARGET_STRATEGY_ID
+    # Mint can instrument/recompile. Persist a fresh native smoke for that
+    # actual subject before inspecting retained provenance/qualification.
+    smoke = verify_smoke(verification_workspace, deps, design_id=library._TARGET_DESIGN_ID,
+                         evidence_sink=smoke_sink)
+    assert smoke["passed"] is True, smoke
+    link = env.conn.execute(
+        "SELECT design_id, candidate_id, version_id, effective_inputs_json "
+        "FROM strategy_library_evaluation_links WHERE candidate_id=?", (candidate.id,),
+    ).fetchone()
+    assert link is not None
+    assert tuple(link[:3]) == (library._TARGET_DESIGN_ID, candidate.id, env.version_id)
+    effective_inputs = json.loads(link[3])
+    requested = {k: v for k, v in effective_inputs.items() if k != "InpDiagnosticMode"}
+    assert set(verification_inputs) == {"smoke", "semantic"}
+    for inputs in verification_inputs.values():
+        assert {k: v for k, v in inputs.items() if k != "InpDiagnosticMode"} == requested
+    provenance = service.resolve_provenance(
+        design_id=library._TARGET_DESIGN_ID, campaign_id=library._PREVIEW_CAMPAIGN_ID,
+        candidate_id=library._MATERIALIZED_CANDIDATE,
+    )
+    assert smoke_subjects[-1] == (provenance.instrumented_source_sha256, provenance.ex5_sha256)
+    attestation = publication.StrategyLibraryPublicationRepository(env.conn).native_semantic_attestation(
+        provenance.provenance_sha256,
+    )
+    assert attestation is not None
+    assert (attestation.design_id, attestation.campaign_id, attestation.candidate_id) == (
+        library._TARGET_DESIGN_ID, library._PREVIEW_CAMPAIGN_ID, library._MATERIALIZED_CANDIDATE,
+    )
+    assert attestation.attestation_sha256 == hashlib.sha256(attestation.attestation_json.encode()).hexdigest()
+    # Read selected native generation authority; never synthesize a digest row.
+    from rtb.storage.generation_attempts import GenerationAttemptRepository
+    repository = GenerationAttemptRepository(env.conn)
+    target_selected = repository.selected(library._MATERIALIZED_CANDIDATE)
+    upstream_selected = repository.selected("20261012-eurusd-h1-r1-upstream-001")
+    target_ex5 = library._source_path(env).with_suffix(".ex5")
+    # Locate the native upstream translation unit within its own design only.
+    upstream_sources = list((workspace / upstream_selected.attempt.design_id / "Experts").glob("*.mq5"))
+    assert len(upstream_sources) == 1
+    upstream_ex5 = upstream_sources[0].with_suffix(".ex5")
+    target_digest = hashlib.sha256(target_ex5.read_bytes()).hexdigest()
+    upstream_digest = hashlib.sha256(upstream_ex5.read_bytes()).hexdigest()
+    assert repository.code_sha256(target_selected.attempt_id) == target_digest
+    assert repository.code_sha256(upstream_selected.attempt_id) == upstream_digest
+    upstream_provenance = service.resolve_provenance(
+        design_id=upstream_selected.attempt.design_id,
+        campaign_id=env.campaign.campaign_id,
+        candidate_id="20261012-eurusd-h1-r1-upstream-001",
+    )
+    assert upstream_provenance.ex5_sha256 == upstream_digest
+    assert provenance.ex5_sha256 == target_digest
+    assert upstream_digest != target_digest
+    assert upstream_provenance.instrumented_source_sha256 != provenance.instrumented_source_sha256
+    assert hashlib.sha256(upstream_sources[0].read_bytes()).hexdigest() == upstream_provenance.instrumented_source_sha256
+    assert hashlib.sha256(library._source_path(env).read_bytes()).hexdigest() == provenance.instrumented_source_sha256
+    artifacts = CandidateArtifacts(
+        ex5_path=library._source_path(env).with_suffix(".ex5"),
+        mq5_path=library._source_path(env), symbol="EURUSD", period="H1",
+        code_sha256=provenance.instrumented_source_sha256,
+        design_id=library._TARGET_DESIGN_ID,
+    )
+    return {
+        "env": env, "candidate": candidate, "design_id": library._TARGET_DESIGN_ID,
+        "provenance": provenance, "artifacts": artifacts,
+        "effective_inputs": effective_inputs, "verification_inputs": verification_inputs,
+        "workspace_root": workspace,
+        "upstream_mq5_path": upstream_sources[0],
+        "upstream_ex5_path": upstream_ex5,
+    }
+
+class _profile_reuse_resume_R1ExternalBoundaryReached(Exception):
+    """Intentional halt before any external Model1 execution or receipt exists."""
+
+def _profile_reuse_resume_prepare_native_profile_plan(target_fixture, *, config, approved, now_fn):
+    """Persist a native automatic-profile plan, stopping at its first Model1 seam.
+
+    The caller supplies its operator-selected AutomaticProfileConfig and approved
+    target, and keeps the original MonkeyPatch.context() alive throughout. This
+    helper neither qualifies upstream evidence nor drives candidate transitions.
+    Returned deps retain the halted boundary; they are not resume dependencies.
+    """
+    import os
+
+    env = target_fixture["env"]
+    assert Path(os.environ["LOCALAPPDATA"]).resolve() == env.tmp_path.resolve() / "localappdata"
+    assert os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY") == "ab" * 32
+    import hashlib
+    from rtb.fidelity import ExecutionFidelityPolicy
+    from rtb.flow.models import StrategyDesign
+    from rtb.optimization.profile_config import AutomaticProfileConfig
+    from rtb.optimization.profile_plan import validate_profile_document
+    from rtb.orchestrator import driver
+    from rtb.orchestrator.models import TesterDeps
+    from rtb.orchestrator.producers import build_optimization_producer
+    from rtb.storage.campaigns import ExecutionProfileRepository
+    from rtb.storage.evidence import StagedOptimizationRepository
+    from rtb.storage.ingest import StrategyBinding
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+    from rtb.strategy_library.materialization import StrategyReuseMagicAuthority
+
+    assert isinstance(config, AutomaticProfileConfig)
+    candidate = target_fixture["candidate"]
+    artifacts = target_fixture["artifacts"]
+    conn = env.conn
+    repository = StagedOptimizationRepository(conn)
+    assert repository.get_plan(candidate.id) is None, "never preseed or replace a plan"
+    assert candidate.campaign_id == env.campaign.id
+    assert candidate.lineage_strategy_id == config.strategy_id
+    fidelity = ExecutionFidelityPolicy()
+    assert config.promotion_shortlist_k == fidelity.shortlist_size
+    design_record = StrategyDesignRepository(conn).get_by_candidate(
+        candidate_row_id=candidate.id,
+    )
+    assert design_record is not None and design_record.design_id == target_fixture["design_id"]
+    design = StrategyDesign.model_validate_json(design_record.design_json)
+    declared_names = frozenset(parameter.name for parameter in design.parameters)
+    assert all(item.name in declared_names for item in config.eligible_parameters)
+    authority = StrategyReuseMagicAuthority(conn)
+    native_binding = authority.dispatch_binding(
+        design_id=design_record.design_id, campaign_row_id=candidate.campaign_id,
+    )
+    assert native_binding is not None
+    binding = StrategyBinding(
+        strategy_id=native_binding.strategy_id, version=native_binding.version,
+        magic_number=native_binding.magic_number, symbol=native_binding.symbol,
+        timeframe=native_binding.timeframe,
+    )
+
+    def verify_source(ex5_path):
+        driver._verify_reused_target_source(
+            conn, candidate=candidate, workspace_root=target_fixture["workspace_root"],
+            staged_ex5_path=Path(ex5_path),
+        )
+
+    verify_source(artifacts.ex5_path)
+    magic = driver._reused_target_magic(
+        conn, artifacts=artifacts, candidate=candidate, binding=binding,
+    )
+    assert magic is not None
+    linked_inputs = authority.dispatch_effective_inputs(
+        design_id=design_record.design_id, campaign_row_id=candidate.campaign_id,
+        candidate_id=candidate.candidate_id,
+    )
+    assert linked_inputs is not None and dict(linked_inputs) == target_fixture["effective_inputs"]
+    parameters = json.loads(candidate.params_json)
+    for item in config.eligible_parameters:
+        assert type(parameters[item.name]) is type(item.baseline)
+        assert parameters[item.name] == item.baseline == linked_inputs[item.name]
+    projection = ExecutionProfileRepository(conn).project_for_campaign(env.campaign.id)
+    profile = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id).runtime_profile
+    assert profile.model == 4, "retain the actual bound decisive profile"
+    reached = []
+
+    class PlanOnlyBoundary:
+        def execute_exploratory(self, **kwargs):
+            saved = repository.get_plan(candidate.id)
+            assert saved is not None, "native producer must persist before external execution"
+            assert hashlib.sha256(saved.plan_json.encode()).hexdigest() == saved.plan_sha256
+            dispatch = kwargs["dispatch"]
+            assert dispatch.stage == "SCREENING_MODEL1_M1_OHLC"
+            assert fidelity.exploration_model == 1
+            assert kwargs["professional_profile"] == profile
+            assert kwargs["candidate"].id == candidate.id
+            assert kwargs["parameters"]["InpMagicNumber"] == magic.magic_number
+            assert all(row.stage == "SCREENING_MODEL1_M1_OHLC"
+                       for row in repository.list_dispatches(candidate.id)), "no Model4 dispatch"
+            document = json.loads(saved.plan_json)
+            assert document["candidate_id"] == candidate.id
+            assert document["selection_only"] is True
+            assert document["schema_version"] == 3
+            assert all(json.loads(point)["InpMagicNumber"] == magic.magic_number
+                       for point in document["points"])
+            reached.append(dispatch)
+            raise _profile_reuse_resume_R1ExternalBoundaryReached()
+
+        def __getattr__(self, name):
+            raise AssertionError(f"unsupported external operation: {name}")
+
+    boundary = PlanOnlyBoundary()
+    deps = driver._target_owned_dispatch_deps(
+        TesterDeps(optimization_fn=build_optimization_producer(boundary)),
+        magic_number=magic.magic_number, effective_inputs=linked_inputs,
+        declared_parameter_names=declared_names, verify_dispatch_fn=verify_source,
+    )
+    try:
+        deps.optimization_fn(
+            conn=conn, approved=approved, campaign=env.campaign, candidate=candidate,
+            artifacts=artifacts, parameters=parameters, config=config,
+            execution_fidelity=fidelity, now_fn=now_fn,
+        )
+    except _profile_reuse_resume_R1ExternalBoundaryReached:
+        assert len(reached) == 1
+    else:
+        raise AssertionError("native producer did not reach the deliberate external halt")
+    saved = repository.get_plan(candidate.id)
+    assert saved is not None
+    assert repository.outcome(reached[0].dispatch_id) is None
+    assert driver._reused_target_magic(
+        conn, artifacts=artifacts, candidate=candidate, binding=binding,
+    ) == magic
+    assert hashlib.sha256(saved.plan_json.encode()).hexdigest() == saved.plan_sha256
+    persisted_profile = validate_profile_document(json.loads(saved.plan_json))
+    assert persisted_profile is not None
+    persisted_baseline = persisted_profile.envelope()['baseline']
+    return {
+        "persisted_baseline": persisted_baseline, "persisted_profile": persisted_profile,
+        **target_fixture, "plan": saved, "dispatch": reached[0], "config": config,
+        "execution_fidelity": fidelity, "target_magic": magic, "binding": binding,
+        "parameters": parameters, "deps": deps, "boundary": boundary,
+        "external_calls": reached,
+    }
+
+def _profile_reuse_resume_prepare_native_resume_case(tmp_path, monkeypatch):
+    """Source-only prepared case; caller owns isolation and the entire patch lifetime.
+
+    capture is a callable receiving one JSON-compatible result. Setup/authentication
+    errors deliberately escape; only the frozen-identity refusal is evidence.
+    No candidate state, native function, profile, plan, or outcome is patched.
+    """
+    from tests import test_mcp_strategy_library as library
+    from rtb.flow.models import StrategyDesign
+    from rtb.optimization.profile_config import AutomaticProfileConfig, EligibleParameter, PercentAxis
+    from rtb.storage.evidence import StagedOptimizationRepository
+    from rtb.storage.strategy_designs import StrategyDesignRepository
+    from rtb.tester.guard import ApprovedTarget
+
+    upstream = _profile_reuse_resume_prepare_native_upstream(tmp_path, monkeypatch=monkeypatch)
+    target = _profile_reuse_resume_prepare_materialized_mint(tmp_path, qualified_env=upstream, fake_mt5=None)
+    env, candidate = target['env'], target['candidate']
+    record = StrategyDesignRepository(env.conn).get_by_candidate(candidate.id)
+    assert record is not None
+    design = StrategyDesign.model_validate_json(record.design_json)
+    params = json.loads(candidate.params_json)
+    eligible = tuple(EligibleParameter(
+        name=p.name, numeric_type='int' if type(params[p.name]) is int else 'real',
+        baseline=params[p.name], min_value=p.minimum, max_value=p.maximum,
+    ) for p in design.parameters if p.optimizable and p.name != 'InpMagicNumber')
+    assert eligible, 'genuine target must declare a non-Magic optimizable parameter'
+    config = AutomaticProfileConfig(
+        axes=tuple(PercentAxis(name=p.name, requested_levels=3) for p in eligible),
+        eligible_parameters=eligible, strategy_id=candidate.lineage_strategy_id,
+        strategy_revision='r1-unchanged-resume', max_grid_points=3,
+        promotion_shortlist_k=2,
+    )
+    terminal = library._terminal_config(library.Mode.RESEARCH, 'research_library_materialize_mint')
+    approved = ApprovedTarget(terminal, research_prefix='C:/MT5')
+    now_fn = lambda: library._CLOCK
+    prepared = _profile_reuse_resume_prepare_native_profile_plan(target, config=config, approved=approved, now_fn=now_fn)
+    repository = StagedOptimizationRepository(env.conn)
+    original = prepared['plan']
+    original_source = target['artifacts'].mq5_path.read_bytes()
+    return locals()
+
+@pytest.fixture
+def _profile_reuse_resume_case(tmp_path, monkeypatch):
+    """Keep environment ownership alive through setup, native readback and controls."""
+    with monkeypatch.context() as owned:
+        owned.setenv('RTB_PROFESSIONAL_EVIDENCE_KEY', 'ab' * 32)
+        for name, directory in (('APPDATA', 'appdata'), ('TEMP', 'temp'), ('TMP', 'temp')):
+            path = tmp_path / directory
+            path.mkdir(exist_ok=True)
+            owned.setenv(name, str(path))
+        context = _profile_reuse_resume_prepare_native_resume_case(tmp_path, owned)
+        try:
+            yield context
+        finally:
+            context['env'].conn.close()
+
+
+def _profile_reuse_resume_configs(context):
+    from rtb.orchestrator.models import PipelineConfigs, SmokeConfig
+    from rtb.robustness.config import MonteCarloConfig
+    from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+    from rtb.walkforward.config import WalkForwardConfig
+
+    eligible = context['eligible'][0]
+    return PipelineConfigs(
+        walk_forward=WalkForwardConfig(n_folds=2, min_fold_days=1),
+        sensitivity=SensitivityConfig(perturbations=(ParameterPerturbation(
+            name=eligible.name, step=1 if eligible.numeric_type == 'int' else 0.01,
+            n_steps=1,
+        ),)), monte_carlo=MonteCarloConfig(), optimization=context['config'],
+        smoke=SmokeConfig(window_days=30),
+        execution_fidelity=context['prepared']['execution_fidelity'],
+    )
+
+
+def _profile_reuse_resume_authenticate(context):
+    import hashlib
+    from rtb.orchestrator import driver
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    target, prepared = context['target'], context['prepared']
+    conn, candidate = context['env'].conn, context['candidate']
+    before = conn.total_changes
+    driver._verify_reused_target_source(
+        conn, candidate=candidate, workspace_root=target['workspace_root'],
+        staged_ex5_path=target['artifacts'].ex5_path,
+    )
+    assert driver._reused_target_magic(
+        conn, artifacts=target['artifacts'], candidate=candidate,
+        binding=prepared['binding'],
+    ) == prepared['target_magic']
+    saved = context['repository'].get_plan(candidate.id)
+    assert saved == context['original']
+    assert hashlib.sha256(saved.plan_json.encode()).hexdigest() == saved.plan_sha256
+    assert validate_profile_document(json.loads(saved.plan_json)) == prepared['persisted_profile']
+    assert conn.total_changes == before
+    return saved
+
+
+def test_profile_reuse_resume_unchanged_native_authority(_profile_reuse_resume_case):
+    """Future correction accepts unchanged authority in preflight and direct driver."""
+    from dataclasses import replace
+    from rtb.campaign.limits import CampaignUsage
+    from rtb.orchestrator import driver
+    from rtb.orchestrator.preflight import _resolve_effective_params
+
+    context = _profile_reuse_resume_case
+    conn, candidate = context['env'].conn, context['candidate']
+    prepared, target = context['prepared'], context['target']
+    original = _profile_reuse_resume_authenticate(context)
+    configs = _profile_reuse_resume_configs(context)
+    params = _resolve_effective_params(conn, candidate)
+    assert params == context['params']
+    changes = conn.total_changes
+    # Do not catch current identity mismatch: it is the intended future RED.
+    verify_robustness_config_usable(conn, candidate=candidate, configs=configs)
+    assert conn.total_changes == changes
+    assert context['repository'].get_plan(candidate.id) == original
+
+    def forbidden_external(*args, **kwargs):
+        raise AssertionError('unexpected external tester callback')
+
+    deps = replace(prepared['deps'], run_backtest_fn=forbidden_external,
+                   parse_report_fn=forbidden_external, compile_ea_fn=forbidden_external)
+    usage = CampaignUsage(candidate_count=1, generation=candidate.generation,
+                          optimization_passes=0, elapsed_runtime_seconds=0.0,
+                          parameter_count=len(context['design'].parameters), complexity_score=1.0)
+    from pathlib import Path
+    from rtb.orchestrator import producers, staged_optimization
+    from rtb.storage.evidence import StagedAttemptAdmissionKind
+
+    repository = context['repository']
+    dispatches = tuple(repository.list_dispatches(candidate.id))
+    assert len(dispatches) == 1
+    dispatch = dispatches[0]
+    changes = conn.total_changes
+    selection = staged_optimization.resolve_staged_attempt(
+        repository, candidate_id=candidate.id,
+        stage=dispatch.stage, ordinal=dispatch.point_ordinal,
+    )
+    assert selection.dispatch == dispatch
+    assert selection.outcome is None
+    assert selection.claimed_uncommitted is True
+    assert selection.recovered_predecessors == ()
+    assert selection.admission is StagedAttemptAdmissionKind.INCOMPLETE_CLAIMED
+    assert conn.total_changes == changes
+    before = len(prepared['external_calls'])
+    # The fixture intentionally halted after claim, before committing an outcome.
+    # Correct identity admits the native producer, not replay of uncertain work.
+    with pytest.raises(staged_optimization.StagedOptimizationBlocked) as caught:
+        driver._step_backtested(
+            conn, approved=context['approved'], campaign=context['env'].campaign,
+            candidate=candidate, params=params, artifacts=target['artifacts'],
+            configs=configs, usage=usage, now_fn=context['now_fn'], deps=deps,
+        )
+    assert str(caught.value) == 'incomplete claimed attempt requires audited recovery'
+    frames = []
+    traceback = caught.value.__traceback__
+    while traceback is not None:
+        code = traceback.tb_frame.f_code
+        frames.append((Path(code.co_filename).resolve(), code.co_qualname,
+                       traceback.tb_lineno))
+        traceback = traceback.tb_next
+    assert any(path == Path(producers.__file__).resolve()
+               and name == 'build_optimization_producer.<locals>.produce'
+               for path, name, _ in frames)
+    assert (Path(staged_optimization.__file__).resolve(), '_execute_point', 134) in frames
+    assert len(prepared['external_calls']) == before
+    assert tuple(repository.list_dispatches(candidate.id)) == dispatches
+    assert staged_optimization.resolve_staged_attempt(
+        repository, candidate_id=candidate.id,
+        stage=dispatch.stage, ordinal=dispatch.point_ordinal,
+    ) == selection
+    assert conn.total_changes == changes
+    assert _profile_reuse_resume_authenticate(context) == original
+    assert target['artifacts'].mq5_path.read_bytes() == context['original_source']
+    assert all(context['repository'].outcome(row.dispatch_id) is None
+               for row in context['repository'].list_dispatches(candidate.id))
+
+
+@pytest.mark.parametrize('change', ('budget', 'input'))
+def test_profile_reuse_resume_changed_identity_refused(_profile_reuse_resume_case, change):
+    """Native frozen validator refuses changed controls without another external call."""
+    from dataclasses import replace
+    from rtb.optimization.profile_plan import frozen_profile_plan
+
+    context = _profile_reuse_resume_case
+    original = _profile_reuse_resume_authenticate(context)
+    prepared = context['prepared']
+    baseline = dict(prepared['persisted_baseline'])
+    config = context['config']
+    if change == 'budget':
+        config = replace(config, max_grid_points=config.max_grid_points + 1)
+    else:
+        from rtb.strategy_library.materialization import StrategyReuseMagicAuthority
+
+        linked = StrategyReuseMagicAuthority(context['env'].conn).dispatch_effective_inputs(
+            design_id=context['target']['design_id'],
+            campaign_row_id=context['candidate'].campaign_id,
+            candidate_id=context['candidate'].candidate_id,
+        )
+        assert linked is not None
+        assert baseline['FastPeriod'] == linked['FastPeriod']
+        baseline['FastPeriod'] += 1
+        config = replace(config, eligible_parameters=tuple(
+            replace(item, baseline=baseline['FastPeriod']) if item.name == 'FastPeriod' else item
+            for item in config.eligible_parameters
+        ))
+        assert baseline['FastPeriod'] != linked['FastPeriod']
+    changes = context['env'].conn.total_changes
+    dispatches = context['repository'].list_dispatches(context['candidate'].id)
+    with pytest.raises(ValueError, match='^automatic profile resume identity differs$'):
+        frozen_profile_plan(context['repository'], context['candidate'].id, baseline, config)
+    assert context['env'].conn.total_changes == changes
+    assert len(prepared['external_calls']) == 1
+    assert context['repository'].list_dispatches(context['candidate'].id) == dispatches
+    assert _profile_reuse_resume_authenticate(context) == original
+
+
+@pytest.mark.parametrize('change', ('source', 'evaluation_link', 'design_label', 'compile_receipt'))
+def test_profile_reuse_resume_native_authority_tamper_refused(_profile_reuse_resume_case, change):
+    """Fail closed on actual source bytes or substituted candidate/design subjects."""
+    from dataclasses import replace
+    from rtb.orchestrator import driver
+
+    context = _profile_reuse_resume_case
+    original = _profile_reuse_resume_authenticate(context)
+    conn, candidate = context['env'].conn, context['candidate']
+    prepared, target = context['prepared'], context['target']
+    changes = conn.total_changes
+    dispatches = context['repository'].list_dispatches(candidate.id)
+    artifacts = target['artifacts']
+    if change == 'source':
+        path = artifacts.mq5_path
+        tampered = context['original_source'] + b'\n// isolated R1 source-tamper control\n'
+        path.write_bytes(tampered)
+        call = lambda: driver._verify_reused_target_source(
+            conn, candidate=candidate, workspace_root=target['workspace_root'],
+            staged_ex5_path=artifacts.ex5_path,
+        )
+    elif change == 'compile_receipt':
+        path = target['workspace_root'] / target['design_id'] / '.rtb-verification' / 'compile-receipt.json'
+        receipt = json.loads(path.read_bytes())
+        assert receipt['source_sha256'] != '0' * 64
+        receipt['source_sha256'] = '0' * 64
+        tampered = json.dumps(receipt, sort_keys=True).encode('utf-8')
+        path.write_bytes(tampered)
+        call = lambda: driver._verify_reused_target_source(
+            conn, candidate=candidate, workspace_root=target['workspace_root'],
+            staged_ex5_path=artifacts.ex5_path,
+        )
+    elif change == 'evaluation_link':
+        substituted = replace(candidate, candidate_id='20261012-eurusd-h1-unlinked-001')
+        call = lambda: driver._reused_target_magic(
+            conn, artifacts=artifacts, candidate=substituted, binding=prepared['binding'],
+        )
+    else:
+        substituted = replace(artifacts, design_id='20261012-eurusd-h1-substituted-001')
+        call = lambda: driver._reused_target_magic(
+            conn, artifacts=substituted, candidate=candidate, binding=prepared['binding'],
+        )
+    with pytest.raises(InputBindingError) as refusal:
+        call()
+    if change in ('source', 'compile_receipt'):
+        from rtb.strategy_library.service import ProvenanceMismatchError
+
+        assert isinstance(refusal.value.__cause__, ProvenanceMismatchError)
+        assert path.read_bytes() == tampered  # Failed bytes are never restored.
+    assert conn.total_changes == changes
+    assert context['repository'].get_plan(candidate.id) == original
+    assert context['repository'].list_dispatches(candidate.id) == dispatches
+    assert len(prepared['external_calls']) == 1
+
+
+def test_profile_reuse_resume_ordinary_baseline_unchanged(_profile_reuse_resume_case):
+    """Native upstream candidate has no reuse link: its declared baseline stays intact."""
+    from dataclasses import replace
+    from rtb.optimization.profile_plan import build_profile_plan
+    from rtb.orchestrator.preflight import _resolve_effective_params
+    from rtb.storage.campaigns import CandidateRepository
+
+    context = _profile_reuse_resume_case
+    conn = context['env'].conn
+    candidate = CandidateRepository(conn).get('20261012-eurusd-h1-r1-upstream-001')
+    assert candidate is not None
+    assert conn.execute(
+        'SELECT 1 FROM strategy_library_evaluation_links WHERE candidate_id=?',
+        (candidate.id,),
+    ).fetchone() is None
+    changes = conn.total_changes
+    parameters = json.loads(candidate.params_json)
+    assert _resolve_effective_params(conn, candidate) == parameters
+    config = replace(context['config'], strategy_id=candidate.lineage_strategy_id)
+    identity = build_profile_plan(parameters, config)
+    assert identity.envelope()['baseline'] == parameters
+    assert conn.total_changes == changes
+    _assert_profile_reuse_resume_ordinary_native_preflight_is_read_only(
+        context['tmp_path'] / 'ordinary-preflight',
+    )
+
+
+def _assert_profile_reuse_resume_ordinary_native_preflight_is_read_only(tmp_path):
+    """Ordinary setup is independent of the target-bound reuse dependencies."""
+    from rtb.orchestrator.preflight import (
+        _resolve_effective_params,
+        auto_profile_baseline_parameters,
+    )
+    from rtb.storage.db import connect
+    from tests.test_orchestrator_driver import _configs
+
+    tmp_path.mkdir()
+    conn = connect(tmp_path / 'ordinary.db')
+    try:
+        campaign = _make_campaign(conn, campaign_id="ordinary-preflight")
+        strategy = StrategyRepository(conn).register(
+            strategy_id="ordinary-preflight", version=1, magic_number=_MAGIC,
+            symbol=_SYMBOL, timeframe=_TIMEFRAME, created_at_utc=_NOW,
+        )
+        candidate = _make_unlinked_candidate(
+            conn, campaign=campaign, candidate_id="ordinary-preflight",
+            strategy=strategy,
+        )
+        ordinary_configs = _configs()
+        before = conn.total_changes
+        baseline = _resolve_effective_params(conn, candidate)
+        assert StrategyDesignRepository(conn).get_by_candidate(candidate.id) is None
+        assert auto_profile_baseline_parameters(conn, candidate) == baseline
+        verify_robustness_config_usable(
+            conn, candidate=candidate, configs=ordinary_configs,
+        )
+        assert _resolve_effective_params(conn, candidate) == baseline
+        assert conn.total_changes == before
+    finally:
+        conn.close()
