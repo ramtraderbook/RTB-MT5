@@ -306,3 +306,121 @@ def test_new_envelope_unknown_outer_schema_refuses(schema):
     plan = build_profile_plan(base, config)
     with pytest.raises(ValueError, match="schema"):
         validate_profile_document({"schema_version": schema, "profile_plan": plan.envelope()})
+
+
+@pytest.mark.parametrize("axes,budget,expected", [
+    (0, 1, "a1199894c226567f771fbde7bef5aeadefbdf643b5e26cec14a3e83919d412f7"),
+    (2, 7, "e530bdea1d806066f4ae6018bce66f3ba4758bd521fecdcf195acde2da27d13f"),
+    (7, 500, "a3520477fecd2d2a47fb6f0a47e6eb36def84de2ab9ed1a3894a1214a1f1e9d6"),
+    (7, 1000, "79cd43d4c4a12ab60550c3931a9e3f0edaf17ad25c9c418bf8d7fd6d94529e70"),
+])
+def test_committed_t0_absolute_envelope_golden_bytes_and_ids(axes, budget, expected):
+    # Golden vectors derived from committed d3ebb278 planner, not the current implementation.
+    base, config = configuration(axes, budget)
+    plan = build_profile_plan(base, config)
+    assert hashlib.sha256(plan.envelope_json.encode()).hexdigest() == expected
+    assert validate_profile_envelope(plan.envelope()).envelope_json == plan.envelope_json
+
+
+@pytest.mark.parametrize("budget", [1, 500, 1000])
+def test_joint_percent_all_axes_reordering_seed_bounds_and_legacy_truncation(budget):
+    from rtb.optimization.profile_config import PercentAxis
+
+    names = tuple(f"p{i:02}" for i in range(7))
+    base = dict.fromkeys(names, 10)
+    config = AutomaticProfileConfig(
+        tuple(PercentAxis(name) for name in names),
+        tuple(EligibleParameter(name, "int", 10, 0, 100) for name in names),
+        "strategy", "r1", budget,
+    )
+    plan = build_profile_plan(base, config)
+    raw = plan.envelope()
+    assert raw["N"] == "78125" and raw["P"] == budget
+    assert len(raw["domains"]) == 7 and len({p["point_id"] for p in raw["points"]}) == budget
+    assert all(sum(hits) == budget for hits in raw["planned_hits"].values())
+    assert raw["points"][0]["parameters"] == base
+    reordered = build_profile_plan(dict(reversed(list(base.items()))), replace(
+        config, axes=tuple(reversed(config.axes)),
+        eligible_parameters=tuple(reversed(config.eligible_parameters)),
+    )).envelope()
+    assert reordered["points"] == raw["points"]
+    assert reordered["domain_digest"] == raw["domain_digest"]
+    assert build_profile_plan(base, replace(config, seed_label="different")).envelope() != raw
+    assert plan.normalization_bounds() == dict.fromkeys(names, ("8", "12"))
+    assert validate_profile_envelope(raw).envelope_json == plan.envelope_json
+    malformed = json.loads(plan.envelope_json)
+    malformed["config"]["axes"][0]["mode"] = "percent-v2"
+    with pytest.raises(ValueError):
+        validate_profile_envelope(malformed)
+
+
+def test_mixed_absolute_percent_and_zero_axes_retain_every_declaration():
+    from rtb.optimization.profile_config import PercentAxis
+
+    config = AutomaticProfileConfig(
+        (OptimizationAxis("absolute", 1, 1), PercentAxis("percent"), PercentAxis("constant")),
+        (EligibleParameter("absolute", "int", 10, 0, 100),
+         EligibleParameter("percent", "real", -10.0, -100, 0),
+         EligibleParameter("constant", "int", 0, 0, 100)),
+        "strategy", "r1", 500,
+    )
+    base = {"absolute": 10, "percent": -10.0, "constant": 0, "fixed": "untouched"}
+    plan = build_profile_plan(base, config)
+    assert plan.envelope()["N"] == "15"
+    assert len(plan.envelope()["domains"]) == 3
+    assert "constant" not in plan.normalization_bounds()
+    assert all(point.params["fixed"] == "untouched" for point in plan.grid())
+    clipped = replace(config, axes=(PercentAxis("absolute", min_value=9, max_value=11),))
+    assert build_profile_plan(base, clipped).envelope()["domains"][0]["invalid_count"] == 2
+    absolute = replace(config, axes=(OptimizationAxis("absolute", 1, 2, 9, 11),))
+    with pytest.raises(OptimizationGridError, match="bounds"):
+        build_profile_plan(base, absolute)
+    with pytest.raises(OptimizationGridError, match="baseline"):
+        build_profile_plan({**base, "absolute": 20}, clipped)
+
+
+def test_percentage_huge_space_has_only_domain_and_budget_iterations(monkeypatch):
+    import rtb.optimization.profile_domains as domains_module
+    import rtb.optimization.profile_plan as planner_module
+    from rtb.optimization.profile_config import PercentAxis
+
+    def bounded_range(*args):
+        result = range(*args)
+        assert len(result) <= 1000
+        return result
+
+    monkeypatch.setattr(planner_module, "range", bounded_range, raising=False)
+    monkeypatch.setattr(domains_module, "range", bounded_range, raising=False)
+    names = tuple(f"p{i:02}" for i in range(15))
+    config = AutomaticProfileConfig(
+        tuple(PercentAxis(name, percent=18, requested_levels=37) for name in names),
+        tuple(EligibleParameter(name, "int", 100, 0, 200) for name in names),
+        "strategy", "r1", 500,
+    )
+    raw = build_profile_plan(dict.fromkeys(names, 100), config).envelope()
+    assert raw["N"] == str(37**15) and int(raw["N"]) > 2**64
+    assert raw["P"] == 500 and len(raw["domains"]) == 15
+
+
+def test_percentage_joint_native_runner_uses_bounded_fake_outcomes_with_zero_external_calls():
+    from backend.tests.test_optimization_runner import _FakeTester, _metrics
+
+    from rtb.optimization.profile_config import PercentAxis
+
+    config = AutomaticProfileConfig(
+        (PercentAxis("p"),), (EligibleParameter("p", "int", 10, 0, 100),),
+        "strategy", "r1", 5,
+    )
+    base = {"p": 10}
+    plan = build_profile_plan(base, config)
+    fake = _FakeTester([_metrics(net_profit=100.0)] * 5)
+    result = run_optimization(
+        object(), "fake.ex5", plan.grid(), config, base_params=base,
+        symbol="EURUSD", period="H1", from_date=date(2020, 1, 1), to_date=date(2020, 2, 1),
+        run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn,
+    )
+    assert len(fake.run_backtest_calls) == 5
+    assert len(result.point_results) == 5
+    assert [dict(call["inputs"]) for call in fake.run_backtest_calls] == [
+        dict(point.params) for point in plan.grid()
+    ]

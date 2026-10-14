@@ -36,6 +36,8 @@ from collections.abc import Mapping
 from rtb.sensitivity.config import SensitivityConfig
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.models import GridPoint
+from rtb.sensitivity.profile_config import PercentageOatConfig
+from rtb.sensitivity.profile_plan import build_percentage_oat_plan
 
 __all__ = ["generate_perturbation_grid"]
 
@@ -66,6 +68,8 @@ def generate_perturbation_grid(
 
     Raises `GridSpecError` -- fail-closed, BEFORE any point is generated
     -- per this module's docstring."""
+    if isinstance(config, PercentageOatConfig):
+        return build_percentage_oat_plan(base_params, config).grid()
     total = 1 + sum(2 * perturbation.n_steps for perturbation in config.perturbations)
     if total > config.max_grid_points:
         raise GridSpecError(
