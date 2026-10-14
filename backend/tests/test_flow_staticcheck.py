@@ -2703,6 +2703,19 @@ class TestTradeResultUncheckedIsDetected:
             source = f"void f(){{ const double lot = 0.1; ulong ticket = 1; {call}; }}"
             assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source), call
 
+    def test_book_getter_is_readonly_but_native_inventory_stays_forbidden(self) -> None:
+        from rtb.flow.staticcheck import _CHECKED_TRADE_WRAPPERS
+
+        assert "ReadOwnBook" not in _CHECKED_TRADE_WRAPPERS
+        codes = self._codes(
+            "void OnTick(){ int p, o; Trade_ReadOwnBook(g_ctx, p, o); }"
+        )
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in codes
+        assert StaticCheckCode.POSITION_BYPASS not in codes
+        assert StaticCheckCode.POSITION_BYPASS in self._codes(
+            "void OnTick(){ int p = PositionsTotal(); }"
+        )
+
     def test_result_predicate_is_deliberately_not_covered(self) -> None:
         """`Trade_ResultIsSuccess` is a pure predicate over a retcode.
         Discarding it is dead code, not a state desynchronisation, so it

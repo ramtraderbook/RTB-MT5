@@ -560,6 +560,21 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
+**Checked own book (1.15.0).** Read-only `Trade_ReadOwnBook(ctx, own_positions,
+own_pending)` counts context-symbol/magic positions and all six resting order types,
+including limits and stop-limits, without journal activation, files or global cache.
+Only true authorizes consuming counts; false clears both outputs but is NOT flat proof.
+Two checked inventories must agree on totals, ordered tickets and identity/properties;
+invalid context, failed reads, duplicate tickets, unsupported kinds, nonfinite/nonpositive
+volume, negative totals or more than 4096 positions/orders refuse. Work is bounded
+(two passes, bounded duplicate comparisons). Churn observed between scans refuses,
+including an order filling between the position and order scans; this is cooperative
+observation, not an atomic broker transaction or protection against changes wholly
+between observations. Existing count, admission, pending and stop APIs are unchanged.
+The getter is not a checked mutating wrapper; generated native-book bypass bans remain.
+Synthetic mirror/source checks are not native compilation or broker runtime proof.
+Existing workspace pins are not rewritten.
+
 **Owned-close history query (1.14.0).** Read-only
 `Trade_ReadOwnCloseBetween(ctx, from_time, to_time, has_close)` checks an inclusive
 broker-time window, including manual exits with zero exit magic, through market

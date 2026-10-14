@@ -26,6 +26,101 @@
 #include "SignalLogger.mqh"
 #include "RiskSizing.mqh"
 
+// Public read-only API: Trade_ReadOwnBook(ctx, own_positions, own_pending).
+// Consume outputs ONLY on true; zero on false is NOT proof of flatness.
+// Two bounded, checked inventories must agree, including ticket/property identity.
+// Cooperative observation, not an atomic broker transaction: transient changes
+// wholly between observations cannot be excluded. No journal, files or cache.
+bool Trade_ReadOwnBook(const SStrategyContext &ctx, int &own_positions, int &own_pending)
+  {
+   own_positions = 0;
+   own_pending = 0;
+   if(ctx.symbol == "" || ctx.magic <= 0) return false;
+   ulong position_tickets[4096], order_tickets[4096];
+   string position_facts[4096], order_facts[4096];
+   int first_positions = -1, first_orders = -1;
+   int counted_positions = 0, counted_orders = 0;
+   for(int pass = 0; pass < 2; pass++)
+     {
+      ResetLastError();
+      int positions = PositionsTotal();
+      if(GetLastError() != 0 || positions < 0 || positions > 4096) return false;
+      ResetLastError();
+      int orders = OrdersTotal();
+      if(GetLastError() != 0 || orders < 0 || orders > 4096) return false;
+      if(pass == 1 && (positions != first_positions || orders != first_orders)) return false;
+      first_positions = positions;
+      first_orders = orders;
+      counted_positions = 0;
+      counted_orders = 0;
+      for(int i = 0; i < positions; i++)
+        {
+         ResetLastError();
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || GetLastError() != 0 || !PositionSelectByTicket(ticket)) return false;
+         long identity, identifier, magic, type;
+         string symbol;
+         double volume;
+         if(!PositionGetInteger(POSITION_TICKET, identity) || (ulong)identity != ticket
+            || !PositionGetInteger(POSITION_IDENTIFIER, identifier) || identifier <= 0
+            || !PositionGetInteger(POSITION_MAGIC, magic) || magic < 0
+            || !PositionGetString(POSITION_SYMBOL, symbol) || symbol == ""
+            || !PositionGetInteger(POSITION_TYPE, type)
+            || (type != POSITION_TYPE_BUY && type != POSITION_TYPE_SELL)
+            || !PositionGetDouble(POSITION_VOLUME, volume)
+            || !MathIsValidNumber(volume) || volume <= 0.0) return false;
+         string facts = StringFormat("%I64d|%I64d|%I64d|%.17g|", identifier, magic, type, volume) + symbol;
+         if(pass == 0)
+           {
+            for(int j = 0; j < i; j++)
+               if(position_tickets[j] == ticket) return false;
+            position_tickets[i] = ticket;
+            position_facts[i] = facts;
+           }
+         else if(position_tickets[i] != ticket || position_facts[i] != facts) return false;
+         if(symbol == ctx.symbol && magic == ctx.magic) counted_positions++;
+        }
+      for(int i = 0; i < orders; i++)
+        {
+         ResetLastError();
+         ulong ticket = OrderGetTicket(i);
+         if(ticket == 0 || GetLastError() != 0 || !OrderSelect(ticket)) return false;
+         long identity, magic, type, state, setup;
+         string symbol;
+         double volume;
+         if(!OrderGetInteger(ORDER_TICKET, identity) || (ulong)identity != ticket
+            || !OrderGetInteger(ORDER_TIME_SETUP_MSC, setup) || setup <= 0
+            || !OrderGetInteger(ORDER_MAGIC, magic) || magic < 0
+            || !OrderGetString(ORDER_SYMBOL, symbol) || symbol == ""
+            || !OrderGetInteger(ORDER_TYPE, type)
+            || !OrderGetInteger(ORDER_STATE, state)
+            || (state != ORDER_STATE_PLACED && state != ORDER_STATE_PARTIAL)
+            || !OrderGetDouble(ORDER_VOLUME_CURRENT, volume)
+            || !MathIsValidNumber(volume) || volume <= 0.0) return false;
+         if(type != ORDER_TYPE_BUY_LIMIT && type != ORDER_TYPE_SELL_LIMIT
+            && type != ORDER_TYPE_BUY_STOP && type != ORDER_TYPE_SELL_STOP
+            && type != ORDER_TYPE_BUY_STOP_LIMIT && type != ORDER_TYPE_SELL_STOP_LIMIT) return false;
+         string facts = StringFormat("%I64d|%I64d|%I64d|%I64d|%.17g|", setup, magic, type, state, volume) + symbol;
+         if(pass == 0)
+           {
+            for(int j = 0; j < i; j++)
+               if(order_tickets[j] == ticket) return false;
+            order_tickets[i] = ticket;
+            order_facts[i] = facts;
+           }
+         else if(order_tickets[i] != ticket || order_facts[i] != facts) return false;
+         if(symbol == ctx.symbol && magic == ctx.magic) counted_orders++;
+        }
+      ResetLastError();
+      if(positions != PositionsTotal() || GetLastError() != 0) return false;
+      ResetLastError();
+      if(orders != OrdersTotal() || GetLastError() != 0) return false;
+     }
+   own_positions = counted_positions;
+   own_pending = counted_orders;
+   return true;
+  }
+
 // Public read-only API: Trade_ReadOwnCloseBetween(ctx, from_time, to_time,
 // has_close). Inclusive broker-time seconds; callers MUST check its boolean.
 // No persistent cache: selection and position-entry lineage are rebuilt each call.
