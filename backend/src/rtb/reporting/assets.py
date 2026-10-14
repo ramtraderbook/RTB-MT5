@@ -188,6 +188,9 @@ def load_page_assets(page: str) -> PageAssets:
             f"page {page!r} has no {_PAGE_SCRIPT} at {page_script} -- the shared kit draws "
             "nothing on its own, so the document would render as an empty skeleton"
         )
+    if page in ("grid", "sensitivity"):
+        css_parts.append(_read(shared / "profile-evidence.css"))
+        js_parts.append(_read(shared / "profile-evidence.js"))
     js_parts.append(_read(page_script))
 
     return PageAssets(css="\n".join(css_parts), js="\n".join(js_parts))

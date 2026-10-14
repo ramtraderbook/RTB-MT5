@@ -28,6 +28,69 @@ from __future__ import annotations
 __all__ = ["COPY"]
 
 COPY: dict[str, object] = {
+    # Persisted profile descriptions; no UI verdict or receipt authority.
+    "pe_title": "Perfil de evidencia persistida",
+    "pe_unknown": "No disponible",
+    "pe_unavailable": "Evidencia de perfil no disponible: el informe original sigue accesible.",
+    "pe_oat": (
+        "OAT separado: integridad de entradas, no autoridad de ejecución completa "
+        "ni interacción conjunta."
+    ),
+    "pe_joint": "Población conjunta de esta etapa; no combinar Model1 con shortlist Model4 u OAT.",
+    "pe_population": "Etapa · modelo observado · ventana · moneda · base de drawdown",
+    "pe_selection": "Selección",
+    "pe_execution": "Ejecución",
+    "pe_count": "Cantidad",
+    "pe_value": "Valor observado",
+    "pe_N": "N · espacio teórico de esta etapa",
+    "pe_P": "P · puntos planificados",
+    "pe_A": "A · identidades admitidas",
+    "pe_C": "C · identidades completadas",
+    "pe_coverage": "Cobertura exacta",
+    "pe_planned": "Planificados",
+    "pe_completed": "Completados",
+    "pe_source_N": "N del plan fuente (no denominador escalar OAT)",
+    "pe_raw": "Lanzamientos / reintentos / reutilización / fallos: null significa desconocido",
+    "pe_descriptive": (
+        "Descripciones empíricas, sin umbral PASS/FAIL ni garantía de robustez o beneficio."
+    ),
+    "pe_loss_zero": "Pérdida / cero: valores observados, no ausencia",
+    "pe_baseline_selected": "Base / seleccionado: identidad, no garantía",
+    "pe_excluded": "Excluido por objetivo: no excluye otras métricas válidas",
+    "pe_unmeasured": "Sin medición completada",
+    "pe_metrics": "Disponibilidad y distribución por métrica",
+    "pe_denominator": "Denominador · planned = plan; measured_rows_only = filas medidas",
+    "pe_state": "Estado",
+    "pe_valid": "Válidos",
+    "pe_missing": "Ausentes",
+    "pe_nonfinite": "No finitos",
+    "pe_n": "n válido",
+    "pe_reasons": "Motivos persistidos",
+    "pe_statistic": "Estadístico",
+    "pe_distribution": "Distribución persistida",
+    "pe_availability": "Disponibilidad",
+    "pe_cdf": "CDF empírica · fracciones exactas",
+    "pe_fraction": "Acumulados / n",
+    "pe_singleton": (
+        "Una observación: dispersión y cuartiles no disponibles, no estabilidad."
+    ),
+    "pe_point_availability": "Disponibilidad por identidad",
+    "pe_point": "Identidad",
+    "pe_neighbours": "Vecinos inmediatos · diagnóstico descriptivo",
+    "pe_support": "Soporte",
+    "pe_gaps": "Diferencias centro–vecinos",
+    "pe_support_order": (
+        "Soporte: esperados / planificados / válidos completados; "
+        "insuficiente no significa fallo."
+    ),
+    "pe_axes": "Todos los ejes y niveles efectivos",
+    "pe_level": "Nivel efectivo",
+    "pe_unvisited": "Índices de niveles sin visitas completadas",
+    "pe_source_planned": "Plan fuente OAT · geometría, no ejecución",
+    "pe_legend_unavailable": "Métrica no disponible",
+    "pe_hit_range": "Visitas mínimas / máximas",
+    "pe_constant": "Eje constante conservado; no aporta vecinos.",
+    "pe_context": "Método, semilla, versiones y contexto fuente (metadatos no otorgan autoridad)",
     # ---- calendar -----------------------------------------------------
     "months_short": [
         "Ene", "Feb", "Mar", "Abr", "May", "Jun",

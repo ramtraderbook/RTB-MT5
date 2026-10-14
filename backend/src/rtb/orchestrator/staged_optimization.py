@@ -210,6 +210,29 @@ def _objective(outcome: Mapping[str, object]) -> str:
     return str(value)
 
 
+def _freeze_profile_document(repository, candidate_id, document, profile_plan):
+    """Freeze opt-in points before dispatch; legacy serialization stays byte-identical."""
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    if profile_plan is None:
+        return document, None
+    document["profile_plan"] = profile_plan
+    validated = validate_profile_document(document)
+    saved = repository.get_plan(candidate_id)
+    if saved is not None:
+        if hashlib.sha256(saved.plan_json.encode()).hexdigest() != saved.plan_sha256:
+            raise ValueError("staged plan digest differs")
+        stored = json.loads(saved.plan_json)
+        validate_profile_document(stored)
+        if _json(stored) != _json(document):
+            raise ValueError("staged resume plan identity differs")
+        document = stored
+    if validated is not None:
+        # Read parameters from the frozen document, never a replacement sampled tuple.
+        return document, tuple(json.loads(point) for point in document["points"])
+    return document, None
+
+
 def run_staged_optimization(
     repository: StagedOptimizationRepository, *, candidate_id: int,
     points: tuple[Mapping[str, object], ...], policy: PromotionPolicyV1,
@@ -217,18 +240,22 @@ def run_staged_optimization(
     decisive_context: Mapping[str, object] | None = None,
     minimum_trades_per_point: int = 1,
     screening_loss_validator: Callable[[], tuple] | None = None,
+    profile_plan: Mapping[str, object] | None = None,
 ) -> StagedOptimizationResult:
     point_json = tuple(_json(dict(point)) for point in points)
     context = dict(decisive_context or {})
     context.update({"minimum_trades": minimum_trades_per_point,
                     "objective_name": "net_profit_over_max_drawdown",
                     "professional_stage": "optimization"})
-    plan_json = _json({"candidate_id": candidate_id, "points": list(point_json),
+    document = {"candidate_id": candidate_id, "points": list(point_json),
                        "promotion_policy": json.loads(policy.canonical_json()),
                        "decisive_context": context,
                        "minimum_trades_per_point": minimum_trades_per_point,
-                       "schema_version": 2})
-    plan = repository.append_plan(candidate_id, plan_json, now_fn())
+                       "schema_version": 2}
+    document, frozen = _freeze_profile_document(repository, candidate_id, document, profile_plan)
+    if frozen is not None:
+        points = frozen
+    plan = repository.append_plan(candidate_id, _json(document), now_fn())
     screening: list[ScreeningPointV1] = []
     for ordinal, point in enumerate(points):
         outcome = _execute_point(
@@ -292,6 +319,7 @@ def run_funnel_selection(
     execute: Execution, now_fn: Callable[[], str],
     minimum_trades_per_point: int = 1,
     screening_loss_validator: Callable[[], tuple] | None = None,
+    profile_plan: Mapping[str, object] | None = None,
 ) -> FunnelSelectionResult:
     """Freeze an ordered selection shortlist whose length is between
     ``minimum_k`` and the frozen ``shortlist_size``.
@@ -299,14 +327,17 @@ def run_funnel_selection(
     if policy.shortlist_k != 2:
         raise ValueError("funnel selection requires a frozen shortlist of two")
     point_json = tuple(_json(dict(point)) for point in points)
-    plan_json = _json({
+    document = {
         "candidate_id": candidate_id, "points": list(point_json),
         "promotion_policy": json.loads(policy.canonical_json()),
         "decisive_context": {},
         "minimum_trades_per_point": minimum_trades_per_point,
         "schema_version": 3, "selection_only": True,
-    })
-    plan = repository.append_plan(candidate_id, plan_json, now_fn())
+    }
+    document, frozen = _freeze_profile_document(repository, candidate_id, document, profile_plan)
+    if frozen is not None:
+        points = frozen
+    plan = repository.append_plan(candidate_id, _json(document), now_fn())
     screening: list[ScreeningPointV1] = []
     for ordinal, point in enumerate(points):
         outcome = _execute_point(

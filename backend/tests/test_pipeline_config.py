@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
+
+import pytest
 
 from rtb.api.models import RobustnessConfigRequest
 from rtb.fidelity import ExecutionFidelityPolicy
@@ -148,3 +150,130 @@ def test_canonical_json_matches_requires_canonical_shape_except_numeric_type() -
     assert not canonical_json_matches('{"value":1}', '{"value":1e0}')
     assert not canonical_json_matches('{"value":1}', '{"value":NaN}')
     assert not canonical_json_matches('{"value":1}', '{"value":1,"value":1}')
+
+
+@pytest.mark.parametrize("budget", [1, 500, 1000])
+def test_automatic_profile_api_and_loader_bind_exact_raw_bytes(tmp_path, budget):
+    from rtb.optimization.config import OptimizationAxis
+    from rtb.optimization.grid import generate_optimization_grid
+    from rtb.optimization.profile_config import AutomaticProfileConfig, EligibleParameter
+    from rtb.serialization import canonical_config_json
+
+    config = AutomaticProfileConfig(
+        axes=tuple(OptimizationAxis(f"p{i}", 1.0, 2) for i in range(7)),
+        eligible_parameters=tuple(EligibleParameter(f"p{i}", "int", 2, 0, 4)
+                                  for i in range(7)),
+        strategy_id="approved-strategy", strategy_revision="revision-1", max_grid_points=budget,
+        promotion_shortlist_k=2,
+    )
+    payload = {"walk_forward": {}, "sensitivity": {"perturbations": [{"name": "p0", "step": 1}]},
+               "monte_carlo": {}, "optimization": asdict(config),
+               "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+                                     "validation_days": 30, "step_days": 30}}
+    request = RobustnessConfigRequest(**payload)
+    assert request.optimization.to_config() == config
+    assert request.to_canonical_json().optimization_json == canonical_config_json(config)
+    raw = json.dumps(payload | {"smoke": {"window_days": 1}}, indent=3).encode()
+    target = tmp_path / "profile.json"
+    target.write_bytes(raw)
+    loaded = load_profile_document(target)
+    assert loaded.profile.optimization == config
+    assert loaded.sha256 == hashlib.sha256(raw).hexdigest()
+    assert len(generate_optimization_grid(dict.fromkeys((f"p{i}" for i in range(7)), 2),
+                                         loaded.profile.optimization)) == budget
+
+
+@pytest.mark.parametrize("change", [
+    {"mode": None}, {"mode": "unknown"}, {"mode": "percent-v1"},
+    {"max_grid_points": None}, {"max_grid_points": True}, {"max_grid_points": 1001},
+    {"eligible_parameters": []}, {"strategy_revision": ""},
+])
+def test_automatic_profile_api_and_loader_refuse_malformed_controls(tmp_path, change):
+    from pydantic import ValidationError
+
+    from rtb.optimization.errors import OptimizationError
+
+    optimization = {
+        "mode": "automatic-profile-v1", "axes": [{"name": "p", "step": 1}],
+        "max_grid_points": 500, "strategy_id": "strategy", "strategy_revision": "r1",
+        "promotion_shortlist_k": 2,
+        "eligible_parameters": [{"name": "p", "numeric_type": "int", "baseline": 2,
+                                 "min_value": 0, "max_value": 4}],
+    } | change
+    payload = {"walk_forward": {}, "sensitivity": {"perturbations": [{"name": "p0", "step": 1}]},
+               "monte_carlo": {}, "optimization": optimization,
+               "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+                                     "validation_days": 30, "step_days": 30}}
+    with pytest.raises((ValidationError, OptimizationError)):
+        RobustnessConfigRequest(**payload).to_canonical_json()
+    target = tmp_path / "refused.json"
+    target.write_text(json.dumps(payload | {"smoke": {"window_days": 1}}), encoding="utf-8")
+    with pytest.raises((ValueError, OptimizationError)):
+        load_profile(target)
+
+
+def percentage_payload():
+    from rtb.optimization.profile_config import (
+        AutomaticProfileConfig,
+        EligibleParameter,
+        PercentAxis,
+    )
+    from rtb.sensitivity.profile_config import PercentageOatConfig
+
+    eligible = (EligibleParameter("period", "int", 10, 0, 100, "bars"),)
+    axes = (PercentAxis("period"),)
+    return {
+        "walk_forward": {}, "monte_carlo": {},
+        "optimization": asdict(AutomaticProfileConfig(
+            axes, eligible, "strategy", "r1", 500, promotion_shortlist_k=2,
+        )),
+        "sensitivity": asdict(PercentageOatConfig(axes, eligible, "strategy", "r1")),
+        "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+                              "validation_days": 30, "step_days": 30},
+    }
+
+
+def test_percentage_joint_oat_api_and_both_loaders_preserve_pinned_bytes(tmp_path):
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+    from rtb.serialization import canonical_config_json
+
+    payload = percentage_payload()
+    api = RobustnessConfigRequest(**payload)
+    pinned = api.to_canonical_json()
+    raw = json.dumps(payload | {"smoke": {"window_days": 1}}, indent=3).encode()
+    target = tmp_path / "percentage-profile.json"
+    target.write_bytes(raw)
+    loaded = load_profile_document(target)
+    direct = load_pipeline_configs(json.loads(raw))
+    for name in ("optimization", "sensitivity"):
+        expected = getattr(pinned, name + "_json")
+        assert canonical_config_json(getattr(loaded.profile, name)) == expected
+        assert canonical_config_json(getattr(direct, name)) == expected
+        assert canonical_config_json(getattr(api, name).to_config()) == expected
+    assert loaded.sha256 == hashlib.sha256(raw).hexdigest()
+    assert json.loads(pinned.sensitivity_json)["max_neighbor_profit_degradation"] == 0.5
+
+
+@pytest.mark.parametrize("section", ["optimization", "sensitivity"])
+@pytest.mark.parametrize("change", [
+    {"mode": "percent-v2"}, {"percent": True}, {"percent": None},
+    {"requested_levels": 4}, {"requested_levels": None},
+])
+def test_percentage_api_and_loaders_refuse_malformed_axis_controls(tmp_path, section, change):
+    from pydantic import ValidationError
+
+    from rtb.optimization.errors import OptimizationError
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+    from rtb.sensitivity.errors import SensitivityError
+
+    payload = percentage_payload()
+    key = "axes" if section == "optimization" else "perturbations"
+    payload[section][key][0].update(change)
+    with pytest.raises((ValidationError, OptimizationError, SensitivityError)):
+        RobustnessConfigRequest(**payload).to_canonical_json()
+    raw = payload | {"smoke": {"window_days": 1}}
+    target = tmp_path / "invalid-percentage-profile.json"
+    target.write_text(json.dumps(raw), encoding="utf-8")
+    for load in (lambda: load_profile_document(target), lambda: load_pipeline_configs(raw)):
+        with pytest.raises((ValueError, OptimizationError, SensitivityError)):
+            load()

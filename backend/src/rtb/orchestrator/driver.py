@@ -116,7 +116,7 @@ from rtb.campaign.pipeline import (
     record_compile_result,
     record_optimization_rejection,
     record_revalidation_rejection,
-        record_selected_revalidation_expectancy_rejection,
+    record_selected_revalidation_expectancy_rejection,
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
@@ -169,10 +169,11 @@ from rtb.causality import CausalityPreconditionError
 from rtb.causality.precondition import require_oos_causality_precondition
 from rtb.causality.storage import CausalityEvidenceRepository
 from rtb.fidelity import RevalidationOutcome
-from rtb.flow.verification import TARGET_MAGIC_INPUT_NAME
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import FunnelSelectionResult, StagedOptimizationResult
+from rtb.optimization.profile_config import AutomaticProfileConfig
+from rtb.optimization.profile_plan import frozen_profile_plan
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.bootstrap import compose_campaign_usage
 from rtb.orchestrator.errors import (
@@ -197,7 +198,9 @@ from rtb.orchestrator.models import (
     WinnerRevalidationTechnicalInconclusiveError,
 )
 from rtb.orchestrator.preflight import (
+    _dispatch_parameters,
     _resolve_effective_params,
+    auto_profile_baseline_parameters,
     verify_robustness_config_usable,
 )
 from rtb.orchestrator.producers import _report_from_payload
@@ -2631,6 +2634,17 @@ def _step_backtested(
         ).fetchone()
         is not None
     )
+    if isinstance(configs.optimization, AutomaticProfileConfig):
+        if not profile_bound:
+            raise InputBindingError("automatic profile requires persisted profile-bound execution")
+        if candidate.lineage_strategy_id != configs.optimization.strategy_id:
+            raise InputBindingError("automatic profile strategy reference differs from candidate")
+        from rtb.storage.evidence import StagedOptimizationRepository
+
+        grid = frozen_profile_plan(
+            StagedOptimizationRepository(conn), candidate.id,
+            auto_profile_baseline_parameters(conn, candidate), configs.optimization,
+        ).grid()
     trial_receipts = ()
     try:
         # The only valid screening checkpoint follows Model1 robustness.
@@ -2892,12 +2906,22 @@ def _emit_staged_optimization_grid(
                 "objective": outcome["objective"],
                 "selectable": outcome["selectable"],
             })
+        from rtb.orchestrator.profile_evidence_binding import bind_staged_profile_evidence
         from rtb.reporting.builders import grid_from_staged_evidence
 
+        try:
+            profile_evidence = bind_staged_profile_evidence(
+                conn, candidate_id=candidate.id, result=result,
+                report_root=Path(artifacts.jobs_cwd or "backend/var/tester_jobs") / "exploratory",
+            )
+        except Exception:
+            _LOG.exception("optional staged optimization profile evidence is unavailable")
+            profile_evidence = None
         summary = grid_from_staged_evidence(
             base_params=json.loads(result.winner_parameters_json),
             evidence=evidence,
             winner_ordinal=result.winner_ordinal,
+            profile_evidence_json=profile_evidence,
             identity=_report_identity(
                 campaign=campaign, candidate=candidate, artifacts=artifacts, stage="optimization"
             ),
@@ -3005,6 +3029,7 @@ def _emit_robustness_page(
     stage: str,
     real_max_drawdown: float | None = None,
     real_net_profit: float | None = None,
+    profile_context: object | None = None,
 ) -> None:
     """The dedicated page for ONE robustness stage.
 
@@ -3055,8 +3080,14 @@ def _emit_robustness_page(
                 true_walk_forward_view(result, config, identity)  # type: ignore[arg-type]
             )
         elif stage == "sensitivity":
+            profile_evidence = None
+            if profile_context is not None:
+                from rtb.orchestrator.profile_evidence_binding import bind_oat_profile_evidence
+
+                profile_evidence = bind_oat_profile_evidence(profile_context, result)
             outcome = sink.emit_sensitivity(
-                sensitivity_view(result, config, identity)  # type: ignore[arg-type]
+                sensitivity_view(result, config, identity,  # type: ignore[arg-type]
+                                 profile_evidence_json=profile_evidence)
             )
         elif stage == "monte-carlo":
             outcome = sink.emit_monte_carlo(
@@ -3299,8 +3330,44 @@ def _measure_sensitivity(
     configs: PipelineConfigs,
     now_fn: Callable[[], str],
     deps: TesterDeps,
+    report_contexts: list | None = None,
 ) -> tuple[SensitivityResult, date, date]:
-    grid = generate_perturbation_grid(params, configs.sensitivity)
+    oat_plan = None
+    if getattr(configs.sensitivity, "mode", None) == "percentage-oat-v1":
+        from rtb.optimization.profile_plan import _typed, canonical
+        from rtb.sensitivity.profile_plan import build_percentage_oat_plan
+        from rtb.serialization import canonical_json_matches
+
+        native = CandidateRepository(conn).get(candidate.candidate_id)
+        effective = _resolve_effective_params(conn, native)
+        pinned = CampaignRobustnessConfigRepository(conn).get(campaign.id)
+        if (native.id != candidate.id or native.campaign_id != campaign.id
+                or native.lineage_strategy_id != configs.sensitivity.strategy_id
+                or binding.strategy_id != configs.sensitivity.strategy_id
+                or canonical(_typed(params)) != canonical(_typed(effective))
+                or canonical(_typed(json.loads(native.params_json))) != canonical(_typed(effective))
+                or pinned is None
+                or not canonical_json_matches(
+                    pinned.sensitivity_json, canonical_config_json(configs.sensitivity)
+                )):
+            raise GridSpecError("percentage OAT native candidate/anchor/config binding differs")
+        native_campaign = CampaignRepository(conn).get_by_row_id(native.campaign_id)
+        window_fields = ("train_start_utc", "train_end_utc", "oos_start_utc")
+        if (native_campaign.id != campaign.id
+                or native_campaign.campaign_id != campaign.campaign_id
+                or any(getattr(native_campaign, field) != getattr(campaign, field)
+                       for field in window_fields)):
+            raise GridSpecError("percentage OAT native campaign/window binding differs")
+        oat_plan = build_percentage_oat_plan(effective, configs.sensitivity, anchor_provenance={
+            "source": "native-current-candidate-and-selected-params",
+            "candidate_id": native.candidate_id, "campaign_id": native_campaign.campaign_id,
+            "strategy_id": native.lineage_strategy_id,
+            "strategy_revision_reference": configs.sensitivity.strategy_revision,
+            "evaluation_from_utc": native_campaign.train_start_utc,
+            "evaluation_to_utc": _in_sample_upper_bound(native_campaign).isoformat(),
+        })
+    grid = (oat_plan.grid() if oat_plan is not None
+            else generate_perturbation_grid(params, configs.sensitivity))
     cwd = artifacts.jobs_cwd / "sens" if artifacts.jobs_cwd is not None else None
     train_start = _parse_date(campaign.train_start_utc)
     is_upper = _in_sample_upper_bound(campaign)
@@ -3366,11 +3433,19 @@ def _measure_sensitivity(
         persist_point_report_fn=_persist_point,
         before_dispatch=lambda point: _reserve_execution(
             deps, kind="MODEL1", candidate=candidate, stage="sensitivity",
-            subject=f"config={configs.sensitivity!r};point={point.index};params={dict(point.params)!r}",
+            subject=(f"config={configs.sensitivity!r};point={point.index};params={dict(point.params)!r}"
+                     + (f";oat_plan={oat_plan.envelope_json}" if oat_plan is not None else "")),
         ),
         cwd=cwd,
         **_model_kwargs(artifacts, configs, robustness=True),
     )
+    if oat_plan is not None and report_contexts is not None:
+        from rtb.orchestrator.profile_evidence_binding import OatReportContext
+
+        report_contexts.append(OatReportContext(
+            oat_plan.envelope_json, candidate.candidate_id, campaign.campaign_id,
+            (campaign.train_start_utc, is_upper.isoformat()),
+        ))
     return result, train_start, is_upper
 
 
@@ -3694,10 +3769,11 @@ def _step_optimized(
     try:
         persisted_sensitivity_evidence = SensitivityResultRepository(conn).get(candidate.id)
         if persisted_sensitivity_evidence is None:
+            report_contexts = []
             sensitivity, sensitivity_from, sensitivity_to = _measure_sensitivity(
                 conn, approved=approved, campaign=campaign, candidate=candidate,
                 binding=binding, params=params, artifacts=artifacts, configs=configs,
-                now_fn=now_fn, deps=deps,
+                now_fn=now_fn, deps=deps, report_contexts=report_contexts,
             )
             sensitivity_from = sensitivity_from.isoformat()
             sensitivity_to = sensitivity_to.isoformat()
@@ -3709,6 +3785,7 @@ def _step_optimized(
                 candidate=candidate,
                 artifacts=artifacts,
                 stage="sensitivity",
+                profile_context=report_contexts[0] if report_contexts else None,
             )
         else:
             # Persisted evidence is the same durable measurement on resume,
@@ -4802,46 +4879,6 @@ def _step_monte_carlo_passed(
 # parameter set, not a native identity. It is therefore overlaid at the
 # DISPATCH boundary: on `run_backtest_fn`'s `inputs`, and on the `parameters` a
 # Model4 professional producer turns into its reservation and its tester run.
-
-
-def _dispatch_parameters(
-    parameters: Mapping[str, object],
-    magic_number: int,
-    effective_inputs: Mapping[str, object] | None = None,
-    declared_parameter_names: frozenset[str] = frozenset(),
-) -> dict[str, object]:
-    """`parameters` with the target-owned magic overlaid, or a refusal.
-
-    A `parameters` map that already names a DIFFERENT `InpMagicNumber` is
-    refused rather than overwritten: nothing legitimate puts one there (the
-    kernel reserves the name and no design may declare it as a parameter), so a
-    value present and different means something upstream already decided an
-    identity, and silently replacing it would hide that.
-    """
-    existing = parameters.get(TARGET_MAGIC_INPUT_NAME)
-    if existing is not None and existing != magic_number:
-        raise InputBindingError(
-            f"a dispatch of this candidate declares {TARGET_MAGIC_INPUT_NAME}={existing!r} "
-            f"while the target-owned strategy identity it was provisioned owns "
-            f"{magic_number!r}; the magic is native identity, resolved from the target's own "
-            "`strategies` row, and a disagreeing value is refused rather than replaced"
-        )
-    if effective_inputs is None:
-        return {**parameters, TARGET_MAGIC_INPUT_NAME: magic_number}
-    linked = dict(effective_inputs)
-    for name, value in parameters.items():
-        if name not in linked or (
-            name not in declared_parameter_names and linked[name] != value
-        ):
-            raise InputBindingError(
-                f"native dispatch input {name!r} is not authorized by the immutable linked "
-                "input contract"
-            )
-    return {
-        **linked,
-        **parameters,
-        TARGET_MAGIC_INPUT_NAME: magic_number,
-    }
 
 
 def _with_target_owned_magic(

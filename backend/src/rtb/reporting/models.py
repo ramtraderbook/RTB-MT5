@@ -602,6 +602,7 @@ class GridSummary:
     axis_names: tuple[str, ...]
     selected_label: str | None
     unselectable_reason: str | None
+    profile_evidence_json: str | None = None
 
     @property
     def selected_point(self) -> GridPoint | None:
@@ -632,3 +633,25 @@ class GridSummary:
     @property
     def profitable_count(self) -> int:
         return sum(1 for point in self.points if point.net_profit > 0.0)
+
+
+def profile_evidence_payload(raw: str) -> dict:
+    """Read optional report data only; structural shape never grants native authority."""
+    import json
+
+    try:
+        value = json.loads(raw)
+        if not isinstance(value, dict):
+            raise ValueError("profile evidence object required")
+        version = value.get("schema_version")
+        if type(version) is not int or version != 1:
+            return {"state": "unavailable", "reason": "unsupported_profile_evidence_version"}
+        if (value.get("kind") not in ("staged_joint_profile", "separate_oat_profile")
+                or not isinstance(value.get("statistics"), dict)
+                or not isinstance(value.get("neighbours"), dict)
+                or not isinstance(value.get("source_plan"), dict)):
+            raise ValueError("profile evidence shape differs")
+        json.dumps(value, allow_nan=False)
+    except (TypeError, ValueError):
+        return {"state": "unavailable", "reason": "malformed_profile_evidence"}
+    return value

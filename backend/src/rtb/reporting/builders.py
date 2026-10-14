@@ -180,6 +180,7 @@ def grid_from_staged_evidence(
     evidence: Sequence[Mapping[str, object]],
     winner_ordinal: int,
     identity: RunIdentity,
+    profile_evidence_json: str | None = None,
 ) -> GridSummary:
     """Build an optimization report from already-authenticated staged evidence.
 
@@ -223,6 +224,7 @@ def grid_from_staged_evidence(
         axis_names=axes,
         selected_label=selected_label,
         unselectable_reason=None,
+        profile_evidence_json=profile_evidence_json,
     )
 
 

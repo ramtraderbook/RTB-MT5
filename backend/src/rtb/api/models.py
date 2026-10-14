@@ -63,10 +63,12 @@ from rtb.fidelity import (
 from rtb.identifiers import validate_identifier
 from rtb.optimization.config import OptimizationAxis, OptimizationConfig
 from rtb.optimization.errors import OptimizationError
+from rtb.optimization.profile_config import AutomaticProfileConfig, parse_optimization_config
 from rtb.robustness.config import MonteCarloConfig
 from rtb.robustness.errors import RobustnessError
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.errors import SensitivityError
+from rtb.sensitivity.profile_config import PercentageOatConfig, parse_sensitivity_config
 from rtb.serialization import canonical_config_json, canonical_monte_carlo_json
 from rtb.storage.audits import AuditResult
 from rtb.storage.campaigns import (
@@ -1629,6 +1631,55 @@ class OptimizationConfigRequest(BaseModel):
         return OptimizationConfig(**kwargs)
 
 
+class EligibleParameterRequest(BaseModel):
+    model_config = _FORBID_EXTRA
+
+    name: StrictStr
+    numeric_type: Literal["int", "real"]
+    baseline: _JsonNumber
+    min_value: _JsonNumber
+    max_value: _JsonNumber
+    unit: StrictStr = "unspecified"
+
+
+class PercentAxisRequest(BaseModel):
+    model_config = _FORBID_EXTRA
+
+    name: StrictStr
+    mode: Literal["percent-v1"]
+    percent: _JsonNumber = 20
+    requested_levels: StrictInt = 5
+    zero_anchor_span: _JsonNumber | None = None
+    min_value: _JsonNumber | None = None
+    max_value: _JsonNumber | None = None
+
+
+class PercentageOatConfigRequest(SensitivityConfigRequest):
+    mode: Literal["percentage-oat-v1"]
+    perturbations: list[PercentAxisRequest]
+    eligible_parameters: list[EligibleParameterRequest]
+    strategy_id: StrictStr
+    strategy_revision: StrictStr
+
+    def to_config(self) -> PercentageOatConfig:
+        return parse_sensitivity_config(self.model_dump(exclude_unset=True))
+
+
+class AutomaticProfileConfigRequest(OptimizationConfigRequest):
+    """Separate opt-in shape, never nullable extensions to the legacy config."""
+
+    axes: list[PercentAxisRequest | OptimizationAxisRequest]
+    mode: Literal["automatic-profile-v1"]
+    max_grid_points: StrictInt
+    strategy_id: StrictStr
+    strategy_revision: StrictStr
+    eligible_parameters: list[EligibleParameterRequest]
+    seed_label: StrictStr = "0"
+
+    def to_config(self) -> AutomaticProfileConfig:
+        return parse_optimization_config(self.model_dump(exclude_unset=True))
+
+
 class ProfessionalWalkForwardConfigRequest(BaseModel):
     """Request shape for the campaign's canonical professional WFO plan."""
 
@@ -1666,9 +1717,9 @@ class RobustnessConfigRequest(BaseModel):
     model_config = _FORBID_EXTRA
 
     walk_forward: WalkForwardConfigRequest
-    sensitivity: SensitivityConfigRequest
+    sensitivity: PercentageOatConfigRequest | SensitivityConfigRequest
     monte_carlo: MonteCarloConfigRequest
-    optimization: OptimizationConfigRequest
+    optimization: AutomaticProfileConfigRequest | OptimizationConfigRequest
     true_walk_forward: ProfessionalWalkForwardConfigRequest
 
     def to_canonical_json(

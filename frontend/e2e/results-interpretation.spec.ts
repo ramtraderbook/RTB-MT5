@@ -1,6 +1,7 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import AxeBuilder from "@axe-core/playwright";
+import { profileHtml, profileStates } from "./profile-evidence-fixture";
 import { expect, test, type Page, type TestInfo } from "@playwright/test";
 
 const origin = `http://127.0.0.1:${process.env.PLAYWRIGHT_VITE_PORT ?? "5183"}`;
@@ -536,3 +537,56 @@ test("fixture-only results keep campaign, candidate, professional, job, and OOS 
   await testInfo.attach("console-error-log", { path: consoleErrorLogPath, contentType: "application/json" });
   expect(axeResults.flatMap((result) => result.violations)).toEqual([]);
 });
+
+
+for (const state of profileStates) {
+  test(`persisted profile ${state}: exact data, keyboard and isolated accessibility`, async ({ page }, testInfo) => {
+    const path = `/synthetic-profile-${state}.html`;
+    const logs: string[] = [];
+    const errors: string[] = [];
+    const api: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    page.on("request", (request) => { if (new URL(request.url()).pathname.startsWith("/api/")) api.push(request.url()); });
+    await page.route("**/*", async (route) => {
+      const request = route.request();
+      if (request.method() !== "GET" || request.url() !== origin + path) {
+        logs.push("blocked " + request.url()); await route.abort(); return;
+      }
+      logs.push("fixture " + request.url());
+      await route.fulfill({ contentType: "text/html; charset=utf-8", body: profileHtml(state) });
+    });
+    await page.goto(origin + path);
+    await expect(page.locator("#panel-profile h2")).toBeVisible();
+    await expect(page.locator("#tbl-points")).toBeVisible();
+    await expect(page.locator('a[href="../index.html"]')).toHaveCount(1);
+    expect(await page.locator("#panel-profile th:not([scope])").count()).toBe(0);
+    if (state !== "legacy") {
+      const first = page.locator("#panel-profile summary").first();
+      await first.focus(); await page.keyboard.press("Enter");
+      await expect(first.locator("..")).toHaveAttribute("open", "");
+      const region = page.locator("#panel-profile .pe-scroll").first();
+      await region.focus(); await expect(region).toBeFocused();
+      expect(await region.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+      const axisCount = state === "sampled" ? 63 : 7;
+      for (let i = 0; i < axisCount; i++) {
+        await expect(page.locator("#panel-profile")).toContainText("axis-" + i);
+        await expect(page.locator("#tbl-points thead th").filter({
+          hasText: new RegExp("^axis-" + i + "$"),
+        })).toHaveCount(1);
+      }
+      await expect(page.locator("#tbl-points tbody tr")).toHaveCount(
+        state === "singleton" || state === "incomplete" ? 1 : 3,
+      );
+    }
+    if (state === "sampled") await expect(page.locator("#panel-profile")).toContainText("3 / 1144561273430837494885949696427");
+    for (const width of [1440, 360]) {
+      await page.setViewportSize({ width, height: width === 1440 ? 900 : 800 });
+      const axe = await new AxeBuilder({ page }).include("#panel-profile").analyze();
+      expect(axe.violations).toEqual([]);
+      await page.screenshot({ path: testInfo.outputPath(`profile-${state}-${width}.png`), fullPage: true });
+      await page.screenshot({ path: testInfo.outputPath(`profile-${state}-${width}-viewport.png`) });
+    }
+    expect(errors).toEqual([]); expect(api).toEqual([]);
+    expect(logs).toEqual(["fixture " + origin + path]);
+  });
+}

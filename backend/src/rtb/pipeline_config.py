@@ -13,9 +13,11 @@ from rtb.fidelity import (
     parse_execution_fidelity,
 )
 from rtb.oos_metrics import OOSPromotionPolicy
-from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.config import OptimizationConfig
+from rtb.optimization.profile_config import AutomaticProfileConfig, parse_optimization_config
 from rtb.robustness.config import MonteCarloConfig
-from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
+from rtb.sensitivity.config import SensitivityConfig
+from rtb.sensitivity.profile_config import PercentageOatConfig, parse_sensitivity_config
 from rtb.serialization import (
     canonical_config_json,
     canonical_json_matches,
@@ -29,9 +31,9 @@ from rtb.walkforward.professional import ProfessionalWalkForwardConfig, WalkForw
 @dataclass(frozen=True, slots=True)
 class PipelineProfile:
     walk_forward: WalkForwardConfig
-    sensitivity: SensitivityConfig
+    sensitivity: SensitivityConfig | PercentageOatConfig
     monte_carlo: MonteCarloConfig
-    optimization: OptimizationConfig
+    optimization: OptimizationConfig | AutomaticProfileConfig
     smoke: SmokeProfile
     true_walk_forward: ProfessionalWalkForwardConfig | None
     oos_criterion_name: str
@@ -122,13 +124,8 @@ def load_profile_document(path: Path) -> LoadedPipelineProfile:
         raise ValueError(
             "pipeline profile oos_promotion_policy must be the fixed name 'professional'"
         )
-    sensitivity = dict(document["sensitivity"])
-    sensitivity["perturbations"] = tuple(
-        ParameterPerturbation(**item) for item in sensitivity["perturbations"]
-    )
-    optimization = dict(document["optimization"])
-    optimization["axes"] = tuple(OptimizationAxis(**item) for item in optimization["axes"])
-    optimization_config = OptimizationConfig(**optimization)
+    sensitivity_config = parse_sensitivity_config(document["sensitivity"])
+    optimization_config = parse_optimization_config(document["optimization"])
     monte_carlo = dict(document["monte_carlo"])
     if "methods" in monte_carlo:
         monte_carlo["methods"] = tuple(monte_carlo["methods"])
@@ -156,7 +153,7 @@ def load_profile_document(path: Path) -> LoadedPipelineProfile:
     return LoadedPipelineProfile(
         profile=PipelineProfile(
             walk_forward=WalkForwardConfig(**document["walk_forward"]),
-            sensitivity=SensitivityConfig(**sensitivity),
+            sensitivity=sensitivity_config,
             monte_carlo=MonteCarloConfig(**monte_carlo),
             optimization=optimization_config,
             smoke=SmokeProfile(**document["smoke"]),

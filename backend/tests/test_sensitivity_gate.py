@@ -1905,3 +1905,64 @@ class TestParamsAndGridPointsJsonStrictJSON:
         assert "NaN" not in result_json
         parsed = json.loads(result_json)  # raises if not strict-valid JSON
         assert parsed[0]["params"]["period"] is None
+
+
+def _percentage_gate_fixture(conn):
+    from rtb.optimization.profile_config import EligibleParameter, PercentAxis
+    from rtb.sensitivity.profile_config import PercentageOatConfig
+
+    config = PercentageOatConfig(
+        (PercentAxis("period"),), (EligibleParameter("period", "int", 10, 0, 100),),
+        "declared-strategy", "declared-revision",
+    )
+    campaign = _make_campaign(conn, seed_config=False)
+    _seed_robustness_config(conn, campaign, sensitivity_config=config)
+    candidate = _make_candidate_at_walk_forward_passed(
+        conn, campaign.id, candidate_id="percentage-gate-candidate",
+    )
+    return campaign, candidate, config
+
+
+def test_percentage_oat_native_gate_accepts_current_selected_center_not_initial_declaration(conn):
+    campaign, candidate, config = _percentage_gate_fixture(conn)
+    result = _make_result(config=config)
+    assert result.base_params["period"] == 14
+    assert config.eligible_parameters[0].baseline == 10
+    outcome = _evaluate(conn, campaign=campaign, candidate=candidate, result=result, config=config)
+    assert outcome.state == "SENSITIVITY_PASSED"
+    assert default_sensitivity_criterion(result)
+
+
+@pytest.mark.parametrize("change", ["stale", "revision", "bounds", "type", "window"])
+def test_percentage_oat_native_gate_refuses_substituted_anchor_config_or_window(conn, change):
+    campaign, candidate, config = _percentage_gate_fixture(conn)
+    result = _make_result(config=config)
+    if change == "stale":
+        result = _make_result(base_params={"period": 10}, config=config)
+    elif change == "revision":
+        config = dataclasses.replace(config, strategy_revision="foreign-revision")
+    elif change == "bounds":
+        config = dataclasses.replace(config, perturbations=(
+            dataclasses.replace(config.perturbations[0], max_value=13),
+        ))
+    elif change == "type":
+        result = dataclasses.replace(result, grid_points=tuple(
+            dataclasses.replace(point, params={"period": float(point.params["period"])})
+            for point in result.grid_points
+        ))
+        # Bind the original typed inputs, then submit the substituted value representation.
+        original = _make_result(config=config)
+        original = _persist_result_evidence(conn, candidate, original)
+        result = dataclasses.replace(result, point_results=original.point_results)
+    elif change == "window":
+        result = _persist_result_evidence(conn, candidate, result)
+        with pytest.raises(SensitivityEvidenceError):
+            evaluate_sensitivity_gate(
+                conn, campaign=campaign, candidate=candidate, result=result, config=config,
+                evaluation_from_utc="2020-01-02", evaluation_to_utc=_EVAL_TO,
+                usage=_SAFE_USAGE, now_utc="2020-06-01T00:00:00Z",
+                max_neighbor_profit_degradation=0.5,
+            )
+        return
+    with pytest.raises(SensitivityEvidenceError):
+        _evaluate(conn, campaign=campaign, candidate=candidate, result=result, config=config)
