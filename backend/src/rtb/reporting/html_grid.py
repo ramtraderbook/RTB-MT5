@@ -62,8 +62,12 @@ def build_grid_payload(summary: GridSummary, generated_at: datetime) -> dict[str
     and no parameters; an optimization point carries parameters and no
     window; a sensitivity step can carry both.
     """
+    from rtb.reporting.models import profile_evidence_payload
+
     identity = summary.identity
     return {
+        **({"profile_evidence": profile_evidence_payload(summary.profile_evidence_json)}
+           if summary.profile_evidence_json is not None else {}),
         "copy": COPY,
         # THE SURFACE IS DERIVED IN PYTHON, not in the page script. It is
         # the one section of this report that answers the question the

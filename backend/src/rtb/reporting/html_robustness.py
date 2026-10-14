@@ -159,7 +159,11 @@ def render_walk_forward_page(view: WalkForwardView, *, generated_at: datetime) -
 
 
 def build_sensitivity_payload(view: SensitivityView, generated_at: datetime) -> dict[str, object]:
+    from rtb.reporting.models import profile_evidence_payload
+
     return {
+        **({"profile_evidence": profile_evidence_payload(view.profile_evidence_json)}
+           if view.profile_evidence_json is not None else {}),
         "copy": COPY,
         "generated_at": generated_at.isoformat(sep=" ", timespec="seconds"),
         "identity": _identity(view.identity),
