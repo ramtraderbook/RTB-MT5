@@ -510,7 +510,9 @@ def test_oat_unknown_legacy_null_nonfinite_and_duplicate_rows_are_not_completion
         bind_oat_profile_evidence(context, dataclasses.replace(result, point_results=rows + rows))
 
 
-def test_oat_report_binding_failure_is_observational_and_never_mutates_result(tmp_path, caplog):
+def test_oat_report_binding_failure_is_observational_and_never_mutates_result(tmp_path):
+    from unittest import TestCase
+
     config, _, result, context = _oat()
     before = result.to_json()
     sink = support.TappedReportWriter(tmp_path / "reports")
@@ -519,13 +521,14 @@ def test_oat_report_binding_failure_is_observational_and_never_mutates_result(tm
         train_start_utc=context.window[0], train_end_utc=context.window[1],
         oos_start_utc="2021-06-01T00:00:00Z", oos_end_utc="2022-01-01T00:00:00Z",
     )
-    _emit_robustness_page(Deps(report_sink=sink), result, config=config, campaign=f, candidate=f,
-                          artifacts=support._artifacts(), stage="sensitivity",
-                          profile_context=dataclasses.replace(context, candidate_id="foreign"))
+    with TestCase().assertLogs("rtb.orchestrator.driver", level="ERROR") as captured:
+        _emit_robustness_page(Deps(report_sink=sink), result, config=config, campaign=f, candidate=f,
+                              artifacts=support._artifacts(), stage="sensitivity",
+                              profile_context=dataclasses.replace(context, candidate_id="foreign"))
     assert (
         result.to_json() == before and not list((tmp_path / "reports").rglob("sensitivity-*.html"))
     )
-    assert "OAT report input/window context differs" in caplog.text
+    assert "OAT report input/window context differs" in "\n".join(captured.output)
 
 
 def test_native_model4_shortlist_has_own_ids_completed_denominator_currency_and_window(tmp_path):
@@ -690,3 +693,172 @@ def test_actual_oat_measurement_threads_immutable_context_to_existing_page_and_r
         result, start, end,
     )
     assert replay == contexts and result.to_json() == before and len(fake.run_backtest_calls) == 5
+
+
+# R2: source-owned synthetic external rates; real chunking, constructors and validators.
+def _r2_native_identity():
+    from rtb.tester.process import copy_m1_identity_chunked
+
+    calls = []
+
+    def rates(symbol, timeframe, start, end):
+        assert symbol == "EURUSD" and timeframe == 1 and start <= end
+        calls.append((start, end))
+        return [{"time": int(start.timestamp()), "open": 1.0, "high": 1.1,
+                 "low": 0.9, "close": 1.0, "tick_volume": 1,
+                 "spread": 0, "real_volume": 0}]
+
+    identity = copy_m1_identity_chunked(
+        rates, lambda: (1, "Success"), "EURUSD", 1,
+        datetime(2020, 1, 1, tzinfo=UTC), datetime(2021, 6, 1, tzinfo=UTC),
+        attempts=1, sleep=lambda _: pytest.fail("unexpected native identity retry"),
+        symbol_select=lambda *_: True,
+    )
+    assert identity.window_from_utc == "2020-01-01T00:00:00Z"
+    assert identity.window_to_utc == "2021-06-01T00:00:00Z"
+    assert calls and all(end < datetime(2021, 6, 1, tzinfo=UTC) for _, end in calls)
+    return identity
+
+
+def _r2_window_fixture(tmp_path, monkeypatch, spelling, *, mutation=None, model4=False):
+    from rtb.storage.campaigns import CampaignRepository
+
+    identity = _r2_native_identity()
+    assert spelling in ("Z", "bare", "+00:00")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "isolated-local-app-data"))
+    monkeypatch.setenv("RTB_PROFESSIONAL_EVIDENCE_KEY", "ab" * 32)
+
+    def spell(day):
+        return day if spelling == "bare" else day + "T00:00:00" + spelling
+
+    def campaign_factory(conn, *, campaign_id):
+        return CampaignRepository(conn).create(
+            campaign_id=campaign_id, spec_json="{}", limits=support._GENEROUS_LIMITS,
+            train_start_utc=spell("2020-01-01"), train_end_utc=spell("2021-01-01"),
+            validation_start_utc=spell("2021-01-01"),
+            validation_end_utc=spell("2021-06-01"),
+            oos_start_utc=spell("2021-06-01"), oos_end_utc=spell("2022-01-01"),
+            created_at_utc="2020-01-01T00:00:00Z",
+        )
+
+    # Only this test module's constructor seam and its support factory are patched.
+    # Returned reservations are genuine instances; no production model is replaced.
+    constructor = ExploratoryReservation
+
+    def native_reservation(*args, **kwargs):
+        args = list(args)
+        args[9:11] = [identity.window_from_utc, identity.window_to_utc]
+        return constructor(*args, **kwargs)
+
+    monkeypatch.setattr(support, "_make_campaign", campaign_factory)
+    monkeypatch.setattr(sys.modules[__name__], "ExploratoryReservation", native_reservation)
+    f = _fixture(tmp_path, mutation=mutation, model4=model4)
+    assert f.campaign.train_start_utc == spell("2020-01-01")
+    assert f.campaign.oos_start_utc == spell("2021-06-01")
+    return f, identity
+
+
+def _r2_campaign_bytes(f):
+    row = f.conn.execute("SELECT * FROM campaigns WHERE id = ?", (f.campaign.id,)).fetchone()
+    assert row is not None
+    return _json(tuple(row)).encode("utf-8")
+
+
+class _R2GridSink:
+    def __init__(self, tmp_path):
+        self.calls = []
+        self.page_path = tmp_path / "observational-not-written.html"
+
+    def emit_grid(self, summary):
+        self.calls.append(summary)
+        return SimpleNamespace(page_path=self.page_path)
+
+
+def _r2_emit(f, sink):
+    _emit_staged_optimization_grid(
+        f.conn, Deps(report_sink=sink), f.result, campaign=f.campaign,
+        candidate=f.candidate, artifacts=f.artifacts,
+    )
+
+
+@pytest.mark.parametrize("spelling", ["Z", "bare", "+00:00"])
+def test_r2_equivalent_calendar_windows_bind_and_emit(tmp_path, monkeypatch, spelling):
+    f, identity = _r2_window_fixture(tmp_path, monkeypatch, spelling)
+    try:
+        stored, changes = _r2_campaign_bytes(f), f.conn.total_changes
+        sink = _R2GridSink(tmp_path)
+        document = json.loads(_bound(f))
+        expected = [identity.window_from_utc, identity.window_to_utc]
+        assert document["statistics"]["population"]["window"] == expected
+        assert document["statistics"]["population"]["model"] == "1"
+        _r2_emit(f, sink)
+        assert len(sink.calls) == 1
+        emitted = json.loads(sink.calls[0].profile_evidence_json)
+        assert emitted["statistics"]["population"] == document["statistics"]["population"]
+        assert _r2_campaign_bytes(f) == stored and f.conn.total_changes == changes
+    finally:
+        f.conn.close()
+
+
+def _r2_refusal_readback(f, tmp_path):
+    stored, changes = _r2_campaign_bytes(f), f.conn.total_changes
+    sink = _R2GridSink(tmp_path)
+    with pytest.raises(ValueError):
+        _bound(f)
+    _r2_emit(f, sink)
+    assert sink.calls == []
+    assert _r2_campaign_bytes(f) == stored and f.conn.total_changes == changes
+
+
+def test_r2_retained_report_tamper_refuses_and_emits_nothing(tmp_path, monkeypatch):
+    f, _ = _r2_window_fixture(tmp_path, monkeypatch, "Z")
+    try:
+        path = f.root / f.calls[0] / "report.htm"
+        path.write_bytes(path.read_bytes() + b"\nR2-TAMPER")
+        _r2_refusal_readback(f, tmp_path)
+    finally:
+        f.conn.close()
+
+
+def test_r2_native_context_tamper_refuses_and_emits_nothing(tmp_path, monkeypatch):
+    def mutation(payload, receipt):
+        return payload, dataclasses.replace(receipt, reservation=dataclasses.replace(
+            receipt.reservation, code_sha256="f" * 64,
+        ))
+
+    f, _ = _r2_window_fixture(tmp_path, monkeypatch, "Z", mutation=mutation)
+    try:
+        _r2_refusal_readback(f, tmp_path)
+    finally:
+        f.conn.close()
+
+
+def test_r2_changed_native_calendar_window_refuses_and_emits_nothing(tmp_path, monkeypatch):
+    def mutation(payload, receipt):
+        return payload, dataclasses.replace(receipt, reservation=dataclasses.replace(
+            receipt.reservation, window_to_utc="2021-06-02T00:00:00Z",
+        ))
+
+    f, _ = _r2_window_fixture(tmp_path, monkeypatch, "Z", mutation=mutation)
+    try:
+        _r2_refusal_readback(f, tmp_path)
+    finally:
+        f.conn.close()
+
+
+def test_r2_model4_inclusive_window_remains_distinct(tmp_path, monkeypatch):
+    f, identity = _r2_window_fixture(tmp_path, monkeypatch, "Z", model4=True)
+    try:
+        stored, changes = _r2_campaign_bytes(f), f.conn.total_changes
+        document = json.loads(_bound(f))
+        population = document["statistics"]["population"]
+        assert population["model"] == "4" and population["stage"] == "DECISIVE_MODEL4"
+        assert population["window"] == [identity.window_from_utc, "2021-05-31T00:00:00Z"]
+        assert population["window"][1] != identity.window_to_utc
+        sink = _R2GridSink(tmp_path)
+        _r2_emit(f, sink)
+        assert len(sink.calls) == 1
+        assert json.loads(sink.calls[0].profile_evidence_json)["statistics"]["population"] == population
+        assert _r2_campaign_bytes(f) == stored and f.conn.total_changes == changes
+    finally:
+        f.conn.close()
