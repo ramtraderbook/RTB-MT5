@@ -6139,6 +6139,81 @@ BEGIN SELECT RAISE(ABORT,'backtest snapshot identity is write-once'); END;
 """
 
 
+_MIGRATION_093_MISSION_OAT_SUBJECT_STORAGE = """
+-- Explicit layout preserves all historical opaque subjects, including marker text.
+ALTER TABLE unattended_mission_budget_reservations ADD COLUMN
+    subject_layout_version INTEGER NOT NULL DEFAULT 0 CHECK(subject_layout_version IN (0,1));
+CREATE TRIGGER unattended_mission_budget_reservations_layout_domain
+BEFORE INSERT ON unattended_mission_budget_reservations
+WHEN NEW.subject_layout_version=1 AND (
+    NEW.kind!='MODEL1' OR length(NEW.logical_subject)!=75
+    OR substr(NEW.logical_subject,1,11)!='oat-ref-v1:'
+    OR substr(NEW.logical_subject,12) GLOB '*[^0-9a-f]*')
+BEGIN SELECT RAISE(ABORT,'mission OAT reservation layout is invalid'); END;
+
+CREATE TABLE mission_oat_subject_envelopes (
+    envelope_sha256 TEXT NOT NULL PRIMARY KEY CHECK(
+        length(envelope_sha256)=64 AND envelope_sha256 NOT GLOB '*[^0-9a-f]*'
+        AND envelope_sha256=rtb_sha256(envelope_json)),
+    envelope_json TEXT NOT NULL CHECK(json_valid(envelope_json)
+        AND json_type(envelope_json)='object')
+) STRICT;
+CREATE TRIGGER mission_oat_subject_envelopes_requires_write_authority
+BEFORE INSERT ON mission_oat_subject_envelopes
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER mission_oat_subject_envelopes_no_update
+BEFORE UPDATE ON mission_oat_subject_envelopes
+BEGIN SELECT RAISE(ABORT,'mission OAT envelope is immutable'); END;
+CREATE TRIGGER mission_oat_subject_envelopes_no_delete
+BEFORE DELETE ON mission_oat_subject_envelopes
+BEGIN SELECT RAISE(ABORT,'mission OAT envelope is immutable'); END;
+CREATE TRIGGER mission_oat_subject_envelopes_no_reinsert
+BEFORE INSERT ON mission_oat_subject_envelopes
+WHEN EXISTS(SELECT 1 FROM mission_oat_subject_envelopes
+    WHERE envelope_sha256=NEW.envelope_sha256 OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'mission OAT envelope identity is immutable'); END;
+
+CREATE TABLE mission_oat_subject_fragments (
+    reservation_id TEXT NOT NULL PRIMARY KEY,
+    mission_id TEXT NOT NULL REFERENCES unattended_missions(mission_id),
+    prefix TEXT NOT NULL,
+    suffix TEXT NOT NULL,
+    subject_layout_version INTEGER NOT NULL CHECK(subject_layout_version=1),
+    envelope_sha256 TEXT NOT NULL REFERENCES mission_oat_subject_envelopes(envelope_sha256),
+    subject_sha256 TEXT NOT NULL CHECK(length(subject_sha256)=64
+        AND subject_sha256 NOT GLOB '*[^0-9a-f]*'),
+    FOREIGN KEY(mission_id,reservation_id)
+        REFERENCES unattended_mission_budget_reservations(mission_id,reservation_id)
+) STRICT;
+CREATE TRIGGER mission_oat_subject_fragments_requires_write_authority
+BEFORE INSERT ON mission_oat_subject_fragments
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'unattended mission write authority is required'); END;
+CREATE TRIGGER mission_oat_subject_fragments_no_update
+BEFORE UPDATE ON mission_oat_subject_fragments
+BEGIN SELECT RAISE(ABORT,'mission OAT fragment is immutable'); END;
+CREATE TRIGGER mission_oat_subject_fragments_no_delete
+BEFORE DELETE ON mission_oat_subject_fragments
+BEGIN SELECT RAISE(ABORT,'mission OAT fragment is immutable'); END;
+CREATE TRIGGER mission_oat_subject_fragments_no_reinsert
+BEFORE INSERT ON mission_oat_subject_fragments
+WHEN EXISTS(SELECT 1 FROM mission_oat_subject_fragments
+    WHERE reservation_id=NEW.reservation_id OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'mission OAT fragment identity is immutable'); END;
+CREATE TRIGGER mission_oat_subject_fragments_domain
+BEFORE INSERT ON mission_oat_subject_fragments
+WHEN NOT EXISTS(
+    SELECT 1 FROM unattended_mission_budget_reservations r
+    JOIN mission_oat_subject_envelopes e ON e.envelope_sha256=NEW.envelope_sha256
+    WHERE r.mission_id=NEW.mission_id AND r.reservation_id=NEW.reservation_id
+      AND r.kind='MODEL1' AND r.subject_layout_version=NEW.subject_layout_version
+      AND r.logical_subject='oat-ref-v1:' || NEW.subject_sha256
+      AND rtb_sha256(NEW.prefix || e.envelope_json || NEW.suffix)=NEW.subject_sha256)
+BEGIN SELECT RAISE(ABORT,'mission OAT fragment subject is invalid'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6232,6 +6307,7 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (90, _MIGRATION_090_STRATEGY_LIBRARY_PENDING_REUSE),
                     (91, _MIGRATION_091_BACKTEST_SNAPSHOTS),
                     (92, _MIGRATION_092_SNAPSHOT_CANDIDATE_IDENTITY),
+                    (93, _MIGRATION_093_MISSION_OAT_SUBJECT_STORAGE),
 )
 
 
