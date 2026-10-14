@@ -174,6 +174,19 @@ Net/DD/payoff/gross values retain their source currency/basis; ratios, native pe
 fields and days keep their units. Compact evidence cannot supply missing profit factor,
 rich curves, equity drawdown, Sharpe or annualization by inference.
 
+Return/DD applicability distinguishes absent DD (`not_retained`) from explicit null
+(`unknown`, unavailable). A retained nonpositive, nonfinite or nonnumeric DD makes
+the ratio `not_applicable`; positive finite DD preserves the ratio only with finite
+native net profit. This classification is descriptive observation metadata only.
+The historical sealed-v1 generator and exact cause validation remain unchanged:
+only zero DD records a ratio `not_applicable` cause; native objective exclusion
+records the existing score cause. A genuine finite-negative-DD nonselectable record
+therefore retains its score-only sealed metadata while its descriptive ratio is
+`not_applicable`. No historical seal is rewritten, no new cause shape is accepted,
+and descriptive reasons supply no native authority. Native scalars are neither
+coerced nor replaced: malformed scalar types still fail observation construction.
+These descriptions do not change native scores, gates or missing-reason vocabulary.
+
 Method `empirical-type7-population-v1`, with sorted finite values `x[0..n-1]`:
 - Empirical CDF: `F(x)=count(value<=x)/n`, with exact count fractions.
 - Mean: `sum(x)/n`; range: `max-min`.
