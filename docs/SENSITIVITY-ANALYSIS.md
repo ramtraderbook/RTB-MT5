@@ -174,6 +174,19 @@ Net/DD/payoff/gross values retain their source currency/basis; ratios, native pe
 fields and days keep their units. Compact evidence cannot supply missing profit factor,
 rich curves, equity drawdown, Sharpe or annualization by inference.
 
+Return/DD applicability distinguishes absent DD (`not_retained`) from explicit null
+(`unknown`, unavailable). A retained nonpositive, nonfinite or nonnumeric DD makes
+the ratio `not_applicable`; positive finite DD preserves the ratio only with finite
+native net profit. This classification is descriptive observation metadata only.
+The historical sealed-v1 generator and exact cause validation remain unchanged:
+only zero DD records a ratio `not_applicable` cause; native objective exclusion
+records the existing score cause. A genuine finite-negative-DD nonselectable record
+therefore retains its score-only sealed metadata while its descriptive ratio is
+`not_applicable`. No historical seal is rewritten, no new cause shape is accepted,
+and descriptive reasons supply no native authority. Native scalars are neither
+coerced nor replaced: malformed scalar types still fail observation construction.
+These descriptions do not change native scores, gates or missing-reason vocabulary.
+
 Method `empirical-type7-population-v1`, with sorted finite values `x[0..n-1]`:
 - Empirical CDF: `F(x)=count(value<=x)/n`, with exact count fractions.
 - Mean: `sum(x)/n`; range: `max-min`.
@@ -217,6 +230,53 @@ zero. Separate Model4 labels do not make Model1 outcomes decisive. The panel rea
 persisted descriptions; it does not fetch measurements, recompute statistics or make decisions.
 Native receipts/seals/context authenticate the source before projection. A payload hash,
 HTML label, Boolean or coordinate shape alone supplies no authority or new approval.
+
+Population-window endpoint pairs display as `from → to`, preserving the exact source
+strings, timezone offsets, non-midnight times and fractional precision. This is display
+only: stage, raw payload, source-plan hash and evaluation endpoints remain unchanged.
+JSDOM full/narrow-state tests are simulated DOM checks, not browser/visual proof.
+
+The shared [OAT JSON contract candidate](../backend/tests/fixtures/profile-evidence/sensitivity-oat.json)
+is source-derived; its unchanged UNVERIFIED marker records preparation-time status.
+The [real-binder comparison](../backend/tests/test_profile_evidence_contract_fixture.py)
+now passed under separate admission without rewriting the fixture. It describes synthetic input/window provenance as
+`partial_provenance`, not attested MT5 completion. Public-field/schema drift checks
+never rewrite the fixture; plan integrity is not a receipt and JS performs no
+cryptographic authentication. F1 PI-002 new-only OAT reservation storage is authorized
+and implemented: focused GREEN36 and selected synthetic compatibility52 passed.
+The first compatibility collection failure is retained; the clean-database launcher gate
+and Root delivery acceptance remain separate pending checks.
+The bounded F2/F4 REDs and authenticated legacy compatibility RED were observed;
+Corrective backend compatibility, focused window checks, real-binder equality and
+shared renderer/drift checks passed under separate admission. Root's scoped
+independent raw-evidence verification passed; final acceptance and commits remain
+Root-owned. The earlier legacy run used a folder
+named `backend-green`, but established RED, not GREEN.
+
+## New-only OAT reservation storage
+
+Migration093 factors newly reserved, recognized native MODEL1 sensitivity OAT subjects
+into one immutable exact-byte envelope and an owning mission/reservation fragment.
+An explicit layout discriminator keeps all historical subjects inline, including opaque
+marker lookalikes: there is no backfill or reinterpretation of stored text. Non-OAT,
+MODEL4 and recovery subjects retain their inline meaning and raw SQL recovery identity.
+
+The storage read path reconstructs the exact submitted subject before replay comparison;
+it verifies ownership, layout, content hashes and native inner/plan digests rather than
+regenerating a plan from current configuration or depending on a report sink. Reservation
+IDs, caller intent digests and budget counts do not change. Missing, foreign or corrupt
+references refuse replay. Factoring and the reservation commit in the same mission
+transaction. UTF-8 payload reduction is a logical-byte measurement, not SQLite file-size
+compression or a runtime benchmark. The synthetic fixture measured 25,076 logical UTF-8
+payload bytes versus 81,403 bytes of repeated subjects.
+
+The [migration regressions](../backend/tests/test_storage_schema_migration_093.py) and
+[budget regressions](../backend/tests/test_unattended_mission_budgets.py) observed RED and
+passed focused GREEN and selected compatibility after an explicit installed-PyWin32 path
+repair. These tests preserve supplied IDs/intents; they are not native execution identity
+E2E, physical SQLite containment, or an actual SHA-collision proof. This storage change grants
+no campaign, job, database-operation, MT5 or OOS authority. Recovery uses a trusted,
+verified offline backup, never an in-place down-migration or rewriting immutable rows.
 
 ## Tested software scope and pending work
 
