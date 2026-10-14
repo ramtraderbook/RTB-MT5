@@ -2241,7 +2241,7 @@ frozen controls, exact population accounting, formulas, provenance and limits.
 This feature's deterministic path has no runtime-AI selection/statistics;
 that is scoped software evidence, not global no-AI proof or a mission rewrite.
 
-For the 2026-10-13 local completion evidence, use the
+For dated completion and follow-up verification evidence, use the
 [tracked task record](odd/tasks/optimization-profile-spp.md) and the guide's
 [tested software scope and pending work](docs/SENSITIVITY-ANALYSIS.md#tested-software-scope-and-pending-work).
 Historical suite counts are not fresh full-suite or operational proof.
