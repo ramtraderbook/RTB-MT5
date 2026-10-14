@@ -294,3 +294,215 @@ def test_refused_reservation_never_reaches_the_external_boundary(tmp_path: Path)
         assert calls == []
     finally:
         conn.close()
+
+
+# F1 fixtures use the native planner and public budget admission, not tester/report sinks.
+def _f1_subjects(*, anchor_provenance=None):
+    import hashlib
+
+    from rtb.optimization.profile_config import EligibleParameter, PercentAxis
+    from rtb.sensitivity.profile_config import PercentageOatConfig
+    from rtb.sensitivity.profile_plan import build_percentage_oat_plan
+
+    config = PercentageOatConfig(
+        perturbations=tuple(PercentAxis(name) for name in ("fast", "slow", "risk")),
+        eligible_parameters=tuple(
+            EligibleParameter(name, "int", 100, 1, 200)
+            for name in ("fast", "slow", "risk")
+        ),
+        strategy_id="synthetic-oat", strategy_revision="1",
+    )
+    plan = build_percentage_oat_plan(
+        dict(fast=100, slow=100, risk=100), config, anchor_provenance=anchor_provenance,
+    )
+    subjects = []
+    for point in plan.grid():
+        inner = (
+            f"config={config!r};point={point.index};params={dict(point.params)!r}"
+            f";oat_plan={plan.envelope_json}"
+        )
+        digest = hashlib.sha256(inner.encode("utf-8")).hexdigest()
+        subjects.append(
+            f"candidate=synthetic-candidate;stage=sensitivity;{inner};sha256={digest}"
+            ";driver-attempt=2"
+        )
+    return plan.envelope_json, subjects
+
+
+def _f1_reserve(coordinator, mission_id, subject, ordinal=0, *, kind=None, now=_NOW):
+    import hashlib
+
+    return coordinator.reserve_execution_budget(
+        mission_id, reservation_id=f"f1-reservation-{ordinal}",
+        kind=kind or MissionExecutionBudgetKind.MODEL1, logical_subject=subject,
+        intent_sha256=hashlib.sha256(subject.encode("utf-8")).hexdigest(), now=now,
+    )
+
+
+def _f1_storage(conn):
+    envelopes = conn.execute(
+        "SELECT envelope_sha256,envelope_json FROM mission_oat_subject_envelopes"
+    ).fetchall()
+    fragments = conn.execute(
+        "SELECT reservation_id,mission_id,prefix,suffix,subject_layout_version,"
+        "envelope_sha256,subject_sha256 FROM mission_oat_subject_fragments"
+    ).fetchall()
+    return envelopes, fragments
+
+
+def test_f1_shared_exact_envelope_reopen_replay_and_logical_byte_reduction(
+    tmp_path: Path, record_property,
+) -> None:
+    import hashlib
+
+    path = tmp_path / "f1-shared.db"
+    envelope, subjects = _f1_subjects()
+    conn, coordinator, mission = _active_mission(
+        path, limits=MissionExecutionBudgetLimits(model1_dispatches=len(subjects),
+                                                wall_clock_seconds=60),
+    )
+    try:
+        for ordinal, subject in enumerate(subjects):
+            assert _f1_reserve(coordinator, mission.mission_id, subject, ordinal).reserved
+        envelopes, fragments = _f1_storage(conn)
+        envelope_sha = hashlib.sha256(envelope.encode("utf-8")).hexdigest()
+        assert envelopes == [(envelope_sha, envelope)]
+        assert len(fragments) == len(subjects)
+        rows = conn.execute(
+            "SELECT reservation_id,logical_subject,subject_layout_version,intent_sha256 "
+            "FROM unattended_mission_budget_reservations ORDER BY rowid"
+        ).fetchall()
+        by_id = {fragment[0]: fragment for fragment in fragments}
+        for ordinal, (reservation_id, stored, version, intent) in enumerate(rows):
+            fragment = by_id[reservation_id]
+            assert reservation_id == f"f1-reservation-{ordinal}"
+            assert version == fragment[4] == 1
+            assert fragment[1] == mission.mission_id
+            assert fragment[5] == envelope_sha
+            assert fragment[2] + envelope + fragment[3] == subjects[ordinal]
+            assert fragment[6] == intent == hashlib.sha256(
+                subjects[ordinal].encode("utf-8")
+            ).hexdigest()
+            assert envelope not in stored
+        # Count ALL persisted string payloads, including IDs/digests and refs.
+        stored_bytes = sum(len(value.encode("utf-8")) for row in rows
+                           for value in row if isinstance(value, str))
+        stored_bytes += sum(len(value.encode("utf-8")) for row in envelopes + fragments
+                            for value in row if isinstance(value, str))
+        naive_bytes = sum(len(subject.encode("utf-8")) for subject in subjects)
+        record_property("f1_stored_logical_utf8_bytes", stored_bytes)
+        record_property("f1_naive_subject_utf8_bytes", naive_bytes)
+        assert stored_bytes < naive_bytes, (stored_bytes, naive_bytes)
+    finally:
+        conn.close()
+    reopened = db.connect(path)
+    try:
+        coordinator = MissionCoordinator(reopened, now_fn=lambda: _NOW)
+        for ordinal, subject in enumerate(subjects):
+            assert _f1_reserve(coordinator, mission.mission_id, subject, ordinal).replayed
+        with pytest.raises(ValueError, match="different reservation"):
+            _f1_reserve(coordinator, mission.mission_id, subjects[0] + "x")
+        assert _f1_storage(reopened) == (envelopes, fragments)
+        with pytest.raises(ValueError, match="budget is exhausted"):
+            _f1_reserve(coordinator, mission.mission_id, subjects[0], 100)
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize("subject", ["job-id", "oat-ref-v1:opaque", "plain;oat_plan=not-json"])
+def test_f1_opaque_non_oat_and_raw_recovery_identity_stay_inline(tmp_path, subject):
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "inline.db",
+        limits=MissionExecutionBudgetLimits(drive_admissions=1, wall_clock_seconds=60),
+    )
+    try:
+        kind = MissionExecutionBudgetKind.DRIVE_ADMISSION
+        assert _f1_reserve(coordinator, mission.mission_id, subject, kind=kind).reserved
+        assert conn.execute(
+            "SELECT logical_subject,subject_layout_version "
+            "FROM unattended_mission_budget_reservations"
+        ).fetchone() == (subject, 0)
+        assert _f1_storage(conn) == ([], [])
+        assert _f1_reserve(coordinator, mission.mission_id, subject, kind=kind).replayed
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("kind", [MissionExecutionBudgetKind.MODEL4_REVALIDATION,
+                                  MissionExecutionBudgetKind.TRANSIENT_RETRY])
+def test_f1_other_kinds_do_not_factor_even_valid_oat(tmp_path, kind):
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "other-kind.db",
+        limits=MissionExecutionBudgetLimits(model4_revalidation_dispatches=1,
+                                            global_transient_retries=1,
+                                            wall_clock_seconds=60),
+    )
+    try:
+        subject = _f1_subjects()[1][0]
+        assert _f1_reserve(coordinator, mission.mission_id, subject, kind=kind).reserved
+        assert conn.execute(
+            "SELECT logical_subject,subject_layout_version "
+            "FROM unattended_mission_budget_reservations"
+        ).fetchone() == (subject, 0)
+        assert _f1_storage(conn) == ([], [])
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("damage", ["plan_digest", "inner_digest"])
+def test_f1_recognized_invalid_oat_cannot_escape_to_inline(tmp_path, damage):
+    envelope, subjects = _f1_subjects()
+    subject = subjects[0]
+    if damage == "plan_digest":
+        import json
+        digest = json.loads(envelope)["plan_digest"]
+        subject = subject.replace(digest, "0" * 64)
+        import hashlib
+        start = subject.index("config=")
+        end = subject.rindex(";sha256=")
+        inner_digest = hashlib.sha256(subject[start:end].encode("utf-8")).hexdigest()
+        subject = subject[:end] + ";sha256=" + inner_digest + ";driver-attempt=2"
+    else:
+        start = subject.rindex(";sha256=") + len(";sha256=")
+        subject = subject[:start] + "0" * 64 + subject[start + 64:]
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "invalid.db",
+        limits=MissionExecutionBudgetLimits(model1_dispatches=1, wall_clock_seconds=60),
+    )
+    try:
+        with pytest.raises(ValueError):
+            _f1_reserve(coordinator, mission.mission_id, subject)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (0,)
+        assert _f1_storage(conn) == ([], [])
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("failure", ["budget", "expiry", "fragment_insert"])
+def test_f1_failed_admission_rolls_back_every_storage_row(tmp_path, failure):
+    import sqlite3
+
+    conn, coordinator, mission = _active_mission(
+        tmp_path / "rollback.db",
+        limits=MissionExecutionBudgetLimits(model1_dispatches=0 if failure == "budget" else 1,
+                                            wall_clock_seconds=60),
+    )
+    try:
+        if failure == "fragment_insert":
+            conn.execute(
+                "CREATE TRIGGER f1_injected_failure BEFORE INSERT "
+                "ON mission_oat_subject_fragments BEGIN "
+                "SELECT RAISE(ABORT,'f1 injected insert failure'); END"
+            )
+            conn.commit()
+        with pytest.raises((ValueError, sqlite3.IntegrityError)):
+            _f1_reserve(coordinator, mission.mission_id, _f1_subjects()[1][0],
+                        now=_NOW + timedelta(days=2) if failure == "expiry" else _NOW)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (0,)
+        assert _f1_storage(conn) == ([], [])
+    finally:
+        conn.close()

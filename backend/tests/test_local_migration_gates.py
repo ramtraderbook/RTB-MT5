@@ -344,7 +344,7 @@ def test_migration_092_upgrades_a_nonempty_91_database_without_touching_its_rows
             )
         assert len(rows_before["backtest_snapshots"]) == 2
 
-        apply_migrations(conn)
+        apply_migrations(conn, target_version=92)
         after = _database_snapshot(conn)
         ledger_after = after["rows"]["schema_migrations"]
 
@@ -394,13 +394,13 @@ def test_migration_092_upgrades_a_nonempty_91_database_without_touching_its_rows
         #     migrations changes nothing at all (rows included).
         fresh = sqlite3.connect(":memory:")
         try:
-            apply_migrations(fresh)
+            apply_migrations(fresh, target_version=92)
             assert _canonical_schema_sha256(fresh) == _CANONICAL_SCHEMA_SHA256_LATEST
             assert _canonical_schema_sha256(fresh) == _canonical_schema_sha256(conn)
         finally:
             fresh.close()
         stable = _database_snapshot(conn)
-        apply_migrations(conn)
+        apply_migrations(conn, target_version=92)
         _assert_application_data_unchanged(stable, _database_snapshot(conn))
         _write_proof_json(
             tmp_path,
@@ -442,7 +442,7 @@ def test_migration_092_rolls_its_table_rebuild_back_when_the_ledger_row_fails(
             lambda **kwargs: real_insert(**{**kwargs, "source": "injected"}),
         )
         with pytest.raises(sqlite3.IntegrityError):
-            apply_migrations(conn)
+            apply_migrations(conn, target_version=92)
         monkeypatch.undo()
 
         assert current_version(conn) == 91
@@ -459,10 +459,10 @@ def test_migration_092_rolls_its_table_rebuild_back_when_the_ledger_row_fails(
             "calculation_version", "rich_calculation_version",
         ]
         assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
-        # A retry with the real ledger builder still reaches the latest schema, with
+        # A retry with the real ledger builder still reaches schema 092, with
         # the pre-existing rows untouched (the ledger gains its own 092 row).
-        apply_migrations(conn)
-        assert current_version(conn) == latest_version()
+        apply_migrations(conn, target_version=92)
+        assert current_version(conn) == 92
         assert verify_migration_attestation(conn).verdict == "verified"
         _assert_application_data_unchanged(before, _database_snapshot(conn), ledger_only=True)
         after_ledger = _table_rows(conn, "schema_migrations")
