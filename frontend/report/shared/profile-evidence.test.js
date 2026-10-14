@@ -85,6 +85,78 @@ describe("persisted profile evidence only", () => {
 });
 
 
+describe("F3 shared Python public contract candidate", () => {
+  const candidate = JSON.parse(readFileSync(resolve(
+    "../backend/tests/fixtures/profile-evidence/sensitivity-oat.json"), "utf8"));
+  it("renders the same expected partial-provenance payload without mutation", () => {
+    expect(candidate.preparation_status).toBe("UNVERIFIED_SOURCE_DERIVED_EXPECTED");
+    const data = candidate.payload;
+    const before = JSON.stringify(data);
+    const host = render(data);
+    expect(host.textContent).toContain("sensitivity");
+    expect(host.textContent).toContain("partial_provenance");
+    expect(host.textContent).toContain("measured_rows_only");
+    expect(host.textContent).toContain("native_write_time_inputs_and_window_only");
+    expect(host.textContent).toContain("x · bars");
+    expect(host.textContent).toContain(data.source_plan.plan_digest);
+    expect(host.textContent).not.toMatch(/\?pe_/);
+    expect(JSON.stringify(data)).toBe(before);
+  });
+  it("detects a renamed public stage through lost expected renderer text", () => {
+    const data = structuredClone(candidate.payload);
+    data.statistics.population.renamed_stage = data.statistics.population.stage;
+    delete data.statistics.population.stage;
+    // Renderer does not authenticate schema/digests: expected visible text is the oracle.
+    const paragraphs = [...render(data).querySelectorAll("p")];
+    expect(paragraphs.some((p) => p.textContent.includes("sensitivity"))).toBe(false);
+  });
+  it("renders unsupported schema drift as unavailable", () => {
+    const data = structuredClone(candidate.payload);
+    data.schema_version = 2;
+    expect(render(data).textContent).toContain(copy.pe_unavailable);
+  });
+});
+
+
+describe("F4 persisted population window presentation", () => {
+  it.each(["full", "incomplete"])("renders endpoint pairs consistently at %s", (state) => {
+    const data = profileData(state);
+    data.statistics.population.window = ["2020-01-01", "2021-05-31"];
+    const before = JSON.stringify(data);
+    const host = render(data);
+    expect(host.textContent).toContain("2020-01-01 → 2021-05-31");
+    expect(JSON.stringify(data)).toBe(before);
+  });
+  it.each([
+    ["2020-01-01T12:34:56Z", "2021-05-31T01:02:03.123456Z"],
+    ["2020-01-01T00:00:00+02:00", "2021-05-31T00:00:00-03:00"],
+    ["2020-01-01T00:00:00.000001Z", "2021-05-31T23:59:59.999999+00:00"],
+  ])("preserves precision and offsets: %s to %s", (from, to) => {
+    const data = profileData("full");
+    data.statistics.population.window = [from, to];
+    const before = JSON.stringify(data);
+    const host = render(data);
+    expect(host.textContent).toContain(from + " → " + to);
+    expect(JSON.stringify(data)).toBe(before);
+  });
+  it("uses the same window text in a narrow simulated DOM without changing stage or source", () => {
+    const data = oatProfileData();
+    data.statistics.population.window = ["2020-01-01", "2021-05-31"];
+    const before = JSON.stringify(data);
+    const previous = window.innerWidth;
+    try {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: 360 });
+      const host = render(data);
+      expect(host.textContent).toContain("2020-01-01 → 2021-05-31");
+      expect(host.textContent).toContain(data.statistics.population.stage);
+      expect(JSON.stringify(data)).toBe(before);
+    } finally {
+      Object.defineProperty(window, "innerWidth", { configurable: true, value: previous });
+    }
+  });
+});
+
+
 describe("persisted marginal and independent scalar descriptions", () => {
   it("retains declared source axes when marginal counters are absent", () => {
     const data = oatProfileData();

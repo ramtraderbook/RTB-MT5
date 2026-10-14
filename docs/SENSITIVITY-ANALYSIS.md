@@ -231,6 +231,25 @@ persisted descriptions; it does not fetch measurements, recompute statistics or 
 Native receipts/seals/context authenticate the source before projection. A payload hash,
 HTML label, Boolean or coordinate shape alone supplies no authority or new approval.
 
+Population-window endpoint pairs display as `from → to`, preserving the exact source
+strings, timezone offsets, non-midnight times and fractional precision. This is display
+only: stage, raw payload, source-plan hash and evaluation endpoints remain unchanged.
+JSDOM full/narrow-state tests are simulated DOM checks, not browser/visual proof.
+
+The shared [OAT JSON contract candidate](../backend/tests/fixtures/profile-evidence/sensitivity-oat.json)
+is source-derived; its unchanged UNVERIFIED marker records preparation-time status.
+The [real-binder comparison](../backend/tests/test_profile_evidence_contract_fixture.py)
+now passed under separate admission without rewriting the fixture. It describes synthetic input/window provenance as
+`partial_provenance`, not attested MT5 completion. Public-field/schema drift checks
+never rewrite the fixture; plan integrity is not a receipt and JS performs no
+cryptographic authentication. F1 PI-002 storage/reservation redesign remains held.
+The bounded F2/F4 REDs and authenticated legacy compatibility RED were observed;
+Corrective backend compatibility, focused window checks, real-binder equality and
+shared renderer/drift checks passed under separate admission. Root's scoped
+independent raw-evidence verification passed; final acceptance and commits remain
+Root-owned. The earlier legacy run used a folder
+named `backend-green`, but established RED, not GREEN.
+
 ## Tested software scope and pending work
 
 Focused contracts are exercised by [plan tests](../backend/tests/test_optimization_profile_plan.py),
