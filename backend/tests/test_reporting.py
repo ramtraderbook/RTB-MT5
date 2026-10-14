@@ -2875,3 +2875,54 @@ class TestTheCapturedRoleEntryAtThePayloadBoundary:
                     sibling["snapshot"]["identity"], separators=(",", ":")
                 ) not in document.replace(" ", "")
 
+
+
+class TestPersistedProfilePanel:
+    def test_generated_grid_has_real_shared_renderer_and_labelled_host(self):
+        page = render_grid_page(TestGridPage()._summary(), generated_at=CLOCK)
+        assert 'id="panel-profile" aria-labelledby="profile-h"' in page
+        assert "var RTBProfileEvidence" in page
+        assert "RTBProfileEvidence.render" in page
+        assert COPY["pe_title"] in page
+        assert "../index.html" in page
+
+    def test_new_assets_are_only_embedded_in_grid_and_sensitivity(self):
+        from rtb.reporting.html_robustness import _SENSITIVITY
+
+        assert 'id="panel-profile" aria-labelledby="profile-h"' in _SENSITIVITY
+        for name in ("grid", "sensitivity"):
+            assets = load_page_assets(name)
+            assert "#panel-profile" in assets.css
+            assert assets.js.index("var RTBProfileEvidence") < assets.js.index(
+                "RTBProfileEvidence.render"
+            )
+        for name in ("backtest", "index", "walkforward", "montecarlo"):
+            assets = load_page_assets(name)
+            assert "RTBProfileEvidence" not in assets.js
+            assert "#panel-profile" not in assets.css
+
+    def test_generated_grid_keeps_the_persisted_envelope_exact(self):
+        from dataclasses import replace
+
+        evidence = {
+            "schema_version": 1, "kind": "staged_joint_profile", "state": "available",
+            "statistics": {"N": "1144561273430837494885949696427",
+                           "population": {"stage": "exploration", "model": 1},
+                           "metrics": {}},
+            "source_plan": {}, "neighbours": {},
+        }
+        summary = replace(
+            TestGridPage()._summary(), profile_evidence_json=json.dumps(evidence)
+        )
+        page = render_grid_page(summary, generated_at=CLOCK)
+        marker = 'id="report-data" type="application/json">'
+        embedded = json.loads(page.split(marker)[1].split("</script>")[0])
+        assert embedded["profile_evidence"] == evidence
+        assert embedded["copy"]["pe_source_planned"] == COPY["pe_source_planned"]
+        assert 'id="tbl-points"' in page
+
+    def test_other_robustness_skeletons_still_have_no_profile_panel(self):
+        from rtb.reporting.html_robustness import _MONTE_CARLO, _WALK_FORWARD
+
+        for skeleton in (_MONTE_CARLO, _WALK_FORWARD):
+            assert 'id="panel-profile"' not in skeleton

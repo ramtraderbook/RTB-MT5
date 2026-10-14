@@ -20,6 +20,7 @@
   var K = RTBCriteria;
 
   F.applyCopy(D.copy);
+  RTBProfileEvidence.render(document.getElementById("panel-profile"), D.profile_evidence, F);
 
   var M = D.identity;
   var CURVES = D.curves;
