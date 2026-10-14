@@ -560,6 +560,22 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
+**Owned-close history query (1.14.0).** Read-only
+`Trade_ReadOwnCloseBetween(ctx, from_time, to_time, has_close)` checks an inclusive
+broker-time window, including manual exits with zero exit magic, through market
+position entry lineage. Callers must check the returned boolean before consuming
+`has_close`; failure clears it but does not establish absence. Use the current H1
+bar start through `TimeCurrent()` for the approved no-reentry rule. No instance
+cache or journal state is used, so restart queries the same broker facts.
+OUT/OUT_BY and partial closes are supported; INOUT lineages, mixed ownership,
+missing entry evidence, invalid/future times and failed native reads refuse.
+Range candidates are snapshotted before position selection resets native history.
+Limits are 4096 range/position deals and 16384 total inspected deals per call;
+excess refuses rather than truncating. This is cooperative broker-history evidence,
+not atomicity against concurrent history changes or native runtime proof.
+Generated native-history bypass bans remain unchanged; this getter is not a
+mutating checked/direct wrapper. Existing workspace pins are not rewritten.
+
 **Kernel stop tightening (1.13.0).** Read-only
 `Trade_ReadOwnStopAt(ctx, owned_index, snapshot)` enumerates protected own positions
 using a zero-based transient index; `Trade_ReadOwnStopByTicket(ctx, ticket, snapshot)`

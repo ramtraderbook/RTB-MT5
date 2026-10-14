@@ -2760,6 +2760,19 @@ class TestTradeResultUncheckedIsDetected:
         assert StaticCheckCode.TRADE_RESULT_UNCHECKED in self._codes(source)
 
 
+def test_owned_close_getter_is_read_only_but_native_history_stays_forbidden():
+    getter = run_static_checks(
+        "void OnTick(){ bool closed; Trade_ReadOwnCloseBetween(g_ctx, 1, 2, closed); }",
+        _ONE_PARAM_DESIGN,
+    )
+    assert StaticCheckCode.TRADE_RESULT_UNCHECKED not in {
+        finding.code for finding in getter.findings
+    }
+    for native in ("HistorySelect(1,2)", "HistorySelectByPosition(1)"):
+        report = run_static_checks(f"void OnTick(){{ {native}; }}", _ONE_PARAM_DESIGN)
+        assert any(native.split("(")[0] in finding.message for finding in report.findings)
+
+
 class TestTradeResultUncheckedDisclosedResiduals:
     """Judgment Day round 1: two accepted gaps in
     `TRADE_RESULT_UNCHECKED`, pinned here with their rationale so a later

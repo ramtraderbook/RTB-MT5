@@ -141,7 +141,7 @@
 // ticket-scoped monotonic tightening. TP and neighboring positions stay intact;
 // legacy global unique-position semantics and entry uncertainty latch remain.
 // Snapshot indices are transient; ticket operations reauthenticate ownership.
-#define RTB_KERNEL_VERSION "1.13.0"
+#define RTB_KERNEL_VERSION "1.14.0"
 
 // Program-owned tester scope, never generated during EA initialization.
 // Empty means no pending registry authority; lifecycle support is separate.

@@ -26,6 +26,105 @@
 #include "SignalLogger.mqh"
 #include "RiskSizing.mqh"
 
+// Public read-only API: Trade_ReadOwnCloseBetween(ctx, from_time, to_time,
+// has_close). Inclusive broker-time seconds; callers MUST check its boolean.
+// No persistent cache: selection and position-entry lineage are rebuilt each call.
+// INOUT is deliberately unsupported (netting attribution is ambiguous).
+bool Trade_ReadOwnCloseBetween(const SStrategyContext &ctx,
+                               const datetime from_time, const datetime to_time,
+                               bool &has_close)
+  {
+   has_close = false;
+   const datetime now = TimeCurrent();
+   if(now <= 0 || from_time <= 0 || from_time > to_time || to_time > now
+      || ctx.symbol == "" || ctx.magic <= 0) return false;
+   if(!HistorySelect(from_time, to_time)) return false;
+   ResetLastError();
+   const int total = HistoryDealsTotal();
+   if(GetLastError() != 0 || total < 0 || total > 4096) return false;
+   ulong tickets[4096];
+   ulong positions[4096];
+   int count = 0;
+   // Snapshot BEFORE HistorySelectByPosition replaces the selected range.
+   for(int i = 0; i < total; i++)
+     {
+      ResetLastError();
+      const ulong ticket = HistoryDealGetTicket(i);
+      if(ticket == 0 || GetLastError() != 0) return false;
+      long type, entry, stamp, position;
+      string symbol;
+      if(!HistoryDealGetInteger(ticket, DEAL_TYPE, type)) return false;
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+      if(!HistoryDealGetString(ticket, DEAL_SYMBOL, symbol) || symbol == ""
+         || !HistoryDealGetInteger(ticket, DEAL_TIME_MSC, stamp)
+         || stamp <= 0 || stamp > (long)now * 1000 + 999
+         || stamp / 1000 < (long)from_time || stamp / 1000 > (long)to_time
+         || !HistoryDealGetInteger(ticket, DEAL_POSITION_ID, position)
+         || position <= 0
+         || !HistoryDealGetInteger(ticket, DEAL_ENTRY, entry)) return false;
+      if(entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT
+         && entry != DEAL_ENTRY_OUT_BY && entry != DEAL_ENTRY_INOUT) return false;
+      if(symbol != ctx.symbol || entry == DEAL_ENTRY_IN) continue;
+      tickets[count] = ticket;
+      positions[count] = position;
+      count++;
+     }
+   bool found = false;
+   int work = total;
+   for(int c = 0; c < count; c++)
+     {
+      if(!HistorySelectByPosition(positions[c])) return false;
+      ResetLastError();
+      const int size = HistoryDealsTotal();
+      if(GetLastError() != 0 || size <= 0 || size > 4096) return false;
+      work += size;
+      if(work > 16384) return false;
+      bool own = false, foreign = false, seen = false;
+      long first_entry = 0, close_stamp = 0;
+      for(int j = 0; j < size; j++)
+        {
+         ResetLastError();
+         const ulong ticket = HistoryDealGetTicket(j);
+         if(ticket == 0 || GetLastError() != 0) return false;
+         long type, entry, stamp, position, magic;
+         string symbol;
+         if(!HistoryDealGetInteger(ticket, DEAL_TYPE, type)) return false;
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+         if(!HistoryDealGetInteger(ticket, DEAL_POSITION_ID, position)
+            || position <= 0 || (ulong)position != positions[c]
+            || !HistoryDealGetString(ticket, DEAL_SYMBOL, symbol)
+            || symbol != ctx.symbol
+            || !HistoryDealGetInteger(ticket, DEAL_TIME_MSC, stamp)
+            || stamp <= 0 || stamp > (long)now * 1000 + 999
+            || !HistoryDealGetInteger(ticket, DEAL_ENTRY, entry)
+            || !HistoryDealGetInteger(ticket, DEAL_MAGIC, magic)) return false;
+         if(entry == DEAL_ENTRY_INOUT) return false;
+         if(entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT
+            && entry != DEAL_ENTRY_OUT_BY) return false;
+         if(entry == DEAL_ENTRY_IN)
+           {
+            if(first_entry == 0 || stamp < first_entry) first_entry = stamp;
+            if(magic == ctx.magic) own = true;
+            else foreign = true;
+           }
+         if(ticket == tickets[c])
+           {
+            if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return false;
+            if(stamp / 1000 < (long)from_time || stamp / 1000 > (long)to_time)
+               return false;
+            seen = true;
+            close_stamp = stamp;
+           }
+        }
+      if(!seen || (!own && !foreign) || (own && foreign)
+         || first_entry > close_stamp) return false;
+      if(own) found = true;
+     }
+   has_close = found;
+   return true;
+  }
+// End owned-close query
+
 // Internal admission shared by every market/pending entry.
 bool RtbPending_Admission(const SStrategyContext &ctx);
 
