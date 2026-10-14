@@ -573,6 +573,11 @@ def build_optimization_producer(
             raise ValueError("professional boundary lacks owned Model1 exploratory execution")
         objective = objective_from_config(config)
 
+        def _report_causes(drawdown, score):
+            from rtb.orchestrator.profile_evidence_binding import scalar_cause_annotations
+
+            return scalar_cause_annotations({"max_drawdown": drawdown}, score is not None)
+
         def execute(stage, point_parameters, dispatch):
             point = by_parameters[
                 json.dumps(dict(point_parameters), sort_keys=True, separators=(",", ":"))
@@ -605,7 +610,9 @@ def build_optimization_producer(
                      "net_profit": metrics.total_net_profit,
                      "objective": score if score is not None else "0",
                      "selectable": score is not None,
-                     "total_trades": metrics.total_trades},
+                     "total_trades": metrics.total_trades,
+                     **({"report_metric_causes": _report_causes(metrics.max_drawdown, score)}
+                        if isinstance(config, AutomaticProfileConfig) else {})},
                     json.loads(execution.receipt.canonical_json()),
                 )
             ordinal = int(json.loads(dispatch.identity_json)["professional_ordinal"])
@@ -647,7 +654,9 @@ def build_optimization_producer(
                  },
                  "objective": score, "receipt_sha256": receipt.canonical_sha256(),
                  "reservation_sha256": receipt.reservation_identity.canonical_sha256(),
-                 "selectable": score is not None},
+                 "selectable": score is not None,
+                 **({"report_metric_causes": _report_causes(saved_outcome["max_drawdown"], score)}
+                    if isinstance(config, AutomaticProfileConfig) else {})},
                 json.loads(receipt.canonical_json()),
             )
 

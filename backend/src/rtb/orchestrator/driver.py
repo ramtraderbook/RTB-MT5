@@ -2904,12 +2904,18 @@ def _emit_staged_optimization_grid(
                 "objective": outcome["objective"],
                 "selectable": outcome["selectable"],
             })
+        from rtb.orchestrator.profile_evidence_binding import bind_staged_profile_evidence
         from rtb.reporting.builders import grid_from_staged_evidence
 
+        profile_evidence = bind_staged_profile_evidence(
+            conn, candidate_id=candidate.id, result=result,
+            report_root=Path(artifacts.jobs_cwd or "backend/var/tester_jobs") / "exploratory",
+        )
         summary = grid_from_staged_evidence(
             base_params=json.loads(result.winner_parameters_json),
             evidence=evidence,
             winner_ordinal=result.winner_ordinal,
+            profile_evidence_json=profile_evidence,
             identity=_report_identity(
                 campaign=campaign, candidate=candidate, artifacts=artifacts, stage="optimization"
             ),
@@ -3017,6 +3023,7 @@ def _emit_robustness_page(
     stage: str,
     real_max_drawdown: float | None = None,
     real_net_profit: float | None = None,
+    profile_context: object | None = None,
 ) -> None:
     """The dedicated page for ONE robustness stage.
 
@@ -3067,8 +3074,14 @@ def _emit_robustness_page(
                 true_walk_forward_view(result, config, identity)  # type: ignore[arg-type]
             )
         elif stage == "sensitivity":
+            profile_evidence = None
+            if profile_context is not None:
+                from rtb.orchestrator.profile_evidence_binding import bind_oat_profile_evidence
+
+                profile_evidence = bind_oat_profile_evidence(profile_context, result)
             outcome = sink.emit_sensitivity(
-                sensitivity_view(result, config, identity)  # type: ignore[arg-type]
+                sensitivity_view(result, config, identity,  # type: ignore[arg-type]
+                                 profile_evidence_json=profile_evidence)
             )
         elif stage == "monte-carlo":
             outcome = sink.emit_monte_carlo(
@@ -3311,6 +3324,7 @@ def _measure_sensitivity(
     configs: PipelineConfigs,
     now_fn: Callable[[], str],
     deps: TesterDeps,
+    report_contexts: list | None = None,
 ) -> tuple[SensitivityResult, date, date]:
     oat_plan = None
     if getattr(configs.sensitivity, "mode", None) == "percentage-oat-v1":
@@ -3419,6 +3433,13 @@ def _measure_sensitivity(
         cwd=cwd,
         **_model_kwargs(artifacts, configs, robustness=True),
     )
+    if oat_plan is not None and report_contexts is not None:
+        from rtb.orchestrator.profile_evidence_binding import OatReportContext
+
+        report_contexts.append(OatReportContext(
+            oat_plan.envelope_json, candidate.candidate_id, campaign.campaign_id,
+            (campaign.train_start_utc, is_upper.isoformat()),
+        ))
     return result, train_start, is_upper
 
 
@@ -3742,10 +3763,11 @@ def _step_optimized(
     try:
         persisted_sensitivity_evidence = SensitivityResultRepository(conn).get(candidate.id)
         if persisted_sensitivity_evidence is None:
+            report_contexts = []
             sensitivity, sensitivity_from, sensitivity_to = _measure_sensitivity(
                 conn, approved=approved, campaign=campaign, candidate=candidate,
                 binding=binding, params=params, artifacts=artifacts, configs=configs,
-                now_fn=now_fn, deps=deps,
+                now_fn=now_fn, deps=deps, report_contexts=report_contexts,
             )
             sensitivity_from = sensitivity_from.isoformat()
             sensitivity_to = sensitivity_to.isoformat()
@@ -3757,6 +3779,7 @@ def _step_optimized(
                 candidate=candidate,
                 artifacts=artifacts,
                 stage="sensitivity",
+                profile_context=report_contexts[0] if report_contexts else None,
             )
         else:
             # Persisted evidence is the same durable measurement on resume,
