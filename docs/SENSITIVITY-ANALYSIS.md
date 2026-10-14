@@ -12,6 +12,22 @@ metric semantics and [architecture](ARCHITECTURE.md) for the System A/B boundary
 3. Read distributions and neighbour support before treating a maximum as representative.
 4. Keep the native gate verdict separate from every descriptive statistic below.
 
+## Automatic-profile resume correction (bounded compatibility checked)
+
+Automatic-profile preflight and driver resume now reconstruct their baseline from
+fresh effective parameters and, for linked reuse, the persisted design subject and
+authenticated native input contracts. Both share the native conflict-checking
+dispatch overlay; neither copies a frozen baseline or relaxes frozen-plan identity.
+Ordinary/unlinked candidates retain bare effective parameters. Source, compiled
+artifact, receipt and native execution gates remain unchanged. Baseline identity
+acceptance is not operational resume authority: an intentionally halted, claimed
+attempt with no committed outcome is refused as `INCOMPLETE_CLAIMED`, requiring
+audited recovery rather than another external dispatch. Recovery is not authorized
+by this correction. Earlier failed runs remain historical evidence. Eight focused
+DIRECT R1 cases passed; the new full two-module compatibility run passed 97 cases
+with zero failures, errors or skips and was independently accepted by the root.
+This is bounded software compatibility, not operational resume qualification.
+
 ## Purpose and production order
 
 | Term | Question | What it does not establish |
