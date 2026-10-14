@@ -62,7 +62,7 @@ def _json(value):
 
 
 def _fixture(tmp_path, *, mutation=None, annotated=True, nonselectable=False, axes=1,
-    budget=None, model4=False):
+    budget=None, model4=False, legacy_negative_dd=False):
     conn = db.connect(":memory:")
     assert all(row[2] == "" for row in conn.execute("PRAGMA database_list"))
     campaign = support._make_campaign(conn, campaign_id="t4-campaign")
@@ -107,7 +107,8 @@ def _fixture(tmp_path, *, mutation=None, annotated=True, nonselectable=False, ax
         calls.append(dispatch.dispatch_id)
         report = support._make_profitable_report(
             n_trades=1 if nonselectable and dispatch.point_ordinal == 2 else 40,
-            max_drawdown=0 if nonselectable and dispatch.point_ordinal == 2 else 10,
+            max_drawdown=(-10 if legacy_negative_dd and dispatch.point_ordinal == 2
+                else 0 if nonselectable and dispatch.point_ordinal == 2 else 10),
         )
         path = root / dispatch.dispatch_id / "report.htm"
         path.parent.mkdir(parents=True)
@@ -132,7 +133,14 @@ def _fixture(tmp_path, *, mutation=None, annotated=True, nonselectable=False, ax
                        "objective": score if score is not None else "0",
                    "selectable": score is not None}
         if annotated:
-            payload["report_metric_causes"] = scalar_cause_annotations(payload, score is not None)
+            if legacy_negative_dd:
+                # Historical v1 metadata, generated BEFORE genuine native sealing.
+                # Negative DD is nonselectable: never invent a selectable record.
+                payload["report_metric_causes"] = {"schema_version": 1, "causes": (
+                    {} if score is not None else {"score": {
+                        "state": "excluded", "reason": "native_objective_exclusion"}})}
+            else:
+                payload["report_metric_causes"] = scalar_cause_annotations(payload, score is not None)
         if mutation is not None and dispatch.point_ordinal == 2:
             payload, receipt = mutation(payload, receipt)
         if stage == "DECISIVE_MODEL4":
@@ -931,6 +939,99 @@ def test_h2_oat_known_units_preserve_unknown_currency_and_native_result():
     assert document["binding"] == "native_write_time_inputs_and_window_only"
     assert result.to_json() == before
     _assert_h2_native_metric_units(document, None)
+
+
+@pytest.mark.parametrize("dd,reason,ratio", [
+    (10, None, 10), (0, "not_applicable", None),
+    (-1, "not_applicable", None), (float("nan"), "not_applicable", None),
+    (float("inf"), "not_applicable", None),
+    (float("-inf"), "not_applicable", None),
+    ("10", "not_applicable", None), (True, "not_applicable", None),
+    (None, "unknown", None),
+], ids=["positive", "zero", "negative", "nan", "positive-inf", "negative-inf",
+        "string", "bool", "null"])
+def test_f2_retained_drawdown_applicability_matches_sealed_causes(dd, reason, ratio):
+    from rtb.orchestrator.profile_evidence_binding import _observations
+
+    metrics = {"net_profit": 100, "max_drawdown": dd, "total_trades": 10}
+    annotations = scalar_cause_annotations(metrics, True)
+    expected = ({"return_to_max_drawdown": {
+        "state": "missing", "reason": "not_applicable"}}
+        if dd == 0 else {})
+    assert annotations == {"schema_version": 1, "causes": expected}
+    # Invalid native scalar types remain refused, not coerced into report scalars.
+    from rtb.reporting.profile_evidence import PopulationKey
+
+    key = PopulationKey("stage", "1", ("from", "to"))
+    if type(dd) not in (int, float) and dd is not None:
+        with pytest.raises(ValueError, match="malformed observation"):
+            _observations("point", key, metrics)
+        return
+    rows = _observations("point", key, metrics,
+        {"selectable": True, "objective": 1, "report_metric_causes": annotations})
+    row = next(row for row in rows if row.metric == "return_to_max_drawdown")
+    assert row.value == ratio
+    assert row.missing_reason == reason
+    assert metrics["max_drawdown"] is dd
+
+
+def test_f2_absent_drawdown_is_not_retained_and_net_finite_guard_survives():
+    from rtb.orchestrator.profile_evidence_binding import _observations
+
+    from rtb.reporting.profile_evidence import PopulationKey
+
+    for metrics, reason in [({"net_profit": 100}, "not_retained"),
+        ({"net_profit": float("inf"), "max_drawdown": 10}, "not_retained")]:
+        assert scalar_cause_annotations(metrics, True)["causes"] == {}
+        rows = _observations("point", PopulationKey("stage", "1", ("from", "to")), metrics)
+        row = next(row for row in rows if row.metric == "return_to_max_drawdown")
+        assert row.value is None and row.missing_reason == reason
+
+
+def test_f2_legacy_authenticated_negative_drawdown_accepts_v1_score_only_causes(tmp_path):
+    f = _fixture(tmp_path, legacy_negative_dd=True)
+    try:
+        native = resolve_staged_attempt(f.repository, candidate_id=f.candidate.id,
+            stage="SCREENING_MODEL1_M1_OHLC", ordinal=2)
+        assert native.outcome is not None
+        sealed = f.repository.sealed_outcome(native.dispatch.dispatch_id)
+        assert sealed is not None and sealed == native.outcome[1:]
+        payload = json.loads(sealed[0])
+        expected = {"schema_version": 1, "causes": {"score": {
+            "state": "excluded", "reason": "native_objective_exclusion"}}}
+        assert _json(payload["report_metric_causes"]) == _json(expected)
+        assert payload["selectable"] is False and payload["max_drawdown"] == -10
+        receipt = json.loads(sealed[1])
+        path = f.root / native.dispatch.dispatch_id / "report.htm"
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == receipt["report_sha256"]
+        assert parse_report(path).metrics.max_drawdown == -10
+        assert receipt["reservation"]["candidate_id"] == f.candidate.candidate_id
+        before, calls = f.conn.total_changes, tuple(f.calls)
+        # Expected meaningful RED is scalar-cause validation inside the real binder,
+        # after native HMAC, report bytes and nonselectability checks succeeded.
+        document = json.loads(_bound(f))
+        pid = f.plan.envelope()["points"][2]["point_id"]
+        metric = document["statistics"]["metrics"]["return_to_max_drawdown"]
+        row = next(row for row in metric["dispositions"] if row["point_id"] == pid)
+        assert row == {"point_id": pid, "state": "missing", "reason": "not_applicable"}
+        assert f.repository.sealed_outcome(native.dispatch.dispatch_id) == sealed
+        assert f.conn.total_changes == before and tuple(f.calls) == calls
+    finally:
+        f.conn.close()
+
+
+def test_f2_sealed_applicability_annotation_tampering_refuses(tmp_path):
+    def mutate(payload, receipt):
+        return {**payload, "report_metric_causes": {"schema_version": 1,
+            "causes": {"return_to_max_drawdown": {
+                "state": "missing", "reason": "not_applicable"}}}}, receipt
+
+    f = _fixture(tmp_path, mutation=mutate)
+    try:
+        with pytest.raises(ValueError, match="scalar causes"):
+            _bound(f)
+    finally:
+        f.conn.close()
 
 
 def test_r2_model4_inclusive_window_remains_distinct(tmp_path, monkeypatch):
