@@ -153,6 +153,19 @@ def _coordinate(rank: str, domains: list[dict]) -> tuple[int, ...]:
     return tuple(reversed(result))
 
 
+def _return_drawdown_missing_reason(metrics):
+    """Classify retained DD applicability without coercing or replacing native values."""
+    if "max_drawdown" not in metrics:
+        return "not_retained"
+    dd = metrics["max_drawdown"]
+    if dd is None:
+        return "unknown"
+    if (type(dd) not in (int, float) or dd <= 0
+            or (type(dd) is float and not math.isfinite(dd))):
+        return "not_applicable"
+    return None
+
+
 def _observations(pid, key, metrics, payload=None, *, retained=False):
     values = {"net_profit": metrics.get("net_profit"),
               "max_drawdown": metrics.get("max_drawdown"),
@@ -163,9 +176,9 @@ def _observations(pid, key, metrics, payload=None, *, retained=False):
         values["score"] = payload.get("objective") if payload["selectable"] else None
     # Return/DD is descriptive; never replace a native score or supply a gate metric.
     net, dd = values["net_profit"], values["max_drawdown"]
-    if (type(net) in (int, float) and type(dd) in (int, float) and dd > 0
-            and (type(net) is int or math.isfinite(net))
-            and (type(dd) is int or math.isfinite(dd))):
+    dd_reason = _return_drawdown_missing_reason(metrics)
+    if (dd_reason is None and type(net) in (int, float)
+            and (type(net) is int or math.isfinite(net))):
         values["return_to_max_drawdown"] = net / dd
     annotations = payload.get("report_metric_causes") if payload is not None else None
     if annotations is not None:
@@ -180,8 +193,8 @@ def _observations(pid, key, metrics, payload=None, *, retained=False):
             reason = "not_retained"
         elif values[name] is None and excluded is None:
             reason = "unknown"
-        if name == "return_to_max_drawdown" and dd == 0:
-            reason = "not_applicable"
+        if name == "return_to_max_drawdown" and dd_reason is not None:
+            reason = dd_reason
         rows.append(MetricObservation(pid, name, key, values.get(name), excluded, reason))
     return tuple(rows)
 
