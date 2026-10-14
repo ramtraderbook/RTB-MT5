@@ -2241,9 +2241,10 @@ frozen controls, exact population accounting, formulas, provenance and limits.
 This feature's deterministic path has no runtime-AI selection/statistics;
 that is scoped software evidence, not global no-AI proof or a mission rewrite.
 
-Controlled software checks: 10,156 backend passes, one publisher skip,
-14 live exclusions and seven CORE-only frontend heavy-capture skips.
-Local commit/acceptance evidence is in the guide's linked task record.
+For the 2026-10-13 local completion evidence, use the
+[tracked task record](odd/tasks/optimization-profile-spp.md) and the guide's
+[tested software scope and pending work](docs/SENSITIVITY-ANALYSIS.md#tested-software-scope-and-pending-work).
+Historical suite counts are not fresh full-suite or operational proof.
 
 `WALK_FORWARD_PASSED`, `SENSITIVITY_PASSED` and `MONTE_CARLO_PASSED` each
 emit a dedicated page (`emit_walk_forward` / `emit_sensitivity` /
