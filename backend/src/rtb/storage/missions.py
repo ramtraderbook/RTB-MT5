@@ -2,13 +2,105 @@
 # ruff: noqa: E501
 from __future__ import annotations
 
+import hashlib
 import json
+import re
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
 from rtb.storage.db import transaction
 from rtb.storage.schema import mission_write_authority
+
+
+def _oat_envelope_sha256(envelope_json: str) -> str:
+    """Content-address seam; readback independently verifies the actual bytes."""
+    return hashlib.sha256(envelope_json.encode("utf-8")).hexdigest()
+
+
+def _oat_canonical(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                      ensure_ascii=True, allow_nan=False)
+
+
+def _oat_subject_parts(subject: str) -> tuple[str, str, str, str] | None:
+    """Recognize only native sensitivity subjects; never regenerate a plan.
+
+    The inner digest starts at config=, excluding candidate/stage and the
+    optional attempt suffix. JSON decoding locates the envelope end without
+    splitting on marker-like strings inside JSON or the configuration repr.
+    """
+    header = re.match(r"candidate=[^;]+;stage=sensitivity;config=", subject)
+    if header is None or ";oat_plan=" not in subject:
+        return None
+    inner_start = header.end() - len("config=")
+    decoder = json.JSONDecoder()
+    for marker in re.finditer(";oat_plan=", subject):
+        envelope_start = marker.end()
+        if not re.search(r";point=[0-9]+;params=", subject[inner_start:marker.start()]):
+            continue
+        try:
+            document, consumed = decoder.raw_decode(subject[envelope_start:])
+        except ValueError:
+            continue
+        envelope_end = envelope_start + consumed
+        suffix = subject[envelope_end:]
+        tail = re.fullmatch(r";sha256=([0-9a-f]{64})(?:;driver-attempt=[1-9][0-9]*)?", suffix)
+        if tail is None:
+            continue
+        envelope = subject[envelope_start:envelope_end]
+        try:
+            if (not isinstance(document, dict)
+                    or type(document.get("schema_version")) is not int
+                    or document["schema_version"] != 1
+                    or document.get("mode") != "percentage-oat-v1"
+                    or document.get("status") != "planned"
+                    or not isinstance(document.get("points"), list)
+                    or not isinstance(document.get("declared_config"), dict)
+                    or _oat_canonical(document) != envelope):
+                raise ValueError("mission OAT envelope contract is invalid")
+            material = dict(document)
+            plan_digest = material.pop("plan_digest", None)
+            expected = hashlib.sha256(_oat_canonical(material).encode("utf-8")).hexdigest()
+            config_digest = hashlib.sha256(
+                _oat_canonical(document["declared_config"]).encode("utf-8")
+            ).hexdigest()
+            if plan_digest != expected or document.get("config_digest") != config_digest:
+                raise ValueError("mission OAT plan digest is invalid")
+            inner_digest = hashlib.sha256(subject[inner_start:envelope_end].encode("utf-8")).hexdigest()
+            if tail[1] != inner_digest:
+                raise ValueError("mission OAT inner subject digest is invalid")
+        except (TypeError, OverflowError) as error:
+            raise ValueError("mission OAT envelope is not canonical finite JSON") from error
+        return (subject[:envelope_start], envelope, suffix,
+                hashlib.sha256(subject.encode("utf-8")).hexdigest())
+    raise ValueError("recognized mission OAT subject is malformed")
+
+
+def _oat_read_subject(conn: sqlite3.Connection, reservation_id: str, row: tuple) -> str:
+    mission_id, kind, stored, _intent, layout = row
+    if layout == 0:
+        return stored  # Opaque legacy text never triggers a fragment lookup.
+    if layout != 1 or kind != "MODEL1":
+        raise ValueError("mission OAT reservation layout is invalid")
+    fragment = conn.execute(
+        "SELECT mission_id,prefix,suffix,subject_layout_version,envelope_sha256,subject_sha256 "
+        "FROM mission_oat_subject_fragments WHERE reservation_id=?", (reservation_id,),
+    ).fetchone()
+    if fragment is None or fragment[0] != mission_id or fragment[3] != layout:
+        raise ValueError("mission OAT subject fragment is missing or foreign")
+    envelope = conn.execute(
+        "SELECT envelope_json FROM mission_oat_subject_envelopes WHERE envelope_sha256=?",
+        (fragment[4],),
+    ).fetchone()
+    if envelope is None or hashlib.sha256(envelope[0].encode("utf-8")).hexdigest() != fragment[4]:
+        raise ValueError("mission OAT subject envelope is missing or corrupt")
+    subject = fragment[1] + envelope[0] + fragment[2]
+    if (hashlib.sha256(subject.encode("utf-8")).hexdigest() != fragment[5]
+            or stored != "oat-ref-v1:" + fragment[5]
+            or _oat_subject_parts(subject) != (fragment[1], envelope[0], fragment[2], fragment[5])):
+        raise ValueError("mission OAT subject reconstruction is invalid")
+    return subject
 
 
 class MissionRepository:
@@ -347,13 +439,19 @@ class MissionRepository:
         now = now.astimezone(UTC)
         reserved_at_utc = now.isoformat(timespec="microseconds").replace("+00:00", "Z")
         with mission_write_authority(self._conn), transaction(self._conn):
+            # Old schemas/test doubles remain inline; >=093 must have the column.
+            has_layout = self._conn.execute("PRAGMA user_version").fetchone()[0] >= 93
             replay = self._conn.execute(
-                "SELECT mission_id,kind,logical_subject,intent_sha256 "
-                "FROM unattended_mission_budget_reservations WHERE reservation_id=?",
+                "SELECT mission_id,kind,logical_subject,intent_sha256"
+                + (",subject_layout_version " if has_layout else " ")
+                + "FROM unattended_mission_budget_reservations WHERE reservation_id=?",
                 (reservation_id,),
             ).fetchone()
             if replay is not None:
-                if replay == (mission_id, budget_kind.value, logical_subject, intent_sha256):
+                submitted = (_oat_read_subject(self._conn, reservation_id, replay)
+                             if has_layout else replay[2])
+                exact = (replay[0], replay[1], submitted, replay[3])
+                if exact == (mission_id, budget_kind.value, logical_subject, intent_sha256):
                     return "replayed"
                 raise ValueError("reservation identity is already bound to different reservation")
             try:
@@ -404,12 +502,42 @@ class MissionRepository:
             ).fetchone()[0])
             if consumed >= getattr(limits, limit_field):
                 raise ValueError("mission execution budget is exhausted")
+            parts = (_oat_subject_parts(logical_subject)
+                     if has_layout and budget_kind.value == "MODEL1" else None)
+            envelope_sha = None
+            if parts is not None:
+                prefix, envelope, suffix, subject_sha = parts
+                envelope_sha = _oat_envelope_sha256(envelope)
+                existing = self._conn.execute(
+                    "SELECT envelope_json FROM mission_oat_subject_envelopes WHERE envelope_sha256=?",
+                    (envelope_sha,),
+                ).fetchone()
+                if existing is not None:
+                    if (existing[0] != envelope
+                            or hashlib.sha256(existing[0].encode("utf-8")).hexdigest() != envelope_sha):
+                        raise ValueError("mission OAT envelope digest collision or corrupt content")
+                else:
+                    self._conn.execute(
+                        "INSERT INTO mission_oat_subject_envelopes(envelope_sha256,envelope_json) VALUES(?,?)",
+                        (envelope_sha, envelope),
+                    )
+            stored = logical_subject if parts is None else "oat-ref-v1:" + parts[3]
+            columns = "mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc"
+            values = (mission_id, reservation_id, budget_kind.value, stored, intent_sha256, reserved_at_utc)
+            if has_layout:
+                columns += ",subject_layout_version"
+                values += (int(parts is not None),)
             self._conn.execute(
-                "INSERT INTO unattended_mission_budget_reservations("
-                "mission_id,reservation_id,kind,logical_subject,intent_sha256,reserved_at_utc"
-                ") VALUES(?,?,?,?,?,?)",
-                (mission_id, reservation_id, budget_kind.value, logical_subject, intent_sha256, reserved_at_utc),
+                f"INSERT INTO unattended_mission_budget_reservations({columns}) "
+                f"VALUES({','.join('?' for _ in values)})", values,
             )
+            if parts is not None:
+                self._conn.execute(
+                    "INSERT INTO mission_oat_subject_fragments("
+                    "reservation_id,mission_id,prefix,suffix,subject_layout_version,envelope_sha256,subject_sha256"
+                    ") VALUES(?,?,?,?,1,?,?)",
+                    (reservation_id, mission_id, prefix, suffix, envelope_sha, subject_sha),
+                )
         return "reserved"
 
     def screening_pause_predecessor(
