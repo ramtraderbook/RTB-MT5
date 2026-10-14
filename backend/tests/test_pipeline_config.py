@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import replace
+from dataclasses import asdict, replace
+
+import pytest
 
 from rtb.api.models import RobustnessConfigRequest
 from rtb.fidelity import ExecutionFidelityPolicy
@@ -148,3 +150,63 @@ def test_canonical_json_matches_requires_canonical_shape_except_numeric_type() -
     assert not canonical_json_matches('{"value":1}', '{"value":1e0}')
     assert not canonical_json_matches('{"value":1}', '{"value":NaN}')
     assert not canonical_json_matches('{"value":1}', '{"value":1,"value":1}')
+
+
+@pytest.mark.parametrize("budget", [1, 500, 1000])
+def test_automatic_profile_api_and_loader_bind_exact_raw_bytes(tmp_path, budget):
+    from rtb.optimization.config import OptimizationAxis
+    from rtb.optimization.grid import generate_optimization_grid
+    from rtb.optimization.profile_config import AutomaticProfileConfig, EligibleParameter
+    from rtb.serialization import canonical_config_json
+
+    config = AutomaticProfileConfig(
+        axes=tuple(OptimizationAxis(f"p{i}", 1.0, 2) for i in range(7)),
+        eligible_parameters=tuple(EligibleParameter(f"p{i}", "int", 2, 0, 4)
+                                  for i in range(7)),
+        strategy_id="approved-strategy", strategy_revision="revision-1", max_grid_points=budget,
+        promotion_shortlist_k=2,
+    )
+    payload = {"walk_forward": {}, "sensitivity": {"perturbations": [{"name": "p0", "step": 1}]},
+               "monte_carlo": {}, "optimization": asdict(config),
+               "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+                                     "validation_days": 30, "step_days": 30}}
+    request = RobustnessConfigRequest(**payload)
+    assert request.optimization.to_config() == config
+    assert request.to_canonical_json().optimization_json == canonical_config_json(config)
+    raw = json.dumps(payload | {"smoke": {"window_days": 1}}, indent=3).encode()
+    target = tmp_path / "profile.json"
+    target.write_bytes(raw)
+    loaded = load_profile_document(target)
+    assert loaded.profile.optimization == config
+    assert loaded.sha256 == hashlib.sha256(raw).hexdigest()
+    assert len(generate_optimization_grid(dict.fromkeys((f"p{i}" for i in range(7)), 2),
+                                         loaded.profile.optimization)) == budget
+
+
+@pytest.mark.parametrize("change", [
+    {"mode": None}, {"mode": "unknown"}, {"mode": "percent-v1"},
+    {"max_grid_points": None}, {"max_grid_points": True}, {"max_grid_points": 1001},
+    {"eligible_parameters": []}, {"strategy_revision": ""},
+])
+def test_automatic_profile_api_and_loader_refuse_malformed_controls(tmp_path, change):
+    from pydantic import ValidationError
+
+    from rtb.optimization.errors import OptimizationError
+
+    optimization = {
+        "mode": "automatic-profile-v1", "axes": [{"name": "p", "step": 1}],
+        "max_grid_points": 500, "strategy_id": "strategy", "strategy_revision": "r1",
+        "promotion_shortlist_k": 2,
+        "eligible_parameters": [{"name": "p", "numeric_type": "int", "baseline": 2,
+                                 "min_value": 0, "max_value": 4}],
+    } | change
+    payload = {"walk_forward": {}, "sensitivity": {"perturbations": [{"name": "p0", "step": 1}]},
+               "monte_carlo": {}, "optimization": optimization,
+               "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+                                     "validation_days": 30, "step_days": 30}}
+    with pytest.raises((ValidationError, OptimizationError)):
+        RobustnessConfigRequest(**payload).to_canonical_json()
+    target = tmp_path / "refused.json"
+    target.write_text(json.dumps(payload | {"smoke": {"window_days": 1}}), encoding="utf-8")
+    with pytest.raises((ValueError, OptimizationError)):
+        load_profile(target)

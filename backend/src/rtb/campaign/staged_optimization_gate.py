@@ -57,6 +57,11 @@ def reconstruct_funnel_selection(
     if plan is None or plan.plan_sha256 != supplied.plan_sha256:
         raise ValueError("funnel selection plan identity is unavailable")
     document = json.loads(plan.plan_json)
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    if hashlib.sha256(plan.plan_json.encode()).hexdigest() != plan.plan_sha256:
+        raise ValueError("staged plan digest differs")
+    validate_profile_document(document)
     if document.get("selection_only") is not True or document.get("schema_version") != 3:
         raise ValueError("funnel selection plan is not selection-only")
     stored = conn.execute(
@@ -347,6 +352,11 @@ def require_staged_screening_loss(
     if plan is None:
         raise ValueError("screening loss plan is unavailable")
     document = json.loads(plan.plan_json)
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    if hashlib.sha256(plan.plan_json.encode()).hexdigest() != plan.plan_sha256:
+        raise ValueError("staged plan digest differs")
+    validate_profile_document(document)
     if (document["points"] != [_json(dict(point)) for point in points]
             or document.get("minimum_trades_per_point") != minimum_trades):
         raise ValueError("screening loss grid differs from its plan")
@@ -407,9 +417,14 @@ def require_profile_bound_optimization_loss(
     parameters = _restore_reused_magic_for_reconstruction(
         conn, candidate, json.loads(candidate.params_json)
     )
-    points = tuple(dict(point.params) for point in generate_optimization_grid(
-        parameters, config,
-    ))
+    from rtb.optimization.profile_config import AutomaticProfileConfig
+    from rtb.optimization.profile_plan import frozen_profile_plan
+
+    grid = (frozen_profile_plan(
+        StagedOptimizationRepository(conn), candidate.id, parameters, config,
+    ).grid() if isinstance(config, AutomaticProfileConfig)
+        else generate_optimization_grid(parameters, config))
+    points = tuple(dict(point.params) for point in grid)
     repository = StagedOptimizationRepository(conn)
     if any(row.stage == "DECISIVE_MODEL4" for row in repository.list_dispatches(candidate.id)):
         return require_staged_unprofitable_grid(
@@ -448,6 +463,11 @@ def require_staged_unprofitable_grid(
     if plan is None:
         raise ValueError("staged loss plan is unavailable")
     document = json.loads(plan.plan_json)
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    if hashlib.sha256(plan.plan_json.encode()).hexdigest() != plan.plan_sha256:
+        raise ValueError("staged plan digest differs")
+    validate_profile_document(document)
     if (document.get("schema_version") != 2
             or document.get("minimum_trades_per_point") != minimum_trades
             or document["points"] != [_json(dict(point)) for point in points]):
@@ -491,6 +511,11 @@ def reconstruct_staged_optimization(
     plan = repository.get_plan(candidate_id)
     if plan is None or plan.plan_sha256 != supplied.plan_sha256:
         raise ValueError("staged plan identity is unavailable")
+    from rtb.optimization.profile_plan import validate_profile_document
+
+    if hashlib.sha256(plan.plan_json.encode()).hexdigest() != plan.plan_sha256:
+        raise ValueError("staged plan digest differs")
+    validate_profile_document(json.loads(plan.plan_json))
     promotion = conn.execute(
         "SELECT plan_sha256,screening_root_sha256,policy_json,shortlist_json,"
         "promotion_sha256 FROM staged_promotions WHERE candidate_id=?",

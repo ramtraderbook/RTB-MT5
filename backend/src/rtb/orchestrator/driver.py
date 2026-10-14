@@ -116,7 +116,7 @@ from rtb.campaign.pipeline import (
     record_compile_result,
     record_optimization_rejection,
     record_revalidation_rejection,
-        record_selected_revalidation_expectancy_rejection,
+    record_selected_revalidation_expectancy_rejection,
     record_sensitivity_rejection,
     record_smoke_result,
     record_true_walk_forward_rejection,
@@ -173,6 +173,8 @@ from rtb.flow.verification import TARGET_MAGIC_INPUT_NAME
 from rtb.optimization.errors import AllPointsUnprofitableError
 from rtb.optimization.grid import generate_optimization_grid
 from rtb.optimization.models import FunnelSelectionResult, StagedOptimizationResult
+from rtb.optimization.profile_config import AutomaticProfileConfig
+from rtb.optimization.profile_plan import frozen_profile_plan
 from rtb.optimization.runner import run_optimization
 from rtb.orchestrator.bootstrap import compose_campaign_usage
 from rtb.orchestrator.errors import (
@@ -2631,6 +2633,16 @@ def _step_backtested(
         ).fetchone()
         is not None
     )
+    if isinstance(configs.optimization, AutomaticProfileConfig):
+        if not profile_bound:
+            raise InputBindingError("automatic profile requires persisted profile-bound execution")
+        if candidate.lineage_strategy_id != configs.optimization.strategy_id:
+            raise InputBindingError("automatic profile strategy reference differs from candidate")
+        from rtb.storage.evidence import StagedOptimizationRepository
+
+        grid = frozen_profile_plan(
+            StagedOptimizationRepository(conn), candidate.id, params, configs.optimization,
+        ).grid()
     trial_receipts = ()
     try:
         # The only valid screening checkpoint follows Model1 robustness.

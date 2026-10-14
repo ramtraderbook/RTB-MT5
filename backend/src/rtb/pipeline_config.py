@@ -13,7 +13,8 @@ from rtb.fidelity import (
     parse_execution_fidelity,
 )
 from rtb.oos_metrics import OOSPromotionPolicy
-from rtb.optimization.config import OptimizationAxis, OptimizationConfig
+from rtb.optimization.config import OptimizationConfig
+from rtb.optimization.profile_config import AutomaticProfileConfig, parse_optimization_config
 from rtb.robustness.config import MonteCarloConfig
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.serialization import (
@@ -31,7 +32,7 @@ class PipelineProfile:
     walk_forward: WalkForwardConfig
     sensitivity: SensitivityConfig
     monte_carlo: MonteCarloConfig
-    optimization: OptimizationConfig
+    optimization: OptimizationConfig | AutomaticProfileConfig
     smoke: SmokeProfile
     true_walk_forward: ProfessionalWalkForwardConfig | None
     oos_criterion_name: str
@@ -126,9 +127,7 @@ def load_profile_document(path: Path) -> LoadedPipelineProfile:
     sensitivity["perturbations"] = tuple(
         ParameterPerturbation(**item) for item in sensitivity["perturbations"]
     )
-    optimization = dict(document["optimization"])
-    optimization["axes"] = tuple(OptimizationAxis(**item) for item in optimization["axes"])
-    optimization_config = OptimizationConfig(**optimization)
+    optimization_config = parse_optimization_config(document["optimization"])
     monte_carlo = dict(document["monte_carlo"])
     if "methods" in monte_carlo:
         monte_carlo["methods"] = tuple(monte_carlo["methods"])
