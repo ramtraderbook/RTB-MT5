@@ -196,6 +196,14 @@ def scalar_cause_annotations(metrics: dict, selectable: bool) -> dict:
     return {"schema_version": 1, "causes": causes}
 
 
+# Native dimensions already used by reporting.comparison; independent of retained values.
+_NATIVE_METRIC_UNITS = (
+    ("trade_count", "count"), ("profit_factor", "ratio"),
+    ("return_to_max_drawdown", "ratio"), ("win_rate_percent", "percent"),
+    ("max_drawdown_percent", "percent"), ("max_stagnation_days", "days"),
+)
+
+
 def bind_staged_profile_evidence(conn, *, candidate_id: int, result,
     report_root=None) -> str | None:
     """Bind one native stage/model/window, then invoke public pure D4/D5 projections."""
@@ -284,7 +292,9 @@ def bind_staged_profile_evidence(conn, *, candidate_id: int, result,
         int(frozen["N"]) if key.model == "1" else None, axes, tuple(coordinates),
         currency=currency, drawdown_basis="native_report_max_drawdown_absolute",
     )
-    units = (("net_profit", currency), ("max_drawdown", currency)) if currency is not None else ()
+    units = _NATIVE_METRIC_UNITS + (
+        (("net_profit", currency), ("max_drawdown", currency)) if currency is not None else ()
+    )
     return _json({
         "schema_version": 1, "kind": "staged_joint_profile", "state": "available",
         "binding": "existing_native_seal_receipt_and_context",
@@ -357,8 +367,12 @@ def bind_oat_profile_evidence(context: OatReportContext, result) -> str:
         "schema_version": 1, "kind": "separate_oat_profile", "state": "partial_provenance",
         "binding": "native_write_time_inputs_and_window_only", "source_plan": envelope,
         "oat_population_size": envelope["N"],
-        "statistics": build_profile_statistics(population, tuple(observations)).document(),
-        "neighbours": build_profile_neighbours(geometry, tuple(observations)).document(),
+        "statistics": build_profile_statistics(
+            population, tuple(observations), units=_NATIVE_METRIC_UNITS,
+        ).document(),
+        "neighbours": build_profile_neighbours(
+            geometry, tuple(observations), units=_NATIVE_METRIC_UNITS,
+        ).document(),
         "limitations": ["observed_model_and_completed_plan_ids_not_retained",
                         "A_C_and_raw_launch_retry_reuse_failure_counts_unavailable",
                         "scalar_denominators_are_measured_rows_not_native_completion",

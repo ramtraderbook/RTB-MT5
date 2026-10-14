@@ -20,6 +20,7 @@ from backend.tests import test_orchestrator_report_emission as support
 from backend.tests.funnel_test_support import SyntheticFunnel
 from backend.tests.test_backtest_snapshot import render_native_report
 
+from rtb.campaign.staged_optimization_gate import reconstruct_funnel_selection
 from rtb.optimization.config import OptimizationAxis, PromotionPolicyV1
 from rtb.optimization.profile_config import AutomaticProfileConfig, EligibleParameter, PercentAxis
 from rtb.optimization.profile_plan import build_profile_plan
@@ -32,7 +33,11 @@ from rtb.orchestrator.profile_evidence_binding import (
     bind_staged_profile_evidence,
     scalar_cause_annotations,
 )
-from rtb.orchestrator.staged_optimization import run_funnel_selection, run_staged_optimization
+from rtb.orchestrator.staged_optimization import (
+    resolve_staged_attempt,
+    run_funnel_selection,
+    run_staged_optimization,
+)
 from rtb.reporting import ReportWriter, RunIdentity
 from rtb.reporting.builders import grid_from_staged_evidence
 from rtb.reporting.html_grid import build_grid_payload
@@ -800,27 +805,63 @@ def test_r2_equivalent_calendar_windows_bind_and_emit(tmp_path, monkeypatch, spe
         f.conn.close()
 
 
-def _r2_refusal_readback(f, tmp_path):
+def _r2_profile_refusal_preserves_native_grid(f, tmp_path):
     stored, changes = _r2_campaign_bytes(f), f.conn.total_changes
     sink = _R2GridSink(tmp_path)
     with pytest.raises(ValueError):
         _bound(f)
+    # Independent read-only reconstruction: expected grid never reads the emitted summary.
+    document, promotion = reconstruct_funnel_selection(f.conn, f.candidate.id, f.result)
+    repository = StagedOptimizationRepository(f.conn)
+    evidence = []
+    for ordinal in range(len(document["points"])):
+        native = resolve_staged_attempt(
+            repository, candidate_id=f.candidate.id, stage="SCREENING_MODEL1_M1_OHLC",
+            ordinal=ordinal,
+        )
+        assert native.outcome is not None
+        outcome = json.loads(native.outcome[1])
+        metrics = outcome.get("metrics", outcome)
+        evidence.append({"ordinal": ordinal,
+            "parameters": json.loads(native.dispatch.identity_json)["parameters"],
+            **{key: metrics[key] for key in ("net_profit", "max_drawdown", "total_trades")},
+            "objective": outcome["objective"], "selectable": outcome["selectable"]})
+    winner = promotion.shortlist[0]
+    expected = grid_from_staged_evidence(
+        base_params=json.loads(winner.parameters_json), evidence=evidence,
+        winner_ordinal=winner.ordinal,
+        identity=RunIdentity(driven=True, symbol=f.artifacts.symbol, period=f.artifacts.period,
+            campaign_id=f.campaign.campaign_id, candidate_id=f.candidate.candidate_id,
+            design_id=f.artifacts.design_id, code_sha256=f.artifacts.code_sha256,
+            stage="optimization",
+            in_sample_from=f.campaign.train_start_utc,
+            in_sample_to=f.campaign.train_end_utc,
+            out_of_sample_from=f.campaign.oos_start_utc,
+            out_of_sample_to=f.campaign.oos_end_utc),
+    )
     _r2_emit(f, sink)
-    assert sink.calls == []
+    assert len(sink.calls) == 1
+    assert sink.calls[0].profile_evidence_json is None
+    # Dataclass equality covers identity, all point labels/params/native metrics and winner.
+    assert sink.calls[0] == expected
     assert _r2_campaign_bytes(f) == stored and f.conn.total_changes == changes
 
 
-def test_r2_retained_report_tamper_refuses_and_emits_nothing(tmp_path, monkeypatch):
+def test_r2_retained_report_tamper_profile_refusal_preserves_unprofiled_native_grid(
+    tmp_path, monkeypatch,
+):
     f, _ = _r2_window_fixture(tmp_path, monkeypatch, "Z")
     try:
         path = f.root / f.calls[0] / "report.htm"
         path.write_bytes(path.read_bytes() + b"\nR2-TAMPER")
-        _r2_refusal_readback(f, tmp_path)
+        _r2_profile_refusal_preserves_native_grid(f, tmp_path)
     finally:
         f.conn.close()
 
 
-def test_r2_native_context_tamper_refuses_and_emits_nothing(tmp_path, monkeypatch):
+def test_r2_native_context_tamper_profile_refusal_preserves_unprofiled_native_grid(
+    tmp_path, monkeypatch,
+):
     def mutation(payload, receipt):
         return payload, dataclasses.replace(receipt, reservation=dataclasses.replace(
             receipt.reservation, code_sha256="f" * 64,
@@ -828,12 +869,14 @@ def test_r2_native_context_tamper_refuses_and_emits_nothing(tmp_path, monkeypatc
 
     f, _ = _r2_window_fixture(tmp_path, monkeypatch, "Z", mutation=mutation)
     try:
-        _r2_refusal_readback(f, tmp_path)
+        _r2_profile_refusal_preserves_native_grid(f, tmp_path)
     finally:
         f.conn.close()
 
 
-def test_r2_changed_native_calendar_window_refuses_and_emits_nothing(tmp_path, monkeypatch):
+def test_r2_changed_native_calendar_window_profile_refusal_preserves_unprofiled_native_grid(
+    tmp_path, monkeypatch,
+):
     def mutation(payload, receipt):
         return payload, dataclasses.replace(receipt, reservation=dataclasses.replace(
             receipt.reservation, window_to_utc="2021-06-02T00:00:00Z",
@@ -841,9 +884,53 @@ def test_r2_changed_native_calendar_window_refuses_and_emits_nothing(tmp_path, m
 
     f, _ = _r2_window_fixture(tmp_path, monkeypatch, "Z", mutation=mutation)
     try:
-        _r2_refusal_readback(f, tmp_path)
+        _r2_profile_refusal_preserves_native_grid(f, tmp_path)
     finally:
         f.conn.close()
+
+
+def _assert_h2_native_metric_units(document, currency):
+    # Existing reporting/comparison.py MetricSpec vocabulary, not inferred from readings.
+    expected = {"trade_count": "count", "profit_factor": "ratio",
+        "return_to_max_drawdown": "ratio", "win_rate_percent": "percent",
+        "max_drawdown_percent": "percent", "max_stagnation_days": "days"}
+    metrics = document["statistics"]["metrics"]
+    missing = metrics["max_stagnation_days"]
+    assert missing["counts"]["valid"] == "0"
+    assert missing["reasons"] == {"missing:not_retained": missing["denominator"]}
+    assert document["statistics"]["currency"] == currency
+    assert metrics["net_profit"]["unit"] == currency
+    assert metrics["max_drawdown"]["unit"] == currency
+    assert metrics["score"]["unit"] is None
+    # Neighbours describe only the existing net/score population, not extra metrics.
+    assert set(document["neighbours"]["metrics"]) == {"net_profit", "score"}
+    assert document["neighbours"]["metrics"]["net_profit"]["unit"] == currency
+    assert document["neighbours"]["metrics"]["score"]["unit"] is None
+    assert {name: metrics[name]["unit"] for name in expected} == expected
+
+
+@pytest.mark.parametrize("model4", [False, True], ids=["m1", "m4"])
+def test_h2_staged_known_units_preserve_authenticated_missing_values(tmp_path, model4):
+    f = _fixture(tmp_path, model4=model4)
+    try:
+        before, calls = f.conn.total_changes, tuple(f.calls)
+        document = json.loads(_bound(f))
+        assert document["source_plan"] == f.plan.envelope()
+        assert document["binding"] == "existing_native_seal_receipt_and_context"
+        assert f.conn.total_changes == before and tuple(f.calls) == calls
+        _assert_h2_native_metric_units(document, "USD" if model4 else None)
+    finally:
+        f.conn.close()
+
+
+def test_h2_oat_known_units_preserve_unknown_currency_and_native_result():
+    _config, plan, result, context = _oat()
+    before = result.to_json()
+    document = json.loads(bind_oat_profile_evidence(context, result))
+    assert document["source_plan"] == plan.envelope()
+    assert document["binding"] == "native_write_time_inputs_and_window_only"
+    assert result.to_json() == before
+    _assert_h2_native_metric_units(document, None)
 
 
 def test_r2_model4_inclusive_window_remains_distinct(tmp_path, monkeypatch):
