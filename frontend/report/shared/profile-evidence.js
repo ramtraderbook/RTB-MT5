@@ -9,7 +9,10 @@ var RTBProfileEvidence = (function () {
     return el;
   }
   function object(value) { return value !== null && typeof value === "object" && !Array.isArray(value); }
-  function exact(value) { return typeof value === "string" && /^\d+$/.test(value) ? value : "—"; }
+  function exact(value) {
+    if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return String(value);
+    return typeof value === "string" && /^\d+$/.test(value) ? value : "—";
+  }
   function scalar(value) {
     if (typeof value === "number" && Number.isFinite(value)) return String(value);
     return typeof value === "string" ? value : "—";

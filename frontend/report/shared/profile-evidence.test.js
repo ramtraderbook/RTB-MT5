@@ -104,6 +104,40 @@ describe("persisted marginal and independent scalar descriptions", () => {
     expect(host.textContent).toContain("3 / 3");
     expect(JSON.stringify(data)).toBe(before);
   });
+  it.each([
+    ["zero", 0, "0"], ["positive", 3, "3"],
+    ["maximum safe", Number.MAX_SAFE_INTEGER, "9007199254740991"],
+    ["unsafe", Number.MAX_SAFE_INTEGER + 1, "—"], ["negative", -1, "—"],
+    ["fraction", 0.5, "—"], ["NaN", NaN, "—"],
+    ["positive infinity", Infinity, "—"], ["negative infinity", -Infinity, "—"],
+    ["zero string", "0", "0"], ["leading zero string", "0003", "0003"],
+    ["huge string", "1144561273430837494885949696427", "1144561273430837494885949696427"],
+    ["huge leading zero string", "0001144561273430837494885949696427", "0001144561273430837494885949696427"],
+  ])("H2 exact count cell: %s", (_label, value, expected) => {
+    const data = profileData("full");
+    data.statistics.N = value;
+    const before = JSON.stringify(data);
+    const host = render(data);
+    expect(host.querySelector("table tbody tr td").textContent).toBe(expected);
+    expect(Object.is(data.statistics.N, value)).toBe(true);
+    expect(JSON.stringify(data)).toBe(before);
+  });
+  it("H2 numeric axis hit cells preserve digit-string ranges", () => {
+    const data = profileData("full");
+    Object.assign(data.statistics.axis_hits[0], {
+      planned_hits: [0, "1", "2"], completed_hits: [Number.MAX_SAFE_INTEGER, "0", "1"],
+      hit_min: "0000", hit_max: "001",
+    });
+    const before = JSON.stringify(data);
+    const host = render(data);
+    const axis = [...host.querySelectorAll("details")].find((el) =>
+      el.querySelector("summary").textContent.startsWith("axis-0 ·"));
+    const cells = axis.querySelector("tbody tr").children;
+    expect(cells[1].textContent).toBe("0");
+    expect(cells[2].textContent).toBe("9007199254740991");
+    expect(axis.textContent).toContain("0000 / 001");
+    expect(JSON.stringify(data)).toBe(before);
+  });
   it("uses exact planned denominators and reconciled bounded fixture counts", () => {
     for (const state of profileStates.filter((v) => v !== "legacy")) {
       const data = profileData(state);
