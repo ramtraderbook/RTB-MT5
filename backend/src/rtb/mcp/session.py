@@ -188,8 +188,13 @@ def build_live_research_session(
 
     # Binding creates a new session bundle, so resolve its profile at this
     # boundary rather than retaining the startup campaign's deposit.
+    # Prove optional custody absence before the legacy deposit resolver can
+    # swallow a database fault. Uncertain projection is never nonpending authority.
+    authority = _authoring_pending_authority_for_campaign(infrastructure.conn, campaign)
     deposit = _authoring_deposit_for_campaign(infrastructure.conn, campaign)
     authoring_deposit = {"deposit": deposit} if deposit is not None else {}
+    if authority is not None:
+        authoring_deposit["pending_registry_authority"] = authority
     compile_fn = infrastructure.compile_factory(infrastructure.approved, values.staging_root)
     smoke_fn = infrastructure.smoke_factory(
         infrastructure.approved,
@@ -278,6 +283,18 @@ def build_live_research_session(
         report_sink=report_sink,
         run_identity=run_identity,
     )
+
+
+def _authoring_pending_authority_for_campaign(conn: sqlite3.Connection, campaign: Campaign):
+    """Rebind resolves captured custody before publishing the new session bundle."""
+    from rtb.tester.pending_registry import PendingRegistryAuthority
+
+    profiles = ExecutionProfileRepository(conn)
+    projection = profiles.project_for_campaign(campaign.id)
+    if projection.profile_id is None:
+        return None
+    profile = profiles.runtime_projection(projection.profile_id).runtime_profile
+    return PendingRegistryAuthority.from_profile(profile)
 
 
 def _authoring_deposit_for_campaign(conn: sqlite3.Connection, campaign: Campaign) -> float | None:

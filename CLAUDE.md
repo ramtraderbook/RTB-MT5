@@ -560,6 +560,165 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
+**Kernel stop tightening (1.11.0).** `bool Trade_TightenOwnStop(ctx, new_sl)`
+resolves exactly one own position internally; zero/multiple matches refuse without
+mutation. It requires an existing positive SL, a strictly tighter tick-grid SL,
+unchanged TP, checked symbol/magic/ticket/position identity and exposure snapshots,
+and broker stop/freeze compatibility. BUY tightens upward against Bid; SELL
+tightens downward against Ask. Equal SL, missing SL, invalid reads/prices and incompatible
+broker constraints return false before dispatch. Only synchronous completed
+`DONE`/`NO_CHANGES` plus matching authenticated terminal readback returns true.
+Any unconfirmed post-dispatch outcome returns false and permanently blocks new
+entries using the existing latch; it neither retries nor closes, and close wrappers
+remain available. Consume the boolean directly in `OnTick`; aliases/forwarding
+and native modify/query bypasses remain forbidden. Strategy-specific BE/trailing
+thresholds stay outside the kernel. Readback cannot make concurrent actors atomic,
+and a stop is not a guaranteed realized-loss ceiling. Deterministic Python
+models/source checks are not MQL5 compilation or broker execution evidence.
+Existing workspace integrity/version pins are not rewritten by this maintenance.
+
+**Pending namespace preparation (K2a).** The kernel declares optional
+`input string InpRTBPendingNamespace = ""`; it never invents one at EA initialization.
+The existing `run_backtest()` boundary always injects a 64-lowerhex namespace
+through its `.set`, binding the resolved job path, effective tester configuration,
+encoded ordinary inputs and expert binary digest. Reinitialization within one
+frozen tester run retains that input; distinct jobs/configurations receive distinct
+scopes. Caller-supplied reserved keys, including empty values, are refused before
+artifacts or dispatch. Ordinary inputs and attestation identities remain unchanged;
+nonkernel experts may ignore the extra input. This introduces no registry lifecycle.
+Replay prevention belongs to the kernel within one frozen tester run/namespace and
+its file sandbox; independent native backtests have their own authority. No backend
+digest proves EA behavior, disk persistence or physical crash durability.
+
+**Optional native common-files root observation (K2p).** Profile capture records
+`commondata_path` only from native `terminal_info`, under verified observed
+terminal provenance; it cannot be declared or operator-corrected. Missing, null
+or empty native values remain omitted; malformed nontext/whitespace values refuse.
+The optional runtime field retains schema version 1 and is omitted from canonical
+bytes when `None`, preserving legacy profile hashes and ordinary nonpending use.
+Historical records are never filled or corrected. Receipt validation accepts only
+this conditional profile field; effective tester fields are unchanged. This is
+observation, not filesystem confinement, provisioning, pending-call authority or
+native execution proof; those custody/dispatch protections belong to K2q.
+
+**One-use common-files preparation (K2q).** `PendingRegistryAuthority.from_profile()`
+derives optional custody only from the validated captured profile's `commondata_path`;
+absence retains nonpending compatibility. It never guesses APPDATA, broadens the
+research prefix, changes ACLs or selects tester agents. All path components refuse
+symlinks/reparse aliases. Mutable root/Files, RTB subtree and issuance files require
+current-user ownership and no active foreign writable principals beyond SYSTEM and
+Administrators; unreadable/null/unrecognized ACL authority refuses.
+
+Before dispatch, exclusive `pending-registry-issued.json` creation in the existing
+job directory consumes issuance, then creates only
+`Files/RTBPending/v1/<64-lowerhex-namespace>/journal`. Its EMPTY wire bytes are exactly
+`RTB_PENDING_V1|<namespace>|<captured_profile_sha256>\r\n`. The external custody-bound
+receipt records root, profile, job, namespace and journal digest; namespace binds
+exact encoded inputs, effective config and binary identity. Existing, lost, partial
+or foreign issued state is a refusal, never append/reset/delete/retry. fsync plus
+independent readback is not physical power-loss durability or protection against
+wholesale deletion by trusted same-user/privileged actors; component snapshots
+cannot eliminate filesystem races. Existing durable reservations/execution claims
+remain authoritative; this adds no replay coordinator.
+
+`InpRTBPendingCommonRoot` and `InpRTBPendingProfileSha256` accompany the existing
+namespace through the same tester `.set`; all three reject caller substitution,
+including empty/equal values. Program inputs participate in namespace identity,
+not ordinary-parameter attestation/effective evidence. Profile-aware native paths
+and MCP rebind resolve current captured custody, omitting the new keyword entirely
+when absent for legacy factories. Optional kernel inputs default empty. K2b
+compares the actual native root before granting FILE_COMMON authority, implements
+intent records, and stores tickets as decimal strings, never doubles. K2q fake
+filesystem tests are not native compilation/runtime/file-mapping proof; K3 remains.
+
+**Internal existing-journal authority (K2b1, integrated with K2b2).** `TradeManagement.mqh` reserves
+all `RtbPending_` names for kernel-only journal helpers, types and state; generated
+source cannot reference them, including aliases or token-paste routes. The public
+K2b2 wrappers below supply positively verified broker facts before settlement.
+
+The reader accepts only the unchanged native K2q ASCII genesis at
+`RTBPending/v1/<namespace>/journal` under an exclusive `FILE_COMMON` binary handle,
+a matching observed common root (Windows case/slash/trailing normalization), and
+64-lowerhex namespace/profile inputs. It never bootstraps, resets or deletes state.
+A read/write open can create an empty file during a race; empty/missing/foreign
+headers confer no authority. Initial context binds account, server, symbol and
+magic with delimiter-safe UTF-8 hex encoding. Journal records are CRLF ASCII,
+`sequence|kind|hex-intent|spec|decimal-ticket|checksum`, with sequential ordinals,
+canonical uint64 decimal tickets, FNV-1a uint32 checksums (corruption detection,
+NOT authentication), 17-significant-digit float roundtrips and immutable specs.
+The spec is `side,entry,SL,TP,volume,expiry,cash-risk`; numeric prices, volume and
+risk are positive finite values, except optional canonical zero TP. Limits are
+65536 intents, 2048 bytes per record, 128 MiB per journal and 64 printable-ASCII
+characters per intent. Bounded hash lookup and an active working set avoid scanning
+all historical intents on every entry. Initial replay still reads the bounded
+journal into memory; synthetic checks do not establish native performance.
+
+`RESERVE` precedes placement; only verified wrapper evidence can settle
+`LIVE(ticket)` or definitive `REJECTED`. Live records can become proven
+`FILLED`/`CANCELED`/`EXPIRED`, or reserve cancellation before its dispatch.
+Unsettled placement/cancel reservations and explicit `UNCERTAIN` block new entries
+on replay; absence never establishes that a request was not sent. Terminal records
+cannot resurrect and existing intent IDs cannot place again. Any runtime I/O
+uncertainty latches refusal for the current instance; a failed reservation never
+permits dispatch. A complete valid settlement can survive a failed flush/seek/readback
+acknowledgment. Restart replays that settlement, not the runtime latch: a valid,
+verified terminal settlement may permit new intents, never replay of the old intent.
+An unsettled reservation or explicit `UNCERTAIN` still blocks; partial/corrupt records
+refuse recovery, and missing settlement evidence never implies no dispatch. K2b2
+wrappers verify broker facts BEFORE settling, not after acknowledgment.
+There is no extra crash marker or guarantee that every lost acknowledgment creates
+a permanent barrier. The additive `BIND` record stores authenticated setup
+milliseconds beside the decimal ticket before `LIVE`; original request specs stay
+immutable. Historical `LIVE` records without that identity remain parseable but
+cannot authenticate an order or admit a new entry. Checked flush/readback is not hardware/power-loss proof. Replay is bounded and cached with offset/size checks;
+the exclusive handle remains owned until runtime teardown/autoclose. Same-user or
+privileged out-of-band replacement remains outside cooperative custody. Python
+mirrors, temporary-file tests and source checks are not MQL5/native execution proof.
+
+**Checked pending execution (K2b2, kernel 1.12.0).** Public operations:
+
+- `bool Trade_PlaceOwnStop(ctx, side, entry, sl, tp, volume, deadline, intent_id,
+  cash_risk_ceiling)` accepts only `ORDER_TYPE_BUY_STOP`/`ORDER_TYPE_SELL_STOP`.
+  Broker trade/order/protection/expiration permissions, grid/quote/stop/freeze
+  geometry, lots and same-direction aggregate volume (including foreign exposure
+  read-only) must pass. USD account currency and existing `Risk_LotForCashRisk`
+  constrain projected initial price-stop risk; zero TP is optional. No FX guessing,
+  profit policy or exact realized-loss claim is introduced.
+- `bool Trade_CancelOwnStop(ctx, intent_id)` reserves cancellation before one
+  synchronous deletion of the exact saved authenticated owned ticket. Only checked
+  `CANCELED` history with full unexecuted volume and no matching executed deals,
+  plus completed local/server result, returns true. Disappearance is insufficient;
+  fill/expiry remains its own status, never cancellation or flatness.
+- `ENUM_TRADE_PENDING_STATUS Trade_OwnStopStatus(ctx, intent_id)` returns checked
+  LIVE/FILLED/CANCELED/EXPIRED/REJECTED/UNKNOWN/NEVER_RESERVED without exposing a raw
+  query or ticket. It may append verified settlement: it is **not SELECT-only**.
+
+Every placement consumes immutable intent before one synchronous SDK
+BuyStop/SellStop call; existing IDs never resend. A narrow kernel-only CTrade
+adapter validates the expected pending request and forces `ORDER_FILLING_RETURN`
+in the final effective request and SDK snapshot before one explicit base send.
+Installed SDK early preflight can still refuse unsupported flag patterns; no raw
+fallback or retry bypasses it. Local success or PLACED/DONE alone cannot settle:
+exact ResultOrder, no immediate result deal, symbol/magic/type, setup milliseconds,
+full volume, entry/SL/TP, specified expiry and RETURN live readback must agree.
+Known tickets reconcile exact live/history identity and checked matching deal
+volume before new admission. Partial, missing, foreign or uncertain facts block;
+no absent-data inference settles cancellation/expiry. Cancellation of another
+known LIVE intent remains available while entries are blocked and ledger healthy.
+
+All market-entry wrappers share checked own-position plus resting-order capacity
+and activated-journal uncertainty admission. Empty root/profile inputs preserve
+legacy market use only without own pending orders; activating pending support
+requires matching native root, external genesis and context. Default-empty inputs
+never provision themselves; human/demo operation needs separate provisioning and
+operational authorization. TightenOwnStop's unique-position contract is unchanged.
+Pending mutation/status calls must be consumed directly in OnTick, with no
+aliases/forwarding. Generated-source native mutation/file/query bans remain.
+No OCO, reversal, auto-close, reset, retry or live installation is added. Readback
+is cooperative evidence, not atomicity against concurrent actors or power-loss
+proof. Synthetic models/source checks are not MQL5 compilation or broker execution;
+K3 native validation remains separately authorized future work.
+
 The audited MQL5 kernel lives at `backend/mql5/`, deliberately OUTSIDE
 `src/rtb` (it is sha256-pinned, not importable Python). Generation
 workspaces are written under `backend/var/generation/<design>/`.
@@ -1149,7 +1308,10 @@ are closed; the third is escalated, below.
 - **`TRADE_RESULT_UNCHECKED`** (`staticcheck.py`). The module already
   owned the rule "a call in statement position discards its return value,
   and that is a defect" — and applied it to `CopyBuffer` alone. It now
-  also covers `Trade_OpenLong`/`OpenShort`/`CloseOwn`/`CloseAllOwn`,
+  also covers the position-mutating wrappers `Trade_OpenLong`, `Trade_OpenShort`,
+  `Trade_OpenLongPostFillBracket`, `Trade_TightenOwnStop`, `Trade_CloseOwn`,
+  `Trade_CloseAllOwn`, `Trade_PlaceOwnStop`, `Trade_CancelOwnStop`, and the
+  settlement-capable `Trade_OwnStopStatus`,
   whose return is the caller's only IN-BAND answer about what the order
   actually did (the kernel also emits `trade_error` telemetry, and
   `Trade_CloseAllOwn`'s own return answers "am I flat?" by ownership

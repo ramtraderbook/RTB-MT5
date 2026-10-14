@@ -126,7 +126,26 @@
 // arithmetic, SL/TP selection, sizing and risk path are untouched. This changes
 // the kernel behaviour surface (one new enum member plus a diagnostic event), so
 // workspace copies pinned before it remain stale.
-#define RTB_KERNEL_VERSION "1.10.0"
+// 1.11.0 -- Trade_TightenOwnStop adds unique-owned-position monotonic SL
+// tightening, preserving TP. Checked ticket/ownership/identifier snapshots,
+// tick-grid and stop/freeze guards precede one synchronous modify; only completed
+// retcode plus authenticated readback returns true. Uncertain mutation blocks
+// entries without retry/close. No missing-SL installation or bulk update; native
+// generated-source bypass bans remain intact. Workspace pins become stale.
+// 1.12.0 -- checked owned stop placement/cancellation/status with persistent
+// one-use intents, exact broker identity, synchronous RETURN pending dispatch,
+// shared market/pending admission and bounded 65536-intent/128-MiB replay.
+// Status may persist verified lifecycle settlement. Default empty custody grants
+// no pending authority; existing workspace pins are never rewritten.
+#define RTB_KERNEL_VERSION "1.12.0"
+
+// Program-owned tester scope, never generated during EA initialization.
+// Empty means no pending registry authority; lifecycle support is separate.
+input string InpRTBPendingNamespace = "";
+// Pending operations authenticate the observed native common root and existing
+// externally provisioned genesis before FILE_COMMON access grants authority.
+input string InpRTBPendingCommonRoot = "";
+input string InpRTBPendingProfileSha256 = "";
 
 //+------------------------------------------------------------------+
 //| SStrategyContext -- one instance per generated EA, built once in  |

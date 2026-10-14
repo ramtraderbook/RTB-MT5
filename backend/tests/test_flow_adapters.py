@@ -768,17 +768,36 @@ class TestDiagnosticLogAttributesOnlyThisRunsRecords:
 
 
 class TestAuthoringCapital:
+    @pytest.mark.parametrize("with_root", [False, True])
     def test_smoke_and_diagnostic_forward_an_explicit_deposit_unchanged(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_root: bool,
     ) -> None:
         approved = _research_terminal_under(tmp_path)
         terminal_dir = Path(approved.path).parent
         ex5_path = tmp_path / "workspace" / "candidate-capital" / "Experts" / "strategy.ex5"
         ex5_path.parent.mkdir(parents=True)
         ex5_path.write_bytes(b"fake-ex5")
+        from dataclasses import replace
+
+        from rtb.tester import pending_registry
+        from tests.test_professional_evidence import _profile
+
+        custody = {}
+        if with_root:
+            root = tmp_path / "common"
+            (root / "Files").mkdir(parents=True)
+            monkeypatch.setattr(pending_registry, "_observe_custody", lambda path: None)
+            custody["pending_registry_authority"] = (
+                pending_registry.PendingRegistryAuthority.from_profile(
+                    replace(_profile(), deposit=25_000.0, commondata_path=str(root))
+                )
+            )
         deposits: list[object] = []
 
         def _fake_run_backtest(_approved, _ex5_path, **kwargs):
+            assert ("pending_registry_authority" in kwargs) is with_root
+            if with_root:
+                assert kwargs["pending_registry_authority"] is custody["pending_registry_authority"]
             deposits.append(kwargs["deposit"])
             if len(deposits) == 2:
                 log_dir = terminal_dir / "Tester" / "logs"
@@ -798,11 +817,11 @@ class TestAuthoringCapital:
         )
         smoke = make_real_smoke_fn(
             approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
-            to_date=date(2024, 1, 2), min_trades=1, deposit=25_000.0,
+            to_date=date(2024, 1, 2), min_trades=1, deposit=25_000.0, **custody,
         )
         diagnostic = make_real_diagnostic_fn(
             approved, symbol="EURUSD", period="H1", from_date=date(2024, 1, 1),
-            to_date=date(2024, 1, 2), deposit=25_000.0,
+            to_date=date(2024, 1, 2), deposit=25_000.0, **custody,
         )
 
         assert smoke(ex5_path, {}).passed is True

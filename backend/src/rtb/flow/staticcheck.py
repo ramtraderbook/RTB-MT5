@@ -23,14 +23,15 @@ trip the very gate it lives under.
 
 Two mechanisms, both mandatory (design § "CRITICAL"):
 
-1. **Allowlist inversion first.** The kernel's own five trade-management
-   entry points (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_CloseOwn`/
-   `Trade_CloseAllOwn`/`Trade_ResultIsSuccess`,
+1. **Allowlist inversion first.** The kernel's audited trade-management
+   entry points (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_OpenLongPostFillBracket`/
+   `Trade_TightenOwnStop`/`Trade_PlaceOwnStop`/`Trade_CancelOwnStop`/
+   `Trade_OwnStopStatus`/`Trade_CloseOwn`/`Trade_CloseAllOwn`/`Trade_ResultIsSuccess`,
    `backend/mql5/kernel/TradeManagement.mqh`) are the ONLY sanctioned way
    generated logic may touch a position. `_TRADE_BYPASS_PATTERN` below
-   never mentions any of those five names as something to ALLOW — it
+   never mentions those names as something to ALLOW — it
    only ever matches the OTHER (bypass) shapes, so a generated `.mq5`
-   that never calls anything outside the five kernel wrappers produces
+   that never calls anything outside the audited kernel wrappers produces
    zero `TRADE_BYPASS` findings without this module needing any positive
    allowlist regex at all.
 2. **Fragment-assembled deny patterns.** Every MQL5 native/CTrade-method
@@ -1438,10 +1439,10 @@ _INDICATOR_RELEASE_PATTERN = re.compile(r"\bIndicatorRelease\s*\(")
 _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 
 # TRADE_RESULT_UNCHECKED -- the same "the return value IS the outcome"
-# contract `COPYBUFFER_UNCHECKED` enforces, applied to the five kernel
+# contract `COPYBUFFER_UNCHECKED` enforces, applied to the mutating kernel
 # wrappers that actually mutate position state. This module already
 # owned the CONCEPT and applied it to exactly one function: the one
-# reporting how many bars were copied. The five below report whether an
+# reporting how many bars were copied. The wrappers below report whether an
 # order reached the server at all, and until this check existed nothing
 # stopped generated logic from discarding that answer.
 #
@@ -1468,9 +1469,16 @@ _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 # wrappers, not forbidden call shapes, so an adjacent literal of the
 # name carries none of the risk the deny set's assembly exists to
 # avoid -- the allowlist messages in `_check_trade_bypass` already
-# spell all five.
+# enumerate the audited entry points.
+# One definition drives checked calls, aliases and direct-OnTick enforcement.
+_DIRECT_TRADE_WRAPPERS = (
+    "OpenLongPostFillBracket", "TightenOwnStop", "PlaceOwnStop", "CancelOwnStop", "OwnStopStatus",
+)
+_CHECKED_TRADE_WRAPPERS = (
+    "OpenLong", "OpenShort", "CloseOwn", "CloseAllOwn", *_DIRECT_TRADE_WRAPPERS,
+)
 _TRADE_RESULT_CALL_PATTERN = re.compile(
-    r"\bTrade_(?:OpenLong|OpenShort|OpenLongPostFillBracket|CloseOwn|CloseAllOwn)\s*\("
+    r"\bTrade_(?:" + "|".join(_CHECKED_TRADE_WRAPPERS) + r")\s*\("
 )
 # A macro alias hides the wrapper name from the statement-position parser.
 # Reject object-like aliases, including parenthesized replacement forms,
@@ -1478,7 +1486,7 @@ _TRADE_RESULT_CALL_PATTERN = re.compile(
 _TRADE_RESULT_ALIAS_PATTERN = re.compile(
     r"^[ \t]*#[ \t]*define[ \t]+[A-Za-z_][A-Za-z0-9_]*[ \t]+"
     r"(?:\([ \t\n]*)*Trade_"
-    r"(?:OpenLong|OpenShort|OpenLongPostFillBracket|CloseOwn|CloseAllOwn)\b",
+    r"(?:" + "|".join(_CHECKED_TRADE_WRAPPERS) + r")\b",
     re.MULTILINE,
 )
 _POST_FILL_BRACKET_ONTICK_PATTERN = re.compile(r"\bvoid\s+OnTick\s*\([^)]*\)\s*\{")
@@ -1789,7 +1797,7 @@ _BLOCKED_CAPABILITY_BARE_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
 
 # Broadened beyond the bare `CTrade` std-lib class name (task 2) to
 # catch any `C...Trade`-family class (e.g. a custom `CExpertTrade`
-# subclass) -- allowlist inversion (the kernel's five `Trade_*`
+# subclass) -- allowlist inversion (the kernel's audited `Trade_*`
 # wrappers) stays the PRIMARY defense; this is a secondary, broader net
 # over direct trade-object construction.
 # Matches a `C...Trade` identifier -- one ENDING in `Trade`, which is
@@ -2566,8 +2574,9 @@ def _check_trade_bypass(code_view: str) -> list[StaticFinding]:
                 severity=StaticSeverity.FAIL,
                 message=(
                     "trade-management call site does not resolve to a kernel "
-                    "Trade_* wrapper (Trade_OpenLong/Trade_OpenShort/Trade_CloseOwn/"
-                    "Trade_CloseAllOwn/"
+                    "Trade_* wrapper (Trade_OpenLong/Trade_OpenShort/Trade_OpenLongPostFillBracket/"
+                    "Trade_TightenOwnStop/Trade_PlaceOwnStop/Trade_CancelOwnStop/"
+                    "Trade_OwnStopStatus/Trade_CloseOwn/Trade_CloseAllOwn/"
                     f"Trade_ResultIsSuccess): {match.group(0)!r}"
                 ),
                 line=_line_of(code_view, match.start()),
@@ -2806,7 +2815,7 @@ def _is_inside_ontick_function(code_view: str, offset: int) -> bool:
 def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
     """Require consumed results for position-mutating wrappers.
 
-    `Trade_OpenLongPostFillBracket` is additionally restricted to a direct,
+    Members of `_DIRECT_TRADE_WRAPPERS` require a direct,
     consumed call in the generated `void OnTick()` entry point. A forwarding
     helper could consume that result and later be discarded, hiding the bracket
     failure from the generated execution path. The ordinary wrappers retain the
@@ -2843,12 +2852,14 @@ def _check_trade_result_unchecked(code_view: str) -> list[StaticFinding]:
             code=StaticCheckCode.TRADE_RESULT_UNCHECKED,
             severity=StaticSeverity.FAIL,
             message=(
-                "Trade_OpenLongPostFillBracket() must be called directly and "
+                f"{_called_wrapper_name(match.group(0))}() must be called directly and "
                 "consumed in void OnTick()"
             ),
             line=_line_of(code_view, match.start()),
         )
-        for match in re.finditer(r"\bTrade_OpenLongPostFillBracket\s*\(", code_view)
+        for match in re.finditer(
+            r"\bTrade_(?:" + "|".join(_DIRECT_TRADE_WRAPPERS) + r")\s*\(", code_view
+        )
         if not _is_inside_ontick_function(code_view, match.start())
     )
     return findings
@@ -3408,6 +3419,16 @@ def run_static_checks(
     findings.extend(_check_line_continuation(code_view))
     findings.extend(_check_input_contract(decls, design))
     findings.extend(_check_trade_bypass(code_view))
+    # Reserve the entire internal namespace, including future helpers/types and
+    # bare global writes. Existing macro-shape/token-paste bans prevent assembly
+    # of a hidden identifier without spelling it in this lexical view.
+    for match in re.finditer(r"\bRtbPending_[A-Za-z0-9_]*\b", code_view):
+        findings.append(StaticFinding(
+            code=StaticCheckCode.TRADE_BYPASS,
+            severity=StaticSeverity.FAIL,
+            message="pending journal internals are kernel-only",
+            line=_line_of(code_view, match.start()),
+        ))
     findings.extend(_check_position_bypass(code_view))
     findings.extend(_check_history_bypass(code_view))
     findings.extend(_check_newbar_gate(code_view, design))

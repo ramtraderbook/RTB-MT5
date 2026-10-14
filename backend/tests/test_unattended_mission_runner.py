@@ -1003,15 +1003,20 @@ def diagnostic_factory(
     report_sink=None,
     report_identity=None,
 ):
-    prefix = 'RTB|1.10.0|SIGNAL_EVAL|'
+    from rtb.flow.verification import read_workspace_kernel_version
+
     fields = (
         'shift=1;signal=long;own_count=0;max_positions=1;'
         'lot=0.10;fast_ma=1.2345;end=1'
     )
-    return lambda _ex5, _inputs: '\\n'.join((
-        prefix + 'bar_time=2024.01.02 09:45:00;' + fields,
-        prefix + 'bar_time=2024.01.02 10:00:00;' + fields,
-    ))
+    def run(ex5, _inputs):
+        version = read_workspace_kernel_version(Path(ex5).parent.parent)
+        prefix = f'RTB|{version}|SIGNAL_EVAL|'
+        return '\\n'.join((
+            prefix + 'bar_time=2024.01.02 09:45:00;' + fields,
+            prefix + 'bar_time=2024.01.02 10:00:00;' + fields,
+        ))
+    return run
 
 
 def fake_launch(db_path, job_id, _arguments):

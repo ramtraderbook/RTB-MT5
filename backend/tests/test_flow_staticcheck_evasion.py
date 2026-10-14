@@ -26,6 +26,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from rtb.flow.models import (
     AcceptanceExample,
     EvaluationTiming,
@@ -44,6 +46,34 @@ _FIXTURES_DIR = Path(__file__).resolve().parent / "fixtures" / "mql5"
 _KERNEL_DIR = Path(__file__).resolve().parents[2] / "backend" / "mql5" / "kernel"
 
 _GOOD_SOURCE = (_FIXTURES_DIR / "good.mq5").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("probe", [
+    "RtbPending_Append();", "int x = RtbPending_handle;",
+    "RtbPending_ready = true;", "RtbPending_Row item;",
+    "#define ALIAS RtbPending_Reserve", "#define RtbPending_future 1",
+])
+def test_pending_internal_namespace_is_not_a_generated_capability(probe):
+    source = _GOOD_SOURCE + "\n" + probe + "\n"
+    report = run_static_checks(source, _design())
+    assert any(f.code == StaticCheckCode.TRADE_BYPASS for f in report.findings)
+
+
+@pytest.mark.parametrize("probe", [
+    "#define CAT(a,b) a ## b\nvoid bad(){ CAT(Rtb,Pending_Append)(); }",
+    "#define A Rtb\n#define B Pending_Append\n#define CAT(a,b) a ## b\n"
+    "void bad(){ CAT(A,B)(); }",
+])
+def test_pending_token_pasting_cannot_create_internal_authority(probe):
+    report = run_static_checks(_GOOD_SOURCE + "\n" + probe, _design())
+    assert any(f.severity.value == "fail" for f in report.findings)
+
+
+def test_pending_prefix_in_comments_and_unrelated_names_is_inert():
+    source = _GOOD_SOURCE + '\n// RtbPending_Append();\nint MyRtbPending_value = 0;\n'
+    report = run_static_checks(source, _design())
+    assert not any(f.code == StaticCheckCode.TRADE_BYPASS for f in report.findings)
+
 
 # The exact text of good.mq5's own closed-bar gate -- probes mutate THIS
 # substring, leaving everything else in the fixture untouched.
@@ -115,6 +145,35 @@ def _inject_after_gate(snippet: str) -> str:
 
 def _inject_after_last_include(snippet: str) -> str:
     return _GOOD_SOURCE.replace(_LAST_INCLUDE_LINE, _LAST_INCLUDE_LINE + snippet, 1)
+
+
+class TestStopTighteningCheckedResultBoundary:
+    """Exercise the public validator; these probes never execute MQL5."""
+
+    def test_consumed_direct_call_stays_clean(self) -> None:
+        source = _inject_after_gate(
+            "   if(!Trade_TightenOwnStop(g_ctx, 96.0)) return;\n"
+        )
+        assert not _codes(source)
+
+    def test_aliases_cannot_hide_a_discard(self) -> None:
+        for replacement in ("Trade_TightenOwnStop", "(Trade_TightenOwnStop)"):
+            source = _inject_after_last_include(f"#define TIGHTEN {replacement}\n")
+            source = source.replace(_GATE_BLOCK, _GATE_BLOCK + "   TIGHTEN(g_ctx, 96.0);\n")
+            assert StaticCheckCode.TRADE_RESULT_UNCHECKED in _codes(source)
+
+    def test_forwarding_cannot_hide_a_discard(self) -> None:
+        source = _inject_after_last_include(
+            "bool Tighten(){ return Trade_TightenOwnStop(g_ctx, 96.0); }\n"
+        )
+        source = source.replace(_GATE_BLOCK, _GATE_BLOCK + "   Tighten();\n")
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in _codes(source)
+
+    def test_native_modify_and_ticket_discovery_stay_forbidden(self) -> None:
+        modify = _inject_after_gate("   manager.PositionModify(7, 96.0, 120.0);\n")
+        query = _inject_after_gate("   ulong ticket = PositionGetTicket(0);\n")
+        assert StaticCheckCode.TRADE_BYPASS in _codes(modify)
+        assert StaticCheckCode.POSITION_BYPASS in _codes(query)
 
 
 class TestGoodFixtureBaseline:
@@ -421,9 +480,9 @@ class TestA3HistoryAndOrderSurfaceIsCovered:
         """The static validator never scans kernel source at all (module
         docstring, "Defense-in-depth, not a sandbox") -- generated code
         remains denied every history selector. The audited kernel alone may
-        explicitly select CTrade's ResultDeal and read DEAL_POSITION_ID to
-        resolve its resulting position; no broader history surface is
-        permitted."""
+        select CTrade's ResultDeal for market fills and exact saved pending
+        orders/history/deals for lifecycle authentication. No other kernel file
+        acquires that authority; generated-source denies remain unchanged."""
         history_names = (
             "HistorySelect",
             "HistorySelectByPosition",
@@ -446,8 +505,12 @@ class TestA3HistoryAndOrderSurfaceIsCovered:
         )
         for mqh_path in _KERNEL_DIR.glob("*.mqh"):
             text = mqh_path.read_text(encoding="utf-8")
+            if mqh_path.name != "TradeManagement.mqh":
+                for name in history_names:
+                    assert name not in text, f"{mqh_path.name} unexpectedly uses {name!r}"
             for name in history_names:
-                assert name not in text, f"{mqh_path.name} unexpectedly uses {name!r}"
+                source = _inject_after_gate(f"   {name}(0);\n")
+                assert StaticCheckCode.POSITION_BYPASS in _codes(source)
 
         trade_kernel = (_KERNEL_DIR / "TradeManagement.mqh").read_text(encoding="utf-8")
         assert "HistoryDealSelect(deal)" in trade_kernel

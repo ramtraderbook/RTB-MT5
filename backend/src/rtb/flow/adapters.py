@@ -76,9 +76,10 @@ from rtb.flow.deps import (
 )
 from rtb.flow.errors import GenerationConfigError
 from rtb.flow.workspace_paths import reject_reserved_windows_device_name
-from rtb.tester.backtest import run_backtest
+from rtb.tester.backtest import _reject_pending_namespace, run_backtest
 from rtb.tester.compile import compile_ea
 from rtb.tester.guard import ApprovedTarget, assert_write_destination_approved
+from rtb.tester.pending_registry import PendingRegistryAuthority
 from rtb.tester.report import parse_report
 
 __all__ = [
@@ -357,6 +358,7 @@ def make_real_smoke_fn(
     from_date: date,
     to_date: date,
     min_trades: int,
+    pending_registry_authority: PendingRegistryAuthority | None = None,
     deposit: float = 10_000.0,
     report_sink: object | None = None,
     report_identity: object | None = None,
@@ -384,6 +386,11 @@ def make_real_smoke_fn(
     resolved_deposit = _validated_authoring_deposit(deposit)
 
     def _smoke(ex5_path: Path, inputs: AuthoringInputMap) -> SmokeReport:
+        _reject_pending_namespace(inputs)
+        custody = {}
+        if pending_registry_authority is not None:
+            pending_registry_authority.recheck()
+            custody["pending_registry_authority"] = pending_registry_authority
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
         try:
@@ -396,6 +403,7 @@ def make_real_smoke_fn(
                 to_date=to_date,
                 inputs=inputs,
                 deposit=resolved_deposit,
+                **custody,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
@@ -684,6 +692,7 @@ def make_real_diagnostic_fn(
     period: str,
     from_date: date,
     to_date: date,
+    pending_registry_authority: PendingRegistryAuthority | None = None,
     deposit: float = 10_000.0,
     report_sink: object | None = None,
     report_identity: object | None = None,
@@ -739,6 +748,11 @@ def make_real_diagnostic_fn(
     resolved_deposit = _validated_authoring_deposit(deposit)
 
     def _diagnostic(ex5_path: Path, inputs: AuthoringInputMap) -> str:
+        _reject_pending_namespace(inputs)
+        custody = {}
+        if pending_registry_authority is not None:
+            pending_registry_authority.recheck()
+            custody["pending_registry_authority"] = pending_registry_authority
         staged_ex5_path, staged_candidate_dir = _stage_ex5_for_backtest(ex5_path, approved)
         experts_staging_root = staged_candidate_dir.parent
         terminal_dir = Path(approved.path).parent
@@ -768,6 +782,7 @@ def make_real_diagnostic_fn(
                 to_date=to_date,
                 inputs={**inputs, "InpDiagnosticMode": True},
                 deposit=resolved_deposit,
+                **custody,
             )
         finally:
             _safe_rmtree(staged_candidate_dir, owned_root=experts_staging_root)
