@@ -8,7 +8,8 @@
 //|  CTrade / place, modify, or close a position. Generated logic      |
 //|  (Slice 2) never calls CTrade directly -- it calls audited wrappers:|
 //|  Trade_OpenLong, Trade_OpenShort, Trade_OpenLongPostFillBracket,    |
-//|  Trade_TightenOwnStop, Trade_PlaceOwnStop, Trade_CancelOwnStop,     |
+//|  Trade_TightenOwnStop, Trade_TightenOwnStopByTicket,               |
+//|  Trade_PlaceOwnStop, Trade_CancelOwnStop,     |
 //|  Trade_OwnStopStatus, Trade_CloseOwn, Trade_CloseAllOwn.           |
 //|  They unconditionally set the magic number                        |
 //|  from `ctx` (a generated project cannot open a position under      |
@@ -337,6 +338,62 @@ struct STradeStopSnapshot
    double opened;
   };
 
+// Read-only public snapshots. An index is transient, never a stable identity:
+// retain the returned ticket and reauthenticate it for every later operation.
+// Failure confers no authority to consume the output snapshot.
+bool Trade_ReadOwnStopByTicket(const SStrategyContext &ctx, const ulong ticket,
+                               STradeStopSnapshot &value)
+  {
+   long magic = 0;
+   string symbol = "";
+   if(ticket == 0 || !PositionSelectByTicket(ticket)
+      || !PositionGetInteger(POSITION_MAGIC, magic)
+      || !PositionGetString(POSITION_SYMBOL, symbol)
+      || magic != ctx.magic || symbol != ctx.symbol || !Ownership_IsOwn(ctx, ticket))
+      return false;
+   STradeStopSnapshot observed;
+   observed.ticket = ticket;
+   if(!PositionGetInteger(POSITION_IDENTIFIER, observed.identifier)
+      || !PositionGetInteger(POSITION_TYPE, observed.side)
+      || !PositionGetDouble(POSITION_SL, observed.sl)
+      || !PositionGetDouble(POSITION_TP, observed.tp)
+      || !PositionGetDouble(POSITION_VOLUME, observed.volume)
+      || !PositionGetDouble(POSITION_PRICE_OPEN, observed.opened)
+      || observed.identifier <= 0
+      || (observed.side != POSITION_TYPE_BUY && observed.side != POSITION_TYPE_SELL)
+      || !MathIsValidNumber(observed.sl) || observed.sl <= 0.0
+      || !MathIsValidNumber(observed.tp) || observed.tp < 0.0
+      || !MathIsValidNumber(observed.volume) || observed.volume <= 0.0
+      || !MathIsValidNumber(observed.opened) || observed.opened <= 0.0)
+      return false;
+   value = observed;
+   return true;
+  }
+
+bool Trade_ReadOwnStopAt(const SStrategyContext &ctx, const int owned_index,
+                         STradeStopSnapshot &value)
+  {
+   if(owned_index < 0)
+      return false;
+   int found = 0;
+   const int total = PositionsTotal();
+   for(int i = 0; i < total; i++)
+     {
+      const ulong ticket = PositionGetTicket(i);
+      long magic = 0;
+      string symbol = "";
+      if(ticket == 0 || !PositionSelectByTicket(ticket)
+         || !PositionGetInteger(POSITION_MAGIC, magic)
+         || !PositionGetString(POSITION_SYMBOL, symbol))
+         return false;
+      if(magic != ctx.magic || symbol != ctx.symbol)
+         continue;
+      if(found++ == owned_index)
+         return Trade_ReadOwnStopByTicket(ctx, ticket, value);
+     }
+   return false;
+  }
+
 bool Trade_ReadSingleOwnStop(const SStrategyContext &ctx, STradeStopSnapshot &value)
   {
    int found = 0;
@@ -464,6 +521,58 @@ bool Trade_TightenOwnStop(const SStrategyContext &ctx, const double new_sl)
    // Allow tick-relative binary noise ONLY on returned bracket prices, after
    // validating finiteness in the checked reader. Identity/exposure stay exact.
    const bool readback = Trade_ReadSingleOwnStop(ctx, after);
+   const bool bracket_matches = readback
+       && ((original.side == POSITION_TYPE_BUY && after.sl > original.sl)
+           || (original.side == POSITION_TYPE_SELL && after.sl < original.sl))
+       && MathAbs(after.sl - new_sl) <= tick_size * 1e-7
+       && (original.tp == 0.0 ? after.tp == 0.0
+           : MathAbs(after.tp - original.tp) <= tick_size * 1e-7);
+   if(bracket_matches)
+     {
+      after.sl = new_sl;
+      after.tp = original.tp;
+     }
+   if(submitted && Trade_ModifyRetcodeCompleted(retcode) && bracket_matches
+      && Trade_StopSnapshotMatches(expected, after))
+     {
+      Signal_Log(ctx, "trade_stop_tightened",
+                 StringFormat("ticket=%I64u;identifier=%I64d;sl=%.10f;tp=%.10f;retcode=%u",
+                              ticket, original.identifier, new_sl, original.tp, retcode));
+      return true;
+     }
+   Trade_Block(ctx, StringFormat("reason=stop_modify_unconfirmed;ticket=%I64u;retcode=%u",
+                                 ticket, retcode));
+   return false;
+  }
+
+//+------------------------------------------------------------------+
+// Ticket-scoped counterpart: never selects the other owned position, never
+// installs an initial SL, and retains TP. The legacy helper above deliberately
+// keeps its global unique-position checks before AND after dispatch.
+// No retry: any unconfirmed dispatch latches the same entry uncertainty block.
+bool Trade_TightenOwnStopByTicket(const SStrategyContext &ctx, const ulong ticket,
+                                 const double new_sl)
+  {
+   if(g_trade_blocked)
+      return false;
+   STradeStopSnapshot original, before, after;
+   double tick_size = 0.0;
+   if(!Trade_ReadOwnStopByTicket(ctx, ticket, original)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick_size)
+      || !Trade_StopPricesValid(ctx, original, new_sl, tick_size)
+      || !Trade_ReadOwnStopByTicket(ctx, ticket, before)
+      || !Trade_StopSnapshotMatches(original, before))
+      return false;
+
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   const bool submitted = trade.PositionModify(ticket, new_sl, original.tp);
+   const uint retcode = trade.ResultRetcode();
+   STradeStopSnapshot expected = original;
+   expected.sl = new_sl;
+   // Same bracket tolerance as the legacy helper; identity/exposure stay exact.
+   const bool readback = Trade_ReadOwnStopByTicket(ctx, ticket, after);
    const bool bracket_matches = readback
        && ((original.side == POSITION_TYPE_BUY && after.sl > original.sl)
            || (original.side == POSITION_TYPE_SELL && after.sl < original.sl))

@@ -43,10 +43,13 @@ def _model(
     bid: float = 100.0, ask: float = 100.25, blocked: bool = False,
     before: _Position | None = None, after: _Position | None = None,
     local_ok: bool = True, retcode: str = "DONE", readable: bool = True,
-    after_readable: bool = True,
+    after_readable: bool = True, ticket: int | None = None,
+    effects: list[_Position] | None = None,
 ) -> tuple[bool, bool, int]:
     """Mirror the specified safety contract, not a substitute for the MQL5 body."""
     own = [p for p in positions if p.magic == 123 and p.symbol == "XAUUSD"]
+    if ticket is not None:
+        own = [p for p in own if p.ticket == ticket and ticket > 0]
     if blocked or len(own) != 1 or not readable:
         return False, blocked, 0
     p = own[0]
@@ -83,6 +86,8 @@ def _model(
         and (observed.tp == 0 if p.tp == 0 else abs(observed.tp - p.tp) <= tick * 1e-7)
     )
     success = local_ok and retcode in {"DONE", "NO_CHANGES"} and matches
+    if success and effects is not None:
+        effects.extend(observed if item.ticket == p.ticket else item for item in positions)
     return success, not success, 1
 
 
@@ -235,6 +240,125 @@ def test_static_direct_consumption_passes_but_forwarding_does_not():
     )
     assert _check_trade_result_unchecked(
         "bool Helper(){ return Trade_TightenOwnStop(g_ctx, 96.0); }"
+    )
+
+
+@pytest.mark.parametrize("ticket", [7, 8])
+def test_ticket_model_two_owned_positions_preserves_neighbor_and_tp(ticket):
+    positions = [_Position(), _Position(ticket=8, identifier=12, tp=125)]
+    original = list(positions)
+    target = next(p for p in positions if p.ticket == ticket)
+    result = []
+    assert _model(positions, 96, ticket=ticket, effects=result) == (True, False, 1)
+    assert next(p for p in result if p.ticket == ticket).sl == 96
+    assert positions == original
+    assert next(p for p in result if p.ticket != ticket) == next(
+        p for p in original if p.ticket != ticket
+    )
+    assert next(p for p in result if p.ticket == ticket).tp == target.tp
+    assert _model(positions, 96) == (False, False, 0)
+
+
+@pytest.mark.parametrize("ticket", [0, -1, 9, 10, 11])
+def test_ticket_model_foreign_missing_stale_refuse(ticket):
+    positions = [_Position(), _Position(ticket=10, magic=999),
+                 _Position(ticket=11, symbol="EURUSD")]
+    assert _model(positions, 96, ticket=ticket) == (False, False, 0)
+
+
+@pytest.mark.parametrize("kwargs,expected", [
+    ({"before": _Position(identifier=12)}, (False, False, 0)),
+    ({"before": _Position(tp=121)}, (False, False, 0)),
+    ({"before": _Position(volume=2)}, (False, False, 0)),
+    ({"after_readable": False}, (False, True, 1)),
+    ({"after": _Position(ticket=8, sl=96)}, (False, True, 1)),
+    ({"after": _Position(sl=96, opened=94)}, (False, True, 1)),
+    ({"retcode": "INVALID_STOPS"}, (False, True, 1)),
+    ({"freeze": 1000}, (False, False, 0)),
+])
+def test_ticket_model_rechecks_same_identity_and_latches(kwargs, expected):
+    assert _model([_Position(), _Position(ticket=8)], 96, ticket=7, **kwargs) == expected
+
+
+@pytest.mark.parametrize("new", [float("nan"), float("inf"), 90, 89, 96.1])
+def test_ticket_model_invalid_stop_refuses(new):
+    assert _model([_Position(), _Position(ticket=8)], new, ticket=7) == (False, False, 0)
+
+
+def test_ticket_source_requires_checked_readers_and_shared_dispatch():
+    text = _KERNEL.read_text(encoding="utf-8")
+    for name in ("Trade_ReadOwnStopAt", "Trade_ReadOwnStopByTicket",
+                 "Trade_TightenOwnStopByTicket"):
+        assert f"bool {name}(" in text
+    reader = text.split("bool Trade_ReadOwnStopByTicket(", 1)[1].split(
+        "bool Trade_ReadOwnStopAt(", 1
+    )[0]
+    for guard in ("ticket == 0", "PositionSelectByTicket(ticket)",
+                  "magic != ctx.magic || symbol != ctx.symbol", "Ownership_IsOwn(ctx, ticket)"):
+        assert guard in reader
+    enumeration = text.split("bool Trade_ReadOwnStopAt(", 1)[1].split(
+        "bool Trade_ReadSingleOwnStop(", 1
+    )[0]
+    assert "owned_index < 0" in enumeration
+    assert "Trade_ReadOwnStopByTicket(ctx, ticket, value)" in enumeration
+    assert "if(found++ == owned_index)" in enumeration
+    body = text.split("bool Trade_TightenOwnStopByTicket(", 1)[1].split("//+---", 1)[0]
+    assert body.count("Trade_ReadOwnStopByTicket(ctx, ticket,") == 3
+    assert body.count("trade.PositionModify(ticket, new_sl, original.tp)") == 1
+    for guard in ("if(g_trade_blocked)", "trade.SetAsyncMode(false)",
+                  "Trade_StopPricesValid(ctx, original, new_sl, tick_size)",
+                  "Trade_StopSnapshotMatches(original, before)",
+                  "Trade_StopSnapshotMatches(expected, after)",
+                  "Trade_ModifyRetcodeCompleted(retcode)", "Trade_Block(ctx,",
+                  "after.sl > original.sl", "after.sl < original.sl"):
+        assert guard in body
+    assert "Trade_ReadSingleOwnStop" not in body
+    assert "PositionClose(" not in body and "g_trade_blocked =" not in body
+
+
+def _snapshot_at(positions, index, *, readable=True):
+    if index < 0 or not readable:
+        return None
+    own = [p for p in positions if p.magic == 123 and p.symbol == "XAUUSD"]
+    if index >= len(own):
+        return None
+    p = own[index]
+    return p if p.ticket > 0 and p.identifier > 0 else None
+
+
+@pytest.mark.parametrize("index,expected", [(-1, None), (0, 7), (1, 8), (2, None)])
+def test_snapshot_enumeration_filters_foreign_and_bounds(index, expected):
+    positions = [_Position(ticket=9, magic=999), _Position(),
+                 _Position(ticket=10, symbol="EURUSD"), _Position(ticket=8)]
+    snapshot = _snapshot_at(positions, index)
+    assert (snapshot.ticket if snapshot else None) == expected
+    assert _snapshot_at(positions, index, readable=False) is None
+    assert _snapshot_at([], index) is None
+
+
+def test_snapshot_index_is_transient_ticket_does_not_retarget():
+    positions = [_Position(), _Position(ticket=8, identifier=12)]
+    snapshot = _snapshot_at(positions, 0)
+    assert snapshot.ticket == 7
+    remaining = positions[1:]
+    assert _snapshot_at(remaining, 0).ticket == 8
+    assert _model(remaining, 96, ticket=snapshot.ticket) == (False, False, 0)
+
+
+@pytest.mark.parametrize("statement", [
+    "Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0);",
+    "(void)Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0);",
+    "bool Helper(){ return Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0); }",
+    "#define TIGHTEN (Trade_TightenOwnStopByTicket)\n",
+])
+def test_ticket_mutator_checked_direct_boundary(statement):
+    assert _check_trade_result_unchecked(statement)
+
+
+def test_readonly_stop_helpers_do_not_require_consumption():
+    assert not _check_trade_result_unchecked(
+        "void Helper(){ Trade_ReadOwnStopAt(g_ctx, 0, s); "
+        "Trade_ReadOwnStopByTicket(g_ctx, 7, s); }"
     )
 
 

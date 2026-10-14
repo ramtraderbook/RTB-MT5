@@ -2649,6 +2649,7 @@ class TestTradeResultUncheckedIsDetected:
         "Trade_OpenShort(g_ctx, lot, 0.0, 0.0)",
         "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0)",
         "Trade_TightenOwnStop(g_ctx, 96.0)",
+        "Trade_TightenOwnStopByTicket(g_ctx, ticket, 96.0)",
         "Trade_CloseOwn(g_ctx, ticket)",
         "Trade_CloseAllOwn(g_ctx)",
         'Trade_PlaceOwnStop(g_ctx, ORDER_TYPE_BUY_STOP, 2000, 1990, 0, 0.1, 123, "i", 50)',
@@ -2721,6 +2722,7 @@ class TestTradeResultUncheckedIsDetected:
             "const ENUM_TRADE_BRACKET_RESULT bracket = "
             "Trade_OpenLongPostFillBracket(g_ctx, lot, 95.0, 3.0);",
             "if(Trade_TightenOwnStop(g_ctx, 96.0)) g_dir = 1;",
+            "if(Trade_TightenOwnStopByTicket(g_ctx, ticket, 96.0)) g_dir = 1;",
             "if(Trade_CloseAllOwn(g_ctx) < 1) return;",
             "const int closed = Trade_CloseAllOwn(g_ctx);",
         )

@@ -25,7 +25,8 @@ Two mechanisms, both mandatory (design § "CRITICAL"):
 
 1. **Allowlist inversion first.** The kernel's audited trade-management
    entry points (`Trade_OpenLong`/`Trade_OpenShort`/`Trade_OpenLongPostFillBracket`/
-   `Trade_TightenOwnStop`/`Trade_PlaceOwnStop`/`Trade_CancelOwnStop`/
+   `Trade_TightenOwnStop`/`Trade_TightenOwnStopByTicket`/
+   `Trade_PlaceOwnStop`/`Trade_CancelOwnStop`/
    `Trade_OwnStopStatus`/`Trade_CloseOwn`/`Trade_CloseAllOwn`/`Trade_ResultIsSuccess`,
    `backend/mql5/kernel/TradeManagement.mqh`) are the ONLY sanctioned way
    generated logic may touch a position. `_TRADE_BYPASS_PATTERN` below
@@ -1472,7 +1473,8 @@ _COPYBUFFER_CALL_PATTERN = re.compile(r"\bCopyBuffer\s*\(")
 # enumerate the audited entry points.
 # One definition drives checked calls, aliases and direct-OnTick enforcement.
 _DIRECT_TRADE_WRAPPERS = (
-    "OpenLongPostFillBracket", "TightenOwnStop", "PlaceOwnStop", "CancelOwnStop", "OwnStopStatus",
+    "OpenLongPostFillBracket", "TightenOwnStop", "TightenOwnStopByTicket",
+    "PlaceOwnStop", "CancelOwnStop", "OwnStopStatus",
 )
 _CHECKED_TRADE_WRAPPERS = (
     "OpenLong", "OpenShort", "CloseOwn", "CloseAllOwn", *_DIRECT_TRADE_WRAPPERS,
@@ -2575,10 +2577,26 @@ def _check_trade_bypass(code_view: str) -> list[StaticFinding]:
                 message=(
                     "trade-management call site does not resolve to a kernel "
                     "Trade_* wrapper (Trade_OpenLong/Trade_OpenShort/Trade_OpenLongPostFillBracket/"
-                    "Trade_TightenOwnStop/Trade_PlaceOwnStop/Trade_CancelOwnStop/"
+                    "Trade_TightenOwnStop/Trade_TightenOwnStopByTicket/"
+                    "Trade_PlaceOwnStop/Trade_CancelOwnStop/"
                     "Trade_OwnStopStatus/Trade_CloseOwn/Trade_CloseAllOwn/"
                     f"Trade_ResultIsSuccess): {match.group(0)!r}"
                 ),
+                line=_line_of(code_view, match.start()),
+            )
+        )
+    # A familiar wrapper name is not kernel authority when selected through an
+    # object or a named scope. Only bare/global-scope calls resolve to the API.
+    qualified_wrappers = re.compile(
+        r"(?:\.\s*|\b[A-Za-z_]\w*\s*::\s*)Trade_(?:"
+        + "|".join(_CHECKED_TRADE_WRAPPERS) + r")\s*\("
+    )
+    for match in qualified_wrappers.finditer(code_view):
+        findings.append(
+            StaticFinding(
+                code=StaticCheckCode.TRADE_BYPASS,
+                severity=StaticSeverity.FAIL,
+                message="qualified trade wrapper does not resolve to the global kernel API",
                 line=_line_of(code_view, match.start()),
             )
         )

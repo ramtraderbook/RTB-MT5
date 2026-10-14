@@ -176,6 +176,42 @@ class TestStopTighteningCheckedResultBoundary:
         assert StaticCheckCode.POSITION_BYPASS in _codes(query)
 
 
+class TestTicketStopTighteningBoundary:
+    @pytest.mark.parametrize("call", [
+        "Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0)",
+        "::Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0)",
+    ])
+    def test_checked_direct_call(self, call):
+        assert not _codes(_inject_after_gate(f"   if(!{call}) return;\n"))
+
+    @pytest.mark.parametrize("replacement", [
+        "Trade_TightenOwnStopByTicket", "(Trade_TightenOwnStopByTicket)",
+    ])
+    def test_macro_alias_refuses(self, replacement):
+        source = _inject_after_last_include(f"#define TIGHTEN {replacement}\n")
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in _codes(source)
+
+    @pytest.mark.parametrize("snippet", [
+        "bool Helper(){ return Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0); }\n",
+        "#define TIGHTEN(c,t,s) Trade_TightenOwnStopByTicket(c,t,s)\n",
+    ])
+    def test_forwarding_refuses(self, snippet):
+        assert StaticCheckCode.TRADE_RESULT_UNCHECKED in _codes(
+            _inject_after_last_include(snippet)
+        )
+
+    @pytest.mark.parametrize("call", [
+        "x.Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0)",
+        "Fake::Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0)",
+        "x . Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0)",
+        "Outer :: Inner :: Trade_TightenOwnStopByTicket(g_ctx, 7, 96.0)",
+    ])
+    def test_qualified_non_kernel_call_refuses(self, call):
+        assert StaticCheckCode.TRADE_BYPASS in _codes(
+            _inject_after_gate(f"   if(!{call}) return;\n")
+        )
+
+
 class TestGoodFixtureBaseline:
     """The unmutated base every probe below diffs against must itself be
     clean -- if this ever fails, every other test in this file is

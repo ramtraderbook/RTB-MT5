@@ -560,7 +560,21 @@ composition roots resolve the assets at STARTUP, because every emission
 point swallows its own exceptions and a missing stylesheet would
 otherwise produce a completed run that wrote no reports.
 
-**Kernel stop tightening (1.11.0).** `bool Trade_TightenOwnStop(ctx, new_sl)`
+**Kernel stop tightening (1.13.0).** Read-only
+`Trade_ReadOwnStopAt(ctx, owned_index, snapshot)` enumerates protected own positions
+using a zero-based transient index; `Trade_ReadOwnStopByTicket(ctx, ticket, snapshot)`
+reauthenticates the exact ticket. Both return checked `STradeStopSnapshot` values
+only on success; failed reads grant no authority to consume output. Enumeration
+is not an atomic portfolio snapshot: retain tickets rather than indices.
+`Trade_TightenOwnStopByTicket(ctx, ticket, new_sl)` independently tightens that
+owned position, retaining its TP without modifying another position. Zero,
+missing/stale or foreign tickets refuse. It rechecks the same ticket's ownership,
+identity, exposure and bracket before and after one modification, reuses the
+legacy grid/stop/freeze guards, and latches entry uncertainty on unconfirmed
+post-dispatch outcomes. Consume this mutator directly in `OnTick`; aliases,
+forwarding and native bypasses remain forbidden. The read-only snapshot helpers
+are not mutating wrappers. Existing workspace pins are not rewritten.
+The legacy `bool Trade_TightenOwnStop(ctx, new_sl)`
 resolves exactly one own position internally; zero/multiple matches refuse without
 mutation. It requires an existing positive SL, a strictly tighter tick-grid SL,
 unchanged TP, checked symbol/magic/ticket/position identity and exposure snapshots,
@@ -1309,7 +1323,8 @@ are closed; the third is escalated, below.
   owned the rule "a call in statement position discards its return value,
   and that is a defect" — and applied it to `CopyBuffer` alone. It now
   also covers the position-mutating wrappers `Trade_OpenLong`, `Trade_OpenShort`,
-  `Trade_OpenLongPostFillBracket`, `Trade_TightenOwnStop`, `Trade_CloseOwn`,
+  `Trade_OpenLongPostFillBracket`, `Trade_TightenOwnStop`,
+  `Trade_TightenOwnStopByTicket`, `Trade_CloseOwn`,
   `Trade_CloseAllOwn`, `Trade_PlaceOwnStop`, `Trade_CancelOwnStop`, and the
   settlement-capable `Trade_OwnStopStatus`,
   whose return is the caller's only IN-BAND answer about what the order

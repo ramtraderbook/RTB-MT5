@@ -137,7 +137,11 @@
 // shared market/pending admission and bounded 65536-intent/128-MiB replay.
 // Status may persist verified lifecycle settlement. Default empty custody grants
 // no pending authority; existing workspace pins are never rewritten.
-#define RTB_KERNEL_VERSION "1.12.0"
+// 1.13.0 -- read-only owned stop enumeration/ticket snapshots and independent
+// ticket-scoped monotonic tightening. TP and neighboring positions stay intact;
+// legacy global unique-position semantics and entry uncertainty latch remain.
+// Snapshot indices are transient; ticket operations reauthenticate ownership.
+#define RTB_KERNEL_VERSION "1.13.0"
 
 // Program-owned tester scope, never generated during EA initialization.
 // Empty means no pending registry authority; lifecycle support is separate.
