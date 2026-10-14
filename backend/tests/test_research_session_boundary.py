@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -95,6 +96,83 @@ def _relocated_checkout(tmp_path: Path) -> Path:
     return root
 
 
+@pytest.fixture
+def private_git_tmp_path():
+    """Retain short external Git fixtures as explicitly owned test evidence."""
+    parent = Path(os.environ.get("RTB_TEST_GIT_TEMP", tempfile.gettempdir())).resolve()
+    owned = Path(tempfile.mkdtemp(prefix="rtb-lock-", dir=parent))
+    canonical = owned.resolve(strict=True)
+    identity = owned.stat()
+    marker = owned / ".git-fixture-owner"
+    marker.write_text(owned.name, encoding="utf-8")
+    try:
+        yield owned
+    finally:
+        assert not owned.is_symlink() and owned.resolve(strict=True) == canonical
+        assert canonical.parent == parent and owned.name.startswith("rtb-lock-")
+        current = owned.stat()
+        assert (current.st_dev, current.st_ino) == (identity.st_dev, identity.st_ino)
+        assert not marker.is_symlink() and marker.read_text(encoding="utf-8") == owned.name
+        # Deliberately retain Git objects and the ownership marker as evidence.
+        # Do not delete read-only objects or repair filesystem permissions.
+
+
+def _private_git_checkouts(tmp_path: Path) -> tuple[Path, Path]:
+    """Exercise real Git without touching this checkout or its common metadata."""
+    main = _relocated_checkout(tmp_path / "main")
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull)
+
+    def git(*arguments: str) -> None:
+        result = subprocess.run(
+            ["git", "-c", "init.templateDir=", "-c", "core.hooksPath=",
+             "-c", "commit.gpgsign=false",
+             "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             *arguments],
+            cwd=main, env=env, capture_output=True, encoding="utf-8", check=False,
+        )
+        assert result.returncode == 0, result.stderr
+
+    git("init")
+    git("add", "scripts")
+    git("commit", "-m", "test: seed isolated launcher fixture")
+    linked = tmp_path / "linked checkout ñ"
+    git("worktree", "add", "--detach", str(linked))
+    return main, linked
+
+
+@pytest.mark.parametrize("first_linked", [False, True])
+def test_sibling_worktrees_share_the_exclusive_session_lock(
+    private_git_tmp_path: Path, first_linked: bool
+) -> None:
+    main, linked = _private_git_checkouts(private_git_tmp_path)
+    assert (main / ".git").is_dir() and (linked / ".git").is_file()
+    first, second = (linked, main) if first_linked else (main, linked)
+    lock = boundary.acquire_session_lock(first)
+    try:
+        assert lock.path == main / ".git" / "rtb-research-maintenance.lock"
+        with pytest.raises(boundary.BoundaryError, match="another research"):
+            boundary.acquire_session_lock(second)
+    finally:
+        boundary.release_session_lock(lock)
+    resumed = boundary.acquire_session_lock(second)
+    try:
+        assert resumed.path == lock.path
+    finally:
+        boundary.release_session_lock(resumed)
+
+
+@pytest.mark.parametrize("payload", [None, "not a gitfile\\n", "gitdir: missing\\n"])
+def test_missing_or_malformed_git_metadata_refuses_a_session_lock(
+    tmp_path: Path, payload: str | None
+) -> None:
+    if payload is not None:
+        (tmp_path / ".git").write_text(payload, encoding="utf-8")
+    with pytest.raises(boundary.BoundaryError):
+        boundary.acquire_session_lock(tmp_path)
+    assert not (tmp_path / "rtb-research-maintenance.lock").exists()
+
+
 @pytest.mark.parametrize(
     ("launcher_name", "arguments", "mode"),
     [
@@ -103,12 +181,15 @@ def _relocated_checkout(tmp_path: Path) -> Path:
     ],
 )
 def test_isolated_launchers_import_their_sibling_boundary_from_any_cwd(
-    tmp_path: Path, launcher_name: str, arguments: list[str], mode: str
+    tmp_path: Path, private_git_tmp_path: Path,
+    launcher_name: str, arguments: list[str], mode: str
 ) -> None:
     fake_pi, capture = _fake_pi(tmp_path)
+    main, linked = _private_git_checkouts(private_git_tmp_path / "git-fixtures")
     cases = [
-        (SCRIPTS.parent, SCRIPTS / launcher_name),
-        (tmp_path, (SCRIPTS / launcher_name).resolve()),
+        (main, main / "scripts" / launcher_name),
+        (tmp_path, (main / "scripts" / launcher_name).resolve()),
+        (tmp_path, (linked / "scripts" / launcher_name).resolve()),
     ]
     relocated = _relocated_checkout(tmp_path)
     marker = tmp_path / "relocated-boundary.txt"

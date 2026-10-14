@@ -56,11 +56,40 @@ def require_scope(value: Path, *, root: Path) -> Path:
     return candidate
 
 
+def _shared_git_directory(root: Path) -> Path:
+    """Keep ordinary checkouts unchanged; ask Git to resolve linked metadata."""
+    metadata = root / ".git"
+    if metadata.is_dir():
+        return metadata
+    if not metadata.is_file():
+        raise BoundaryError(f"repository lacks lock directory: {metadata}")
+    try:
+        # Do not parse a gitfile or inherit selectors for another repository.
+        result = subprocess.run(
+            ["git", "-C", str(root), "rev-parse", "--path-format=absolute",
+             "--git-common-dir", "--show-toplevel"],
+            env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")},
+            capture_output=True, encoding="utf-8", check=False, timeout=10,
+        )
+        paths = result.stdout.splitlines()
+        if result.returncode != 0 or len(paths) != 2:
+            raise BoundaryError("cannot resolve shared Git lock directory")
+        common, checkout = (Path(value) for value in paths)
+        if not common.is_absolute() or not checkout.is_absolute():
+            raise BoundaryError("Git returned non-absolute repository metadata")
+        common = common.resolve(strict=True)
+        if checkout.resolve(strict=True) != root.resolve(strict=True):
+            raise BoundaryError("Git metadata identifies another checkout")
+        if not common.is_dir() or not (common / "HEAD").is_file():
+            raise BoundaryError("shared Git lock directory is incomplete")
+        return common
+    except (OSError, UnicodeError, subprocess.SubprocessError) as error:
+        raise BoundaryError("cannot resolve shared Git lock directory") from error
+
+
 def acquire_session_lock(root: Path) -> SessionLock:
-    """Acquire a repository-local cross-process lock for the child lifetime."""
-    path = root / ".git" / "rtb-research-maintenance.lock"
-    if not path.parent.is_dir():
-        raise BoundaryError(f"repository lacks lock directory: {path.parent}")
+    """Exclude research/maintenance across sibling worktrees for child lifetime."""
+    path = _shared_git_directory(root) / "rtb-research-maintenance.lock"
     handle = path.open("a+b")
     try:
         if os.name == "nt":
