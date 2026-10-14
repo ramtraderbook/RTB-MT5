@@ -2143,6 +2143,38 @@ def test_profile_reuse_resume_native_authority_tamper_refused(_profile_reuse_res
     assert len(prepared['external_calls']) == 1
 
 
+@pytest.mark.parametrize('change', ('magic', 'evaluation_link'))
+def test_profile_reuse_preflight_maps_authenticated_refusal(_profile_reuse_resume_case, change):
+    """Valid native reuse passes; invalid authority reaches the typed preflight boundary."""
+    from dataclasses import replace
+    from rtb.orchestrator.preflight import auto_profile_baseline_parameters
+
+    context = _profile_reuse_resume_case
+    conn, candidate = context['env'].conn, context['candidate']
+    configs = _profile_reuse_resume_configs(context)
+    original = _profile_reuse_resume_authenticate(context)
+    before = conn.total_changes
+    dispatches = tuple(context['repository'].list_dispatches(candidate.id))
+    calls = len(context['prepared']['external_calls'])
+    verify_robustness_config_usable(conn, candidate=candidate, configs=configs)
+    if change == 'magic':
+        parameters = json.loads(candidate.params_json)
+        parameters['InpMagicNumber'] = context['prepared']['target_magic'].magic_number + 1
+        invalid = replace(candidate, params_json=json.dumps(parameters))
+    else:
+        invalid = replace(candidate, candidate_id='20261012-eurusd-h1-unlinked-001')
+    # Establish genuine authentication refusal, not an injected arbitrary exception.
+    with pytest.raises(InputBindingError):
+        auto_profile_baseline_parameters(conn, invalid)
+    with pytest.raises(UnusableRobustnessConfigError) as refused:
+        verify_robustness_config_usable(conn, candidate=invalid, configs=configs)
+    assert isinstance(refused.value.__cause__, InputBindingError)
+    assert conn.total_changes == before
+    assert context['repository'].get_plan(candidate.id) == original
+    assert tuple(context['repository'].list_dispatches(candidate.id)) == dispatches
+    assert len(context['prepared']['external_calls']) == calls
+
+
 def test_profile_reuse_resume_ordinary_baseline_unchanged(_profile_reuse_resume_case):
     """Native upstream candidate has no reuse link: its declared baseline stays intact."""
     from dataclasses import replace

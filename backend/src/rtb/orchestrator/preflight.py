@@ -557,7 +557,7 @@ def verify_robustness_config_usable(
                 ).grid()
             else:
                 optimization_grid = generate_optimization_grid(params, configs.optimization)
-        except (OptimizationGridError, ValueError) as exc:
+        except (InputBindingError, OptimizationGridError, ValueError) as exc:
             raise _refuse("optimization", exc, at="own effective params") from exc
         # The candidate's OWN params go first, then the shifted points.
         # Order is load-bearing for the MESSAGE, not for the verdict --
