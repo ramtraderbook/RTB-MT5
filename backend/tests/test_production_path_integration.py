@@ -1616,11 +1616,11 @@ def _bootstrap_research_server(
     symbol: str = _SYMBOL,
     period: str = _PERIOD,
 ):
-    """Compose the server through the REAL `_bootstrap()`. The only
-    substitutions are the three adapter FACTORIES (each of which would
-    otherwise spawn MetaEditor or `terminal64.exe`) and the wall clock;
-    `usage_fn`, both workspaces, the toolset derivation and the MT5
-    connection construction are all the production ones.
+    """Compose the server through the REAL `_bootstrap()` with test-local
+    library storage. Execution substitutions are the three adapter FACTORIES
+    (each would spawn MetaEditor or `terminal64.exe`) and the wall clock;
+    `usage_fn`, both workspaces, the toolset derivation, publication services
+    and MT5 connection construction remain production implementations.
 
     The pinned clock is the same INSTANT as before, spelled the way production
     spells it: `_now_utc_iso()` returns canonical `...Z` (it replaces the
@@ -1649,13 +1649,22 @@ offset), and an append-only library timestamp is refused in any other form, so
 
     monkeypatch.setattr(mcp_main, "make_real_smoke_fn", fake_smoke_factory)
     monkeypatch.setattr(mcp_main, "make_real_diagnostic_fn", fake_semantic_factory)
-    return mcp_main._bootstrap(
-        _mcp_argv(
-            db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id,
-            symbol=symbol, period=period,
-        ),
-        mt5_api_factory=lambda: fake_mt5,
-    )
+    real_infrastructure = mcp_main.ResearchSessionInfrastructure
+
+    def confined_infrastructure(**kwargs):
+        # Configure the real container before its native services capture it.
+        kwargs["library_artifact_root"] = workspace_root.parent / "library-sources"
+        return real_infrastructure(**kwargs)
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(mcp_main, "ResearchSessionInfrastructure", confined_infrastructure)
+        return mcp_main._bootstrap(
+            _mcp_argv(
+                db_path=db_path, workspace_root=workspace_root, campaign_id=campaign_id,
+                symbol=symbol, period=period,
+            ),
+            mt5_api_factory=lambda: fake_mt5,
+        )
 
 
 def _payload(result: list) -> dict[str, object]:
@@ -2704,9 +2713,9 @@ def _patch_orchestrator_boundaries(
     call site exactly as production runs it, which is the whole point of
     this module.
 
-    Reporting is switched OFF here (`TesterDeps(...)` with no
-    `report_sink`) so the test asserts the pipeline's own behaviour and
-    writes no files; `test_reporting.py` covers the reporting path."""
+    Reporting is off for the ordinary injected deps. The runtime-reservation
+    branch retains the real sink and its settings but explicitly confines its
+    root to the professional fixture; it never writes application reports."""
     monkeypatch.setattr(orchestrator_main, "_load_registry", lambda path: _registry(
         _terminal_config()
     ))
@@ -2736,10 +2745,15 @@ def _patch_orchestrator_boundaries(
         )
         if preserve_runtime_reserver:
             def build_at_drive_time(args, conn=None, **kwargs):
+                built = original_build_tester_deps(
+                    args, conn, professional_boundary=professional_boundary, **kwargs
+                )
+                if built.report_sink is not None:
+                    built = replace(built, report_sink=replace(
+                        built.report_sink, root=professional_tmp_path / "reports",
+                    ))
                 return replace(
-                    original_build_tester_deps(
-                        args, conn, professional_boundary=professional_boundary, **kwargs
-                    ),
+                    built,
                     run_backtest_fn=basic.run_backtest_fn,
                     parse_report_fn=basic.parse_report_fn,
                     compile_ea_fn=basic.compile_ea_fn,
