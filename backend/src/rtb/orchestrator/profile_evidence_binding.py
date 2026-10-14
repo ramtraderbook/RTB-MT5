@@ -229,6 +229,13 @@ def bind_staged_profile_evidence(conn, *, candidate_id: int, result,
                 "symbol": runtime.runtime_profile.symbol, "period": "M1",
                 "window_from_utc": campaign.train_start_utc,
                     "window_to_utc": campaign.oos_start_utc}
+    if stage == "SCREENING_MODEL1_M1_OHLC":
+        expected["window_from_utc"] = (
+            f"{date.fromisoformat(campaign.train_start_utc[:10]).isoformat()}T00:00:00Z"
+        )
+        expected["window_to_utc"] = (
+            f"{date.fromisoformat(campaign.oos_start_utc[:10]).isoformat()}T00:00:00Z"
+        )
     if stage == "DECISIVE_MODEL4":
         # Existing producer reservation is inclusive; M1 bar attestation is exclusive.
         native_end = date.fromisoformat(campaign.oos_start_utc[:10]) - timedelta(days=1)
