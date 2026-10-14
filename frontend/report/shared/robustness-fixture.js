@@ -26,6 +26,7 @@ import { join } from "node:path";
 
 const REPORT = join(process.cwd(), "report");
 
+const PROFILE_JS = readFileSync(join(REPORT, "shared", "profile-evidence.js"), "utf-8");
 export const FORMAT_JS = readFileSync(join(REPORT, "shared", "format.js"), "utf-8");
 export const CHARTS_JS = readFileSync(join(REPORT, "shared", "charts.js"), "utf-8");
 export const CRITERIA_JS = readFileSync(join(REPORT, "shared", "criteria.js"), "utf-8");
@@ -205,7 +206,7 @@ export function renderPage(skeleton, page, payload) {
   document.getElementById("report-data").textContent = JSON.stringify(payload);
   // eslint-disable-next-line no-new-func
   new Function(
-    `${FORMAT_JS}\n${CHARTS_JS}\n${CRITERIA_JS}\n${pageSource(page)}`
+    `${FORMAT_JS}\n${CHARTS_JS}\n${CRITERIA_JS}\n${PROFILE_JS}\n${pageSource(page)}`
   )();
 }
 
@@ -217,3 +218,10 @@ export function assertCopyIsComplete(expect) {
   expect(text).not.toMatch(/\?[a-z][a-z_]{3,}/);
   expect(text).not.toMatch(/\{[a-z_]+\}/);
 }
+
+// Profile labels come from the production dictionary, not a third hand-maintained copy.
+Object.assign(COPY, Object.fromEntries([
+  ...readFileSync(join(REPORT, "..", "..", "backend", "src", "rtb", "reporting", "copy_es.py"), "utf8")
+    .matchAll(/"(pe_[a-zA-Z_]+)":\s*(\((?:\s*"(?:[^"\\]|\\.)*"\s*)+\)|"(?:[^"\\]|\\.)*"),/g),
+].map((entry) => [entry[1], [...entry[2].matchAll(/"(?:[^"\\]|\\.)*"/g)]
+  .map((part) => JSON.parse(part[0])).join("")])));

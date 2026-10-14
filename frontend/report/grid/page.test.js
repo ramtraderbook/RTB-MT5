@@ -18,8 +18,10 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it } from "vitest";
+import { profileData, profileStates } from "../../e2e/profile-evidence-fixture";
 
 const REPORT = join(process.cwd(), "report");
+const PROFILE_JS = readFileSync(join(REPORT, "shared", "profile-evidence.js"), "utf-8");
 const FORMAT_JS = readFileSync(join(REPORT, "shared", "format.js"), "utf-8");
 const CHARTS_JS = readFileSync(join(REPORT, "shared", "charts.js"), "utf-8");
 const PAGE_JS = readFileSync(join(REPORT, "grid", "page.js"), "utf-8");
@@ -45,6 +47,7 @@ const SKELETON = `
       <p class="note" id="outcome-body"></p>
       <div class="kpis" id="kpis"></div>
     </section>
+    <section class="panel" id="panel-profile" aria-labelledby="profile-h"></section>
     <section class="panel" id="panel-surface">
       <div id="surface"></div>
       <div class="legend" id="surface-legend"></div>
@@ -236,6 +239,13 @@ function surface(overrides = {}) {
   };
 }
 
+// Profile labels come from the production dictionary, not a third hand-maintained copy.
+Object.assign(COPY, Object.fromEntries([
+  ...readFileSync(join(REPORT, "..", "..", "backend", "src", "rtb", "reporting", "copy_es.py"), "utf8")
+    .matchAll(/"(pe_[a-zA-Z_]+)":\s*(\((?:\s*"(?:[^"\\]|\\.)*"\s*)+\)|"(?:[^"\\]|\\.)*"),/g),
+].map((entry) => [entry[1], [...entry[2].matchAll(/"(?:[^"\\]|\\.)*"/g)]
+  .map((part) => JSON.parse(part[0])).join("")])));
+
 function payload(overrides = {}) {
   return {
     copy: COPY,
@@ -269,7 +279,7 @@ function render(data) {
   document.body.innerHTML = SKELETON;
   document.getElementById("report-data").textContent = JSON.stringify(data);
   // eslint-disable-next-line no-new-func
-  new Function(`${FORMAT_JS}\n${CHARTS_JS}\n${PAGE_JS}`)();
+  new Function(`${FORMAT_JS}\n${CHARTS_JS}\n${PROFILE_JS}\n${PAGE_JS}`)();
 }
 
 /* The value shown on the KPI tile with the given heading. Reading a
@@ -433,5 +443,22 @@ describe("the grid page", () => {
     const text = document.querySelector(".wrap").textContent;
     expect(text).not.toMatch(/\?[a-z][a-z_]{3,}/);
     expect(text).not.toMatch(/\{[a-z_]+\}/);
+  });
+});
+
+
+describe("persisted profile in the real grid page", () => {
+  it.each(profileStates)("keeps the original table and navigation for %s", (state) => {
+    render(payload({ profile_evidence: profileData(state) }));
+    const host = document.getElementById("panel-profile");
+    expect(host.textContent).not.toMatch(/\\?pe_/);
+    expect(document.querySelector("#tbl-points tbody tr")).not.toBeNull();
+    expect(document.querySelector('a[href="../index.html"]')).not.toBeNull();
+    if (state === "legacy") expect(host.textContent).toContain(COPY.pe_unavailable);
+    else {
+      expect(host.textContent).toContain("empirical-type7-population-v1");
+      expect(host.querySelectorAll("th:not([scope])")).toHaveLength(0);
+      for (let i = 0; i < 7; i++) expect(host.textContent).toContain("axis-" + i);
+    }
   });
 });
