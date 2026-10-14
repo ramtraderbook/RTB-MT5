@@ -61,7 +61,9 @@ var RTBProfileEvidence = (function () {
     host.appendChild(node("p", L(oat ? "oat" : "joint"), "pe-notice"));
     host.appendChild(node("p", L("state") + ": " + scalar(evidence.state)));
     host.appendChild(node("p", [L("population"), scalar(P.stage), P.model == null ? unknown : scalar(P.model),
-      P.window == null ? unknown : JSON.stringify(P.window), S.currency || unknown, S.drawdown_basis || unknown].join(" · ")));
+      P.window == null ? unknown : (Array.isArray(P.window) && P.window.length === 2 &&
+        P.window.every(function (endpoint) { return typeof endpoint === "string"; })
+        ? P.window.join(" → ") : JSON.stringify(P.window)), S.currency || unknown, S.drawdown_basis || unknown].join(" · ")));
     host.appendChild(node("p", L("selection") + ": " + scalar(S.selection) + " · " + L("execution") + ": " + scalar(S.execution)));
     host.appendChild(table([L("count"), L("value")], [
       [L("N"), exact(S.N)], [L("P"), exact(S.P)], [L("A"), exact(S.A)], [L("C"), exact(S.C)]

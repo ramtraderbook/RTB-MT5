@@ -1,0 +1,1008 @@
+{
+  "payload": {
+    "binding": "native_write_time_inputs_and_window_only",
+    "kind": "separate_oat_profile",
+    "limitations": [
+      "observed_model_and_completed_plan_ids_not_retained",
+      "A_C_and_raw_launch_retry_reuse_failure_counts_unavailable",
+      "scalar_denominators_are_measured_rows_not_native_completion",
+      "OAT_N_is_not_a_Cartesian_joint_population",
+      "OAT_not_joint_interaction_proof_or_gate_evidence"
+    ],
+    "neighbours": {
+      "A": null,
+      "C": null,
+      "N": null,
+      "P": "1",
+      "axes": [
+        {
+          "name": "x",
+          "native_spacing": [],
+          "unit": null,
+          "values": [
+            0
+          ]
+        }
+      ],
+      "binding": "upstream_required_not_verified_here",
+      "currency": null,
+      "drawdown_basis": null,
+      "execution": "unknown",
+      "interpretation": "declared_lattice_only_not_joint_interaction_proof",
+      "method": "immediate-lattice-neighbours-v1",
+      "metrics": {
+        "net_profit": {
+          "centers": [
+            {
+              "center": {
+                "coordinate": [
+                  "0"
+                ],
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "reason": null,
+                "retained_value": 100,
+                "state": "valid",
+                "valid_completed": null
+              },
+              "gaps": {
+                "center_minus_neighbour_max": {
+                  "unavailable_reason": "center_or_neighbours_unavailable",
+                  "value": null
+                },
+                "center_minus_neighbour_median": {
+                  "unavailable_reason": "center_or_neighbours_unavailable",
+                  "value": null
+                }
+              },
+              "insufficient_reasons": [
+                "completion_unavailable",
+                "center_unavailable",
+                "fewer_than_two_expected_neighbours"
+              ],
+              "missing_neighbours": [],
+              "neighbours": [],
+              "status": "insufficient_neighbour_evidence",
+              "summary": null,
+              "summary_basis": "valid_completed_neighbours_only",
+              "support": {
+                "expected": "0",
+                "planned": "0",
+                "valid_completed": null
+              }
+            }
+          ],
+          "unit": null
+        },
+        "score": {
+          "centers": [
+            {
+              "center": {
+                "coordinate": [
+                  "0"
+                ],
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "reason": "not_retained",
+                "retained_value": null,
+                "state": "missing",
+                "valid_completed": null
+              },
+              "gaps": {
+                "center_minus_neighbour_max": {
+                  "unavailable_reason": "center_or_neighbours_unavailable",
+                  "value": null
+                },
+                "center_minus_neighbour_median": {
+                  "unavailable_reason": "center_or_neighbours_unavailable",
+                  "value": null
+                }
+              },
+              "insufficient_reasons": [
+                "completion_unavailable",
+                "center_unavailable",
+                "fewer_than_two_expected_neighbours"
+              ],
+              "missing_neighbours": [],
+              "neighbours": [],
+              "status": "insufficient_neighbour_evidence",
+              "summary": null,
+              "summary_basis": "valid_completed_neighbours_only",
+              "support": {
+                "expected": "0",
+                "planned": "0",
+                "valid_completed": null
+              }
+            }
+          ],
+          "unit": null
+        }
+      },
+      "population": {
+        "model": null,
+        "stage": "sensitivity",
+        "window": [
+          "2020-01-01T00:00:00Z",
+          "2021-05-31"
+        ]
+      },
+      "selection": "unknown",
+      "summary_method": "empirical-type7-population-v1"
+    },
+    "oat_population_size": "1",
+    "schema_version": 1,
+    "source_plan": {
+      "A": 0,
+      "C": 0,
+      "N": "1",
+      "P": 1,
+      "anchor_provenance": {
+        "campaign_id": "campaign",
+        "candidate_id": "candidate",
+        "evaluation_from_utc": "2020-01-01T00:00:00Z",
+        "evaluation_to_utc": "2021-05-31",
+        "source": "synthetic-native-input-window;not-attested-MT5"
+      },
+      "budget": 50,
+      "config_digest": "6a04305d4f4b9f46d641ee8a166ef9456e57b4c26c881c138d950737a160a793",
+      "declared_axis_order": [
+        "x"
+      ],
+      "declared_config": {
+        "eligible_parameters": [
+          {
+            "baseline": 0,
+            "max_value": 1,
+            "min_value": -1,
+            "name": "x",
+            "numeric_type": "int",
+            "unit": "bars"
+          }
+        ],
+        "max_grid_points": 50,
+        "max_neighbor_profit_degradation": 0.5,
+        "min_robust_point_fraction": 0.7,
+        "min_trades_per_point": 1,
+        "mode": "percentage-oat-v1",
+        "perturbations": [
+          {
+            "max_value": null,
+            "min_value": null,
+            "mode": "percent-v1",
+            "name": "x",
+            "percent": 20,
+            "requested_levels": 3,
+            "zero_anchor_span": null
+          }
+        ],
+        "strategy_id": "strategy",
+        "strategy_revision": "revision-1"
+      },
+      "domains": [
+        {
+          "actual_steps": [],
+          "admissible_bounds": [
+            "0",
+            "0"
+          ],
+          "anchor": 0,
+          "duplicate_count": 2,
+          "effective_bounds": [
+            "0",
+            "0"
+          ],
+          "effective_levels": 1,
+          "invalid_count": 0,
+          "lower_truncated": false,
+          "mode": "percent-v1",
+          "name": "x",
+          "nominal_step": "0",
+          "raw_bounds": [
+            "0",
+            "0"
+          ],
+          "reason": "zero_anchor_no_scale",
+          "requested_levels": 3,
+          "type": "int",
+          "unit": "bars",
+          "upper_truncated": false,
+          "values": [
+            0
+          ]
+        }
+      ],
+      "effective_anchor": {
+        "x": {
+          "type": "int",
+          "value": 0
+        }
+      },
+      "execution": "not_started",
+      "mode": "percentage-oat-v1",
+      "plan_digest": "1e555cc67b5bbd56ee9bdf00ef18d154390fc071896f84cbaec69dbaddb41ffd",
+      "planned_hits": {
+        "x": [
+          1
+        ]
+      },
+      "points": [
+        {
+          "index": 0,
+          "offset": 0,
+          "param_name": null,
+          "params": {
+            "x": 0
+          },
+          "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2"
+        }
+      ],
+      "schema_version": 1,
+      "selection": "full",
+      "status": "planned",
+      "unexecuted_coverage": {
+        "x": [
+          0
+        ]
+      }
+    },
+    "state": "partial_provenance",
+    "statistics": {
+      "A": null,
+      "C": null,
+      "N": null,
+      "P": null,
+      "axis_hits": [
+        {
+          "completed_hits": null,
+          "hit_max": null,
+          "hit_min": null,
+          "name": "x",
+          "planned_hits": null,
+          "unvisited_levels": null,
+          "values": [
+            0
+          ]
+        }
+      ],
+      "binding": "upstream_required_not_verified_here",
+      "coverage": {
+        "completed": null,
+        "planned": null
+      },
+      "currency": null,
+      "drawdown_basis": null,
+      "execution": "unknown",
+      "method": "empirical-type7-population-v1",
+      "metrics": {
+        "expected_payoff": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 3
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 3
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 3.0,
+              "mean": 3.0,
+              "median": 3.0,
+              "minimum": 3.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": null
+        },
+        "gross_loss": {
+          "counts": {
+            "excluded": "0",
+            "missing": "1",
+            "nonfinite": "0",
+            "valid": "0"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": "not_retained",
+              "state": "missing"
+            }
+          ],
+          "reasons": {
+            "missing:not_retained": "1"
+          },
+          "summary": {
+            "cdf": [],
+            "n": "0",
+            "observations": [],
+            "state": "unavailable",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "no_observations",
+              "mad": "no_observations",
+              "maximum": "no_observations",
+              "mean": "no_observations",
+              "median": "no_observations",
+              "minimum": "no_observations",
+              "population_sd": "no_observations",
+              "population_variance": "no_observations",
+              "q1": "no_observations",
+              "q3": "no_observations",
+              "range": "no_observations"
+            }
+          },
+          "unit": null
+        },
+        "gross_profit": {
+          "counts": {
+            "excluded": "0",
+            "missing": "1",
+            "nonfinite": "0",
+            "valid": "0"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": "not_retained",
+              "state": "missing"
+            }
+          ],
+          "reasons": {
+            "missing:not_retained": "1"
+          },
+          "summary": {
+            "cdf": [],
+            "n": "0",
+            "observations": [],
+            "state": "unavailable",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "no_observations",
+              "mad": "no_observations",
+              "maximum": "no_observations",
+              "mean": "no_observations",
+              "median": "no_observations",
+              "minimum": "no_observations",
+              "population_sd": "no_observations",
+              "population_variance": "no_observations",
+              "q1": "no_observations",
+              "q3": "no_observations",
+              "range": "no_observations"
+            }
+          },
+          "unit": null
+        },
+        "max_drawdown": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 10
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 10
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 10.0,
+              "mean": 10.0,
+              "median": 10.0,
+              "minimum": 10.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": null
+        },
+        "max_drawdown_percent": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 1
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 1
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 1.0,
+              "mean": 1.0,
+              "median": 1.0,
+              "minimum": 1.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": "percent"
+        },
+        "max_stagnation_days": {
+          "counts": {
+            "excluded": "0",
+            "missing": "1",
+            "nonfinite": "0",
+            "valid": "0"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": "not_retained",
+              "state": "missing"
+            }
+          ],
+          "reasons": {
+            "missing:not_retained": "1"
+          },
+          "summary": {
+            "cdf": [],
+            "n": "0",
+            "observations": [],
+            "state": "unavailable",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "no_observations",
+              "mad": "no_observations",
+              "maximum": "no_observations",
+              "mean": "no_observations",
+              "median": "no_observations",
+              "minimum": "no_observations",
+              "population_sd": "no_observations",
+              "population_variance": "no_observations",
+              "q1": "no_observations",
+              "q3": "no_observations",
+              "range": "no_observations"
+            }
+          },
+          "unit": "days"
+        },
+        "net_profit": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 100
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 100
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 100.0,
+              "mean": 100.0,
+              "median": 100.0,
+              "minimum": 100.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": null
+        },
+        "profit_factor": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 2
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 2
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 2.0,
+              "mean": 2.0,
+              "median": 2.0,
+              "minimum": 2.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": "ratio"
+        },
+        "return_to_max_drawdown": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 10.0
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 10.0
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 10.0,
+              "mean": 10.0,
+              "median": 10.0,
+              "minimum": 10.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": "ratio"
+        },
+        "score": {
+          "counts": {
+            "excluded": "0",
+            "missing": "1",
+            "nonfinite": "0",
+            "valid": "0"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": "not_retained",
+              "state": "missing"
+            }
+          ],
+          "reasons": {
+            "missing:not_retained": "1"
+          },
+          "summary": {
+            "cdf": [],
+            "n": "0",
+            "observations": [],
+            "state": "unavailable",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "no_observations",
+              "mad": "no_observations",
+              "maximum": "no_observations",
+              "mean": "no_observations",
+              "median": "no_observations",
+              "minimum": "no_observations",
+              "population_sd": "no_observations",
+              "population_variance": "no_observations",
+              "q1": "no_observations",
+              "q3": "no_observations",
+              "range": "no_observations"
+            }
+          },
+          "unit": null
+        },
+        "trade_count": {
+          "counts": {
+            "excluded": "0",
+            "missing": "0",
+            "nonfinite": "0",
+            "valid": "1"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": null,
+              "state": "valid"
+            }
+          ],
+          "reasons": {
+            "valid": "1"
+          },
+          "summary": {
+            "cdf": [
+              {
+                "denominator": "1",
+                "numerator": "1",
+                "value": 10
+              }
+            ],
+            "n": "1",
+            "observations": [
+              {
+                "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+                "value": 10
+              }
+            ],
+            "state": "singleton",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": 10.0,
+              "mean": 10.0,
+              "median": 10.0,
+              "minimum": 10.0,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "singleton",
+              "mad": "singleton",
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": "singleton",
+              "population_variance": "singleton",
+              "q1": "singleton",
+              "q3": "singleton",
+              "range": "singleton"
+            }
+          },
+          "unit": "count"
+        },
+        "win_rate_percent": {
+          "counts": {
+            "excluded": "0",
+            "missing": "1",
+            "nonfinite": "0",
+            "valid": "0"
+          },
+          "denominator": "1",
+          "denominator_basis": "measured_rows_only",
+          "dispositions": [
+            {
+              "point_id": "2f0772164f74ff3ed675e93b8d3c4c1534af6f0af8b3109b1b412664fbe3a1c2",
+              "reason": "not_retained",
+              "state": "missing"
+            }
+          ],
+          "reasons": {
+            "missing:not_retained": "1"
+          },
+          "summary": {
+            "cdf": [],
+            "n": "0",
+            "observations": [],
+            "state": "unavailable",
+            "statistics": {
+              "iqr": null,
+              "mad": null,
+              "maximum": null,
+              "mean": null,
+              "median": null,
+              "minimum": null,
+              "population_sd": null,
+              "population_variance": null,
+              "q1": null,
+              "q3": null,
+              "range": null
+            },
+            "unavailable_reasons": {
+              "iqr": "no_observations",
+              "mad": "no_observations",
+              "maximum": "no_observations",
+              "mean": "no_observations",
+              "median": "no_observations",
+              "minimum": "no_observations",
+              "population_sd": "no_observations",
+              "population_variance": "no_observations",
+              "q1": "no_observations",
+              "q3": "no_observations",
+              "range": "no_observations"
+            }
+          },
+          "unit": "percent"
+        }
+      },
+      "population": {
+        "model": null,
+        "stage": "sensitivity",
+        "window": [
+          "2020-01-01T00:00:00Z",
+          "2021-05-31"
+        ]
+      },
+      "raw_counts": {
+        "failures": null,
+        "raw_launches": null,
+        "retries": null,
+        "reuse": null
+      },
+      "selection": "unknown"
+    }
+  },
+  "preparation_status": "UNVERIFIED_SOURCE_DERIVED_EXPECTED",
+  "provenance": "stdlib source-derived expectation; real binder comparison not yet executed"
+}
