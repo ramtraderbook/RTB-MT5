@@ -16,6 +16,7 @@ from rtb.optimization.profile_plan import frozen_profile_plan
 from rtb.orchestrator.errors import OrchestratorError, UnusableRobustnessConfigError
 from rtb.sensitivity.errors import GridSpecError
 from rtb.sensitivity.grid import generate_perturbation_grid
+from rtb.sensitivity.profile_config import PercentageOatConfig
 from rtb.storage.campaigns import (
     Campaign,
     CampaignRepository,
@@ -526,6 +527,11 @@ def verify_robustness_config_usable(
         sensitivity_bases = [("own effective params", params)]
 
     if checks_sensitivity:
+        if (isinstance(configs.sensitivity, PercentageOatConfig)
+                and candidate.lineage_strategy_id != configs.sensitivity.strategy_id):
+            raise _refuse("sensitivity", GridSpecError(
+                "percentage OAT strategy reference differs from native candidate"
+            ), at="own effective params")
         for at, base in sensitivity_bases:
             try:
                 generate_perturbation_grid(base, configs.sensitivity)

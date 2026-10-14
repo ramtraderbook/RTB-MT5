@@ -17,6 +17,7 @@ from datetime import date
 from pathlib import Path
 
 import pytest
+from backend.tests.test_sensitivity_profile_plan import no_external_execution  # noqa: F401
 
 from rtb.sensitivity.config import ParameterPerturbation, SensitivityConfig
 from rtb.sensitivity.errors import (
@@ -515,3 +516,38 @@ class TestEmptyGridFailsClosed:
                 parse_report_fn=fake.parse_report_fn,
             )
         assert len(fake.run_backtest_calls) == 0
+
+
+def test_percentage_oat_runner_reuses_all_points_without_new_fake_dispatch(monkeypatch):
+    from unittest.mock import Mock
+
+    from rtb.optimization.profile_config import EligibleParameter, PercentAxis
+    from rtb.sensitivity.profile_config import PercentageOatConfig
+
+    config = PercentageOatConfig(
+        (PercentAxis("period"),), (EligibleParameter("period", "int", 10, 0, 100),),
+        "strategy", "r1",
+    )
+    grid = generate_perturbation_grid({"period": 20}, config)
+    fake = _FakeTester([_metrics(net_profit=100.0)] * len(grid))
+    outcomes = {}
+
+    def reuse(point):
+        return outcomes.get(point.index)
+
+    result = run_sensitivity(
+        _APPROVED, _EX5_PATH, grid, config, symbol="EURUSD", period="H1",
+        from_date=_FROM_DATE, to_date=_TO_DATE,
+        run_backtest_fn=fake.run_backtest_fn, parse_report_fn=fake.parse_report_fn,
+        load_point_result_fn=reuse,
+    )
+    outcomes.update({point.index: point for point in result.point_results})
+    forbidden = Mock(side_effect=AssertionError("resume must not dispatch"))
+    repeated = run_sensitivity(
+        _APPROVED, _EX5_PATH, grid, config, symbol="EURUSD", period="H1",
+        from_date=_FROM_DATE, to_date=_TO_DATE,
+        run_backtest_fn=forbidden, parse_report_fn=forbidden,
+        load_point_result_fn=reuse,
+    )
+    assert repeated == result and len(fake.run_backtest_calls) == 5
+    forbidden.assert_not_called()

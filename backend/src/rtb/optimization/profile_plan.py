@@ -17,9 +17,11 @@ from rtb.optimization.errors import OptimizationError, OptimizationGridError
 from rtb.optimization.models import OptimizationGridPoint
 from rtb.optimization.profile_config import (
     AutomaticProfileConfig,
+    PercentAxis,
     finite_number,
     parse_optimization_config,
 )
+from rtb.optimization.profile_domains import percent_domain
 
 METHOD = "baseline-antipode-floyd-sha256-v1"
 
@@ -63,6 +65,9 @@ def _domains(base: dict[str, object], config: AutomaticProfileConfig) -> list[di
     for axis in sorted(config.axes, key=lambda axis: axis.name):
         item = eligible[axis.name]
         anchor = base[axis.name]
+        if isinstance(axis, PercentAxis):
+            domains.append(percent_domain(anchor, axis, item))
+            continue
         if type(anchor) is int and Fraction(str(axis.step)).denominator != 1:
             raise OptimizationGridError("integer absolute axis requires an integer step")
         values = []

@@ -1680,3 +1680,24 @@ def test_shared_storage_and_campaign_reconstruction_refuse_tampered_profile(sche
     # Storage-safe projection reports absent terminal evidence as incomplete.
     assert repo.storage_safe_lineage_snapshot(1)["integrity"] == "INCONCLUSIVE"
     conn.close()
+
+
+@pytest.mark.parametrize("schema", [2, 3])
+@pytest.mark.parametrize("checkpoint", ["saved", "sealed", "complete"])
+def test_percentage_profile_schema2_3_saved_sealed_complete_resume(monkeypatch, schema, checkpoint):
+    import sys
+    from dataclasses import replace
+
+    from rtb.optimization.profile_config import PercentAxis, parse_optimization_config
+    from rtb.optimization.profile_plan import build_profile_plan
+
+    original = _automatic_fixture_plan().envelope()
+    config = parse_optimization_config(original["config"])
+    plan = build_profile_plan({"p": 1}, replace(
+        config, axes=(PercentAxis("p", percent=100, requested_levels=3),),
+    ))
+    monkeypatch.setattr(sys.modules[__name__], "_automatic_fixture_plan", lambda: plan)
+    # Reuse the complete native-shaped checkpoint/receipt/zero-external proof.
+    test_automatic_profile_saved_sealed_and_complete_resume_keeps_native_points(
+        monkeypatch, schema, checkpoint,
+    )

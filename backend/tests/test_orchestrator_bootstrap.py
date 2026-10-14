@@ -1057,3 +1057,26 @@ class TestBuildResultDocumentRefusedAndFailed:
             LauncherOutcomeKind.INCONCLUSIVE: 4,
             LauncherOutcomeKind.REFUSED: 5,
         }
+
+
+def test_direct_loader_new_percentage_modes_match_api_and_normal_loader(tmp_path):
+    from backend.tests.test_pipeline_config import (
+        test_percentage_joint_oat_api_and_both_loaders_preserve_pinned_bytes,
+    )
+
+    test_percentage_joint_oat_api_and_both_loaders_preserve_pinned_bytes(tmp_path)
+
+
+def test_direct_loader_legacy_bytes_remain_dataclass_canonical():
+    import json
+
+    from rtb.serialization import canonical_config_json
+
+    raw = _valid_config()
+    loaded = load_pipeline_configs(raw)
+    rebuilt = load_pipeline_configs(json.loads(json.dumps(raw)))
+    for name in ("optimization", "sensitivity", "walk_forward", "monte_carlo"):
+        assert canonical_config_json(getattr(loaded, name)) == canonical_config_json(
+            getattr(rebuilt, name)
+        )
+        assert "mode" not in json.loads(canonical_config_json(getattr(loaded, name)))

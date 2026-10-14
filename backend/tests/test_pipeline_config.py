@@ -210,3 +210,70 @@ def test_automatic_profile_api_and_loader_refuse_malformed_controls(tmp_path, ch
     target.write_text(json.dumps(payload | {"smoke": {"window_days": 1}}), encoding="utf-8")
     with pytest.raises((ValueError, OptimizationError)):
         load_profile(target)
+
+
+def percentage_payload():
+    from rtb.optimization.profile_config import (
+        AutomaticProfileConfig,
+        EligibleParameter,
+        PercentAxis,
+    )
+    from rtb.sensitivity.profile_config import PercentageOatConfig
+
+    eligible = (EligibleParameter("period", "int", 10, 0, 100, "bars"),)
+    axes = (PercentAxis("period"),)
+    return {
+        "walk_forward": {}, "monte_carlo": {},
+        "optimization": asdict(AutomaticProfileConfig(
+            axes, eligible, "strategy", "r1", 500, promotion_shortlist_k=2,
+        )),
+        "sensitivity": asdict(PercentageOatConfig(axes, eligible, "strategy", "r1")),
+        "true_walk_forward": {"mode": "ROLLING", "n_windows": 2, "train_days": 120,
+                              "validation_days": 30, "step_days": 30},
+    }
+
+
+def test_percentage_joint_oat_api_and_both_loaders_preserve_pinned_bytes(tmp_path):
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+    from rtb.serialization import canonical_config_json
+
+    payload = percentage_payload()
+    api = RobustnessConfigRequest(**payload)
+    pinned = api.to_canonical_json()
+    raw = json.dumps(payload | {"smoke": {"window_days": 1}}, indent=3).encode()
+    target = tmp_path / "percentage-profile.json"
+    target.write_bytes(raw)
+    loaded = load_profile_document(target)
+    direct = load_pipeline_configs(json.loads(raw))
+    for name in ("optimization", "sensitivity"):
+        expected = getattr(pinned, name + "_json")
+        assert canonical_config_json(getattr(loaded.profile, name)) == expected
+        assert canonical_config_json(getattr(direct, name)) == expected
+        assert canonical_config_json(getattr(api, name).to_config()) == expected
+    assert loaded.sha256 == hashlib.sha256(raw).hexdigest()
+    assert json.loads(pinned.sensitivity_json)["max_neighbor_profit_degradation"] == 0.5
+
+
+@pytest.mark.parametrize("section", ["optimization", "sensitivity"])
+@pytest.mark.parametrize("change", [
+    {"mode": "percent-v2"}, {"percent": True}, {"percent": None},
+    {"requested_levels": 4}, {"requested_levels": None},
+])
+def test_percentage_api_and_loaders_refuse_malformed_axis_controls(tmp_path, section, change):
+    from pydantic import ValidationError
+
+    from rtb.optimization.errors import OptimizationError
+    from rtb.orchestrator.bootstrap import load_pipeline_configs
+    from rtb.sensitivity.errors import SensitivityError
+
+    payload = percentage_payload()
+    key = "axes" if section == "optimization" else "perturbations"
+    payload[section][key][0].update(change)
+    with pytest.raises((ValidationError, OptimizationError, SensitivityError)):
+        RobustnessConfigRequest(**payload).to_canonical_json()
+    raw = payload | {"smoke": {"window_days": 1}}
+    target = tmp_path / "invalid-percentage-profile.json"
+    target.write_text(json.dumps(raw), encoding="utf-8")
+    for load in (lambda: load_profile_document(target), lambda: load_pipeline_configs(raw)):
+        with pytest.raises((ValueError, OptimizationError, SensitivityError)):
+            load()
