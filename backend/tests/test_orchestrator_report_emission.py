@@ -1947,3 +1947,86 @@ class TestFinalOosPostcommitReports:
 
     def test_final_sink_body_type_error_is_not_retried(self, tmp_path: Path) -> None:
         self._assert_final_sink(tmp_path, _TypeErrorInsideSink())
+
+
+def _assert_optional_profile_grid(tmp_path, monkeypatch, *, binder_failure):
+    """Real synthetic funnel receipts and aggregate writer; only the binder can fail."""
+    from rtb.orchestrator import profile_evidence_binding
+
+    summaries = []
+    binding_calls = []
+    real_bind = profile_evidence_binding.bind_staged_profile_evidence
+
+    def bind(*args, **kwargs):
+        binding_calls.append(kwargs['result'])
+        if binder_failure:
+            raise ValueError('synthetic optional profile binding refusal')
+        return real_bind(*args, **kwargs)
+
+    class Sink(TappedReportWriter):
+        def emit_grid(self, summary):
+            summaries.append(summary)
+            return super().emit_grid(summary)
+
+    monkeypatch.setattr(profile_evidence_binding, 'bind_staged_profile_evidence', bind)
+    conn = db.connect(':memory:')
+    try:
+        campaign = _make_campaign(conn, campaign_id='camp_optional_profile_grid')
+        strategy = _register_strategy(conn, strategy_id='strat_optional_profile_grid', magic=970002)
+        candidate = _make_candidate_at_compiled(
+            conn, campaign=campaign, candidate_id='cand_optional_profile_grid', strategy=strategy,
+        )
+        sink = Sink(tmp_path / 'reports')
+        fake = _happy_fake()
+        configs, artifacts = _configs(), _artifacts()
+        deps, _ = _authenticated_deps(
+            conn, campaign=campaign, candidate=candidate, artifacts=artifacts, configs=configs,
+            base=_TesterDeps(run_backtest_fn=fake.run_backtest_fn,
+                            parse_report_fn=fake.parse_report_fn, report_sink=sink),
+        )
+        outcome = run_candidate_pipeline(
+            conn, approved=_approved_target(), campaign=campaign, candidate=candidate,
+            strategy=strategy, artifacts=artifacts, configs=configs, usage=_SAFE_USAGE,
+            now_fn=_now_fn_factory(), tick_pin_terminal_dir=_DECLARED_TICK_SOURCE,
+            deps=deps, retry_policy=RetryPolicy(), oos_spend_confirmed=True,
+        )
+        assert outcome.kind is OutcomeKind.APPROVED
+        assert len(binding_calls) == 1
+        assert len(summaries) == 1
+        summary = summaries[0]
+        assert summary.identity.stage == 'optimization'
+        assert summary.points
+        metrics = _optimization_probe_report().metrics
+        assert all(point.net_profit == metrics.total_net_profit for point in summary.points)
+        assert all(point.trade_count == metrics.total_trades for point in summary.points)
+        assert sum(point.selected for point in summary.points) == 1
+        if binder_failure:
+            assert summary.profile_evidence_json is None
+        assert len(list(sink.root.rglob('optimization-*.html'))) == 1
+        # Optional fallback must not turn failed native reconstruction into a grid.
+        from dataclasses import replace
+        from unittest import TestCase
+        from rtb.orchestrator import driver
+
+        invalid = replace(binding_calls[0], plan_sha256='0' * 64)
+        with TestCase().assertRaisesRegex(ValueError, 'plan identity'):
+            driver.reconstruct_funnel_selection(conn, candidate.id, invalid)
+        before = conn.total_changes
+        with TestCase().assertLogs('rtb.orchestrator.driver', level='ERROR'):
+            driver._emit_staged_optimization_grid(
+                conn, deps, invalid, campaign=campaign, candidate=candidate, artifacts=artifacts,
+            )
+        assert conn.total_changes == before
+        assert len(binding_calls) == 1
+        assert len(summaries) == 1
+        assert len(list(sink.root.rglob('optimization-*.html'))) == 1
+    finally:
+        conn.close()
+
+
+def test_optional_profile_binder_failure_preserves_authentic_grid(tmp_path, monkeypatch):
+    _assert_optional_profile_grid(tmp_path, monkeypatch, binder_failure=True)
+
+
+def test_optional_profile_real_binder_control_emits_one_grid(tmp_path, monkeypatch):
+    _assert_optional_profile_grid(tmp_path, monkeypatch, binder_failure=False)
