@@ -6214,6 +6214,200 @@ BEGIN SELECT RAISE(ABORT,'mission OAT fragment subject is invalid'); END;
 """
 
 
+_MIGRATION_094_POST_MINT_VALIDATION = """
+-- Independent finite permission; the authoring mission is historical only.
+CREATE TABLE post_mint_validation_grants (
+    grant_id TEXT PRIMARY KEY CHECK(length(grant_id)>0),
+    actor TEXT NOT NULL CHECK(length(trim(actor))>0),
+    idempotency_key TEXT NOT NULL UNIQUE CHECK(length(idempotency_key)>0),
+    subject_json TEXT NOT NULL CHECK(json_valid(subject_json) AND json_type(subject_json)='object'),
+    subject_sha256 TEXT NOT NULL CHECK(length(subject_sha256)=64
+        AND subject_sha256=rtb_sha256(subject_json)),
+    version_id TEXT GENERATED ALWAYS AS (json_extract(subject_json,'$.version_id')) STORED
+        NOT NULL REFERENCES strategy_library_versions(version_id),
+    mission_id TEXT GENERATED ALWAYS AS (json_extract(subject_json,'$.mission_id')) STORED
+        NOT NULL REFERENCES unattended_missions(mission_id),
+    campaign_row_id INTEGER GENERATED ALWAYS AS (json_extract(subject_json,'$.campaign_row_id')) STORED
+        NOT NULL REFERENCES campaigns(id),
+    candidate_row_id INTEGER GENERATED ALWAYS AS (json_extract(subject_json,'$.candidate_row_id')) STORED
+        NOT NULL REFERENCES candidates(id),
+    design_id TEXT GENERATED ALWAYS AS (json_extract(subject_json,'$.design_id')) STORED
+        NOT NULL REFERENCES strategy_designs(design_id),
+    profile_id INTEGER GENERATED ALWAYS AS (json_extract(subject_json,'$.profile_id')) STORED
+        NOT NULL REFERENCES tester_execution_profiles(id),
+    generation_attempt_id TEXT GENERATED ALWAYS AS
+        (json_extract(subject_json,'$.generation_attempt_id')) STORED REFERENCES generation_attempts(attempt_id),
+    issued_at_utc TEXT NOT NULL,
+    expires_at_utc TEXT NOT NULL,
+    deadline_utc TEXT NOT NULL,
+    total_wall_seconds REAL NOT NULL CHECK(total_wall_seconds>0 AND total_wall_seconds<1e999),
+    runtime_seconds REAL NOT NULL CHECK(runtime_seconds>0 AND runtime_seconds<=3600
+        AND runtime_seconds<=total_wall_seconds),
+    capture_bytes INTEGER NOT NULL CHECK(capture_bytes BETWEEN 1 AND 134217728),
+    model TEXT NOT NULL DEFAULT 'MODEL1' CHECK(model='MODEL1'),
+    stage TEXT NOT NULL DEFAULT 'SMOKE' CHECK(stage='SMOKE'),
+    max_dispatches INTEGER NOT NULL DEFAULT 1 CHECK(max_dispatches=1),
+    CHECK(rtb_utc_to_microseconds(issued_at_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(expires_at_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(deadline_utc) IS NOT NULL
+        AND rtb_utc_to_microseconds(expires_at_utc)>rtb_utc_to_microseconds(issued_at_utc)
+        AND rtb_utc_to_microseconds(deadline_utc)>rtb_utc_to_microseconds(issued_at_utc)
+        AND rtb_utc_to_microseconds(deadline_utc)<=rtb_utc_to_microseconds(expires_at_utc)
+        AND rtb_utc_to_microseconds(deadline_utc)-rtb_utc_to_microseconds(issued_at_utc)
+            <=total_wall_seconds*1000000)
+) STRICT;
+CREATE TRIGGER post_mint_validation_grants_authority BEFORE INSERT ON post_mint_validation_grants
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'post-mint write authority required'); END;
+CREATE TRIGGER post_mint_validation_grants_subject BEFORE INSERT ON post_mint_validation_grants
+WHEN NOT EXISTS(
+    SELECT 1 FROM strategy_library_versions v
+    JOIN strategy_library_native_semantic_attestations a ON a.provenance_sha256=v.provenance_sha256
+    JOIN campaigns c ON c.id=NEW.campaign_row_id AND c.campaign_id=a.campaign_id
+    JOIN candidates n ON n.id=NEW.candidate_row_id AND n.campaign_id=c.id AND n.candidate_id=a.candidate_id
+    JOIN strategy_designs d ON d.design_id=NEW.design_id AND d.design_id=a.design_id
+        AND d.campaign_id=c.id AND d.candidate_id=n.id
+    JOIN unattended_mission_campaign_bindings b ON b.mission_id=NEW.mission_id AND b.campaign_id=c.id
+    JOIN campaign_execution_profiles p ON p.campaign_id=c.id AND p.profile_id=NEW.profile_id
+    JOIN tester_execution_profiles t ON t.id=p.profile_id
+    WHERE v.version_id=NEW.version_id
+        AND v.provenance_sha256=json_extract(NEW.subject_json,'$.provenance_sha256')
+        AND v.source_sha256=json_extract(NEW.subject_json,'$.authored_source_sha256')
+        AND t.profile_sha256=json_extract(NEW.subject_json,'$.profile_sha256')
+        AND c.campaign_id=json_extract(NEW.subject_json,'$.campaign_id')
+        AND n.candidate_id=json_extract(NEW.subject_json,'$.candidate_id')
+) OR (NEW.generation_attempt_id IS NOT NULL AND NOT EXISTS(
+    SELECT 1 FROM generation_attempts g WHERE g.attempt_id=NEW.generation_attempt_id
+        AND g.design_id=NEW.design_id AND g.candidate_key=json_extract(NEW.subject_json,'$.candidate_id')
+))
+BEGIN SELECT RAISE(ABORT,'post-mint subject chain mismatch'); END;
+CREATE TRIGGER post_mint_validation_grants_no_update BEFORE UPDATE ON post_mint_validation_grants
+BEGIN SELECT RAISE(ABORT,'post-mint grant is immutable'); END;
+CREATE TRIGGER post_mint_validation_grants_no_delete BEFORE DELETE ON post_mint_validation_grants
+BEGIN SELECT RAISE(ABORT,'post-mint grant is immutable'); END;
+CREATE TRIGGER post_mint_validation_grants_no_reinsert BEFORE INSERT ON post_mint_validation_grants
+WHEN EXISTS(SELECT 1 FROM post_mint_validation_grants WHERE grant_id=NEW.grant_id
+    OR idempotency_key=NEW.idempotency_key OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'post-mint grant is immutable'); END;
+CREATE TABLE post_mint_validation_reservations (
+    reservation_id TEXT PRIMARY KEY CHECK(length(reservation_id)>0),
+    grant_id TEXT NOT NULL UNIQUE REFERENCES post_mint_validation_grants(grant_id),
+    execution_intent_json TEXT NOT NULL CHECK(json_valid(execution_intent_json)
+        AND json_type(execution_intent_json)='object'),
+    reserved_at_utc TEXT NOT NULL,
+    runtime_seconds REAL NOT NULL CHECK(runtime_seconds>0 AND runtime_seconds<=3600),
+    capture_bytes INTEGER NOT NULL CHECK(capture_bytes BETWEEN 1 AND 134217728)
+) STRICT;
+CREATE TRIGGER post_mint_validation_reservations_authority BEFORE INSERT ON post_mint_validation_reservations
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'post-mint write authority required'); END;
+CREATE TRIGGER post_mint_validation_reservations_admission BEFORE INSERT ON post_mint_validation_reservations
+WHEN NOT EXISTS(SELECT 1 FROM post_mint_validation_grants g WHERE g.grant_id=NEW.grant_id
+    AND NEW.runtime_seconds=g.runtime_seconds AND NEW.capture_bytes=g.capture_bytes
+    AND rtb_utc_to_microseconds(NEW.reserved_at_utc)>=rtb_utc_to_microseconds(g.issued_at_utc)
+    AND rtb_utc_to_microseconds(g.deadline_utc)-rtb_utc_to_microseconds(NEW.reserved_at_utc)
+        >=NEW.runtime_seconds*1000000)
+BEGIN SELECT RAISE(ABORT,'post-mint reservation admission refused'); END;
+CREATE TRIGGER post_mint_validation_reservations_no_update BEFORE UPDATE ON post_mint_validation_reservations
+BEGIN SELECT RAISE(ABORT,'post-mint reservation is immutable'); END;
+CREATE TRIGGER post_mint_validation_reservations_no_delete BEFORE DELETE ON post_mint_validation_reservations
+BEGIN SELECT RAISE(ABORT,'post-mint reservation is immutable'); END;
+CREATE TRIGGER post_mint_validation_reservations_no_reinsert BEFORE INSERT ON post_mint_validation_reservations
+WHEN EXISTS(SELECT 1 FROM post_mint_validation_reservations WHERE reservation_id=NEW.reservation_id
+    OR grant_id=NEW.grant_id OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'post-mint reservation is immutable'); END;
+"""
+
+
+_MIGRATION_095_POST_MINT_VALIDATION_CLAIM_LINKS = """
+-- Correlation only, never another dispatch permission. The consumer must
+-- re-resolve ALL grant pins before reservation and again before native claim.
+-- The unchanged native claim has artifact-pair digests and kernel VERSION,
+-- not the full receipt-byte or kernel-manifest hashes frozen by the grant.
+CREATE TABLE post_mint_validation_claim_links (
+    reservation_id TEXT PRIMARY KEY NOT NULL
+        REFERENCES post_mint_validation_reservations(reservation_id),
+    smoke_receipt_id TEXT NOT NULL UNIQUE
+        REFERENCES strategy_library_native_smoke_receipts(smoke_receipt_id),
+    run_identity TEXT NOT NULL UNIQUE CHECK(length(run_identity)=32
+        AND run_identity NOT GLOB '*[^0-9a-f]*')
+) STRICT;
+CREATE TRIGGER post_mint_validation_claim_links_authority
+BEFORE INSERT ON post_mint_validation_claim_links
+WHEN rtb_mission_write_authorized()!=1
+BEGIN SELECT RAISE(ABORT,'post-mint write authority required'); END;
+CREATE TRIGGER post_mint_validation_claim_links_subject
+BEFORE INSERT ON post_mint_validation_claim_links
+WHEN NOT EXISTS(
+    SELECT 1 FROM post_mint_validation_reservations r
+    JOIN post_mint_validation_grants g ON g.grant_id=r.grant_id
+    JOIN strategy_library_versions v ON v.version_id=g.version_id
+        AND v.provenance_sha256=json_extract(g.subject_json,'$.provenance_sha256')
+        AND v.source_sha256=json_extract(g.subject_json,'$.authored_source_sha256')
+        AND v.dependencies_sha256=json_extract(g.subject_json,'$.kernel_sha256')
+    JOIN strategy_library_native_semantic_attestations a
+        ON a.provenance_sha256=v.provenance_sha256
+    JOIN campaigns c ON c.id=g.campaign_row_id AND c.campaign_id=a.campaign_id
+    JOIN candidates n ON n.id=g.candidate_row_id AND n.campaign_id=c.id
+        AND n.candidate_id=a.candidate_id
+    JOIN strategy_designs d ON d.design_id=g.design_id AND d.design_id=a.design_id
+        AND d.campaign_id=c.id AND d.candidate_id=n.id
+    JOIN strategy_library_native_smoke_receipts s
+        ON s.smoke_receipt_id=NEW.smoke_receipt_id
+    WHERE r.reservation_id=NEW.reservation_id
+        AND s.phase='claimed' AND s.id>0 AND s.run_identity=NEW.run_identity
+        AND s.design_id=g.design_id AND s.campaign_row_id=g.campaign_row_id
+        AND s.campaign_id=json_extract(g.subject_json,'$.campaign_id')
+        AND s.campaign_id=c.campaign_id
+        AND n.candidate_id=json_extract(g.subject_json,'$.candidate_id')
+        AND s.strategy_id=json_extract(d.design_json,'$.strategy_id')
+        AND s.subject_source_sha256=json_extract(g.subject_json,'$.instrumented_source_sha256')
+        AND s.subject_ex5_sha256=json_extract(g.subject_json,'$.ex5_sha256')
+        AND s.receipt_source_sha256=s.subject_source_sha256
+        AND s.receipt_ex5_sha256=s.subject_ex5_sha256
+        -- Canonical qualifier is one-directional: a pre-mint claim may lack
+        -- generation identity; a present identity must match the grant exactly.
+        AND (s.generation_attempt_id IS NULL OR
+            s.generation_attempt_id=g.generation_attempt_id)
+        AND json_type(s.receipt_json,'$.generation_attempt_id') IN ('null','text')
+        AND json_extract(s.receipt_json,'$.generation_attempt_id') IS s.generation_attempt_id
+        AND json_extract(s.receipt_json,'$.receipt_source_sha256') IS s.receipt_source_sha256
+        AND json_extract(s.receipt_json,'$.receipt_ex5_sha256') IS s.receipt_ex5_sha256
+        AND json_type(s.receipt_json,'$.symbol') IS 'text'
+        AND json_extract(s.receipt_json,'$.symbol')=json_extract(d.design_json,'$.market.symbol')
+        AND json_type(s.receipt_json,'$.timeframe') IS 'text'
+        AND json_extract(s.receipt_json,'$.timeframe')=json_extract(d.design_json,'$.market.timeframe')
+        AND json_type(s.receipt_json,'$.kernel_version') IS 'text'
+        AND json_extract(s.receipt_json,'$.kernel_version')=
+            json_extract(v.dependencies_json,'$.kernel_version')
+        AND (SELECT count(*) FROM json_each(s.receipt_json))=13
+        AND NOT EXISTS(SELECT 1 FROM json_each(s.receipt_json) WHERE key NOT IN (
+            'design_id','campaign_id','strategy_id','run_identity','observed_at_utc',
+            'subject_source_sha256','subject_ex5_sha256','receipt_source_sha256',
+            'receipt_ex5_sha256','symbol','timeframe','kernel_version','generation_attempt_id'))
+)
+BEGIN SELECT RAISE(ABORT,'post-mint native claim subject mismatch'); END;
+-- BEFORE INSERT sees the -1 placeholder for automatic rowids. Check the
+-- stored value AFTER allocation instead, so raw nonpositive rowids cannot
+-- create a second conflict axis outside the positive reinsert guard below.
+CREATE TRIGGER post_mint_validation_claim_links_positive_rowid
+AFTER INSERT ON post_mint_validation_claim_links WHEN NEW.rowid<=0
+BEGIN SELECT RAISE(ABORT,'post-mint claim link rowid must be positive'); END;
+CREATE TRIGGER post_mint_validation_claim_links_no_update
+BEFORE UPDATE ON post_mint_validation_claim_links
+BEGIN SELECT RAISE(ABORT,'post-mint claim link is immutable'); END;
+CREATE TRIGGER post_mint_validation_claim_links_no_delete
+BEFORE DELETE ON post_mint_validation_claim_links
+BEGIN SELECT RAISE(ABORT,'post-mint claim link is immutable'); END;
+CREATE TRIGGER post_mint_validation_claim_links_no_reinsert
+BEFORE INSERT ON post_mint_validation_claim_links
+WHEN EXISTS(SELECT 1 FROM post_mint_validation_claim_links
+    WHERE reservation_id=NEW.reservation_id OR smoke_receipt_id=NEW.smoke_receipt_id
+        OR run_identity=NEW.run_identity OR (NEW.rowid>0 AND rowid=NEW.rowid))
+BEGIN SELECT RAISE(ABORT,'post-mint claim link is immutable'); END;
+"""
+
+
 MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _MIGRATION_001_INITIAL_SCHEMA),
     (2, _MIGRATION_002_CAMPAIGNS),
@@ -6308,6 +6502,8 @@ MIGRATIONS: tuple[tuple[int, str], ...] = (
                     (91, _MIGRATION_091_BACKTEST_SNAPSHOTS),
                     (92, _MIGRATION_092_SNAPSHOT_CANDIDATE_IDENTITY),
                     (93, _MIGRATION_093_MISSION_OAT_SUBJECT_STORAGE),
+                    (94, _MIGRATION_094_POST_MINT_VALIDATION),
+                    (95, _MIGRATION_095_POST_MINT_VALIDATION_CLAIM_LINKS),
 )
 
 

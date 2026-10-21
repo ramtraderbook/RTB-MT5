@@ -1,0 +1,46 @@
+{
+  "campaign_id": "20261021-eurusd-h1-bb-atr-is-001",
+  "spec": {
+    "symbol": "EURUSD",
+    "timeframe": "H1",
+    "interpretation_id": "EURUSD-H1-BBATR",
+    "revision": 2,
+    "design_id": "20261021-eurusd-h1-bb-atr-portable-001",
+    "design_file": "C:/Users/Administrator/Desktop/RTB-MT5/config/research-eurusd-h1-bb-atr-is-001/bundle.template.json",
+    "source_file": "C:/Users/Administrator/Desktop/RTB-MT5/config/research-h1-bb-atr-portable-r1/strategy.mq5",
+    "source_sha256": "7d1291084337ce8660b281a01a1dd6c932621aceac767c5706103b60ec8b97f4",
+    "risk_per_operation_usd": 50.0,
+    "risk_disclosure": "Projected initial price-stop risk plus costs and uncapped gap effects; two independent positions, nominal combined USD 100, no OCO.",
+    "parameters": {
+      "bb_period": 195,
+      "bb_deviation": 2.0,
+      "atr_period": 25,
+      "entry_multiplier": 1.5,
+      "sl_atr_multiplier": 3.1,
+      "breakeven_pips": 25,
+      "trailing_pips": 35,
+      "pending_valid_bars": 32,
+      "profit_target_pips": 100,
+      "InpPipsPerPriceUnit": 10000.0
+    }
+  },
+  "limits": {
+    "max_candidates": 1,
+    "max_generations": 2,
+    "max_optimization_passes": 40,
+    "max_campaign_runtime_seconds": 86400,
+    "max_parameter_count": 20,
+    "max_strategy_complexity_score": 100
+  },
+  "train_start_utc": "2022-01-01T00:00:00Z",
+  "train_end_utc": "2024-12-31T00:00:00Z",
+  "validation_start_utc": "2024-01-01T00:00:00Z",
+  "validation_end_utc": "2025-01-01T00:00:00Z",
+  "oos_start_utc": "2025-01-01T00:00:00Z",
+  "oos_end_utc": "2026-01-01T00:00:00Z",
+  "symbol": "EURUSD",
+  "period": "H1",
+  "real_tick_admission_policy": "real-ticks-only",
+  "capture_wall_clock_seconds": 1200.0,
+  "screening_opt_in": false
+}

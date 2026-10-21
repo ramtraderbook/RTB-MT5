@@ -85,6 +85,24 @@ if TYPE_CHECKING:
     from rtb.storage.campaigns import Campaign, Candidate
     from rtb.tester.guard import ApprovedTarget
 
+DEFAULT_M1_TESTER_TIMEOUT_SECONDS = 300.0
+"""The ordinary Model1 tester run's own default bound, in seconds.
+
+Mirrors `rtb.tester.backtest.run_backtest()`'s `timeout` default and
+`rtb.flow.run_limits.DEFAULT_TESTER_TIMEOUT_SECONDS`. Declared locally,
+NEVER imported from `rtb.flow`: `rtb.orchestrator` stays flow-free, and
+the two constants are pinned equal by a test instead of by an import.
+"""
+
+MAX_M1_TESTER_TIMEOUT_SECONDS = 3600.0
+"""The inclusive upper bound for one ordinary Model1 tester dispatch.
+
+Mirrors `rtb.flow.run_limits.MAX_TESTER_TIMEOUT_SECONDS` (a compatibility
+test pins the equality). This is an OPERATIONAL bound on one tester
+process, not execution authority: it can never extend a frozen job or
+mission deadline, and it does not touch explicit Model4 work.
+"""
+
 __all__ = [
     "AutonomousDeps",
     "AutonomousOutcome",
@@ -95,7 +113,9 @@ __all__ = [
     "RETRYABLE",
     "CandidateArtifacts",
     "CompileFn",
+    "DEFAULT_M1_TESTER_TIMEOUT_SECONDS",
     "LogCandidateRunFn",
+    "MAX_M1_TESTER_TIMEOUT_SECONDS",
     "OutcomeKind",
     "OperatorDecisionRequiredError",
     "ParseReportFn",
@@ -428,6 +448,55 @@ class SmokeConfig:
             )
 
 
+def _require_m1_tester_timeout_seconds(value: object) -> float:
+    """Fail-closed bound for `PipelineConfigs.m1_tester_timeout_seconds`.
+
+    The positive bounded comparison is what excludes `NaN` and both
+    infinities (`0 < nan <= 3600` is `False`), mirroring
+    `rtb.flow.run_limits.TesterRunLimits`'s own inner comparison. A
+    `bool` is rejected explicitly because it is an `int` subclass, and
+    `None`/`str`/every other type is rejected before any conversion so
+    the refusal names the value it actually received.
+
+    The range is judged on the RAW value, before any conversion: converting
+    first raised `OverflowError` for a huge Python/JSON integer and escaped
+    this closed refusal. `int`/`float` comparison is exact in Python, so the
+    bound is lossless either way, and `0 < value <= 3600` still excludes
+    `NaN`, both infinities, zero/negative values and huge magnitudes of
+    either sign -- all of them as the same `OrchestratorError`.
+    """
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise OrchestratorError(
+            "PipelineConfigs.m1_tester_timeout_seconds must be an int or float in "
+            f"(0, {MAX_M1_TESTER_TIMEOUT_SECONDS}], got {value!r}"
+        )
+    if not (0 < value <= MAX_M1_TESTER_TIMEOUT_SECONDS):
+        raise OrchestratorError(
+            "PipelineConfigs.m1_tester_timeout_seconds must be an int or float in "
+            f"(0, {MAX_M1_TESTER_TIMEOUT_SECONDS}], got {value!r}"
+        )
+    return float(value)
+
+
+def _require_stop_after_in_sample(value: object) -> bool:
+    """Fail-closed exact-`bool` check for `PipelineConfigs.stop_after_in_sample`.
+
+    `bool` is required EXACTLY, never merely truthiness: `0`/`1` are
+    rejected because an `int` that happens to equal a boolean is a
+    different intent, and `None`/`str`/`dict`/`list`/`float` are rejected
+    with the value the caller actually passed. This mirrors
+    `rtb.pipeline_config.validate_stop_after_in_sample()`; the duplicate
+    exists for the same reason `_require_m1_tester_timeout_seconds()`
+    does -- a programmatic caller cannot bypass a closed loader's own
+    validation at this dataclass's construction boundary.
+    """
+    if not isinstance(value, bool):
+        raise OrchestratorError(
+            f"PipelineConfigs.stop_after_in_sample must be a bool, got {value!r}"
+        )
+    return value
+
+
 @dataclass(frozen=True, slots=True)
 class PipelineConfigs:
     """The in-sample optimization engine's config, the three
@@ -456,10 +525,52 @@ class PipelineConfigs:
     execution_fidelity: ExecutionFidelityPolicy | None = field(
         default_factory=default_execution_fidelity
     )
+    m1_tester_timeout_seconds: float = DEFAULT_M1_TESTER_TIMEOUT_SECONDS
+    stop_after_in_sample: bool = False
+    """Stop this drive at persisted `BACKTESTED`, before optimization.
+
+    `False` -- the default -- preserves the existing full pipeline exactly.
+    `True` is an OPERATOR CHECKPOINT, never an economic verdict and never
+    resource exhaustion: `run_candidate_pipeline()` refuses at the
+    `BACKTESTED` branch before `_step_backtested()` -- so before any grid
+    dispatch, reservation or downstream step -- and returns
+    `OPERATOR_DECISION_REQUIRED` with
+    `retry_hint='confirm-in-sample-checkpoint'`, leaving the persisted
+    in-sample evidence untouched. Only an exact `bool` is accepted, and
+    requesting it for a candidate already PAST the checkpoint is refused
+    before any dispatch rather than silently ignored.
+    """
+    """Bounded wall-clock limit for ONE ordinary Model1 tester dispatch.
+
+    Strategy-independent operational configuration, never execution
+    authority: `None`/`bool`/non-numeric, a non-finite value, a
+    non-positive value, or anything above `MAX_M1_TESTER_TIMEOUT_SECONDS`
+    is refused at construction, so a programmatic caller cannot bypass a
+    closed loader's own validation. An `int` is accepted and normalized
+    to `float`.
+
+    The driver applies it at the existing per-invocation
+    `TesterDeps.run_backtest_fn` seam, for THIS invocation only, and
+    ONLY to ordinary Model1 dispatches (no explicit `model`, or
+    `model == 1`); it is never persisted into `_model_kwargs` or the
+    walk-forward provenance dictionaries, and it never rewrites the
+    caller's own `TesterDeps`. The exact default value preserves the
+    legacy call shape, so an omitted setting passes through unchanged.
+    """
 
     def __post_init__(self) -> None:
         require_fidelity_shortlist_size(
             self.optimization.promotion_shortlist_k, self.execution_fidelity
+        )
+        object.__setattr__(
+            self,
+            "m1_tester_timeout_seconds",
+            _require_m1_tester_timeout_seconds(self.m1_tester_timeout_seconds),
+        )
+        object.__setattr__(
+            self,
+            "stop_after_in_sample",
+            _require_stop_after_in_sample(self.stop_after_in_sample),
         )
 
 

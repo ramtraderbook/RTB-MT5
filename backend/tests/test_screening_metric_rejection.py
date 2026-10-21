@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from rtb.campaign import staged_optimization_gate as gate
-from rtb.optimization.errors import AllPointsUnprofitableError
+from rtb.optimization.errors import AllPointsUnprofitableError, NoSelectablePointError
 from rtb.optimization.staged_reconstruction import _policy
 from rtb.orchestrator.staged_optimization import run_staged_optimization
 from rtb.storage.evidence import StagedOptimizationRepository
@@ -189,8 +189,14 @@ def test_screening_rejection_refuses_incomplete_or_foreign_evidence(captured, mu
     assert not conn.execute("SELECT 1 FROM professional_stage_attempts").fetchall()
 
 
-def _controlled_signed_report_mutation(captured, field, replacement):
-    """Negative probe: mutate captured bytes and re-seal with disposable test authority."""
+def _controlled_signed_report_mutation(captured, field, replacement, *, dispatch=None):
+    """Negative probe: mutate captured bytes and re-seal with disposable test authority.
+
+    `dispatch` defaults to the first screening point; a caller that needs the
+    WHOLE grid mutated (the underfloor regression below) passes each point in
+    turn. The trigger drops are `IF EXISTS` because a second call would
+    otherwise fail on the already-dropped guard.
+    """
     import re
 
     from rtb.storage.evidence import load_professional_evidence_authority
@@ -198,7 +204,7 @@ def _controlled_signed_report_mutation(captured, field, replacement):
 
     conn, _, _, root, _ = captured
     repo = StagedOptimizationRepository(conn)
-    dispatch = repo.list_dispatches(1)[0]
+    dispatch = dispatch or repo.list_dispatches(1)[0]
     report = root / dispatch.dispatch_id / "report.htm"
     text = report.read_bytes().decode("utf-16")
     text, count = re.subn(
@@ -241,8 +247,8 @@ def _controlled_signed_report_mutation(captured, field, replacement):
         canonical(sealed).encode()
     )
     raw = canonical(sealed)
-    conn.execute("DROP TRIGGER staged_recoveries_no_update")
-    conn.execute("DROP TRIGGER staged_outcomes_no_update")
+    conn.execute("DROP TRIGGER IF EXISTS staged_recoveries_no_update")
+    conn.execute("DROP TRIGGER IF EXISTS staged_outcomes_no_update")
     conn.execute(
         "UPDATE staged_attempt_recoveries SET payload_json=?,payload_sha256=? WHERE dispatch_id=?",
         (raw, hashlib.sha256(raw.encode()).hexdigest(), dispatch.dispatch_id),
@@ -260,20 +266,98 @@ def _controlled_signed_report_mutation(captured, field, replacement):
     )
 
 
+def _mutate_every_screening_point(captured, field, value):
+    """Apply one signed metric mutation to EVERY captured screening point.
+
+    The incident shape is a WHOLE grid that was measured and lost money but
+    whose every point traded fewer times than the declared floor. Mutating one
+    point would leave the other two adequately measured, so the verdict would
+    then be decided by the wrong clause.
+    """
+    for dispatch in StagedOptimizationRepository(captured[0]).list_dispatches(1):
+        _controlled_signed_report_mutation(captured, field, value, dispatch=dispatch)
+
+
+def test_authenticated_underfloor_finite_loss_is_typed_insufficient_evidence(captured):
+    """The production incident, reproduced at the gate's own vocabulary.
+
+    An authenticated exploratory grid was executed; every point lost money and
+    every point traded 6 times against a declared floor of 30. The guard
+    CORRECTLY refused an economic rejection, but raised a plain `ValueError`, so
+    the caller could not classify it and the whole drive surfaced as a
+    technical failure instead of typed insufficient evidence.
+
+    Shape fidelity, and where this fixture deliberately differs: its sealed plan
+    declares `minimum_trades_per_point = 10`, not 30. That floor lives inside
+    the plan document whose digest AND per-dispatch reservation binding the
+    gate re-checks, so rewriting it here would fail a DIFFERENT assertion
+    (`screening loss grid differs from its plan` / `... reservation binding
+    differs`) and prove nothing about the branch under test. `6 < 10` drives the
+    identical predicate clause (`total_trades >= min_trades_per_point`) that
+    `6 < 30` drove in production, and no production criterion changes: the
+    floor still comes from the sealed evidence.
+
+    The reports are synthetic TEMP copies re-sealed with a disposable test
+    authority (`RTB_PROFESSIONAL_EVIDENCE_KEY`). They are never native evidence
+    and no operational artifact is read or written.
+    """
+    conn = captured[0]
+    _mutate_every_screening_point(captured, "Total Trades", "6")
+
+    with pytest.raises(NoSelectablePointError) as failure:
+        _replay(captured)
+
+    # The distinction the typed split exists for: absence of evidence, never the
+    # economic-rejection verdict (which is its SUBCLASS).
+    assert not isinstance(failure.value, AllPointsUnprofitableError)
+    # ... and nothing downstream was reached on the way to that stop.
+    assert conn.execute("SELECT count(*) FROM staged_promotions").fetchone() == (0,)
+    assert conn.execute("SELECT count(*) FROM professional_stage_attempts").fetchone() == (0,)
+    assert not [
+        row for row in StagedOptimizationRepository(conn).list_dispatches(1)
+        if row.stage == "DECISIVE_MODEL4"
+    ]
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
         ("Total Trades", "0"),
         ("Balance Drawdown Maximal", "0.00 (0.00%)"),
-        ("Total Net Profit", "nan"),
-        ("Total Net Profit", "inf"),
     ],
 )
-def test_degraded_captured_metrics_never_become_terminal_rejection(captured, field, value):
+def test_degraded_metrics_land_on_typed_inconclusive(captured, field, value):
+    """A zero-trade or zero-drawdown point is UNMEASURED evidence, not a loss.
+
+    Both mutations land on the SAME logical branch as the underfloor grid above:
+    `whole_grid_unprofitable()` refuses to claim a verdict (zero trades cannot
+    clear a floor of 10; a non-positive drawdown is internally inconsistent), so
+    this is the base `NoSelectablePointError`, never its
+    `AllPointsUnprofitableError` subclass.
+
+    The non-finite metrics stay out of this tuple on purpose: they are degraded
+    REPORTS, and the sibling test below keeps them failing at parse/integrity
+    time rather than relabelling them as typed insufficient evidence.
+    """
+    with pytest.raises(NoSelectablePointError) as failure:
+        _controlled_signed_report_mutation(captured, field, value)
+        _replay(captured)
+    assert not isinstance(failure.value, AllPointsUnprofitableError)
+    assert not captured[0].execute("SELECT 1 FROM professional_stage_attempts").fetchall()
+
+
+@pytest.mark.parametrize("value", ["nan", "inf"])
+def test_nonfinite_captured_metrics_keep_their_parse_refusal(captured, value):
+    """The other half of the old exception tuple, kept EXACTLY as strict.
+
+    A non-finite metric is a degraded report, not an under-measured grid, so it
+    must keep failing at parse/integrity time instead of being loosened into a
+    typed inconclusive stop.
+    """
     from rtb.tester.report import ReportParseError
 
     with pytest.raises((ValueError, ReportParseError)):
-        _controlled_signed_report_mutation(captured, field, value)
+        _controlled_signed_report_mutation(captured, "Total Net Profit", value)
         _replay(captured)
     assert not captured[0].execute("SELECT 1 FROM professional_stage_attempts").fetchall()
 

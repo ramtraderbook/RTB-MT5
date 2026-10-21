@@ -565,6 +565,7 @@ def test_drive_preserves_oos_confirmation_and_deduplicates_active_terminal(
 
 def _authorize_existing_campaign_mission(
     conn, campaign_id: int, *, drive_admissions: int | None = None,
+    expires_at_utc: str = "2099-01-01T00:00:00+00:00",
 ) -> str:
     request_id = "mission-drive-request"
     conn.execute(
@@ -590,7 +591,7 @@ def _authorize_existing_campaign_mission(
                 "drive_admissions": drive_admissions, "wall_clock_seconds": 3600,
             }} if drive_admissions is not None else {}),
         }),
-        "2099-01-01T00:00:00+00:00",
+        expires_at_utc,
     )
     repository.bind_authorization(mission.mission_id, campaign_id, request_row_id)
     coordinator = MissionCoordinator(conn, now_fn=lambda: datetime(2026, 1, 1, tzinfo=UTC))
@@ -606,6 +607,49 @@ def _authorize_existing_campaign_mission(
         mission.mission_id, MissionAction.PIPELINE_ADMITTED.value, "mission-pipeline", "c" * 64
     )
     return mission.mission_id
+
+
+@pytest.mark.parametrize("remaining_seconds", (1800, 172800, -1))
+def test_mission_drive_deadline_caps_new_job_and_watchdog(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, remaining_seconds: int,
+) -> None:
+    client, database, _settings = _setup(tmp_path)
+    expiry = datetime.now(UTC) + timedelta(seconds=remaining_seconds)
+    with db.connect(database) as conn:
+        candidate = CandidateRepository(conn).get("cand-one")
+        campaign = CampaignRepository(conn).get_by_row_id(candidate.campaign_id)
+        campaign_deadline = datetime.fromisoformat(
+            campaign.created_at_utc.replace("Z", "+00:00")
+        ) + timedelta(seconds=_LIMITS["max_campaign_runtime_seconds"])
+        mission_id = _authorize_existing_campaign_mission(
+            conn, candidate.campaign_id, expires_at_utc=expiry.isoformat(),
+        )
+    launch = Mock()
+    monkeypatch.setattr("rtb.api.routes.jobs.launch_job", launch)
+    body = {
+        "terminal_id": "research_01", "profile": "config/pipeline.json",
+        "mission_id": mission_id, "idempotency_key": "expiry-drive",
+    }
+    response = client.post("/candidates/cand-one/drive", json=body)
+    if remaining_seconds < 0:
+        assert response.status_code == 422
+        launch.assert_not_called()
+        with db.connect(database) as conn:
+            assert conn.execute("SELECT count(*) FROM operator_jobs").fetchone() == (0,)
+            assert _mission_reservation_count(conn, mission_id) == 0
+        return
+    assert response.status_code == 202
+    expected = min(expiry, campaign_deadline).isoformat().replace("+00:00", "Z")
+    assert response.json()["deadline_at_utc"] == expected
+    with db.connect(database) as conn:
+        assert conn.execute(
+            "SELECT applicable_deadline_at_utc FROM operator_job_watchdog_policies WHERE job_id=?",
+            (response.json()["job_id"],),
+        ).fetchone() == (expected,)
+    replay = client.post("/candidates/cand-one/drive", json=body)
+    assert replay.json()["job_id"] == response.json()["job_id"]
+    assert replay.json()["deadline_at_utc"] == expected
+    launch.assert_called_once()
 
 
 def _transition_mission_to_rejected_after_drive(conn, mission_id: str) -> None:

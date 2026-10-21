@@ -76,6 +76,40 @@ function completePreviewForm() {
   });
 }
 
+const EXTERNAL_ORIGIN = "0123456789abcdef".repeat(4);
+
+/** A version carrying a canonical non-primary origin identity, explicitly
+ * QUALIFIED and compatibility-eligible: the read-only treatment must follow
+ * from the origin, never from an unqualified or incomplete qualification. */
+function externalDetail(strategyId: string, versionId: string, manifestSha256: string) {
+  const detail = strategyVersionDetailResponse();
+  return {
+    ...detail,
+    strategy: { ...detail.strategy, library_strategy_id: strategyId, origin_key: EXTERNAL_ORIGIN },
+    version: {
+      ...detail.version, library_strategy_id: strategyId, version_id: versionId,
+      manifest_sha256: manifestSha256, qualified: true, eligible_for_compatibility_execution: true,
+    },
+    evaluation_links: detail.evaluation_links.map((link) => ({
+      ...link, version_id: versionId, manifest_sha256: manifestSha256,
+    })),
+  };
+}
+
+function ExternalVersionB() {
+  const navigate = useNavigate();
+  return <button onClick={() => navigate(`/strategies/library-b/versions/version-b?origin_key=${EXTERNAL_ORIGIN}`)}>
+    Open external version B
+  </button>;
+}
+
+function renderExternal(withSwitch = false) {
+  return render(<MemoryRouter initialEntries={[`/strategies/library-turtle/versions/version-1?origin_key=${EXTERNAL_ORIGIN}`]}>
+    {withSwitch && <ExternalVersionB />}
+    <Routes><Route path="/strategies/:strategyId/versions/:versionId" element={<StrategyVersionDetailPage />} /></Routes>
+  </MemoryRouter>);
+}
+
 describe("StrategyVersionDetailPage", () => {
   it("previews typed inputs through encoded GET parameters and offers a constrained copyable handoff", async () => {
     const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -494,5 +528,88 @@ describe("StrategyVersionDetailPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("invalid evaluation");
     expect(screen.getByRole("heading", { name: "Pinned dependencies and inputs" })).toBeInTheDocument();
     await waitFor(() => expect(fetchMock.mock.calls.every(([, init]) => init?.method === undefined || init.method === "GET")).toBe(true));
+  });
+
+  it("forwards an external origin selector and keeps a qualified external version read-only", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      if (String(input).includes("/final-results-report")) return response(200, finalResultsEmpty());
+      return response(200, externalDetail("library-turtle", "version-1", "b".repeat(64)));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderExternal();
+    expect(await screen.findByRole("heading", { name: "Turtle · version-1" })).toBeInTheDocument();
+    const detailCall = fetchMock.mock.calls.find(([input]) =>
+      String(input).includes("/strategy-library/library-turtle/versions/version-1"));
+    expect(new URL(String(detailCall?.[0]), "http://localhost").searchParams.get("origin_key")).toBe(EXTERNAL_ORIGIN);
+    const notice = screen.getByRole("status");
+    expect(notice).toHaveTextContent("External catalogue origin");
+    expect(notice).toHaveTextContent(EXTERNAL_ORIGIN);
+    expect(notice).toHaveTextContent(/read-only/);
+    expect(notice).toHaveTextContent(/not queried/);
+    expect(screen.getByText(/The immutable original source is not served by this API/)).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Strategy library" })).toHaveAttribute("href", "/strategies");
+    expect(screen.getAllByRole("link").filter((link) =>
+      /^\/(designs|candidates|campaigns)\//.test(link.getAttribute("href") ?? ""))).toHaveLength(0);
+    for (const identity of ["design-1", "candidate-1", "campaign-1", "design-2", "candidate-2", "campaign-2"]) {
+      expect(screen.getByText(identity)).toBeInTheDocument();
+    }
+    if (screen.queryByLabelText("Symbol")) completePreviewForm();
+    const submit = screen.queryByRole("button", { name: "Preview evaluation compatibility" });
+    if (submit) {
+      expect(submit).toBeDisabled();
+      fireEvent.click(submit);
+    }
+    expect(fetchMock.mock.calls.filter(([input]) => /\/reuse-preview|\/profiles/.test(String(input)))).toHaveLength(0);
+  });
+
+  it("keeps the external origin selector when navigating to another version", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input), "http://localhost");
+      if (url.pathname.includes("/final-results-report")) return response(200, finalResultsEmpty());
+      return url.pathname.includes("/library-b/")
+        ? response(200, externalDetail("library-b", "version-b", "f".repeat(64)))
+        : response(200, externalDetail("library-turtle", "version-1", "b".repeat(64)));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const user = userEvent.setup();
+    renderExternal(true);
+    expect(await screen.findByRole("heading", { name: "Turtle · version-1" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Open external version B" }));
+    expect(await screen.findByRole("heading", { name: "Turtle · version-b" })).toBeInTheDocument();
+    const detailCalls = fetchMock.mock.calls.filter(([input]) => String(input).includes("/strategy-library/"));
+    expect(detailCalls).toHaveLength(2);
+    expect(detailCalls.map(([input]) =>
+      new URL(String(input), "http://localhost").searchParams.get("origin_key"))).toEqual([EXTERNAL_ORIGIN, EXTERNAL_ORIGIN]);
+    expect(screen.getByRole("status")).toHaveTextContent(EXTERNAL_ORIGIN);
+  });
+
+  it("does not attribute a primary approved final result to an external catalogue origin", async () => {
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => String(input).includes("/final-results-report")
+      ? response(200, {
+          items: [{
+            candidate_id: "candidate-2", campaign_id: "campaign-2", verdict: "approved",
+            symbol: "EURUSD", timeframe: "H1", strategy_id: "design-2", display_name: "Turtle",
+            design_id: "design-2", completed_at_utc: "2026-09-24T00:00:00Z",
+            metrics: {
+              total_net_profit: 12.5, return_to_max_drawdown: 1.1, max_drawdown: 11.4,
+              max_drawdown_percent: 2.2, profit_factor: 1.4, total_trades: 30,
+            },
+            source: { id: "operational", label: "Operational database", campaign_id: null },
+            result_key: "operational:candidate-2",
+          }],
+          total: 1, counters: { approved: 1, rejected: 0, total: 1 },
+          groups: [{ symbol: "EURUSD", timeframe: "H1", count: 1 }],
+          limit: 100, offset: 0,
+          source_coverage: [{
+            source_id: "operational", label: "Operational database", available: true,
+            count: 1, schema: 1, cause: null,
+          }],
+        })
+      : response(200, externalDetail("library-turtle", "version-1", "b".repeat(64)))));
+    renderExternal();
+    expect(await screen.findByRole("heading", { name: "Turtle · version-1" })).toBeInTheDocument();
+    const outcome = await screen.findByText(/Final outcome:/);
+    expect(outcome).toHaveTextContent(/not resolved across catalogue origins/i);
+    expect(outcome).not.toHaveTextContent(/approved for demo/i);
   });
 });

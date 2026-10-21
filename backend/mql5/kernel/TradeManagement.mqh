@@ -6,13 +6,16 @@
 //|                                                                    |
 //|  THE ONLY functions in the entire generated project that touch    |
 //|  CTrade / place, modify, or close a position. Generated logic      |
-//|  (Slice 2) never calls CTrade directly -- it calls these five      |
-//|  wrappers (Trade_OpenLong, Trade_OpenShort, Trade_OpenLongPostFillBracket,|
-//|  Trade_CloseOwn, Trade_CloseAllOwn), which unconditionally set the magic number |
+//|  (Slice 2) never calls CTrade directly -- it calls audited wrappers:|
+//|  Trade_OpenLong, Trade_OpenShort, Trade_OpenLongPostFillBracket,    |
+//|  Trade_TightenOwnStop, Trade_TightenOwnStopByTicket,               |
+//|  Trade_PlaceOwnStop, Trade_CancelOwnStop,     |
+//|  Trade_OwnStopStatus, Trade_CloseOwn, Trade_CloseAllOwn.           |
+//|  They unconditionally set the magic number                        |
 //|  from `ctx` (a generated project cannot open a position under      |
 //|  any OTHER magic, even by mistake) and refuse to open a new        |
-//|  position once Ownership_CountOwn() has already reached             |
-//|  ctx.max_positions.                                                 |
+//|  exposure once checked own positions plus resting orders reach     |
+//|  ctx.max_positions, or activated journal authority is uncertain.                                                 |
 //|                                                                    |
 //|  Versioned together with the rest of the kernel via                |
 //|  StrategyContext.mqh's RTB_KERNEL_VERSION.                          |
@@ -21,6 +24,204 @@
 #include "StrategyContext.mqh"
 #include "PositionOwnership.mqh"
 #include "SignalLogger.mqh"
+#include "RiskSizing.mqh"
+
+// Public read-only API: Trade_ReadOwnBook(ctx, own_positions, own_pending).
+// Consume outputs ONLY on true; zero on false is NOT proof of flatness.
+// Two bounded, checked inventories must agree, including ticket/property identity.
+// Cooperative observation, not an atomic broker transaction: transient changes
+// wholly between observations cannot be excluded. No journal, files or cache.
+bool Trade_ReadOwnBook(const SStrategyContext &ctx, int &own_positions, int &own_pending)
+  {
+   own_positions = 0;
+   own_pending = 0;
+   if(ctx.symbol == "" || ctx.magic <= 0) return false;
+   ulong position_tickets[4096], order_tickets[4096];
+   string position_facts[4096], order_facts[4096];
+   int first_positions = -1, first_orders = -1;
+   int counted_positions = 0, counted_orders = 0;
+   for(int pass = 0; pass < 2; pass++)
+     {
+      ResetLastError();
+      int positions = PositionsTotal();
+      if(GetLastError() != 0 || positions < 0 || positions > 4096) return false;
+      ResetLastError();
+      int orders = OrdersTotal();
+      if(GetLastError() != 0 || orders < 0 || orders > 4096) return false;
+      if(pass == 1 && (positions != first_positions || orders != first_orders)) return false;
+      first_positions = positions;
+      first_orders = orders;
+      counted_positions = 0;
+      counted_orders = 0;
+      for(int i = 0; i < positions; i++)
+        {
+         ResetLastError();
+         ulong ticket = PositionGetTicket(i);
+         if(ticket == 0 || GetLastError() != 0 || !PositionSelectByTicket(ticket)) return false;
+         long identity, identifier, magic, type;
+         string symbol;
+         double volume;
+         if(!PositionGetInteger(POSITION_TICKET, identity) || (ulong)identity != ticket
+            || !PositionGetInteger(POSITION_IDENTIFIER, identifier) || identifier <= 0
+            || !PositionGetInteger(POSITION_MAGIC, magic) || magic < 0
+            || !PositionGetString(POSITION_SYMBOL, symbol) || symbol == ""
+            || !PositionGetInteger(POSITION_TYPE, type)
+            || (type != POSITION_TYPE_BUY && type != POSITION_TYPE_SELL)
+            || !PositionGetDouble(POSITION_VOLUME, volume)
+            || !MathIsValidNumber(volume) || volume <= 0.0) return false;
+         string facts = StringFormat("%I64d|%I64d|%I64d|%.17g|", identifier, magic, type, volume) + symbol;
+         if(pass == 0)
+           {
+            for(int j = 0; j < i; j++)
+               if(position_tickets[j] == ticket) return false;
+            position_tickets[i] = ticket;
+            position_facts[i] = facts;
+           }
+         else if(position_tickets[i] != ticket || position_facts[i] != facts) return false;
+         if(symbol == ctx.symbol && magic == ctx.magic) counted_positions++;
+        }
+      for(int i = 0; i < orders; i++)
+        {
+         ResetLastError();
+         ulong ticket = OrderGetTicket(i);
+         if(ticket == 0 || GetLastError() != 0 || !OrderSelect(ticket)) return false;
+         long identity, magic, type, state, setup;
+         string symbol;
+         double volume;
+         if(!OrderGetInteger(ORDER_TICKET, identity) || (ulong)identity != ticket
+            || !OrderGetInteger(ORDER_TIME_SETUP_MSC, setup) || setup <= 0
+            || !OrderGetInteger(ORDER_MAGIC, magic) || magic < 0
+            || !OrderGetString(ORDER_SYMBOL, symbol) || symbol == ""
+            || !OrderGetInteger(ORDER_TYPE, type)
+            || !OrderGetInteger(ORDER_STATE, state)
+            || (state != ORDER_STATE_PLACED && state != ORDER_STATE_PARTIAL)
+            || !OrderGetDouble(ORDER_VOLUME_CURRENT, volume)
+            || !MathIsValidNumber(volume) || volume <= 0.0) return false;
+         if(type != ORDER_TYPE_BUY_LIMIT && type != ORDER_TYPE_SELL_LIMIT
+            && type != ORDER_TYPE_BUY_STOP && type != ORDER_TYPE_SELL_STOP
+            && type != ORDER_TYPE_BUY_STOP_LIMIT && type != ORDER_TYPE_SELL_STOP_LIMIT) return false;
+         string facts = StringFormat("%I64d|%I64d|%I64d|%I64d|%.17g|", setup, magic, type, state, volume) + symbol;
+         if(pass == 0)
+           {
+            for(int j = 0; j < i; j++)
+               if(order_tickets[j] == ticket) return false;
+            order_tickets[i] = ticket;
+            order_facts[i] = facts;
+           }
+         else if(order_tickets[i] != ticket || order_facts[i] != facts) return false;
+         if(symbol == ctx.symbol && magic == ctx.magic) counted_orders++;
+        }
+      ResetLastError();
+      if(positions != PositionsTotal() || GetLastError() != 0) return false;
+      ResetLastError();
+      if(orders != OrdersTotal() || GetLastError() != 0) return false;
+     }
+   own_positions = counted_positions;
+   own_pending = counted_orders;
+   return true;
+  }
+
+// Public read-only API: Trade_ReadOwnCloseBetween(ctx, from_time, to_time,
+// has_close). Inclusive broker-time seconds; callers MUST check its boolean.
+// No persistent cache: selection and position-entry lineage are rebuilt each call.
+// INOUT is deliberately unsupported (netting attribution is ambiguous).
+bool Trade_ReadOwnCloseBetween(const SStrategyContext &ctx,
+                               const datetime from_time, const datetime to_time,
+                               bool &has_close)
+  {
+   has_close = false;
+   const datetime now = TimeCurrent();
+   if(now <= 0 || from_time <= 0 || from_time > to_time || to_time > now
+      || ctx.symbol == "" || ctx.magic <= 0) return false;
+   if(!HistorySelect(from_time, to_time)) return false;
+   ResetLastError();
+   const int total = HistoryDealsTotal();
+   if(GetLastError() != 0 || total < 0 || total > 4096) return false;
+   ulong tickets[4096];
+   ulong positions[4096];
+   int count = 0;
+   // Snapshot BEFORE HistorySelectByPosition replaces the selected range.
+   for(int i = 0; i < total; i++)
+     {
+      ResetLastError();
+      const ulong ticket = HistoryDealGetTicket(i);
+      if(ticket == 0 || GetLastError() != 0) return false;
+      long type, entry, stamp, position;
+      string symbol;
+      if(!HistoryDealGetInteger(ticket, DEAL_TYPE, type)) return false;
+      if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+      if(!HistoryDealGetString(ticket, DEAL_SYMBOL, symbol) || symbol == ""
+         || !HistoryDealGetInteger(ticket, DEAL_TIME_MSC, stamp)
+         || stamp <= 0 || stamp > (long)now * 1000 + 999
+         || stamp / 1000 < (long)from_time || stamp / 1000 > (long)to_time
+         || !HistoryDealGetInteger(ticket, DEAL_POSITION_ID, position)
+         || position <= 0
+         || !HistoryDealGetInteger(ticket, DEAL_ENTRY, entry)) return false;
+      if(entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT
+         && entry != DEAL_ENTRY_OUT_BY && entry != DEAL_ENTRY_INOUT) return false;
+      if(symbol != ctx.symbol || entry == DEAL_ENTRY_IN) continue;
+      tickets[count] = ticket;
+      positions[count] = position;
+      count++;
+     }
+   bool found = false;
+   int work = total;
+   for(int c = 0; c < count; c++)
+     {
+      if(!HistorySelectByPosition(positions[c])) return false;
+      ResetLastError();
+      const int size = HistoryDealsTotal();
+      if(GetLastError() != 0 || size <= 0 || size > 4096) return false;
+      work += size;
+      if(work > 16384) return false;
+      bool own = false, foreign = false, seen = false;
+      long first_entry = 0, close_stamp = 0;
+      for(int j = 0; j < size; j++)
+        {
+         ResetLastError();
+         const ulong ticket = HistoryDealGetTicket(j);
+         if(ticket == 0 || GetLastError() != 0) return false;
+         long type, entry, stamp, position, magic;
+         string symbol;
+         if(!HistoryDealGetInteger(ticket, DEAL_TYPE, type)) return false;
+         if(type != DEAL_TYPE_BUY && type != DEAL_TYPE_SELL) continue;
+         if(!HistoryDealGetInteger(ticket, DEAL_POSITION_ID, position)
+            || position <= 0 || (ulong)position != positions[c]
+            || !HistoryDealGetString(ticket, DEAL_SYMBOL, symbol)
+            || symbol != ctx.symbol
+            || !HistoryDealGetInteger(ticket, DEAL_TIME_MSC, stamp)
+            || stamp <= 0 || stamp > (long)now * 1000 + 999
+            || !HistoryDealGetInteger(ticket, DEAL_ENTRY, entry)
+            || !HistoryDealGetInteger(ticket, DEAL_MAGIC, magic)) return false;
+         if(entry == DEAL_ENTRY_INOUT) return false;
+         if(entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT
+            && entry != DEAL_ENTRY_OUT_BY) return false;
+         if(entry == DEAL_ENTRY_IN)
+           {
+            if(first_entry == 0 || stamp < first_entry) first_entry = stamp;
+            if(magic == ctx.magic) own = true;
+            else foreign = true;
+           }
+         if(ticket == tickets[c])
+           {
+            if(entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_OUT_BY) return false;
+            if(stamp / 1000 < (long)from_time || stamp / 1000 > (long)to_time)
+               return false;
+            seen = true;
+            close_stamp = stamp;
+           }
+        }
+      if(!seen || (!own && !foreign) || (own && foreign)
+         || first_entry > close_stamp) return false;
+      if(own) found = true;
+     }
+   has_close = found;
+   return true;
+  }
+// End owned-close query
+
+// Internal admission shared by every market/pending entry.
+bool RtbPending_Admission(const SStrategyContext &ctx);
 
 //+------------------------------------------------------------------+
 //| Trade_ResultIsSuccess -- true iff `retcode` is one of the server   |
@@ -201,7 +402,7 @@ ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket(const SStrategyContext &
       || !Trade_NormalizeLongTpDown(quote.ask + reward_multiple * (quote.ask - sl),
                                     tick_size, provisional_tp))
       return Trade_SetBracketResult(TRADE_BRACKET_REFUSED_INPUT);
-   if(Ownership_CountOwn(ctx) >= ctx.max_positions)
+   if(!RtbPending_Admission(ctx))
       return Trade_SetBracketResult(TRADE_BRACKET_REFUSED_INPUT);
 
    // The owned-position count immediately BEFORE the request is sent is the
@@ -318,11 +519,283 @@ ENUM_TRADE_BRACKET_RESULT Trade_OpenLongPostFillBracket(const SStrategyContext &
                                            StringFormat("reason=modify_unconfirmed;ticket=%I64u", ticket));
   }
 
+// Checked snapshots keep a ticket's ownership AND stable position identity
+// bound across dispatch/readback. Volume/open price also reject netting changes.
+struct STradeStopSnapshot
+  {
+   ulong ticket;
+   long identifier;
+   long side;
+   double sl;
+   double tp;
+   double volume;
+   double opened;
+  };
+
+// Read-only public snapshots. An index is transient, never a stable identity:
+// retain the returned ticket and reauthenticate it for every later operation.
+// Failure confers no authority to consume the output snapshot.
+bool Trade_ReadOwnStopByTicket(const SStrategyContext &ctx, const ulong ticket,
+                               STradeStopSnapshot &value)
+  {
+   long magic = 0;
+   string symbol = "";
+   if(ticket == 0 || !PositionSelectByTicket(ticket)
+      || !PositionGetInteger(POSITION_MAGIC, magic)
+      || !PositionGetString(POSITION_SYMBOL, symbol)
+      || magic != ctx.magic || symbol != ctx.symbol || !Ownership_IsOwn(ctx, ticket))
+      return false;
+   STradeStopSnapshot observed;
+   observed.ticket = ticket;
+   if(!PositionGetInteger(POSITION_IDENTIFIER, observed.identifier)
+      || !PositionGetInteger(POSITION_TYPE, observed.side)
+      || !PositionGetDouble(POSITION_SL, observed.sl)
+      || !PositionGetDouble(POSITION_TP, observed.tp)
+      || !PositionGetDouble(POSITION_VOLUME, observed.volume)
+      || !PositionGetDouble(POSITION_PRICE_OPEN, observed.opened)
+      || observed.identifier <= 0
+      || (observed.side != POSITION_TYPE_BUY && observed.side != POSITION_TYPE_SELL)
+      || !MathIsValidNumber(observed.sl) || observed.sl <= 0.0
+      || !MathIsValidNumber(observed.tp) || observed.tp < 0.0
+      || !MathIsValidNumber(observed.volume) || observed.volume <= 0.0
+      || !MathIsValidNumber(observed.opened) || observed.opened <= 0.0)
+      return false;
+   value = observed;
+   return true;
+  }
+
+bool Trade_ReadOwnStopAt(const SStrategyContext &ctx, const int owned_index,
+                         STradeStopSnapshot &value)
+  {
+   if(owned_index < 0)
+      return false;
+   int found = 0;
+   const int total = PositionsTotal();
+   for(int i = 0; i < total; i++)
+     {
+      const ulong ticket = PositionGetTicket(i);
+      long magic = 0;
+      string symbol = "";
+      if(ticket == 0 || !PositionSelectByTicket(ticket)
+         || !PositionGetInteger(POSITION_MAGIC, magic)
+         || !PositionGetString(POSITION_SYMBOL, symbol))
+         return false;
+      if(magic != ctx.magic || symbol != ctx.symbol)
+         continue;
+      if(found++ == owned_index)
+         return Trade_ReadOwnStopByTicket(ctx, ticket, value);
+     }
+   return false;
+  }
+
+bool Trade_ReadSingleOwnStop(const SStrategyContext &ctx, STradeStopSnapshot &value)
+  {
+   int found = 0;
+   const int total = PositionsTotal();
+   for(int i = 0; i < total; i++)
+     {
+      const ulong ticket = PositionGetTicket(i);
+      long magic = 0;
+      string symbol = "";
+      // A failed enumeration/read is not proof of uniqueness.
+      if(ticket == 0 || !PositionSelectByTicket(ticket)
+         || !PositionGetInteger(POSITION_MAGIC, magic)
+         || !PositionGetString(POSITION_SYMBOL, symbol))
+         return false;
+      if(magic != ctx.magic || symbol != ctx.symbol)
+         continue;
+      if(++found > 1 || !Ownership_IsOwn(ctx, ticket))
+         return false;
+      value.ticket = ticket;
+      if(!PositionGetInteger(POSITION_IDENTIFIER, value.identifier)
+         || !PositionGetInteger(POSITION_TYPE, value.side)
+         || !PositionGetDouble(POSITION_SL, value.sl)
+         || !PositionGetDouble(POSITION_TP, value.tp)
+         || !PositionGetDouble(POSITION_VOLUME, value.volume)
+         || !PositionGetDouble(POSITION_PRICE_OPEN, value.opened)
+         || value.identifier <= 0
+         || (value.side != POSITION_TYPE_BUY && value.side != POSITION_TYPE_SELL)
+         || !MathIsValidNumber(value.sl) || value.sl <= 0.0
+         || !MathIsValidNumber(value.tp) || value.tp < 0.0
+         || !MathIsValidNumber(value.volume) || value.volume <= 0.0
+         || !MathIsValidNumber(value.opened) || value.opened <= 0.0)
+         return false;
+     }
+   return found == 1;
+  }
+
+bool Trade_StopSnapshotMatches(const STradeStopSnapshot &expected,
+                               const STradeStopSnapshot &observed)
+  {
+   // Exact snapshot equality before dispatch: never overlook a newer SL/TP.
+   return expected.ticket == observed.ticket
+       && expected.identifier == observed.identifier && expected.side == observed.side
+       && expected.volume == observed.volume && expected.opened == observed.opened
+       && expected.sl == observed.sl && expected.tp == observed.tp;
+  }
+
+bool Trade_StopOnTickGrid(const double price, const double tick_size)
+  {
+   if(!MathIsValidNumber(price) || price <= 0.0
+      || !MathIsValidNumber(tick_size) || tick_size <= 0.0
+      || !MathIsValidNumber(price / tick_size))
+      return false;
+   // Representation noise only; never snap an off-grid caller price.
+   return MathAbs(price - MathRound(price / tick_size) * tick_size) <= tick_size * 1e-7;
+  }
+
+bool Trade_StopPricesValid(const SStrategyContext &ctx, const STradeStopSnapshot &original,
+                           const double new_sl, const double tick_size)
+  {
+   MqlTick quote;
+   double point = 0.0;
+   long stops = 0, freeze = 0;
+   if(!Trade_StopOnTickGrid(new_sl, tick_size)
+      || !Trade_StopOnTickGrid(original.sl, tick_size)
+      || (original.tp != 0.0 && !Trade_StopOnTickGrid(original.tp, tick_size))
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_POINT, point)
+      || !MathIsValidNumber(point) || point <= 0.0
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_STOPS_LEVEL, stops)
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_FREEZE_LEVEL, freeze)
+      || stops < 0 || freeze < 0 || !SymbolInfoTick(ctx.symbol, quote)
+      || !MathIsValidNumber(quote.bid) || !MathIsValidNumber(quote.ask)
+      || quote.bid <= 0.0 || quote.ask < quote.bid)
+      return false;
+   const bool is_long = original.side == POSITION_TYPE_BUY;
+   if((is_long && new_sl <= original.sl) || (!is_long && new_sl >= original.sl))
+      return false;
+   const double market = is_long ? quote.bid : quote.ask;
+   const double direction = is_long ? 1.0 : -1.0;
+   const double sl_distance = direction * (market - new_sl);
+   const double old_distance = direction * (market - original.sl);
+   const double tp_distance = direction * (original.tp - market);
+   const double stop_distance = stops * point;
+   const double freeze_distance = freeze * point;
+   // Freeze boundary is strictly excluded; stops boundary is inclusive.
+   // Retained TP and existing SL must not prevent this modification either.
+   return MathIsValidNumber(stop_distance) && MathIsValidNumber(freeze_distance)
+       && MathIsValidNumber(sl_distance) && MathIsValidNumber(old_distance)
+       && MathIsValidNumber(tp_distance)
+       && sl_distance > 0.0 && sl_distance >= stop_distance
+       && sl_distance > freeze_distance && old_distance > freeze_distance
+       && (original.tp == 0.0
+           || (tp_distance >= stop_distance && tp_distance > freeze_distance));
+  }
+
+// Unique-owned-position tightening ONLY, not bulk modification or initial SL
+// installation. Zero/multiple own positions, absent SL, equal/looser/off-grid
+// prices, failed reads and broker stop/freeze incompatibility refuse before send.
+// Strategy BE/trailing thresholds are caller-owned. TP is passed unchanged.
+// true means synchronous local success + DONE/NO_CHANGES + authenticated live
+// readback. Every other post-send outcome latches the existing entry block;
+// false never claims protection. No retry or forced close; close wrappers remain
+// usable while blocked. Terminal readback is evidence, not broker atomicity:
+// another same-magic actor or moving quotes can still race this operation.
+bool Trade_TightenOwnStop(const SStrategyContext &ctx, const double new_sl)
+  {
+   if(g_trade_blocked)
+      return false;
+   STradeStopSnapshot original, before, after;
+   double tick_size = 0.0;
+   if(!Trade_ReadSingleOwnStop(ctx, original)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick_size)
+      || !Trade_StopPricesValid(ctx, original, new_sl, tick_size)
+      || !Trade_ReadSingleOwnStop(ctx, before)
+      || !Trade_StopSnapshotMatches(original, before))
+      return false;
+
+   const ulong ticket = original.ticket;
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   const bool submitted = trade.PositionModify(ticket, new_sl, original.tp);
+   const uint retcode = trade.ResultRetcode();
+   STradeStopSnapshot expected = original;
+   expected.sl = new_sl;
+   // Allow tick-relative binary noise ONLY on returned bracket prices, after
+   // validating finiteness in the checked reader. Identity/exposure stay exact.
+   const bool readback = Trade_ReadSingleOwnStop(ctx, after);
+   const bool bracket_matches = readback
+       && ((original.side == POSITION_TYPE_BUY && after.sl > original.sl)
+           || (original.side == POSITION_TYPE_SELL && after.sl < original.sl))
+       && MathAbs(after.sl - new_sl) <= tick_size * 1e-7
+       && (original.tp == 0.0 ? after.tp == 0.0
+           : MathAbs(after.tp - original.tp) <= tick_size * 1e-7);
+   if(bracket_matches)
+     {
+      after.sl = new_sl;
+      after.tp = original.tp;
+     }
+   if(submitted && Trade_ModifyRetcodeCompleted(retcode) && bracket_matches
+      && Trade_StopSnapshotMatches(expected, after))
+     {
+      Signal_Log(ctx, "trade_stop_tightened",
+                 StringFormat("ticket=%I64u;identifier=%I64d;sl=%.10f;tp=%.10f;retcode=%u",
+                              ticket, original.identifier, new_sl, original.tp, retcode));
+      return true;
+     }
+   Trade_Block(ctx, StringFormat("reason=stop_modify_unconfirmed;ticket=%I64u;retcode=%u",
+                                 ticket, retcode));
+   return false;
+  }
+
+//+------------------------------------------------------------------+
+// Ticket-scoped counterpart: never selects the other owned position, never
+// installs an initial SL, and retains TP. The legacy helper above deliberately
+// keeps its global unique-position checks before AND after dispatch.
+// No retry: any unconfirmed dispatch latches the same entry uncertainty block.
+bool Trade_TightenOwnStopByTicket(const SStrategyContext &ctx, const ulong ticket,
+                                 const double new_sl)
+  {
+   if(g_trade_blocked)
+      return false;
+   STradeStopSnapshot original, before, after;
+   double tick_size = 0.0;
+   if(!Trade_ReadOwnStopByTicket(ctx, ticket, original)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick_size)
+      || !Trade_StopPricesValid(ctx, original, new_sl, tick_size)
+      || !Trade_ReadOwnStopByTicket(ctx, ticket, before)
+      || !Trade_StopSnapshotMatches(original, before))
+      return false;
+
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   const bool submitted = trade.PositionModify(ticket, new_sl, original.tp);
+   const uint retcode = trade.ResultRetcode();
+   STradeStopSnapshot expected = original;
+   expected.sl = new_sl;
+   // Same bracket tolerance as the legacy helper; identity/exposure stay exact.
+   const bool readback = Trade_ReadOwnStopByTicket(ctx, ticket, after);
+   const bool bracket_matches = readback
+       && ((original.side == POSITION_TYPE_BUY && after.sl > original.sl)
+           || (original.side == POSITION_TYPE_SELL && after.sl < original.sl))
+       && MathAbs(after.sl - new_sl) <= tick_size * 1e-7
+       && (original.tp == 0.0 ? after.tp == 0.0
+           : MathAbs(after.tp - original.tp) <= tick_size * 1e-7);
+   if(bracket_matches)
+     {
+      after.sl = new_sl;
+      after.tp = original.tp;
+     }
+   if(submitted && Trade_ModifyRetcodeCompleted(retcode) && bracket_matches
+      && Trade_StopSnapshotMatches(expected, after))
+     {
+      Signal_Log(ctx, "trade_stop_tightened",
+                 StringFormat("ticket=%I64u;identifier=%I64d;sl=%.10f;tp=%.10f;retcode=%u",
+                              ticket, original.identifier, new_sl, original.tp, retcode));
+      return true;
+     }
+   Trade_Block(ctx, StringFormat("reason=stop_modify_unconfirmed;ticket=%I64u;retcode=%u",
+                                 ticket, retcode));
+   return false;
+  }
+
 //+------------------------------------------------------------------+
 //| Trade_OpenLong -- opens a long position of `lot` volume with the  |
 //| given `sl`/`tp` (0.0 disables either), magic forced from `ctx`.   |
 //| Refuses (returns false, no order sent) if `lot <= 0` or if         |
-//| Ownership_CountOwn(ctx) >= ctx.max_positions. Returns true ONLY     |
+//| shared checked exposure/journal admission refuses. Returns true ONLY |
 //| when the server retcode confirms the trade actually went through  |
 //| (TRADE_RETCODE_DONE/_DONE_PARTIAL/_PLACED) -- a truthy CTrade      |
 //| return value alone does not mean the order was filled.             |
@@ -342,7 +815,7 @@ bool Trade_OpenLong(const SStrategyContext &ctx, const double lot, const double 
       return false;
    if(lot <= 0.0)
       return false;
-   if(Ownership_CountOwn(ctx) >= ctx.max_positions)
+   if(!RtbPending_Admission(ctx))
       return false;
 
    CTrade trade;
@@ -371,7 +844,7 @@ bool Trade_OpenShort(const SStrategyContext &ctx, const double lot, const double
       return false;
    if(lot <= 0.0)
       return false;
-   if(Ownership_CountOwn(ctx) >= ctx.max_positions)
+   if(!RtbPending_Admission(ctx))
       return false;
 
    CTrade trade;
@@ -543,4 +1016,1003 @@ int Trade_CloseAllOwn(const SStrategyContext &ctx)
    if(closed < 0)
       closed = 0;
    return closed;
+  }
+
+// K2b1 journal with K2b2 checked dispatch integration. All RtbPending_ names
+// remain kernel-only; public pending wrappers and status are defined below.
+// One exclusive binary handle, one frozen scope, bounded replay once. FILE_WRITE
+// may create an empty file in a race: a missing/empty genesis never grants rights.
+// Flush + checked readback is buffer-level evidence, NOT hardware durability.
+struct RtbPending_Row
+  {
+   string id;
+   string spec;
+   string state;
+   string ticket;
+   ulong setup;
+   int active_slot;
+  };
+struct RtbPending_Request
+  {
+   bool buy;
+   double entry;
+   double sl;
+   double tp;
+   double volume;
+   ulong expiry;
+   double cash_risk;
+  };
+const int RtbPending_MAX_INTENTS = 65536;
+const int RtbPending_MAX_BYTES = 134217728;
+const int RtbPending_MAX_RECORD = 2048;
+RtbPending_Row RtbPending_rows[65536];
+// Bounded hash index and live working set avoid quadratic historical scans.
+int RtbPending_hash[131072]; // zero is empty; store row index + 1
+int RtbPending_active[65536];
+int RtbPending_active_count = 0;
+int RtbPending_unsettled = 0;
+int RtbPending_count = 0;
+int RtbPending_handle = INVALID_HANDLE;
+int RtbPending_sequence = 0;
+ulong RtbPending_offset = 0;
+bool RtbPending_started = false;
+bool RtbPending_bad = false;
+string RtbPending_context = "";
+string RtbPending_scope = "";
+
+bool RtbPending_Fail()
+  {
+   // Never clear this latch or retry a failed append in this runtime. A complete
+   // valid settlement may already exist despite failed flush/seek/readback ACK.
+   // Restart replays those bytes, not this runtime latch; only an unsettled
+   // reservation or explicit UNCERTAIN remains a recovery barrier. Torn/corrupt
+   // records refuse recovery, never imply no dispatch. Audited wrappers must
+   // verify broker facts BEFORE settlement; an old intent never places again.
+   RtbPending_bad = true;
+   return false;
+  }
+string RtbPending_Decimal(const ulong value)
+  {
+   return StringFormat("%I64u", value);
+  }
+bool RtbPending_Ulong(const string text, ulong &value)
+  {
+   value = 0;
+   int n = StringLen(text);
+   if(n == 0 || n > 20 || (n > 1 && StringGetCharacter(text, 0) == '0'))
+      return false;
+   for(int i = 0; i < n; i++)
+     {
+      ushort c = StringGetCharacter(text, i);
+      if(c < '0' || c > '9') return false;
+      ulong digit = (ulong)(c - '0');
+      if(value > 1844674407370955161 ||
+         (value == 1844674407370955161 && digit > 5)) return false;
+      value = value * 10 + digit;
+     }
+   return true;
+  }
+bool RtbPending_Hex(const string text, const int maximum)
+  {
+   int n = StringLen(text);
+   if(n == 0 || n > maximum || n % 2 != 0) return false;
+   for(int i = 0; i < n; i++)
+     {
+      ushort c = StringGetCharacter(text, i);
+      if(!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+     }
+   return true;
+  }
+string RtbPending_Encode(const string text)
+  {
+   uchar bytes[];
+   int n = StringToCharArray(text, bytes, 0, WHOLE_ARRAY, CP_UTF8);
+   string encoded = "";
+   for(int i = 0; i < n - 1; i++) encoded += StringFormat("%02x", (uint)bytes[i]);
+   return encoded;
+  }
+string RtbPending_Root(string root)
+  {
+   StringReplace(root, "/", "\\");
+   StringToLower(root);
+   while(StringLen(root) > 0 && StringSubstr(root, StringLen(root)-1) == "\\")
+      root = StringSubstr(root, 0, StringLen(root)-1);
+   return root;
+  }
+string RtbPending_Context(const SStrategyContext &ctx)
+  {
+   long account = AccountInfoInteger(ACCOUNT_LOGIN);
+   string server = AccountInfoString(ACCOUNT_SERVER);
+   if(account <= 0 || server == "" || ctx.symbol == "" || ctx.magic <= 0) return "";
+   // Encode EACH variable component before joining, then encode the context as
+   // a single hex field. Embedded delimiters/Unicode cannot alias another scope.
+   return RtbPending_Encode(RtbPending_Encode(IntegerToString(account)) + "," +
+          RtbPending_Encode(server) + "," + RtbPending_Encode(ctx.symbol) + "," +
+          RtbPending_Encode(IntegerToString(ctx.magic)));
+  }
+string RtbPending_Checksum(const string body)
+  {
+   uint hash = 2166136261;
+   for(int i = 0; i < StringLen(body); i++)
+      hash = (hash ^ (uint)StringGetCharacter(body, i)) * 16777619;
+   return RtbPending_Decimal((ulong)hash);
+  }
+string RtbPending_Float(const double value)
+  {
+   return StringFormat("%.17g", value);
+  }
+bool RtbPending_SpecValid(const string spec)
+  {
+   string parts[];
+   if(StringSplit(spec, ',', parts) != 7 || (parts[0] != "BUY" && parts[0] != "SELL"))
+      return false;
+   for(int i = 1; i < 7; i++)
+     {
+      if(i == 5)
+        {
+         ulong expiry;
+         if(!RtbPending_Ulong(parts[i], expiry)) return false;
+         continue;
+        }
+      double value = StringToDouble(parts[i]);
+      // Only canonical zero TP disables protection; entry/SL, volume and risk
+      // remain strictly positive. Canonical formatting also refuses signed zero.
+      if(!MathIsValidNumber(value) || value < 0.0 || (value == 0.0 && i != 3) ||
+         (value == 0.0 && parts[i] != "0") || RtbPending_Float(value) != parts[i])
+         return false;
+     }
+   return true;
+  }
+string RtbPending_Spec(const RtbPending_Request &request)
+  {
+   return (request.buy ? "BUY" : "SELL") + "," + RtbPending_Float(request.entry) + "," +
+          RtbPending_Float(request.sl) + "," + RtbPending_Float(request.tp) + "," +
+          RtbPending_Float(request.volume) + "," + RtbPending_Decimal(request.expiry) + "," +
+          RtbPending_Float(request.cash_risk);
+  }
+int RtbPending_Slot(const string id)
+  {
+   uint hash = 2166136261;
+   for(int i = 0; i < StringLen(id); i++)
+      hash = (hash ^ (uint)StringGetCharacter(id, i)) * 16777619;
+   int slot = (int)(hash % 131072);
+   for(int i = 0; i < 131072; i++)
+     {
+      int value = RtbPending_hash[slot];
+      if(value == 0 || RtbPending_rows[value-1].id == id) return slot;
+      slot = (slot + 1) % 131072;
+     }
+   return -1;
+  }
+int RtbPending_Find(const string id)
+  {
+   int slot = RtbPending_Slot(id);
+   return slot < 0 ? -1 : RtbPending_hash[slot] - 1;
+  }
+bool RtbPending_ClearToEnter()
+  {
+   if(RtbPending_bad) return false;
+   return RtbPending_unsettled == 0;
+  }
+bool RtbPending_Apply(const string kind, const string id, const string spec,
+                      const string ticket, const bool commit)
+  {
+   ulong number;
+   if(!RtbPending_Ulong(ticket, number)) return false;
+   if(kind == "CTX")
+     {
+      if(RtbPending_context != "" || RtbPending_count != 0 || spec != "-" || ticket != "0" ||
+         !RtbPending_Hex(id, 1024)) return false;
+      if(commit) RtbPending_context = id;
+      return true;
+     }
+   string ordinary_spec = spec;
+   ulong setup = 0;
+   if(kind == "BIND")
+     {
+      int split = -1;
+      for(int i = 0; i < StringLen(spec); i++)
+         if(StringGetCharacter(spec, i) == ',') split = i;
+      if(split < 0 || !RtbPending_Ulong(StringSubstr(spec, split+1), setup) || setup == 0)
+         return false;
+      ordinary_spec = StringSubstr(spec, 0, split);
+     }
+   if(RtbPending_context == "" || !RtbPending_Hex(id, 128) || !RtbPending_SpecValid(ordinary_spec))
+      return false;
+   // Replay must enforce the same printable-ASCII intent domain as Reserve,
+   // not merely accept arbitrary bytes which happen to have a valid checksum.
+   for(int i = 0; i < StringLen(id); i += 2)
+     {
+      int byte = 0;
+      for(int j = 0; j < 2; j++)
+        {
+         ushort c = StringGetCharacter(id, i+j);
+         byte = byte * 16 + (c <= '9' ? c-'0' : c-'a'+10);
+        }
+      if(byte < 33 || byte > 126) return false;
+     }
+   int index = RtbPending_Find(id);
+   if(kind == "RESERVE")
+     {
+      if(index >= 0 || RtbPending_count >= RtbPending_MAX_INTENTS || ticket != "0" || !RtbPending_ClearToEnter())
+         return false;
+      if(commit)
+        {
+         index = RtbPending_count++;
+         RtbPending_rows[index].id = id;
+         RtbPending_rows[index].spec = spec;
+         RtbPending_rows[index].state = kind;
+         RtbPending_rows[index].ticket = ticket;
+         RtbPending_rows[index].setup = 0;
+         RtbPending_rows[index].active_slot = -1;
+         int slot = RtbPending_Slot(id);
+         if(slot < 0) return false;
+         RtbPending_hash[slot] = index + 1;
+         RtbPending_unsettled++;
+        }
+      return true;
+     }
+   if(index < 0 || RtbPending_rows[index].spec != ordinary_spec) return false;
+   // Additive identity record: old LIVE without BIND parses but grants no proof.
+   if(kind == "BIND")
+     {
+      if(RtbPending_rows[index].state != "RESERVE" || RtbPending_rows[index].setup != 0
+         || number == 0) return false;
+      if(commit)
+        {
+         RtbPending_rows[index].setup = setup;
+         RtbPending_rows[index].ticket = ticket;
+        }
+      return true;
+     }
+   string prior = RtbPending_rows[index].state;
+   bool allowed = false;
+   if(prior == "RESERVE")
+      allowed = (kind == "LIVE" && number > 0 &&
+                 (RtbPending_rows[index].setup == 0 || ticket == RtbPending_rows[index].ticket)) ||
+                ((kind == "REJECTED" || kind == "UNCERTAIN") && ticket == "0");
+   if(prior == "LIVE")
+      allowed = ticket == RtbPending_rows[index].ticket &&
+                (kind == "CANCEL_RESERVE" || kind == "FILLED" || kind == "CANCELED" ||
+                 kind == "EXPIRED" || kind == "UNCERTAIN");
+   if(prior == "CANCEL_RESERVE")
+      allowed = ticket == RtbPending_rows[index].ticket &&
+                (kind == "CANCELED" || kind == "FILLED" || kind == "EXPIRED" || kind == "UNCERTAIN");
+   if(!allowed) return false;
+   if(commit)
+     {
+      bool old_unsettled = prior == "RESERVE" || prior == "CANCEL_RESERVE" || prior == "UNCERTAIN";
+      bool new_unsettled = kind == "CANCEL_RESERVE" || kind == "UNCERTAIN";
+      RtbPending_unsettled += (new_unsettled ? 1 : 0) - (old_unsettled ? 1 : 0);
+      if(prior == "RESERVE" && kind == "LIVE")
+        {
+         RtbPending_rows[index].active_slot = RtbPending_active_count;
+         RtbPending_active[RtbPending_active_count++] = index;
+        }
+      if(kind == "FILLED" || kind == "CANCELED" || kind == "EXPIRED")
+        {
+         int slot = RtbPending_rows[index].active_slot;
+         if(slot >= 0)
+           {
+            int moved = RtbPending_active[--RtbPending_active_count];
+            RtbPending_active[slot] = moved;
+            RtbPending_rows[moved].active_slot = slot;
+            RtbPending_rows[index].active_slot = -1;
+           }
+        }
+      RtbPending_rows[index].state = kind;
+      RtbPending_rows[index].ticket = ticket;
+     }
+   return true;
+  }
+bool RtbPending_Size()
+  {
+   if(RtbPending_bad || RtbPending_handle == INVALID_HANDLE) return false;
+   ResetLastError();
+   ulong size = FileSize(RtbPending_handle);
+   if(GetLastError() != 0 || size != RtbPending_offset || size > RtbPending_MAX_BYTES) return RtbPending_Fail();
+   ResetLastError();
+   ulong offset = FileTell(RtbPending_handle);
+   if(GetLastError() != 0 || offset != RtbPending_offset) return RtbPending_Fail();
+   return true;
+  }
+bool RtbPending_Read(const int count, string &text)
+  {
+   uchar bytes[];
+   ResetLastError();
+   uint got = FileReadArray(RtbPending_handle, bytes, 0, count);
+   if(GetLastError() != 0 || got != (uint)count) return false;
+   for(int i = 0; i < count; i++)
+      if(bytes[i] < 32 || bytes[i] > 126)
+         if(bytes[i] != 13 && bytes[i] != 10) return false;
+   text = CharArrayToString(bytes, 0, count, CP_UTF8);
+   return true;
+  }
+bool RtbPending_Append(const string kind, const string id, const string spec, const string ticket)
+  {
+   if(!RtbPending_Size() || !RtbPending_Apply(kind, id, spec, ticket, false)) return RtbPending_Fail();
+   string body = IntegerToString(RtbPending_sequence + 1) + "|" + kind + "|" + id + "|" + spec + "|" + ticket;
+   string line = body + "|" + RtbPending_Checksum(body) + "\r\n";
+   int length = StringLen(line);
+   if(length > RtbPending_MAX_RECORD || RtbPending_offset + (ulong)length > RtbPending_MAX_BYTES) return RtbPending_Fail();
+   uchar bytes[];
+   if(StringToCharArray(line, bytes, 0, WHOLE_ARRAY, CP_UTF8) != length + 1) return RtbPending_Fail();
+   ResetLastError();
+   uint written = FileWriteArray(RtbPending_handle, bytes, 0, length);
+   if(GetLastError() != 0 || written != (uint)length) return RtbPending_Fail();
+   ResetLastError();
+   FileFlush(RtbPending_handle); // void: inspect LastError, do not test a return value
+   if(GetLastError() != 0) return RtbPending_Fail();
+   ResetLastError();
+   if(!FileSeek(RtbPending_handle, (long)RtbPending_offset, SEEK_SET) || GetLastError() != 0)
+      return RtbPending_Fail();
+   string observed;
+   if(!RtbPending_Read(length, observed) || observed != line) return RtbPending_Fail();
+   RtbPending_offset += (ulong)length;
+   if(!RtbPending_Size() || !RtbPending_Apply(kind, id, spec, ticket, true)) return RtbPending_Fail();
+   RtbPending_sequence++;
+   return true;
+  }
+bool RtbPending_Open(const SStrategyContext &ctx)
+  {
+   string context = RtbPending_Context(ctx);
+   string scope = InpRTBPendingNamespace + "|" + InpRTBPendingProfileSha256 + "|" +
+                  RtbPending_Root(InpRTBPendingCommonRoot);
+   if(RtbPending_started)
+     {
+      if(context == "" || context != RtbPending_context || scope != RtbPending_scope)
+         return RtbPending_Fail();
+      return RtbPending_Size();
+     }
+   RtbPending_started = true;
+   RtbPending_scope = scope;
+   string root = InpRTBPendingCommonRoot;
+   StringTrimLeft(root);
+   StringTrimRight(root);
+   if(context == "" || !RtbPending_Hex(context, 1024) || root == "" ||
+      StringLen(InpRTBPendingNamespace) != 64 || !RtbPending_Hex(InpRTBPendingNamespace, 64) ||
+      StringLen(InpRTBPendingProfileSha256) != 64 || !RtbPending_Hex(InpRTBPendingProfileSha256, 64) ||
+      RtbPending_Root(InpRTBPendingCommonRoot) !=
+      RtbPending_Root(TerminalInfoString(TERMINAL_COMMONDATA_PATH))) return RtbPending_Fail();
+   ResetLastError();
+   RtbPending_handle = FileOpen("RTBPending/v1/" + InpRTBPendingNamespace + "/journal",
+                                FILE_READ | FILE_WRITE | FILE_BIN | FILE_COMMON);
+   if(RtbPending_handle == INVALID_HANDLE || GetLastError() != 0) return RtbPending_Fail();
+   ResetLastError();
+   ulong size = FileSize(RtbPending_handle);
+   if(GetLastError() != 0 || size == 0 || size > RtbPending_MAX_BYTES) return RtbPending_Fail();
+   string wire;
+   if(!RtbPending_Read((int)size, wire)) return RtbPending_Fail();
+   string genesis = "RTB_PENDING_V1|" + InpRTBPendingNamespace + "|" + InpRTBPendingProfileSha256 + "\r\n";
+   if(StringSubstr(wire, 0, StringLen(genesis)) != genesis) return RtbPending_Fail();
+   int cursor = StringLen(genesis);
+   while(cursor < StringLen(wire))
+     {
+      int end = StringFind(wire, "\r\n", cursor);
+      if(end < cursor || end - cursor + 2 > RtbPending_MAX_RECORD) return RtbPending_Fail();
+      string line = StringSubstr(wire, cursor, end - cursor);
+      string fields[];
+      if(StringSplit(line, '|', fields) != 6 ||
+         fields[0] != IntegerToString(RtbPending_sequence + 1)) return RtbPending_Fail();
+      string body = fields[0] + "|" + fields[1] + "|" + fields[2] + "|" + fields[3] + "|" + fields[4];
+      if(fields[5] != RtbPending_Checksum(body) ||
+         !RtbPending_Apply(fields[1], fields[2], fields[3], fields[4], true)) return RtbPending_Fail();
+      RtbPending_sequence++;
+      cursor = end + 2;
+     }
+   RtbPending_offset = size;
+   if(!RtbPending_Size()) return false;
+   if(RtbPending_context == "") return RtbPending_Append("CTX", context, "-", "0");
+   if(RtbPending_context != context) return RtbPending_Fail();
+   return true;
+  }
+bool RtbPending_Gate(const SStrategyContext &ctx)
+  {
+   return RtbPending_Open(ctx) && RtbPending_ClearToEnter();
+  }
+bool RtbPending_Id(const string intent, string &id)
+  {
+   if(StringLen(intent) == 0 || StringLen(intent) > 64) return false;
+   for(int i = 0; i < StringLen(intent); i++)
+      if(StringGetCharacter(intent, i) < 33 || StringGetCharacter(intent, i) > 126) return false;
+   id = RtbPending_Encode(intent);
+   return true;
+  }
+bool RtbPending_ReadCandidate(const SStrategyContext &ctx, const string intent, RtbPending_Row &row)
+  {
+   string id;
+   if(!RtbPending_Open(ctx) || !RtbPending_Id(intent, id)) return false;
+   int index = RtbPending_Find(id);
+   if(index < 0) return false; // absence is never permission to replay an existing intent
+   row = RtbPending_rows[index];
+   return true;
+  }
+bool RtbPending_Reserve(const SStrategyContext &ctx, const string intent, const RtbPending_Request &request)
+  {
+   string id;
+   if(!RtbPending_Gate(ctx) || !RtbPending_Id(intent, id)) return false;
+   return RtbPending_Append("RESERVE", id, RtbPending_Spec(request), "0");
+  }
+bool RtbPending_Settle(const SStrategyContext &ctx, const string intent, const RtbPending_Request &request,
+                       const string state, const ulong ticket)
+  {
+   // Audited wrapper supplies positively verified broker facts. This is
+   // not ticket discovery/adoption and never itself touches an order. In
+   // particular CANCEL_RESERVE must commit before that wrapper dispatches cancel.
+   string id;
+   if(!RtbPending_Open(ctx) || !RtbPending_Id(intent, id) || state == "RESERVE" || state == "CTX")
+      return false;
+   return RtbPending_Append(state, id, RtbPending_Spec(request), RtbPending_Decimal(ticket));
+  }
+
+// Status is a checked lifecycle operation, NOT SELECT-only: positively verified
+// live/history/deal facts may append terminal settlement. No raw ticket escapes.
+enum ENUM_TRADE_PENDING_STATUS
+  {
+   TRADE_PENDING_UNKNOWN,
+   TRADE_PENDING_NEVER_RESERVED,
+   TRADE_PENDING_LIVE,
+   TRADE_PENDING_FILLED,
+   TRADE_PENDING_CANCELED,
+   TRADE_PENDING_EXPIRED,
+   TRADE_PENDING_REJECTED
+  };
+
+bool RtbPending_DecodeSpec(const string spec, RtbPending_Request &value)
+  {
+   if(!RtbPending_SpecValid(spec)) return false;
+   string fields[];
+   if(StringSplit(spec, ',', fields) != 7) return false;
+   value.buy = fields[0] == "BUY";
+   value.entry = StringToDouble(fields[1]);
+   value.sl = StringToDouble(fields[2]);
+   value.tp = StringToDouble(fields[3]);
+   value.volume = StringToDouble(fields[4]);
+   value.cash_risk = StringToDouble(fields[6]);
+   return RtbPending_Ulong(fields[5], value.expiry);
+  }
+
+// Checked getters have no zero/default fallback. History selection is by saved
+// exact ticket; setup milliseconds bind that ticket to its original incarnation.
+bool RtbPending_Integer(const ulong ticket, const bool history,
+                         const ENUM_ORDER_PROPERTY_INTEGER field, long &value)
+  {
+   return history ? HistoryOrderGetInteger(ticket, field, value) : OrderGetInteger(field, value);
+  }
+// OBSERVER BEGIN
+bool g_pending_double_read_ok = false;
+string g_pending_double_observed = "unavailable";
+// OBSERVER END
+bool RtbPending_Double(const ulong ticket, const bool history,
+                        const ENUM_ORDER_PROPERTY_DOUBLE field, double &value)
+  {
+   bool ok = history ? HistoryOrderGetDouble(ticket, field, value) : OrderGetDouble(field, value);
+// OBSERVER BEGIN
+   g_pending_double_read_ok = ok;
+   g_pending_double_observed = "unavailable";
+   if(ok) g_pending_double_observed = StringFormat("%.17g", value);
+// OBSERVER END
+   return ok && MathIsValidNumber(value);
+  }
+bool RtbPending_String(const ulong ticket, const bool history,
+                        const ENUM_ORDER_PROPERTY_STRING field, string &value)
+  {
+   return history ? HistoryOrderGetString(ticket, field, value) : OrderGetString(field, value);
+  }
+
+// OBSERVER BEGIN
+// Failure-only, capped per instance; counts are not occurrence totals.
+int g_observation_count = 0;
+bool RtbPending_Failed(const bool failed, const SStrategyContext &ctx,
+                       const ulong ticket, const bool history, const string predicate,
+                       const string observed = "unavailable", const string expected = "true")
+  {
+   if(failed && ctx.diagnostic && g_observation_count < 128)
+     {
+      g_observation_count++;
+      string actual = observed, target = expected, cause = "comparison_or_selection";
+      if(StringFind(predicate, "checked_getter:") == 0)
+        {
+         // Read only AFTER the checked getter argument has finished evaluating.
+         actual = g_pending_double_observed;
+         target = "successful getter and finite number";
+         cause = g_pending_double_read_ok ? "nonfinite" : "getter_failure";
+        }
+      else if(StringFind(predicate, "getter:") == 0)
+         cause = "getter_failure";
+      Signal_Log(ctx, "pending_predicate", StringFormat("ticket=%I64u;history=%d;predicate=%s;observed=%s;expected=%s;cause=%s",
+                 ticket, history ? 1 : 0, predicate, actual, target, cause));
+     }
+   return failed;
+  }
+// OBSERVER END
+// TICK METADATA OBSERVER BEGIN
+bool g_pending_tick_metadata_seen = false;
+// TICK METADATA OBSERVER END
+// PRICE IDENTITY BEGIN
+// Return a certified positive integer cell, or zero (unsupported/off-grid).
+// Binary64 division error is <= u/(1-u)*abs(q), u=DBL_EPSILON/2.
+// After the early residual test, q and n satisfy Sterbenz: q-n is exact.
+// 2*DBL_EPSILON*max(q,n) exceeds that division error by nearly 4x;
+// this slack also covers rounding the bound and residual+bound addition.
+// Charge all uncertainty to the existing 1e-7 grid tolerance, not slippage.
+double RtbPending_PriceCell(const double price, const double tick)
+  {
+   if(!MathIsValidNumber(price) || price < DBL_MIN
+      || !MathIsValidNumber(tick) || tick < DBL_MIN) return 0.0;
+   double q = price / tick;
+   if(!MathIsValidNumber(q) || q < 0.5 || q >= 9007199254740992.0) return 0.0;
+   double n = MathRound(q);
+   if(n < 1.0 || n >= 9007199254740992.0) return 0.0;
+   double d = MathAbs(q - n);
+   if(d > 1e-7) return 0.0;
+   double budget = 2.0 * DBL_EPSILON * MathMax(MathAbs(q), MathAbs(n));
+   if(budget >= 1e-7 || d + budget >= 1e-7) return 0.0;
+   return n;
+  }
+
+bool RtbPending_SamePrice(const double observed, const double requested, const double tick)
+  {
+   double cell = RtbPending_PriceCell(requested, tick);
+   return cell > 0.0 && RtbPending_PriceCell(observed, tick) == cell;
+  }
+// PRICE IDENTITY END
+bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &request,
+                       const ulong ticket, const ulong saved_setup, const bool history,
+                       ulong &setup, long &state, double &remaining)
+  {
+   if(RtbPending_Failed((ticket == 0), ctx, ticket, history, "ticket_zero", StringFormat("%I64u", ticket), "nonzero" /*OBS*/) || RtbPending_Failed(((history ? !HistoryOrderSelect(ticket) : !OrderSelect(ticket))), ctx, ticket, history, "order_select" /*OBS*/)) return false;
+   long magic, type, time_type, expiry, filling, stamp, observed_ticket;
+   double entry, sl, tp, initial, stoplimit;
+   // Checked runtime metadata, never point/digits or a cached default.
+   double tick = 0.0;
+   if(!SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick)
+      || !MathIsValidNumber(tick) || tick < DBL_MIN)
+     {
+      RtbPending_Failed(true, ctx, ticket, history, "trade_tick_metadata");
+      return false;
+     }
+   // TICK METADATA OBSERVER BEGIN
+   if(ctx.diagnostic && !g_pending_tick_metadata_seen)
+     {
+      g_pending_tick_metadata_seen = true;
+      Signal_Log(ctx, "pending_tick_metadata", StringFormat("first_only=1;symbol=%s;trade_tick_size=%.17g;ticket=%I64u;history=%d",
+                 ctx.symbol, tick, ticket, history ? 1 : 0));
+     }
+   // TICK METADATA OBSERVER END
+   string symbol;
+   if(RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TICKET, observed_ticket)), ctx, ticket, history, "getter:ORDER_TICKET" /*OBS*/)
+      || RtbPending_Failed(((ulong)observed_ticket != ticket), ctx, ticket, history, "ORDER_TICKET", StringFormat("%I64u", (ulong)observed_ticket), StringFormat("%I64u", ticket) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_MAGIC, magic)), ctx, ticket, history, "getter:ORDER_MAGIC" /*OBS*/) || RtbPending_Failed((magic != ctx.magic), ctx, ticket, history, "ORDER_MAGIC", StringFormat("%I64d", magic), StringFormat("%I64d", ctx.magic) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_String(ticket, history, ORDER_SYMBOL, symbol)), ctx, ticket, history, "getter:ORDER_SYMBOL" /*OBS*/) || RtbPending_Failed((symbol != ctx.symbol), ctx, ticket, history, "ORDER_SYMBOL", symbol, ctx.symbol /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE, type)), ctx, ticket, history, "getter:ORDER_TYPE" /*OBS*/)
+      || RtbPending_Failed((type != (request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP)), ctx, ticket, history, "ORDER_TYPE", StringFormat("%I64d", type), StringFormat("%d", request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_TIME, time_type)), ctx, ticket, history, "getter:ORDER_TYPE_TIME" /*OBS*/) || RtbPending_Failed((time_type != ORDER_TIME_SPECIFIED), ctx, ticket, history, "ORDER_TYPE_TIME", StringFormat("%I64d", time_type), StringFormat("%d", ORDER_TIME_SPECIFIED) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TIME_EXPIRATION, expiry)), ctx, ticket, history, "getter:ORDER_TIME_EXPIRATION" /*OBS*/) || RtbPending_Failed(((ulong)expiry != request.expiry), ctx, ticket, history, "ORDER_TIME_EXPIRATION", StringFormat("%I64u", (ulong)expiry), StringFormat("%I64u", request.expiry) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_FILLING, filling)), ctx, ticket, history, "getter:ORDER_TYPE_FILLING" /*OBS*/) || RtbPending_Failed((filling != ORDER_FILLING_RETURN), ctx, ticket, history, "ORDER_TYPE_FILLING", StringFormat("%I64d", filling), StringFormat("%d", ORDER_FILLING_RETURN) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TIME_SETUP_MSC, stamp)), ctx, ticket, history, "getter:ORDER_TIME_SETUP_MSC" /*OBS*/) || RtbPending_Failed((stamp <= 0), ctx, ticket, history, "setup_positive", StringFormat("%I64d", stamp), ">0" /*OBS*/)
+      || RtbPending_Failed(((saved_setup > 0 && (ulong)stamp != saved_setup)), ctx, ticket, history, "setup_identity", StringFormat("%I64u", (ulong)stamp), StringFormat("%I64u", saved_setup) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_STATE, state)), ctx, ticket, history, "getter:ORDER_STATE" /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_PRICE_OPEN, entry)), ctx, ticket, history, "checked_getter:ORDER_PRICE_OPEN" /*OBS*/) || RtbPending_Failed((!RtbPending_SamePrice(entry, request.entry, tick)), ctx, ticket, history, "ORDER_PRICE_OPEN", StringFormat("price=%.17g,tick=%.17g", entry, tick), StringFormat("%.17g", request.entry) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_SL, sl)), ctx, ticket, history, "checked_getter:ORDER_SL" /*OBS*/) || RtbPending_Failed((!RtbPending_SamePrice(sl, request.sl, tick)), ctx, ticket, history, "ORDER_SL", StringFormat("price=%.17g,tick=%.17g", sl, tick), StringFormat("%.17g", request.sl) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_TP, tp)), ctx, ticket, history, "checked_getter:ORDER_TP" /*OBS*/) || RtbPending_Failed((request.tp == 0.0 ? tp != 0.0 : !RtbPending_SamePrice(tp, request.tp, tick)), ctx, ticket, history, "ORDER_TP", StringFormat("price=%.17g,tick=%.17g", tp, tick), StringFormat("%.17g", request.tp) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_PRICE_STOPLIMIT, stoplimit)), ctx, ticket, history, "checked_getter:ORDER_PRICE_STOPLIMIT" /*OBS*/) || RtbPending_Failed((stoplimit != 0.0), ctx, ticket, history, "ORDER_PRICE_STOPLIMIT", StringFormat("%.17g", stoplimit), "0" /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_INITIAL, initial)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_INITIAL" /*OBS*/) || RtbPending_Failed((initial != request.volume), ctx, ticket, history, "ORDER_VOLUME_INITIAL", StringFormat("%.17g", initial), StringFormat("%.17g", request.volume) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_CURRENT, remaining)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_CURRENT" /*OBS*/)
+      || RtbPending_Failed((remaining < 0.0), ctx, ticket, history, "remaining_negative", StringFormat("%.17g", remaining), ">=0" /*OBS*/) || RtbPending_Failed((remaining > initial), ctx, ticket, history, "remaining_above_initial", StringFormat("%.17g", remaining), StringFormat("<=%.17g", initial) /*OBS*/)) return false;
+   if(history)
+     {
+      long done;
+      datetime now = TimeCurrent();
+      if(RtbPending_Failed((!RtbPending_Integer(ticket, true, ORDER_TIME_DONE_MSC, done)), ctx, ticket, true, "getter:ORDER_TIME_DONE_MSC" /*OBS*/)
+         || RtbPending_Failed((done < stamp), ctx, ticket, true, "done_before_setup", StringFormat("%I64d", done), StringFormat(">=%I64d", stamp) /*OBS*/) || RtbPending_Failed((done <= 0), ctx, ticket, true, "done_positive", StringFormat("%I64d", done), ">0" /*OBS*/) || RtbPending_Failed((now <= 0), ctx, ticket, true, "done_clock", StringFormat("%I64d", (long)now), ">0" /*OBS*/) || RtbPending_Failed(((ulong)done / 1000 > (ulong)now), ctx, ticket, true, "done_future", StringFormat("%I64u", (ulong)done / 1000), StringFormat("<=%I64u", (ulong)now) /*OBS*/))
+         return false;
+     }
+   setup = (ulong)stamp;
+   return true;
+  }
+
+// Full selected interval + checked enumeration, including foreign deals. Missing
+// live data is never evidence of no execution. Every matching deal must carry
+// exact order/symbol/magic/side and a finite positive volume; ambiguity refuses.
+bool RtbPending_Deals(const SStrategyContext &ctx, const RtbPending_Request &request,
+                       const ulong ticket, const ulong setup, double &executed)
+  {
+   executed = 0.0;
+   datetime now = TimeCurrent();
+   if(RtbPending_Failed((now <= 0), ctx, ticket, true, "deals_clock", StringFormat("%I64d", (long)now), ">0" /*OBS*/) || RtbPending_Failed((setup == 0), ctx, ticket, true, "deals_setup_zero", StringFormat("%I64u", setup), "nonzero" /*OBS*/) || RtbPending_Failed((setup / 1000 > (ulong)now), ctx, ticket, true, "deals_setup_future", StringFormat("%I64u", setup / 1000), StringFormat("<=%I64u", (ulong)now) /*OBS*/)
+      || RtbPending_Failed((!HistorySelect((datetime)(setup / 1000), now + 1)), ctx, ticket, true, "history_select" /*OBS*/)) return false;
+   int total = HistoryDealsTotal();
+   for(int i = 0; i < total; i++)
+     {
+      ulong deal = HistoryDealGetTicket(i);
+      long order;
+      if(RtbPending_Failed((deal == 0), ctx, ticket, true, "deal_ticket_zero", StringFormat("%I64u", deal), "nonzero" /*OBS*/) || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_ORDER, order)), ctx, ticket, true, "getter:DEAL_ORDER" /*OBS*/)) return false;
+      if((ulong)order != ticket) continue;
+      long magic, type, stamp, entry;
+      string symbol;
+      double volume;
+      if(RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_MAGIC, magic)), ctx, ticket, true, "getter:DEAL_MAGIC" /*OBS*/) || RtbPending_Failed((magic != ctx.magic), ctx, ticket, true, "DEAL_MAGIC", StringFormat("%I64d", magic), StringFormat("%I64d", ctx.magic) /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetString(deal, DEAL_SYMBOL, symbol)), ctx, ticket, true, "getter:DEAL_SYMBOL" /*OBS*/) || RtbPending_Failed((symbol != ctx.symbol), ctx, ticket, true, "DEAL_SYMBOL", symbol, ctx.symbol /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_TYPE, type)), ctx, ticket, true, "getter:DEAL_TYPE" /*OBS*/)
+         || RtbPending_Failed((type != (request.buy ? DEAL_TYPE_BUY : DEAL_TYPE_SELL)), ctx, ticket, true, "DEAL_TYPE", StringFormat("%I64d", type), StringFormat("%d", request.buy ? DEAL_TYPE_BUY : DEAL_TYPE_SELL) /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_TIME_MSC, stamp)), ctx, ticket, true, "getter:DEAL_TIME_MSC" /*OBS*/) || RtbPending_Failed((stamp < 0), ctx, ticket, true, "deal_time_negative", StringFormat("%I64d", stamp), ">=0" /*OBS*/) || RtbPending_Failed(((ulong)stamp < setup), ctx, ticket, true, "deal_before_setup", StringFormat("%I64u", (ulong)stamp), StringFormat(">=%I64u", setup) /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_ENTRY, entry)), ctx, ticket, true, "getter:DEAL_ENTRY" /*OBS*/)
+         || RtbPending_Failed(((entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT)), ctx, ticket, true, "DEAL_ENTRY", StringFormat("%I64d", entry), "IN|OUT|INOUT" /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetDouble(deal, DEAL_VOLUME, volume)), ctx, ticket, true, "getter:DEAL_VOLUME" /*OBS*/)
+         || RtbPending_Failed((!MathIsValidNumber(volume)), ctx, ticket, true, "deal_volume_nonfinite", StringFormat("%.17g", volume), "finite" /*OBS*/) || RtbPending_Failed((volume <= 0.0), ctx, ticket, true, "deal_volume_positive", StringFormat("%.17g", volume), ">0" /*OBS*/)) return false;
+      executed += volume;
+      if(RtbPending_Failed((!MathIsValidNumber(executed)), ctx, ticket, true, "executed_nonfinite", StringFormat("%.17g", executed), "finite" /*OBS*/) || RtbPending_Failed((executed > request.volume), ctx, ticket, true, "executed_above_request", StringFormat("%.17g", executed), StringFormat("<=%.17g", request.volume) /*OBS*/)) return false;
+     }
+// OBSERVER BEGIN
+   int observed_total = HistoryDealsTotal();
+// OBSERVER END
+   return !RtbPending_Failed((!(total == observed_total)), ctx, ticket, true, "deals_total_changed", StringFormat("%d", observed_total), StringFormat("%d", total) /*OBS*/);
+  }
+
+ENUM_TRADE_PENDING_STATUS RtbPending_Observe(const SStrategyContext &ctx,
+                                              const RtbPending_Row &row)
+  {
+   RtbPending_Request request;
+   ulong ticket, setup;
+   long state;
+   double remaining, executed;
+   if(RtbPending_Failed((row.setup == 0), ctx, 0, false, "row_setup_zero", StringFormat("%I64u", row.setup), "nonzero" /*OBS*/) || RtbPending_Failed((!RtbPending_Ulong(row.ticket, ticket)), ctx, 0, false, "row_ticket_invalid" /*OBS*/)
+      || RtbPending_Failed((!RtbPending_DecodeSpec(row.spec, request)), ctx, ticket, false, "row_spec_invalid" /*OBS*/)) return TRADE_PENDING_UNKNOWN;
+   if(OrderSelect(ticket))
+     {
+      if(!RtbPending_Order(ctx, request, ticket, row.setup, false, setup, state, remaining)
+         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "live_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((remaining != request.volume), ctx, ticket, false, "live_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)
+         || !RtbPending_Deals(ctx, request, ticket, setup, executed) || RtbPending_Failed((executed != 0.0), ctx, ticket, false, "live_executed", StringFormat("%.17g", executed), "0" /*OBS*/))
+         return TRADE_PENDING_UNKNOWN;
+      // Re-select/read after history enumeration to detect changed live identity.
+      if(!RtbPending_Order(ctx, request, ticket, row.setup, false, setup, state, remaining)
+         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "reread_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((remaining != request.volume), ctx, ticket, false, "reread_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
+      return TRADE_PENDING_LIVE;
+     }
+   if(!RtbPending_Order(ctx, request, ticket, row.setup, true, setup, state, remaining)
+      || !RtbPending_Deals(ctx, request, ticket, setup, executed)) return TRADE_PENDING_UNKNOWN;
+   // History data does not authorize a terminal claim while that order is live.
+   if(RtbPending_Failed((OrderSelect(ticket)), ctx, ticket, true, "history_still_live", "true", "false" /*OBS*/)) return TRADE_PENDING_UNKNOWN;
+   if(state == ORDER_STATE_FILLED && remaining == 0.0 && executed == request.volume)
+      return TRADE_PENDING_FILLED;
+   // Archived residual may be zero; only checked unfilled terminal states below settle.
+   if(RtbPending_Failed((executed != 0.0), ctx, ticket, true, "history_executed", StringFormat("%.17g", executed), "0" /*OBS*/) || RtbPending_Failed((remaining != 0.0 && remaining != request.volume), ctx, ticket, true, "history_remaining", StringFormat("%.17g", remaining), StringFormat("0|%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
+   if(state == ORDER_STATE_CANCELED) return TRADE_PENDING_CANCELED;
+   if(state == ORDER_STATE_EXPIRED) return TRADE_PENDING_EXPIRED;
+// OBSERVER BEGIN
+   RtbPending_Failed(true, ctx, ticket, true, "history_terminal_state",
+                     StringFormat("%I64d", state), "CANCELED|EXPIRED");
+// OBSERVER END
+   return TRADE_PENDING_UNKNOWN;
+  }
+
+ENUM_TRADE_PENDING_STATUS RtbPending_Reconcile(const SStrategyContext &ctx, const int index)
+  {
+   RtbPending_Row row = RtbPending_rows[index];
+   if(row.state != "REJECTED" && row.setup == 0) return TRADE_PENDING_UNKNOWN;
+   if(row.state == "FILLED") return TRADE_PENDING_FILLED;
+   if(row.state == "CANCELED") return TRADE_PENDING_CANCELED;
+   if(row.state == "EXPIRED") return TRADE_PENDING_EXPIRED;
+   if(row.state == "REJECTED") return TRADE_PENDING_REJECTED;
+   if(row.state != "LIVE" && row.state != "CANCEL_RESERVE") return TRADE_PENDING_UNKNOWN;
+   ENUM_TRADE_PENDING_STATUS status = RtbPending_Observe(ctx, row);
+   string kind = "";
+   if(status == TRADE_PENDING_FILLED) kind = "FILLED";
+   if(status == TRADE_PENDING_CANCELED) kind = "CANCELED";
+   if(status == TRADE_PENDING_EXPIRED) kind = "EXPIRED";
+   if(kind != "" && !RtbPending_Append(kind, row.id, row.spec, row.ticket))
+      return TRADE_PENDING_UNKNOWN;
+   if(status == TRADE_PENDING_UNKNOWN)
+     {
+      // Explicit uncertainty cannot be repaired/retried through this API.
+      RtbPending_Append("UNCERTAIN", row.id, row.spec, row.ticket);
+      Trade_Block(ctx, "reason=pending_identity_uncertain");
+     }
+   return status;
+  }
+
+ENUM_TRADE_PENDING_STATUS Trade_OwnStopStatus(const SStrategyContext &ctx, const string intent_id)
+  {
+   string id;
+   if(!RtbPending_Open(ctx) || !RtbPending_Id(intent_id, id)) return TRADE_PENDING_UNKNOWN;
+   int index = RtbPending_Find(id);
+   if(index < 0) return TRADE_PENDING_NEVER_RESERVED;
+   return RtbPending_Reconcile(ctx, index);
+  }
+
+// Directional limit includes foreign same-symbol positions/resting orders;
+// they are read-only, never adopted. Unknown enumeration is not an empty book.
+bool RtbPending_Book(const SStrategyContext &ctx, const bool buy,
+                      int &own, double &directional, const bool legacy)
+  {
+   own = 0;
+   directional = 0.0;
+   int positions = PositionsTotal(), orders = OrdersTotal();
+   for(int i = 0; i < positions; i++)
+     {
+      ulong ticket = PositionGetTicket(i);
+      long magic, type;
+      string symbol;
+      double volume;
+      if(ticket == 0 || !PositionSelectByTicket(ticket)
+         || !PositionGetInteger(POSITION_MAGIC, magic)
+         || !PositionGetString(POSITION_SYMBOL, symbol)) return false;
+      if(symbol != ctx.symbol) continue;
+      if(!PositionGetInteger(POSITION_TYPE, type)
+         || (type != POSITION_TYPE_BUY && type != POSITION_TYPE_SELL)
+         || !PositionGetDouble(POSITION_VOLUME, volume)
+         || !MathIsValidNumber(volume) || volume <= 0.0) return false;
+      if(magic == ctx.magic) own++;
+      if((type == POSITION_TYPE_BUY) == buy) directional += volume;
+     }
+   for(int i = 0; i < orders; i++)
+     {
+      ulong ticket = OrderGetTicket(i);
+      long magic, type, state;
+      string symbol;
+      double initial, current;
+      if(ticket == 0 || !OrderSelect(ticket) || !OrderGetInteger(ORDER_MAGIC, magic)
+         || !OrderGetString(ORDER_SYMBOL, symbol)) return false;
+      if(symbol != ctx.symbol) continue;
+      if(!OrderGetInteger(ORDER_TYPE, type) || !OrderGetInteger(ORDER_STATE, state)
+         || state != ORDER_STATE_PLACED
+         || !OrderGetDouble(ORDER_VOLUME_INITIAL, initial)
+         || !OrderGetDouble(ORDER_VOLUME_CURRENT, current)
+         || !MathIsValidNumber(initial) || !MathIsValidNumber(current)
+         || current <= 0.0 || current != initial) return false;
+      bool long_side = type == ORDER_TYPE_BUY_LIMIT || type == ORDER_TYPE_BUY_STOP || type == ORDER_TYPE_BUY_STOP_LIMIT;
+      bool short_side = type == ORDER_TYPE_SELL_LIMIT || type == ORDER_TYPE_SELL_STOP || type == ORDER_TYPE_SELL_STOP_LIMIT;
+      if(!long_side && !short_side) return false;
+      if(magic == ctx.magic)
+        {
+         if(legacy || (type != ORDER_TYPE_BUY_STOP && type != ORDER_TYPE_SELL_STOP)) return false;
+         bool known = false;
+         for(int j = 0; j < RtbPending_active_count; j++)
+           {
+            RtbPending_Row row = RtbPending_rows[RtbPending_active[j]];
+            if(row.ticket != RtbPending_Decimal(ticket)) continue;
+            if(known || row.state != "LIVE" || RtbPending_Observe(ctx, row) != TRADE_PENDING_LIVE) return false;
+            known = true;
+           }
+         if(!known) return false;
+         own++;
+        }
+      if(long_side == buy) directional += current;
+     }
+   return MathIsValidNumber(directional) && positions == PositionsTotal() && orders == OrdersTotal();
+  }
+
+bool RtbPending_Admission(const SStrategyContext &ctx)
+  {
+   if(g_trade_blocked || ctx.max_positions <= 0) return false;
+   bool legacy = InpRTBPendingCommonRoot == "" && InpRTBPendingProfileSha256 == "" && !RtbPending_started;
+   if(!legacy)
+     {
+      if(!RtbPending_Open(ctx))
+        {
+         Trade_Block(ctx, "reason=pending_authority_failed");
+         return false;
+        }
+      // Working set only, not all historical intents. Settlement may remove a
+      // slot; revisit its swapped-in row rather than skipping it.
+      int i = 0;
+      while(i < RtbPending_active_count)
+        {
+         int index = RtbPending_active[i];
+         ENUM_TRADE_PENDING_STATUS status = RtbPending_Reconcile(ctx, index);
+         if(status == TRADE_PENDING_UNKNOWN) return false;
+         if(RtbPending_rows[index].active_slot >= 0) i++;
+        }
+      if(!RtbPending_ClearToEnter()) return false;
+     }
+   int own;
+   double directional;
+   return RtbPending_Book(ctx, true, own, directional, legacy) && own < ctx.max_positions;
+  }
+
+bool RtbPending_ValidRequest(const SStrategyContext &ctx, const RtbPending_Request &request)
+  {
+   double tick, point, minimum, maximum, step, limit;
+   long mode, permissions, expiration, stops, freeze, execution, filling;
+   MqlTick quote;
+   datetime now = TimeCurrent();
+   if(AccountInfoString(ACCOUNT_CURRENCY) != "USD" || now <= 0
+      || request.expiry <= (ulong)now || request.expiry > 32535215999
+      || !MathIsValidNumber(request.cash_risk) || request.cash_risk <= 0.0
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_POINT, point) || !MathIsValidNumber(point) || point <= 0.0
+      || RtbPending_PriceCell(request.entry, tick) == 0.0 || RtbPending_PriceCell(request.sl, tick) == 0.0
+      || (request.tp != 0.0 && RtbPending_PriceCell(request.tp, tick) == 0.0)
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_MODE, mode)
+      || (mode != SYMBOL_TRADE_MODE_FULL && mode != (request.buy ? SYMBOL_TRADE_MODE_LONGONLY : SYMBOL_TRADE_MODE_SHORTONLY))
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_ORDER_MODE, permissions)
+      || (permissions & SYMBOL_ORDER_STOP) == 0 || (permissions & SYMBOL_ORDER_SL) == 0
+      || (request.tp != 0.0 && (permissions & SYMBOL_ORDER_TP) == 0)
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_EXPIRATION_MODE, expiration)
+      || (expiration & SYMBOL_EXPIRATION_SPECIFIED) == 0
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_STOPS_LEVEL, stops) || stops < 0
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_FREEZE_LEVEL, freeze) || freeze < 0
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_EXEMODE, execution)
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_FILLING_MODE, filling)
+      || (execution != SYMBOL_TRADE_EXECUTION_REQUEST && execution != SYMBOL_TRADE_EXECUTION_INSTANT
+          && execution != SYMBOL_TRADE_EXECUTION_MARKET && execution != SYMBOL_TRADE_EXECUTION_EXCHANGE)
+      // Installed SDK checks MARKET filling before constructing pending action.
+      // No bypass/retry for unsupported early preflight patterns.
+      || (execution == SYMBOL_TRADE_EXECUTION_MARKET && (filling & (SYMBOL_FILLING_FOK | SYMBOL_FILLING_IOC)) == 0)
+      || !SymbolInfoTick(ctx.symbol, quote) || !MathIsValidNumber(quote.ask) || !MathIsValidNumber(quote.bid)
+      || quote.bid <= 0.0 || quote.ask < quote.bid) return false;
+   double direction = request.buy ? 1.0 : -1.0;
+   double distance = direction * (request.entry - (request.buy ? quote.ask : quote.bid));
+   double protection = direction * (request.entry - request.sl);
+   double reward = direction * (request.tp - request.entry);
+   double stop_distance = stops * point, freeze_distance = freeze * point;
+   if(!MathIsValidNumber(distance) || !MathIsValidNumber(protection) || !MathIsValidNumber(reward)
+      || !MathIsValidNumber(stop_distance) || !MathIsValidNumber(freeze_distance)
+      || distance <= 0.0 || distance < stop_distance || distance <= freeze_distance
+      || protection <= 0.0 || protection < stop_distance || protection <= freeze_distance
+      || (request.tp != 0.0 && (reward <= 0.0 || reward < stop_distance || reward <= freeze_distance))) return false;
+   if(!SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_MIN, minimum)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_MAX, maximum)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_STEP, step)
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_VOLUME_LIMIT, limit)
+      || !MathIsValidNumber(minimum) || !MathIsValidNumber(maximum) || !MathIsValidNumber(step)
+      || !MathIsValidNumber(limit) || minimum <= 0.0 || maximum < minimum || step <= 0.0 || limit < 0.0
+      || !MathIsValidNumber(request.volume) || request.volume < minimum || request.volume > maximum
+      || !MathIsValidNumber(request.volume / step)
+      || MathAbs(request.volume - MathRound(request.volume / step) * step) > step * 1e-8) return false;
+   double budget_lot = Risk_LotForCashRisk(ctx, request.cash_risk, protection / point);
+   if(!MathIsValidNumber(budget_lot) || budget_lot <= 0.0 || request.volume > budget_lot) return false;
+   int own;
+   double directional;
+   return RtbPending_Book(ctx, request.buy, own, directional, false)
+       && own < ctx.max_positions && MathIsValidNumber(directional + request.volume)
+       && (limit == 0.0 || directional + request.volume <= limit);
+  }
+
+// Installed SDK's FillingCheck is nonvirtual. Override ONLY the final virtual
+// send, validate the closed expected pending request, set effective RETURN and
+// its SDK snapshot, then explicitly invoke the base send ONCE. Early SDK refusal
+// never falls back to a raw request. No SDK edit, virtual recursion or second send.
+class RtbPending_Trade : public CTrade
+  {
+public:
+   RtbPending_Request expected;
+   string expected_symbol;
+   ulong expected_magic;
+   bool sent;
+   RtbPending_Trade(void) { sent = false; }
+   virtual bool OrderSend(const MqlTradeRequest &request, MqlTradeResult &result)
+     {
+      if(sent || request.action != TRADE_ACTION_PENDING
+         || request.type != (expected.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP)
+         || request.symbol != expected_symbol || request.magic != expected_magic
+         || request.volume != expected.volume || request.price != expected.entry
+         || request.sl != expected.sl || request.tp != expected.tp || request.stoplimit != 0.0
+         || request.type_time != ORDER_TIME_SPECIFIED || (ulong)request.expiration != expected.expiry
+         || request.position != 0 || request.position_by != 0 || request.order != 0) return false;
+      MqlTradeRequest effective = request;
+      effective.type_filling = ORDER_FILLING_RETURN;
+      m_request = effective;
+      sent = true;
+      return CTrade::OrderSend(effective, result);
+     }
+  };
+
+// Initial price-stop risk only, using existing approximate sizing. Slippage,
+// gaps/fees/swap and concurrent actors prevent any exact realized-loss guarantee.
+bool Trade_PlaceOwnStop(const SStrategyContext &ctx, const ENUM_ORDER_TYPE side,
+                        const double entry, const double sl, const double tp,
+                        const double volume, const datetime deadline,
+                        const string intent_id, const double cash_risk_ceiling)
+  {
+   if(side != ORDER_TYPE_BUY_STOP && side != ORDER_TYPE_SELL_STOP) return false;
+   RtbPending_Request request;
+   request.buy = side == ORDER_TYPE_BUY_STOP;
+   request.entry = entry; request.sl = sl; request.tp = tp;
+   request.volume = volume; request.expiry = (ulong)deadline; request.cash_risk = cash_risk_ceiling;
+   string id;
+   if(!RtbPending_Open(ctx))
+     {
+      Trade_Block(ctx, "reason=pending_authority_failed");
+      return false;
+     }
+   if(deadline <= 0 || !RtbPending_Id(intent_id, id)
+      || RtbPending_Find(id) >= 0 || !RtbPending_Admission(ctx) || !RtbPending_ValidRequest(ctx, request)) return false;
+   if(!RtbPending_Reserve(ctx, intent_id, request))
+     {
+      Trade_Block(ctx, "reason=pending_reservation_failed");
+      return false;
+     }
+   RtbPending_Trade trade;
+   trade.expected = request; trade.expected_symbol = ctx.symbol; trade.expected_magic = (ulong)ctx.magic;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   trade.SetTypeFilling(ORDER_FILLING_RETURN);
+   datetime before_send = TimeCurrent();
+   bool submitted;
+   if(request.buy)
+      submitted = trade.BuyStop(volume, entry, ctx.symbol, sl, tp, ORDER_TIME_SPECIFIED, deadline);
+   else
+      submitted = trade.SellStop(volume, entry, ctx.symbol, sl, tp, ORDER_TIME_SPECIFIED, deadline);
+   uint retcode = trade.ResultRetcode();
+   ulong ticket = trade.ResultOrder(), setup = 0;
+   long state;
+   double remaining;
+   bool proven = submitted && trade.sent && trade.RequestTypeFilling() == ORDER_FILLING_RETURN
+       && (retcode == TRADE_RETCODE_PLACED || retcode == TRADE_RETCODE_DONE)
+       && trade.ResultDeal() == 0
+       && RtbPending_Order(ctx, request, ticket, 0, false, setup, state, remaining)
+       && state == ORDER_STATE_PLACED && remaining == volume
+       && before_send > 0 && setup / 1000 >= (ulong)before_send
+       && setup / 1000 <= (ulong)TimeCurrent();
+   RtbPending_Row observed;
+   observed.spec = RtbPending_Spec(request); observed.ticket = RtbPending_Decimal(ticket); observed.setup = setup;
+   proven = proven && RtbPending_Observe(ctx, observed) == TRADE_PENDING_LIVE;
+   if(!proven)
+     {
+      // Even local/early SDK refusal remains consumed and blocked, not an
+      // invented broker rejection or license to resend this intent.
+      RtbPending_Settle(ctx, intent_id, request, "UNCERTAIN", 0);
+      Trade_Block(ctx, "reason=pending_place_unconfirmed");
+      return false;
+     }
+   if(!RtbPending_Append("BIND", id, observed.spec + "," + RtbPending_Decimal(setup), observed.ticket)
+      || !RtbPending_Settle(ctx, intent_id, request, "LIVE", ticket))
+     {
+      Trade_Block(ctx, "reason=pending_live_ack_failed");
+      return false;
+     }
+   return true;
+  }
+
+bool Trade_CancelOwnStop(const SStrategyContext &ctx, const string intent_id)
+  {
+   string id;
+   if(!RtbPending_Open(ctx) || !RtbPending_Id(intent_id, id)) return false;
+   int index = RtbPending_Find(id);
+   if(index < 0 || RtbPending_Reconcile(ctx, index) != TRADE_PENDING_LIVE
+      || RtbPending_rows[index].state != "LIVE") return false;
+   RtbPending_Row row = RtbPending_rows[index];
+   ulong ticket;
+   if(!RtbPending_Ulong(row.ticket, ticket)) return false;
+   // Freeze distance can prohibit deletion. Checked facts are reread immediately
+   // before reserving; no disappearance-only cancellation or retry is permitted.
+   RtbPending_Request request;
+   MqlTick quote;
+   long freeze;
+   double point;
+   if(!RtbPending_DecodeSpec(row.spec, request) || !SymbolInfoTick(ctx.symbol, quote)
+      || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_FREEZE_LEVEL, freeze) || freeze < 0
+      || !SymbolInfoDouble(ctx.symbol, SYMBOL_POINT, point) || !MathIsValidNumber(point) || point <= 0.0
+      || !MathIsValidNumber(quote.ask) || !MathIsValidNumber(quote.bid) || quote.bid <= 0.0 || quote.ask < quote.bid)
+      return false;
+   double distance = (request.buy ? request.entry - quote.ask : quote.bid - request.entry);
+   double frozen = freeze * point;
+   if(!MathIsValidNumber(distance) || !MathIsValidNumber(frozen) || distance <= frozen
+      || RtbPending_Observe(ctx, row) != TRADE_PENDING_LIVE
+      || !RtbPending_Append("CANCEL_RESERVE", row.id, row.spec, row.ticket)) return false;
+   // Reservation survives even if the order fills before the send. Reconcile
+   // again rather than deleting a changed/terminal/foreign identity.
+   if(RtbPending_Observe(ctx, row) != TRADE_PENDING_LIVE)
+     {
+      RtbPending_Reconcile(ctx, index);
+      return false;
+     }
+   CTrade trade;
+   trade.SetExpertMagicNumber(ctx.magic);
+   trade.SetAsyncMode(false);
+   bool submitted = trade.OrderDelete(ticket);
+   uint retcode = trade.ResultRetcode();
+   ENUM_TRADE_PENDING_STATUS status = RtbPending_Reconcile(ctx, index);
+   if(submitted && retcode == TRADE_RETCODE_DONE && status == TRADE_PENDING_CANCELED) return true;
+   // A verified fill/expiry is retained as its status, never called canceled.
+   // A still-live cancel reservation cannot be repeated across runtime/restart.
+   if(status == TRADE_PENDING_LIVE || status == TRADE_PENDING_UNKNOWN)
+     {
+      if(RtbPending_rows[index].state == "CANCEL_RESERVE")
+         RtbPending_Append("UNCERTAIN", row.id, row.spec, row.ticket);
+      Trade_Block(ctx, "reason=pending_cancel_unconfirmed");
+     }
+   return false;
   }

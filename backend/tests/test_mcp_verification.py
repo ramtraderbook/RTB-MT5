@@ -76,6 +76,71 @@ from rtb.tester.errors import (
 )
 from tests.conftest import read_kernel_version
 
+
+@pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+@pytest.mark.parametrize("field,value", [
+    ("tester_timeout_seconds", None), ("tester_timeout_seconds", True),
+    ("tester_timeout_seconds", "600"), ("tester_timeout_seconds", float("nan")),
+    ("tester_timeout_seconds", float("inf")), ("tester_timeout_seconds", 0),
+    ("tester_timeout_seconds", 3601), ("diagnostic_capture_limit_bytes", None),
+    ("diagnostic_capture_limit_bytes", True), ("diagnostic_capture_limit_bytes", "10"),
+    ("diagnostic_capture_limit_bytes", 1.5), ("diagnostic_capture_limit_bytes", 0),
+    ("diagnostic_capture_limit_bytes", 134217729),
+    ("tester_timeout_seconds", 10**1000), ("tester_timeout_seconds", {}),
+    ("tester_timeout_seconds", []), ("diagnostic_capture_limit_bytes", 10**1000),
+    ("diagnostic_capture_limit_bytes", {}), ("diagnostic_capture_limit_bytes", []),
+])
+def test_runtime_limits_refuse_before_workspace(monkeypatch, tool, field, value):
+    def forbidden(*args, **kwargs):
+        pytest.fail("invalid policy reached workspace or native boundary")
+
+    monkeypatch.setattr(mcp_verification_module, "_require_bound_design", forbidden)
+    definitions = (*mcp_verification_module.build_verify_tool_definitions(object()),
+                   *mcp_verification_module.build_mint_tool_definitions(object()))
+    definition = next(item for item in definitions if item.tool.name == tool)
+    result = json.loads(definition.handler(None, {
+        "design_id": "x", "campaign_id": "camp-001",
+        "candidate_id": "20261017-eurusd-m15-limits-001", field: value,
+    })[0].text)
+    assert result["ok"] is False
+    assert result["error"] == "ValueError"
+
+
+@pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+def test_runtime_limit_schema(tool):
+    definitions = (*mcp_verification_module.build_verify_tool_definitions(object()),
+                   *mcp_verification_module.build_mint_tool_definitions(object()))
+    schema = next(item.tool.inputSchema for item in definitions if item.tool.name == tool)
+    assert schema["required"] == (
+        ["design_id", "campaign_id", "candidate_id"] if tool == "freeze_and_mint"
+        else ["design_id"]
+    )
+    assert schema["properties"]["tester_timeout_seconds"] == {
+        "type": "number", "exclusiveMinimum": 0, "maximum": 3600,
+    }
+    assert schema["properties"]["diagnostic_capture_limit_bytes"] == {
+        "type": "integer", "minimum": 1, "maximum": 134217728,
+    }
+
+
+@pytest.mark.parametrize("arguments", [
+    {}, {"tester_timeout_seconds": 300.0},
+    {"diagnostic_capture_limit_bytes": 8388608},
+    {"tester_timeout_seconds": 300, "diagnostic_capture_limit_bytes": 8388608},
+])
+def test_runtime_limit_defaults_preserve_legacy_path(arguments):
+    assert mcp_verification_module._validate_run_limits(arguments).timeout_seconds == 300.0
+
+
+@pytest.mark.parametrize("arguments", [
+    {"tester_timeout_seconds": 600}, {"diagnostic_capture_limit_bytes": 1024},
+])
+def test_runtime_limits_never_silently_ignore_custom_policy(arguments):
+    limits = mcp_verification_module._validate_run_limits(arguments)
+    assert limits.timeout_seconds == arguments.get("tester_timeout_seconds", 300.0)
+    assert limits.capture_limit_bytes == arguments.get("diagnostic_capture_limit_bytes", 8388608)
+
+
 _LIMITS = {
     "max_candidates": 1000,
     "max_generations": 1000,
@@ -89,6 +154,7 @@ _KERNEL_VERSION = read_kernel_version()
 
 _FULL_RESEARCH_TOOL_NAMES = frozenset(
     {
+        "grant_post_mint_validation",
         "read_account",
         "read_history",
         "read_market",
@@ -437,15 +503,304 @@ def _research_server(
     )
 
 
+@pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+@pytest.mark.parametrize("policy", [{}, {"tester_timeout_seconds": 300,
+    "diagnostic_capture_limit_bytes": 8388608},
+    {"tester_timeout_seconds": 900, "diagnostic_capture_limit_bytes": 134217728},
+    {"diagnostic_capture_limit_bytes": 1024}])
+def test_configured_runtime_adapter_is_local_and_reserved(
+    monkeypatch, conn, tmp_path, tool, policy,
+):
+    calls = []
+    configured = []
+
+    class Adapter:
+        def __call__(self, path, inputs):
+            calls.append(("original", path, dict(inputs)))
+            return "observed"
+
+        def with_limits(self, limits):
+            configured.append(limits)
+
+            def run(path, inputs):
+                calls.append(("configured", path, dict(inputs)))
+                return "observed"
+            return run
+
+    adapter = Adapter()
+    context = _verification_context(conn, tmp_path, smoke_fn=adapter, diagnostic_fn=adapter)
+    monkeypatch.setattr(mcp_verification_module, "_require_bound_design", lambda *_: None)
+    monkeypatch.setattr(
+        mcp_verification_module, "_require_no_pending_library_reuse", lambda *_: None,
+    )
+    monkeypatch.setattr(
+        mcp_verification_module, "_with_target_owned_magic", lambda ctx, deps, _: deps,
+    )
+    reservations = []
+    monkeypatch.setattr(mcp_verification_module, "_reserve_mission_model1_dispatch",
+                        lambda *args, **kwargs: reservations.append(kwargs))
+    inputs = {"InpDiagnosticMode": True, "InpPeriod": 12}
+
+    def verify(workspace, deps, **kwargs):
+        fn = deps.smoke_fn if tool == "run_smoke" else deps.diagnostic_backtest_fn
+        assert fn("fake.ex5", inputs) == "observed"
+        return {"status": "ok", "passed": False}
+
+    monkeypatch.setattr(mcp_verification_module,
+                        {"run_smoke": "verify_smoke", "run_semantic": "verify_semantic",
+                         "freeze_and_mint": "freeze_and_mint"}[tool], verify)
+    handler = next(d.handler for d in (
+        *mcp_verification_module.build_verify_tool_definitions(context),
+        *mcp_verification_module.build_mint_tool_definitions(context),
+    ) if d.tool.name == tool)
+    result = _result_payload(handler(None, {
+        "design_id": "x", **policy,
+        **({"campaign_id": context.campaign.public_id,
+            "candidate_id": "20261017-eurusd-m15-limits-001"}
+           if tool == "freeze_and_mint" else {}),
+    }))
+    assert result["ok"] is True and result["passed"] is False
+    custom = policy.get("tester_timeout_seconds", 300) != 300 or policy.get(
+        "diagnostic_capture_limit_bytes", 8388608) != 8388608
+    assert calls == [("configured" if custom else "original", "fake.ex5", inputs)]
+    assert len(configured) == int(custom)
+    if custom:
+        assert configured[0].timeout_seconds == policy.get("tester_timeout_seconds", 300.0)
+        assert configured[0].capture_limit_bytes == policy.get(
+            "diagnostic_capture_limit_bytes", 8388608,
+        )
+    assert len(reservations) == 1
+    assert reservations[0]["limits"].timeout_seconds == policy.get("tester_timeout_seconds", 300)
+    assert reservations[0]["limits"].capture_limit_bytes == policy.get(
+        "diagnostic_capture_limit_bytes", 8388608,
+    )
+    assert context.deps.smoke_fn is context.deps.diagnostic_backtest_fn is adapter
+    assert inputs == {"InpDiagnosticMode": True, "InpPeriod": 12}
+
+
+@pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+@pytest.mark.parametrize("capability", ["missing", "not_callable", "bad_return"])
+def test_unsupported_runtime_policy_has_no_effects(monkeypatch, conn, tmp_path, tool, capability):
+    def adapter(*args):
+        pytest.fail("native seam reached")
+
+    if capability != "missing":
+        adapter.with_limits = 42 if capability == "not_callable" else lambda limits: None
+    context = _verification_context(conn, tmp_path, smoke_fn=adapter, diagnostic_fn=adapter)
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("unsupported adapter reached workspace/reservation")
+
+    monkeypatch.setattr(mcp_verification_module, "_require_bound_design", forbidden)
+    monkeypatch.setattr(mcp_verification_module, "_reserve_mission_model1_dispatch", forbidden)
+    handler = next(d.handler for d in (
+        *mcp_verification_module.build_verify_tool_definitions(context),
+        *mcp_verification_module.build_mint_tool_definitions(context),
+    ) if d.tool.name == tool)
+    result = _result_payload(handler(None, {
+        "design_id": "x", "tester_timeout_seconds": 600,
+        "campaign_id": context.campaign.public_id,
+        "candidate_id": "20261017-eurusd-m15-limits-001",
+    }))
+    assert result["ok"] is False and result["error"] == "ValueError"
+
+
+@pytest.mark.parametrize("duration", [None, 45.0])
+def test_coordinator_forwards_optional_duration_without_changing_clock(conn, duration):
+    now = datetime(2098, 1, 1, tzinfo=UTC)
+    clocks = []
+    calls = []
+    coordinator = MissionCoordinator(conn, now_fn=lambda: clocks.append(now) or now)
+
+    class LegacyRepo:
+        def reserve_execution_budget(self, mission_id, *, reservation_id, kind,
+                                     logical_subject, intent_sha256, now):
+            calls.append((mission_id, now))
+            return "reserved"
+
+    class DurationRepo:
+        def reserve_execution_budget(self, mission_id, **kwargs):
+            assert kwargs["minimum_remaining_seconds"] == duration
+            calls.append((mission_id, kwargs["now"]))
+            return "reserved"
+
+    coordinator._repo = LegacyRepo() if duration is None else DurationRepo()
+    kwargs = {} if duration is None else {"minimum_remaining_seconds": duration}
+    result = coordinator.reserve_execution_budget(
+        "mission", reservation_id="reservation", kind=MissionExecutionBudgetKind.MODEL1,
+        logical_subject="subject", intent_sha256="a" * 64, **kwargs,
+    )
+    assert result.reserved
+    assert clocks == [now] and calls == [("mission", now)]
+    coordinator.reserve_execution_budget(
+        "mission", reservation_id="explicit-now", kind=MissionExecutionBudgetKind.MODEL1,
+        logical_subject="subject", intent_sha256="a" * 64, now=now, **kwargs,
+    )
+    assert clocks == [now]
+
+
+class TestMissionRuntimeAdmission:
+    @staticmethod
+    def setup(monkeypatch, conn, tmp_path, tool, *, wall_clock_seconds=60):
+        import rtb.mission as mission_module
+
+        design_id = "20260804-eurusd-m15-duration-001"
+        campaign = _register_and_author(
+            conn, tmp_path, design=_design(strategy_id="duration"), design_id=design_id,
+        )
+        calls = []
+
+        class Adapter:
+            def __call__(self, path, inputs):
+                calls.append(dict(inputs))
+                return SmokeReport(False, 0) if tool == "run_smoke" else _DEFAULT_DIAGNOSTIC_LOG
+
+            def with_limits(self, limits):
+                return self
+
+        adapter = Adapter()
+        context = _verification_context(
+            conn, tmp_path, campaign=_bind(campaign), smoke_fn=adapter, diagnostic_fn=adapter,
+        )
+        verify_compile(context.workspace, context.deps, design_id=design_id)
+        mission_id = TestMissionBoundAuthoringBudgetContract()._bind_active_mission(
+            conn, campaign, model1_dispatches=4, wall_clock_seconds=wall_clock_seconds,
+        )
+        clock = [datetime(2098, 1, 1, tzinfo=UTC)]
+        monkeypatch.setattr(mission_module, "MissionCoordinator",
+                            lambda db: MissionCoordinator(db, now_fn=lambda: clock[0]))
+        if tool == "freeze_and_mint":
+            def mint(workspace, deps, **kwargs):
+                deps.diagnostic_backtest_fn("fake.ex5", {})
+                return {"status": "ok"}
+
+            monkeypatch.setattr(mcp_verification_module, "freeze_and_mint", mint)
+        handler = next(
+            d.handler for d in (
+                *mcp_verification_module.build_verify_tool_definitions(context),
+                *mcp_verification_module.build_mint_tool_definitions(context),
+            ) if d.tool.name == tool
+        )
+        arguments = {"design_id": design_id, "mission_id": mission_id, "idempotency_key": "same"}
+        if tool == "freeze_and_mint":
+            arguments.update(campaign_id=campaign.campaign_id,
+                             candidate_id="20261017-eurusd-m15-limits-001")
+        return handler, arguments, calls, clock
+
+    @pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+    @pytest.mark.parametrize("policy", [{}, {"tester_timeout_seconds": 300},
+        {"diagnostic_capture_limit_bytes": 1024}, {"tester_timeout_seconds": 60},
+        {"tester_timeout_seconds": 900, "diagnostic_capture_limit_bytes": 134217728}])
+    def test_duration_forwarded_only_for_changed_timeout(
+        self, monkeypatch, conn, tmp_path, tool, policy,
+    ):
+        handler, arguments, calls, clock = self.setup(
+            monkeypatch, conn, tmp_path, tool, wall_clock_seconds=1200,
+        )
+        observed = []
+        original = MissionRepository.reserve_execution_budget
+
+        def reserve(repo, *args, **kwargs):
+            observed.append(dict(kwargs))
+            return original(repo, *args, **kwargs)
+
+        monkeypatch.setattr(MissionRepository, "reserve_execution_budget", reserve)
+        result = _result_payload(handler(None, {**arguments, **policy}))
+        assert result["ok"] is True
+        assert len(calls) == len(observed) == 1
+        if policy.get("tester_timeout_seconds", 300) != 300:
+            assert type(observed[0]["minimum_remaining_seconds"]) is float
+            assert observed[0]["minimum_remaining_seconds"] == float(
+                policy["tester_timeout_seconds"],
+            )
+        else:
+            assert "minimum_remaining_seconds" not in observed[0]
+        assert all("tester_timeout_seconds" not in inputs and
+                   "diagnostic_capture_limit_bytes" not in inputs for inputs in calls)
+        assert conn.execute(
+            "SELECT count(*) FROM unattended_mission_budget_reservations"
+        ).fetchone() == (1,)
+
+    @pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+    @pytest.mark.parametrize("case", ["wall", "expiry", "legacy_expiry", "elapsed_wall"])
+    def test_insufficient_duration_refuses_without_new_capacity(
+        self, monkeypatch, conn, tmp_path, tool, case,
+    ):
+        handler, arguments, calls, clock = self.setup(monkeypatch, conn, tmp_path, tool)
+        if case == "legacy_expiry":
+            # A separate isolated legacy mission is authorized without execution budgets.
+            repository = MissionRepository(conn)
+            authorization = MissionAuthorization(
+                mission_digest="e" * 64, expires_at_utc="2099-01-01T00:00:00Z",
+            )
+            legacy = repository.authorize(authorization.mission_digest,
+                authorization.model_dump_json(exclude_none=True), authorization.expires_at_utc)
+            MissionCoordinator(conn)._create(legacy.mission_id)
+            # Exercise the same real coordinator/repository boundary, without rebinding authority.
+            with pytest.raises(ValueError, match="expiry"):
+                MissionCoordinator(
+                    conn, now_fn=lambda: datetime(2098, 12, 31, 23, 59, 50, tzinfo=UTC),
+                ).reserve_execution_budget(legacy.mission_id, reservation_id="legacy-duration",
+                    kind=MissionExecutionBudgetKind.MODEL1, logical_subject="legacy",
+                    intent_sha256="a" * 64, minimum_remaining_seconds=20.0)
+            assert conn.execute(
+                "SELECT count(*) FROM unattended_mission_budget_reservations"
+            ).fetchone() == (0,)
+        else:
+            if case == "expiry":
+                clock[0] = datetime(2098, 12, 31, 23, 59, 50, tzinfo=UTC)
+            if case == "elapsed_wall":
+                first = _result_payload(handler(None, arguments))
+                assert first["ok"] is True
+                clock[0] += timedelta(seconds=50)
+                arguments = {**arguments, "idempotency_key": "second"}
+            before = conn.execute(
+                "SELECT * FROM unattended_mission_budget_reservations"
+            ).fetchall()
+            count = len(calls)
+            timeout = 20 if case == "elapsed_wall" else 61
+            result = _result_payload(handler(None, {
+                **arguments, "tester_timeout_seconds": timeout,
+            }))
+            assert result["ok"] is False and result["error"] == "ValueError"
+            assert len(calls) == count
+            assert conn.execute(
+                "SELECT * FROM unattended_mission_budget_reservations"
+            ).fetchall() == before
+        assert len(calls) == (1 if case == "elapsed_wall" else 0)
+
+    @pytest.mark.parametrize("tool", ["run_smoke", "run_semantic", "freeze_and_mint"])
+    @pytest.mark.parametrize("first,second", [({}, {"tester_timeout_seconds": 50}),
+        ({"tester_timeout_seconds": 50}, {}),
+        ({"tester_timeout_seconds": 50}, {"tester_timeout_seconds": 40})])
+    def test_changed_limits_never_replay_external_dispatch(
+        self, monkeypatch, conn, tmp_path, tool, first, second,
+    ):
+        handler, arguments, calls, clock = self.setup(monkeypatch, conn, tmp_path, tool)
+        assert _result_payload(handler(None, {**arguments, **first}))["ok"] is True
+        rows = conn.execute("SELECT * FROM unattended_mission_budget_reservations").fetchall()
+        assert len(rows) == len(calls) == 1
+        replay = _result_payload(handler(None, {**arguments, **second}))
+        # A durable semantic cache may answer without entering the reservation seam.
+        assert replay["ok"] is True or replay["error"] == "ValueError"
+        assert len(calls) == 1
+        assert conn.execute(
+            "SELECT * FROM unattended_mission_budget_reservations"
+        ).fetchall() == rows
+        assert "tester_timeout_seconds" not in replay
+        assert "diagnostic_capture_limit_bytes" not in replay
+
+
 class TestMissionBoundAuthoringBudgetContract:
     def _bind_active_mission(
-        self, conn: sqlite3.Connection, campaign: Campaign, *, model1_dispatches: int
+        self, conn: sqlite3.Connection, campaign: Campaign, *, model1_dispatches: int,
+        wall_clock_seconds: int = 60,
     ) -> str:
         authorization = MissionAuthorization(
             mission_digest="f" * 64,
             expires_at_utc="2099-01-01T00:00:00Z",
             execution_budget=MissionExecutionBudgetLimits(
-                model1_dispatches=model1_dispatches, wall_clock_seconds=60
+                model1_dispatches=model1_dispatches, wall_clock_seconds=wall_clock_seconds
             ),
         )
         repository = MissionRepository(conn)
@@ -485,19 +840,24 @@ class TestMissionBoundAuthoringBudgetContract:
             assert "mission_id" in properties
             assert "idempotency_key" in properties
 
+    @pytest.mark.parametrize("diagnostic", [False, True])
     def test_smoke_exact_reservation_replay_refuses_before_a_second_dispatch(
-        self, conn: sqlite3.Connection, tmp_path: Path
+        self, conn: sqlite3.Connection, tmp_path: Path, diagnostic: bool
     ) -> None:
         design_id = "20260804-eurusd-m15-mission-smoke-001"
         campaign = _register_and_author(
             conn, tmp_path, design=_design(strategy_id="mission-smoke"), design_id=design_id
         )
         calls: list[str] = []
+
+        def smoke(_path, inputs):
+            assert inputs["InpDiagnosticMode"] is diagnostic
+            calls.append("smoke")
+            return SmokeReport(passed=False, trades=0,
+                               diagnostics={"status": "captured", "record_count": 2})
+
         context = _verification_context(
-            conn,
-            tmp_path,
-            campaign=_bind(campaign),
-            smoke_fn=lambda *_args: calls.append("smoke") or SmokeReport(passed=True, trades=1),
+            conn, tmp_path, campaign=_bind(campaign), smoke_fn=smoke,
         )
         mcp_verification_module.verify_compile(context.workspace, context.deps, design_id=design_id)
         mission_id = self._bind_active_mission(conn, campaign, model1_dispatches=1)
@@ -506,7 +866,18 @@ class TestMissionBoundAuthoringBudgetContract:
             for item in mcp_verification_module.build_verify_tool_definitions(context)
         )["run_smoke"]
         arguments = {"design_id": design_id, "mission_id": mission_id, "idempotency_key": "smoke-1"}
-        assert _result_payload(handler(None, arguments))["ok"] is True
+        for invalid in (None, 0, 1, "true"):
+            refused = _result_payload(handler(None, {**arguments, "smoke_diagnostics": invalid}))
+            assert refused["error"] == "ValueError"
+        assert calls == []
+        arguments["smoke_diagnostics"] = diagnostic
+        first = _result_payload(handler(None, arguments))
+        assert first["ok"] is True and first["passed"] is False and first["trades"] == 0
+        if diagnostic:
+            assert first["diagnostics"]["record_count"] == 2
+        else:
+            assert "diagnostics" not in first
+        arguments["smoke_diagnostics"] = not diagnostic
         replay = _result_payload(handler(None, arguments))
         assert replay["status"] == "error"
         assert replay["error"] == "ValueError"

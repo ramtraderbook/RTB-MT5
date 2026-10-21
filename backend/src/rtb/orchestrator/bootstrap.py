@@ -84,12 +84,14 @@ from rtb.orchestrator.errors import (
     OrchestratorError,
 )
 from rtb.orchestrator.models import (
+    DEFAULT_M1_TESTER_TIMEOUT_SECONDS,
     CandidateArtifacts,
     OutcomeKind,
     PipelineConfigs,
     PipelineOutcome,
     SmokeConfig,
     TerminalRetryDisposition,
+    _require_stop_after_in_sample,
     default_oos_criterion,
 )
 from rtb.orchestrator.preflight import ConfigLoadError, resolve_pipeline_jobs_root
@@ -145,7 +147,14 @@ _SECTION_TYPES: Mapping[str, type] = MappingProxyType(
 
 _REQUIRED_TOP_LEVEL_KEYS = frozenset(_SECTION_TYPES)
 _OPTIONAL_TOP_LEVEL_KEYS = frozenset(
-    {"execution_fidelity", "oos_criterion", "oos_promotion_policy", "true_walk_forward"}
+    {
+        "execution_fidelity",
+        "m1_tester_timeout_seconds",
+        "oos_criterion",
+        "oos_promotion_policy",
+        "stop_after_in_sample",
+        "true_walk_forward",
+    }
 )
 _ALL_TOP_LEVEL_KEYS = _REQUIRED_TOP_LEVEL_KEYS | _OPTIONAL_TOP_LEVEL_KEYS
 
@@ -309,6 +318,22 @@ def _resolve_oos_promotion_policy(name: Any) -> OOSPromotionPolicy | None:
     return OOSPromotionPolicy.calibrated_defaults()
 
 
+def _resolve_stop_after_in_sample(value: object) -> bool:
+    """Accept only an explicit JSON boolean for the IS-only checkpoint.
+
+    The rule is `PipelineConfigs.__post_init__`'s own
+    `_require_stop_after_in_sample()` -- the SAME authority a programmatic
+    caller meets -- imported rather than reimplemented, so this loader cannot
+    drift into a second, laxer parser. Only the exception TYPE is translated:
+    every input refusal this loader makes is a `ConfigLoadError`, so a caller
+    catching that type does not also need `OrchestratorError` for one key.
+    """
+    try:
+        return _require_stop_after_in_sample(value)
+    except OrchestratorError as exc:
+        raise ConfigLoadError(str(exc)) from exc
+
+
 def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
     """Build a `PipelineConfigs` from `data`, an already-JSON-decoded
     `dict` (the `--config` file's parsed body -- `__main__.py`, PR2,
@@ -316,9 +341,10 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
     closed, BEFORE constructing any section, on:
 
     - `data` not itself a JSON object;
-    - an unknown top-level key (only `walk_forward`, `sensitivity`,
-      `monte_carlo`, `optimization`, `smoke`, `oos_criterion` are known
-      -- design D5's fixed key set);
+    - an unknown top-level key (the closed set is `_ALL_TOP_LEVEL_KEYS`
+      below -- design D5's required sections plus the additive optional
+      keys; this docstring deliberately does not re-enumerate them, so a
+      new optional key cannot leave a stale copy behind here);
     - a missing required section (every key above except
       `oos_criterion`, which defaults to `"default"`).
 
@@ -350,6 +376,9 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
     oos_criterion = _resolve_oos_criterion(data.get("oos_criterion", "default"))
     oos_promotion_policy = _resolve_oos_promotion_policy(
         data.get("oos_promotion_policy")
+    )
+    stop_after_in_sample = _resolve_stop_after_in_sample(
+        data.get("stop_after_in_sample", False)
     )
     professional = None
     if "true_walk_forward" in data:
@@ -393,6 +422,15 @@ def load_pipeline_configs(data: Mapping[str, Any]) -> PipelineConfigs:
         oos_criterion=oos_criterion,
         oos_promotion_policy=oos_promotion_policy,
         execution_fidelity=execution_fidelity,
+        # Validated by `PipelineConfigs.__post_init__` (the SAME authority a
+        # programmatic caller meets), so an invalid value is refused here --
+        # before any dispatch -- instead of reaching the tester as a bare
+        # `TypeError` from `run_backtest()`. An omitted key keeps the legacy
+        # default, so this launcher's ordinary `--config` shape is unchanged.
+        m1_tester_timeout_seconds=data.get(
+            "m1_tester_timeout_seconds", DEFAULT_M1_TESTER_TIMEOUT_SECONDS
+        ),
+        stop_after_in_sample=stop_after_in_sample,
     )
 
 

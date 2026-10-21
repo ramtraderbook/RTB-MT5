@@ -9,7 +9,11 @@ from pathlib import Path
 import anyio
 
 from rtb.flow.authoring import AuthoringWorkspace
-from rtb.flow.verification import VerificationDeps, VerificationWorkspace
+from rtb.flow.verification import (
+    VerificationDeps,
+    VerificationWorkspace,
+    read_workspace_kernel_version,
+)
 from rtb.mcp.__main__ import _serve
 from rtb.mcp.authoring import AuthoringContext
 from rtb.mcp.campaign_binding import BoundCampaign
@@ -72,13 +76,14 @@ def _smoke(*_args, **_kwargs):
 
 def _diagnostic(record: Path | None = None, *_args, **_kwargs):
     # The repository fixture design uses this condition and needs two bars.
-    def run(_ex5, _inputs):
+    def run(ex5, _inputs):
+        version = read_workspace_kernel_version(Path(ex5).parent.parent)
         if record is not None:
             count = int(record.read_text(encoding="utf-8")) if record.exists() else 0
             record.write_text(str(count + 1), encoding="utf-8")
         return "\n".join((
-            "RTB|1.10.0|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
-            "RTB|1.10.0|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{version}|SIGNAL_EVAL|bar_time=2024.01.02 09:45:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
+            f"RTB|{version}|SIGNAL_EVAL|bar_time=2024.01.02 10:00:00;shift=1;signal=long;own_count=0;max_positions=1;lot=0.10;fast_ma=1.2345;end=1",
         ))
     return run
 

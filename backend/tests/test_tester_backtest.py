@@ -64,7 +64,7 @@ from rtb.tester.errors import (
     GuardRefusal,
 )
 from rtb.tester.guard import ApprovedTarget, approve
-from rtb.tester.profile import TesterExecutionProfile
+from rtb.tester.profile import TesterExecutionProfile as ExecutionProfile
 from rtb.tester.receipt import (
     EffectiveRunInputs,
     EffectiveTesterConfiguration,
@@ -75,9 +75,9 @@ from rtb.tester.tickdata import TickDatasetSnapshot
 
 class TestClosedBarEarlyMarketDivergence:
     @staticmethod
-    def _profile() -> TesterExecutionProfile:
+    def _profile() -> ExecutionProfile:
         snapshot = '{"entries":[],"snapshot_version":1,"symbol":"eurusd"}'
-        return TesterExecutionProfile(
+        return ExecutionProfile(
             schema_version=1, model=4, deposit=10_000.0, currency="USD", leverage=100,
             terminal_id="research_01", terminal_build=6000, tester_agent="local",
             broker="Broker", data_server="Broker-Demo", account_mode="hedging",
@@ -1308,7 +1308,7 @@ class TestOriginalCleanupIsBestEffortNeverFailsARun:
 
         # Every original (report + both PNGs) was still ATTEMPTED,
         # never skipped just because an earlier one failed.
-        assert len(attempted) == 3
+        assert sorted(path.suffix for path in attempted) == [".htm", ".png", ".png", ".set"]
         assert real_unlink is not None  # sanity: original captured, unused directly
 
     def test_only_the_report_unlink_fails_pngs_still_attempted(
@@ -1349,9 +1349,8 @@ class TestOriginalCleanupIsBestEffortNeverFailsARun:
         )
 
         assert report_path.exists()
-        # 1 report + 2 PNGs were all attempted, even though the report
-        # unlink raised first.
-        assert len(attempted) == 3
+        # Report, PNGs and the namespace .set are independently cleaned up.
+        assert sorted(path.suffix for path in attempted) == [".htm", ".png", ".png", ".set"]
 
 
 class TestCopyFailureSurfacesAsBacktestError:
@@ -1397,8 +1396,8 @@ class TestExpertParametersWiring:
     must emit `ExpertParameters=<name>.set` referencing a `.set` file
     genuinely written under the terminal's own
     `MQL5\\Profiles\\Tester\\` directory — the ONLY place MT5 resolves
-    that key from — and an input-less run must be byte-for-byte
-    unchanged (no `ExpertParameters=` line, no `.set` file at all)."""
+    that key from. Input-less runs also carry the program-owned pending
+    namespace through that same channel."""
 
     def test_with_inputs_ini_has_expert_parameters_line_referencing_a_profiles_tester_set(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1460,7 +1459,7 @@ class TestExpertParametersWiring:
         # once run_backtest() has returned successfully.
         assert not set_path.exists()
 
-    def test_no_inputs_no_expert_parameters_line_and_no_set_file_written(
+    def test_no_inputs_still_writes_namespace_set_and_cleans_it(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         approved, experts_dir = _research_terminal_under(tmp_path)
@@ -1470,12 +1469,14 @@ class TestExpertParametersWiring:
         terminal_dir = experts_dir.parent.parent
         fake_runner = FakeBacktestRunner(write_report=True)
 
-        calls: list[tuple[object, ...]] = []
-        monkeypatch.setattr(
-            tester_backtest,
-            "write_ea_set_file",
-            lambda *args, **kwargs: calls.append((args, kwargs)),
-        )
+        calls: list[Path] = []
+        original_writer = tester_backtest.write_ea_set_file
+
+        def record(inputs, path):
+            calls.append(Path(path))
+            return original_writer(inputs, path)
+
+        monkeypatch.setattr(tester_backtest, "write_ea_set_file", record)
 
         tester_backtest.run_backtest(
             approved,
@@ -1490,10 +1491,11 @@ class TestExpertParametersWiring:
             timeout=30,
         )
 
-        assert calls == [], "write_ea_set_file must never be called when inputs is empty"
+        assert len(calls) == 1
+        assert not calls[0].exists()
 
         ini_content = process.read_utf16le_log(job_dir / "tester.ini")
-        assert "ExpertParameters=" not in ini_content
+        assert f"ExpertParameters={calls[0].name}" in ini_content
 
         profiles_tester_dir = terminal_dir / "MQL5" / "Profiles" / "Tester"
         assert not profiles_tester_dir.exists() or list(profiles_tester_dir.glob("*.set")) == []

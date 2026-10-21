@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useParams, useSearchParams } from "react-router-dom";
 import { previewStrategyLibraryReuse } from "../api/strategyLibrary";
 import type { ApiResult } from "../api/client";
 import type { FinalResultReportItem, StrategyLibraryEvaluationLinkResponse, StrategyLibraryReusePreviewRequested, StrategyLibraryReusePreviewRequest, StrategyLibraryReusePreviewResponse } from "../api/types";
@@ -22,8 +22,16 @@ type PreviewState = {
 
 export function StrategyVersionDetailPage() {
   const { strategyId = "", versionId = "" } = useParams<{ strategyId: string; versionId: string }>();
-  const routeIdentity = JSON.stringify([strategyId, versionId]);
-  const state = useStrategyLibraryVersion(strategyId, versionId);
+  // ONLY a missing selector means primary. An empty or malformed value is still
+  // forwarded, so the backend refuses it: falling back to primary here would
+  // render one origin's version under another origin's identity.
+  const [searchParams] = useSearchParams();
+  const originKey = searchParams.get("origin_key");
+  const external = originKey !== null;
+  // The origin is part of the request IDENTITY: switching it is a new read and
+  // invalidates any preview captured under the previous selector.
+  const routeIdentity = JSON.stringify([strategyId, versionId, originKey]);
+  const state = useStrategyLibraryVersion(strategyId, versionId, originKey);
   const outcomes = useFinalResultsReport({ limit: 100, offset: 0 });
   const requestGuard = useRef({ routeIdentity, generation: 0 });
   if (requestGuard.current.routeIdentity !== routeIdentity) {
@@ -79,6 +87,7 @@ export function StrategyVersionDetailPage() {
   async function runPreview(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     setFormError(null);
+    if (external) return;
     if (selectionKey === null) return;
     const selectedKey = selectionKey;
     const expectedRouteIdentity = routeIdentity;
@@ -178,6 +187,7 @@ export function StrategyVersionDetailPage() {
     <section aria-labelledby="strategy-version-heading">
       <p className="eyebrow">Immutable strategy version</p>
       <h2 id="strategy-version-heading">{strategy.name ?? "Registration pending"} · {version.version_id}</h2>
+      {external && <p role="status">External catalogue origin <code>{originKey}</code> is read-only. Local profiles are not queried; reuse from this source is not supported.</p>}
       <p>{version.description}</p>
       {strategy.description && <p>{strategy.description}</p>}
       <dl className="request-summary">
@@ -205,26 +215,29 @@ export function StrategyVersionDetailPage() {
         <strong>{item.check_kind}: {item.state}</strong> · observed {item.observed_at_utc} · recorded {item.recorded_at_utc}
         <p>Context: {formatContext(item.context)}</p>
         {typeof item.detail.reason === "string" && <p>{item.detail.reason}</p>}
-        <p>Design <Link to={`/designs/${encodeURIComponent(item.design_id)}`}>{item.design_id}</Link> · Candidate <Link to={`/candidates/${encodeURIComponent(item.candidate_id)}`}>{item.candidate_id}</Link> · Campaign <Link to={`/campaigns/${encodeURIComponent(item.campaign_id)}`}>{item.campaign_id}</Link></p>
+        <p>Design {external ? <code>{item.design_id}</code> : <Link to={`/designs/${encodeURIComponent(item.design_id)}`}>{item.design_id}</Link>} · Candidate {external ? <code>{item.candidate_id}</code> : <Link to={`/candidates/${encodeURIComponent(item.candidate_id)}`}>{item.candidate_id}</Link>} · Campaign {external ? <code>{item.campaign_id}</code> : <Link to={`/campaigns/${encodeURIComponent(item.campaign_id)}`}>{item.campaign_id}</Link>}</p>
       </li>)}</ul>}
     </section>
 
     <section aria-labelledby="evaluation-history-heading">
       <h3 id="evaluation-history-heading">Market evaluations</h3>
-      <p>Each row is a separate evaluation link. Final outcomes are matched only against the first page (up to 100 rows) of the existing final-results projection using candidate, campaign, symbol and timeframe together. A result not observed on that page does not mean no final result exists.</p>
+      <p>Each row is a separate evaluation link. {external ? "Final outcomes are not resolved across catalogue origins." : "Final outcomes are matched only against the first page (up to 100 rows) of the existing final-results projection using candidate, campaign, symbol and timeframe together. A result not observed on that page does not mean no final result exists."}</p>
       {evaluations.length === 0 ? <p>No evaluation links are recorded for this version.</p> : <ul>{evaluations.map((item) => <li key={item.evaluation_link_id}>
         <h4>{item.symbol ?? "Market not recorded"} {item.timeframe ?? ""}</h4>
-        <p>Evaluation recorded {item.created_at_utc}. Final outcome: {resolveOutcome(item, outcomes)}.</p>
+        <p>Evaluation recorded {item.created_at_utc}. Final outcome: {external ? "Not resolved across catalogue origins" : resolveOutcome(item, outcomes)}.</p>
         <p>Effective inputs: <code>{JSON.stringify(item.effective_inputs)}</code></p>
         <p>Version manifest: <code className="digest">{item.manifest_sha256}</code></p>
-        {item.candidate_id ? <p>Candidate: <Link to={`/candidates/${encodeURIComponent(item.candidate_id)}`}>{item.candidate_id}</Link></p> : <p>Candidate identity is not recorded; no candidate outcome link is available.</p>}
-        {item.campaign_id ? <p>Campaign: <Link to={`/campaigns/${encodeURIComponent(item.campaign_id)}`}>{item.campaign_id}</Link></p> : <p>Campaign identity is not recorded.</p>}
+        {item.design_id && <p>Design: {external ? <code>{item.design_id}</code> : <Link to={`/designs/${encodeURIComponent(item.design_id)}`}>{item.design_id}</Link>}</p>}
+        {item.candidate_id ? <p>Candidate: {external ? <code>{item.candidate_id}</code> : <Link to={`/candidates/${encodeURIComponent(item.candidate_id)}`}>{item.candidate_id}</Link>}</p> : <p>Candidate identity is not recorded; no candidate outcome link is available.</p>}
+        {item.campaign_id ? <p>Campaign: {external ? <code>{item.campaign_id}</code> : <Link to={`/campaigns/${encodeURIComponent(item.campaign_id)}`}>{item.campaign_id}</Link>}</p> : <p>Campaign identity is not recorded.</p>}
         <p>Native result reference: {item.native_result_reference ?? "Not recorded"}</p>
         <p>Approved package is unavailable from this evaluation link: the API contract has no package eligibility or package ID field. No specific package link is inferred. <Link to="/packages">Check approved packages</Link>. This does not claim this evaluation has an eligible package.</p>
       </li>)}</ul>}
     </section>
 
-    <section aria-labelledby="reuse-preview-heading">
+    {/* An external origin is read-only on this surface: its identifiers belong to a
+        different database, so no preview is offered and none can be submitted. */}
+    {!external && <section aria-labelledby="reuse-preview-heading">
       <h3 id="reuse-preview-heading">Read-only evaluation preview</h3>
       <p>This form issues only GET requests. The expected manifest digest is pinned to this version and is not editable.</p>
       <form ref={previewFormRef} className="form-grid" onSubmit={(event) => void runPreview(event)}>
@@ -243,7 +256,7 @@ export function StrategyVersionDetailPage() {
       {preview && preview.kind !== "ok" && <ErrorMessage result={preview} />}
       {preview?.kind === "ok" && previewSelectionMatches && previewRequestMatches && <PreviewResult result={preview.data} instruction={instruction} copyInstruction={copyInstruction} copyState={visibleCopyState} />}
       {preview?.kind === "ok" && (!previewSelectionMatches || !previewRequestMatches) && <p role="alert">Preview unavailable: the response does not match the selected version and exact submitted evaluation declaration.</p>}
-    </section>
+    </section>}
   </article>;
 }
 

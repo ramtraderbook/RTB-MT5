@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     from rtb.flow.models import StrategyDesign, StrategyRequest
     from rtb.requests.models import ResearchExecutionMode
 from rtb.operator_jobs.native_outcome import (
+    classify_native_in_sample_checkpoint,
     classify_native_inconclusive,
     classify_native_operator_decision_required,
 )
@@ -349,9 +350,20 @@ class MissionCoordinator:
             "mode": bundle.mode.value,
             "profile_sha256": profile.profile_sha256 if profile is not None else None,
         }
+        # Local normalization only: all other payload bytes retain their meaning.
+        directions = sorted(payload["strategy_request"]["directions"])
+        payload["strategy_request"]["directions"] = directions
+        canonical_digest = _digest(payload)
+        variants = {canonical_digest}
+        if len(directions) == 2:
+            payload["strategy_request"]["directions"] = list(reversed(directions))
+            variants.add(_digest(payload))
+        existing = [digest for digest in variants if self._repo.get_by_digest(digest) is not None]
+        if len(existing) > 1:
+            raise ValueError("ambiguous mission direction digests; refusing identity selection")
         return MissionPreview(
             MissionState.PREVIEWED if not conflicts else MissionState.NEEDS_DECISION,
-            _digest(payload),
+            existing[0] if existing else canonical_digest,
             "ready_to_author",
             None,
             tuple(conflicts),
@@ -848,11 +860,15 @@ class MissionCoordinator:
         logical_subject: str,
         intent_sha256: str,
         now: datetime | None = None,
+        minimum_remaining_seconds: float | None = None,
     ) -> MissionExecutionBudgetReservation:
         """Reserve durable execution capacity before an external effect is started."""
         _require_sha256(intent_sha256, "reservation intent")
         if not reservation_id or not logical_subject:
             raise ValueError("reservation identity and logical subject are required")
+        duration_kwargs = {}
+        if minimum_remaining_seconds is not None:
+            duration_kwargs["minimum_remaining_seconds"] = minimum_remaining_seconds
         outcome = self._repo.reserve_execution_budget(
             mission_id,
             reservation_id=reservation_id,
@@ -860,6 +876,7 @@ class MissionCoordinator:
             logical_subject=logical_subject,
             intent_sha256=intent_sha256,
             now=now or self._now_fn(),
+            **duration_kwargs,
         )
         return MissionExecutionBudgetReservation(**{outcome: True})
 
@@ -968,6 +985,24 @@ class MissionCoordinator:
                 )
             return self._transition(record, MissionState.REJECTED, record.readiness,
                                     "native_economic_rejection", effect_id)
+        if (
+            subjects_match
+            and candidate_state == "BACKTESTED"
+            and record.state is MissionState.ACTIVE
+            and classify_native_in_sample_checkpoint(
+                state=job_state, exit_code=exit_code, stdout=stdout,
+                candidate_id=binding[12], campaign_id=binding[14],
+            ) is not None
+        ):
+            # An OPERATOR DECISION, never an economic rejection and never
+            # insufficient evidence. BACKTESTED is required on BOTH sides
+            # (the persisted candidate state and the document's own
+            # final_state/stopped_at), so a stale document grants nothing and
+            # resume stays an explicit operator invocation, never automatic.
+            return self._transition(
+                record, MissionState.NEEDS_DECISION, record.readiness,
+                "native_in_sample_operator_decision_required", effect_id,
+            )
         if subjects_match and classify_native_operator_decision_required(
             state=job_state, exit_code=exit_code, stdout=stdout,
             candidate_id=binding[12], campaign_id=binding[14],

@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
 import subprocess
 import sys
 from pathlib import Path
@@ -41,6 +42,8 @@ from fastapi.testclient import TestClient
 
 from rtb.api.app import create_app
 from rtb.api.deps import ApiSettings
+from rtb.storage.schema import latest_version
+from rtb.strategy_library.origins import register_origin
 from tests.test_strategy_library_preview import (
     _CAMPAIGN_ID,
     _DESIGN_ID,
@@ -51,6 +54,14 @@ from tests.test_strategy_library_preview import (
 )
 
 _STRATEGY_ID = f"strategy-{_DESIGN_ID}"
+
+_PENDING_ONLY_STRATEGY_ID = f"{_STRATEGY_ID}-pending"
+"""A strategy that exists ONLY as a pending registration in the EXTERNAL database.
+
+Distinct from `_STRATEGY_ID` on purpose: one origin must contribute a published
+strategy AND one whose metadata is unconfirmed, and the pending one resolves to
+no version at all -- which is what `resolved_version_id: null` below pins.
+"""
 
 
 def _settings(env: _Env, generation_root: Path) -> ApiSettings:
@@ -238,6 +249,532 @@ class TestTheCatalogIsHonest:
                 "get"
             ],
         } == library_paths
+
+
+# --- federated origins: the shared catalogue ------------------------------
+
+
+def _without_origin(group: dict[str, object]) -> dict[str, object]:
+    """One strategy group minus the ADDITIVE origin tag, for a like-for-like compare.
+
+    The tag is the only part of a group that a second origin changes, so stripping
+    it measures "the primary is unchanged" instead of asserting it.
+    """
+    return {key: value for key, value in group.items() if key != "origin_key"}
+
+
+def _leaked(document: str, text: str) -> bool:
+    """Whether `text` appears in a JSON body, ESCAPED or raw.
+
+    On Windows a path is mostly backslashes and `json.dumps` doubles every one,
+    so testing only the raw form would make a path-leak assertion vacuous --
+    the kind of check that passes while proving nothing.
+    """
+    return text in document or json.dumps(text)[1:-1] in document
+
+
+@pytest.fixture
+def shared_catalogue(tmp_path: Path) -> tuple[_Env, TestClient, Path]:
+    """The PRIMARY serving database, its API client, and the SHARED artifact root.
+
+    The third value is the root the API derives from ITS OWN settings
+    (`default_library_artifact_root(settings.generation_root)`), so
+    `<root>/origins` is where a trusted `register_origin()` call and this API
+    must agree without either being told about the other. No request names it.
+    """
+    generation_root = tmp_path / "var" / "generation"
+    shared_root = generation_root.parent / "strategy-library"
+    env = _build_env(
+        tmp_path,
+        checks={"compile": "passed", "static": "passed"},
+        artifact_root=shared_root,
+    )
+    client = TestClient(
+        create_app(_settings(env, generation_root)), base_url="http://127.0.0.1"
+    )
+    return env, client, shared_root
+
+
+def _external_catalogue(tmp_path: Path, artifact_root: Path) -> _Env:
+    """A SECOND catalogue database, synthesised independently in its own directory.
+
+    Its own `research.db`, its own campaign/design/library rows and its OWN
+    version id (`-ext`): nothing is copied, moved or seeded from the primary, and
+    the only thing the two share is the artifact root an origin reference makes
+    followable.
+    """
+    external_root = tmp_path / "external"
+    external_root.mkdir()
+    return _build_env(
+        external_root,
+        checks={"compile": "passed", "static": "passed"},
+        artifact_root=artifact_root,
+        version_suffix="-ext",
+    )
+
+
+def _colliding_catalogue(
+    tmp_path: Path, artifact_root: Path, *, checks: dict[str, str]
+) -> _Env:
+    """A second catalogue whose version id COLLIDES with the primary's.
+
+    Its own directory, its own `research.db`, its own evidence, with
+    `version_suffix` deliberately left at its default so the two databases state
+    the SAME `version_id` with DIFFERENT technical evidence. A distinct id would
+    let a dossier answered from the wrong source look right; this one can only
+    be right if the selector actually decided.
+    """
+    root = tmp_path / "collision"
+    root.mkdir()
+    return _build_env(root, checks=checks, artifact_root=artifact_root)
+
+
+def _register_pending_in(
+    env: _Env, *, pending_id: str, library_strategy_id: str
+) -> None:
+    """One pending registration in `env`'s OWN database, through the real writer."""
+    from rtb.storage.strategy_library import StrategyLibraryPublicationRepository
+
+    StrategyLibraryPublicationRepository(env.conn).register_pending_registration(
+        pending_id=pending_id,
+        library_strategy_id=library_strategy_id,
+        design_id=_DESIGN_ID,
+        campaign_id=_CAMPAIGN_ID,
+        candidate_id="20260923-preview-cand-001",
+        # A provenance digest no version in that database carries, which is what
+        # makes the item UNRESOLVED: completion is defined by a version existing
+        # for the digest, so a re-used digest would resolve it by accident.
+        provenance_sha256="e" * 64,
+        authored_source_sha256="a" * 64,
+        missing_metadata=("name", "strategy_description"),
+        reason="user-confirmed publication metadata is incomplete: name, strategy_description",
+        created_at_utc="2026-09-24T00:00:00Z",
+    )
+    env.conn.commit()
+
+
+def _broken_origin(tmp_path: Path, artifact_root: Path, *, remove_file: bool) -> str:
+    """Register an origin whose database cannot be read; return its opaque key.
+
+    Two honest failures: a database that no longer exists at the reference's own
+    path, and one that exists but carries none of the library tables this
+    projection reads. Both go through the TRUSTED writer, so the REFERENCE is a
+    real one and only its target is unusable -- never a hand-written allowlist.
+    """
+    root = tmp_path / ("gone" if remove_file else "bare")
+    root.mkdir()
+    database = root / "catalogue.db"
+    handle = sqlite3.connect(database)
+    registration = register_origin(conn=handle, artifact_root=artifact_root)
+    handle.close()
+    assert registration is not None
+    if remove_file:
+        # RENAMED, not deleted: the bytes stay on disk and nothing is destroyed.
+        database.rename(root / "catalogue.db.moved")
+    return registration.origin_key
+
+
+class TestTheCatalogueFederatesARegisteredOrigin:
+    """`GET /strategy-library` serves the primary database PLUS its origins.
+
+    A publication from another durable database records an opaque origin
+    reference in the SHARED artifact root, and this projection is what makes it
+    visible to an operator who was never pointed at that database. Nothing is
+    copied, merged, ATTACHed or migrated to serve it.
+    """
+
+    def test_an_external_published_and_pending_strategy_become_visible(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        _register_pending_in(
+            external,
+            pending_id="pending-ext-0001",
+            library_strategy_id=_PENDING_ONLY_STRATEGY_ID,
+        )
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+        assert registration is not None
+
+        response = client.get("/strategy-library")
+
+        assert response.status_code == 200, response.text
+        groups = response.json()
+        assert isinstance(groups, list), (
+            "the DEFAULT answer must stay the aggregate ARRAY: the source-health envelope is "
+            f"opt-in via include_sources=true, and this is what it answered instead: {groups!r}"
+        )
+        assert len(groups) == 3, (
+            "the catalogue answered the primary database only: the strategy published and "
+            "registered from another origin is invisible, and so is its pending "
+            "registration (groups="
+            f"{[group.get('library_strategy_id') for group in groups]})"
+        )
+        external_groups = [
+            group for group in groups if group.get("origin_key") == registration.origin_key
+        ]
+        by_identifier = {group["library_strategy_id"]: group for group in external_groups}
+        # The SOURCE's own identity travels with the entry: its name, and its own
+        # version id, neither of which the primary database holds.
+        published = by_identifier[_STRATEGY_ID]
+        assert published["name"] == "Turtle Donchian H1 Long"
+        assert [version["version_id"] for version in published["versions"]] == [
+            external.version_id
+        ]
+        pending_group = by_identifier[_PENDING_ONLY_STRATEGY_ID]
+        assert pending_group["name"] is None
+        (pending,) = pending_group["pending_registrations"]
+        assert pending["missing_metadata"] == ["name", "strategy_description"]
+        assert pending["resolved_version_id"] is None
+        # Opaque identity only: no origin's database path is ever a projection.
+        # A blanket ".db" refusal is deliberately NOT asserted here: a filename
+        # or human-authored metadata may legitimately contain that token, so it
+        # is not a privacy contract. The origin's own private path and its
+        # `database_path` key name ARE.
+        flattened = json.dumps(response.json())
+        assert "database_path" not in flattened
+        assert not _leaked(flattened, str(shared_root))
+        assert not _leaked(flattened, str(primary.tmp_path))
+
+    def test_two_origins_listing_the_same_strategy_stay_separate(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        before = client.get("/strategy-library").json()
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+
+        after = client.get("/strategy-library").json()
+
+        assert len(after) == 2, (
+            "the same library identity published from a second database produced "
+            f"{len(after)} group(s) instead of two separate origin-tagged ones"
+        )
+        external_groups = [
+            group for group in after if group.get("origin_key") == registration.origin_key
+        ]
+        assert len(external_groups) == 1, (
+            "no group is tagged with the second origin's opaque key, so the two databases' "
+            "identical strategy identities cannot be told apart"
+        )
+        (external_group,) = external_groups
+        # The SAME library identity from two databases is two entries, never one
+        # merged entry: fusing them would let one origin's version stand in for
+        # another's, which is the identity merge this feature forbids.
+        assert external_group["library_strategy_id"] == _STRATEGY_ID
+        assert [version["version_id"] for version in external_group["versions"]] == [
+            external.version_id
+        ]
+        assert [
+            _without_origin(group)
+            for group in after
+            if group.get("origin_key") != registration.origin_key
+        ] == [_without_origin(group) for group in before]
+
+    def test_registering_the_primary_database_itself_adds_no_duplicate(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        before = client.get("/strategy-library").json()
+        registration = register_origin(conn=primary.conn, artifact_root=shared_root)
+        assert registration is not None
+
+        after = client.get("/strategy-library").json()
+
+        # The primary appears ONCE. An origin naming the database already being
+        # served is skipped by IDENTITY, never appended as a second group.
+        assert [_without_origin(group) for group in after] == [
+            _without_origin(group) for group in before
+        ]
+
+    def test_an_origin_marked_a_migration_behind_is_not_dropped(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+        # SCHEMA MARKER ONLY, limitation stated rather than hidden: this rewrites
+        # `user_version` on a CURRENT-schema database. It proves an origin is not
+        # gated on the global latest version, which would hide every archive
+        # behind the next unrelated migration. It does NOT prove a genuine
+        # historical database is readable, and none is claimed here.
+        external.conn.execute(f"PRAGMA user_version = {latest_version() - 1}")
+        external.conn.commit()
+
+        groups = client.get("/strategy-library").json()
+
+        external_groups = [
+            group for group in groups if group.get("origin_key") == registration.origin_key
+        ]
+        assert len(external_groups) == 1, (
+            "an origin marked one schema version behind was dropped instead of read: gating "
+            "an origin on the global latest version hides every archive behind the next "
+            "unrelated migration"
+        )
+        (external_group,) = external_groups
+        assert [version["version_id"] for version in external_group["versions"]] == [
+            external.version_id
+        ]
+
+    @pytest.mark.parametrize(
+        "remove_file", [True, False], ids=["missing_file", "no_library_schema"]
+    )
+    def test_an_unusable_origin_is_reported_and_the_primary_still_works(
+        self,
+        shared_catalogue: tuple[_Env, TestClient, Path],
+        remove_file: bool,
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        broken_key = _broken_origin(
+            primary.tmp_path, shared_root, remove_file=remove_file
+        )
+        # The DEFAULT answer stays the aggregate array; source HEALTH is opt-in
+        # and this request is the only thing that changes shape.
+        assert isinstance(client.get("/strategy-library").json(), list)
+
+        response = client.get("/strategy-library", params={"include_sources": "true"})
+
+        # Availability is PER ORIGIN and partial: an origin this build cannot
+        # read must not take the primary catalogue down with it, and must not
+        # borrow a qualifier it never measured.
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert isinstance(body, dict), (
+            "Missing opt-in catalogue source-health envelope: include_sources=true must "
+            "answer {strategies, unavailable_origins, partial}, and the default array shape "
+            f"came back instead ({body!r})"
+        )
+        assert _STRATEGY_ID in json.dumps(body["strategies"]), (
+            "the primary catalogue entries disappeared with a broken origin"
+        )
+        assert body["partial"] is True
+        unavailable = body["unavailable_origins"]
+        assert len(unavailable) == 1, (
+            "expected exactly the one registered origin this build cannot read; a per-primary-"
+            f"group duplicate or a dropped entry is a different fault ({unavailable!r})"
+        )
+        (entry,) = unavailable
+        assert entry["origin_key"] == broken_key, (
+            "the unusable origin is not reported by its opaque key, so the operator cannot "
+            "tell 'nothing was ever published here' from 'something is here and I cannot "
+            "see it'"
+        )
+        # A reason, not a diagnostic dump: non-empty, and the entry carries
+        # NOTHING that names the origin's database. The literal reason text is
+        # not pinned -- no invented reason code -- and the entry shape is the
+        # decided {origin_key, reason}, which is what structurally refuses a
+        # path field. A blanket ".db" refusal is NOT asserted: it is not a
+        # privacy contract and human metadata may legitimately contain it.
+        assert entry["reason"].strip()
+        assert set(entry) == {"origin_key", "reason"}
+        flattened = json.dumps(body)
+        assert "database_path" not in flattened
+        assert not _leaked(flattened, str(shared_root))
+        assert not _leaked(flattened, str(primary.tmp_path))
+
+
+# --- the dossier and action routing of a federated origin -----------------
+
+
+class TestOriginBoundStrategyDossiers:
+    """A dossier is answered by the source it is asked FOR, or not at all.
+
+    The catalogue already lists every registered origin, and the DOSSIER is
+    where that origin was previously lost: the detail route resolved against the
+    served database only, so an external version was a wrong-database 404 and a
+    COLLIDING version id answered with the primary's own evidence.
+    `origin_key` is the same opaque selector the listing tags each group with --
+    never a path, and never a reason to fall back to the primary.
+    """
+
+    def test_an_external_version_is_read_from_its_own_origin(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+        assert registration is not None
+
+        response = client.get(
+            f"/strategy-library/{_STRATEGY_ID}/versions/{external.version_id}",
+            params={"origin_key": registration.origin_key},
+        )
+
+        assert response.status_code == 200, (
+            "an external version answers 404: the dossier route ignores the origin selector "
+            "and resolves only against the database this process serves "
+            f"({response.status_code}: {response.text})"
+        )
+        body = response.json()
+        assert body["strategy"]["origin_key"] == registration.origin_key
+        assert body["version"]["version_id"] == external.version_id
+        assert {item["check_kind"] for item in body["evidence"]} == {
+            "compile",
+            "static",
+            "smoke",
+            "semantic",
+        }
+        # Same opaqueness as the listing: an origin's own location is never a
+        # projection, and neither database's private root is quoted.
+        flattened = json.dumps(body)
+        assert "database_path" not in flattened
+        assert not _leaked(flattened, str(shared_root))
+        assert not _leaked(flattened, str(primary.tmp_path))
+
+    def test_a_colliding_version_id_is_answered_by_the_selected_origin(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        colliding = _colliding_catalogue(
+            primary.tmp_path,
+            shared_root,
+            checks={"compile": "failed", "static": "passed"},
+        )
+        registration = register_origin(conn=colliding.conn, artifact_root=shared_root)
+        assert registration is not None
+        # The ambiguity is REAL: the same version id, opposite compile verdicts,
+        # and the primary's own copy is still the passing one.
+        assert colliding.version_id == primary.version_id
+        assert _version_detail(primary, client)["version"]["checks"]["compile"] == "passed"
+
+        response = client.get(
+            f"/strategy-library/{_STRATEGY_ID}/versions/{primary.version_id}",
+            params={"origin_key": registration.origin_key},
+        )
+
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["version"]["version_id"] == primary.version_id
+        assert body["version"]["checks"]["compile"] == "failed", (
+            "the selector was ignored and the PRIMARY dossier answered: this version id is a "
+            "failed compile in the source that was asked for and a passing one in the "
+            f"database this process serves ({body['version']['checks']!r})"
+        )
+        compile_evidence = [
+            item for item in body["evidence"] if item["check_kind"] == "compile"
+        ]
+        assert [item["state"] for item in compile_evidence] == ["failed"]
+
+    @pytest.mark.parametrize(
+        "which", ["primary_only_version", "absent_version"], ids=["primary_only", "absent"]
+    )
+    def test_a_selected_origin_never_falls_back_to_the_primary(
+        self, shared_catalogue: tuple[_Env, TestClient, Path], which: str
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+        assert registration is not None
+        version = primary.version_id if which == "primary_only_version" else "v-no-such-version"
+
+        response = client.get(
+            f"/strategy-library/{_STRATEGY_ID}/versions/{version}",
+            params={"origin_key": registration.origin_key},
+        )
+
+        assert response.status_code == 404, (
+            f"a version the selected origin does not hold answered {response.status_code}: "
+            "serving the primary's copy under another source's selector is a cross-origin "
+            f"substitution ({response.text})"
+        )
+        body = response.json()
+        assert set(body) == {"detail"}
+        assert primary.version_id not in json.dumps(body)
+
+    def test_an_unusable_origin_is_503_and_never_the_primary_dossier(
+        self, shared_catalogue: tuple[_Env, TestClient, Path]
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        # Well-formed and nothing is registered under it, which is the shape a
+        # stale link or a lost descriptor has: unavailable, not absent.
+        unknown = "c" * 64
+
+        response = client.get(
+            f"/strategy-library/{_STRATEGY_ID}/versions/{primary.version_id}",
+            params={"origin_key": unknown},
+        )
+
+        assert response.status_code == 503, (
+            "a well-formed selector naming no registered origin answered "
+            f"{response.status_code}: falling back to the primary serves the wrong source's "
+            f"dossier under an opaque key ({response.text})"
+        )
+        body = response.json()
+        assert set(body) == {"detail"}
+        assert isinstance(body["detail"], str)
+        assert primary.version_id not in json.dumps(body)
+        assert not _leaked(json.dumps(body), str(shared_root))
+
+    @pytest.mark.parametrize(
+        "selector",
+        ["../bad", "C" * 64, "c" * 63, "c" * 65, "not-a-key"],
+        ids=["traversal", "uppercase", "short", "long", "words"],
+    )
+    def test_a_malformed_origin_selector_is_refused_before_any_lookup(
+        self, shared_catalogue: tuple[_Env, TestClient, Path], selector: str
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+
+        response = client.get(
+            f"/strategy-library/{_STRATEGY_ID}/versions/{primary.version_id}",
+            params={"origin_key": selector},
+        )
+
+        assert response.status_code == 422, (
+            f"a selector {selector!r} is not an opaque origin key and answered "
+            f"{response.status_code}: an ignored selector is a dossier from the wrong source "
+            f"({response.text})"
+        )
+        body = response.json()
+        assert set(body) == {"detail"}
+        assert primary.version_id not in json.dumps(body)
+        assert not _leaked(json.dumps(body), str(shared_root))
+
+    def test_an_external_reuse_preview_is_refused_as_unsupported(
+        self,
+        shared_catalogue: tuple[_Env, TestClient, Path],
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        primary, client, shared_root = shared_catalogue
+        external = _external_catalogue(primary.tmp_path, shared_root)
+        registration = register_origin(conn=external.conn, artifact_root=shared_root)
+        assert registration is not None
+        evaluated: list[object] = []
+
+        from rtb.strategy_library import preview as preview_module
+
+        original = preview_module.StrategyLibraryPreviewService.preview_reuse
+
+        def _spy(self: object, request: object) -> object:
+            # Delegating on purpose: a poison that raised would turn the current
+            # wrong-database answer into a server error, and what is being
+            # measured is THAT the evaluator never runs, not that it cannot.
+            evaluated.append(request)
+            return original(self, request)
+
+        monkeypatch.setattr(
+            preview_module.StrategyLibraryPreviewService, "preview_reuse", _spy
+        )
+
+        response = client.get(
+            f"/strategy-library/{_STRATEGY_ID}/versions/{external.version_id}/reuse-preview",
+            params={"origin_key": registration.origin_key},
+        )
+
+        assert response.status_code == 409, (
+            "evaluation across origins is not authorized and answered "
+            f"{response.status_code} instead of an explicit unsupported refusal "
+            f"({response.text})"
+        )
+        assert evaluated == [], (
+            "the external reuse preview ran the compatibility evaluator -- and therefore the "
+            "profile lookup -- before refusing"
+        )
+        body = response.json()
+        assert set(body) == {"detail"}
+        assert body["detail"].strip()
+        assert not _leaked(json.dumps(body), str(shared_root))
+        assert not _leaked(json.dumps(body), str(primary.tmp_path))
 
 
 # --- the preview --------------------------------------------------------
