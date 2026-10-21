@@ -213,7 +213,7 @@
     "odd/tasks/run-usdjpy-turtle-unattended.md",
     "odd/tasks/run-xtiusd-turtle-unattended.md"
   ],
-  "merge_status": "PENDING_REVIEW: feature-chain publication only; global baseline lint is not clean.",
+  "merge_status": "All six children MERGED into tracker; main integration next after pinned-head gate.",
   "notes": [
     "One honest dependency/cohesion slicing pass. Several units exceed the advisory400-line budget; shared control-plane integration and frozen fixture assets remain cohesive rather than code-golfed.",
     "These are current-file line counts, not authored diff-line counts.",
@@ -335,5 +335,45 @@
     }
   ],
   "publication_status": "PUSHED: tracker and six child heads; all seven PRs confirmed DRAFT, no main merge.",
-  "tracker_pr": 276
+  "tracker_pr": 276,
+  "integrated_children": [
+    {
+      "pr": 277,
+      "head": "806661f2c624f954ff0cc6e9d920b5311d45e6b6",
+      "merge_commit": "165f537e498d0895bf3c95612212dbe8f25d2014",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 278,
+      "head": "6b19c3bcb3145d9b5cc211312a3014189b0074e9",
+      "merge_commit": "bd47b816de89808598bacfdb0b7119617d9b8409",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 279,
+      "head": "54bdcb30418cd68a6dd3b8bf1f80bf1df485fcfc",
+      "merge_commit": "2b1de5cbcb623964d8b6862f52ad4c87f286ee16",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 280,
+      "head": "9483ccd77b4b143e6d83a946305f92479d669120",
+      "merge_commit": "0d591e9257218a5fd99aa039bcc733fa3acac2ef",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 281,
+      "head": "8c170f95a30c26425c26e3ea5c6fd5fe09aae30e",
+      "merge_commit": "b39dfe064acc1c2f89298acdfc4045025fc93849",
+      "base": "feat/h1-bb-atr-integration"
+    },
+    {
+      "pr": 282,
+      "head": "0fd7da692f7cc5b6ca2ed3d23cde7fbefdfeaa4d",
+      "merge_commit": "9f184b606b62143e2e2f02b161c98b42e6a4f7bf",
+      "base": "feat/h1-bb-atr-integration"
+    }
+  ],
+  "integrated_tracker_commit": "9f184b606b62143e2e2f02b161c98b42e6a4f7bf",
+  "verified_integration_tree": "fc5e4d01c34986c5806538bffaa3e27c26b7b787"
 }

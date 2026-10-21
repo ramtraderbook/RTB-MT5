@@ -1,6 +1,6 @@
 # Close H1 BB-ATR testing and synchronize delivery
 
-Status: Operator explicitly requested main integration and full Git synchronization. Resolve the inherited code-lint gate, independently check the changed test modules, integrate the selected chain, and verify local main equals origin/main. EA testing remains CLOSED; no new native runs.
+Status: Lint gate resolved and six child PRs MERGED into tracker. Final main merge and local/remote equality verification in progress. EA testing remains CLOSED.
 
 ## Authority and scope
 The operator explicitly authorized appropriate commits, pushes and integration, then selected `feature-branch-chain` for `github.com/ramtraderbook/RTB-MT5` using the existing Git session. Preserve all historical research, failed verdicts, operational databases, ignored artifacts and other worktrees. No force push, reset, destructive cleanup, account trading or unrelated feature work.
@@ -36,7 +36,7 @@ Selected strategy: `feature-branch-chain`. Local observation before new writes: 
       - Scoped lint: `./.venv/Scripts/python.exe -m ruff check backend/tests/test_one_session_research_flow.py` â†’ `All checks passed!`.
       - Net scope: test-only, 1 file, 3 one-line fixture corrections; no app/EA logic, no Native/compiler/MT5/research runs, no network, no Git writes. This closes the 3 remaining failures of the D3 source-current coverage observation (2967 PASS / 3 FAIL); no full-suite rerun was performed, so no fresh global count is claimed.
 - [x] D4 - DONE: seed72cd1f3e and six coherent units committed; atomic push confirmed all seven feature refs. Approved issue275; draft tracker276 and children277-282 confirmed with exact bases and one type label each. No force push, AI attribution, or Native continuation.
-- [ ] D5 - MAIN MERGE BLOCKED/PENDING: global Ruff retains35 baseline diagnostics, review is outstanding and intermediate child trees were not individually executed. Feature refs are synchronized and tracked worktree clean. Six unrelated trackers and local runtime/cache/backups are deliberately preserved outside this delivery.
+- [ ] D5 - Final main merge/synchronization IN PROGRESS. Prior35-lint blocker resolved; independent194 tests/global lint and source-snapshot imports passed. Six child PRs integrated. Preserve unrelated local files; no EA runs.
 
 ## Known blocker and evidence
 `backend/tests/test_flow_bb_atr_own_close_observer.py` directly reads ignored `backend/var/missions/20261017-xauusd-h1-bb-atr-continuous-is-003/inputs/strategy-design.json` in two unguarded tests. A clean clone would fail; fix the fixture dependency before publication. Related new source configurations and sibling test modules must travel with their dependent tests.
@@ -83,7 +83,7 @@ The operator requested merge to main and synchronization on this turn. GitHub al
 
 - [x] M1 - Correct only the35 inherited lint diagnostics in four test modules; preserve assertions and application/EA behavior. Delegated bounded writer; lint-only changes have no meaningful behavioral RED, so observe lint RED/GREEN and existing non-native tests instead.
 - [x] M2 - Independent canonical194/194 PASS in four test modules, global code Ruff GREEN; all569 assertion ASTs preserved. Six committed child snapshots passed isolated source imports from their own TEMP trees (syntax/import proof, not full per-child suites). No Native/operational DB access. GitHub main protectedfalse; rulesets API unavailable403(plan), ordinary non-admin merge will enforce target policy.
-- [ ] M3 - Integrate reviewed eligible child branches into the tracker without losing later child changes or force-updating refs; preserve chain evidence and exact remote heads.
+- [x] M3 - PRs277-282 merged normally into tracker with pinned source heads, after serial retargeting preserved isolated unit diffs. Tracker9f184b60 tree exactly equals checked source0fd7da69 tree fc5e4d01. No force push, branch deletion, admin bypass, or Native actions.
 - [ ] M4 - Merge final tracker into main only after required checks, fast-forward local main, and verify local main/origin/main/GitHub main equality and preserved excluded files. No Native/operational DB actions.
 
 ## M1 lint-correction evidence (bounded writer, 2026 session)
@@ -109,3 +109,14 @@ The operator requested merge to main and synchronization on this turn. GitHub al
 ## Main-merge gate resolution
 
 Independent M2: orchestrator47 + profile-binding102 + report-emission20 + migration09325 =194 unique canonical PASS, no environment path workaround. Earlier scoped2970/frontend1191+7skip evidence remains qualified historical scope, not a fresh full-suite run. Global Ruff on backend/src, backend/tests and scripts now passes. All569 assertion ASTs unchanged; seven named fake functions preserve lambda arguments/defaults/returned expressions. No application, EA, SQL or policy behavior changed. The prior35-lint blocker is resolved. Current test files are CRLF; pre-writer physical EOL preservation was not independently established, while normalized diff and AST proof are preserved. Six archived child commits passed isolated imports; no full suite per intermediate child is claimed.
+
+## Observed child integration
+
+- PR277 MERGED into `feat/h1-bb-atr-integration` at `165f537e498d0895bf3c95612212dbe8f25d2014`; source head `806661f2c624f954ff0cc6e9d920b5311d45e6b6`.
+- PR278 MERGED into `feat/h1-bb-atr-integration` at `bd47b816de89808598bacfdb0b7119617d9b8409`; source head `6b19c3bcb3145d9b5cc211312a3014189b0074e9`.
+- PR279 MERGED into `feat/h1-bb-atr-integration` at `2b1de5cbcb623964d8b6862f52ad4c87f286ee16`; source head `54bdcb30418cd68a6dd3b8bf1f80bf1df485fcfc`.
+- PR280 MERGED into `feat/h1-bb-atr-integration` at `0d591e9257218a5fd99aa039bcc733fa3acac2ef`; source head `9483ccd77b4b143e6d83a946305f92479d669120`.
+- PR281 MERGED into `feat/h1-bb-atr-integration` at `b39dfe064acc1c2f89298acdfc4045025fc93849`; source head `8c170f95a30c26425c26e3ea5c6fd5fe09aae30e`.
+- PR282 MERGED into `feat/h1-bb-atr-integration` at `9f184b606b62143e2e2f02b161c98b42e6a4f7bf`; source head `0fd7da692f7cc5b6ca2ed3d23cde7fbefdfeaa4d`.
+
+The final tracker/source tree equality was checked with Git tree objects before this documentation-only integration record. Main was still69a62192 at that observation. PR282 type changed from docs to chore to reflect its test-only lint gate repair; exactly one type label preserved. The first gh label-edit CLI failed without changing the label, confirmed by readback; the idempotent target-bound REST update then applied type:chore. No merge action was replayed.
