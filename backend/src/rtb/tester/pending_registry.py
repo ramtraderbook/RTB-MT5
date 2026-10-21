@@ -15,6 +15,7 @@ import os
 import re
 import stat
 from dataclasses import dataclass
+from enum import Enum, auto
 from pathlib import Path
 
 from rtb.tester.errors import BacktestError
@@ -25,7 +26,14 @@ class PendingRegistryRefusal(BacktestError):
     """Captured custody or one-use issuance is unavailable/uncertain."""
 
 
-def _observe_custody(path: Path) -> None:
+class _OwnerPolicy(Enum):
+    CURRENT_USER = auto()
+    CAPTURED_ANCHOR = auto()
+
+
+def _observe_custody(
+    path: Path, *, owner_policy: _OwnerPolicy = _OwnerPolicy.CURRENT_USER,
+) -> None:
     """Read-only Windows owner/DACL observation; no ACL or ownership mutation.
 
     Ignore inherit-only rules for this object, but independently inspect every
@@ -53,7 +61,11 @@ def _observe_custody(path: Path) -> None:
         owner = sd.GetSecurityDescriptorOwner()
         stringify = win32security.ConvertSidToStringSid
         allowed = {stringify(user), "S-1-5-18", "S-1-5-32-544"}
-        if owner is None or stringify(owner) != stringify(user):
+        if owner is None or not (
+            stringify(owner) == stringify(user)
+            or (owner_policy is _OwnerPolicy.CAPTURED_ANCHOR
+                and stringify(owner) == "S-1-5-32-544")
+        ):
             raise PendingRegistryRefusal("pending object is not current-user owned")
         dacl = sd.GetSecurityDescriptorDacl()
         if dacl is None:
@@ -81,7 +93,9 @@ def _validate_aces(aces, allowed: set[str], stringify) -> None:
             raise PendingRegistryRefusal("foreign writable pending principal")
 
 
-def _identity(path: Path, *, directory: bool) -> tuple[int, int, int]:
+def _identity(
+    path: Path, *, directory: bool, owner_policy: _OwnerPolicy = _OwnerPolicy.CURRENT_USER,
+) -> tuple[int, int, int]:
     """Inspect all ancestors for aliases; custody applies only to mutable objects."""
     if not path.is_absolute() or os.path.normcase(str(path)) != os.path.normcase(
         os.path.realpath(path)
@@ -97,7 +111,7 @@ def _identity(path: Path, *, directory: bool) -> tuple[int, int, int]:
         raise PendingRegistryRefusal("pending object has invalid type")
     if info.st_ino == 0 or (not directory and info.st_nlink != 1):
         raise PendingRegistryRefusal("pending object has invalid identity/link count")
-    _observe_custody(path)
+    _observe_custody(path, owner_policy=owner_policy)
     return info.st_dev, info.st_ino, info.st_nlink
 
 
@@ -139,13 +153,19 @@ class PendingRegistryAuthority:
             authority = object.__new__(cls)
             object.__setattr__(authority, "root", root)
             object.__setattr__(authority, "profile_sha256", profile.canonical_sha256())
-            object.__setattr__(authority, "_root_identity", _identity(root, directory=True))
+            object.__setattr__(authority, "_root_identity", authority._anchor_identity(root))
             object.__setattr__(
-                authority, "_files_identity", _identity(root / "Files", directory=True),
+                authority, "_files_identity", authority._anchor_identity(root / "Files"),
             )
             return authority
         except (OSError, ValueError) as exc:
             raise PendingRegistryRefusal("captured pending root unavailable") from exc
+
+    def _anchor_identity(self, path: Path) -> tuple[int, int, int]:
+        """Only the two exact captured environmental directories may trust Admin ownership."""
+        if path not in (self.root, self.root / "Files"):
+            raise PendingRegistryRefusal("pending anchor is not a captured directory")
+        return _identity(path, directory=True, owner_policy=_OwnerPolicy.CAPTURED_ANCHOR)
 
     def require_profile(self, profile: TesterExecutionProfile) -> None:
         if (profile.canonical_sha256() != self.profile_sha256
@@ -155,8 +175,8 @@ class PendingRegistryAuthority:
 
     def recheck(self) -> None:
         try:
-            if (_identity(self.root, directory=True) != self._root_identity
-                    or _identity(self.root / "Files", directory=True) != self._files_identity):
+            if (self._anchor_identity(self.root) != self._root_identity
+                    or self._anchor_identity(self.root / "Files") != self._files_identity):
                 raise PendingRegistryRefusal("captured pending root identity changed")
         except OSError as exc:
             raise PendingRegistryRefusal("captured pending root disappeared") from exc

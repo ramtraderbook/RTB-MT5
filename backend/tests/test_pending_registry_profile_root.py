@@ -33,7 +33,7 @@ def test_symlink_component_refuses(tmp_path, monkeypatch):
         alias.symlink_to(root, target_is_directory=True)
     except OSError:
         pytest.skip("host does not grant symlink creation")
-    monkeypatch.setattr(registry, "_observe_custody", lambda path: None)
+    monkeypatch.setattr(registry, "_observe_custody", lambda path, **_policy: None)
     with pytest.raises(registry.PendingRegistryRefusal):
         registry.PendingRegistryAuthority.from_profile(
             replace(_profile(), commondata_path=str(alias))
@@ -43,7 +43,7 @@ def test_symlink_component_refuses(tmp_path, monkeypatch):
 def test_profile_conflict_refuses(tmp_path, monkeypatch):
     root = tmp_path / "root"
     (root / "Files").mkdir(parents=True)
-    monkeypatch.setattr(registry, "_observe_custody", lambda path: None)
+    monkeypatch.setattr(registry, "_observe_custody", lambda path, **_policy: None)
     profile = replace(_profile(), commondata_path=str(root))
     authority = registry.PendingRegistryAuthority.from_profile(profile)
     with pytest.raises(registry.PendingRegistryRefusal):
@@ -60,7 +60,7 @@ def test_supplied_profile_conflict_precedes_all_probes(route, tmp_path, monkeypa
 
     root = tmp_path / "root"
     (root / "Files").mkdir(parents=True)
-    monkeypatch.setattr(registry, "_observe_custody", lambda path: None)
+    monkeypatch.setattr(registry, "_observe_custody", lambda path, **_policy: None)
     profile = replace(_profile(), commondata_path=str(root))
     authority = registry.PendingRegistryAuthority.from_profile(profile)
     def forbidden(*args, **kwargs):

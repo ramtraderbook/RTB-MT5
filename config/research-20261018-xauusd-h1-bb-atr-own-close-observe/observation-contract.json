@@ -1,0 +1,18 @@
+{
+  "revision": "20261018-xauusd-h1-bb-atr-r2-own-close-observer-001",
+  "baseline": "config/research-20261017-xauusd-h1-bb-atr-quote-causality/strategy.mq5",
+  "baseline_sha256": "6c6ab61edc5dcae9d7175ec0897626d7b4f0f0a84b1aa83369b8e344c8015f17",
+  "control_projection": "Strip paired OWN_CLOSE_OBSERVER BEGIN/END blocks, then reverse the sole OC_Friday(bar, own); replacement to Decision(bar, 0, false, own, 0.0, true, true, false);. Result must equal baseline bytes; this is not pure deletion.",
+  "temporal_authority": "Each callback starts invalid. Existing positive now/bar must satisfy now >= bar and now-bar < 3600 before any authority. Bar and now cannot regress below last valid highwater; equal-time callbacks remain valid. Rejected frames preserve prior valid budgets/highwater/snapshots and cannot learn/project positive proof, query, commit snapshots, or emit extra records. Friday retains its unknown-omitted record. Forward valid bars alone reset budgets; no independent clock reads or native temporal proof.",
+  "additional_history_queries_per_h1_max": 4,
+  "additional_positive_signal_eval_per_h1_max": 1,
+  "additional_emission_book_attempts_per_h1_max": 1,
+  "history_triggers": "One seed per observed H1; complete snapshot identity loss, ticket replacement, volume decrease, or EA close attempt. Order permutation is not loss.",
+  "positive_authority": "Successful checked Trade_ReadOwnCloseBetween AND true, current observed H1 only. Original successful core history query may supply the same proof.",
+  "unknown_policy": "Failed, false, saturated, or unobserved history never asserts a positive or negative close fact. Friday omits unknown close_in_bar. Early-return gaps omit extra observations.",
+  "exit_policy": "Every EA close attempt suppresses additional phase1 exit0 for that callback, irrespective of ACK. Later callbacks may emit from checked same-bar positive history. Original phase0 release logging is byte-identical.",
+  "placement": "Additional history reads only after original management before guaranteed Friday or non-new-bar returns. No extra reads on entry-continuation paths.",
+  "isolation": "Only OC_ helpers and oc_ state added. Trading code, inputs, guards, returns, pending behavior and trade-call ordering preserved by exact control projection.",
+  "limitations": "Source contracts and clearly synthetic official parser/evaluator fixtures only; no executable MQL runner, native compilation, timing/noninterference, broker concurrency, actual example observation, mint eligibility, pipeline readiness or realized-risk proof.",
+  "noNativeVerified": true
+}

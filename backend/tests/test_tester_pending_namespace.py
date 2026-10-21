@@ -56,7 +56,7 @@ def test_profile_custody_is_provisioned_before_send_and_never_reissued(run, tmp_
 
     root = tmp_path / "common"
     (root / "Files").mkdir(parents=True)
-    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path: None)
+    monkeypatch.setattr(pending_registry, "_observe_custody", lambda path, **_policy: None)
     profile = replace(_profile(), commondata_path=str(root))
     authority = pending_registry.PendingRegistryAuthority.from_profile(profile)
     invoke, _, captured = run
