@@ -1479,10 +1479,19 @@ bool RtbPending_Integer(const ulong ticket, const bool history,
   {
    return history ? HistoryOrderGetInteger(ticket, field, value) : OrderGetInteger(field, value);
   }
+// OBSERVER BEGIN
+bool g_pending_double_read_ok = false;
+string g_pending_double_observed = "unavailable";
+// OBSERVER END
 bool RtbPending_Double(const ulong ticket, const bool history,
                         const ENUM_ORDER_PROPERTY_DOUBLE field, double &value)
   {
    bool ok = history ? HistoryOrderGetDouble(ticket, field, value) : OrderGetDouble(field, value);
+// OBSERVER BEGIN
+   g_pending_double_read_ok = ok;
+   g_pending_double_observed = "unavailable";
+   if(ok) g_pending_double_observed = StringFormat("%.17g", value);
+// OBSERVER END
    return ok && MathIsValidNumber(value);
   }
 bool RtbPending_String(const ulong ticket, const bool history,
@@ -1491,39 +1500,112 @@ bool RtbPending_String(const ulong ticket, const bool history,
    return history ? HistoryOrderGetString(ticket, field, value) : OrderGetString(field, value);
   }
 
+// OBSERVER BEGIN
+// Failure-only, capped per instance; counts are not occurrence totals.
+int g_observation_count = 0;
+bool RtbPending_Failed(const bool failed, const SStrategyContext &ctx,
+                       const ulong ticket, const bool history, const string predicate,
+                       const string observed = "unavailable", const string expected = "true")
+  {
+   if(failed && ctx.diagnostic && g_observation_count < 128)
+     {
+      g_observation_count++;
+      string actual = observed, target = expected, cause = "comparison_or_selection";
+      if(StringFind(predicate, "checked_getter:") == 0)
+        {
+         // Read only AFTER the checked getter argument has finished evaluating.
+         actual = g_pending_double_observed;
+         target = "successful getter and finite number";
+         cause = g_pending_double_read_ok ? "nonfinite" : "getter_failure";
+        }
+      else if(StringFind(predicate, "getter:") == 0)
+         cause = "getter_failure";
+      Signal_Log(ctx, "pending_predicate", StringFormat("ticket=%I64u;history=%d;predicate=%s;observed=%s;expected=%s;cause=%s",
+                 ticket, history ? 1 : 0, predicate, actual, target, cause));
+     }
+   return failed;
+  }
+// OBSERVER END
+// TICK METADATA OBSERVER BEGIN
+bool g_pending_tick_metadata_seen = false;
+// TICK METADATA OBSERVER END
+// PRICE IDENTITY BEGIN
+// Return a certified positive integer cell, or zero (unsupported/off-grid).
+// Binary64 division error is <= u/(1-u)*abs(q), u=DBL_EPSILON/2.
+// After the early residual test, q and n satisfy Sterbenz: q-n is exact.
+// 2*DBL_EPSILON*max(q,n) exceeds that division error by nearly 4x;
+// this slack also covers rounding the bound and residual+bound addition.
+// Charge all uncertainty to the existing 1e-7 grid tolerance, not slippage.
+double RtbPending_PriceCell(const double price, const double tick)
+  {
+   if(!MathIsValidNumber(price) || price < DBL_MIN
+      || !MathIsValidNumber(tick) || tick < DBL_MIN) return 0.0;
+   double q = price / tick;
+   if(!MathIsValidNumber(q) || q < 0.5 || q >= 9007199254740992.0) return 0.0;
+   double n = MathRound(q);
+   if(n < 1.0 || n >= 9007199254740992.0) return 0.0;
+   double d = MathAbs(q - n);
+   if(d > 1e-7) return 0.0;
+   double budget = 2.0 * DBL_EPSILON * MathMax(MathAbs(q), MathAbs(n));
+   if(budget >= 1e-7 || d + budget >= 1e-7) return 0.0;
+   return n;
+  }
+
+bool RtbPending_SamePrice(const double observed, const double requested, const double tick)
+  {
+   double cell = RtbPending_PriceCell(requested, tick);
+   return cell > 0.0 && RtbPending_PriceCell(observed, tick) == cell;
+  }
+// PRICE IDENTITY END
 bool RtbPending_Order(const SStrategyContext &ctx, const RtbPending_Request &request,
                        const ulong ticket, const ulong saved_setup, const bool history,
                        ulong &setup, long &state, double &remaining)
   {
-   if(ticket == 0 || (history ? !HistoryOrderSelect(ticket) : !OrderSelect(ticket))) return false;
+   if(RtbPending_Failed((ticket == 0), ctx, ticket, history, "ticket_zero", StringFormat("%I64u", ticket), "nonzero" /*OBS*/) || RtbPending_Failed(((history ? !HistoryOrderSelect(ticket) : !OrderSelect(ticket))), ctx, ticket, history, "order_select" /*OBS*/)) return false;
    long magic, type, time_type, expiry, filling, stamp, observed_ticket;
    double entry, sl, tp, initial, stoplimit;
+   // Checked runtime metadata, never point/digits or a cached default.
+   double tick = 0.0;
+   if(!SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick)
+      || !MathIsValidNumber(tick) || tick < DBL_MIN)
+     {
+      RtbPending_Failed(true, ctx, ticket, history, "trade_tick_metadata");
+      return false;
+     }
+   // TICK METADATA OBSERVER BEGIN
+   if(ctx.diagnostic && !g_pending_tick_metadata_seen)
+     {
+      g_pending_tick_metadata_seen = true;
+      Signal_Log(ctx, "pending_tick_metadata", StringFormat("first_only=1;symbol=%s;trade_tick_size=%.17g;ticket=%I64u;history=%d",
+                 ctx.symbol, tick, ticket, history ? 1 : 0));
+     }
+   // TICK METADATA OBSERVER END
    string symbol;
-   if(!RtbPending_Integer(ticket, history, ORDER_TICKET, observed_ticket)
-      || (ulong)observed_ticket != ticket
-      || !RtbPending_Integer(ticket, history, ORDER_MAGIC, magic) || magic != ctx.magic
-      || !RtbPending_String(ticket, history, ORDER_SYMBOL, symbol) || symbol != ctx.symbol
-      || !RtbPending_Integer(ticket, history, ORDER_TYPE, type)
-      || type != (request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP)
-      || !RtbPending_Integer(ticket, history, ORDER_TYPE_TIME, time_type) || time_type != ORDER_TIME_SPECIFIED
-      || !RtbPending_Integer(ticket, history, ORDER_TIME_EXPIRATION, expiry) || (ulong)expiry != request.expiry
-      || !RtbPending_Integer(ticket, history, ORDER_TYPE_FILLING, filling) || filling != ORDER_FILLING_RETURN
-      || !RtbPending_Integer(ticket, history, ORDER_TIME_SETUP_MSC, stamp) || stamp <= 0
-      || (saved_setup > 0 && (ulong)stamp != saved_setup)
-      || !RtbPending_Integer(ticket, history, ORDER_STATE, state)
-      || !RtbPending_Double(ticket, history, ORDER_PRICE_OPEN, entry) || entry != request.entry
-      || !RtbPending_Double(ticket, history, ORDER_SL, sl) || sl != request.sl
-      || !RtbPending_Double(ticket, history, ORDER_TP, tp) || tp != request.tp
-      || !RtbPending_Double(ticket, history, ORDER_PRICE_STOPLIMIT, stoplimit) || stoplimit != 0.0
-      || !RtbPending_Double(ticket, history, ORDER_VOLUME_INITIAL, initial) || initial != request.volume
-      || !RtbPending_Double(ticket, history, ORDER_VOLUME_CURRENT, remaining)
-      || remaining < 0.0 || remaining > initial) return false;
+   if(RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TICKET, observed_ticket)), ctx, ticket, history, "getter:ORDER_TICKET" /*OBS*/)
+      || RtbPending_Failed(((ulong)observed_ticket != ticket), ctx, ticket, history, "ORDER_TICKET", StringFormat("%I64u", (ulong)observed_ticket), StringFormat("%I64u", ticket) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_MAGIC, magic)), ctx, ticket, history, "getter:ORDER_MAGIC" /*OBS*/) || RtbPending_Failed((magic != ctx.magic), ctx, ticket, history, "ORDER_MAGIC", StringFormat("%I64d", magic), StringFormat("%I64d", ctx.magic) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_String(ticket, history, ORDER_SYMBOL, symbol)), ctx, ticket, history, "getter:ORDER_SYMBOL" /*OBS*/) || RtbPending_Failed((symbol != ctx.symbol), ctx, ticket, history, "ORDER_SYMBOL", symbol, ctx.symbol /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE, type)), ctx, ticket, history, "getter:ORDER_TYPE" /*OBS*/)
+      || RtbPending_Failed((type != (request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP)), ctx, ticket, history, "ORDER_TYPE", StringFormat("%I64d", type), StringFormat("%d", request.buy ? ORDER_TYPE_BUY_STOP : ORDER_TYPE_SELL_STOP) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_TIME, time_type)), ctx, ticket, history, "getter:ORDER_TYPE_TIME" /*OBS*/) || RtbPending_Failed((time_type != ORDER_TIME_SPECIFIED), ctx, ticket, history, "ORDER_TYPE_TIME", StringFormat("%I64d", time_type), StringFormat("%d", ORDER_TIME_SPECIFIED) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TIME_EXPIRATION, expiry)), ctx, ticket, history, "getter:ORDER_TIME_EXPIRATION" /*OBS*/) || RtbPending_Failed(((ulong)expiry != request.expiry), ctx, ticket, history, "ORDER_TIME_EXPIRATION", StringFormat("%I64u", (ulong)expiry), StringFormat("%I64u", request.expiry) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TYPE_FILLING, filling)), ctx, ticket, history, "getter:ORDER_TYPE_FILLING" /*OBS*/) || RtbPending_Failed((filling != ORDER_FILLING_RETURN), ctx, ticket, history, "ORDER_TYPE_FILLING", StringFormat("%I64d", filling), StringFormat("%d", ORDER_FILLING_RETURN) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_TIME_SETUP_MSC, stamp)), ctx, ticket, history, "getter:ORDER_TIME_SETUP_MSC" /*OBS*/) || RtbPending_Failed((stamp <= 0), ctx, ticket, history, "setup_positive", StringFormat("%I64d", stamp), ">0" /*OBS*/)
+      || RtbPending_Failed(((saved_setup > 0 && (ulong)stamp != saved_setup)), ctx, ticket, history, "setup_identity", StringFormat("%I64u", (ulong)stamp), StringFormat("%I64u", saved_setup) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Integer(ticket, history, ORDER_STATE, state)), ctx, ticket, history, "getter:ORDER_STATE" /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_PRICE_OPEN, entry)), ctx, ticket, history, "checked_getter:ORDER_PRICE_OPEN" /*OBS*/) || RtbPending_Failed((!RtbPending_SamePrice(entry, request.entry, tick)), ctx, ticket, history, "ORDER_PRICE_OPEN", StringFormat("price=%.17g,tick=%.17g", entry, tick), StringFormat("%.17g", request.entry) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_SL, sl)), ctx, ticket, history, "checked_getter:ORDER_SL" /*OBS*/) || RtbPending_Failed((!RtbPending_SamePrice(sl, request.sl, tick)), ctx, ticket, history, "ORDER_SL", StringFormat("price=%.17g,tick=%.17g", sl, tick), StringFormat("%.17g", request.sl) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_TP, tp)), ctx, ticket, history, "checked_getter:ORDER_TP" /*OBS*/) || RtbPending_Failed((request.tp == 0.0 ? tp != 0.0 : !RtbPending_SamePrice(tp, request.tp, tick)), ctx, ticket, history, "ORDER_TP", StringFormat("price=%.17g,tick=%.17g", tp, tick), StringFormat("%.17g", request.tp) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_PRICE_STOPLIMIT, stoplimit)), ctx, ticket, history, "checked_getter:ORDER_PRICE_STOPLIMIT" /*OBS*/) || RtbPending_Failed((stoplimit != 0.0), ctx, ticket, history, "ORDER_PRICE_STOPLIMIT", StringFormat("%.17g", stoplimit), "0" /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_INITIAL, initial)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_INITIAL" /*OBS*/) || RtbPending_Failed((initial != request.volume), ctx, ticket, history, "ORDER_VOLUME_INITIAL", StringFormat("%.17g", initial), StringFormat("%.17g", request.volume) /*OBS*/)
+      || RtbPending_Failed((!RtbPending_Double(ticket, history, ORDER_VOLUME_CURRENT, remaining)), ctx, ticket, history, "checked_getter:ORDER_VOLUME_CURRENT" /*OBS*/)
+      || RtbPending_Failed((remaining < 0.0), ctx, ticket, history, "remaining_negative", StringFormat("%.17g", remaining), ">=0" /*OBS*/) || RtbPending_Failed((remaining > initial), ctx, ticket, history, "remaining_above_initial", StringFormat("%.17g", remaining), StringFormat("<=%.17g", initial) /*OBS*/)) return false;
    if(history)
      {
       long done;
       datetime now = TimeCurrent();
-      if(!RtbPending_Integer(ticket, true, ORDER_TIME_DONE_MSC, done)
-         || done < stamp || done <= 0 || now <= 0 || (ulong)done / 1000 > (ulong)now)
+      if(RtbPending_Failed((!RtbPending_Integer(ticket, true, ORDER_TIME_DONE_MSC, done)), ctx, ticket, true, "getter:ORDER_TIME_DONE_MSC" /*OBS*/)
+         || RtbPending_Failed((done < stamp), ctx, ticket, true, "done_before_setup", StringFormat("%I64d", done), StringFormat(">=%I64d", stamp) /*OBS*/) || RtbPending_Failed((done <= 0), ctx, ticket, true, "done_positive", StringFormat("%I64d", done), ">0" /*OBS*/) || RtbPending_Failed((now <= 0), ctx, ticket, true, "done_clock", StringFormat("%I64d", (long)now), ">0" /*OBS*/) || RtbPending_Failed(((ulong)done / 1000 > (ulong)now), ctx, ticket, true, "done_future", StringFormat("%I64u", (ulong)done / 1000), StringFormat("<=%I64u", (ulong)now) /*OBS*/))
          return false;
      }
    setup = (ulong)stamp;
@@ -1538,31 +1620,34 @@ bool RtbPending_Deals(const SStrategyContext &ctx, const RtbPending_Request &req
   {
    executed = 0.0;
    datetime now = TimeCurrent();
-   if(now <= 0 || setup == 0 || setup / 1000 > (ulong)now
-      || !HistorySelect((datetime)(setup / 1000), now + 1)) return false;
+   if(RtbPending_Failed((now <= 0), ctx, ticket, true, "deals_clock", StringFormat("%I64d", (long)now), ">0" /*OBS*/) || RtbPending_Failed((setup == 0), ctx, ticket, true, "deals_setup_zero", StringFormat("%I64u", setup), "nonzero" /*OBS*/) || RtbPending_Failed((setup / 1000 > (ulong)now), ctx, ticket, true, "deals_setup_future", StringFormat("%I64u", setup / 1000), StringFormat("<=%I64u", (ulong)now) /*OBS*/)
+      || RtbPending_Failed((!HistorySelect((datetime)(setup / 1000), now + 1)), ctx, ticket, true, "history_select" /*OBS*/)) return false;
    int total = HistoryDealsTotal();
    for(int i = 0; i < total; i++)
      {
       ulong deal = HistoryDealGetTicket(i);
       long order;
-      if(deal == 0 || !HistoryDealGetInteger(deal, DEAL_ORDER, order)) return false;
+      if(RtbPending_Failed((deal == 0), ctx, ticket, true, "deal_ticket_zero", StringFormat("%I64u", deal), "nonzero" /*OBS*/) || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_ORDER, order)), ctx, ticket, true, "getter:DEAL_ORDER" /*OBS*/)) return false;
       if((ulong)order != ticket) continue;
       long magic, type, stamp, entry;
       string symbol;
       double volume;
-      if(!HistoryDealGetInteger(deal, DEAL_MAGIC, magic) || magic != ctx.magic
-         || !HistoryDealGetString(deal, DEAL_SYMBOL, symbol) || symbol != ctx.symbol
-         || !HistoryDealGetInteger(deal, DEAL_TYPE, type)
-         || type != (request.buy ? DEAL_TYPE_BUY : DEAL_TYPE_SELL)
-         || !HistoryDealGetInteger(deal, DEAL_TIME_MSC, stamp) || stamp < 0 || (ulong)stamp < setup
-         || !HistoryDealGetInteger(deal, DEAL_ENTRY, entry)
-         || (entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT)
-         || !HistoryDealGetDouble(deal, DEAL_VOLUME, volume)
-         || !MathIsValidNumber(volume) || volume <= 0.0) return false;
+      if(RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_MAGIC, magic)), ctx, ticket, true, "getter:DEAL_MAGIC" /*OBS*/) || RtbPending_Failed((magic != ctx.magic), ctx, ticket, true, "DEAL_MAGIC", StringFormat("%I64d", magic), StringFormat("%I64d", ctx.magic) /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetString(deal, DEAL_SYMBOL, symbol)), ctx, ticket, true, "getter:DEAL_SYMBOL" /*OBS*/) || RtbPending_Failed((symbol != ctx.symbol), ctx, ticket, true, "DEAL_SYMBOL", symbol, ctx.symbol /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_TYPE, type)), ctx, ticket, true, "getter:DEAL_TYPE" /*OBS*/)
+         || RtbPending_Failed((type != (request.buy ? DEAL_TYPE_BUY : DEAL_TYPE_SELL)), ctx, ticket, true, "DEAL_TYPE", StringFormat("%I64d", type), StringFormat("%d", request.buy ? DEAL_TYPE_BUY : DEAL_TYPE_SELL) /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_TIME_MSC, stamp)), ctx, ticket, true, "getter:DEAL_TIME_MSC" /*OBS*/) || RtbPending_Failed((stamp < 0), ctx, ticket, true, "deal_time_negative", StringFormat("%I64d", stamp), ">=0" /*OBS*/) || RtbPending_Failed(((ulong)stamp < setup), ctx, ticket, true, "deal_before_setup", StringFormat("%I64u", (ulong)stamp), StringFormat(">=%I64u", setup) /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetInteger(deal, DEAL_ENTRY, entry)), ctx, ticket, true, "getter:DEAL_ENTRY" /*OBS*/)
+         || RtbPending_Failed(((entry != DEAL_ENTRY_IN && entry != DEAL_ENTRY_OUT && entry != DEAL_ENTRY_INOUT)), ctx, ticket, true, "DEAL_ENTRY", StringFormat("%I64d", entry), "IN|OUT|INOUT" /*OBS*/)
+         || RtbPending_Failed((!HistoryDealGetDouble(deal, DEAL_VOLUME, volume)), ctx, ticket, true, "getter:DEAL_VOLUME" /*OBS*/)
+         || RtbPending_Failed((!MathIsValidNumber(volume)), ctx, ticket, true, "deal_volume_nonfinite", StringFormat("%.17g", volume), "finite" /*OBS*/) || RtbPending_Failed((volume <= 0.0), ctx, ticket, true, "deal_volume_positive", StringFormat("%.17g", volume), ">0" /*OBS*/)) return false;
       executed += volume;
-      if(!MathIsValidNumber(executed) || executed > request.volume) return false;
+      if(RtbPending_Failed((!MathIsValidNumber(executed)), ctx, ticket, true, "executed_nonfinite", StringFormat("%.17g", executed), "finite" /*OBS*/) || RtbPending_Failed((executed > request.volume), ctx, ticket, true, "executed_above_request", StringFormat("%.17g", executed), StringFormat("<=%.17g", request.volume) /*OBS*/)) return false;
      }
-   return total == HistoryDealsTotal();
+// OBSERVER BEGIN
+   int observed_total = HistoryDealsTotal();
+// OBSERVER END
+   return !RtbPending_Failed((!(total == observed_total)), ctx, ticket, true, "deals_total_changed", StringFormat("%d", observed_total), StringFormat("%d", total) /*OBS*/);
   }
 
 ENUM_TRADE_PENDING_STATUS RtbPending_Observe(const SStrategyContext &ctx,
@@ -1572,28 +1657,33 @@ ENUM_TRADE_PENDING_STATUS RtbPending_Observe(const SStrategyContext &ctx,
    ulong ticket, setup;
    long state;
    double remaining, executed;
-   if(row.setup == 0 || !RtbPending_Ulong(row.ticket, ticket)
-      || !RtbPending_DecodeSpec(row.spec, request)) return TRADE_PENDING_UNKNOWN;
+   if(RtbPending_Failed((row.setup == 0), ctx, 0, false, "row_setup_zero", StringFormat("%I64u", row.setup), "nonzero" /*OBS*/) || RtbPending_Failed((!RtbPending_Ulong(row.ticket, ticket)), ctx, 0, false, "row_ticket_invalid" /*OBS*/)
+      || RtbPending_Failed((!RtbPending_DecodeSpec(row.spec, request)), ctx, ticket, false, "row_spec_invalid" /*OBS*/)) return TRADE_PENDING_UNKNOWN;
    if(OrderSelect(ticket))
      {
       if(!RtbPending_Order(ctx, request, ticket, row.setup, false, setup, state, remaining)
-         || state != ORDER_STATE_PLACED || remaining != request.volume
-         || !RtbPending_Deals(ctx, request, ticket, setup, executed) || executed != 0.0)
+         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "live_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((remaining != request.volume), ctx, ticket, false, "live_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)
+         || !RtbPending_Deals(ctx, request, ticket, setup, executed) || RtbPending_Failed((executed != 0.0), ctx, ticket, false, "live_executed", StringFormat("%.17g", executed), "0" /*OBS*/))
          return TRADE_PENDING_UNKNOWN;
       // Re-select/read after history enumeration to detect changed live identity.
       if(!RtbPending_Order(ctx, request, ticket, row.setup, false, setup, state, remaining)
-         || state != ORDER_STATE_PLACED || remaining != request.volume) return TRADE_PENDING_UNKNOWN;
+         || RtbPending_Failed((state != ORDER_STATE_PLACED), ctx, ticket, false, "reread_state", StringFormat("%I64d", state), StringFormat("%d", ORDER_STATE_PLACED) /*OBS*/) || RtbPending_Failed((remaining != request.volume), ctx, ticket, false, "reread_remaining", StringFormat("%.17g", remaining), StringFormat("%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
       return TRADE_PENDING_LIVE;
      }
    if(!RtbPending_Order(ctx, request, ticket, row.setup, true, setup, state, remaining)
       || !RtbPending_Deals(ctx, request, ticket, setup, executed)) return TRADE_PENDING_UNKNOWN;
    // History data does not authorize a terminal claim while that order is live.
-   if(OrderSelect(ticket)) return TRADE_PENDING_UNKNOWN;
+   if(RtbPending_Failed((OrderSelect(ticket)), ctx, ticket, true, "history_still_live", "true", "false" /*OBS*/)) return TRADE_PENDING_UNKNOWN;
    if(state == ORDER_STATE_FILLED && remaining == 0.0 && executed == request.volume)
       return TRADE_PENDING_FILLED;
-   if(executed != 0.0 || remaining != request.volume) return TRADE_PENDING_UNKNOWN;
+   // Archived residual may be zero; only checked unfilled terminal states below settle.
+   if(RtbPending_Failed((executed != 0.0), ctx, ticket, true, "history_executed", StringFormat("%.17g", executed), "0" /*OBS*/) || RtbPending_Failed((remaining != 0.0 && remaining != request.volume), ctx, ticket, true, "history_remaining", StringFormat("%.17g", remaining), StringFormat("0|%.17g", request.volume) /*OBS*/)) return TRADE_PENDING_UNKNOWN;
    if(state == ORDER_STATE_CANCELED) return TRADE_PENDING_CANCELED;
    if(state == ORDER_STATE_EXPIRED) return TRADE_PENDING_EXPIRED;
+// OBSERVER BEGIN
+   RtbPending_Failed(true, ctx, ticket, true, "history_terminal_state",
+                     StringFormat("%I64d", state), "CANCELED|EXPIRED");
+// OBSERVER END
    return TRADE_PENDING_UNKNOWN;
   }
 
@@ -1732,8 +1822,8 @@ bool RtbPending_ValidRequest(const SStrategyContext &ctx, const RtbPending_Reque
       || !MathIsValidNumber(request.cash_risk) || request.cash_risk <= 0.0
       || !SymbolInfoDouble(ctx.symbol, SYMBOL_TRADE_TICK_SIZE, tick)
       || !SymbolInfoDouble(ctx.symbol, SYMBOL_POINT, point) || !MathIsValidNumber(point) || point <= 0.0
-      || !Trade_StopOnTickGrid(request.entry, tick) || !Trade_StopOnTickGrid(request.sl, tick)
-      || (request.tp != 0.0 && !Trade_StopOnTickGrid(request.tp, tick))
+      || RtbPending_PriceCell(request.entry, tick) == 0.0 || RtbPending_PriceCell(request.sl, tick) == 0.0
+      || (request.tp != 0.0 && RtbPending_PriceCell(request.tp, tick) == 0.0)
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_TRADE_MODE, mode)
       || (mode != SYMBOL_TRADE_MODE_FULL && mode != (request.buy ? SYMBOL_TRADE_MODE_LONGONLY : SYMBOL_TRADE_MODE_SHORTONLY))
       || !SymbolInfoInteger(ctx.symbol, SYMBOL_ORDER_MODE, permissions)
