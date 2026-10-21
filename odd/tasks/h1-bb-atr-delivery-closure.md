@@ -1,6 +1,6 @@
 # Close H1 BB-ATR testing and synchronize delivery
 
-Status: Lint gate resolved and six child PRs MERGED into tracker. Final main merge and local/remote equality verification in progress. EA testing remains CLOSED.
+Status: COMPLETE. Six children and final tracker PR276 MERGED into main. Observed local main equals origin/main a7d8cdfe with0/0 divergence before this documentation-only closeout. EA testing CLOSED; no new native runs.
 
 ## Authority and scope
 The operator explicitly authorized appropriate commits, pushes and integration, then selected `feature-branch-chain` for `github.com/ramtraderbook/RTB-MT5` using the existing Git session. Preserve all historical research, failed verdicts, operational databases, ignored artifacts and other worktrees. No force push, reset, destructive cleanup, account trading or unrelated feature work.
@@ -36,7 +36,7 @@ Selected strategy: `feature-branch-chain`. Local observation before new writes: 
       - Scoped lint: `./.venv/Scripts/python.exe -m ruff check backend/tests/test_one_session_research_flow.py` â†’ `All checks passed!`.
       - Net scope: test-only, 1 file, 3 one-line fixture corrections; no app/EA logic, no Native/compiler/MT5/research runs, no network, no Git writes. This closes the 3 remaining failures of the D3 source-current coverage observation (2967 PASS / 3 FAIL); no full-suite rerun was performed, so no fresh global count is claimed.
 - [x] D4 - DONE: seed72cd1f3e and six coherent units committed; atomic push confirmed all seven feature refs. Approved issue275; draft tracker276 and children277-282 confirmed with exact bases and one type label each. No force push, AI attribution, or Native continuation.
-- [ ] D5 - Final main merge/synchronization IN PROGRESS. Prior35-lint blocker resolved; independent194 tests/global lint and source-snapshot imports passed. Six child PRs integrated. Preserve unrelated local files; no EA runs.
+- [x] D5 - Main integration completed through PR276 at a7d8cdfe. Fetched and fast-forwarded local main without reset/force; switched to main with identical code tree. Local main/origin/main equality and0/0 divergence confirmed. Unrelated local files preserved.
 
 ## Known blocker and evidence
 `backend/tests/test_flow_bb_atr_own_close_observer.py` directly reads ignored `backend/var/missions/20261017-xauusd-h1-bb-atr-continuous-is-003/inputs/strategy-design.json` in two unguarded tests. A clean clone would fail; fix the fixture dependency before publication. Related new source configurations and sibling test modules must travel with their dependent tests.
@@ -84,7 +84,7 @@ The operator requested merge to main and synchronization on this turn. GitHub al
 - [x] M1 - Correct only the35 inherited lint diagnostics in four test modules; preserve assertions and application/EA behavior. Delegated bounded writer; lint-only changes have no meaningful behavioral RED, so observe lint RED/GREEN and existing non-native tests instead.
 - [x] M2 - Independent canonical194/194 PASS in four test modules, global code Ruff GREEN; all569 assertion ASTs preserved. Six committed child snapshots passed isolated source imports from their own TEMP trees (syntax/import proof, not full per-child suites). No Native/operational DB access. GitHub main protectedfalse; rulesets API unavailable403(plan), ordinary non-admin merge will enforce target policy.
 - [x] M3 - PRs277-282 merged normally into tracker with pinned source heads, after serial retargeting preserved isolated unit diffs. Tracker9f184b60 tree exactly equals checked source0fd7da69 tree fc5e4d01. No force push, branch deletion, admin bypass, or Native actions.
-- [ ] M4 - Merge final tracker into main only after required checks, fast-forward local main, and verify local main/origin/main/GitHub main equality and preserved excluded files. No Native/operational DB actions.
+- [x] M4 - PR276 MERGED with pinned tracker8c94da88 into main a7d8cdfe. Normal GitHub merge policy, no admin bypass/force/delete. Local main fast-forwarded and equals origin/main. This final bookkeeping is a separate docs-only closeout; no source behavior changed.
 
 ## M1 lint-correction evidence (bounded writer, 2026 session)
 
@@ -120,3 +120,12 @@ Independent M2: orchestrator47 + profile-binding102 + report-emission20 + migrat
 - PR282 MERGED into `feat/h1-bb-atr-integration` at `9f184b606b62143e2e2f02b161c98b42e6a4f7bf`; source head `0fd7da692f7cc5b6ca2ed3d23cde7fbefdfeaa4d`.
 
 The final tracker/source tree equality was checked with Git tree objects before this documentation-only integration record. Main was still69a62192 at that observation. PR282 type changed from docs to chore to reflect its test-only lint gate repair; exactly one type label preserved. The first gh label-edit CLI failed without changing the label, confirmed by readback; the idempotent target-bound REST update then applied type:chore. No merge action was replayed.
+
+## Final observed main synchronization
+
+- Tracker PR276 state MERGED; merge commit `a7d8cdfec7acd3f4f61b7ede90f9bf606a2eee2f`.
+- Children277-282 state MERGED; no source changes lost.
+- Both local main and origin/main observed at the same merge commit, divergence0/0.
+- Global code Ruff GREEN and independent194 canonical tests passed; earlier scoped backend2970/frontend1191+7skip evidence remains qualified, not a fresh global-suite claim.
+- No Native EA executions, actual DB migrations, new campaigns, force pushes or branch deletions during delivery.
+- Unrelated untracked task files, local caches and database backups remain deliberately local; synchronized main does not mean these were uploaded.

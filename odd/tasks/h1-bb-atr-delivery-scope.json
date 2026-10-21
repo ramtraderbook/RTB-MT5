@@ -213,7 +213,7 @@
     "odd/tasks/run-usdjpy-turtle-unattended.md",
     "odd/tasks/run-xtiusd-turtle-unattended.md"
   ],
-  "merge_status": "All six children MERGED into tracker; main integration next after pinned-head gate.",
+  "merge_status": "MERGED into main via PR276; observed local main equals origin/main a7d8cdfe,0/0 before documentation closeout.",
   "notes": [
     "One honest dependency/cohesion slicing pass. Several units exceed the advisory400-line budget; shared control-plane integration and frozen fixture assets remain cohesive rather than code-golfed.",
     "These are current-file line counts, not authored diff-line counts.",
@@ -334,7 +334,7 @@
       "draft": true
     }
   ],
-  "publication_status": "PUSHED: tracker and six child heads; all seven PRs confirmed DRAFT, no main merge.",
+  "publication_status": "Tracker276 and children277-282 MERGED; source code synchronized on main. Native EA testing CLOSED.",
   "tracker_pr": 276,
   "integrated_children": [
     {
@@ -375,5 +375,6 @@
     }
   ],
   "integrated_tracker_commit": "9f184b606b62143e2e2f02b161c98b42e6a4f7bf",
-  "verified_integration_tree": "fc5e4d01c34986c5806538bffaa3e27c26b7b787"
+  "verified_integration_tree": "fc5e4d01c34986c5806538bffaa3e27c26b7b787",
+  "main_merge_commit": "a7d8cdfec7acd3f4f61b7ede90f9bf606a2eee2f"
 }
