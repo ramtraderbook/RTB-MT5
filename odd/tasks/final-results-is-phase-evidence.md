@@ -25,9 +25,9 @@ Keep parent boundaries immutable during this preparation. Future W2 and W1 revie
 
 | Unit | Current state | Ownership / rollback |
 | --- | --- | --- |
-| P0 | passive plan ready; local tracker commit follows | this document only |
-| W2 | source committed; main-based slice verification pending | point presentation/test/CSS + sensitivity guide; hold/revert owning commit only |
-| W1 | source committed; main-based final verification pending | role/scalar storage projection, backend/frontend tests + Backtesting guide; hold/revert owning commit only |
+| P0 | committed at exact local main | this document only |
+| W2 | source and main-based work unit committed; isolated frontend passed | point presentation/test/CSS + sensitivity guide; hold/revert owning commit only |
+| W1 | source and main-based work unit committed; final focused gates passed | role/scalar storage projection, backend/frontend tests + Backtesting guide; hold/revert owning commit only |
 | W3 | audit complete; no aggregate integration implemented | no product change; future source-bound producer contract is separate scope |
 
 ## Frozen source and excluded ancestry
@@ -69,4 +69,13 @@ Configured hooks directory contains samples only; no hooks were bypassed. No tra
 
 ## Delivery evidence ledger
 
-Actual delivery commit identities, isolated verification results and final cleanliness checks will be appended here. This plan does not claim those pending outcomes.
+- Tracker: `287895f9d1ce9b9e286941c852676a0f0e33eafa`, direct parent main69a62192, passive66-line plan. Points: `8882767d786bff67e27c157f8aeba8952e9b14d9`, direct parent tracker, exact W2 cherry-pick. IS: `ba0c40ef6f07a13ec85334a32916be1b232805fb`, direct parent points, exact W1 cherry-pick. No conflict or source edit.
+- W2-only frontend: **98 passed /3 documented offline heavy-proof skips /101 tests**, two modules, 10.17s; `frontend/node_modules/.cache/final-results-validation/delivery-w2-frontend.log`. This ran before W1 existed in the delivery tree.
+- Final backend: **190 passed /zero skips /2 known warnings**, 156.34s; `delivery-backend.log` in the same ignored directory. Both `rtb.__file__` and storage report module resolved under delivery/backend/src. Warnings are Starlette/httpx deprecation and noncollectable TesterDeal dataclass; no compatibility failure from excluded optional commondata_path changes.
+- Final frontend: **104 passed /3 documented offline heavy-proof skips /107 tests**, two modules, 7.75s; `delivery-final-frontend.log`. Existing core fixture mode provisions no heavy proof. Dependency install used unchanged lock, ignored scripts and only the delivery-local cache.
+- Scoped Ruff passed with `--no-cache` (`delivery-ruff.log`); both JS syntax checks, unstaged/staged whitespace checks passed. All12 Git blobs AND raw SHA256 file bytes equal the frozen source, modes100644. Native main-relative changed paths are exactly12 accepted files plus this tracker.
+- Main merge-base is exact69a62192; native ancestry checks explicitly refuse all seven excluded EA/kernel ancestors. Pre-ledger delivery history consists of tracker, W2, W1 only, with clean index/worktree. Parent boundaries remain unchanged; this ledger adds only passive bookkeeping on the final IS branch.
+- Future parent-relative authored review sizes: tracker66, points164, IS381 including this ledger (behavior364). No combined528-line behavior PR is prepared. Do not promote the original source branch, which still carries unrelated ancestors.
+- No full build, after-reopen heavy proof or native/MT5 suite was run; three skips remain. No browser rerun or deployment claim: earlier coordinator matrix is prior independent evidence. Preview50931, live8010, operational database and primary processes were untouched.
+- Full authoritative mirror/readback destination: Engram12711, `odd/final-results-is-phase-evidence/tasks`; source historical archive is separately retained under `odd/final-results-is-phase-evidence/source-archive` and in its original branch. Resolve this ledger's own commit with `git log -1 --format=%H -- odd/tasks/final-results-is-phase-evidence.md`, avoiding a self-hash rewrite loop.
+- After normal bookkeeping commits, recheck both owned worktrees clean and all frozen blobs/bytes unchanged; final native receipts supply those outcomes. Remote freshness, actual external issue/policy linkage and all publication remain deliberately unchecked/unauthorized. Local preparation does not grant delivery authority.

@@ -481,7 +481,8 @@ def test_historical_opening_can_be_an_explicit_curve_sample_without_deposit_meta
 
 
 @pytest.mark.parametrize(
-    "tamper", [None, "hash", "attempt", "symbol", "window", "parameters", "summary", "malformed"]
+    "tamper", [None, "hash", "attempt", "symbol", "window", "parameters", "summary", "malformed",
+               "accepted", "status", "capital", "missing"]
 )
 def test_native_archive_requires_exact_receipt_bytes_identity_and_summary(
     tmp_path: Path, tamper: str | None
@@ -545,9 +546,16 @@ def test_native_archive_requires_exact_receipt_bytes_identity_and_summary(
     elif tamper == "malformed":
         raw = b"malformed report"
         outcome["report_sha256"] = context["report_sha256"] = hashlib.sha256(raw).hexdigest()
+    if tamper == "accepted":
+        outcome["accepted"] = False
+    elif tamper == "status":
+        outcome["status"] = "pending"
+    elif tamper == "capital":
+        context["capital"] += 1
     target = tmp_path / "tester_jobs" / "professional" / attempt_id / "report.htm"
     target.parent.mkdir(parents=True)
-    target.write_bytes(raw)
+    if tamper != "missing":
+        target.write_bytes(raw)
     recovered = archived_selected_report(tmp_path, attempt, context, outcome, symbol=symbol)
     if tamper is None:
         assert recovered == report

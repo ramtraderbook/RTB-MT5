@@ -331,6 +331,29 @@ function snapshotAdmission(phase, run) {
   return { accepted: supported, expectedRole, snapshot, identity, declaredRole };
 }
 
+export function ownRunScalarDetail(phase, run) {
+  const expectedRole = snapshotExpectedRole(phase), snapshot = run?.snapshot;
+  // Only an ABSENT extension permits fallback. A corrupt, mismatched or unsupported
+  // retained payload must keep its own refusal instead of being silently replaced.
+  if (!run?.available || !expectedRole || snapshot && !(snapshot.available === false && !snapshot.identity
+    && ["no_retained_extension_for_this_run", "no_retained_extension_for_the_declared_association",
+      "no_authenticated_attempt_binding_for_this_role"].includes(snapshot.unavailable_reason))) return null;
+  const detail = run.archive_detail || run.recorded_detail;
+  if (!detail?.available || !detail.summary?.available || detail.role !== expectedRole) return null;
+  if (detail.source === "persisted_backtest_scalars") {
+    return Number.isSafeInteger(run.backtest_id) && run.backtest_id > 0 && detail.backtest_id === run.backtest_id ? detail : null;
+  }
+  const digest = detail.report_sha256;
+  // Display admission only: cryptographic/native archive checks belong to the backend.
+  if (detail.source !== "receipt_hash_bound_native_archive"
+    || run.authentication?.status !== "authenticated" || run.curve_authentication?.status !== "authenticated"
+    || !run.receipt_context?.available || !/^[0-9a-f]{64}$/.test(digest || "")
+    || digest !== run.artifact_provenance?.sha256 || digest !== run.receipt_context.report_sha256
+    || detail.source !== run.artifact_provenance?.kind || !/^[0-9a-f]{64}$/.test(detail.attempt_id || "")
+    || detail.attempt_id !== run.attempt?.attempt_id) return null;
+  return detail;
+}
+
 export function snapshotExpectedRole(phase) {
   return SNAPSHOT_PHASE_CONTRACT[phase]?.role || null;
 }
@@ -404,6 +427,11 @@ export function phaseSnapshotHtml(phase, run) {
     return snapshotAbsenceBlock(phase, null, "sin rol declarado", "phase_not_supported", `Detalle ampliado no disponible: esta vista no declara la fase solicitada (${phase}).`);
   }
   const snapshot = run?.snapshot;
+  const scalar = ownRunScalarDetail(phase, run);
+  if (scalar) {
+    const archived = scalar.source === "receipt_hash_bound_native_archive";
+    return `<section class="scalar-detail-notice ${archived ? "archive-detail-notice " : ""}panel" data-scalar-role="${escapeText(scalar.role)}"><h3>${archived ? "Resultados del archivo nativo verificado" : "Resultados registrados de esta ejecución"}</h3><p>${archived ? "Las métricas disponibles proceden del informe vinculado al intento y recibo autenticados." : "Se muestran las métricas propias del backtest registrado. Su estado de autenticación no cambia."} La extensión ampliada no está disponible; su ausencia no elimina los resultados propios ni crea una extensión nueva.</p><details><summary>Procedencia y ausencia de la extensión retenida</summary>${rawDisclosure("Estado original de la extensión", snapshot || { available: false })}${rawDisclosure("Fuente de los resultados propios", { role: scalar.role, backtest_id: scalar.backtest_id, attempt_id: scalar.attempt_id, report_sha256: scalar.report_sha256, source: scalar.source })}</details></section>`;
+  }
   if (!snapshot) {
     return snapshotAbsenceBlock(phase, expectedRole, expectedRole, "extension_not_registered", "Esta ejecución no conserva el detalle ampliado de evidencia (extensión no registrada). La ausencia no se reemplaza por ceros ni por otra ejecución.");
   }
@@ -1097,7 +1125,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
     const admission = snapshotAdmission(phase, run);
     if (admission.accepted && admission.snapshot?.summary?.available) return admission.snapshot.summary;
     if (!run?.snapshot && run?.documented_metrics?.available && run.documented_metrics.summary?.available) return run.documented_metrics.summary;
-    return null;
+    return ownRunScalarDetail(phase, run)?.summary || null;
   };
   const summaryDisplay = (item) => {
     if (item.status !== "available") return "—";
@@ -1113,7 +1141,8 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
   const admittedGroups = (run, phase) => {
     const admission = snapshotAdmission(phase, run);
     if (admission.accepted) return admission.snapshot.groups || [];
-    return !run?.snapshot && run?.documented_metrics?.available ? run.documented_metrics.groups || [] : [];
+    if (!run?.snapshot && run?.documented_metrics?.available) return run.documented_metrics.groups || [];
+    return ownRunScalarDetail(phase, run)?.groups || [];
   };
   const supportingMetric = (metric) => ({
     ...metric, field: metric.identifier, population: metric.count_basis,
@@ -1237,7 +1266,7 @@ export function structuredValue(value, { maxDepth = STRUCTURED_MAX_DEPTH, nodeBu
       ? `<a href="#ejecuciones">Métricas iniciales documentadas en esta tarjeta</a>`
       : `<a href="#resultado" data-open-view="${phase === "final-oos" ? "oos" : "is"}">Ver curva y métricas de esta ejecución</a>`;
     if (!run?.available) return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>—</h3><p class="unavailable">La ejecución de esta fase no está disponible. No se sustituyen sus métricas ni su extensión retenida.</p><p class="phase-snapshot-reference">${reference}</p></section>`;
-    const initialDetail = phase === "exploratory-is" ? snapshotDisclosure(phase, run) : "";
+    const initialDetail = phase === "exploratory-is" ? `<details class="initial-run-results"><summary>Ver resultados propios del IS exploratorio</summary>${primarySummaryCards(run, title, phase)}${summaryTablesHtml(run, phase)}${snapshotDisclosure(phase, run)}</details>` : "";
     return `<section class="panel phase-card" data-phase="${escapeText(phase)}" data-expected-snapshot-role="${escapeText(expectedRole ?? "sin rol declarado")}"><span class="kicker">${escape(title)}</span><h3>${historicalAmount(run, run.metrics?.total_net_profit)}</h3><p>${escape(windowText(runWindow(run)))}</p><p class="phase-trades">${phaseTradeCount(run, phase)}</p>${phase === "exploratory-is" && hasCurve(run) ? `<div class="phase-mini-chart-host" data-phase="${phase}"></div><p class="mini-caption">${escape(amountUnit(run))}<br>${escape(capitalLabel(run, true))}: ${historicalAmount(run, run.capital?.initial)}</p>` : !hasCurve(run) ? '<p class="unavailable">Métricas disponibles; curva no conservada.</p>' : ''}<p class="muted">${escape(runProof(run))}</p>${initialDetail}<p class="phase-snapshot-reference">${reference}</p></section>`;
   }
 
