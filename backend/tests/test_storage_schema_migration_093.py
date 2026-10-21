@@ -9,7 +9,7 @@ import pytest
 from rtb.mission import MissionCoordinator, MissionExecutionBudgetLimits
 from rtb.storage import db, schema
 from rtb.storage.missions import MissionRepository
-from test_unattended_mission_budgets import (
+from tests.test_unattended_mission_budgets import (
     _NOW,
     _active_mission,
     _authorization,
@@ -113,7 +113,8 @@ def test_f1_every_subject_table_is_immutable_and_requires_write_authority(tmp_pa
                         conn.execute(f"DELETE FROM {table}")
                     else:
                         if attack == "replace_rowid" and table.endswith("envelopes"):
-                            values[columns.index("envelope_sha256")] = hashlib.sha256(b"{}").hexdigest()
+                            values[columns.index("envelope_sha256")] = (
+                                hashlib.sha256(b"{}").hexdigest())
                             values[columns.index("envelope_json")] = "{}"
                         names = (["rowid"] if attack == "replace_rowid" else []) + columns
                         inserted = ([before[0][0]] if attack == "replace_rowid" else []) + values
@@ -230,7 +231,8 @@ def test_f1_envelope_hash_constraint_rejects_different_bytes(tmp_path):
         conn.close()
 
 
-def test_f1_digest_collision_refuses_different_envelope_without_new_reservation(tmp_path, monkeypatch):
+def test_f1_digest_collision_refuses_different_envelope_without_new_reservation(
+        tmp_path, monkeypatch):
     import rtb.storage.missions as missions
 
     conn, coordinator, mission = _active_mission(

@@ -140,7 +140,8 @@ def _fixture(tmp_path, *, mutation=None, annotated=True, nonselectable=False, ax
                     {} if score is not None else {"score": {
                         "state": "excluded", "reason": "native_objective_exclusion"}})}
             else:
-                payload["report_metric_causes"] = scalar_cause_annotations(payload, score is not None)
+                payload["report_metric_causes"] = scalar_cause_annotations(
+                    payload, score is not None)
         if mutation is not None and dispatch.point_ordinal == 2:
             payload, receipt = mutation(payload, receipt)
         if stage == "DECISIVE_MODEL4":
@@ -535,7 +536,8 @@ def test_oat_report_binding_failure_is_observational_and_never_mutates_result(tm
         oos_start_utc="2021-06-01T00:00:00Z", oos_end_utc="2022-01-01T00:00:00Z",
     )
     with TestCase().assertLogs("rtb.orchestrator.driver", level="ERROR") as captured:
-        _emit_robustness_page(Deps(report_sink=sink), result, config=config, campaign=f, candidate=f,
+        _emit_robustness_page(Deps(report_sink=sink), result, config=config,
+                              campaign=f, candidate=f,
                               artifacts=support._artifacts(), stage="sensitivity",
                               profile_context=dataclasses.replace(context, candidate_id="foreign"))
     assert (
@@ -977,7 +979,6 @@ def test_f2_retained_drawdown_applicability_matches_sealed_causes(dd, reason, ra
 
 def test_f2_absent_drawdown_is_not_retained_and_net_finite_guard_survives():
     from rtb.orchestrator.profile_evidence_binding import _observations
-
     from rtb.reporting.profile_evidence import PopulationKey
 
     for metrics, reason in [({"net_profit": 100}, "not_retained"),
@@ -1046,7 +1047,8 @@ def test_r2_model4_inclusive_window_remains_distinct(tmp_path, monkeypatch):
         sink = _R2GridSink(tmp_path)
         _r2_emit(f, sink)
         assert len(sink.calls) == 1
-        assert json.loads(sink.calls[0].profile_evidence_json)["statistics"]["population"] == population
+        assert json.loads(sink.calls[0].profile_evidence_json)[
+            "statistics"]["population"] == population
         assert _r2_campaign_bytes(f) == stored and f.conn.total_changes == changes
     finally:
         f.conn.close()

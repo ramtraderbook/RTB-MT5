@@ -1424,15 +1424,16 @@ def _profile_reuse_resume_prepare_native_upstream(case_root: Path, *, monkeypatc
     monkeypatch.setenv("LOCALAPPDATA", str(local))
     # All repository and test-module imports follow the isolation assertions.
     import hashlib
-    from dataclasses import replace
     from copy import deepcopy
-    from tests import test_strategy_library_publication as publication
-    from tests import test_strategy_library_preview as preview
-    from tests import test_strategy_library_materialization as materialization
-    from tests import test_mcp_strategy_library as library
-    from rtb.flow.verification import verify_compile, verify_static, verify_semantic, verify_smoke
+    from dataclasses import replace
+
+    from rtb.flow.verification import verify_compile, verify_semantic, verify_smoke, verify_static
     from rtb.storage.campaigns import ExecutionProfileRepository
     from rtb.storage.strategy_library import StrategyLibraryPublicationRepository
+    from tests import test_mcp_strategy_library as library
+    from tests import test_strategy_library_materialization as materialization
+    from tests import test_strategy_library_preview as preview
+    from tests import test_strategy_library_publication as publication
 
     conn = publication.db.connect(":memory:")
     campaign = publication._campaign(conn, campaign_id=preview._CAMPAIGN_ID)
@@ -1475,9 +1476,11 @@ def _profile_reuse_resume_prepare_native_upstream(case_root: Path, *, monkeypatc
     assert static["passed"] is True, static
     compiled = verify_compile(workspace, deps, design_id=preview._DESIGN_ID)
     assert compiled["status"] == "ok", compiled
-    smoke_sink = lambda request: service.record_native_smoke_evidence(
-        request, now_utc=library._CLOCK,
-    )
+    def smoke_sink(request):
+        return service.record_native_smoke_evidence(
+            request, now_utc=library._CLOCK,
+        )
+
     smoke = verify_smoke(workspace, deps, design_id=preview._DESIGN_ID,
                          evidence_sink=smoke_sink)
     assert smoke["passed"] is True, smoke
@@ -1562,16 +1565,20 @@ def _profile_reuse_resume_prepare_materialized_mint(case_root: Path, *, qualifie
     assert Path(os.environ["LOCALAPPDATA"]).resolve() == local
     assert os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY") == "ab" * 32
     import hashlib
-    from tests import test_mcp_strategy_library as library
-    from tests import test_strategy_library_materialization as materialization
-    from tests import test_strategy_library_publication as publication
+
     from rtb.flow.verification import (
-        verify_compile, verify_static, verify_smoke, verify_semantic,
+        verify_compile,
+        verify_semantic,
+        verify_smoke,
+        verify_static,
         with_target_owned_magic,
     )
     from rtb.orchestrator.models import CandidateArtifacts
     from rtb.storage.campaigns import CandidateRepository
     from rtb.strategy_library.materialization import StrategyReuseMagicAuthority
+    from tests import test_mcp_strategy_library as library
+    from tests import test_strategy_library_materialization as materialization
+    from tests import test_strategy_library_publication as publication
 
     env = qualified_env
     assert env.tmp_path.resolve() == case_root
@@ -1632,9 +1639,11 @@ def _profile_reuse_resume_prepare_materialized_mint(case_root: Path, *, qualifie
         compile_fn=_profile_reuse_resume_synthetic_compile_fn, smoke_fn=smoke_fn,
         diagnostic_backtest_fn=diagnostic_fn,
     )
-    smoke_sink = lambda request: service.record_native_smoke_evidence(
-        request, now_utc=library._CLOCK,
-    )
+    def smoke_sink(request):
+        return service.record_native_smoke_evidence(
+            request, now_utc=library._CLOCK,
+        )
+
     static = verify_static(verification_workspace, design_id=library._TARGET_DESIGN_ID)
     assert static["passed"] is True, static
     compiled = verify_compile(verification_workspace, deps, design_id=library._TARGET_DESIGN_ID)
@@ -1678,15 +1687,18 @@ def _profile_reuse_resume_prepare_materialized_mint(case_root: Path, *, qualifie
         design_id=library._TARGET_DESIGN_ID, campaign_id=library._PREVIEW_CAMPAIGN_ID,
         candidate_id=library._MATERIALIZED_CANDIDATE,
     )
-    assert smoke_subjects[-1] == (provenance.instrumented_source_sha256, provenance.ex5_sha256)
-    attestation = publication.StrategyLibraryPublicationRepository(env.conn).native_semantic_attestation(
-        provenance.provenance_sha256,
-    )
+    assert smoke_subjects[-1] == (
+        provenance.instrumented_source_sha256, provenance.ex5_sha256)
+    attestation = publication.StrategyLibraryPublicationRepository(
+        env.conn).native_semantic_attestation(
+            provenance.provenance_sha256,
+        )
     assert attestation is not None
     assert (attestation.design_id, attestation.campaign_id, attestation.candidate_id) == (
         library._TARGET_DESIGN_ID, library._PREVIEW_CAMPAIGN_ID, library._MATERIALIZED_CANDIDATE,
     )
-    assert attestation.attestation_sha256 == hashlib.sha256(attestation.attestation_json.encode()).hexdigest()
+    assert attestation.attestation_sha256 == hashlib.sha256(
+        attestation.attestation_json.encode()).hexdigest()
     # Read selected native generation authority; never synthesize a digest row.
     from rtb.storage.generation_attempts import GenerationAttemptRepository
     repository = GenerationAttemptRepository(env.conn)
@@ -1694,7 +1706,8 @@ def _profile_reuse_resume_prepare_materialized_mint(case_root: Path, *, qualifie
     upstream_selected = repository.selected("20261012-eurusd-h1-r1-upstream-001")
     target_ex5 = library._source_path(env).with_suffix(".ex5")
     # Locate the native upstream translation unit within its own design only.
-    upstream_sources = list((workspace / upstream_selected.attempt.design_id / "Experts").glob("*.mq5"))
+    upstream_sources = list(
+        (workspace / upstream_selected.attempt.design_id / "Experts").glob("*.mq5"))
     assert len(upstream_sources) == 1
     upstream_ex5 = upstream_sources[0].with_suffix(".ex5")
     target_digest = hashlib.sha256(target_ex5.read_bytes()).hexdigest()
@@ -1710,8 +1723,10 @@ def _profile_reuse_resume_prepare_materialized_mint(case_root: Path, *, qualifie
     assert provenance.ex5_sha256 == target_digest
     assert upstream_digest != target_digest
     assert upstream_provenance.instrumented_source_sha256 != provenance.instrumented_source_sha256
-    assert hashlib.sha256(upstream_sources[0].read_bytes()).hexdigest() == upstream_provenance.instrumented_source_sha256
-    assert hashlib.sha256(library._source_path(env).read_bytes()).hexdigest() == provenance.instrumented_source_sha256
+    assert hashlib.sha256(upstream_sources[0].read_bytes()).hexdigest() == (
+        upstream_provenance.instrumented_source_sha256)
+    assert hashlib.sha256(library._source_path(env).read_bytes()).hexdigest() == (
+        provenance.instrumented_source_sha256)
     artifacts = CandidateArtifacts(
         ex5_path=library._source_path(env).with_suffix(".ex5"),
         mq5_path=library._source_path(env), symbol="EURUSD", period="H1",
@@ -1744,6 +1759,7 @@ def _profile_reuse_resume_prepare_native_profile_plan(target_fixture, *, config,
     assert Path(os.environ["LOCALAPPDATA"]).resolve() == env.tmp_path.resolve() / "localappdata"
     assert os.environ.get("RTB_PROFESSIONAL_EVIDENCE_KEY") == "ab" * 32
     import hashlib
+
     from rtb.fidelity import ExecutionFidelityPolicy
     from rtb.flow.models import StrategyDesign
     from rtb.optimization.profile_config import AutomaticProfileConfig
@@ -1806,7 +1822,8 @@ def _profile_reuse_resume_prepare_native_profile_plan(target_fixture, *, config,
         assert type(parameters[item.name]) is type(item.baseline)
         assert parameters[item.name] == item.baseline == linked_inputs[item.name]
     projection = ExecutionProfileRepository(conn).project_for_campaign(env.campaign.id)
-    profile = ExecutionProfileRepository(conn).runtime_projection(projection.profile_id).runtime_profile
+    profile = ExecutionProfileRepository(conn).runtime_projection(
+        projection.profile_id).runtime_profile
     assert profile.model == 4, "retain the actual bound decisive profile"
     reached = []
 
@@ -1876,15 +1893,20 @@ def _profile_reuse_resume_prepare_native_resume_case(tmp_path, monkeypatch):
     errors deliberately escape; only the frozen-identity refusal is evidence.
     No candidate state, native function, profile, plan, or outcome is patched.
     """
-    from tests import test_mcp_strategy_library as library
     from rtb.flow.models import StrategyDesign
-    from rtb.optimization.profile_config import AutomaticProfileConfig, EligibleParameter, PercentAxis
+    from rtb.optimization.profile_config import (
+        AutomaticProfileConfig,
+        EligibleParameter,
+        PercentAxis,
+    )
     from rtb.storage.evidence import StagedOptimizationRepository
     from rtb.storage.strategy_designs import StrategyDesignRepository
     from rtb.tester.guard import ApprovedTarget
+    from tests import test_mcp_strategy_library as library
 
     upstream = _profile_reuse_resume_prepare_native_upstream(tmp_path, monkeypatch=monkeypatch)
-    target = _profile_reuse_resume_prepare_materialized_mint(tmp_path, qualified_env=upstream, fake_mt5=None)
+    target = _profile_reuse_resume_prepare_materialized_mint(
+        tmp_path, qualified_env=upstream, fake_mt5=None)
     env, candidate = target['env'], target['candidate']
     record = StrategyDesignRepository(env.conn).get_by_candidate(candidate.id)
     assert record is not None
@@ -1903,8 +1925,11 @@ def _profile_reuse_resume_prepare_native_resume_case(tmp_path, monkeypatch):
     )
     terminal = library._terminal_config(library.Mode.RESEARCH, 'research_library_materialize_mint')
     approved = ApprovedTarget(terminal, research_prefix='C:/MT5')
-    now_fn = lambda: library._CLOCK
-    prepared = _profile_reuse_resume_prepare_native_profile_plan(target, config=config, approved=approved, now_fn=now_fn)
+    def now_fn():
+        return library._CLOCK
+
+    prepared = _profile_reuse_resume_prepare_native_profile_plan(
+        target, config=config, approved=approved, now_fn=now_fn)
     repository = StagedOptimizationRepository(env.conn)
     original = prepared['plan']
     original_source = target['artifacts'].mq5_path.read_bytes()
@@ -1946,8 +1971,9 @@ def _profile_reuse_resume_configs(context):
 
 def _profile_reuse_resume_authenticate(context):
     import hashlib
-    from rtb.orchestrator import driver
+
     from rtb.optimization.profile_plan import validate_profile_document
+    from rtb.orchestrator import driver
 
     target, prepared = context['target'], context['prepared']
     conn, candidate = context['env'].conn, context['candidate']
@@ -1971,6 +1997,7 @@ def _profile_reuse_resume_authenticate(context):
 def test_profile_reuse_resume_unchanged_native_authority(_profile_reuse_resume_case):
     """Future correction accepts unchanged authority in preflight and direct driver."""
     from dataclasses import replace
+
     from rtb.campaign.limits import CampaignUsage
     from rtb.orchestrator import driver
     from rtb.orchestrator.preflight import _resolve_effective_params
@@ -1997,6 +2024,7 @@ def test_profile_reuse_resume_unchanged_native_authority(_profile_reuse_resume_c
                           optimization_passes=0, elapsed_runtime_seconds=0.0,
                           parameter_count=len(context['design'].parameters), complexity_score=1.0)
     from pathlib import Path
+
     from rtb.orchestrator import producers, staged_optimization
     from rtb.storage.evidence import StagedAttemptAdmissionKind
 
@@ -2053,6 +2081,7 @@ def test_profile_reuse_resume_unchanged_native_authority(_profile_reuse_resume_c
 def test_profile_reuse_resume_changed_identity_refused(_profile_reuse_resume_case, change):
     """Native frozen validator refuses changed controls without another external call."""
     from dataclasses import replace
+
     from rtb.optimization.profile_plan import frozen_profile_plan
 
     context = _profile_reuse_resume_case
@@ -2092,6 +2121,7 @@ def test_profile_reuse_resume_changed_identity_refused(_profile_reuse_resume_cas
 def test_profile_reuse_resume_native_authority_tamper_refused(_profile_reuse_resume_case, change):
     """Fail closed on actual source bytes or substituted candidate/design subjects."""
     from dataclasses import replace
+
     from rtb.orchestrator import driver
 
     context = _profile_reuse_resume_case
@@ -2105,31 +2135,42 @@ def test_profile_reuse_resume_native_authority_tamper_refused(_profile_reuse_res
         path = artifacts.mq5_path
         tampered = context['original_source'] + b'\n// isolated R1 source-tamper control\n'
         path.write_bytes(tampered)
-        call = lambda: driver._verify_reused_target_source(
-            conn, candidate=candidate, workspace_root=target['workspace_root'],
-            staged_ex5_path=artifacts.ex5_path,
-        )
+
+        def call():
+            return driver._verify_reused_target_source(
+                conn, candidate=candidate, workspace_root=target['workspace_root'],
+                staged_ex5_path=artifacts.ex5_path,
+            )
+
     elif change == 'compile_receipt':
-        path = target['workspace_root'] / target['design_id'] / '.rtb-verification' / 'compile-receipt.json'
+        path = (target['workspace_root'] / target['design_id']
+                / '.rtb-verification' / 'compile-receipt.json')
         receipt = json.loads(path.read_bytes())
         assert receipt['source_sha256'] != '0' * 64
         receipt['source_sha256'] = '0' * 64
         tampered = json.dumps(receipt, sort_keys=True).encode('utf-8')
         path.write_bytes(tampered)
-        call = lambda: driver._verify_reused_target_source(
-            conn, candidate=candidate, workspace_root=target['workspace_root'],
-            staged_ex5_path=artifacts.ex5_path,
-        )
+
+        def call():
+            return driver._verify_reused_target_source(
+                conn, candidate=candidate, workspace_root=target['workspace_root'],
+                staged_ex5_path=artifacts.ex5_path,
+            )
+
     elif change == 'evaluation_link':
         substituted = replace(candidate, candidate_id='20261012-eurusd-h1-unlinked-001')
-        call = lambda: driver._reused_target_magic(
-            conn, artifacts=artifacts, candidate=substituted, binding=prepared['binding'],
-        )
+
+        def call():
+            return driver._reused_target_magic(
+                conn, artifacts=artifacts, candidate=substituted, binding=prepared['binding'],
+            )
     else:
         substituted = replace(artifacts, design_id='20261012-eurusd-h1-substituted-001')
-        call = lambda: driver._reused_target_magic(
-            conn, artifacts=substituted, candidate=candidate, binding=prepared['binding'],
-        )
+
+        def call():
+            return driver._reused_target_magic(
+                conn, artifacts=substituted, candidate=candidate, binding=prepared['binding'],
+            )
     with pytest.raises(InputBindingError) as refusal:
         call()
     if change in ('source', 'compile_receipt'):
@@ -2147,6 +2188,7 @@ def test_profile_reuse_resume_native_authority_tamper_refused(_profile_reuse_res
 def test_profile_reuse_preflight_maps_authenticated_refusal(_profile_reuse_resume_case, change):
     """Valid native reuse passes; invalid authority reaches the typed preflight boundary."""
     from dataclasses import replace
+
     from rtb.orchestrator.preflight import auto_profile_baseline_parameters
 
     context = _profile_reuse_resume_case
@@ -2178,6 +2220,7 @@ def test_profile_reuse_preflight_maps_authenticated_refusal(_profile_reuse_resum
 def test_profile_reuse_resume_ordinary_baseline_unchanged(_profile_reuse_resume_case):
     """Native upstream candidate has no reuse link: its declared baseline stays intact."""
     from dataclasses import replace
+
     from rtb.optimization.profile_plan import build_profile_plan
     from rtb.orchestrator.preflight import _resolve_effective_params
     from rtb.storage.campaigns import CandidateRepository
